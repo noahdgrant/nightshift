@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.10.0](https://github.com/noahdgrant/nightshift/compare/v0.9.0...v0.10.0) (2026-12-02)
+
+
+### Features
+
+* **cli:** ns triage records its reason on the unit ([#1090](https://github.com/noahdgrant/nightshift/issues/1090)) ([1db6f4b](https://github.com/noahdgrant/nightshift/commit/1db6f4b0283dca777be449eb9c55e5f609073292))
+
+
+### Bug Fixes
+
+* **cli:** ship opens the change request with the commit subject, not the unit title ([#1091](https://github.com/noahdgrant/nightshift/issues/1091)) ([35da18b](https://github.com/noahdgrant/nightshift/commit/35da18ba248998afb4328648c84e017a393dbc36))
+* **cli:** ship waits 5 minutes for the first check, not 2 ([#1094](https://github.com/noahdgrant/nightshift/issues/1094)) ([e8637d4](https://github.com/noahdgrant/nightshift/commit/e8637d44e148d74e6d1724f0bc17035cc181cc4c))
+
 ## [0.9.0](https://github.com/noahdgrant/nightshift/compare/v0.8.1...v0.9.0) (2026-11-19)
 
 
