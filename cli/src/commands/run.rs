@@ -61,7 +61,7 @@ pub struct Options {
     pub ci_timeout_seconds: Option<u64>,
     /// How long to wait for the first check to be reported. After that a repository with no
     /// checks is taken to have none.
-    #[arg(long, default_value_t = 120)]
+    #[arg(long, default_value_t = 300)]
     ci_start_seconds: u64,
     /// How long a harness session may take before it is killed and the state goes wrong.
     #[arg(long, default_value_t = 3600)]
