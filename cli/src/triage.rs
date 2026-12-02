@@ -1,5 +1,6 @@
-//! Triage: reads one unit, decides its route, and records the decision as the unit's labels.
-//! It posts nothing. The harness chooses; `ns` is the only one that writes a state label.
+//! Triage: reads one unit, decides its route, and records the decision as the unit's labels and as
+//! a comment that gives the reason to the person who acts next.
+//! The harness chooses; `ns` is the only one that writes a state label.
 
 use std::path::Path;
 use std::time::Duration;
@@ -171,10 +172,15 @@ pub fn run(
     let mut add = split.labels;
     add.push(triaged.route.label().to_string());
     // The type goes first: if it fails the unit is still as it was and triage can run again.
-    if let Some(name) = split.native {
-        forge.unit_type_set(root, number, &name)?;
+    if let Some(name) = &split.native {
+        forge.unit_type_set(root, number, name)?;
     }
     forge.unit_labels_set(root, number, &add, &remove)?;
+    // Before a wontfix unit is closed, so the reason is on it when it is read closed.
+    let body = comment(&triaged, split.native.as_deref(), &add);
+    if let Err(e) = forge.unit_comment_add(root, number, &body) {
+        eprintln!("ns: unit {number} got no comment with the reason: {e:#}");
+    }
     if triaged.route == Route::Wontfix {
         forge.unit_close(root, number)?;
     }
@@ -209,6 +215,27 @@ fn blockers_record(forge: &dyn Forge, root: &Path, number: u64, wanted: &[u64]) 
         }
     }
     recorded
+}
+
+/// The comment that records the decision on the unit: which `ns` made it, the route, the native
+/// type and labels it set, and why. Each triage, to any route, posts a new one, so the newest is the
+/// current reason.
+fn comment(triaged: &Triaged, native: Option<&str>, labels: &[String]) -> String {
+    let mut set: Vec<String> = native.map(|t| format!("type {t}")).into_iter().collect();
+    set.push(
+        labels
+            .iter()
+            .map(|l| format!("`{l}`"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
+    format!(
+        "`ns triage` {} routed this unit to **{}** and set {}.\n\n{}\n",
+        env!("CARGO_PKG_VERSION"),
+        triaged.route.name(),
+        set.join(" and "),
+        triaged.why
+    )
 }
 
 fn prompt(skill: &str, unit: &Unit) -> String {

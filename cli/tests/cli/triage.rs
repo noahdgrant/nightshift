@@ -38,6 +38,7 @@ case "$1 $2" in
 "api repos/{{owner}}/{{repo}}/issues/4") echo '{read}';;
 "api orgs/{{owner}}/issue-types") cat "{bin}/types.json";;
 "api --method") if [ -f "{bin}/patch-fails" ]; then echo denied >&2; exit 1; fi;;
+"issue comment") if [ -f "{bin}/comment-fails" ]; then echo denied >&2; exit 1; fi;;
 esac"#,
             bin = bin.display()
         ),
@@ -76,7 +77,7 @@ fn gh_log(repo: &Repo) -> String {
 }
 
 #[test]
-fn a_unit_triaged_to_build_is_made_ready_and_nothing_is_posted() {
+fn a_unit_triaged_to_build_is_made_ready_and_gets_a_comment_with_the_reason() {
     let repo = Repo::new();
     let reply = "Clear and small.\n\nLABELS: type:feat, priority:high\nROUTE: build";
     let out = triage(&repo, reply, &[]).success();
@@ -91,10 +92,10 @@ fn a_unit_triaged_to_build_is_made_ready_and_nothing_is_posted() {
         ),
         "{log}"
     );
-    assert!(
-        !log.contains("comment") && !log.contains("issue close"),
-        "{log}"
-    );
+    assert!(!log.contains("issue close"), "{log}");
+    let body = comment(&repo);
+    assert!(body.contains("**build**"), "{body}");
+    assert!(body.contains("Clear and small."), "{body}");
 }
 
 #[test]
@@ -526,4 +527,122 @@ fn triage_with_a_bad_model_table_names_the_key_and_runs_nothing() {
         "{err}"
     );
     assert!(!repo.path.parent().unwrap().join("bin/claude.args").exists());
+}
+
+/// The body of the comment `ns triage` posted on unit 4, from the fake `gh`'s log.
+fn comment(repo: &Repo) -> String {
+    let log = gh_log(repo);
+    let start = log
+        .find("issue comment 4 --body ")
+        .unwrap_or_else(|| panic!("no comment on unit 4: {log}"));
+    log[start + "issue comment 4 --body ".len()..].to_string()
+}
+
+#[test]
+fn a_unit_routed_elsewhere_gets_a_comment_with_the_route_the_labels_and_the_reason() {
+    let repo = Repo::new();
+    let reply =
+        "It does not say what done looks like.\n\nLABELS: type:feat, priority:high\nROUTE: define";
+    triage(&repo, reply, &[]).success();
+    let body = comment(&repo);
+    assert!(body.contains("**define**"), "{body}");
+    assert!(
+        body.contains("`type:feat`, `priority:high`, `status:needs-define`"),
+        "{body}"
+    );
+    assert!(
+        body.contains("It does not say what done looks like."),
+        "{body}"
+    );
+}
+
+#[test]
+fn the_comment_says_it_came_from_ns_triage_and_which_version() {
+    let repo = Repo::new();
+    triage(&repo, "Unclear.\nLABELS: type:fix\nROUTE: info", &[]).success();
+    let body = comment(&repo);
+    assert!(
+        body.contains(&format!("`ns triage` {}", env!("CARGO_PKG_VERSION"))),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_native_type_is_named_in_the_comment() {
+    let repo = Repo::new();
+    native_types(&repo, ALL_NATIVE);
+    triage(&repo, "Unclear.\nLABELS: type:fix\nROUTE: human", &[]).success();
+    let body = comment(&repo);
+    assert!(body.contains("type Bug"), "{body}");
+    assert!(body.contains("`status:waiting-for-human`"), "{body}");
+}
+
+#[test]
+fn a_wontfix_unit_is_commented_before_it_is_closed() {
+    let repo = Repo::new();
+    triage(
+        &repo,
+        "Already done.\nLABELS: type:chore\nROUTE: wontfix",
+        &[],
+    )
+    .success();
+    let log = gh_log(&repo);
+    let (comment, close) = (
+        log.find("issue comment 4").expect(&log),
+        log.find("issue close 4").expect(&log),
+    );
+    assert!(comment < close, "{log}");
+}
+
+#[test]
+fn a_unit_triaged_again_gets_a_new_comment_with_the_new_reason() {
+    let repo = Repo::new();
+    triage(&repo, "First reason.\nROUTE: define", &[]).success();
+    triage(&repo, "Second reason.\nROUTE: info", &[]).success();
+    let log = gh_log(&repo);
+    assert_eq!(log.matches("issue comment 4 --body").count(), 2, "{log}");
+    let (first, second) = (
+        log.find("First reason.").expect(&log),
+        log.find("Second reason.").expect(&log),
+    );
+    assert!(first < second, "{log}");
+}
+
+#[test]
+fn a_comment_the_forge_refuses_is_noted_and_the_triage_still_succeeds() {
+    let repo = Repo::new();
+    let bin = repo.path.parent().unwrap().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("comment-fails"), "").unwrap();
+    let out = triage(&repo, "Unclear.\nROUTE: define", &[]).success();
+    let event: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(event["route"], "define");
+    assert!(
+        stderr(&out).contains("unit 4 got no comment with the reason"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn a_unit_triaged_again_to_build_gets_a_comment_with_the_new_route() {
+    let repo = Repo::new();
+    triage(
+        &repo,
+        "It does not say what done looks like.\nROUTE: define",
+        &[],
+    )
+    .success();
+    triage(
+        &repo,
+        "Now it says what done looks like.\nROUTE: build",
+        &[],
+    )
+    .success();
+    let log = gh_log(&repo);
+    let last = &log[log.rfind("issue comment 4 --body ").expect(&log)..];
+    assert!(last.contains("**build**"), "{log}");
+    assert!(last.contains("`status:ready-for-agent`"), "{log}");
+    assert!(last.contains("Now it says what done looks like."), "{log}");
+    assert!(!last.contains("does not say"), "{log}");
 }
