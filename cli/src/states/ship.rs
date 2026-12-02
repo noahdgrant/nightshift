@@ -289,9 +289,12 @@ fn base_moved(ctx: &Context, root: &Path, dir: &Path) -> Result<bool> {
 }
 
 /// Pushes the branch and returns the number of its change request, opened if it has none or only
-/// one that was closed without merging.
+/// one that was closed without merging. The change request is titled with the subject of the
+/// build's commit, a Conventional Commit title that becomes the commit on the base branch when it
+/// is squash-merged; one already open is retitled when its title differs, and a merged one never is.
 fn publish(ctx: &Context, dir: &Path, branch: &str, id: &str) -> Result<u64> {
     ctx.vcs.branch_push(dir, branch)?;
+    let subject = ctx.vcs.commit_show(dir, "HEAD")?.subject;
     // One closed without merging is passed over: it cannot be merged, and the forge will not
     // reopen it once the branch was force-pushed.
     let existing = ctx
@@ -299,7 +302,18 @@ fn publish(ctx: &Context, dir: &Path, branch: &str, id: &str) -> Result<u64> {
         .change_request_get(dir, branch)?
         .filter(|cr| cr.state != ChangeState::Closed);
     let change_request = match existing {
-        Some(existing) => existing,
+        Some(existing) => {
+            // A merged one is left alone: its title is already the commit on the base branch.
+            let open = match existing.state {
+                ChangeState::Open => true,
+                ChangeState::Merged | ChangeState::Closed => false,
+            };
+            if open && existing.title != subject {
+                ctx.forge
+                    .change_request_title_set(dir, existing.number, &subject)?;
+            }
+            existing
+        }
         None => {
             // Read only here: a taken-over unit has a change request already and may have no `build.md`.
             let unit = ctx.forge.unit_get(dir, ctx.unit)?;
@@ -317,7 +331,7 @@ fn publish(ctx: &Context, dir: &Path, branch: &str, id: &str) -> Result<u64> {
                 .cloned()
                 .collect();
             ctx.forge
-                .change_request_create(dir, branch, ctx.unit, &unit.title, &body, &labels)?
+                .change_request_create(dir, branch, ctx.unit, &subject, &body, &labels)?
         }
     };
     // The assignee is for people to read; a unit does not depend on it.

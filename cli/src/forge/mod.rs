@@ -94,6 +94,9 @@ pub trait Forge {
     /// there stay.
     fn change_request_assignee_add(&self, repo: &Path, number: u64) -> Result<()>;
 
+    /// Gives change request `number` the title `title`.
+    fn change_request_title_set(&self, repo: &Path, number: u64, title: &str) -> Result<()>;
+
     /// Adds `label` to change request `number`.
     fn change_request_label_add(&self, repo: &Path, number: u64, label: &str) -> Result<()>;
 
@@ -178,6 +181,7 @@ pub struct Unit {
 pub struct ChangeRequest {
     pub number: u64,
     pub url: String,
+    pub title: String,
     pub state: ChangeState,
     /// The commit its head branch is at on the forge.
     pub head: String,
@@ -292,6 +296,9 @@ mod tests {
         fn change_request_assignee_add(&self, _: &Path, _: u64) -> Result<()> {
             unreachable!()
         }
+        fn change_request_title_set(&self, _: &Path, _: u64, _: &str) -> Result<()> {
+            unreachable!()
+        }
         fn change_request_label_add(&self, _: &Path, _: u64, _: &str) -> Result<()> {
             unreachable!()
         }
@@ -379,6 +386,9 @@ mod tests {
             unreachable!()
         }
         fn change_request_assignee_add(&self, _: &Path, _: u64) -> Result<()> {
+            unreachable!()
+        }
+        fn change_request_title_set(&self, _: &Path, _: u64, _: &str) -> Result<()> {
             unreachable!()
         }
         fn change_request_label_add(&self, _: &Path, _: u64, _: &str) -> Result<()> {

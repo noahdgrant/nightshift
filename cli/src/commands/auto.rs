@@ -603,6 +603,9 @@ mod tests {
         fn change_request_assignee_add(&self, _: &Path, _: u64) -> Result<()> {
             unreachable!()
         }
+        fn change_request_title_set(&self, _: &Path, _: u64, _: &str) -> Result<()> {
+            unreachable!()
+        }
         fn change_request_label_add(&self, _: &Path, _: u64, _: &str) -> Result<()> {
             unreachable!()
         }
