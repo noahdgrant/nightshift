@@ -191,11 +191,19 @@ impl Vcs for Git {
                 commit,
             ],
         )?;
+        let subject = run(
+            path,
+            &["show", "-s", "--format=%s", "--end-of-options", commit],
+        )?;
         let body = run(
             path,
             &["show", "-s", "--format=%b", "--end-of-options", commit],
         )?;
-        Ok(CommitChange { diff, body })
+        Ok(CommitChange {
+            diff,
+            subject,
+            body,
+        })
     }
 
     fn workspace_commits_count(&self, path: &Path, base: &str) -> Result<usize> {

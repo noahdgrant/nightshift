@@ -454,7 +454,7 @@ impl Forge for GitHub {
                 "--limit",
                 "1",
                 "--json",
-                "number,url,state,headRefOid,mergedAt",
+                "number,url,title,state,headRefOid,mergedAt",
             ],
         )?;
         let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
@@ -472,6 +472,7 @@ impl Forge for GitHub {
                 .as_u64()
                 .context("change request has no number")?,
             url: text(&pr["url"]),
+            title: text(&pr["title"]),
             state,
             head: text(&pr["headRefOid"]),
             merged_at: pr["mergedAt"]
@@ -508,6 +509,11 @@ impl Forge for GitHub {
             repo,
             &["pr", "edit", &number.to_string(), "--add-assignee", "@me"],
         )?;
+        Ok(())
+    }
+
+    fn change_request_title_set(&self, repo: &Path, number: u64, title: &str) -> Result<()> {
+        self.gh(repo, &["pr", "edit", &number.to_string(), "--title", title])?;
         Ok(())
     }
 

@@ -145,6 +145,8 @@ pub fn get() -> Box<dyn Vcs> {
 pub struct CommitChange {
     /// The diff the commit made.
     pub diff: String,
+    /// The first line of its message.
+    pub subject: String,
     /// The body of its message: what follows the subject line.
     pub body: String,
 }

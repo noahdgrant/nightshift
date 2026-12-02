@@ -68,6 +68,9 @@ pub enum Ci {
     NeverFinishes,
     /// No check is reported, as before any has started.
     NoneReported,
+    /// A Conventional Commit title check: it fails while the change request's title has no
+    /// `type: ` prefix, and passes once it has.
+    Title,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -153,6 +156,10 @@ pub fn tools(repo: &Repo, fakes: &Fakes) -> String {
         Ci::PendingOnce => first_then_pass(r#"echo '[{"name":"ci","bucket":"pending"}]'; exit 8"#),
         Ci::NeverFinishes => r#"echo '[{"name":"ci","bucket":"pending"}]'; exit 8"#.to_string(),
         Ci::NoneReported => "echo 'no checks reported' >&2; exit 1".to_string(),
+        Ci::Title => format!(
+            r#"case "$(cat "{bin}/pr-title")" in *": "*) {pass};; *) echo '[{{"name":"Conventional Commit title","bucket":"fail"}}]'; exit 1;; esac"#,
+            bin = bin.display()
+        ),
     };
     script(
         &bin,
@@ -170,6 +177,7 @@ labels() {{
   esac
 }}
 [ -x "{bin}/on-$1-$2" ] && "{bin}/on-$1-$2"
+case "$1 $2" in "pr create"|"pr edit") prev=; for a in "$@"; do [ "$prev" = --title ] && printf %s "$a" > "{bin}/pr-title"; prev=$a; done;; esac
 case "$*" in *dependencies/blocked_by*) {blocked_by};; esac
 case "$1 $2" in
 "issue comment") [ "{refuses_comment}" = yes ] && {{ echo "cannot comment" >&2; exit 1; }};;
@@ -179,7 +187,8 @@ case "$1 $2" in
 "pr list") merged_at=null; if [ -e "{bin}/merged" ]; then state=MERGED; merged_at='"2026-11-06T12:00:00Z"'; elif [ -e "{bin}/closed" ]; then state=CLOSED; else state=OPEN; fi
   head=$(cat "{bin}/pr-head" 2>/dev/null || git rev-parse refs/heads/ns/5 2>/dev/null)
   older=; [ -e "{bin}/older-closed" ] && older=',{{"number":3,"url":"https://forge.example/3","state":"CLOSED","headRefOid":"'$head'","mergedAt":null}}'
-  if [ -e "{bin}/opened" ]; then echo '[{{"number":9,"url":"https://forge.example/9","state":"'$state'","headRefOid":"'$head'","mergedAt":'$merged_at'}}'$older']'; else echo '[]'; fi;;
+  title=$(cat "{bin}/pr-title" 2>/dev/null || echo 'Add a thing')
+  if [ -e "{bin}/opened" ]; then echo '[{{"number":9,"url":"https://forge.example/9","title":"'"$title"'","state":"'$state'","headRefOid":"'$head'","mergedAt":'$merged_at'}}'$older']'; else echo '[]'; fi;;
 "pr create") touch "{bin}/opened"; rm -f "{bin}/closed"; echo https://forge.example/9;;
 "pr checks") {checks};;
 "pr merge") touch "{bin}/merged";;
@@ -226,7 +235,7 @@ esac"#,
         ""
     };
     let commit = match fakes.build_commits {
-        BuildCommits::Always => r#"git add -A; git commit -q -m "Add a thing"; "#,
+        BuildCommits::Always => r#"git add -A; git commit -q -m "feat: add a thing"; "#,
         BuildCommits::TwoUntilTold
         | BuildCommits::TwoAlways
         | BuildCommits::TwoWithoutSession
@@ -244,14 +253,14 @@ esac"#,
     };
     let squash = match fakes.build_commits {
         BuildCommits::TwoUntilTold => {
-            r#"git reset -q --soft HEAD~2; git commit -q -m "Add a thing"; "#
+            r#"git reset -q --soft HEAD~2; git commit -q -m "feat: add a thing"; "#
         }
         BuildCommits::TwoResumeFails => "exit 1; ",
         BuildCommits::TwoResumeLimited => "echo 'Claude AI usage limit reached'; exit 1; ",
         _ => "",
     };
     let when_told = match fakes.build_commits {
-        BuildCommits::OnlyWhenTold => r#"git add -A; git commit -q -m "Add a thing"; "#,
+        BuildCommits::OnlyWhenTold => r#"git add -A; git commit -q -m "feat: add a thing"; "#,
         _ => "",
     };
     let crash = if fakes.crash_in_first_check {
@@ -793,7 +802,7 @@ fn ship_publishes_what_the_build_committed_and_opens_one_change_request() {
     assert!(common::git(&origin, &["branch", "--list", "ns/5"]).contains("ns/5"));
     let log = std::fs::read_to_string(repo.path.parent().unwrap().join("bin/gh.log")).unwrap();
     assert_eq!(
-        log.matches("pr create --head ns/5 --title Add a thing")
+        log.matches("pr create --head ns/5 --title feat: add a thing --body")
             .count(),
         1,
         "{log}"
@@ -802,13 +811,69 @@ fn ship_publishes_what_the_build_committed_and_opens_one_change_request() {
     assert!(log.contains("Closes #5"), "{log}");
     assert_eq!(read(&repo, "ship.md"), "https://forge.example/9\n");
     let subject = common::git(&repo.workspace("5"), &["log", "-1", "--format=%s"]);
-    assert_eq!(subject.trim(), "Add a thing");
+    assert_eq!(subject.trim(), "feat: add a thing");
     let commits = common::git(&repo.path, &["rev-list", "--count", "main..ns/5"]);
     assert_eq!(
         commits.trim(),
         "1",
         "the harness commits once and ship adds none"
     );
+}
+
+#[test]
+fn ship_retitles_an_open_change_request_to_the_commit_subject() {
+    let repo = Repo::new();
+    let path = tools(&repo, &Fakes::passing());
+    forge_mark(&repo, "opened", "");
+    forge_mark(&repo, "pr-title", "Add a thing");
+    run(&repo, &path).success();
+    let log = gh_log(&repo);
+    assert_eq!(log.matches("pr create").count(), 0, "{log}");
+    assert_eq!(
+        log.matches("pr edit 9 --title feat: add a thing").count(),
+        1,
+        "{log}"
+    );
+}
+
+#[test]
+fn ship_leaves_the_title_of_an_open_change_request_that_is_the_commit_subject() {
+    let repo = Repo::new();
+    let path = tools(&repo, &Fakes::passing());
+    forge_mark(&repo, "opened", "");
+    forge_mark(&repo, "pr-title", "feat: add a thing");
+    run(&repo, &path).success();
+    let log = gh_log(&repo);
+    assert_eq!(log.matches("--title").count(), 0, "{log}");
+}
+
+#[test]
+fn ship_leaves_the_title_of_a_merged_change_request() {
+    let repo = Repo::new();
+    let path = tools(&repo, &Fakes::passing());
+    forge_mark(&repo, "opened", "");
+    forge_mark(&repo, "merged", "");
+    forge_mark(&repo, "pr-title", "Add a thing");
+    run(&repo, &path);
+    let log = gh_log(&repo);
+    assert_eq!(log.matches("pr edit 9 --title").count(), 0, "{log}");
+}
+
+#[test]
+fn a_title_check_passes_on_the_first_ship_and_spends_no_build_attempt() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        ci: Ci::Title,
+        ..Fakes::passing()
+    };
+    let out = run(&repo, &tools(&repo, &fakes))
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let moves = moves(out);
+    assert!(!moves.contains(&"ship>build".to_string()), "{moves:?}");
+    assert_eq!(moves.last().unwrap(), "clean_up>done", "{moves:?}");
 }
 
 #[test]
@@ -2314,7 +2379,7 @@ fn a_build_that_leaves_two_commits_is_squashed_by_its_own_session_without_an_att
     let commits = common::git(&repo.path, &["rev-list", "--count", "main..ns/5"]);
     assert_eq!(commits.trim(), "1");
     let subject = common::git(&repo.path, &["log", "-1", "--format=%s", "ns/5"]);
-    assert_eq!(subject.trim(), "Add a thing");
+    assert_eq!(subject.trim(), "feat: add a thing");
     let calls =
         std::fs::read_to_string(repo.path.parent().unwrap().join("bin/claude.calls")).unwrap();
     assert!(
