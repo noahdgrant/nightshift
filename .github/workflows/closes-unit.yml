@@ -16,12 +16,12 @@ permissions:
 jobs:
   closes-unit:
     name: Closes a unit
-    # release-please's release change request closes no unit, and it is the only
-    # change request that does not: any other work gets a unit first. It is
-    # known by its branch, which nobody names by accident and which a label,
-    # one click away, would not be. A skipped job counts as passing, so it can
-    # still merge.
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'release-please--branches--')) }}
+    # release-please's release change request and the release workflow's pin
+    # change request close no unit, and they are the only ones that do not: any
+    # other work gets a unit first. They are known by their branches, which
+    # nobody names by accident and which a label, one click away, would not be.
+    # A skipped job counts as passing, so they can still merge.
+    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.event.pull_request.head.ref, 'release-please--branches--') || startsWith(github.event.pull_request.head.ref, 'ns-pin--v'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
