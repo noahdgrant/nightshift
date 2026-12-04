@@ -33,6 +33,34 @@ pub fn verification_line(confirmed: bool, yes: usize, reasons: &[&str]) -> Strin
     )
 }
 
+/// The label of the line that says where a finding's fix belongs: `repository` or `summary`.
+const FIX_IN: &str = "Fix in:";
+
+/// Whether the fix of `finding` belongs only in the build summary: its `Fix in:` line says
+/// `summary`. A finding with no such line, or any other answer, is fixed in the repository, and so
+/// is one at `Fix level:` `code` or `check`, whose fix changes a type, a rule or a test whatever its
+/// `Fix in:` line says.
+pub fn summary_only(finding: &str) -> bool {
+    let says = |label: &str, words: &[&str]| {
+        finding.lines().any(|line| {
+            let line = line.trim_start_matches(|c: char| c.is_whitespace() || "-*`".contains(c));
+            line.strip_prefix(label).is_some_and(|rest| {
+                let rest = rest
+                    .trim_start_matches(|c: char| c.is_whitespace() || "*`".contains(c))
+                    .to_lowercase();
+                words.iter().any(|word| rest.starts_with(word))
+            })
+        })
+    };
+    says(FIX_IN, &["summary"]) && !says("Fix level:", &["code", "check"])
+}
+
+/// The findings in `text`, one session's section or more, that stand: those its verifiers
+/// confirmed, or none checked.
+pub fn standing(text: &str) -> Vec<String> {
+    split(text).into_iter().filter(|f| confirmed(f)).collect()
+}
+
 /// Whether `text` gives an earlier finding the status still open, in bold as the review skill
 /// asks.
 pub fn still_open(text: &str) -> bool {
@@ -189,7 +217,7 @@ fn wall(line: &str) -> bool {
 }
 
 /// The lines of each finding in `lines`. A finding ends in its `Fix level:` line and takes the
-/// `Durable fix:` and `Verification:` lines after it, with the indented lines and the bold-labelled
+/// `Durable fix:`, `Fix in:` and `Verification:` lines after it, with the indented lines and the bold-labelled
 /// bullets that follow on. It starts at the last title before it, so blank lines and paragraphs
 /// inside it are kept; with no title, it starts where the text before it ended.
 fn spans(lines: &[&str]) -> Vec<std::ops::Range<usize>> {
@@ -235,7 +263,9 @@ fn finding_end(lines: &[&str], at: usize) -> usize {
             continue;
         }
         let follows = i == end;
-        let label = labelled(line, "Durable fix:") || labelled(line, VERIFICATION);
+        let label = labelled(line, "Durable fix:")
+            || labelled(line, FIX_IN)
+            || labelled(line, VERIFICATION);
         let indented = line.starts_with([' ', '\t']);
         let bold_bullet = in_list && bulleted(line) && line[2..].trim_start().starts_with("**");
         if label || (follows && (indented || bold_bullet)) {
@@ -482,6 +512,42 @@ VERDICT: FAIL
         let text = "# Review session: Spec\n\nVERDICT: PASS\n\n# Review session: Behavior\n\n\
                     `a.rs:3` wrong\nFix level: code\n\nVERDICT: FAIL\n";
         assert_eq!(split(text), ["`a.rs:3` wrong\nFix level: code"]);
+    }
+
+    #[test]
+    fn a_finding_whose_fix_is_in_the_summary_says_so_however_it_is_written() {
+        for line in [
+            "- Fix in: summary",
+            "- `Fix in:` summary",
+            "**Fix in:** `summary`",
+            "- **Fix in:** Summary, only the `## Defend this`",
+        ] {
+            let finding = format!("- `build.md` wrong\n- Fix level: prose\n{line}");
+            assert!(summary_only(&finding), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_finding_whose_fix_is_in_the_repository_or_unsaid_is_not_summary_only() {
+        assert!(!summary_only(
+            "- `a.rs:3` wrong\n- Fix level: code\n- Fix in: repository"
+        ));
+        assert!(!summary_only("- `a.rs:3` wrong\n- Fix level: code"));
+        assert!(!summary_only(
+            "- `a.rs:3` the summary is wrong\n- Fix level: code"
+        ));
+    }
+
+    #[test]
+    fn a_fix_in_line_after_the_fix_level_is_part_of_the_finding() {
+        let text = "### 1. The defence is wrong\n\n**Fix level:** `prose`\n\n**Fix in:** `summary`\n\n\
+                    - Verification: confirmed (1 of 1 verifiers confirmed it): yes\n\nVERDICT: FAIL\n";
+        assert_eq!(
+            split(text),
+            ["### 1. The defence is wrong\n\n**Fix level:** `prose`\n\n**Fix in:** `summary`\n\n\
+              - Verification: confirmed (1 of 1 verifiers confirmed it): yes"]
+        );
+        assert!(summary_only(&split(text)[0]));
     }
 
     /// Two findings whose text is the same, as two that differ only above a blank line once were.

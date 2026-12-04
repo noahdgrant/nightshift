@@ -35,6 +35,13 @@ pub struct Fakes {
     pub finding: bool,
     /// The verdict line the session `review_fails_in` names ends with.
     pub fails_with: &'static str,
+    /// What the finding's `Fix in:` line says. Empty for no such line.
+    pub fix_in: &'static str,
+    /// How the session that rewrites the build summary behaves: `""` rewrites it, `"edit"` also
+    /// writes a file into the workspace, `"empty"` replies nothing and `"exit"` exits non-zero.
+    pub summary_fix: &'static str,
+    /// The verdict line a session asked again about the rewritten summary ends with.
+    pub recheck: &'static str,
     /// How each verifier of a finding answers, one letter per verifier in the order they run: `n`
     /// does not confirm, `x` ends without an answer, `e` exits non-zero, `w` writes a file into the
     /// workspace and confirms, `c` confirms. Verifiers past its end confirm.
@@ -144,6 +151,9 @@ impl Fakes {
             review_dies_in: "",
             finding: false,
             fails_with: FAIL,
+            fix_in: "",
+            summary_fix: "",
+            recheck: PASS,
             verifiers: "",
             labels: r#"[{"name":"status:ready-for-agent"}]"#,
             labels_follow_edits: true,
@@ -315,9 +325,16 @@ esac"#,
 reviewed="{bin}/reviewed"
 p="$(cat)"
 kind=build
-case "$p" in *"Check one review finding"*) kind=verifier;; *"You diagnose one bug"*) kind=troubleshoot;; *"decide what happens to one unit"*) kind=triage;; *"Find what must be fixed before this change merges"*) kind=review;; *"Run the real thing and record what you saw"*) kind=verify;; *"You grade how one unit went"*) kind=retrospective;; esac
+case "$p" in *"Rewrite the build summary"*) kind=summary;; *"Check the rewritten build summary"*) kind=recheck;; *"Check one review finding"*) kind=verifier;; *"You diagnose one bug"*) kind=troubleshoot;; *"decide what happens to one unit"*) kind=triage;; *"Find what must be fixed before this change merges"*) kind=review;; *"Run the real thing and record what you saw"*) kind=verify;; *"You grade how one unit went"*) kind=retrospective;; esac
 echo "$kind $*" >> "{bin}/claude.calls"
 case "$p" in
+*"Rewrite the build summary"*)
+  n=$(ls "{bin}"/summary.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/summary.prompt.$((n+1))"
+  case "{summary_fix}" in edit) touch stray.txt;; empty) exit 0;; exit) exit 4;; esac
+  echo 'the summary, rewritten';;
+*"Check the rewritten build summary"*)
+  n=$(ls "{bin}"/recheck.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/recheck.prompt.$((n+1))"
+  echo '1. **Fixed**: the summary now says what the diff does.'; echo '{recheck}';;
 *"Check one review finding"*)
   n=$(ls "{bin}"/verifier.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/verifier.prompt.$((n+1))"
   case "$(printf %s '{verifiers}' | cut -c$((n+1)))" in n) printf 'REASON: the code is right\nNOT CONFIRMED\n';; x) echo 'Ran out of ideas.';; e) exit 3;; w) touch stray.txt; printf 'REASON: it is wrong\nCONFIRMED\n';; *) printf 'REASON: it is wrong\nCONFIRMED\n';; esac;;
@@ -361,10 +378,17 @@ exit {exit}"#,
             review_dies_in = fakes.review_dies_in,
             verifiers = fakes.verifiers,
             fails_with = fakes.fails_with,
-            finding = if fakes.finding {
-                r#"printf '\n- thing.txt:1 the thing is wrong\n- Fix level: none\n\n'; "#
-            } else {
-                ""
+            summary_fix = fakes.summary_fix,
+            recheck = fakes.recheck,
+            finding = match (fakes.finding, fakes.fix_in) {
+                (false, _) => String::new(),
+                (true, "") => {
+                    r#"printf '\n- thing.txt:1 the thing is wrong\n- Fix level: none\n\n'; "#
+                        .to_string()
+                }
+                (true, fix_in) => format!(
+                    r#"printf '\n- thing.txt:1 the thing is wrong\n- Fix level: none\n- Fix in: {fix_in}\n\n'; "#
+                ),
             },
             drop = if fakes.first_build_dropped {
                 format!(
@@ -5607,4 +5631,217 @@ fn the_waiting_event_at_a_gate_repeats_the_facts_of_the_move_before_it() {
     for field in ["verdict", "findings", "artifact"] {
         assert_eq!(waiting[field], verify[field], "{field}");
     }
+}
+
+/// How many sessions of `kind` the fake `claude` kept a prompt of.
+fn prompts_of(repo: &Repo, kind: &str) -> usize {
+    (1..)
+        .take_while(|n| {
+            repo.path
+                .parent()
+                .unwrap()
+                .join(format!("bin/{kind}.prompt.{n}"))
+                .exists()
+        })
+        .count()
+}
+
+/// How many sessions of `kind` the fake `claude` was started for.
+fn sessions_of(repo: &Repo, kind: &str) -> usize {
+    std::fs::read_to_string(repo.path.parent().unwrap().join("bin/claude.calls"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.split(' ').next() == Some(kind))
+        .count()
+}
+
+/// A review whose Maintainability session raises one finding whose fix is in the build summary.
+fn summary_finding() -> Fakes {
+    Fakes {
+        fix_in: "summary",
+        ..one_finding("")
+    }
+}
+
+#[test]
+fn a_finding_only_the_summary_must_change_for_is_fixed_without_a_build_attempt_or_a_verify() {
+    let repo = Repo::new();
+    let out = run(&repo, &tools(&repo, &summary_finding()))
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let events = events(out);
+    let review = move_out_of(&events, "review");
+    assert_eq!(review["to"], "ship", "{review}");
+    assert!(review.get("attempt").is_none(), "{review}");
+    assert_eq!(review["verdict"], "PASS");
+    assert_eq!(
+        review["artifact"].as_str().unwrap().rsplit('/').next(),
+        Some("review-2.md")
+    );
+    assert_eq!(
+        review["sessions"],
+        serde_json::json!([
+            {"name": "Behavior", "verdict": "PASS"},
+            {"name": "Requirements and tests", "verdict": "PASS"},
+            {"name": "Maintainability", "verdict": "PASS"},
+        ])
+    );
+    assert_eq!(sessions_of(&repo, "build"), 1);
+    assert_eq!(prompts_of(&repo, "verify"), 1);
+    // The three sessions ran once, and only the one that raised the finding was asked again.
+    assert_eq!(prompts_of(&repo, "review"), 3);
+    assert_eq!(prompts_of(&repo, "summary"), 1);
+    assert_eq!(prompts_of(&repo, "recheck"), 1);
+    assert_eq!(read(&repo, "build.md").trim_end(), "the summary, rewritten");
+    let review_2 = read(&repo, "review-2.md");
+    assert!(
+        review_2.contains(
+            "# Review session: Maintainability\n\n\
+         1. **Fixed**: the summary now says what the diff does.\nVERDICT: PASS\n\nVERDICT: PASS\n"
+        ),
+        "{review_2}"
+    );
+    assert!(read(&repo, "review-1.md").contains("- Fix in: summary"));
+}
+
+#[test]
+fn the_summary_fix_is_shown_the_findings_the_diff_and_the_summary() {
+    let repo = Repo::new();
+    run(&repo, &tools(&repo, &summary_finding())).success();
+    let fix = prompt_of(&repo, "summary", 1);
+    assert!(
+        fix.contains("- thing.txt:1 the thing is wrong\n- Fix level: none\n- Fix in: summary"),
+        "{fix}"
+    );
+    assert!(
+        fix.contains("# The build summary\n\nbuilt the thing"),
+        "{fix}"
+    );
+    assert!(fix.contains("+thing"), "{fix}");
+    let recheck = prompt_of(&repo, "recheck", 1);
+    assert!(
+        recheck.contains("from the Maintainability session"),
+        "{recheck}"
+    );
+    assert!(recheck.contains("- Fix in: summary"), "{recheck}");
+    assert!(
+        recheck.contains("# The build summary\n\nthe summary, rewritten"),
+        "{recheck}"
+    );
+    assert!(recheck.contains("+thing"), "{recheck}");
+}
+
+#[test]
+fn the_run_log_records_the_summary_fix_and_the_sessions_that_checked_it_again() {
+    let repo = Repo::new();
+    run(&repo, &tools(&repo, &summary_finding())).success();
+    let fixes: Vec<_> = run_log(&repo)
+        .into_iter()
+        .filter(|e| e.get("summary_fix").is_some())
+        .map(|e| {
+            serde_json::json!({
+                "unit": e["unit"], "state": e["state"], "round": e["round"],
+                "summary_fix": e["summary_fix"], "rechecked": e["rechecked"],
+            })
+        })
+        .collect();
+    assert_eq!(
+        fixes,
+        [serde_json::json!({
+            "unit": "5", "state": "review", "round": 2,
+            "summary_fix": "rewritten", "rechecked": ["Maintainability"],
+        })]
+    );
+}
+
+#[test]
+fn a_summary_fix_that_changes_the_workspace_makes_the_review_go_wrong() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        summary_fix: "edit",
+        ..summary_finding()
+    };
+    let out = run(&repo, &tools(&repo, &fakes))
+        .failure()
+        .get_output()
+        .stdout
+        .clone();
+    let review = move_out_of(&events(out), "review");
+    assert_eq!(
+        (&review["to"], &review["reason"]),
+        (&"review".into(), &"went_wrong".into()),
+        "{review}"
+    );
+    assert_eq!(prompts_of(&repo, "recheck"), 0);
+    assert_eq!(read(&repo, "build.md").trim_end(), "built the thing");
+    assert_eq!(sessions_of(&repo, "build"), 1);
+}
+
+#[test]
+fn a_summary_fix_that_replies_nothing_or_does_not_finish_makes_the_review_go_wrong_and_keeps_build_md(
+) {
+    for summary_fix in ["empty", "exit"] {
+        let repo = Repo::new();
+        let fakes = Fakes {
+            summary_fix,
+            ..summary_finding()
+        };
+        let out = run(&repo, &tools(&repo, &fakes))
+            .failure()
+            .get_output()
+            .stdout
+            .clone();
+        let review = move_out_of(&events(out), "review");
+        assert_eq!(
+            (&review["to"], &review["reason"]),
+            (&"review".into(), &"went_wrong".into()),
+            "{summary_fix}: {review}"
+        );
+        assert_eq!(prompts_of(&repo, "recheck"), 0, "{summary_fix}");
+        assert_eq!(
+            read(&repo, "build.md").trim_end(),
+            "built the thing",
+            "{summary_fix}"
+        );
+    }
+}
+
+#[test]
+fn a_summary_still_wrong_after_its_rewrite_sends_the_unit_back_to_build() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        recheck: FAIL,
+        ..summary_finding()
+    };
+    let out = run(&repo, &tools(&repo, &fakes))
+        .failure()
+        .get_output()
+        .stdout
+        .clone();
+    let review = move_out_of(&events(out), "review");
+    assert_eq!(
+        (&review["to"], &review["reason"], &review["verdict"]),
+        (&"build".into(), &"failed".into(), &"FAIL".into()),
+        "{review}"
+    );
+    assert_eq!(prompts_of(&repo, "recheck"), 2);
+}
+
+#[test]
+fn a_finding_fixed_in_the_repository_goes_back_to_build_with_no_summary_fix() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        fix_in: "repository",
+        ..one_finding("")
+    };
+    let out = run(&repo, &tools(&repo, &fakes))
+        .failure()
+        .get_output()
+        .stdout
+        .clone();
+    let review = move_out_of(&events(out), "review");
+    assert_eq!(review["to"], "build", "{review}");
+    assert_eq!(prompts_of(&repo, "summary"), 0);
 }

@@ -114,12 +114,28 @@ pub fn focuses(sessions: u32) -> &'static [Focus] {
     }
 }
 
+/// What one session of a review said: its whole section, verdict included.
+#[derive(Clone)]
+struct Section<'a> {
+    focus: &'a Focus,
+    text: String,
+}
+
+/// A session of a failed review whose findings that stand are all fixed only in the build summary,
+/// and those findings.
+struct Raised<'a> {
+    focus: &'a Focus,
+    findings: Vec<String>,
+}
+
 /// The heading that starts a session's section in the kept review.
 pub(super) const SECTION: &str = "# Review session: ";
 
 /// Has the harness review the unit's changes, in one, three or six sessions one after another. They
 /// read the change and change nothing. See [`check::run`] for how a session ends; a review fails
-/// when any session fails, and goes wrong when any session does.
+/// when any session fails, and goes wrong when any session does. When every finding that stands is
+/// fixed only in the build summary (see [`summary_fixable`]), the summary is rewritten and the
+/// sessions that raised the findings judge it again, so the review can still pass.
 pub fn run(ctx: &mut Context) -> Result<Done> {
     let dir = ctx
         .workspace
@@ -164,7 +180,10 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let mut passed = true;
     for (focus, held) in plan {
         if let Some(section) = held {
-            kept.push((focus, section.to_string()));
+            kept.push(Section {
+                focus,
+                text: section.to_string(),
+            });
             continue;
         }
         let earlier = previous
@@ -204,28 +223,136 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         }
         // A review asks for only PASS and FAIL; any other verdict does not let the unit ship.
         passed &= verdict::parse(&found) == Some(Verdict::Pass);
-        kept.push((focus, found));
+        kept.push(Section { focus, text: found });
     }
-    let text = merge(&kept, passed);
+    let done = conclude(&dir, &id, &reviews, &head, &kept, passed)?;
+    let Some(raised) = summary_fixable(&kept).filter(|_| !passed) else {
+        return Ok(done);
+    };
+    // Only the build summary is wrong, so it is rewritten here: no build attempt is spent, and
+    // `verify` and the sessions that passed are not run again on code that has not changed.
+    let summary = summary_rewrite(ctx, &dir, &id, &raised, &build, &diff)?;
+    log.append(&serde_json::json!({
+        "unit": id, "state": "review", "round": round + 1,
+        "summary_fix": "rewritten",
+        "rechecked": raised.iter().map(|r| r.focus.name).collect::<Vec<_>>(),
+    }))?;
+    for raised in &raised {
+        check::run(
+            ctx,
+            State::Review,
+            Place::Review,
+            false,
+            recheck_prompt(raised, &summary, &diff),
+        )?;
+        let again = artifact::read(&dir, &id, "evidence.md")?;
+        if let Some(section) = kept.iter_mut().find(|s| s.focus.name == raised.focus.name) {
+            section.text = again;
+        }
+    }
+    let passed = kept
+        .iter()
+        .all(|s| verdict::parse(&s.text) == Some(Verdict::Pass));
+    conclude(&dir, &id, &reviews, &head, &kept, passed)
+}
+
+/// Keeps the review that merges `kept`, what each session said, as the next round, tells the
+/// build the findings that stand, notes the commit the review saw, and returns how it ended.
+fn conclude(
+    dir: &std::path::Path,
+    id: &str,
+    reviews: &Rounds,
+    head: &str,
+    kept: &[Section],
+    passed: bool,
+) -> Result<Done> {
+    let text = merge(kept, passed);
     // The build is told only the findings that stand; the kept review has them all.
     artifact::write(
-        &dir,
-        &id,
+        dir,
+        id,
         "evidence.md",
         &findings::unconfirmed_removed(&text),
     )?;
     let path = reviews.keep(&text)?;
-    artifact::write(&dir, &id, HEAD_FILE, &head)?;
+    artifact::write(dir, id, HEAD_FILE, head)?;
     Ok(Done {
         outcome: if passed { Outcome::Pass } else { Outcome::Fail },
-        facts: facts(&kept, &text, &path),
+        facts: facts(kept, &text, &path),
     })
+}
+
+/// What the session that rewrites the build summary is told, before the findings, the summary and
+/// the change.
+const SUMMARY_RULES: &str = "# Rewrite the build summary\n\n\
+    A review of this change found the build summary below wrong, and nothing else: the code, the \
+    tests and the docs passed. Rewrite the summary so that each finding below is fixed and every \
+    claim it makes is true to the change. Keep its sections, `## Defend this` and `## Workarounds` \
+    among them, and change only what the findings need. Read the code in the workspace if you need \
+    to, and change no file: a session that changes one makes the review go wrong.\n\n\
+    Your whole reply is the new build summary, in full, and nothing else.";
+
+/// Has a session rewrite the build summary `build` to fix the findings of each session that
+/// `raised` them, keeps its reply as `build.md` and returns it. The session must leave the workspace
+/// as the build left it; when it does not, or it does not finish, the review goes wrong.
+fn summary_rewrite(
+    ctx: &mut Context,
+    dir: &std::path::Path,
+    id: &str,
+    raised: &[Raised],
+    build: &str,
+    diff: &str,
+) -> Result<String> {
+    let found: String = raised
+        .iter()
+        .map(|r| {
+            format!(
+                "## From the {} session\n\n{}\n\n",
+                r.focus.name,
+                r.findings.join("\n\n")
+            )
+        })
+        .collect();
+    let prompt = format!(
+        "{SUMMARY_RULES}\n\n# The findings\n\n{found}# The build summary\n\n{build}\n\n\
+         # The change\n\n{diff}\n"
+    );
+    let reply = check::session_look(ctx, State::Review, Place::Review, false, prompt)?;
+    if !reply.success || reply.text.trim().is_empty() {
+        anyhow::bail!("the harness did not finish rewriting the build summary");
+    }
+    artifact::write(dir, id, "build.md", &reply.text)?;
+    Ok(reply.text)
+}
+
+/// What a session that raised findings against the build summary is told when it is asked again.
+const RECHECK_RULES: &str = "# Check the rewritten build summary\n\n\
+    You reviewed this change and raised the findings below against its build summary. The \
+    summary has been rewritten to fix them, and the change has not. Judge only whether the \
+    summary below is now true to the change, for each finding: give it **Fixed** or **Still \
+    open** and a reason. Read the code in the workspace if you need to, and change nothing. Raise \
+    nothing new. A finding whose defect is in the code, the tests or the docs, and not only in \
+    the summary, is **Still open** however the summary now describes it: a summary that admits a \
+    defect does not fix it.\n\n\
+    Write each finding still open again in full, as you were given it, its `Fix level:` and \
+    `Fix in:` lines included. End with a last line that is exactly `VERDICT: FAIL` when any \
+    finding is still open, and exactly `VERDICT: PASS` when none is.";
+
+/// The prompt that asks the session that `raised` findings whether the rewritten `summary` fixes
+/// them.
+fn recheck_prompt(raised: &Raised, summary: &str, diff: &str) -> String {
+    format!(
+        "{RECHECK_RULES}\n\n# Your findings, from the {} session\n\n{}\n\n\
+         # The build summary\n\n{summary}\n\n# The change\n\n{diff}\n",
+        raised.focus.name,
+        raised.findings.join("\n\n")
+    )
 }
 
 /// The facts of a review: the merged `verdict`, the `findings` of every session that stand added
 /// up, those its verifiers did not confirm as `not_confirmed`, the `artifact` and a `sessions`
 /// entry with the name and verdict of each session.
-fn facts(sessions: &[(&Focus, String)], merged: &str, artifact: &std::path::Path) -> Facts {
+fn facts(sessions: &[Section], merged: &str, artifact: &std::path::Path) -> Facts {
     let each = findings::review(merged);
     let found = each.iter().map(|s| s.findings.len()).sum();
     let mut facts = Facts::check(verdict::parse(merged), found, artifact);
@@ -233,9 +360,9 @@ fn facts(sessions: &[(&Focus, String)], merged: &str, artifact: &std::path::Path
     facts.sessions = Some(
         sessions
             .iter()
-            .map(|(focus, text)| SessionVerdict {
-                name: focus.name.to_string(),
-                verdict: super::reported(verdict::parse(text)),
+            .map(|s| SessionVerdict {
+                name: s.focus.name.to_string(),
+                verdict: super::reported(verdict::parse(&s.text)),
             })
             .collect(),
     );
@@ -372,6 +499,33 @@ fn verified(found: &str, votes: &[Vec<Vote>]) -> String {
     format!("{body}\n\nNo finding of this session was confirmed, so it passes.\n{PASS_LINE}\n")
 }
 
+/// The sessions of a failed review, `kept`, that raised its findings, each with the findings that
+/// stand, when every one of them is fixed only in the build summary. `None` when a session that did
+/// not pass ended in anything but FAIL, holds a finding fixed in the repository, an earlier finding
+/// still open, or no finding at all: the unit goes back to build, as for any failed review.
+fn summary_fixable<'a>(kept: &[Section<'a>]) -> Option<Vec<Raised<'a>>> {
+    let mut raised = Vec::new();
+    for section in kept {
+        match verdict::parse(&section.text) {
+            Some(Verdict::Pass) => continue,
+            Some(Verdict::Fail) => {}
+            _ => return None,
+        }
+        let findings = findings::standing(&section.text);
+        if findings.is_empty()
+            || findings::still_open(&section.text)
+            || !findings.iter().all(|f| findings::summary_only(f))
+        {
+            return None;
+        }
+        raised.push(Raised {
+            focus: section.focus,
+            findings,
+        });
+    }
+    (!raised.is_empty()).then_some(raised)
+}
+
 /// The commit the last review saw, kept with the unit's other notes.
 const HEAD_FILE: &str = "review.head";
 
@@ -399,10 +553,14 @@ fn since_read(
 
 /// The review that merges what each session found: a section for each session, then the verdict
 /// line the CLI reads.
-fn merge(sessions: &[(&Focus, String)], passed: bool) -> String {
+fn merge(sessions: &[Section], passed: bool) -> String {
     let mut text = String::new();
-    for (focus, found) in sessions {
-        text.push_str(&format!("{SECTION}{}\n\n{}\n\n", focus.name, found.trim()));
+    for s in sessions {
+        text.push_str(&format!(
+            "{SECTION}{}\n\n{}\n\n",
+            s.focus.name,
+            s.text.trim()
+        ));
     }
     text.push_str(if passed { PASS_LINE } else { FAIL_LINE });
     text.push('\n');
@@ -600,10 +758,10 @@ mod tests {
     #[test]
     fn a_review_reports_the_merged_verdict_the_findings_and_each_sessions_verdict() {
         let found = "- a.rs:1\n- Fix level: code\n- Durable fix: a type\n\n- b.rs:2\n- Fix level: prose\nVERDICT: FAIL";
-        let kept: Vec<(&Focus, String)> = vec![
-            (&GROUPS[0], found.to_string()),
-            (&GROUPS[1], "fine\nVERDICT: PASS".to_string()),
-            (&GROUPS[2], "fine\nVERDICT: PASS".to_string()),
+        let kept = [
+            said(&GROUPS[0], &[found], ""),
+            said(&GROUPS[1], &["fine\nVERDICT: PASS"], ""),
+            said(&GROUPS[2], &["fine\nVERDICT: PASS"], ""),
         ];
         let text = merge(&kept, false);
         let facts = facts(&kept, &text, std::path::Path::new("/w/.ns/7/review-1.md"));
@@ -629,7 +787,7 @@ mod tests {
 
     #[test]
     fn a_session_that_ends_in_error_has_no_verdict_in_its_entry() {
-        let kept: Vec<(&Focus, String)> = vec![(&GROUPS[0], "broke\nVERDICT: ERROR".to_string())];
+        let kept = [said(&GROUPS[0], &["broke"], "VERDICT: ERROR")];
         let facts = facts(
             &kept,
             "VERDICT: FAIL",
@@ -837,9 +995,18 @@ mod tests {
     fn a_session_that_passed_and_is_not_reached_keeps_its_pass() {
         let last = merge(
             &[
-                (&EACH[0], found("hole\nVERDICT: FAIL\n")),
-                (&EACH[1], found("safe\nVERDICT: PASS\n")),
-                (&EACH[2], found("met\nVERDICT: PASS\n")),
+                Section {
+                    focus: &EACH[0],
+                    text: found("hole\nVERDICT: FAIL\n"),
+                },
+                Section {
+                    focus: &EACH[1],
+                    text: found("safe\nVERDICT: PASS\n"),
+                },
+                Section {
+                    focus: &EACH[2],
+                    text: found("met\nVERDICT: PASS\n"),
+                },
             ],
             false,
         );
@@ -859,7 +1026,13 @@ mod tests {
 
     #[test]
     fn every_session_runs_without_a_diff_since_the_last_review_or_its_section() {
-        let last = merge(&[(&GROUPS[2], found("tidy\nVERDICT: PASS\n"))], true);
+        let last = merge(
+            &[Section {
+                focus: &GROUPS[2],
+                text: found("tidy\nVERDICT: PASS\n"),
+            }],
+            true,
+        );
         assert_eq!(kept(Some(&last), None, &GROUPS[2]), None);
         assert_eq!(kept(None, Some(""), &GROUPS[2]), None);
         assert_eq!(kept(Some(&last), Some(""), &EACH[4]), None);
@@ -946,8 +1119,14 @@ mod tests {
 
     #[test]
     fn the_kept_review_has_a_section_per_session_and_ends_in_the_verdict() {
-        let a = (&GROUPS[0], found("all good\nVERDICT: PASS\n"));
-        let b = (&GROUPS[1], found("bad\nVERDICT: FAIL\n"));
+        let a = Section {
+            focus: &GROUPS[0],
+            text: found("all good\nVERDICT: PASS\n"),
+        };
+        let b = Section {
+            focus: &GROUPS[1],
+            text: found("bad\nVERDICT: FAIL\n"),
+        };
         assert_eq!(
             merge(&[a.clone(), b.clone()], false),
             "# Review session: Behavior\n\nall good\nVERDICT: PASS\n\n\
@@ -963,9 +1142,18 @@ mod tests {
     fn a_session_is_shown_only_its_own_unmet_findings() {
         let text = merge(
             &[
-                (&GROUPS[0], found("hole\nVERDICT: FAIL\n")),
-                (&GROUPS[1], found("fine\nVERDICT: PASS\n")),
-                (&GROUPS[2], found("hm\nVERDICT: INCONCLUSIVE\n")),
+                Section {
+                    focus: &GROUPS[0],
+                    text: found("hole\nVERDICT: FAIL\n"),
+                },
+                Section {
+                    focus: &GROUPS[1],
+                    text: found("fine\nVERDICT: PASS\n"),
+                },
+                Section {
+                    focus: &GROUPS[2],
+                    text: found("hm\nVERDICT: INCONCLUSIVE\n"),
+                },
             ],
             false,
         );
@@ -988,7 +1176,13 @@ mod tests {
     #[test]
     fn a_finding_with_a_fix_level_is_passed_on_whole() {
         let finding = "src/a.rs:3 a path built from a string\nFix level: code\nDurable fix: a `RepoPath` type\nVERDICT: FAIL\n";
-        let text = merge(&[(&GROUPS[0], found(finding))], false);
+        let text = merge(
+            &[Section {
+                focus: &GROUPS[0],
+                text: found(finding),
+            }],
+            false,
+        );
         assert_eq!(
             earlier_findings(&text, &GROUPS[0]).as_deref(),
             Some(finding.trim_end())
@@ -999,8 +1193,14 @@ mod tests {
     fn the_last_section_does_not_take_the_reviews_own_verdict() {
         let text = merge(
             &[
-                (&GROUPS[0], found("hole\nVERDICT: FAIL\n")),
-                (&GROUPS[1], found("fine\nVERDICT: PASS\n")),
+                Section {
+                    focus: &GROUPS[0],
+                    text: found("hole\nVERDICT: FAIL\n"),
+                },
+                Section {
+                    focus: &GROUPS[1],
+                    text: found("fine\nVERDICT: PASS\n"),
+                },
             ],
             false,
         );
@@ -1020,6 +1220,79 @@ mod tests {
         assert_eq!(verdicts_merge(&[Some(Error), Some(Fail)]), Some(Error));
         assert_eq!(verdicts_merge(&[Some(Fail), None]), None);
         assert_eq!(verdicts_merge(&[None]), None);
+    }
+
+    const SUMMARY: &str =
+        "- `build.md` the defence is wrong\n- Fix level: prose\n- Fix in: summary";
+    const CODE: &str = "- `a.rs:3` wrong\n- Fix level: code\n- Fix in: repository";
+
+    /// What the session of `focus` said: `findings`, one after another, then `verdict`.
+    fn said(focus: &'static Focus, findings: &[&str], verdict: &str) -> Section<'static> {
+        Section {
+            focus,
+            text: format!("{}\n\n{verdict}\n", findings.join("\n\n")),
+        }
+    }
+
+    fn fixable(kept: &[Section<'static>]) -> Option<Vec<&'static str>> {
+        summary_fixable(kept).map(|raised| raised.iter().map(|r| r.focus.name).collect())
+    }
+
+    #[test]
+    fn a_review_whose_open_findings_are_all_in_the_summary_names_the_sessions_that_raised_them() {
+        let kept = [
+            said(&GROUPS[0], &["fine"], "VERDICT: PASS"),
+            said(&GROUPS[1], &[SUMMARY], "VERDICT: FAIL"),
+            said(&GROUPS[2], &[SUMMARY, SUMMARY], "VERDICT: FAIL"),
+        ];
+        assert_eq!(
+            fixable(&kept),
+            Some(vec!["Requirements and tests", "Maintainability"])
+        );
+    }
+
+    #[test]
+    fn a_summary_finding_raised_with_one_in_the_repository_goes_to_build() {
+        let same = [said(&GROUPS[2], &[SUMMARY, CODE], "VERDICT: FAIL")];
+        assert_eq!(fixable(&same), None);
+        let apart = [
+            said(&GROUPS[0], &[CODE], "VERDICT: FAIL"),
+            said(&GROUPS[2], &[SUMMARY], "VERDICT: FAIL"),
+        ];
+        assert_eq!(fixable(&apart), None);
+    }
+
+    #[test]
+    fn a_finding_at_fix_level_code_is_never_fixed_in_the_summary() {
+        for level in ["code", "check"] {
+            let finding = format!("- a.rs:3 wrong\n- Fix level: {level}\n- Fix in: summary");
+            let kept = [said(&GROUPS[2], &[&finding], "VERDICT: FAIL")];
+            assert_eq!(fixable(&kept), None, "{level}");
+        }
+    }
+
+    #[test]
+    fn a_finding_its_verifiers_did_not_confirm_does_not_count() {
+        let unconfirmed =
+            format!("{CODE}\n- Verification: not confirmed (0 of 1 verifiers confirmed it): no");
+        let kept = [said(&GROUPS[2], &[SUMMARY, &unconfirmed], "VERDICT: FAIL")];
+        assert_eq!(fixable(&kept), Some(vec!["Maintainability"]));
+    }
+
+    #[test]
+    fn a_review_that_passed_or_has_a_failure_with_no_summary_finding_is_not_fixed_in_the_summary() {
+        let passed = [said(&GROUPS[0], &["fine"], "VERDICT: PASS")];
+        assert_eq!(fixable(&passed), None);
+        let bare = [said(&GROUPS[0], &["bad"], "VERDICT: FAIL")];
+        assert_eq!(fixable(&bare), None);
+        let open = [said(
+            &GROUPS[2],
+            &["1. **Still open**: the leak.", SUMMARY],
+            "VERDICT: FAIL",
+        )];
+        assert_eq!(fixable(&open), None);
+        let inconclusive = [said(&GROUPS[2], &[SUMMARY], "VERDICT: INCONCLUSIVE")];
+        assert_eq!(fixable(&inconclusive), None);
     }
 
     fn vote(confirmed: bool, reason: &str) -> Vote {
@@ -1153,7 +1426,10 @@ mod tests {
              - Verification: not confirmed (0 of 1 verifiers confirmed it): b\n\n\
              No finding of this session was confirmed, so it passes.\nVERDICT: PASS\n"
         );
-        let kept: Vec<(&Focus, String)> = vec![(&GROUPS[0], got)];
+        let kept = [Section {
+            focus: &GROUPS[0],
+            text: got,
+        }];
         let text = merge(&kept, true);
         let facts = facts(&kept, &text, std::path::Path::new("/w/.ns/7/review-1.md"));
         let mut event = serde_json::json!({});
@@ -1167,7 +1443,10 @@ mod tests {
     #[test]
     fn a_review_counts_the_findings_its_verifiers_did_not_confirm_apart() {
         let found = verified(TWO, &[vec![vote(true, "y")], vec![vote(false, "n")]]);
-        let kept: Vec<(&Focus, String)> = vec![(&GROUPS[0], found)];
+        let kept = [Section {
+            focus: &GROUPS[0],
+            text: found,
+        }];
         let text = merge(&kept, false);
         let facts = facts(&kept, &text, std::path::Path::new("/w/.ns/7/review-1.md"));
         let mut event = serde_json::json!({});
@@ -1181,7 +1460,13 @@ mod tests {
     #[test]
     fn the_next_review_is_not_shown_the_findings_its_verifiers_did_not_confirm() {
         let found = verified(TWO, &[vec![vote(true, "y")], vec![vote(false, "n")]]);
-        let text = merge(&[(&GROUPS[0], found)], false);
+        let text = merge(
+            &[Section {
+                focus: &GROUPS[0],
+                text: found,
+            }],
+            false,
+        );
         let earlier = earlier_findings(&text, &GROUPS[0]).unwrap();
         assert!(earlier.contains("`a.rs:3` wrong"), "{earlier}");
         assert!(!earlier.contains("`b.rs:9`"), "{earlier}");
