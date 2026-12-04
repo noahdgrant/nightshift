@@ -8,7 +8,8 @@ use anyhow::{bail, Context, Result};
 use serde_json::Value;
 
 use super::{
-    BranchProtection, BranchRules, ChangeRequest, ChangeState, Checks, Forge, Label, Rerun, Unit,
+    BranchProtection, BranchRules, ChangeRequest, ChangeState, Checks, Comment, Forge, Label,
+    Rerun, Unit,
 };
 use crate::{config, retry};
 
@@ -325,6 +326,38 @@ impl Forge for GitHub {
             &["issue", "edit", &number.to_string(), "--body", body],
         )?;
         Ok(())
+    }
+
+    fn unit_comments_list(&self, repo: &Path, number: u64) -> Result<Vec<Comment>> {
+        let json = self.gh(
+            repo,
+            &[
+                "api",
+                "--paginate",
+                "--slurp",
+                &format!("repos/{{owner}}/{{repo}}/issues/{number}/comments?per_page=100"),
+            ],
+        )?;
+        let pages: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
+        pages
+            .as_array()
+            .filter(|pages| pages.iter().all(Value::is_array))
+            .context("gh printed something that is not a list of pages")?
+            .iter()
+            .flat_map(|page| page.as_array().into_iter().flatten())
+            .map(|c| {
+                Ok(Comment {
+                    author: text(&c["user"]["login"]),
+                    at: c["created_at"]
+                        .as_str()
+                        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                        .context("comment has no time")?
+                        .timestamp(),
+                    body: text(&c["body"]),
+                    from_team: team(&c["author_association"]),
+                })
+            })
+            .collect()
     }
 
     fn unit_comment_add(&self, repo: &Path, number: u64, body: &str) -> Result<()> {
@@ -676,12 +709,17 @@ fn unit_from(v: &Value) -> Result<Unit> {
             .flatten()
             .map(|l| text(&l["name"]))
             .collect(),
-        from_team: matches!(
-            v["author_association"].as_str(),
-            Some("OWNER" | "MEMBER" | "COLLABORATOR")
-        ),
+        from_team: team(&v["author_association"]),
         url: text(&v["html_url"]),
     })
+}
+
+/// Whether an author's association with the repository puts them on its team.
+fn team(association: &Value) -> bool {
+    matches!(
+        association.as_str(),
+        Some("OWNER" | "MEMBER" | "COLLABORATOR")
+    )
 }
 
 fn text(v: &Value) -> String {
@@ -830,6 +868,50 @@ mod tests {
                 from_team: true,
                 url: "https://github.com/o/r/issues/7".into(),
             }
+        );
+    }
+
+    #[test]
+    fn a_units_comments_are_read_across_pages_with_their_author_and_time() {
+        let _spawn = crate::testutil::spawning();
+        let tmp = tempfile::tempdir().unwrap();
+        let gh = fake(
+            tmp.path(),
+            r#"[[{"user":{"login":"ann"},"created_at":"2026-11-05T10:00:00Z","body":"Both runs passed.","author_association":"OWNER"}],
+                [{"user":{"login":"zed"},"created_at":"2026-11-06T09:30:00Z","body":"me too","author_association":"NONE"}]]"#,
+        );
+        let comments = gh.unit_comments_list(tmp.path(), 7).unwrap();
+        assert_eq!(
+            comments,
+            [
+                Comment {
+                    author: "ann".into(),
+                    at: 1_793_872_800,
+                    body: "Both runs passed.".into(),
+                    from_team: true,
+                },
+                Comment {
+                    author: "zed".into(),
+                    at: 1_793_957_400,
+                    body: "me too".into(),
+                    from_team: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_comment_without_a_time_is_an_error() {
+        let _spawn = crate::testutil::spawning();
+        let tmp = tempfile::tempdir().unwrap();
+        let gh = fake(
+            tmp.path(),
+            r#"[[{"user":{"login":"ann"},"body":"b","author_association":"OWNER"}]]"#,
+        );
+        let err = gh.unit_comments_list(tmp.path(), 7).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("comment has no time"),
+            "{err:#}"
         );
     }
 

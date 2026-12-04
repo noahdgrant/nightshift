@@ -14,8 +14,8 @@ use crate::common::Repo;
 use crate::log::{kept, log};
 use crate::run::{
     finished_then, forge_mark, gate_on_heartbeat, lines, manifest_set, open_behind, run, run_args,
-    run_with, stuck_with_person_opened_change_request, tools, BuildCommits, Ci, Fakes, FAIL,
-    OPEN_BLOCKER,
+    run_with, stuck_unproven_then_answered, stuck_with_person_opened_change_request, tools,
+    BuildCommits, Ci, Fakes, FAIL, OPEN_BLOCKER,
 };
 
 /// A line `ns` printed, and the command that printed it.
@@ -69,6 +69,7 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
         "run" | "auto" => match () {
             _ if has("blocked_by") => "blocked_by",
             _ if has("took_over") => "took_over",
+            _ if has("comments_since_stuck") => "comments_since_stuck",
             _ if has("waiting") => "waiting",
             _ if has("not_merged") => "not_merged",
             _ if has("rerun") => "rerun",
@@ -205,6 +206,10 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
     let repo = Repo::new();
     let path = stuck_with_person_opened_change_request(&repo);
     forge_mark(&repo, "merged", "");
+    all.push(run_out("run", run(&repo, &path)));
+    // Resumed after the team answered a unit stuck unproven.
+    let repo = Repo::new();
+    let path = stuck_unproven_then_answered(&repo);
     all.push(run_out("run", run(&repo, &path)));
     // Blocked by an open unit.
     let repo = Repo::new();

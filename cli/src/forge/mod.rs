@@ -52,6 +52,9 @@ pub trait Forge {
     /// Replaces the description of unit `number` with `body`.
     fn unit_body_set(&self, repo: &Path, number: u64, body: &str) -> Result<()>;
 
+    /// Every comment on unit `number`, oldest first.
+    fn unit_comments_list(&self, repo: &Path, number: u64) -> Result<Vec<Comment>>;
+
     /// Adds a comment with `body` to unit `number`.
     fn unit_comment_add(&self, repo: &Path, number: u64, body: &str) -> Result<()>;
 
@@ -136,6 +139,78 @@ pub fn unit_types_get(forge: &dyn Forge, repo: &Path) -> Vec<String> {
     forge.unit_types_list(repo).unwrap_or_default()
 }
 
+/// The unit `number` as the sessions that work on it read it: its body is followed by its
+/// comments from the team, as [`described`] shows them. A forge that cannot give the comments
+/// leaves the body as it is; the failure is noted on stderr.
+pub fn unit_described_get(forge: &dyn Forge, repo: &Path, number: u64) -> Result<Unit> {
+    let mut unit = forge.unit_get(repo, number)?;
+    let comments = unit_comments_get(forge, repo, number);
+    unit.body = described(&unit.body, &unit.url, &comments);
+    Ok(unit)
+}
+
+/// The comments on unit `number`, oldest first. A forge that cannot give them gives none; the
+/// failure is noted on stderr.
+pub fn unit_comments_get(forge: &dyn Forge, repo: &Path, number: u64) -> Vec<Comment> {
+    forge.unit_comments_list(repo, number).unwrap_or_else(|e| {
+        eprintln!("ns: cannot read the comments on unit {number}: {e:#}");
+        Vec::new()
+    })
+}
+
+/// Posts `text` as a comment on unit `number`, after [`DISCLOSURE`]. The only way `ns` comments
+/// on a unit, so [`Comment::by_ns`] can tell its comments from a person's.
+pub fn unit_comment_post(forge: &dyn Forge, repo: &Path, number: u64, text: &str) -> Result<()> {
+    forge.unit_comment_add(repo, number, &format!("{DISCLOSURE}\n\n{text}"))
+}
+
+/// The most characters of comment bodies a unit's sessions are shown. Older comments are left out
+/// first.
+pub const COMMENTS_LIMIT: usize = 20_000;
+
+/// A unit's `body`, then its `comments` from the team, oldest first, each under a heading with its
+/// author and date. A comment `ns` posted itself is marked so. When their bodies come to more than
+/// [`COMMENTS_LIMIT`], the oldest are left out and a line says how many, and where to read them.
+/// Comments from outside the team are left out, as units from outside it are.
+pub fn described(body: &str, url: &str, comments: &[Comment]) -> String {
+    let team: Vec<&Comment> = comments.iter().filter(|c| c.from_team).collect();
+    if team.is_empty() {
+        return body.to_string();
+    }
+    let mut size = 0;
+    let shown = team
+        .iter()
+        .rev()
+        .take_while(|c| {
+            size += c.body.chars().count();
+            size <= COMMENTS_LIMIT
+        })
+        .count();
+    let mut text = format!("{body}\n\n## Comments from the team\n");
+    let cut = team.len() - shown;
+    if cut > 0 {
+        text.push_str(&format!(
+            "\n_Older comments left out: {cut}. Read them at {url}._\n"
+        ));
+    }
+    for c in &team[cut..] {
+        let date = chrono::DateTime::from_timestamp(c.at, 0)
+            .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
+            .unwrap_or_default();
+        let by_ns = if c.by_ns() {
+            ", posted by ns itself"
+        } else {
+            ""
+        };
+        text.push_str(&format!(
+            "\n### {}, {date}{by_ns}\n\n{}\n",
+            c.author,
+            c.body.trim()
+        ));
+    }
+    text
+}
+
 /// Every post `ns` makes on the forge starts with this line.
 pub const DISCLOSURE: &str = "🤖 *Posted by nightshift, an AI agent.*";
 
@@ -178,6 +253,25 @@ pub struct Unit {
     pub from_team: bool,
     /// The unit's address on the forge.
     pub url: String,
+}
+
+/// A comment on a unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Comment {
+    /// The login of the account that posted it.
+    pub author: String,
+    /// When it was posted, in seconds since the epoch.
+    pub at: i64,
+    pub body: String,
+    /// Whether its author is on the repository's team.
+    pub from_team: bool,
+}
+
+impl Comment {
+    /// Whether `ns` posted it: every comment `ns` posts goes through [`unit_comment_post`].
+    pub fn by_ns(&self) -> bool {
+        self.body.starts_with(DISCLOSURE)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -233,6 +327,80 @@ pub fn get() -> Box<dyn Forge> {
 mod tests {
     use super::*;
 
+    fn comment(author: &str, at: i64, body: &str, from_team: bool) -> Comment {
+        Comment {
+            author: author.into(),
+            at,
+            body: body.into(),
+            from_team,
+        }
+    }
+
+    #[test]
+    fn the_teams_comments_follow_the_body_oldest_first_with_author_and_date() {
+        let comments = [
+            comment("ann", 1_793_872_800, "Both runs passed.", true),
+            comment("zed", 1_793_900_000, "me too", false),
+            comment(
+                "ns-bot",
+                1_793_957_400,
+                &format!("{DISCLOSURE}\n\nStuck."),
+                true,
+            ),
+            comment("bob", 1_794_000_000, "Use the second run.", true),
+        ];
+        assert_eq!(
+            described("Make the thing.", "https://f/7", &comments),
+            "Make the thing.\n\n\
+             ## Comments from the team\n\n\
+             ### ann, 2026-11-05 10:00 UTC\n\nBoth runs passed.\n\n\
+             ### ns-bot, 2026-11-06 09:30 UTC, posted by ns itself\n\n\
+             🤖 *Posted by nightshift, an AI agent.*\n\nStuck.\n\n\
+             ### bob, 2026-11-06 21:20 UTC\n\nUse the second run.\n"
+        );
+    }
+
+    #[test]
+    fn a_comment_is_by_ns_when_it_starts_with_the_disclosure() {
+        let ns = comment("ann", 0, &format!("{DISCLOSURE}\n\nStuck."), true);
+        let person = comment("ann", 0, &format!("Quoting ns:\n{DISCLOSURE}"), true);
+        assert_eq!((ns.by_ns(), person.by_ns()), (true, false));
+    }
+
+    #[test]
+    fn a_unit_without_team_comments_is_its_body() {
+        let comments = [comment("zed", 1_793_900_000, "me too", false)];
+        assert_eq!(
+            described("Make the thing.", "u", &comments),
+            "Make the thing."
+        );
+    }
+
+    #[test]
+    fn a_long_thread_loses_its_oldest_comments_first_and_says_so() {
+        let long = "x".repeat(COMMENTS_LIMIT / 2);
+        let comments = [
+            comment("ann", 1_793_872_800, "first", true),
+            comment("ann", 1_793_872_801, "second", true),
+            comment("bob", 1_793_872_802, &long, true),
+            comment("bob", 1_793_872_803, &long, true),
+        ];
+        let text = described("b", "https://f/7", &comments);
+        assert!(
+            text.starts_with(
+                "b\n\n## Comments from the team\n\n\
+                 _Older comments left out: 2. Read them at https://f/7._\n\n\
+                 ### bob, 2026-11-05 10:00 UTC\n\nxxx"
+            ),
+            "{text}"
+        );
+        assert!(
+            !text.contains("first") && !text.contains("second"),
+            "{text}"
+        );
+        assert_eq!(text.matches("### bob").count(), 2, "{text}");
+    }
+
     struct Blockers(Result<Vec<u64>, &'static str>);
 
     struct Types(Result<Vec<String>, &'static str>);
@@ -278,6 +446,9 @@ mod tests {
             unreachable!()
         }
         fn unit_body_set(&self, _: &Path, _: u64, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn unit_comments_list(&self, _: &Path, _: u64) -> Result<Vec<Comment>> {
             unreachable!()
         }
         fn unit_comment_add(&self, _: &Path, _: u64, _: &str) -> Result<()> {
@@ -373,6 +544,9 @@ mod tests {
             unreachable!()
         }
         fn unit_body_set(&self, _: &Path, _: u64, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn unit_comments_list(&self, _: &Path, _: u64) -> Result<Vec<Comment>> {
             unreachable!()
         }
         fn unit_comment_add(&self, _: &Path, _: u64, _: &str) -> Result<()> {

@@ -94,6 +94,10 @@ fn a_unit_triaged_to_build_is_made_ready_and_gets_a_comment_with_the_reason() {
     );
     assert!(!log.contains("issue close"), "{log}");
     let body = comment(&repo);
+    assert!(
+        body.starts_with("🤖 *Posted by nightshift, an AI agent.*\n\n"),
+        "{body}"
+    );
     assert!(body.contains("**build**"), "{body}");
     assert!(body.contains("Clear and small."), "{body}");
 }

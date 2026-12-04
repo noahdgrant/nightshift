@@ -129,7 +129,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         .clone();
     let root = ctx.vcs.root_find(&ctx.from)?;
     let sessions = manifest::review_sessions_read(&root)?;
-    let unit = ctx.forge.unit_get(&dir, ctx.unit)?;
+    let unit = crate::forge::unit_described_get(ctx.forge.as_ref(), &dir, ctx.unit)?;
     let build = artifact::read(&dir, &ctx.unit.to_string(), "build.md")?;
     let base = ctx.vcs.workspace_base_find(&dir)?;
     let diff = ctx.vcs.workspace_diff(&dir, &base)?;
