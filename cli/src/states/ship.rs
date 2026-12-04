@@ -205,7 +205,8 @@ pub enum Refresh {
 
 /// Brings the branch up to date with the base branch, whose newest commit is `tip`, when the
 /// branch lacks it, and runs the repository's checks on the result. Neither `verify` nor `review`
-/// runs again after a clean rebase, for the unit's own change is as it was.
+/// runs again after a clean rebase, for the unit's own change is as it was, and the commit the
+/// last review saw moves to the rebased head.
 fn refresh(ctx: &Context, root: &Path, dir: &Path, id: &str, tip: &str) -> Result<Refresh> {
     if ctx.vcs.workspace_contains(dir, tip)? {
         // A run stopped between the rebase and the move of the recorded base leaves it stale.
@@ -242,6 +243,9 @@ fn refresh(ctx: &Context, root: &Path, dir: &Path, id: &str, tip: &str) -> Resul
         artifact::write(dir, id, "evidence.md", &evidence)?;
         return Ok(Refresh::Failed);
     }
+    // The change is the one the review passed, so a later build that leaves it so is not judged
+    // again for the commits the rebase brought in.
+    super::review::seen_rebased(ctx.vcs.as_ref(), dir, id)?;
     Ok(Refresh::Refreshed)
 }
 

@@ -2,6 +2,7 @@ use std::path::Path;
 
 use anyhow::{bail, Context as _, Result};
 
+use super::review;
 use super::verdict::{self, Verdict};
 use super::{session_run, Context, Done, BUILT_SNAPSHOT};
 use crate::artifact;
@@ -100,6 +101,15 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     artifact::remove(&dir, &id, PROBLEM)?;
     let snapshot = ctx.vcs.workspace_snapshot(&dir)?;
     artifact::write(&dir, &id, BUILT_SNAPSHOT, &snapshot)?;
+    // After `ship` sent the unit back for a reason that was not the code, the code may be what the
+    // last review passed: `verify` and `review` would judge it again for nothing.
+    if let Some(seen) = review::passed_unchanged(ctx, &dir, &id)? {
+        RunLog::open(ctx.vcs.as_ref(), &root)?.append(&serde_json::json!({
+            "unit": id, "state": "build", "skipped": ["verify", "review"],
+            "why": format!("the code is the code the last review passed, at {seen}"),
+        }))?;
+        return Ok(done(Outcome::Unchanged));
+    }
     Ok(done(Outcome::Pass))
 }
 

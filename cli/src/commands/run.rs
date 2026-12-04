@@ -645,6 +645,7 @@ fn walk<D: Into<Done>>(
         let to = match outcome {
             Outcome::Pass => next,
             Outcome::Unmerged => State::CleanUp,
+            Outcome::Unchanged => State::Ship,
             Outcome::Halt => unreachable!("a halted run returns before it moves"),
             Outcome::Unprovable | Outcome::BaseMoved | Outcome::Unresumable => State::Stuck,
             Outcome::Fail | Outcome::Redo | Outcome::Inconclusive | Outcome::ChecksInfra => {
@@ -674,6 +675,7 @@ fn walk<D: Into<Done>>(
                 Outcome::Redo | Outcome::Unresumable => "went_wrong",
                 Outcome::Halt => unreachable!("a halted run returns before it moves"),
                 Outcome::Unmerged => "waiting_for_human",
+                Outcome::Unchanged => "unchanged",
                 Outcome::Pass | Outcome::Fail => "failed",
                 Outcome::Inconclusive | Outcome::Unprovable => "inconclusive",
                 Outcome::BaseMoved => "base_moved",
@@ -689,7 +691,10 @@ fn walk<D: Into<Done>>(
         }
         state = to;
         if gates == Gates::Stop
-            && matches!(outcome, Outcome::Pass | Outcome::Unmerged)
+            && matches!(
+                outcome,
+                Outcome::Pass | Outcome::Unmerged | Outcome::Unchanged
+            )
             && state.next().is_some()
         {
             let mut waiting = json!({ "unit": unit, "waiting": state.to_string() });
@@ -1021,6 +1026,37 @@ mod tests {
                 "unit": "u1", "from": "ship", "to": "clean_up", "to_attempt": 1,
                 "attempt": 1, "reason": "waiting_for_human",
             })
+        );
+    }
+
+    #[test]
+    fn a_build_that_left_the_code_unchanged_stops_at_the_gate_before_ship() {
+        let mut events = Vec::new();
+        let end = walk(
+            "u1",
+            State::Build,
+            Gates::Stop,
+            2,
+            |s, _| match s {
+                State::Build => Outcome::Unchanged,
+                _ => Outcome::Pass,
+            },
+            &mut |e| {
+                events.push(e);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(end, State::Ship);
+        assert_eq!(
+            events[1..],
+            [
+                json!({
+                    "unit": "u1", "from": "build", "to": "ship", "to_attempt": 1,
+                    "attempt": 1, "reason": "unchanged",
+                }),
+                json!({ "unit": "u1", "waiting": "ship" }),
+            ]
         );
     }
 

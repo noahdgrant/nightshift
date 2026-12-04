@@ -2026,6 +2026,121 @@ fn failed_checks_send_the_unit_back_to_build_with_their_names() {
     );
 }
 
+#[test]
+fn a_return_from_ship_that_leaves_the_code_unchanged_goes_straight_back_to_ship() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        ci: Ci::FailsOnce,
+        ..Fakes::passing()
+    };
+    let out = run(&repo, &tools(&repo, &fakes))
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let moves = moves(out.clone());
+    let at = moves.iter().position(|m| m == "ship>build").unwrap();
+    assert_eq!(
+        &moves[at..at + 3],
+        ["ship>build", "build>ship", "ship>clean_up"],
+        "{moves:?}"
+    );
+    assert_eq!(review_prompts(&repo), 3);
+    assert_eq!(verify_prompts(&repo), 1);
+    let printed = lines(&out);
+    let back = printed
+        .iter()
+        .find(|e| e["from"] == "build" && e["to"] == "ship");
+    assert_eq!(back.unwrap()["reason"], "unchanged");
+    let skipped: Vec<_> = run_log(&repo)
+        .into_iter()
+        .filter(|e| e.get("skipped").is_some())
+        .map(|e| serde_json::json!({"state": e["state"], "skipped": e["skipped"]}))
+        .collect();
+    assert_eq!(
+        skipped,
+        [serde_json::json!({"state": "build", "skipped": ["verify", "review"]})]
+    );
+    let why = run_log(&repo)
+        .into_iter()
+        .find_map(|e| e["why"].as_str().map(String::from))
+        .unwrap();
+    assert!(
+        why.starts_with("the code is the code the last review passed, at "),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_return_from_ship_that_changes_the_code_is_verified_and_reviewed_since_the_pass() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        ci: Ci::FailsOnce,
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    let bin = repo.path.parent().unwrap().join("bin");
+    script(
+        &bin,
+        "on-rebuild",
+        r#"echo second > second.txt
+git add -A
+git -c user.name=t -c user.email=t@t commit -q --amend --no-edit"#,
+    );
+    let out = run(&repo, &path).success().get_output().stdout.clone();
+    let moves = moves(out);
+    let at = moves.iter().position(|m| m == "ship>build").unwrap();
+    assert_eq!(
+        &moves[at..at + 4],
+        ["ship>build", "build>verify", "verify>review", "review>ship"],
+        "{moves:?}"
+    );
+    assert!(run_log(&repo).iter().all(|e| e.get("skipped").is_none()));
+    assert_eq!(review_rounds(&repo)[1]["read"], "since_last");
+    let (_, changed) = review_prompt(&repo, 4)
+        .split_once("\n# Changed since the last review\n")
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .expect("the section is there");
+    assert!(changed.contains("second.txt"));
+    assert!(!changed.contains("+++ b/thing.txt"));
+}
+
+#[test]
+fn a_return_from_ship_runs_verify_after_a_doc_change_or_without_a_usable_kept_commit() {
+    for setup in [
+        "echo docs > notes.md; git add -A; git -c user.name=t -c user.email=t@t commit -q --amend --no-edit",
+        "for f in .ns/*/review.head; do echo deadbeefdeadbeefdeadbeefdeadbeefdeadbeef > \"$f\"; done",
+        "rm -f .ns/*/review.head",
+    ] {
+        let repo = Repo::new();
+        let fakes = Fakes {
+            ci: Ci::FailsOnce,
+            ..Fakes::passing()
+        };
+        let path = tools(&repo, &fakes);
+        let bin = repo.path.parent().unwrap().join("bin");
+        script(&bin, "on-rebuild", setup);
+        let out = run(&repo, &path).success().get_output().stdout.clone();
+        let moves = moves(out);
+        let at = moves.iter().position(|m| m == "ship>build").unwrap();
+        assert_eq!(moves[at + 1], "build>verify", "{setup}: {moves:?}");
+        assert!(run_log(&repo).iter().all(|e| e.get("skipped").is_none()));
+    }
+}
+
+fn verify_prompts(repo: &Repo) -> usize {
+    std::fs::read_dir(repo.path.parent().unwrap().join("bin"))
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("verify.prompt.")
+        })
+        .count()
+}
+
 pub fn lines(out: &[u8]) -> Vec<serde_json::Value> {
     String::from_utf8_lossy(out)
         .lines()
@@ -4401,6 +4516,24 @@ fn a_rebase_does_not_run_verify_or_review_again() {
         .unwrap()
         .join("bin/verify.prompt.2")
         .exists());
+    assert_eq!(review_prompts(&repo), 3, "one review of three sessions");
+}
+
+#[test]
+fn a_return_from_ship_after_a_clean_rebase_that_leaves_the_code_unchanged_skips_verify_and_review()
+{
+    let repo = Repo::new();
+    main_published(&repo);
+    let fakes = Fakes {
+        ci: Ci::FailsOnce,
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    base_advanced(&repo, "other.txt", "other");
+    let out = run(&repo, &path).success().get_output().stdout.clone();
+    let moves = moves(out);
+    let at = moves.iter().position(|m| m == "ship>build").unwrap();
+    assert_eq!(moves[at + 1], "build>ship", "{moves:?}");
     assert_eq!(review_prompts(&repo), 3, "one review of three sessions");
 }
 
