@@ -77,6 +77,9 @@ List them apart from the earlier ones. One finding per defect:
   - `prose`: a doc, comment, skill or coding standard, for what only judgement can enforce.
   - `none`: a one-off with no category.
 - `Durable fix:` the type, rule or test by name, on a finding at level `code` or `check`.
+- `Fix in:` `repository` or `summary`: where the fix is made.
+
+A finding is `Fix in:` `summary` only when the code, tests, docs and every other committed file are right and only the build summary is wrong, such as a `## Defend this` the diff contradicts. Its fix rewrites the summary and changes no file. Any finding whose fix changes a committed file, even a doc, is `repository`; so is one at `Fix level:` `code` or `check`, and one you are unsure of. When every finding of a review is `summary`, the unit does not go back to build: the summary is rewritten and the session that raised each finding is asked whether it is now true to the diff.
 
 When a defect is one of a class, the same mistake in several places or one rule broken in several ways, report one finding that names the class and lists every instance found in the change, so that one round finds them all.
 

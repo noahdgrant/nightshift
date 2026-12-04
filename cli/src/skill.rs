@@ -120,6 +120,14 @@ mod tests {
     }
 
     #[test]
+    fn the_review_skill_asks_where_each_fix_belongs_and_how_to_tell() {
+        let text = load(REVIEW).unwrap();
+        assert!(text.contains("- `Fix in:` `repository` or `summary`"));
+        assert!(text.contains("`summary` only when"));
+        assert!(text.contains("`## Defend this`"));
+    }
+
+    #[test]
     fn the_frontmatter_is_left_out() {
         assert_eq!(body("---\nname: x\n---\n\n# X\n\ntext\n"), "# X\n\ntext\n");
         assert_eq!(body("no frontmatter"), "no frontmatter");
