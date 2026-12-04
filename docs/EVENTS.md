@@ -16,7 +16,7 @@ The `squash`, `read`, `notified` and `notify` entries that `ns run` and `ns auto
 
 ## `ns run`
 
-`ns run <unit>` prints one event for each thing it does, in order, as it does it. A reader tells the events apart by the field they have: `blocked_by`, `took_over`, `waiting`, `not_merged`, `stopped`, `session`, `heartbeat`, `from`, or else `state`. `ns auto` prints the events of the units it runs in the same way, among its own.
+`ns run <unit>` prints one event for each thing it does, in order, as it does it. A reader tells the events apart by the field they have: `blocked_by`, `took_over`, `waiting`, `not_merged`, `rerun`, `stopped`, `session`, `heartbeat`, `from`, or else `state`. `ns auto` prints the events of the units it runs in the same way, among its own.
 
 ### `ns run: state`
 
@@ -26,7 +26,7 @@ Printed when a run begins at a state, when it resumes there, and when it finishe
 |---|---|---|
 | `unit` | `string` | The unit's number. |
 | `state` | `string` | The state the run is in: `setup`, `build`, `verify`, `review`, `ship`, `retrospective`, `clean_up` or `done`. |
-| `refresh` | `string` | Only on `done`, for a unit whose change request is open and whose run is not from `ns auto`: `current` when the change request was up to date with the base branch, `refreshed` when `ns` rebased it and ran the checks again. |
+| `refresh` | `string` | Only on `done`, for a unit whose change request is open and whose run is not from `ns auto`: `current` when the change request was up to date with the base branch, `refreshed` when `ns` rebased it and ran the checks again, `rechecked` when it was up to date but CI itself had failed its checks, and they passed when run again. |
 
 ### `ns run: session start`
 
@@ -75,7 +75,7 @@ Printed when a unit moves from one state to another, and also written to the run
 | `to` | `string` | The state the unit moves to: the next one, an earlier one to try again, or `stuck`. |
 | `to_attempt` | `number` | Which attempt of `to` this will be, from 1. Not on the move that sends a finished unit back to `build` after a refresh failed. |
 | `attempt` | `number` | Which attempt of `from` just ended. Only on a move that is not to the next state. |
-| `reason` | `string` | Why the move is not to the next state: `failed`, `went_wrong`, `inconclusive`, `base_moved`, or a sentence when a stuck unit goes back to `build` because nothing changed since the check failed. Only on a move that is not to the next state. |
+| `reason` | `string` | Why the move is not to the next state: `failed`, `went_wrong`, `inconclusive`, `base_moved`, `checks_infra` (CI itself failed the change request's checks: cancelled, timed out or never started, also when run again), or a sentence when a stuck unit goes back to `build` because nothing changed since the check failed. Only on a move that is not to the next state. |
 | `model` | `string or null` | The model the session of `from` used; `null` is the harness's own. Only on a move out of `build`, `verify` or `review`. |
 | `verdict` | `string` | `PASS`, `FAIL` or `INCONCLUSIVE`, as the state judged. Only on a move out of `verify` or `review`, and on the `waiting` event after it. Left out when the evidence has none of these three, for example `ERROR`. |
 | `findings` | `number` | The findings the state counted, summed over review sessions. On every move out of `verify` or `review`, with or without `verdict`. |
@@ -124,6 +124,17 @@ Printed when `ship` does not merge the change request, so a person does: the cha
 | `unit` | `string` | The unit's number. |
 | `state` | `string` | Always `ship`. |
 | `not_merged` | `string` | Why, in a sentence. |
+
+### `ns run: rerun`
+
+Printed when `ship` finds checks on the change request failed and the forge starts running them again, once, before `ship` decides, and again when the rerun has ended. When the forge refuses the rerun or can run none of the failed checks again, only the line with `result` is printed. Also written to the run log.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `string` | The unit's number. |
+| `state` | `string` | Always `ship`. |
+| `rerun` | `array` | The names of the checks that failed and are run again. |
+| `result` | `string` | Only once the rerun has ended: `passed`, `failed` (a check failed for the code, and the unit goes back to `build`), `checks_infra` (every failed check was cancelled, timed out or never started, and `ship` runs again), `unfinished` when the rerun did not finish in time or its checks could not be read, or `not_rerun` when the forge refused the rerun or could run none of the failed checks again, and the first failure stands. |
 
 ### `ns run: stopped`
 

@@ -8,7 +8,7 @@ use anyhow::{bail, Context, Result};
 use serde_json::Value;
 
 use super::{
-    BranchProtection, BranchRules, ChangeRequest, ChangeState, Checks, Forge, Label, Unit,
+    BranchProtection, BranchRules, ChangeRequest, ChangeState, Checks, Forge, Label, Rerun, Unit,
 };
 use crate::{config, retry};
 
@@ -526,42 +526,59 @@ impl Forge for GitHub {
     }
 
     fn change_request_checks_get(&self, repo: &Path, number: u64) -> Result<Checks> {
-        // `gh pr checks` exits non-zero while checks are pending or failing, and prints no
-        // JSON when none are reported.
-        let out = Command::new(&self.program)
-            .args(["pr", "checks", &number.to_string(), "--json", "name,bucket"])
-            .current_dir(repo)
-            .output()
-            .context("cannot run gh")?;
-        let Ok(v) = serde_json::from_slice::<Value>(&out.stdout) else {
-            let said = String::from_utf8_lossy(&out.stderr);
-            return Ok(if said.contains("no checks reported") {
-                Checks::NoneReported
-            } else {
-                Checks::Pending
-            });
+        let checks = match self.checks_read(repo, number)? {
+            Reported::None => return Ok(Checks::NoneReported),
+            Reported::Unreadable => return Ok(Checks::Pending),
+            Reported::Checks(checks) => checks,
         };
-        let checks = v
-            .as_array()
-            .context("gh printed checks that are not a list")?;
-        if checks.is_empty() {
-            return Ok(Checks::NoneReported);
-        }
-        let named = |bucket: &[&str]| -> Vec<String> {
+        let named = |kinds: &[Kind]| -> Vec<String> {
             checks
                 .iter()
-                .filter(|c| bucket.contains(&c["bucket"].as_str().unwrap_or_default()))
+                .filter(|c| kinds.contains(&kind(c)))
                 .map(|c| text(&c["name"]))
                 .collect()
         };
-        let failed = named(&["fail", "cancel"]);
-        Ok(if !failed.is_empty() {
-            Checks::Failed(failed)
-        } else if !named(&["pending"]).is_empty() {
+        // A failed job cannot be run again while its run goes on, so the checks are not judged
+        // before every one has finished.
+        Ok(if !named(&[Kind::Pending]).is_empty() {
             Checks::Pending
+        } else if !named(&[Kind::Failed]).is_empty() {
+            Checks::Failed(named(&[Kind::Failed, Kind::Infra]))
+        } else if !named(&[Kind::Infra]).is_empty() {
+            Checks::Infra(named(&[Kind::Infra]))
         } else {
             Checks::Passed
         })
+    }
+
+    fn change_request_checks_rerun(&self, repo: &Path, number: u64) -> Result<Rerun> {
+        let checks = match self.checks_read(repo, number)? {
+            Reported::None | Reported::Unreadable => return Ok(Rerun::Nothing),
+            Reported::Checks(checks) => checks,
+        };
+        let mut runs: Vec<&str> = Vec::new();
+        for check in &checks {
+            if !matches!(kind(check), Kind::Failed | Kind::Infra) {
+                continue;
+            }
+            // Only a check of GitHub Actions has a run that `gh` can run again.
+            let run = check["link"]
+                .as_str()
+                .and_then(|link| link.split_once("/actions/runs/"))
+                .and_then(|(_, rest)| rest.split('/').next())
+                .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+            if let Some(run) = run.filter(|run| !runs.contains(run)) {
+                runs.push(run);
+            }
+        }
+        if runs.is_empty() {
+            return Ok(Rerun::Nothing);
+        }
+        for run in runs {
+            // Not repeated: a run already running again refuses a second rerun.
+            self.gh_once(repo, &["run", "rerun", run, "--failed"])?;
+        }
+        Ok(Rerun::Started)
     }
 
     fn change_request_merge(&self, repo: &Path, number: u64, head: &str) -> Result<()> {
@@ -578,6 +595,73 @@ impl Forge for GitHub {
             ],
         )?;
         Ok(())
+    }
+}
+
+impl GitHub {
+    /// The checks on change request `number` as `gh pr checks` prints them.
+    fn checks_read(&self, repo: &Path, number: u64) -> Result<Reported> {
+        // `gh pr checks` exits non-zero while checks are pending or failing, and prints no
+        // JSON when none are reported.
+        let out = Command::new(&self.program)
+            .args([
+                "pr",
+                "checks",
+                &number.to_string(),
+                "--json",
+                "name,bucket,state,link",
+            ])
+            .current_dir(repo)
+            .output()
+            .context("cannot run gh")?;
+        let Ok(v) = serde_json::from_slice::<Value>(&out.stdout) else {
+            let said = String::from_utf8_lossy(&out.stderr);
+            return Ok(if said.contains("no checks reported") {
+                Reported::None
+            } else {
+                Reported::Unreadable
+            });
+        };
+        let checks = v
+            .as_array()
+            .context("gh printed checks that are not a list")?;
+        Ok(if checks.is_empty() {
+            Reported::None
+        } else {
+            Reported::Checks(checks.clone())
+        })
+    }
+}
+
+/// What `gh pr checks` printed.
+enum Reported {
+    /// No check is reported.
+    None,
+    /// Something that is not a list of checks, as while they are still being set up.
+    Unreadable,
+    Checks(Vec<Value>),
+}
+
+/// How one check stands.
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Kind {
+    Pending,
+    /// A step of it failed: the code's failure.
+    Failed,
+    /// It was cancelled, timed out or never started: CI's failure, not the code's.
+    Infra,
+    /// It passed or was skipped.
+    Fine,
+}
+
+/// How the check `c` of `gh pr checks` stands. `gh` puts a check that never started among the
+/// pending ones, so its state is read before its bucket.
+fn kind(c: &Value) -> Kind {
+    match (c["state"].as_str(), c["bucket"].as_str()) {
+        (Some("CANCELLED" | "TIMED_OUT" | "STARTUP_FAILURE"), _) => Kind::Infra,
+        (_, Some("fail" | "cancel")) => Kind::Failed,
+        (_, Some("pending")) => Kind::Pending,
+        _ => Kind::Fine,
     }
 }
 
@@ -974,6 +1058,114 @@ mod tests {
             .unwrap_err();
         assert!(format!("{err:#}").contains(DOWN), "{err:#}");
         assert_eq!(calls(tmp.path()), retry::ATTEMPTS as usize);
+    }
+
+    /// The checks `gh pr checks` reports as `checks`, each a name, a bucket and a state.
+    fn checks_of(checks: &[(&str, &str, &str)]) -> Checks {
+        let _spawn = crate::testutil::spawning();
+        let tmp = tempfile::tempdir().unwrap();
+        let json: Vec<Value> = checks
+            .iter()
+            .map(|(name, bucket, state)| serde_json::json!({"name": name, "bucket": bucket, "state": state}))
+            .collect();
+        let gh = fake(tmp.path(), &Value::from(json).to_string());
+        gh.change_request_checks_get(tmp.path(), 9).unwrap()
+    }
+
+    #[test]
+    fn a_check_that_failed_is_the_codes_failure() {
+        assert_eq!(
+            checks_of(&[("lint", "pass", "SUCCESS"), ("test", "fail", "FAILURE")]),
+            Checks::Failed(vec!["test".into()])
+        );
+    }
+
+    #[test]
+    fn checks_cancelled_timed_out_or_never_started_are_cis_failure() {
+        assert_eq!(
+            checks_of(&[
+                ("e2e", "cancel", "CANCELLED"),
+                ("slow", "fail", "TIMED_OUT"),
+                ("boot", "pending", "STARTUP_FAILURE"),
+                ("lint", "pass", "SUCCESS"),
+            ]),
+            Checks::Infra(vec!["e2e".into(), "slow".into(), "boot".into()])
+        );
+    }
+
+    #[test]
+    fn a_failure_of_the_code_beside_one_of_ci_is_the_codes_failure() {
+        assert_eq!(
+            checks_of(&[("e2e", "cancel", "CANCELLED"), ("test", "fail", "FAILURE")]),
+            Checks::Failed(vec!["e2e".into(), "test".into()])
+        );
+    }
+
+    #[test]
+    fn a_failed_check_waits_for_the_checks_still_running() {
+        assert_eq!(
+            checks_of(&[
+                ("test", "fail", "FAILURE"),
+                ("e2e", "pending", "IN_PROGRESS")
+            ]),
+            Checks::Pending
+        );
+    }
+
+    #[test]
+    fn a_rerun_reruns_the_failed_jobs_of_each_run_with_a_failed_check_once() {
+        let _spawn = crate::testutil::spawning();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("gh");
+        let checks = r#"[{"name":"a","bucket":"fail","state":"FAILURE","link":"https://github.com/o/r/actions/runs/11/job/1"},
+{"name":"b","bucket":"cancel","state":"CANCELLED","link":"https://github.com/o/r/actions/runs/11/job/2"},
+{"name":"c","bucket":"pending","state":"STARTUP_FAILURE","link":"https://github.com/o/r/actions/runs/22/job/3"},
+{"name":"d","bucket":"pass","state":"SUCCESS","link":"https://github.com/o/r/actions/runs/33/job/4"},
+{"name":"e","bucket":"fail","state":"ERROR","link":"https://ci.example.com/build/5"}]"#;
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\ncase \"$1\" in\npr) cat <<'EOF'\n{checks}\nEOF\n;;\nesac\n",
+                tmp.path().join("args").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let gh = GitHub::with_program(path);
+        assert_eq!(
+            gh.change_request_checks_rerun(tmp.path(), 9).unwrap(),
+            Rerun::Started
+        );
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("args")).unwrap(),
+            "pr checks 9 --json name,bucket,state,link\nrun rerun 11 --failed\nrun rerun 22 --failed\n"
+        );
+    }
+
+    #[test]
+    fn a_rerun_of_failed_checks_outside_github_actions_reruns_nothing() {
+        let _spawn = crate::testutil::spawning();
+        let tmp = tempfile::tempdir().unwrap();
+        let gh = fake(
+            tmp.path(),
+            r#"[{"name":"e","bucket":"fail","state":"ERROR","link":"https://ci.example.com/build/5"},
+{"name":"f","bucket":"fail","state":"FAILURE","link":"https://github.com/o/r/actions/runs/x1/job/6"}]"#,
+        );
+        assert_eq!(
+            gh.change_request_checks_rerun(tmp.path(), 9).unwrap(),
+            Rerun::Nothing
+        );
+    }
+
+    #[test]
+    fn a_rerun_of_checks_gh_cannot_read_reruns_nothing() {
+        let _spawn = crate::testutil::spawning();
+        let tmp = tempfile::tempdir().unwrap();
+        let gh = fake(tmp.path(), "not json");
+        assert_eq!(
+            gh.change_request_checks_rerun(tmp.path(), 9).unwrap(),
+            Rerun::Nothing
+        );
     }
 
     #[test]

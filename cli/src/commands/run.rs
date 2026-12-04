@@ -471,6 +471,7 @@ fn finished(mut ctx: Context, log: &RunLog, from_auto: bool) -> Result<()> {
             match refresh {
                 Refresh::Current => line["refresh"] = "current".into(),
                 Refresh::Refreshed => line["refresh"] = "refreshed".into(),
+                Refresh::Rechecked => line["refresh"] = "rechecked".into(),
                 Refresh::Failed => return sent_back(&ctx, log, &unit),
             }
         }
@@ -491,13 +492,10 @@ fn open_refresh(
     unit: &str,
 ) -> Result<Option<Refresh>> {
     let wanted = workspace::locate(root, unit)?;
-    let open = matches!(
-        ctx.forge.change_request_get(root, &wanted.branch)?,
-        Some(cr) if cr.state == ChangeState::Open
-    );
-    if !open {
-        return Ok(None);
-    }
+    let number = match ctx.forge.change_request_get(root, &wanted.branch)? {
+        Some(cr) if cr.state == ChangeState::Open => cr.number,
+        _ => return Ok(None),
+    };
     if !wanted.path.exists() {
         bail!(
             "the workspace of unit {unit} is gone: {}",
@@ -507,7 +505,8 @@ fn open_refresh(
     let dir = wanted.path.clone();
     ctx.workspace = Some(wanted);
     let Some(tip) = ship::base_behind(ctx.vcs.as_ref(), log, root, &dir, unit)? else {
-        return Ok(Some(Refresh::Current));
+        // A refresh whose checks CI itself failed left the branch current but the checks failed.
+        return ship::open_recheck(ctx, number).map(Some);
     };
     let refresh = ship::open_refresh(ctx, &tip)?;
     if refresh == Refresh::Refreshed {
@@ -629,7 +628,7 @@ fn walk<D: Into<Done>>(
             Outcome::Unmerged => State::CleanUp,
             Outcome::Halt => unreachable!("a halted run returns before it moves"),
             Outcome::Unprovable | Outcome::BaseMoved | Outcome::Unresumable => State::Stuck,
-            Outcome::Fail | Outcome::Redo | Outcome::Inconclusive => {
+            Outcome::Fail | Outcome::Redo | Outcome::Inconclusive | Outcome::ChecksInfra => {
                 let back = match outcome {
                     Outcome::Fail => state.on_fail(),
                     _ => state,
@@ -658,6 +657,7 @@ fn walk<D: Into<Done>>(
                 Outcome::Pass | Outcome::Unmerged | Outcome::Fail => "failed",
                 Outcome::Inconclusive | Outcome::Unprovable => "inconclusive",
                 Outcome::BaseMoved => "base_moved",
+                Outcome::ChecksInfra => "checks_infra",
             }
             .into();
         }
@@ -1148,5 +1148,40 @@ mod tests {
             ["inconclusive", "inconclusive"]
         );
         assert_eq!(reasons(|| Outcome::Unprovable), ["inconclusive"]);
+    }
+
+    #[test]
+    fn checks_ci_failed_run_ship_again_and_never_send_the_unit_to_build() {
+        let (moves, finished) = moves_with(3, |s, _| match s {
+            State::Ship => Outcome::ChecksInfra,
+            _ => Outcome::Pass,
+        });
+        assert_eq!(
+            moves,
+            [
+                "setup>build",
+                "build>verify",
+                "verify>review",
+                "review>ship",
+                "ship>ship",
+                "ship>ship",
+                "ship>stuck",
+            ]
+        );
+        assert!(!finished);
+        let mut events = Vec::new();
+        let _ = walk(
+            "u1",
+            State::Ship,
+            Gates::Auto,
+            2,
+            |_, _| Outcome::ChecksInfra,
+            &mut |e| {
+                events.push(e);
+                Ok(())
+            },
+        );
+        let reasons: Vec<_> = events.iter().filter_map(|e| e["reason"].as_str()).collect();
+        assert_eq!(reasons, ["checks_infra", "checks_infra"]);
     }
 }

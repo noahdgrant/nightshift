@@ -38,6 +38,7 @@ Start `ns run <unit>` in the background and read the JSON lines it prints:
 - `went_wrong`: the harness session failed, timed out or left the workspace wrong. Read `ns log`, then resume.
 - `inconclusive`: no requirement failed, but a Must could not be proven. `ns status` lists them. Prove them by hand or tell the user; resuming judges the same code again.
 - `base_moved`: the base branch kept moving while the unit tried to merge. Resume with `ns run <unit>` when it has settled.
+- `checks_infra`: CI itself kept failing the change request's checks (cancelled, timed out or never started), not the code. Check the forge's CI status, then resume with `ns run <unit>` once it is healthy.
 
 ## A unit waiting for a person
 

@@ -7,7 +7,7 @@ use serde_json::json;
 use super::Context;
 use crate::artifact;
 use crate::checks;
-use crate::forge::{ChangeState, Checks, DISCLOSURE};
+use crate::forge::{ChangeState, Checks, Rerun, DISCLOSURE};
 use crate::labels;
 use crate::lock;
 use crate::manifest;
@@ -46,8 +46,10 @@ pub struct Options {
 /// the unit goes round again if it moved. The address of the change request is kept as `ship.md`.
 /// The work is already committed: `build` is the only state that commits.
 ///
-/// Failed checks find the build wrong: the evidence names them, ends in a failing verdict, and the
-/// unit goes back to `build`.
+/// Failed checks run again once before `ship` decides. Checks that fail again find the build
+/// wrong: the evidence names them, ends in a failing verdict, and the unit goes back to `build`.
+/// Checks that CI itself failed again, cancelled, timed out or never started, do not: `ship` is
+/// tried again.
 pub fn run(ctx: &mut Context) -> Result<Outcome> {
     let workspace = ctx
         .workspace
@@ -191,6 +193,9 @@ pub enum Refresh {
     Current,
     /// The branch was rebased onto the base branch and the repository's checks passed on it.
     Refreshed,
+    /// The branch already held the base branch's newest commit, and the change request's checks,
+    /// which CI itself had failed, passed when run again.
+    Rechecked,
     /// The rebase conflicted or the checks failed, and the evidence says so: the unit must go
     /// back to `build`.
     Failed,
@@ -274,9 +279,43 @@ pub fn open_refresh(ctx: &Context, tip: &str) -> Result<Refresh> {
         other => return Ok(other),
     }
     let number = publish(ctx, &dir, &branch, &id)?;
-    Ok(match checks_wait(ctx, &dir, number, &id)? {
+    open_checks_wait(ctx, &dir, number, &id, Refresh::Refreshed)
+}
+
+/// Runs again the checks on change request `number` of a unit that is done, already holds the
+/// base branch's newest commit, and whose checks CI itself failed, as a refresh it ran did:
+/// `Current` when they did not end so.
+pub fn open_recheck(ctx: &Context, number: u64) -> Result<Refresh> {
+    let dir = &ctx
+        .workspace
+        .as_ref()
+        .context("a recheck ran before there was a workspace")?
+        .path;
+    if !matches!(
+        ctx.forge.change_request_checks_get(dir, number)?,
+        Checks::Infra(_)
+    ) {
+        return Ok(Refresh::Current);
+    }
+    open_checks_wait(ctx, dir, number, &ctx.unit.to_string(), Refresh::Rechecked)
+}
+
+/// Waits for the checks on change request `number` of a unit that is done: `passed` when they
+/// pass.
+fn open_checks_wait(
+    ctx: &Context,
+    dir: &Path,
+    number: u64,
+    id: &str,
+    passed: Refresh,
+) -> Result<Refresh> {
+    Ok(match checks_wait(ctx, dir, number, id)? {
+        // Not the code's failure, so the unit stays done, and the next run of it looks again.
+        Some(Outcome::ChecksInfra) => {
+            bail!("CI itself failed the checks on the change request; run the unit again later")
+        }
         Some(_) => Refresh::Failed,
-        None => Refresh::Refreshed,
+        None => passed,
     })
 }
 
@@ -345,27 +384,316 @@ fn publish(ctx: &Context, dir: &Path, branch: &str, id: &str) -> Result<u64> {
     Ok(change_request.number)
 }
 
-/// Waits for the checks on change request `number`. `Some` when they failed and the unit must go
-/// back to `build`.
+/// Waits for the checks on change request `number`, running the failed ones again once. `Some`
+/// when they failed: `Fail` when the code failed them and the unit must go back to `build`, and
+/// `ChecksInfra` when CI itself failed them and `ship` is to be tried again. Each rerun and how it
+/// ended is kept in the run log.
 fn checks_wait(ctx: &Context, dir: &Path, number: u64, id: &str) -> Result<Option<Outcome>> {
+    let log = RunLog::open(ctx.vcs.as_ref(), &ctx.vcs.root_find(&ctx.from)?)?;
+    let ended = checks_settle(
+        &ctx.ship,
+        || ctx.forge.change_request_checks_get(dir, number),
+        || ctx.forge.change_request_checks_rerun(dir, number),
+        |mut note| {
+            note["unit"] = id.into();
+            note["state"] = "ship".into();
+            println!("{note}");
+            log.append(&note)
+        },
+    )?;
+    Ok(match ended {
+        Ended::Passed => None,
+        Ended::Failed(names) => {
+            let evidence = format!(
+                "The checks on the change request failed, and again when they ran again: {}. \
+                 Fix them.\n{}\n",
+                names.join(", "),
+                super::verdict::FAIL_LINE
+            );
+            artifact::write(dir, id, "evidence.md", &evidence)?;
+            Some(Outcome::Fail)
+        }
+        // The code is not to blame, so nothing is written for `build`.
+        Ended::Infra(names) => {
+            eprintln!(
+                "ns: CI itself failed the checks on the change request, and again when they ran \
+                 again: {}",
+                names.join(", ")
+            );
+            Some(Outcome::ChecksInfra)
+        }
+    })
+}
+
+/// How the checks on a change request ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Ended {
+    Passed,
+    /// The names of the checks that failed, one of them for the code.
+    Failed(Vec<String>),
+    /// The names of the checks that failed, every one for CI itself.
+    Infra(Vec<String>),
+}
+
+/// Looks at the checks with `get` until they end, and runs the failed ones again with `rerun`
+/// once before it decides: a check that passes when run again did not fail. `note` is given the
+/// rerun once the forge has started it, with the names of the checks it runs again, and then how
+/// it ended: `passed`, `failed`, `checks_infra`, or `unfinished` when the rerun did not finish in
+/// time or its checks could not be read. When the forge refuses the rerun or has nothing to run
+/// again, `note` is given `not_rerun` alone and the first failure stands.
+fn checks_settle(
+    options: &Options,
+    mut get: impl FnMut() -> Result<Checks>,
+    rerun: impl FnOnce() -> Result<Rerun>,
+    mut note: impl FnMut(serde_json::Value) -> Result<()>,
+) -> Result<Ended> {
+    let first = checks_end(options, &mut get, NoneReported::Passes)?;
+    let names = match &first {
+        Ended::Passed => return Ok(first),
+        Ended::Failed(names) | Ended::Infra(names) => names.clone(),
+    };
+    match rerun() {
+        Ok(Rerun::Started) => {}
+        Ok(Rerun::Nothing) => {
+            note(json!({ "rerun": names, "result": "not_rerun" }))?;
+            return Ok(first);
+        }
+        Err(e) => {
+            eprintln!("ns: cannot run the failed checks again: {e:#}");
+            note(json!({ "rerun": names, "result": "not_rerun" }))?;
+            return Ok(first);
+        }
+    }
+    note(json!({ "rerun": names }))?;
+    // The forge gets a moment to start the rerun.
+    std::thread::sleep(options.poll);
+    let again = checks_end(options, &mut get, NoneReported::Waits);
+    let result = match &again {
+        Ok(Ended::Passed) => "passed",
+        Ok(Ended::Failed(_)) => "failed",
+        Ok(Ended::Infra(_)) => "checks_infra",
+        Err(_) => "unfinished",
+    };
+    note(json!({ "rerun": names, "result": result }))?;
+    again
+}
+
+/// What checks that no one reports mean once `[ship] start` has passed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoneReported {
+    /// The repository has no checks, so they passed.
+    Passes,
+    /// A rerun the forge has not reported yet, so they are waited for.
+    Waits,
+}
+
+/// Looks at the checks with `get` until they end or `[ship] timeout` passes.
+fn checks_end(
+    options: &Options,
+    get: &mut impl FnMut() -> Result<Checks>,
+    none_reported: NoneReported,
+) -> Result<Ended> {
     let started = Instant::now();
     loop {
-        match ctx.forge.change_request_checks_get(dir, number)? {
-            Checks::Passed => return Ok(None),
-            Checks::Failed(names) => {
-                let evidence = format!(
-                    "The checks on the change request failed: {}. Fix them.\n{}\n",
-                    names.join(", "),
-                    super::verdict::FAIL_LINE
-                );
-                artifact::write(dir, id, "evidence.md", &evidence)?;
-                return Ok(Some(Outcome::Fail));
+        match get()? {
+            Checks::Passed => return Ok(Ended::Passed),
+            Checks::Failed(names) => return Ok(Ended::Failed(names)),
+            Checks::Infra(names) => return Ok(Ended::Infra(names)),
+            Checks::NoneReported
+                if none_reported == NoneReported::Passes && started.elapsed() >= options.start =>
+            {
+                return Ok(Ended::Passed)
             }
-            Checks::NoneReported if started.elapsed() >= ctx.ship.start => return Ok(None),
-            Checks::NoneReported | Checks::Pending if started.elapsed() >= ctx.ship.timeout => {
+            Checks::NoneReported | Checks::Pending if started.elapsed() >= options.timeout => {
                 bail!("the checks on the change request did not finish in time")
             }
-            Checks::NoneReported | Checks::Pending => std::thread::sleep(ctx.ship.poll),
+            Checks::NoneReported | Checks::Pending => std::thread::sleep(options.poll),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    use serde_json::Value;
+
+    use super::*;
+
+    /// Options that give the checks `start` to be reported and `timeout` to finish.
+    fn waiting(start: u64, timeout: u64) -> Options {
+        Options {
+            merge: false,
+            poll: Duration::ZERO,
+            timeout: Duration::from_secs(timeout),
+            start: Duration::from_secs(start),
+            queue: false,
+            max_base_moves: 0,
+        }
+    }
+
+    /// How checks that the forge reports as `reported`, one answer per look, end under `options`,
+    /// with the reruns asked for and the notes made. A rerun ends as `rerun` says.
+    fn settled_with(
+        options: &Options,
+        reported: Vec<Checks>,
+        rerun: fn() -> Result<Rerun>,
+    ) -> (Result<Ended>, usize, Vec<Value>) {
+        let reported = RefCell::new(VecDeque::from(reported));
+        let reruns = RefCell::new(0);
+        let mut notes = Vec::new();
+        let ended = checks_settle(
+            options,
+            || {
+                Ok(reported
+                    .borrow_mut()
+                    .pop_front()
+                    .expect("looked once too often"))
+            },
+            || {
+                *reruns.borrow_mut() += 1;
+                rerun()
+            },
+            |note| {
+                notes.push(note);
+                Ok(())
+            },
+        );
+        (ended, reruns.into_inner(), notes)
+    }
+
+    /// `settled_with` given an hour for everything, for checks that end.
+    fn settled(reported: Vec<Checks>, rerun: fn() -> Result<Rerun>) -> (Ended, usize, Vec<Value>) {
+        let (ended, reruns, notes) = settled_with(&waiting(3600, 3600), reported, rerun);
+        (ended.unwrap(), reruns, notes)
+    }
+
+    fn names(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn checks_that_pass_are_not_run_again() {
+        let (ended, reruns, notes) =
+            settled(vec![Checks::Pending, Checks::Passed], || Ok(Rerun::Started));
+        assert_eq!(ended, Ended::Passed);
+        assert_eq!(reruns, 0);
+        assert!(notes.is_empty());
+    }
+
+    #[test]
+    fn a_check_that_passes_when_run_again_is_not_a_failure() {
+        let (ended, reruns, notes) = settled(
+            vec![
+                Checks::Failed(names(&["e2e"])),
+                Checks::Pending,
+                Checks::Passed,
+            ],
+            || Ok(Rerun::Started),
+        );
+        assert_eq!(ended, Ended::Passed);
+        assert_eq!(reruns, 1);
+        assert_eq!(
+            notes,
+            [
+                serde_json::json!({ "rerun": ["e2e"] }),
+                serde_json::json!({ "rerun": ["e2e"], "result": "passed" }),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_check_that_fails_twice_is_the_codes_failure() {
+        let (ended, reruns, notes) = settled(
+            vec![
+                Checks::Failed(names(&["test"])),
+                Checks::Failed(names(&["test"])),
+            ],
+            || Ok(Rerun::Started),
+        );
+        assert_eq!(ended, Ended::Failed(names(&["test"])));
+        assert_eq!(reruns, 1);
+        assert_eq!(
+            notes[1],
+            serde_json::json!({ "rerun": ["test"], "result": "failed" })
+        );
+    }
+
+    #[test]
+    fn a_check_ci_broke_twice_is_cis_failure() {
+        let (ended, reruns, notes) = settled(
+            vec![
+                Checks::Infra(names(&["e2e"])),
+                Checks::Infra(names(&["e2e"])),
+            ],
+            || Ok(Rerun::Started),
+        );
+        assert_eq!(ended, Ended::Infra(names(&["e2e"])));
+        assert_eq!(reruns, 1);
+        assert_eq!(
+            notes[1],
+            serde_json::json!({ "rerun": ["e2e"], "result": "checks_infra" })
+        );
+    }
+
+    #[test]
+    fn a_rerun_the_forge_refuses_decides_on_the_first_failure() {
+        let (ended, reruns, notes) = settled(vec![Checks::Infra(names(&["e2e"]))], || {
+            anyhow::bail!("HTTP 403")
+        });
+        assert_eq!(ended, Ended::Infra(names(&["e2e"])));
+        assert_eq!(reruns, 1);
+        assert_eq!(
+            notes,
+            [serde_json::json!({ "rerun": ["e2e"], "result": "not_rerun" })]
+        );
+    }
+
+    #[test]
+    fn failed_checks_the_forge_cannot_run_again_decide_on_the_first_failure() {
+        let (ended, reruns, notes) =
+            settled(vec![Checks::Failed(names(&["e2e"]))], || Ok(Rerun::Nothing));
+        assert_eq!(ended, Ended::Failed(names(&["e2e"])));
+        assert_eq!(reruns, 1);
+        assert_eq!(
+            notes,
+            [serde_json::json!({ "rerun": ["e2e"], "result": "not_rerun" })]
+        );
+    }
+
+    #[test]
+    fn no_checks_reported_after_a_rerun_are_waited_for_not_passed() {
+        let (ended, reruns, _) = settled_with(
+            &waiting(0, 3600),
+            vec![
+                Checks::Failed(names(&["e2e"])),
+                Checks::NoneReported,
+                Checks::Failed(names(&["e2e"])),
+            ],
+            || Ok(Rerun::Started),
+        );
+        assert_eq!(ended.unwrap(), Ended::Failed(names(&["e2e"])));
+        assert_eq!(reruns, 1);
+    }
+
+    #[test]
+    fn a_rerun_that_does_not_finish_in_time_is_logged_unfinished() {
+        let (ended, _, notes) = settled_with(
+            &waiting(0, 0),
+            vec![Checks::Failed(names(&["e2e"])), Checks::Pending],
+            || Ok(Rerun::Started),
+        );
+        assert_eq!(
+            ended.unwrap_err().to_string(),
+            "the checks on the change request did not finish in time"
+        );
+        assert_eq!(
+            notes,
+            [
+                serde_json::json!({ "rerun": ["e2e"] }),
+                serde_json::json!({ "rerun": ["e2e"], "result": "unfinished" }),
+            ]
+        );
     }
 }

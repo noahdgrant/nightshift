@@ -103,6 +103,9 @@ pub trait Forge {
     /// How the checks on change request `number` stand.
     fn change_request_checks_get(&self, repo: &Path, number: u64) -> Result<Checks>;
 
+    /// Runs again the failed checks on change request `number` that the forge can run again.
+    fn change_request_checks_rerun(&self, repo: &Path, number: u64) -> Result<Rerun>;
+
     /// Downloads the files of release `tag` of the repository `source` ("owner/name") whose names
     /// match one of `patterns` into `dir`.
     fn release_download(
@@ -190,6 +193,15 @@ pub struct ChangeRequest {
     pub merged_at: Option<i64>,
 }
 
+/// What asking the forge to run failed checks again did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Rerun {
+    /// The forge runs at least one failed check again.
+    Started,
+    /// No failed check is one the forge can run again, so none runs.
+    Nothing,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Checks {
     /// Some check has not finished.
@@ -197,8 +209,12 @@ pub enum Checks {
     /// No check is reported: none has started yet, or the repository has none.
     NoneReported,
     Passed,
-    /// The names of the checks that failed.
+    /// The names of the checks that failed, when one of them failed for the code: a step of it
+    /// failed.
     Failed(Vec<String>),
+    /// The names of the checks that failed, when every one failed for CI itself: it was
+    /// cancelled, it timed out, or it never started.
+    Infra(Vec<String>),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -305,6 +321,9 @@ mod tests {
         fn change_request_checks_get(&self, _: &Path, _: u64) -> Result<Checks> {
             unreachable!()
         }
+        fn change_request_checks_rerun(&self, _: &Path, _: u64) -> Result<Rerun> {
+            unreachable!()
+        }
         fn release_download(&self, _: &str, _: &str, _: &[&str], _: &Path) -> Result<()> {
             unreachable!()
         }
@@ -395,6 +414,9 @@ mod tests {
             unreachable!()
         }
         fn change_request_checks_get(&self, _: &Path, _: u64) -> Result<Checks> {
+            unreachable!()
+        }
+        fn change_request_checks_rerun(&self, _: &Path, _: u64) -> Result<Rerun> {
             unreachable!()
         }
         fn release_download(&self, _: &str, _: &str, _: &[&str], _: &Path) -> Result<()> {
