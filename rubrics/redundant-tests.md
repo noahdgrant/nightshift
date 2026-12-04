@@ -1,6 +1,6 @@
 ---
 name: redundant-tests
-pass: 0.6
+pass: 0.7
 ---
 
 Judge whether the unit's tests each prove something no other test already proves, at the cheapest kind of test that can prove it. Read the repository's testing guidance first (`docs/CODING_STANDARDS.md`, `.nightshift/coding-standards.md`) and judge against it.

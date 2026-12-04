@@ -1,6 +1,6 @@
 ---
 name: verbosity
-pass: 0.6
+pass: 0.7
 ---
 
 Judge whether the build summary and the comments the change adds are as long as a reviewer needs and no longer.

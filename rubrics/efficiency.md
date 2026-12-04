@@ -1,6 +1,6 @@
 ---
 name: efficiency
-pass: 0.6
+pass: 0.7
 ---
 
 Judge whether the unit's sessions worked towards the result or wasted effort.

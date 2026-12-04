@@ -4700,15 +4700,15 @@ fn a_grade_line_is_kept_in_grades_jsonl_with_every_field() {
 }
 
 #[test]
-fn a_score_below_the_pass_line_is_kept_as_not_passing_and_without_a_model_has_none() {
+fn an_efficiency_of_six_tenths_for_rounds_wasted_on_one_failure_does_not_pass_and_has_no_model() {
     let repo = Repo::new();
     let fakes = Fakes {
-        retro: "line:GRADE: efficiency 0.59 lots of retries",
+        retro: "line:GRADE: efficiency 0.6 every build repeated the cargo-not-on-PATH failure",
         ..Fakes::passing()
     };
     run_merged(&repo, &fakes, &[]).success();
     let kept = grades(&repo);
-    assert_eq!(kept[0]["score"], 0.59);
+    assert_eq!(kept[0]["score"], 0.6);
     assert_eq!(kept[0]["pass"], false);
     assert!(kept[0].get("model").is_none());
 }
