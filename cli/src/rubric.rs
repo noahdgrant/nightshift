@@ -190,7 +190,7 @@ mod tests {
     }
 
     #[test]
-    fn the_default_rubrics_are_the_four_built_in_and_efficiency_passes_at_six_tenths() {
+    fn the_default_rubrics_are_the_four_built_in_and_each_passes_at_seven_tenths() {
         let rubrics = defaults().unwrap();
         let names: Vec<_> = rubrics.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(
@@ -202,7 +202,8 @@ mod tests {
                 "verbosity"
             ]
         );
-        assert_eq!(rubrics[0].pass, 0.6);
+        let passes: Vec<_> = rubrics.iter().map(|r| r.pass).collect();
+        assert_eq!(passes, [0.7, 0.7, 0.7, 0.7]);
         assert!(rubrics[0].body.contains("## Workarounds"));
     }
 
