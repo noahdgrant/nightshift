@@ -1,6 +1,6 @@
 # Events
 
-What `ns run`, `ns auto` and `ns log --json` print on stdout, for a session or a script that reads it. Each event is one JSON object on one line. What `ns` writes to stderr is not described here and is not a contract.
+What `ns run`, `ns auto`, `ns retro` and `ns log --json` print on stdout, for a session or a script that reads it. Each event is one JSON object on one line. What `ns` writes to stderr is not described here and is not a contract.
 
 A test (`cli/tests/cli/events.rs`) runs the commands through the fakes and compares what they print with the tables below. It fails when `ns` prints an event or a field that is not listed, when a listed one is never printed, and when a field has a type that is not listed.
 
@@ -16,7 +16,7 @@ The `squash`, `read`, `notified` and `notify` entries that `ns run` and `ns auto
 
 ## `ns run`
 
-`ns run <unit>` prints one event for each thing it does, in order, as it does it. A reader tells the events apart by the field they have: `blocked_by`, `took_over`, `comments_since_stuck`, `waiting`, `not_merged`, `rerun`, `stopped`, `session`, `heartbeat`, `from`, or else `state`. `ns auto` prints the events of the units it runs in the same way, among its own.
+`ns run <unit>` prints one event for each thing it does, in order, as it does it. A reader tells the events apart by the field they have: `blocked_by`, `took_over`, `merged`, `comments_since_stuck`, `waiting`, `not_merged`, `rerun`, `stopped`, `session`, `heartbeat`, `from`, or else `state`. `ns auto` prints the events of the units it runs in the same way, among its own.
 
 ### `ns run: state`
 
@@ -75,7 +75,7 @@ Printed when a unit moves from one state to another, and also written to the run
 | `to` | `string` | The state the unit moves to: the next one, an earlier one to try again, or `stuck`. |
 | `to_attempt` | `number` | Which attempt of `to` this will be, from 1. Not on the move that sends a finished unit back to `build` after a refresh failed. |
 | `attempt` | `number` | Which attempt of `from` just ended. Only on a move that is not to the next state. |
-| `reason` | `string` | Why the move is not to the next state: `failed`, `went_wrong`, `inconclusive`, `base_moved`, `checks_infra` (CI itself failed the change request's checks: cancelled, timed out or never started, also when run again), or a sentence when a stuck unit goes back to `build` because nothing changed since the check failed. Only on a move that is not to the next state. |
+| `reason` | `string` | Why the move is not to the next state: `failed`, `went_wrong`, `inconclusive`, `base_moved`, `checks_infra` (CI itself failed the change request's checks: cancelled, timed out or never started, also when run again), `waiting_for_human` (`ship` left the change request for a person to merge, so the unit goes to `clean_up` without a retrospective; nothing failed), or a sentence when a stuck unit goes back to `build` because nothing changed since the check failed. Only on a move that is not to the next state. |
 | `model` | `string or null` | The model the session of `from` used; `null` is the harness's own. Only on a move out of `build`, `verify` or `review`. |
 | `verdict` | `string` | `PASS`, `FAIL` or `INCONCLUSIVE`, as the state judged. Only on a move out of `verify` or `review`, and on the `waiting` event after it. Left out when the evidence has none of these three, for example `ERROR`. |
 | `findings` | `number` | The findings the state counted, summed over review sessions. On every move out of `verify` or `review`, with or without `verdict`. |
@@ -105,6 +105,16 @@ Printed when `ns run` finds that a change request for the unit's branch exists, 
 | `unit` | `string` | The unit's number. |
 | `took_over` | `number` | The number of the change request. |
 | `merged_at` | `number` | Only when the change request has merged: when, in seconds since the epoch. |
+
+### `ns run: merged`
+
+Printed when `ns run`, `ns auto` or `ns retro` finds that a person merged the change request `ship` left for them, just before the retrospective grades the unit. Also written to the run log.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `string` | The unit's number. |
+| `merged` | `number` | The number of the change request. |
+| `merged_at` | `number` | When it merged, in seconds since the epoch, when the forge says. |
 
 ### `ns run: comments_since_stuck`
 
@@ -192,6 +202,19 @@ Printed after each unit `ns auto` ran, whether it finished or not.
 | `change_request` | `string or null` | The URL of the unit's change request; `null` when it has none. |
 | `tokens` | `object` | The night's running total after this unit: `input`, `output`, `cache_read` and `cache_write`, kept apart and never summed, over the sessions kept so far in the night, `known` and `unknown` (sessions whose tokens cannot be read, left out of the totals). With no known session the four totals are absent. |
 | `error` | `string or null` | What went wrong; `null` when `ok`. |
+
+## `ns retro`
+
+`ns retro <unit>` prints the events of `ns run` its retrospective prints (`merged`, `session` and `heartbeat`), then the line below. It prints nothing on stdout when it fails.
+
+### `ns retro: retrospective`
+
+The last line: what became of grading the unit.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `string` | The unit's number. |
+| `retrospective` | `string` | `graded` when grades of the unit were kept, `skipped` when the retrospective ran and kept none (it is disabled, or its session failed, timed out or gave no valid grade line; the run log says why), `already_graded` when the unit had grades and nothing ran. |
 
 ## `ns log --json`
 

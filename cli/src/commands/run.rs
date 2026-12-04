@@ -14,9 +14,9 @@ use crate::notify::{self, Facts, Move as Notice, Settings};
 use crate::runlog::{Move, Reason, Resume, RunLog};
 use crate::state::{Outcome, State};
 use crate::states::ship::Refresh;
-use crate::states::{self, clean_up, ship, Context, Done, BUILT_SNAPSHOT};
+use crate::states::{self, clean_up, retrospective, ship, Context, Done, BUILT_SNAPSHOT};
 use crate::transcripts::Transcripts;
-use crate::{auto, config, forge, harness, lock, manifest, os, status, vcs, workspace};
+use crate::{auto, config, forge, harness, lock, manifest, status, vcs, workspace};
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -127,11 +127,7 @@ pub fn run(args: Args) -> Result<()> {
     let queue = manifest::merge_queue_read(&root)?;
     let max_base_moves = manifest::max_base_moves_read(&root)?;
     // Held until the function ends. Taken before anything of the unit's is read or deleted.
-    let _lock = lock::lock_take(
-        &vcs.state_dir_find(&root)?,
-        &format!("unit-{unit}.lock"),
-        &format!("unit {unit} is already being run"),
-    )?;
+    let _lock = lock::unit_lock_take(&vcs.state_dir_find(&root)?, &unit)?;
     Transcripts::open(vcs.as_ref(), &root)?.prune(keep, SystemTime::now());
     let log = RunLog::open(vcs.as_ref(), &root)?;
     // A unit that has begun is not stopped, so that resuming it never hits a blocker.
@@ -148,13 +144,6 @@ pub fn run(args: Args) -> Result<()> {
         log.resume(&unit)?
     };
     let mut ctx = Context {
-        vcs,
-        forge: forge::get(),
-        harness: harness::get(),
-        os: os::get(),
-        from,
-        unit: args.unit,
-        workspace: None,
         ship: ship::Options {
             merge: args.options.merge,
             poll: Duration::from_secs(args.options.ci_poll_seconds),
@@ -168,6 +157,7 @@ pub fn run(args: Args) -> Result<()> {
         model: args.options.model.clone(),
         until: args.until,
         heartbeat: Duration::from_secs(args.options.heartbeat_seconds),
+        ..Context::new(vcs, from, args.unit)
     };
     let planned = match resume {
         Resume::Fresh => State::START,
@@ -486,8 +476,8 @@ fn comments_since_note(
 /// Looks again at a unit whose run is done and prints it as one JSON line. A change request that
 /// is still open and behind its base branch is refreshed first, unless `ns auto` asked: the line
 /// then says whether it was current, refreshed, or sent back to `build`. One that has merged since
-/// is cleaned up after, and the unit's status goes with it. A change request still open changes
-/// nothing else.
+/// is graded, unless it has grades, then cleaned up, and the unit's status goes with it. A change
+/// request still open changes nothing else.
 fn finished(mut ctx: Context, log: &RunLog, from_auto: bool) -> Result<()> {
     let root = ctx.vcs.root_find(&ctx.from)?;
     let unit = ctx.unit.to_string();
@@ -503,6 +493,8 @@ fn finished(mut ctx: Context, log: &RunLog, from_auto: bool) -> Result<()> {
         }
     }
     println!("{line}");
+    // A change request a person merged after `ship` left it is graded before its workspace goes.
+    retrospective::merged_grade(&mut ctx)?;
     if clean_up::merged_clean_up(&mut ctx)? {
         status::unit_status_clear(ctx.forge.as_ref(), &root, ctx.unit)?;
     }
@@ -680,7 +672,8 @@ fn walk<D: Into<Done>>(
             event["reason"] = match outcome {
                 Outcome::Redo | Outcome::Unresumable => "went_wrong",
                 Outcome::Halt => unreachable!("a halted run returns before it moves"),
-                Outcome::Pass | Outcome::Unmerged | Outcome::Fail => "failed",
+                Outcome::Unmerged => "waiting_for_human",
+                Outcome::Pass | Outcome::Fail => "failed",
                 Outcome::Inconclusive | Outcome::Unprovable => "inconclusive",
                 Outcome::BaseMoved => "base_moved",
                 Outcome::ChecksInfra => "checks_infra",
@@ -1002,6 +995,32 @@ mod tests {
         });
         assert!(ok);
         assert_eq!(&moves[4..], ["ship>clean_up", "clean_up>done"]);
+    }
+
+    #[test]
+    fn a_change_request_left_for_a_person_is_logged_as_waiting_for_human_not_failed() {
+        let mut events = Vec::new();
+        let _ = walk(
+            "u1",
+            State::Ship,
+            Gates::Auto,
+            2,
+            |s, _| match s {
+                State::Ship => Outcome::Unmerged,
+                _ => Outcome::Pass,
+            },
+            &mut |e| {
+                events.push(e);
+                Ok(())
+            },
+        );
+        assert_eq!(
+            events[1],
+            json!({
+                "unit": "u1", "from": "ship", "to": "clean_up", "to_attempt": 1,
+                "attempt": 1, "reason": "waiting_for_human",
+            })
+        );
     }
 
     #[test]

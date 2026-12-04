@@ -1,4 +1,5 @@
-//! `docs/EVENTS.md` is the contract of what `ns run`, `ns auto` and `ns log --json` print. These
+//! `docs/EVENTS.md` is the contract of what `ns run`, `ns auto`, `ns retro` and `ns log --json`
+//! print. These
 //! tests drive the commands through the fakes of `run.rs` and `auto.rs`, and fail when the output
 //! and the document disagree in either direction: a line or field the document does not list, or
 //! one it lists that no scenario printed.
@@ -66,9 +67,11 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
         "auto" if has("queue") => "plan",
         "auto" if has("ok") => "unit",
         "auto" if has("stopped") && !has("unit") => "stopped",
-        "run" | "auto" => match () {
+        "retro" if has("retrospective") => "retrospective",
+        "run" | "auto" | "retro" => match () {
             _ if has("blocked_by") => "blocked_by",
             _ if has("took_over") => "took_over",
+            _ if has("merged") => "merged",
             _ if has("comments_since_stuck") => "comments_since_stuck",
             _ if has("waiting") => "waiting",
             _ if has("not_merged") => "not_merged",
@@ -87,6 +90,7 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
     let owner = match (command, name) {
         ("log", _) => "ns log --json",
         ("auto", "plan" | "unit" | "stopped") => "ns auto",
+        ("retro", "retrospective") => "ns retro",
         _ => "ns run",
     };
     Some(format!("{owner}: {name}"))
@@ -246,6 +250,10 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
     let repo = Repo::new();
     let path = finished_then(&repo, "opened");
     all.push(run_out("run", run(&repo, &path)));
+    // A finished unit whose change request a person merged since: it is graded, then cleaned up.
+    let repo = Repo::new();
+    let path = finished_then(&repo, "merged");
+    all.push(run_out("run", run(&repo, &path)));
     let repo = Repo::new();
     let (path, _) = open_behind(&repo, "other.txt");
     all.push(run_out("run", run(&repo, &path)));
@@ -311,6 +319,18 @@ fn until_stop() -> Vec<Seen> {
     auto_seen(&out)
 }
 
+/// `ns retro` on a unit a person merged: graded, then already graded.
+fn retro_scenario() -> Vec<Seen> {
+    let repo = Repo::new();
+    let path = finished_then(&repo, "merged");
+    let mut seen = run_out("retro", run_args(&repo, &path, &["retro", "5"]).success());
+    seen.extend(run_out(
+        "retro",
+        run_args(&repo, &path, &["retro", "5"]).success(),
+    ));
+    seen
+}
+
 /// `ns log --json` on a unit with three sessions.
 fn log_scenario() -> Vec<Seen> {
     let out = log(&kept(), &["5", "--json"]).success();
@@ -324,6 +344,7 @@ fn everything_printed() -> Vec<Seen> {
         let mut all: Vec<Seen> = runs.join().unwrap().into_iter().flatten().collect();
         all.extend(autos.join().unwrap().into_iter().flatten());
         all.extend(log_scenario());
+        all.extend(retro_scenario());
         all
     })
 }
@@ -331,7 +352,7 @@ fn everything_printed() -> Vec<Seen> {
 const DOCUMENT: &str = include_str!("../../../docs/EVENTS.md");
 
 #[test]
-fn the_document_lists_exactly_what_ns_run_ns_auto_and_ns_log_print() {
+fn the_document_lists_exactly_what_ns_run_ns_auto_ns_retro_and_ns_log_print() {
     let seen = everything_printed();
     let problems = problems(DOCUMENT, &seen);
     assert!(problems.is_empty(), "{}", problems.join("\n"));

@@ -134,7 +134,7 @@ fn unit_describe(
             Some(described)
         }
     };
-    let running = lock::lock_holder(&vcs.state_dir_find(root)?, &format!("unit-{id}.lock"));
+    let running = lock::lock_holder(&vcs.state_dir_find(root)?, &lock::unit_lock_name(&id));
     let label = unit
         .labels
         .iter()

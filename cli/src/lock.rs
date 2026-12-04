@@ -29,6 +29,20 @@ pub fn lock_take(dir: &Path, name: &str, busy: &str) -> Result<Lock> {
     lock_open(dir, name, Some(busy))
 }
 
+/// The name of the lock held while a unit is worked on, by `ns run` or `ns retro`.
+pub fn unit_lock_name(unit: &str) -> String {
+    format!("unit-{unit}.lock")
+}
+
+/// Takes the lock held while `unit` is worked on, or fails at once when another process holds it.
+pub fn unit_lock_take(dir: &Path, unit: &str) -> Result<Lock> {
+    lock_take(
+        dir,
+        &unit_lock_name(unit),
+        &format!("unit {unit} is already being run"),
+    )
+}
+
 /// Takes the lock called `name` in `dir`, waiting for as long as another process holds it.
 pub fn lock_wait(dir: &Path, name: &str) -> Result<Lock> {
     lock_open(dir, name, None)
