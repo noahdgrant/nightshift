@@ -551,6 +551,41 @@ fn since_read(
     Ok(ctx.vcs.workspace_diff(dir, seen).ok())
 }
 
+/// The commit the last review saw, when that review passed and the code at the head is still the
+/// code it passed: the diff from that commit reaches no review area. `None` when the last review
+/// did not pass, when no review or no commit was kept, and when the diff cannot be made.
+pub(crate) fn passed_unchanged(
+    ctx: &Context,
+    dir: &std::path::Path,
+    id: &str,
+) -> Result<Option<String>> {
+    let last = Rounds::new(dir, id, "review").last();
+    if last.as_deref().and_then(verdict::parse) != Some(Verdict::Pass) {
+        return Ok(None);
+    }
+    let Ok(seen) = artifact::read(dir, id, HEAD_FILE) else {
+        return Ok(None);
+    };
+    let seen = seen.trim();
+    let Ok(diff) = ctx.vcs.workspace_diff(dir, seen) else {
+        return Ok(None);
+    };
+    Ok((!AREAS.iter().any(|&area| reaches(&diff, area))).then(|| seen.to_string()))
+}
+
+/// Moves the commit the last review saw to the head of `dir`, after a clean rebase that left the
+/// unit's own change as the review saw it. Nothing when no review kept a commit.
+pub(crate) fn seen_rebased(
+    vcs: &dyn crate::vcs::Vcs,
+    dir: &std::path::Path,
+    id: &str,
+) -> Result<()> {
+    if artifact::read(dir, id, HEAD_FILE).is_ok() {
+        artifact::write(dir, id, HEAD_FILE, &vcs.workspace_head_find(dir)?)?;
+    }
+    Ok(())
+}
+
 /// The review that merges what each session found: a section for each session, then the verdict
 /// line the CLI reads.
 fn merge(sessions: &[Section], passed: bool) -> String {
