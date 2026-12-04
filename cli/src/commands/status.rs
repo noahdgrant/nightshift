@@ -114,7 +114,9 @@ fn unit_describe(
             if checks == ChecksRead::Read && cr.state == ChangeState::Open {
                 described["checks"] = match forge.change_request_checks_get(root, cr.number)? {
                     Checks::Passed => json!({ "state": "passing" }),
-                    Checks::Failed(names) => json!({ "state": "failing", "failing": names }),
+                    Checks::Failed(names) | Checks::Infra(names) => {
+                        json!({ "state": "failing", "failing": names })
+                    }
                     // No check reported yet on an open request: none has started, so it is not
                     // passing.
                     Checks::Pending | Checks::NoneReported => json!({ "state": "pending" }),

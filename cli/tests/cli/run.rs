@@ -61,8 +61,16 @@ pub struct Fakes {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Ci {
     Passes,
-    /// The first look at the checks finds one failed; later looks find them passed.
+    /// The checks fail for the code, and again when `ship` runs them again; once the unit is
+    /// built again they pass.
     FailsOnce,
+    /// The checks fail for the code once and pass when `ship` runs them again.
+    FlakyOnce,
+    /// CI itself fails the checks every time: they are cancelled.
+    Cancelled,
+    /// CI itself fails the checks for three looks, the first of a recheck and both of its rerun's
+    /// first failure, and they pass when run again.
+    CancelledOnce,
     /// The first look finds them pending; later looks find them passed.
     PendingOnce,
     NeverFinishes,
@@ -150,9 +158,24 @@ pub fn tools(repo: &Repo, fakes: &Fakes) -> String {
             bin = bin.display()
         )
     };
+    // A failed check of GitHub Actions, which `ship` runs again with `gh run rerun 7 --failed`.
+    let lint_fails = r#"echo '[{"name":"lint","bucket":"fail","state":"FAILURE","link":"https://github.com/o/r/actions/runs/7/job/1"}]'; exit 1"#;
+    // Fails the first `looks` looks at the checks since these tools were made, then passes.
+    // Running the checks again looks at them once to find their runs.
+    let _ = std::fs::remove_file(bin.join("ci-looks"));
+    let cancelled = r#"echo '[{"name":"e2e","bucket":"cancel","state":"CANCELLED","link":"https://github.com/o/r/actions/runs/7/job/2"}]'; exit 1"#;
+    let fails_for = |looks: u32, failed: &str| {
+        format!(
+            r#"echo x >> "{bin}/ci-looks"; if [ $(wc -l < "{bin}/ci-looks") -le {looks} ]; then {failed}; else {pass}; fi"#,
+            bin = bin.display()
+        )
+    };
     let checks = match fakes.ci {
         Ci::Passes => pass.to_string(),
-        Ci::FailsOnce => first_then_pass(r#"echo '[{"name":"lint","bucket":"fail"}]'; exit 1"#),
+        Ci::FailsOnce => fails_for(3, lint_fails),
+        Ci::FlakyOnce => fails_for(2, lint_fails),
+        Ci::Cancelled => cancelled.to_string(),
+        Ci::CancelledOnce => fails_for(3, cancelled),
         Ci::PendingOnce => first_then_pass(r#"echo '[{"name":"ci","bucket":"pending"}]'; exit 8"#),
         Ci::NeverFinishes => r#"echo '[{"name":"ci","bucket":"pending"}]'; exit 8"#.to_string(),
         Ci::NoneReported => "echo 'no checks reported' >&2; exit 1".to_string(),
@@ -1825,6 +1848,62 @@ fn checks_not_yet_reported_are_waited_for() {
     let moves = moves(out);
     assert_eq!(&moves[moves.len() - 2..], ["ship>ship", "ship>stuck"]);
     assert!(!gh_log(&repo).contains("pr merge"));
+}
+
+#[test]
+fn a_check_that_passes_when_run_again_does_not_send_the_unit_to_build() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        ci: Ci::FlakyOnce,
+        ..Fakes::passing()
+    };
+    let out = run(&repo, &tools(&repo, &fakes))
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let moves = moves(out);
+    assert!(!moves.contains(&"ship>build".to_string()), "{moves:?}");
+    assert_eq!(moves.last().unwrap(), "clean_up>done");
+    assert_eq!(gh_log(&repo).matches("run rerun 7 --failed").count(), 1);
+    let reruns: Vec<_> = run_log(&repo)
+        .into_iter()
+        .filter(|e| e.get("rerun").is_some())
+        .collect();
+    assert_eq!(
+        reruns,
+        [
+            serde_json::json!({"unit": "5", "state": "ship", "rerun": ["lint"], "at": reruns[0]["at"]}),
+            serde_json::json!({"unit": "5", "state": "ship", "rerun": ["lint"], "result": "passed", "at": reruns[1]["at"]}),
+        ]
+    );
+}
+
+#[test]
+fn checks_ci_itself_keeps_failing_keep_the_unit_in_ship_and_never_send_it_to_build() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        ci: Ci::Cancelled,
+        ..Fakes::passing()
+    };
+    let out = run(&repo, &tools(&repo, &fakes))
+        .failure()
+        .get_output()
+        .stdout
+        .clone();
+    let moves: Vec<_> = moves(out).into_iter().filter(|m| m.contains('>')).collect();
+    assert!(!moves.contains(&"ship>build".to_string()), "{moves:?}");
+    // Two attempts a state, each with its own rerun.
+    assert_eq!(
+        &moves[moves.len() - 3..],
+        ["review>ship", "ship>ship", "ship>stuck"]
+    );
+    let log = run_log(&repo);
+    let last = log.iter().rfind(|e| e.get("to").is_some()).unwrap();
+    assert_eq!(last["reason"], "checks_infra");
+    let results: Vec<_> = log.iter().filter_map(|e| e["result"].as_str()).collect();
+    assert_eq!(results, ["checks_infra"; 2]);
+    assert_eq!(gh_log(&repo).matches("run rerun 7 --failed").count(), 2);
 }
 
 #[test]
@@ -4153,7 +4232,9 @@ fn a_done_unit_whose_change_request_is_current_prints_so_and_runs_nothing() {
     );
     assert_eq!(check_runs(&repo), 1);
     assert_eq!(git(&origin(&repo), &["rev-parse", "ns/5"]), pushed);
-    assert_eq!(pr_checks_looks(&repo), looks);
+    // One look, to find whether CI itself failed the checks; they passed, so nothing runs again.
+    assert_eq!(pr_checks_looks(&repo), looks + 1);
+    assert!(!gh_log(&repo).contains("run rerun"));
 }
 
 #[test]
@@ -4170,7 +4251,8 @@ fn a_second_run_against_the_same_base_tip_does_nothing() {
     let out = run_stdout(&repo, &path);
     assert_eq!(out[0]["refresh"], "current");
     assert_eq!(check_runs(&repo), 2);
-    assert_eq!(pr_checks_looks(&repo), looks);
+    // One look, to find whether CI itself failed the checks.
+    assert_eq!(pr_checks_looks(&repo), looks + 1);
 }
 
 #[test]
@@ -4311,9 +4393,42 @@ fn a_refresh_whose_change_request_checks_fail_puts_the_unit_back_at_build() {
         ..Fakes::passing()
     };
     let out = run_stdout(&repo, &tools(&repo, &failing));
-    assert_eq!(out[0]["to"], "build");
-    let evidence = out[0]["evidence"].as_str().unwrap();
+    // The failed checks ran again first, and failed again.
+    assert_eq!(out[1]["result"], "failed", "{out:?}");
+    assert_eq!(out[2]["to"], "build", "{out:?}");
+    let evidence = out[2]["evidence"].as_str().unwrap();
     assert!(evidence.contains("lint"), "{evidence}");
+}
+
+#[test]
+fn a_refresh_whose_change_request_checks_ci_fails_leaves_the_unit_done() {
+    let repo = Repo::new();
+    let (_, _) = open_behind(&repo, "other.txt");
+    let cancelled = Fakes {
+        ci: Ci::Cancelled,
+        ..Fakes::passing()
+    };
+    let out = run(&repo, &tools(&repo, &cancelled)).failure();
+    let err = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(err.contains("CI itself failed"), "{err}");
+    let last = run_log(&repo).into_iter().rfind(|e| e.get("to").is_some());
+    assert_eq!(last.unwrap()["to"], "done");
+    // The branch is current, but the next run runs the checks CI failed again.
+    let again = Fakes {
+        ci: Ci::CancelledOnce,
+        ..Fakes::passing()
+    };
+    let reruns = gh_log(&repo).matches("run rerun 7 --failed").count();
+    let out = run_stdout(&repo, &tools(&repo, &again));
+    assert_eq!(
+        out.last().unwrap(),
+        &serde_json::json!({"unit": "5", "state": "done", "refresh": "rechecked"})
+    );
+    assert_eq!(out[1]["result"], "passed", "{out:?}");
+    assert_eq!(
+        gh_log(&repo).matches("run rerun 7 --failed").count(),
+        reruns + 1
+    );
 }
 
 #[test]

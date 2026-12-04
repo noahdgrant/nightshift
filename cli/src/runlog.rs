@@ -53,6 +53,9 @@ pub enum Reason {
     Inconclusive,
     /// The base branch moved more often than the unit could keep up with.
     BaseMoved,
+    /// CI itself failed the change request's checks: they were cancelled, timed out or never
+    /// started, also when run again.
+    ChecksInfra,
 }
 
 impl Reason {
@@ -67,6 +70,9 @@ impl Reason {
             Reason::BaseMoved => {
                 "the base branch moved more often than the unit could keep up with"
             }
+            Reason::ChecksInfra => {
+                "CI itself kept failing the change request's checks: cancelled, timed out or never started"
+            }
         }
     }
 
@@ -77,6 +83,7 @@ impl Reason {
             Reason::WentWrong => "went_wrong",
             Reason::Inconclusive => "inconclusive",
             Reason::BaseMoved => "base_moved",
+            Reason::ChecksInfra => "checks_infra",
         }
     }
 
@@ -86,6 +93,7 @@ impl Reason {
             "went_wrong" => Some(Reason::WentWrong),
             "inconclusive" => Some(Reason::Inconclusive),
             "base_moved" => Some(Reason::BaseMoved),
+            "checks_infra" => Some(Reason::ChecksInfra),
             _ => None,
         }
     }
@@ -309,7 +317,8 @@ mod tests {
 {"unit":"7","from":"verify","to":"stuck","reason":"odd"}
 {"unit":"8","from":"build","to":"verify"}
 {"unit":"9","from":"verify","to":"stuck","reason":"inconclusive"}
-{"unit":"10","from":"ship","to":"stuck","reason":"base_moved"}"#,
+{"unit":"10","from":"ship","to":"stuck","reason":"base_moved"}
+{"unit":"11","from":"ship","to":"stuck","reason":"checks_infra"}"#,
         );
         let reason = |unit| log.last_move(unit).unwrap().unwrap().reason;
         assert_eq!(reason("5"), Some(Reason::WentWrong));
@@ -318,6 +327,7 @@ mod tests {
         assert_eq!(reason("8"), None);
         assert_eq!(reason("9"), Some(Reason::Inconclusive));
         assert_eq!(reason("10"), Some(Reason::BaseMoved));
+        assert_eq!(reason("11"), Some(Reason::ChecksInfra));
     }
 
     #[test]
@@ -351,7 +361,12 @@ mod tests {
             Reason::BaseMoved.describe(),
             "the base branch moved more often than the unit could keep up with"
         );
-        for r in [Reason::Failed, Reason::WentWrong, Reason::Inconclusive] {
+        for r in [
+            Reason::Failed,
+            Reason::WentWrong,
+            Reason::Inconclusive,
+            Reason::ChecksInfra,
+        ] {
             assert!(!r.describe().is_empty());
         }
     }

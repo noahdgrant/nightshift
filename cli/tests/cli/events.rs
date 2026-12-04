@@ -14,7 +14,7 @@ use crate::common::Repo;
 use crate::log::{kept, log};
 use crate::run::{
     finished_then, forge_mark, gate_on_heartbeat, lines, manifest_set, open_behind, run, run_args,
-    run_with, stuck_with_person_opened_change_request, tools, BuildCommits, Fakes, FAIL,
+    run_with, stuck_with_person_opened_change_request, tools, BuildCommits, Ci, Fakes, FAIL,
     OPEN_BLOCKER,
 };
 
@@ -71,6 +71,7 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
             _ if has("took_over") => "took_over",
             _ if has("waiting") => "waiting",
             _ if has("not_merged") => "not_merged",
+            _ if has("rerun") => "rerun",
             _ if has("stopped") => return Some("ns run: stopped".to_string()),
             _ if line["session"] == "start" => "session start",
             _ if line["session"] == "end" => "session end",
@@ -222,6 +223,13 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
         ..Fakes::passing()
     };
     all.push(run_out("run", run(&repo, &tools(&repo, &limited))));
+    // Checks that fail once and pass when run again.
+    let repo = Repo::new();
+    let flaky = Fakes {
+        ci: Ci::FlakyOnce,
+        ..Fakes::passing()
+    };
+    all.push(run_out("run", run(&repo, &tools(&repo, &flaky))));
     // A change a person must merge.
     let repo = Repo::new();
     manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");

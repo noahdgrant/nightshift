@@ -17,6 +17,9 @@ pub enum Outcome {
     Inconclusive,
     /// The state ran again and still could not prove the work. The unit is stuck.
     Unprovable,
+    /// `ship` found the change request's checks failed by CI itself, not by the code: cancelled,
+    /// timed out or never started, also when run again. The unit runs `ship` again.
+    ChecksInfra,
     /// The state could not go on because the base branch kept moving. The unit is stuck.
     BaseMoved,
     /// The state could not resume the session it needed to. The unit is stuck for a human.
