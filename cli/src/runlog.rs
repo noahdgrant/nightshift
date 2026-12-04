@@ -49,7 +49,7 @@ pub enum Reason {
     Failed,
     /// The state kept returning an error: the harness, the forge or the clock let it down.
     WentWrong,
-    /// Verification could not prove every requirement, twice.
+    /// Verification could not prove every requirement, twice, or found one only a merge can show.
     Inconclusive,
     /// The base branch moved more often than the unit could keep up with.
     BaseMoved,
@@ -68,7 +68,7 @@ impl Reason {
             Reason::WentWrong => {
                 "a state kept going wrong: the harness, the forge or the clock let it down"
             }
-            Reason::Inconclusive => "verification could not prove every requirement, twice",
+            Reason::Inconclusive => "verification could not prove every requirement, twice, or found one only a merge can show",
             Reason::BaseMoved => {
                 "the base branch moved more often than the unit could keep up with"
             }

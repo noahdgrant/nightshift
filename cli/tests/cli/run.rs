@@ -93,6 +93,8 @@ pub enum Ci {
     NeverFinishes,
     /// No check is reported, as before any has started.
     NoneReported,
+    /// `ci` passes and `e2e` is skipped, as a job whose steps did not run.
+    Skipped,
     /// A Conventional Commit title check: it fails while the change request's title has no
     /// `type: ` prefix, and passes once it has.
     Title,
@@ -203,6 +205,10 @@ pub fn tools(repo: &Repo, fakes: &Fakes) -> String {
         Ci::PendingOnce => first_then_pass(r#"echo '[{"name":"ci","bucket":"pending"}]'; exit 8"#),
         Ci::NeverFinishes => r#"echo '[{"name":"ci","bucket":"pending"}]'; exit 8"#.to_string(),
         Ci::NoneReported => "echo 'no checks reported' >&2; exit 1".to_string(),
+        Ci::Skipped => {
+            r#"echo '[{"name":"ci","bucket":"pass"},{"name":"e2e","bucket":"skipping"}]'"#
+                .to_string()
+        }
         Ci::Title => format!(
             r#"case "$(cat "{bin}/pr-title")" in *": "*) {pass};; *) echo '[{{"name":"Conventional Commit title","bucket":"fail"}}]'; exit 1;; esac"#,
             bin = bin.display()
@@ -361,7 +367,7 @@ case "$p" in
   n=$(ls "{bin}"/verify.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/verify.prompt.$((n+1))"
   {crash}{edit}echo checked it
   if [ -e "$seen" ]; then echo '{verdict}'; else touch "$seen"; echo '{first}'; fi;;
-*"VERDICT: FAIL"*) [ -x "{bin}/on-rebuild" ] && "{bin}/on-rebuild"; echo rebuilt with the evidence;;
+*"VERDICT: FAIL"*) printf %s "$p" > "{bin}/rebuild.prompt"; [ -x "{bin}/on-rebuild" ] && "{bin}/on-rebuild"; echo rebuilt with the evidence;;
 *"The checks failed:"*) touch "{bin}/fixed"; echo fixed it;;
 *"left uncommitted changes"*) {when_told}echo committed when told;;
 *"commits on the branch"*|*"Squash them into one commit"*) {squash}echo squashed when told;;
@@ -1057,6 +1063,324 @@ fn a_refused_assignment_is_said_on_stderr_and_does_not_stop_the_unit() {
     assert!(err.contains("cannot assign the unit"), "{err}");
     assert!(err.contains("cannot assign the change request"), "{err}");
     assert_eq!(read(&repo, "ship.md"), "https://forge.example/9\n");
+}
+
+/// A verification that proves R1 by the change request's check `check`, and passes.
+fn left_to(check: &str) -> &'static str {
+    Box::leak(
+        format!("### R1\nCHECK `{check}`: only the forge runs the workflow\n\n## Workarounds\nNone\nVERDICT: PASS")
+            .into_boxed_str(),
+    )
+}
+
+#[test]
+fn a_requirement_left_to_a_check_merges_once_that_check_passes() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    let fakes = Fakes {
+        first_verdict: left_to("ci"),
+        verdict: left_to("ci"),
+        ..Fakes::passing()
+    };
+    let out = run_with(&repo, &tools(&repo, &fakes), &["--merge"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(
+        &moves(out)[..5],
+        [
+            "start setup",
+            "setup>build",
+            "build>verify",
+            "verify>review",
+            "review>ship"
+        ]
+    );
+    assert_eq!(gh_log(&repo).matches("pr merge").count(), 1);
+}
+
+#[test]
+fn a_requirement_left_to_a_check_that_is_never_reported_is_not_merged() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        first_verdict: left_to("e2e"),
+        verdict: left_to("e2e"),
+        ..Fakes::passing()
+    };
+    let out = run_with(
+        &repo,
+        &tools(&repo, &fakes),
+        &["--merge", "--ci-start-seconds", "0", "--max-attempts", "1"],
+    )
+    .failure()
+    .get_output()
+    .stdout
+    .clone();
+    assert_eq!(moves(out).last().unwrap(), "ship>stuck");
+    assert!(!gh_log(&repo).contains("pr merge"));
+    assert_eq!(
+        read(&repo, "evidence.md"),
+        "The check e2e that verify left requirements to did not run on the change request, or was skipped. \
+         Make it run, or prove the requirements another way.\n\
+         ### R1\nCHECK `e2e`: only the forge runs the workflow\n\nVERDICT: FAIL\n"
+    );
+}
+
+#[test]
+fn a_requirement_left_to_a_check_that_was_skipped_is_not_merged() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        first_verdict: left_to("e2e"),
+        verdict: left_to("e2e"),
+        ci: Ci::Skipped,
+        ..Fakes::passing()
+    };
+    let out = run_with(
+        &repo,
+        &tools(&repo, &fakes),
+        &["--merge", "--ci-start-seconds", "0", "--max-attempts", "1"],
+    )
+    .failure()
+    .get_output()
+    .stdout
+    .clone();
+    assert_eq!(moves(out).last().unwrap(), "ship>stuck");
+    assert!(!gh_log(&repo).contains("pr merge"));
+    assert_eq!(
+        read(&repo, "evidence.md"),
+        "The check e2e that verify left requirements to did not run on the change request, or was skipped. \
+         Make it run, or prove the requirements another way.\n\
+         ### R1\nCHECK `e2e`: only the forge runs the workflow\n\nVERDICT: FAIL\n"
+    );
+}
+
+#[test]
+fn a_check_line_ns_cannot_read_does_not_merge() {
+    let repo = Repo::new();
+    let unreadable =
+        "### R1\nCHECK ci: only the forge runs the workflow\n\n## Workarounds\nNone\nVERDICT: PASS";
+    let fakes = Fakes {
+        first_verdict: unreadable,
+        verdict: unreadable,
+        ..Fakes::passing()
+    };
+    let out = run_with(
+        &repo,
+        &tools(&repo, &fakes),
+        &["--merge", "--max-attempts", "1"],
+    )
+    .failure()
+    .get_output()
+    .stdout
+    .clone();
+    assert_eq!(moves(out).last().unwrap(), "verify>stuck");
+    assert!(!gh_log(&repo).contains("pr merge"));
+    assert_eq!(
+        read(&repo, "evidence.md"),
+        "checked it\n### R1\nCHECK ci: only the forge runs the workflow\n\n## Workarounds\nNone\n\n\
+         The verification passed, but ns cannot read the verdict of these requirements. \
+         A requirement left to a check names it in backticks: CHECK `<name>`: <why>.\n\n\
+         ### R1\nCHECK ci: only the forge runs the workflow\n\
+         VERDICT: FAIL\n"
+    );
+}
+
+#[test]
+fn a_check_in_a_numbered_line_does_not_merge() {
+    let repo = Repo::new();
+    let numbered =
+        "### R1\n1. CHECK `ci`: only the forge runs the workflow\n\n## Workarounds\nNone\nVERDICT: PASS";
+    let fakes = Fakes {
+        first_verdict: numbered,
+        verdict: numbered,
+        ..Fakes::passing()
+    };
+    let out = run_with(
+        &repo,
+        &tools(&repo, &fakes),
+        &["--merge", "--max-attempts", "1"],
+    )
+    .failure()
+    .get_output()
+    .stdout
+    .clone();
+    assert_eq!(moves(out).last().unwrap(), "verify>stuck");
+    assert!(!gh_log(&repo).contains("pr merge"));
+    assert_eq!(
+        read(&repo, "evidence.md"),
+        "checked it\n### R1\n1. CHECK `ci`: only the forge runs the workflow\n\n## Workarounds\nNone\n\n\
+         The verification passed, but ns cannot read the verdict of these requirements. \
+         A requirement left to a check names it in backticks: CHECK `<name>`: <why>.\n\n\
+         ### R1\n1. CHECK `ci`: only the forge runs the workflow\n\
+         VERDICT: FAIL\n"
+    );
+}
+
+#[test]
+fn a_check_line_naming_two_checks_does_not_merge() {
+    let repo = Repo::new();
+    let two_names =
+        "### R1\nCHECK `lint`, `e2e`: only the forge runs them\n\n## Workarounds\nNone\nVERDICT: PASS";
+    let fakes = Fakes {
+        first_verdict: two_names,
+        verdict: two_names,
+        ci: Ci::Skipped,
+        ..Fakes::passing()
+    };
+    let out = run_with(
+        &repo,
+        &tools(&repo, &fakes),
+        &["--merge", "--max-attempts", "1"],
+    )
+    .failure()
+    .get_output()
+    .stdout
+    .clone();
+    assert_eq!(moves(out).last().unwrap(), "verify>stuck");
+    assert!(!gh_log(&repo).contains("pr merge"));
+}
+
+#[test]
+fn a_check_after_a_local_pass_waits_for_the_check() {
+    let repo = Repo::new();
+    let local_pass = "### R1\n- PASS locally: scripts/check.sh exits 0\n```sh\n# the job script\n\
+                      scripts/check.sh\n```\n- CHECK `e2e`: only the forge reports the job\n\n\
+                      ## Workarounds\nNone\nVERDICT: PASS";
+    let fakes = Fakes {
+        first_verdict: local_pass,
+        verdict: local_pass,
+        ci: Ci::Skipped,
+        ..Fakes::passing()
+    };
+    let out = run_with(
+        &repo,
+        &tools(&repo, &fakes),
+        &["--merge", "--ci-start-seconds", "0", "--max-attempts", "1"],
+    )
+    .failure()
+    .get_output()
+    .stdout
+    .clone();
+    assert_eq!(moves(out).last().unwrap(), "ship>stuck");
+    assert!(!gh_log(&repo).contains("pr merge"));
+    assert_eq!(
+        read(&repo, "evidence.md"),
+        "The check e2e that verify left requirements to did not run on the change request, or was skipped. \
+         Make it run, or prove the requirements another way.\n\
+         ### R1\n- PASS locally: scripts/check.sh exits 0\n```sh\n# the job script\nscripts/check.sh\n```\n\
+         - CHECK `e2e`: only the forge reports the job\n\nVERDICT: FAIL\n"
+    );
+}
+
+#[test]
+fn a_second_check_a_requirement_was_left_to_is_waited_on() {
+    let repo = Repo::new();
+    let two_checks = "### R1\n- CHECK `ci`: only the forge runs the job\n\
+                      - CHECK `e2e`: only the forge runs the suite\n\n\
+                      ## Workarounds\nNone\nVERDICT: PASS";
+    let fakes = Fakes {
+        first_verdict: two_checks,
+        verdict: two_checks,
+        ci: Ci::Skipped,
+        ..Fakes::passing()
+    };
+    let out = run_with(
+        &repo,
+        &tools(&repo, &fakes),
+        &["--merge", "--ci-start-seconds", "0", "--max-attempts", "1"],
+    )
+    .failure()
+    .get_output()
+    .stdout
+    .clone();
+    assert_eq!(moves(out).last().unwrap(), "ship>stuck");
+    assert!(!gh_log(&repo).contains("pr merge"));
+    assert_eq!(
+        read(&repo, "evidence.md"),
+        "The check e2e that verify left requirements to did not run on the change request, or was skipped. \
+         Make it run, or prove the requirements another way.\n\
+         ### R1\n- CHECK `ci`: only the forge runs the job\n- CHECK `e2e`: only the forge runs the suite\n\n\
+         VERDICT: FAIL\n"
+    );
+}
+
+#[test]
+fn a_requirement_left_to_a_check_that_is_never_reported_is_not_left_unmerged_either() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        first_verdict: left_to("e2e"),
+        verdict: left_to("e2e"),
+        ..Fakes::passing()
+    };
+    let out = run_with(
+        &repo,
+        &tools(&repo, &fakes),
+        &["--ci-start-seconds", "0", "--max-attempts", "1"],
+    )
+    .failure()
+    .get_output()
+    .stdout
+    .clone();
+    assert_eq!(moves(out).last().unwrap(), "ship>stuck");
+}
+
+#[test]
+fn a_check_a_requirement_was_left_to_is_waited_for_no_longer_than_the_checks() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        first_verdict: left_to("e2e"),
+        verdict: left_to("e2e"),
+        ..Fakes::passing()
+    };
+    let out = run_with(
+        &repo,
+        &tools(&repo, &fakes),
+        &["--merge", "--ci-timeout-seconds", "0"],
+    )
+    .failure()
+    .get_output()
+    .stdout
+    .clone();
+    let moves = moves(out);
+    assert_eq!(&moves[moves.len() - 2..], ["ship>ship", "ship>stuck"]);
+    assert!(!gh_log(&repo).contains("pr merge"));
+}
+
+#[test]
+fn a_failed_check_a_requirement_was_left_to_sends_the_unit_back_to_build_with_it() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    let fakes = Fakes {
+        first_verdict: left_to("lint"),
+        verdict: left_to("lint"),
+        ci: Ci::FailsOnce,
+        ..Fakes::passing()
+    };
+    // The rebuild leaves the code unchanged, so `verify` does not run again and `lint` is still
+    // the check the requirement was left to; it is not reported again, so the unit ends stuck.
+    let out = run_with(
+        &repo,
+        &tools(&repo, &fakes),
+        &["--merge", "--ci-start-seconds", "0"],
+    )
+    .failure()
+    .get_output()
+    .stdout
+    .clone();
+    assert!(moves(out).contains(&"ship>build".to_string()));
+    let prompt =
+        std::fs::read_to_string(repo.path.parent().unwrap().join("bin/rebuild.prompt")).unwrap();
+    assert!(
+        prompt.contains(
+            "The checks on the change request failed, and again when they ran again: lint. \
+             Fix them.\n\
+             Verify left these requirements to them:\n\
+             ### R1\nCHECK `lint`: only the forge runs the workflow\n"
+        ),
+        "{prompt}"
+    );
+    assert!(!gh_log(&repo).contains("pr merge"));
 }
 
 /// What the fake `gh` was asked, empty when it was not called at all.
@@ -3450,6 +3774,40 @@ fn an_inconclusive_verification_followed_by_a_fail_sends_the_unit_to_build() {
             "build>verify"
         ]
     );
+}
+
+const AFTER_MERGE: &str =
+    "### R1\nPASS: ran it\n\n### R2\nAFTER MERGE: only the first release shows it. \
+                           Follow-up: check the notes of the first release\nVERDICT: INCONCLUSIVE";
+
+#[test]
+fn a_must_only_a_merge_can_show_sticks_the_unit_at_once_with_its_follow_up() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        first_verdict: AFTER_MERGE,
+        verdict: AFTER_MERGE,
+        ..Fakes::passing()
+    };
+    let out = run_with(&repo, &tools(&repo, &fakes), &["--max-attempts", "3"])
+        .failure()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(&moves(out)[2..], ["build>verify", "verify>stuck"]);
+    assert_eq!(run_log(&repo).last().unwrap()["reason"], "inconclusive");
+    let gh = gh_log(&repo);
+    let comment = gh
+        .lines()
+        .skip_while(|l| !l.starts_with("issue comment 5"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        comment.contains(
+            "AFTER MERGE: only the first release shows it. Follow-up: check the notes of the first release"
+        ),
+        "{gh}"
+    );
+    assert!(!comment.contains("PASS: ran it"), "{gh}");
 }
 
 #[test]

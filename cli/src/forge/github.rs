@@ -580,7 +580,14 @@ impl Forge for GitHub {
         } else if !named(&[Kind::Infra]).is_empty() {
             Checks::Infra(named(&[Kind::Infra]))
         } else {
-            Checks::Passed
+            // A skipped check is fine but did not pass, so it is not named.
+            Checks::Passed(
+                checks
+                    .iter()
+                    .filter(|c| c["bucket"].as_str() == Some("pass"))
+                    .map(|c| text(&c["name"]))
+                    .collect(),
+            )
         })
     }
 

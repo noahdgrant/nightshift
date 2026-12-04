@@ -3,7 +3,7 @@ use anyhow::{Context as _, Result};
 use std::path::Path;
 
 use super::rounds::Rounds;
-use super::verdict::{self, Verdict, INCONCLUSIVE_LINE};
+use super::verdict::{self, RequirementVerdict, Verdict};
 use super::{check, findings, Context, Done};
 use crate::artifact;
 use crate::manifest::Place;
@@ -13,7 +13,9 @@ use crate::state::{Outcome, State};
 /// Has the harness check the build against the unit's description by running it. See
 /// [`check::run`] for how it ends. Every verification is kept as `verify-<n>.md`, and one after a
 /// failing or inconclusive verification is shown that one. A verification that is inconclusive
-/// right after an inconclusive one leaves the unit unprovable, so it is stuck.
+/// right after an inconclusive one leaves the unit unprovable, so it is stuck, and so does one
+/// that is inconclusive because a Must requirement can only be shown after the merge, which no
+/// second verification could change.
 pub fn run(ctx: &mut Context) -> Result<Done> {
     let dir = ctx
         .workspace
@@ -34,14 +36,18 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         true,
         prompt(&skill, &unit.title, &unit.body, &build, previous.as_deref()),
     )?;
-    let text = artifact::read(&dir, &id, "evidence.md")?;
+    let mut outcome = outcome;
+    let mut text = artifact::read(&dir, &id, "evidence.md")?;
+    if let (Outcome::Pass, Some(failed)) = (&outcome, pass_refused(&text)) {
+        text = failed;
+        artifact::write(&dir, &id, "evidence.md", &text)?;
+        outcome = Outcome::Fail;
+    }
     let kept = verifications.keep(&text)?;
-    let again = previous
-        .as_deref()
-        .is_some_and(|p| verdict::parse(p) == Some(Verdict::Inconclusive));
+    let stop = stops(previous.as_deref(), &text);
     Ok(Done {
         outcome: match outcome {
-            Outcome::Inconclusive if again => Outcome::Unprovable,
+            Outcome::Inconclusive if stop => Outcome::Unprovable,
             other => other,
         },
         facts: super::Facts::check(
@@ -52,7 +58,41 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     })
 }
 
-const NOT_PROVEN_HEADING: &str = "Not proven (Should, Could)";
+/// Whether an inconclusive verification sticks the unit now rather than running `verify` again:
+/// the previous verification was inconclusive too, or a Must's first verdict line is AFTER MERGE,
+/// whether or not a CHECK line beside it leaves the section unreadable.
+fn stops(previous: Option<&str>, text: &str) -> bool {
+    previous.is_some_and(|p| verdict::parse(p) == Some(Verdict::Inconclusive))
+        || verdict::requirements(text).iter().any(|r| {
+            !r.should_or_could && r.first_verdict() == Some(RequirementVerdict::AfterMerge)
+        })
+}
+
+/// The failing evidence a passing verification becomes when ns cannot read the verdict of one
+/// of its requirements, Must, Should or Could, that mentions a check, so `ship` would not know a
+/// check to wait on. The same requirements `deferred` reads. None when it can read them all.
+fn pass_refused(text: &str) -> Option<String> {
+    let unreadable: Vec<String> = verdict::requirements(text)
+        .into_iter()
+        .filter(|r| r.verdict == Some(RequirementVerdict::Unreadable))
+        .map(|r| r.section)
+        .collect();
+    if unreadable.is_empty() {
+        return None;
+    }
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|l| !verdict::is_verdict_line(l))
+        .collect();
+    Some(format!(
+        "{}\n\nThe verification passed, but ns cannot read the verdict of these requirements. \
+         A requirement left to a check names it in backticks: {}.\n\n{}\n{}\n",
+        kept.join("\n").trim_end(),
+        verdict::CHECK_FORMAT,
+        unreadable.join("\n\n"),
+        Verdict::Fail.line()
+    ))
+}
 
 /// What a human needs to unstick a unit verify could not prove: the sections of the last
 /// verification that are inconclusive (leaving out those under `Not proven (Should, Could)`), each with what would make it checkable. The whole
@@ -66,8 +106,8 @@ pub fn unproven_note(dir: &Path, unit: &str) -> Result<String> {
         unproven.join("\n\n")
     };
     Ok(format!(
-        "Verification could not prove these Must requirements, twice, so this unit is stuck and a person looks first. \
-         Each says what would make it checkable.\n\n{body}\n"
+        "Verification could not prove these Must requirements, so this unit is stuck and a person looks first. \
+         Each says what would make it checkable, or, when only the merge can show it, the follow-up it proposes.\n\n{body}\n"
     ))
 }
 
@@ -77,41 +117,74 @@ pub fn unproven_list(dir: &Path, unit: &str) -> Result<Vec<String>> {
     Ok(unproven_sections(&last_read(dir, unit)?))
 }
 
+/// A requirement the last verification left to a check of the change request: the check's name
+/// and the requirement's section of the verification.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Deferred {
+    pub check: String,
+    pub section: String,
+}
+
+/// The requirements the last verification of the unit left to a check of the change request,
+/// one for each ``CHECK `<name>`: <why>`` line of a requirement's section. None when the unit has
+/// no verification, as a unit taken over from a person has.
+pub fn deferred_list(dir: &Path, unit: &str) -> Result<Vec<Deferred>> {
+    if Rounds::new(dir, unit, "verify").so_far() == 0 {
+        return Ok(Vec::new());
+    }
+    Ok(deferred(&last_read(dir, unit)?))
+}
+
+fn deferred(text: &str) -> Vec<Deferred> {
+    verdict::requirements(text)
+        .into_iter()
+        .flat_map(|r| match r.verdict {
+            Some(RequirementVerdict::Check(checks)) => checks
+                .into_iter()
+                .map(|check| Deferred {
+                    check,
+                    section: r.section.clone(),
+                })
+                .collect(),
+            Some(
+                RequirementVerdict::Pass
+                | RequirementVerdict::Fail
+                | RequirementVerdict::Inconclusive
+                | RequirementVerdict::AfterMerge
+                | RequirementVerdict::Unreadable,
+            )
+            | None => Vec::new(),
+        })
+        .collect()
+}
+
 fn last_read(dir: &Path, unit: &str) -> Result<String> {
     let n = Rounds::new(dir, unit, "verify").so_far();
     artifact::read(dir, unit, &format!("verify-{n}.md"))
 }
 
+/// The Must sections the verification left INCONCLUSIVE or AFTER MERGE, or whose CHECK line ns
+/// could not read, each of those saying so. Nothing under `Not proven (Should, Could)` goes in:
+/// a Should or Could does not stick the unit.
 fn unproven_sections(text: &str) -> Vec<String> {
-    let mut sections: Vec<Vec<&str>> = Vec::new();
-    // The level of the `Not proven (Should, Could)` heading while inside it: a Should or Could
-    // does not stick the unit, so nothing under that heading goes in the note.
-    let mut skipping: Option<usize> = None;
-    for line in text.lines().filter(|l| l.trim() != INCONCLUSIVE_LINE) {
-        if line.starts_with('#') {
-            let level = line.chars().take_while(|c| *c == '#').count();
-            if skipping.is_some_and(|l| level <= l) {
-                skipping = None;
+    verdict::requirements(text)
+        .into_iter()
+        .filter(|r| !r.should_or_could)
+        .filter_map(|r| match r.verdict {
+            Some(RequirementVerdict::Inconclusive | RequirementVerdict::AfterMerge) => {
+                Some(r.section)
             }
-            if skipping.is_none() && line.contains(NOT_PROVEN_HEADING) {
-                skipping = Some(level);
-            }
-        }
-        if skipping.is_some() {
-            continue;
-        }
-        if line.starts_with('#') || sections.is_empty() {
-            sections.push(Vec::new());
-        }
-        sections
-            .last_mut()
-            .expect("a section was just pushed")
-            .push(line);
-    }
-    sections
-        .iter()
-        .map(|s| s.join("\n"))
-        .filter(|s| s.contains("INCONCLUSIVE"))
+            Some(RequirementVerdict::Unreadable) => Some(format!(
+                "{}\n\nns could not read this requirement's CHECK line. A requirement left to a \
+                 check has the line {} alone, after a PASS line or none.",
+                r.section,
+                verdict::CHECK_FORMAT
+            )),
+            Some(
+                RequirementVerdict::Pass | RequirementVerdict::Fail | RequirementVerdict::Check(_),
+            )
+            | None => None,
+        })
         .collect()
 }
 
@@ -136,6 +209,104 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_requirement_left_to_a_check_names_the_check() {
+        let text = "### R1\nPASS: ran it\n\n### R2\n- **CHECK** `Check`: the job only runs on the forge\n\n### R3\nCHECK `release / build`\n\n## Workarounds\nNone\nVERDICT: PASS\n";
+        assert_eq!(
+            deferred(text),
+            [
+                Deferred {
+                    check: "Check".to_string(),
+                    section: "### R2\n- **CHECK** `Check`: the job only runs on the forge"
+                        .to_string(),
+                },
+                Deferred {
+                    check: "release / build".to_string(),
+                    section: "### R3\nCHECK `release / build`".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_requirement_left_to_two_checks_is_left_to_each() {
+        let text = "### R1\nCHECK `lint`: forge\nCHECK `e2e`: forge\nVERDICT: PASS\n";
+        let section = "### R1\nCHECK `lint`: forge\nCHECK `e2e`: forge".to_string();
+        assert_eq!(
+            deferred(text),
+            [
+                Deferred {
+                    check: "lint".to_string(),
+                    section: section.clone(),
+                },
+                Deferred {
+                    check: "e2e".to_string(),
+                    section,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_check_line_with_no_name_leaves_nothing_to_a_check() {
+        let text = "### R1\nCHECK: the forge\n\n### R4\nCHECKED by hand in `ci`\n\n### R2\nCHECK ``: empty\n\n### R3\nPASS: `ci` ran\nVERDICT: PASS\n";
+        assert_eq!(deferred(text), []);
+    }
+
+    #[test]
+    fn an_unreadable_check_under_not_proven_is_refused_like_a_must() {
+        let should = "### R1\nPASS: ran it\n\n## Not proven (Should, Could)\n\n### R2\nCHECK: forge\n\n## Workarounds\nNone\nVERDICT: PASS\n";
+        assert_eq!(
+            pass_refused(should).unwrap(),
+            "### R1\nPASS: ran it\n\n## Not proven (Should, Could)\n\n### R2\nCHECK: forge\n\n## Workarounds\nNone\n\n\
+             The verification passed, but ns cannot read the verdict of these requirements. \
+             A requirement left to a check names it in backticks: CHECK `<name>`: <why>.\n\n\
+             ### R2\nCHECK: forge\nVERDICT: FAIL\n"
+        );
+        let must =
+            "### R1\nPASS: ran it\n\n### R2\nCHECK: forge\n\n## Workarounds\nNone\nVERDICT: PASS\n";
+        assert!(pass_refused(must).is_some());
+        assert_eq!(pass_refused("### R1\nPASS: ran it\nVERDICT: PASS\n"), None);
+    }
+
+    #[test]
+    fn a_check_after_an_inconclusive_under_not_proven_is_refused() {
+        for section in [
+            "INCONCLUSIVE: CHECK e2e would show it",
+            "INCONCLUSIVE: no runner here\nCHECK `e2e`: only the forge runs the job",
+        ] {
+            let text = format!(
+                "### R1\nPASS: ran it\n\n## Not proven (Should, Could)\n\n### R2\n{section}\n\n\
+                 ## Workarounds\nNone\nVERDICT: PASS\n"
+            );
+            assert!(
+                pass_refused(&text)
+                    .is_some_and(|t| t.ends_with(&format!("### R2\n{section}\nVERDICT: FAIL\n"))),
+                "{section}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_unit_with_no_verification_leaves_nothing_to_a_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(deferred_list(tmp.path(), "7").unwrap(), []);
+    }
+
+    #[test]
+    fn the_last_verification_says_what_is_left_to_a_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rounds = Rounds::new(tmp.path(), "7", "verify");
+        rounds.keep("### R1\nCHECK `old`\nVERDICT: PASS\n").unwrap();
+        rounds.keep("### R1\nCHECK `new`\nVERDICT: PASS\n").unwrap();
+        let checks: Vec<String> = deferred_list(tmp.path(), "7")
+            .unwrap()
+            .into_iter()
+            .map(|d| d.check)
+            .collect();
+        assert_eq!(checks, ["new"]);
+    }
+
+    #[test]
     fn the_note_keeps_only_the_unproven_sections() {
         let tmp = tempfile::tempdir().unwrap();
         Rounds::new(tmp.path(), "7", "verify")
@@ -148,6 +319,54 @@ mod tests {
         );
         assert!(!note.contains("R1"), "{note}");
         assert!(!note.contains("VERDICT"), "{note}");
+    }
+
+    #[test]
+    fn the_note_lists_a_must_ns_cannot_read_beside_the_unproven_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        Rounds::new(tmp.path(), "7", "verify")
+            .keep("### R1\nINCONCLUSIVE: no runner\nCHECK `e2e`: only the forge runs it\n\n### R2\nINCONCLUSIVE: needs staging\nVERDICT: INCONCLUSIVE\n")
+            .unwrap();
+        let r1 = "### R1\nINCONCLUSIVE: no runner\nCHECK `e2e`: only the forge runs it\n\n\
+                  ns could not read this requirement's CHECK line. A requirement left to a check \
+                  has the line CHECK `<name>`: <why> alone, after a PASS line or none.";
+        let r2 = "### R2\nINCONCLUSIVE: needs staging";
+        assert_eq!(unproven_list(tmp.path(), "7").unwrap(), [r1, r2]);
+        let note = unproven_note(tmp.path(), "7").unwrap();
+        assert!(note.ends_with(&format!("{r1}\n\n{r2}\n")), "{note}");
+    }
+
+    #[test]
+    fn an_inconclusive_verification_stops_at_a_must_only_the_merge_can_show() {
+        let after_merge =
+            "### R1\nAFTER MERGE: the first release. Follow-up: watch it\nVERDICT: INCONCLUSIVE\n";
+        let with_check = "### R1\nAFTER MERGE: the first release. Follow-up: watch it\nCHECK `e2e`: forge\nVERDICT: INCONCLUSIVE\n";
+        let inconclusive = "### R1\nINCONCLUSIVE: needs staging\nVERDICT: INCONCLUSIVE\n";
+        let should = "### R1\nPASS\n\n## Not proven (Should, Could)\n### R2\nAFTER MERGE: the release. Follow-up: watch it\nVERDICT: PASS\n";
+        for (previous, text, expected) in [
+            (None, after_merge, true),
+            (None, with_check, true),
+            (None, inconclusive, false),
+            (None, should, false),
+            (Some(inconclusive), inconclusive, true),
+            (Some("### R1\nFAIL\nVERDICT: FAIL\n"), inconclusive, false),
+        ] {
+            assert_eq!(stops(previous, text), expected, "{previous:?} {text}");
+        }
+    }
+
+    #[test]
+    fn the_note_judges_a_section_by_its_verdict_line_not_a_word_in_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        Rounds::new(tmp.path(), "7", "verify")
+            .keep("### R1\nPASS: was INCONCLUSIVE last time\n\n### R2\nINCONCLUSIVE: needs staging\nVERDICT: INCONCLUSIVE\n")
+            .unwrap();
+        let note = unproven_note(tmp.path(), "7").unwrap();
+        assert!(!note.contains("R1"), "{note}");
+        assert!(
+            note.contains("### R2\nINCONCLUSIVE: needs staging"),
+            "{note}"
+        );
     }
 
     #[test]
@@ -189,10 +408,30 @@ mod tests {
         assert!(skill.contains(
             "when no requirement is FAIL and at least one **Must** requirement is INCONCLUSIVE"
         ));
-        assert!(skill.contains(&format!("`## {NOT_PROVEN_HEADING}`")));
+        assert!(skill.contains(&format!("`## {}`", verdict::NOT_PROVEN_HEADING)));
         assert!(skill.contains("with every Must PASS, the verdict is PASS"));
         assert!(skill.contains("A Should or Could that is FAIL still makes the verdict FAIL"));
         assert!(skill.contains("counts as a Must"));
+    }
+
+    #[test]
+    fn the_verify_skill_says_when_to_leave_a_requirement_to_a_check_or_the_merge() {
+        let file = format!(
+            "{}/../skills/ns-verify/SKILL.md",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let skill = std::fs::read_to_string(file).unwrap();
+        // The words `ns` reads from the evidence.
+        assert!(skill.contains(&format!("``{}``", verdict::CHECK_FORMAT)));
+        assert!(skill.contains(&format!(
+            "`{}: <why>. Follow-up: <proposal>`",
+            verdict::AFTER_MERGE_WORDS
+        )));
+        // When each applies, and that neither excuses proof the workspace can give.
+        assert!(skill.contains("`Proven by: check <name>`"));
+        assert!(skill.contains("say why the workspace cannot give the proof"));
+        assert!(skill.contains("\"I could not run it here\" is not a reason"));
+        assert!(skill.contains("counts as PASS for the verdict"));
     }
 
     #[test]

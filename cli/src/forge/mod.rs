@@ -302,7 +302,8 @@ pub enum Checks {
     Pending,
     /// No check is reported: none has started yet, or the repository has none.
     NoneReported,
-    Passed,
+    /// Every check finished and none failed: the names of those that passed.
+    Passed(Vec<String>),
     /// The names of the checks that failed, when one of them failed for the code: a step of it
     /// failed.
     Failed(Vec<String>),
