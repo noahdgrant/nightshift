@@ -1,5 +1,5 @@
-//! `docs/EVENTS.md` is the contract of what `ns run`, `ns auto`, `ns retro` and `ns log --json`
-//! print. These
+//! `docs/EVENTS.md` is the contract of what `ns run`, `ns auto`, `ns retro`, `ns wait` and
+//! `ns log --json` print. These
 //! tests drive the commands through the fakes of `run.rs` and `auto.rs`, and fail when the output
 //! and the document disagree in either direction: a line or field the document does not list, or
 //! one it lists that no scenario printed.
@@ -18,6 +18,7 @@ use crate::run::{
     run_with, stuck_unproven_then_answered, stuck_with_person_opened_change_request, tools,
     BuildCommits, Ci, Fakes, FAIL, OPEN_BLOCKER,
 };
+use crate::wait::{stuck, wait};
 
 /// A line `ns` printed, and the command that printed it.
 type Seen = (&'static str, Value);
@@ -85,12 +86,15 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
             _ => return None,
         },
         "log" if has("kind") => "message",
+        "wait" if line["move"] == "night_ended" => "night_ended",
+        "wait" if has("move") => "unit",
         _ => return None,
     };
     let owner = match (command, name) {
         ("log", _) => "ns log --json",
         ("auto", "plan" | "unit" | "stopped") => "ns auto",
         ("retro", "retrospective") => "ns retro",
+        ("wait", _) => "ns wait",
         _ => "ns run",
     };
     Some(format!("{owner}: {name}"))
@@ -278,6 +282,7 @@ fn auto_scenarios() -> Vec<Vec<Seen>> {
     all.push(vec![("auto", plan)]);
     let repo = Repo::new();
     all.push(auto_seen(&auto(&repo, &Fakes::passing(), &["--merge"])));
+    all.push(wait_out(&repo, "night_ended"));
     let repo = Repo::new();
     all.push(auto_seen(
         &auto(&repo, &three_units_on_a_broken_harness(), &[]).failure(),
@@ -331,6 +336,19 @@ fn retro_scenario() -> Vec<Seen> {
     seen
 }
 
+/// What `ns wait` prints of the first `mv` in the run log so far.
+fn wait_out(repo: &Repo, mv: &str) -> Vec<Seen> {
+    let args = ["--since", "0", "--timeout", "0", "--on", mv];
+    run_out("wait", wait(repo, &args).success())
+}
+
+/// `ns wait` on a unit that got stuck.
+fn wait_scenario() -> Vec<Seen> {
+    let repo = Repo::new();
+    stuck(&repo);
+    wait_out(&repo, "stuck")
+}
+
 /// `ns log --json` on a unit with three sessions.
 fn log_scenario() -> Vec<Seen> {
     let out = log(&kept(), &["5", "--json"]).success();
@@ -345,6 +363,7 @@ fn everything_printed() -> Vec<Seen> {
         all.extend(autos.join().unwrap().into_iter().flatten());
         all.extend(log_scenario());
         all.extend(retro_scenario());
+        all.extend(wait_scenario());
         all
     })
 }
@@ -352,7 +371,7 @@ fn everything_printed() -> Vec<Seen> {
 const DOCUMENT: &str = include_str!("../../../docs/EVENTS.md");
 
 #[test]
-fn the_document_lists_exactly_what_ns_run_ns_auto_ns_retro_and_ns_log_print() {
+fn the_document_lists_exactly_what_ns_run_ns_auto_ns_retro_ns_wait_and_ns_log_print() {
     let seen = everything_printed();
     let problems = problems(DOCUMENT, &seen);
     assert!(problems.is_empty(), "{}", problems.join("\n"));

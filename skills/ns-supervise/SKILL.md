@@ -26,6 +26,8 @@ Start `ns run <unit>` in the background and read the JSON lines it prints:
 - `{"stopped":"usage_limit"}`: it stopped for a usage limit. The unit is left as it was; run it again after the reset.
 - `{"blocked_by":[…]}`: open units block it. Run it anyway only with `--ignore-blockers`, and only when the user agrees.
 
+To learn when any unit, or the night, needs you, run `ns wait` in the background instead of re-reading the run log or `ns status` on a timer. It prints one JSON line when a unit gets stuck, waits for a person or merges, or the night ends, and exits; run it again for the next. `ns wait --since <seconds since the epoch>` also reports moves made before it started, such as while you were not waiting.
+
 ## Gates
 
 `--gates stop` (the default) makes you the checkpoint: the run stops before each state after the first. Before you run it on, read the artifacts under `.ns/<unit>/` (`build.md`, `evidence.md`, `verify-<n>.md`, `review-<n>.md`, `ship.md`) and `ns log <unit>`, which takes `--state` and `--last`. `--gates auto` goes on without stopping.
