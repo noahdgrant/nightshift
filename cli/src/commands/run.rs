@@ -365,7 +365,7 @@ fn unproven_comment_add(ctx: &Context, log: &RunLog, root: &Path, unit: &str) ->
         .context("a stuck unit has no workspace")?
         .path;
     let note = states::unproven_note(dir, unit)?;
-    ctx.forge.unit_comment_add(root, ctx.unit, &note)
+    forge::unit_comment_post(ctx.forge.as_ref(), root, ctx.unit, &note)
 }
 
 /// Where a stuck unit goes when a person opened its change request by hand: `ship` for an open
@@ -431,13 +431,13 @@ fn stuck_check_resume(ctx: &Context, log: &RunLog, unit: &str, stuck_in: State) 
         .context("a stuck unit has no workspace")?
         .path;
     // Nothing was wrong with the build, so the build has nothing to change.
-    if matches!(
-        log.last_move(unit)?,
-        Some(Move {
-            reason: Some(Reason::Inconclusive),
-            ..
-        })
-    ) {
+    if let Some(Move {
+        reason: Some(Reason::Inconclusive),
+        at,
+        ..
+    }) = log.last_move(unit)?
+    {
+        comments_since_note(ctx, log, dir, unit, at)?;
         return Ok(stuck_in);
     }
     let snapshot = ctx.vcs.workspace_snapshot(dir)?;
@@ -455,6 +455,32 @@ fn stuck_check_resume(ctx: &Context, log: &RunLog, unit: &str, stuck_in: State) 
         }
         _ => Ok(stuck_in),
     }
+}
+
+/// Notes, printed and in the run log, how many comments from the team, not posted by `ns`, a unit
+/// stuck unproven got after `stuck_at`, so a person can tell verification is shown their answer.
+/// Nothing is noted when there are none, or when the time it got stuck is not known. A forge that
+/// cannot give the comments is noted on stderr, and the unit goes on.
+fn comments_since_note(
+    ctx: &Context,
+    log: &RunLog,
+    dir: &Path,
+    unit: &str,
+    stuck_at: Option<u64>,
+) -> Result<()> {
+    let Some(stuck_at) = stuck_at.and_then(|t| i64::try_from(t).ok()) else {
+        return Ok(());
+    };
+    let newer = forge::unit_comments_get(ctx.forge.as_ref(), dir, ctx.unit)
+        .iter()
+        .filter(|c| c.from_team && !c.by_ns() && c.at > stuck_at)
+        .count();
+    if newer > 0 {
+        let event = json!({ "unit": unit, "comments_since_stuck": newer });
+        println!("{event}");
+        log.append(&event)?;
+    }
+    Ok(())
 }
 
 /// Looks again at a unit whose run is done and prints it as one JSON line. A change request that

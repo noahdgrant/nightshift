@@ -16,7 +16,7 @@ The `squash`, `read`, `notified` and `notify` entries that `ns run` and `ns auto
 
 ## `ns run`
 
-`ns run <unit>` prints one event for each thing it does, in order, as it does it. A reader tells the events apart by the field they have: `blocked_by`, `took_over`, `waiting`, `not_merged`, `rerun`, `stopped`, `session`, `heartbeat`, `from`, or else `state`. `ns auto` prints the events of the units it runs in the same way, among its own.
+`ns run <unit>` prints one event for each thing it does, in order, as it does it. A reader tells the events apart by the field they have: `blocked_by`, `took_over`, `comments_since_stuck`, `waiting`, `not_merged`, `rerun`, `stopped`, `session`, `heartbeat`, `from`, or else `state`. `ns auto` prints the events of the units it runs in the same way, among its own.
 
 ### `ns run: state`
 
@@ -105,6 +105,15 @@ Printed when `ns run` finds that a change request for the unit's branch exists, 
 | `unit` | `string` | The unit's number. |
 | `took_over` | `number` | The number of the change request. |
 | `merged_at` | `number` | Only when the change request has merged: when, in seconds since the epoch. |
+
+### `ns run: comments_since_stuck`
+
+Printed when `ns run` resumes a unit stuck as `inconclusive` that has comments from the team, not posted by `ns`, newer than the move to `stuck`, so a person can tell `verify` is shown their answer. Also written to the run log.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `string` | The unit's number. |
+| `comments_since_stuck` | `number` | How many such comments there are. |
 
 ### `ns run: blocked_by`
 

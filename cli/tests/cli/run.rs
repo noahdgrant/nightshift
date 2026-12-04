@@ -53,6 +53,8 @@ pub struct Fakes {
     /// What the forge answers when asked which units block a unit, as the pages of its list.
     /// `None` is a forge that cannot say.
     pub blocked_by: Option<&'static str>,
+    /// What the forge answers when asked for the unit's comments, as the pages of its list.
+    pub comments: &'static str,
     /// How the retrospective session ends: `""` grades well, `"fail"` exits non-zero, `"bad"`
     /// answers with no grade line, `"limit"` ends on a usage limit with no reset, `"hang"` never finishes, `"line:<text>"` answers `<text>`.
     pub retro: &'static str,
@@ -141,6 +143,7 @@ impl Fakes {
             content: "thing\n",
             sessions: "",
             blocked_by: Some("[[]]"),
+            comments: "[[]]",
             retro: "",
         }
     }
@@ -201,7 +204,7 @@ labels() {{
 }}
 [ -x "{bin}/on-$1-$2" ] && "{bin}/on-$1-$2"
 case "$1 $2" in "pr create"|"pr edit") prev=; for a in "$@"; do [ "$prev" = --title ] && printf %s "$a" > "{bin}/pr-title"; prev=$a; done;; esac
-case "$*" in *dependencies/blocked_by*) {blocked_by};; esac
+case "$*" in *dependencies/blocked_by*) {blocked_by};; */comments*) echo '{comments}'; exit 0;; esac
 case "$1 $2" in
 "issue comment") [ "{refuses_comment}" = yes ] && {{ echo "cannot comment" >&2; exit 1; }};;
 "issue edit"|"pr edit") case "$*" in *--add-assignee*) [ "{refuses}" = yes ] && {{ echo "cannot assign" >&2; exit 1; }};; esac;;
@@ -222,6 +225,7 @@ esac"#,
                 Some(pages) => format!("echo '{pages}'; exit 0"),
                 None => "echo 'HTTP 404: Not Found' >&2; exit 1".to_string(),
             },
+            comments = fakes.comments,
             initial = fakes.labels,
             listed = fakes
                 .units
@@ -1011,6 +1015,51 @@ fn a_refused_assignment_is_said_on_stderr_and_does_not_stop_the_unit() {
 /// What the fake `gh` was asked, empty when it was not called at all.
 pub fn gh_log(repo: &Repo) -> String {
     std::fs::read_to_string(repo.path.parent().unwrap().join("bin/gh.log")).unwrap_or_default()
+}
+
+const COMMENTS: &str = r#"[[{"user":{"login":"ann"},"created_at":"2026-11-05T10:00:00Z","body":"Both runs passed.","author_association":"OWNER"},
+{"user":{"login":"zed"},"created_at":"2026-11-05T11:00:00Z","body":"Outsider says skip it.","author_association":"NONE"}]]"#;
+
+#[test]
+fn build_verify_and_review_are_shown_the_teams_comments_after_the_body() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        comments: COMMENTS,
+        ..Fakes::passing()
+    };
+    run(&repo, &tools(&repo, &fakes)).success();
+    let bin = repo.path.parent().unwrap().join("bin");
+    for name in ["build.prompt", "verify.prompt.1", "review.prompt.1"] {
+        let prompt = std::fs::read_to_string(bin.join(name)).unwrap();
+        assert!(
+            prompt.contains(
+                "Make the thing.\n\n## Comments from the team\n\n### ann, 2026-11-05 10:00 UTC\n\nBoth runs passed.\n"
+            ),
+            "{name}: {prompt}"
+        );
+        assert!(!prompt.contains("Outsider"), "{name}: {prompt}");
+    }
+}
+
+#[test]
+fn a_forge_that_cannot_give_the_comments_leaves_the_unit_its_body_and_says_so() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        comments: "not a list",
+        ..Fakes::passing()
+    };
+    let out = run(&repo, &tools(&repo, &fakes)).success();
+    let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
+    assert!(
+        err.contains("ns: cannot read the comments on unit 5"),
+        "{err}"
+    );
+    let bin = repo.path.parent().unwrap().join("bin");
+    let prompt = std::fs::read_to_string(bin.join("build.prompt")).unwrap();
+    assert!(
+        prompt.contains("## Add a thing\n\nMake the thing.\n\nThe branch"),
+        "{prompt}"
+    );
 }
 
 #[test]
@@ -3061,6 +3110,10 @@ fn two_inconclusive_verifications_stick_the_unit_for_a_human_and_say_what_is_unp
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
+        comment.starts_with("issue comment 5 --body 🤖 *Posted by nightshift, an AI agent.*\n"),
+        "{gh}"
+    );
+    assert!(
         comment.contains("INCONCLUSIVE: needs a live service; run it against staging"),
         "{gh}"
     );
@@ -3213,6 +3266,72 @@ fn a_unit_stuck_unproven_resumes_at_verify_not_build_though_nothing_changed() {
     let events = lines(&out);
     assert_eq!(events[0]["state"], "verify");
     assert_eq!(events.last().unwrap()["to"], "done");
+}
+
+#[test]
+fn a_unit_stuck_unproven_resumes_when_the_forge_cannot_give_its_comments() {
+    let repo = Repo::new();
+    run_with(
+        &repo,
+        &tools(&repo, &inconclusive_twice()),
+        &["--max-attempts", "1"],
+    )
+    .failure();
+    let fakes = Fakes {
+        comments: "not a list",
+        ..Fakes::passing()
+    };
+    let out = run(&repo, &tools(&repo, &fakes)).success();
+    let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
+    assert!(
+        err.contains("ns: cannot read the comments on unit 5"),
+        "{err}"
+    );
+    assert_eq!(lines(&out.get_output().stdout)[0]["state"], "verify");
+}
+
+/// A unit stuck as `inconclusive` whose team has since commented, once before it got stuck and
+/// once after, with a newer comment from outside the team and one `ns` posted. The `PATH` that
+/// resumes it.
+pub fn stuck_unproven_then_answered(repo: &Repo) -> String {
+    run_with(
+        repo,
+        &tools(repo, &inconclusive_twice()),
+        &["--max-attempts", "1"],
+    )
+    .failure();
+    assert!(
+        !run_log(repo)
+            .iter()
+            .any(|e| e.get("comments_since_stuck").is_some()),
+        "a unit with no comments notes none"
+    );
+    let fakes = Fakes {
+        comments: r#"[[{"user":{"login":"ann"},"created_at":"2000-01-01T00:00:00Z","body":"Old.","author_association":"OWNER"},
+{"user":{"login":"ann"},"created_at":"2100-01-01T00:00:00Z","body":"Both runs passed.","author_association":"OWNER"},
+{"user":{"login":"zed"},"created_at":"2100-01-01T00:00:00Z","body":"Outsider.","author_association":"NONE"},
+{"user":{"login":"bot"},"created_at":"2100-01-01T00:00:00Z","body":"🤖 *Posted by nightshift, an AI agent.*","author_association":"OWNER"}]]"#,
+        ..Fakes::passing()
+    };
+    tools(repo, &fakes)
+}
+
+#[test]
+fn a_unit_stuck_unproven_notes_in_the_run_log_a_team_comment_newer_than_it_got_stuck() {
+    let repo = Repo::new();
+    let path = stuck_unproven_then_answered(&repo);
+    let out = run(&repo, &path).success().get_output().stdout.clone();
+    let noted = serde_json::json!({ "unit": "5", "comments_since_stuck": 1 });
+    assert_eq!(lines(&out)[0], noted);
+    let logged: Vec<_> = run_log(&repo)
+        .into_iter()
+        .filter(|e| e.get("comments_since_stuck").is_some())
+        .map(|mut e| {
+            e.as_object_mut().unwrap().remove("at");
+            e
+        })
+        .collect();
+    assert_eq!(logged, [noted]);
 }
 
 pub const OPEN_BLOCKER: &str = r#"[[{"number":3,"state":"open"}]]"#;

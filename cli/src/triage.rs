@@ -178,7 +178,7 @@ pub fn run(
     forge.unit_labels_set(root, number, &add, &remove)?;
     // Before a wontfix unit is closed, so the reason is on it when it is read closed.
     let body = comment(&triaged, split.native.as_deref(), &add);
-    if let Err(e) = forge.unit_comment_add(root, number, &body) {
+    if let Err(e) = forge::unit_comment_post(forge, root, number, &body) {
         eprintln!("ns: unit {number} got no comment with the reason: {e:#}");
     }
     if triaged.route == Route::Wontfix {
