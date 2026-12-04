@@ -2,8 +2,9 @@ name: Release
 
 # Each push to main opens or updates the release PR: the next version and changelog, worked out
 # from the Conventional Commits since the last release. Merging that PR tags vX.Y.Z and creates the
-# GitHub release; the build job then attaches the Linux binary to it. The build is a job of this
-# workflow because a tag made with the default token starts no other workflow.
+# GitHub release; the build job then attaches the Linux binary to it, and the pin job opens a PR that
+# pins the repository to the new release and sets it to merge once its checks pass. The build is a
+# job of this workflow because a tag made with the default token starts no other workflow.
 # Config: release-please-config.json and .release-please-manifest.json.
 
 on:
@@ -68,3 +69,38 @@ jobs:
           tar -czf "$name.tar.gz" "$name"
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
           gh release upload "$TAG" "$name.tar.gz" "$name.tar.gz.sha256"
+
+  # The repository pins the last release (docs/VERSIONING.md). The PR is pushed with
+  # RELEASE_PLEASE_TOKEN because a push with the default token starts no workflow, and the PR needs
+  # its required checks. Its branch name is what the "Closes a unit" check skips it by.
+  pin:
+    name: Pin the repository to the release
+    needs: [release-please, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+      - name: Open the PR and set it to merge
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          VERSION: ${{ needs.release-please.outputs.version }}
+        run: |
+          branch="ns-pin--v$VERSION"
+          sed -i "s/^version = \".*\"$/version = \"$VERSION\"/" .nightshift/nightshift.toml
+          if git diff --quiet; then
+            echo "Already pinned to $VERSION."
+            exit 0
+          fi
+          grep -qx "version = \"$VERSION\"" .nightshift/nightshift.toml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -am "chore(repo): pin the repository to ns $VERSION"
+          git push --force origin "$branch"
+          gh pr create --base main --head "$branch" \
+            --title "chore(repo): pin the repository to ns $VERSION" \
+            --body "Pins the repository to ns $VERSION, the release this workflow just made. Install it with \`ns self install $VERSION\`."
+          gh pr merge "$branch" --auto --squash
