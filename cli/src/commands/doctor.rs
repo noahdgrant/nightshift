@@ -1,4 +1,9 @@
+use std::io::Read;
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use anyhow::{bail, Result};
 use clap::Args as ClapArgs;
@@ -6,7 +11,7 @@ use serde_json::json;
 
 use crate::commands::init::{CLOSES_UNIT_CHECK, CLOSES_UNIT_PATH};
 use crate::forge::Forge;
-use crate::os::RunnerState;
+use crate::os::{self, Os, RunnerState};
 use crate::{checks, config, forge, harness, labels, manifest, skill, status, vcs};
 
 #[derive(ClapArgs)]
@@ -50,6 +55,7 @@ pub fn run(_args: Args) -> Result<()> {
         standards(&root),
         runner(&root),
         notify(),
+        tools(&root),
     ];
     let ok = results.iter().all(|c| c.ok);
     let list: Vec<_> = results
@@ -89,6 +95,102 @@ fn notify() -> Check {
     }
 }
 
+/// Each tool `[check] tools` names must be found and must run `<tool> --version` in the
+/// environment harness sessions get: this process's, from the repository's root. It does not run
+/// the check itself.
+fn tools(root: &Path) -> Check {
+    let tools = match manifest::check_tools_read(root) {
+        Ok(Some(tools)) if !tools.is_empty() => tools,
+        Ok(_) => {
+            return pass(
+                "tools",
+                "`check.tools` in nightshift.toml is not set, so no tool is checked",
+            )
+        }
+        Err(e) => return fail("tools", format!("{e:#}")),
+    };
+    let timeout = match manifest::check_tools_timeout_read(root) {
+        Ok(seconds) => Duration::from_secs(seconds),
+        Err(e) => return fail("tools", format!("{e:#}")),
+    };
+    let os = os::get();
+    let problems: Vec<String> = tools
+        .iter()
+        .filter_map(|tool| tool_problem(os.as_ref(), root, tool, timeout))
+        .collect();
+    if problems.is_empty() {
+        pass("tools", tools.join(", "))
+    } else {
+        fail(
+            "tools",
+            format!(
+                "{}; harness sessions get the PATH ns runs with, so put each tool on it or fix it",
+                problems.join("; ")
+            ),
+        )
+    }
+}
+
+/// What is wrong with `tool`, or `None` when `<tool> --version`, run from `root`, succeeds within
+/// `timeout`.
+fn tool_problem(os: &dyn Os, root: &Path, tool: &str, timeout: Duration) -> Option<String> {
+    // One pipe for stdout and stderr, so what the tool says on either is read; no shell sees the
+    // name.
+    let (said, wrote) = match std::io::pipe() {
+        Ok(pipe) => pipe,
+        Err(e) => return Some(format!("`{tool} --version` cannot start: {e}")),
+    };
+    let mut cmd = Command::new(tool);
+    cmd.arg("--version")
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stderr(match wrote.try_clone() {
+            Ok(wrote) => wrote,
+            Err(e) => return Some(format!("`{tool} --version` cannot start: {e}")),
+        })
+        .stdout(wrote);
+    let (lines, read) = mpsc::channel();
+    // Read while the tool runs so a full pipe cannot stall it; a process the tool left running
+    // may keep the pipe open, so the result is waited for only briefly below.
+    thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = said.take(64 * 1024).read_to_end(&mut out);
+        let _ = lines.send(out);
+    });
+    let done = match os.process_run(cmd, b"", timeout) {
+        Ok(done) => done,
+        Err(e) => {
+            return Some(match e.root_cause().downcast_ref::<std::io::Error>() {
+                Some(io) if io.kind() == std::io::ErrorKind::NotFound => {
+                    format!("{tool} is not found on PATH")
+                }
+                _ => format!("`{tool} --version` cannot start: {:#}", e.root_cause()),
+            })
+        }
+    };
+    match done.success {
+        Some(true) => None,
+        None => Some(format!(
+            "`{tool} --version` did not finish within {} seconds",
+            timeout.as_secs()
+        )),
+        Some(false) => {
+            let out = read
+                .recv_timeout(Duration::from_secs(1))
+                .unwrap_or_default();
+            let said = String::from_utf8_lossy(&out)
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .map(str::to_string);
+            Some(format!(
+                "`{tool} --version` fails: {}",
+                said.unwrap_or_else(|| "it exits with failure and prints nothing".to_string())
+            ))
+        }
+    }
+}
+
 /// A runner that is installed must match the settings and this `ns`; one that is not installed is
 /// fine.
 fn runner(root: &Path) -> Check {
@@ -103,7 +205,7 @@ fn runner(root: &Path) -> Check {
         Ok(runner) => runner,
         Err(e) => return fail("runner", format!("{e:#}")),
     };
-    match crate::os::get().runner_check(&runner) {
+    match os::get().runner_check(&runner) {
         Ok(RunnerState::NotInstalled) => pass("runner", "not installed"),
         Ok(RunnerState::Current) => pass("runner", "installed"),
         Ok(RunnerState::Differs) => fail(

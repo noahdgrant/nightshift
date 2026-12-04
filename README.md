@@ -60,7 +60,17 @@ MAX_RETRIES = 3
 # ns:human-review end
 ```
 
-Run `ns doctor` to confirm the setup. It prints a JSON object with one check each for the pin, the harness, the forge login, `.nightshift/check`, the labels, the protection of the default branch (classic branch protection or an active ruleset, which together must require the `Closes a unit` check), the `closes-unit` workflow, the coding standards (the file must equal the pinned version's) and the `runner` (when one is installed, its unit must match `[runner]` in the settings and the running `ns`), says how to fix any that fails, and exits 1 when one does. It changes nothing.
+Run `ns doctor` to confirm the setup. It prints a JSON object with one check each for the pin, the harness, the forge login, `.nightshift/check`, the labels, the protection of the default branch (classic branch protection or an active ruleset, which together must require the `Closes a unit` check), the `closes-unit` workflow, the coding standards (the file must equal the pinned version's), the `runner` (when one is installed, its unit must match `[runner]` in the settings and the running `ns`), the `notify` command's program, and the `tools`, says how to fix any that fails, and exits 1 when one does. It changes nothing.
+
+Harness sessions get the environment `ns` runs with, so where `ns` runs without a login shell (a runner, `systemd-run`, `nohup`, cron) a tool the check needs, such as `cargo` in `~/.cargo/bin`, may be missing from `PATH`, and every session would rediscover it. List those tools in `.nightshift/nightshift.toml`:
+
+```toml
+[check]
+tools = ["cargo", "ctest"]
+tools_timeout_seconds = 30
+```
+
+`ns doctor` runs `<tool> --version` for each one in its own environment and from the repository's root, as the sessions it starts get them, so a tool such as `./gradlew` is named relative to the root. It fails naming each tool that is not found, whose `--version` fails (with the first line it printed) or does not finish within `tools_timeout_seconds` (30 when not set; a whole number above 0). It does not run `.nightshift/check`. Without the list it says none is set and checks no tool. Run `ns doctor` the way `ns` runs (from the same service, job or shell) to see what its sessions see.
 
 To move a repository to a newer `ns`, install it, then run `ns upgrade <version>` and commit the new pin.
 
