@@ -118,7 +118,18 @@ impl Vcs for Git {
     }
 
     fn workspace_diff(&self, path: &Path, base: &str) -> Result<String> {
-        run(path, &["diff", &format!("{base}..HEAD")])
+        // A plain patch whatever the user's config says, for review reads it line by line.
+        run(
+            path,
+            &[
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                &format!("{base}..HEAD"),
+            ],
+        )
     }
 
     fn workspace_files_changed(&self, path: &Path, base: &str) -> Result<Vec<String>> {
@@ -560,6 +571,29 @@ mod tests {
             tip,
             run(&root, &["rev-parse", "refs/remotes/origin/main"]).unwrap()
         );
+    }
+
+    #[test]
+    fn the_diff_is_a_plain_patch_whatever_the_user_configured() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q", "-b", "main"]);
+        git(dir, &["config", "user.name", "t"]);
+        git(dir, &["config", "user.email", "t@t"]);
+        let base = commit_file(dir, "a.rs", "a\n");
+        commit_file(dir, "a.rs", "b\n");
+        for (key, value) in [
+            ("color.ui", "always"),
+            ("color.diff", "always"),
+            ("diff.external", "false"),
+            ("diff.noprefix", "true"),
+            ("diff.mnemonicPrefix", "true"),
+        ] {
+            git(dir, &["config", key, value]);
+        }
+        let diff = Git::new().workspace_diff(dir, &base).unwrap();
+        assert!(diff.starts_with("diff --git a/a.rs b/a.rs\n"), "{diff}");
+        assert!(diff.ends_with("\n-a\n+b"), "{diff}");
     }
 
     #[test]

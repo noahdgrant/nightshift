@@ -9,21 +9,53 @@ use crate::runlog::RunLog;
 use crate::skill;
 use crate::state::{Outcome, State};
 
-/// What one review session looks at: a name for it, and the review areas it covers. The skill has
-/// a section for each area.
+/// One part of the change a review judges. The skill has a section for each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Area {
+    Correctness,
+    Security,
+    Spec,
+    Tests,
+    Architecture,
+    DocsAndComments,
+}
+
+impl Area {
+    /// The area's name, as the skill's section for it and a session's prompt call it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Area::Correctness => "correctness",
+            Area::Security => "security",
+            Area::Spec => "spec",
+            Area::Tests => "tests",
+            Area::Architecture => "architecture",
+            Area::DocsAndComments => "docs and comments",
+        }
+    }
+
+    /// Whether a change to a doc, and not only to code, is something the area judges.
+    fn judges_docs(self) -> bool {
+        match self {
+            Area::Spec | Area::DocsAndComments => true,
+            Area::Correctness | Area::Security | Area::Tests | Area::Architecture => false,
+        }
+    }
+}
+
+/// What one review session looks at: a name for it, and the review areas it covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Focus {
     pub name: &'static str,
-    pub areas: &'static [&'static str],
+    pub areas: &'static [Area],
 }
 
-const AREAS: [&str; 6] = [
-    "correctness",
-    "security",
-    "spec",
-    "tests",
-    "architecture",
-    "docs and comments",
+const AREAS: [Area; 6] = [
+    Area::Correctness,
+    Area::Security,
+    Area::Spec,
+    Area::Tests,
+    Area::Architecture,
+    Area::DocsAndComments,
 ];
 
 const ALL: [Focus; 1] = [Focus {
@@ -34,42 +66,42 @@ const ALL: [Focus; 1] = [Focus {
 const GROUPS: [Focus; 3] = [
     Focus {
         name: "Behavior",
-        areas: &["correctness", "security"],
+        areas: &[Area::Correctness, Area::Security],
     },
     Focus {
         name: "Requirements and tests",
-        areas: &["spec", "tests"],
+        areas: &[Area::Spec, Area::Tests],
     },
     Focus {
         name: "Maintainability",
-        areas: &["architecture", "docs and comments"],
+        areas: &[Area::Architecture, Area::DocsAndComments],
     },
 ];
 
 const EACH: [Focus; 6] = [
     Focus {
         name: "Correctness",
-        areas: &["correctness"],
+        areas: &[Area::Correctness],
     },
     Focus {
         name: "Security",
-        areas: &["security"],
+        areas: &[Area::Security],
     },
     Focus {
         name: "Spec",
-        areas: &["spec"],
+        areas: &[Area::Spec],
     },
     Focus {
         name: "Tests",
-        areas: &["tests"],
+        areas: &[Area::Tests],
     },
     Focus {
         name: "Architecture",
-        areas: &["architecture"],
+        areas: &[Area::Architecture],
     },
     Focus {
         name: "Docs and comments",
-        areas: &["docs and comments"],
+        areas: &[Area::DocsAndComments],
     },
 ];
 
@@ -105,18 +137,34 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let skill = instructions(&skill, &standards_read(&root));
     let id = ctx.unit.to_string();
     let reviews = Rounds::new(&dir, &id, "review");
+    let last = reviews.last();
     let previous = reviews.last_unmet();
     let round = reviews.so_far() + 1;
     let head = ctx.vcs.workspace_head_find(&dir)?;
     let since = since_read(ctx, &dir, &id, round)?;
+    let plan: Vec<_> = focuses(sessions)
+        .iter()
+        .map(|focus| (focus, kept(last.as_deref(), since.as_deref(), focus)))
+        .collect();
+    let names = |keeps: bool| -> Vec<&str> {
+        plan.iter()
+            .filter(|(_, held)| held.is_some() == keeps)
+            .map(|(focus, _)| focus.name)
+            .collect()
+    };
     let log = RunLog::open(ctx.vcs.as_ref(), &root)?;
     log.append(&serde_json::json!({
         "unit": id, "state": "review", "round": round,
         "read": if since.is_some() { "since_last" } else { "whole" },
+        "ran": names(false), "kept": names(true),
     }))?;
     let mut kept = Vec::new();
     let mut passed = true;
-    for focus in focuses(sessions) {
+    for (focus, held) in plan {
+        if let Some(section) = held {
+            kept.push((focus, section.to_string()));
+            continue;
+        }
         let earlier = previous
             .as_deref()
             .and_then(|text| earlier_findings(text, focus));
@@ -211,6 +259,57 @@ fn merge(sessions: &[(&Focus, String)], passed: bool) -> String {
 
 /// What the session of `focus` found in the kept review `text`, when its verdict was not a pass.
 fn earlier_findings<'a>(text: &'a str, focus: &Focus) -> Option<&'a str> {
+    section(text, focus).filter(|section| {
+        matches!(
+            verdict::parse(section),
+            Some(Verdict::Fail | Verdict::Inconclusive)
+        )
+    })
+}
+
+/// The section the session of `focus` keeps from the last review `last`, instead of running again:
+/// only when that section passed, and `since`, the diff since that review, reaches none of the
+/// session's areas. `None` when the session runs: on a first review, when the whole change is
+/// read, or when the last review has no section for it.
+fn kept<'a>(last: Option<&'a str>, since: Option<&str>, focus: &Focus) -> Option<&'a str> {
+    let since = since?;
+    let section = section(last?, focus)?;
+    let passed = verdict::parse(section) == Some(Verdict::Pass);
+    (passed && !focus.areas.iter().any(|&area| reaches(since, area))).then_some(section)
+}
+
+/// The extensions of files that are docs, not code. A `.txt` file is left out: it is as often a
+/// build file (`CMakeLists.txt`), a dependency list (`requirements.txt`) or test data.
+const DOCS: [&str; 4] = ["md", "markdown", "rst", "adoc"];
+
+/// Whether `diff`, a unified diff as `git diff` makes it, changes anything `area` judges. Every
+/// area judges a change to code, any file that is not a doc under its old or new name, and spec
+/// and docs and comments a change to a doc as well. A diff with text but no file header it can read (coloured, say)
+/// reaches every area, so a session runs rather than keeps a verdict on a guess.
+fn reaches(diff: &str, area: Area) -> bool {
+    let mut files = diff
+        .lines()
+        .filter_map(|line| line.strip_prefix("diff --git "))
+        // Both names, so a rename from code to a doc still counts as a change to code.
+        .flat_map(|names| match names.rsplit_once(" b/") {
+            Some((a, b)) => [a, b],
+            None => [names, names],
+        })
+        .peekable();
+    if files.peek().is_none() {
+        return !diff.trim().is_empty();
+    }
+    files.any(|file| {
+        let doc = std::path::Path::new(file)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| DOCS.contains(&e));
+        !doc || area.judges_docs()
+    })
+}
+
+/// The section the session of `focus` wrote in the kept review `text`, without its heading.
+fn section<'a>(text: &'a str, focus: &Focus) -> Option<&'a str> {
     let heading = format!("{SECTION}{}\n", focus.name);
     let from = if text.starts_with(&heading) {
         0
@@ -226,11 +325,7 @@ fn earlier_findings<'a>(text: &'a str, focus: &Focus) -> Option<&'a str> {
             .rsplit_once('\n')
             .map_or("", |(own, _)| own),
     };
-    matches!(
-        verdict::parse(section),
-        Some(Verdict::Fail | Verdict::Inconclusive)
-    )
-    .then(|| section.trim())
+    Some(section.trim())
 }
 
 /// The one verdict a set of sessions comes to, when each gave `verdicts`: `None` when a session
@@ -293,10 +388,11 @@ pub struct Earlier<'a> {
 
 /// What a review after the first is told about the diff since the last review.
 const SINCE_RULES: &str = "# Changed since the last review\n\n\
-    Review this diff. The change above is for reference. Report a finding in code this diff does \
-    not touch only when it is Critical (the change breaks, loses data or opens a hole). Do not \
-    raise again a finding the previous review marked Fixed or Withdrawn, unless this diff undid \
-    the fix. An earlier finding still open stays open.";
+    Review this diff. The change above is for reference. Raise a new Important finding only for a \
+    defect this diff introduced: a defect that was already there when the last review read that \
+    code is not raised, even in code this diff touches. A Critical finding is raised wherever it \
+    is. Do not raise again a finding the previous review marked Fixed or Withdrawn, unless this \
+    diff undid the fix. An earlier finding still open stays open.";
 
 /// The prompt that has the harness review a change with one session. `ns eval review` builds the
 /// same one.
@@ -329,7 +425,12 @@ pub fn prompt(
          # The unit\n\n## {title}\n\n{body}\n\n# The build summary\n\n{build}\n\n\
          {previous}# The change\n\n{diff}\n{since}",
         focus.name,
-        focus.areas.join(", ")
+        focus
+            .areas
+            .iter()
+            .map(|area| area.name())
+            .collect::<Vec<_>>()
+            .join(", ")
     )
 }
 
@@ -390,9 +491,12 @@ mod tests {
             names(3),
             ["Behavior", "Requirements and tests", "Maintainability"]
         );
-        assert_eq!(focuses(3)[0].areas, ["correctness", "security"]);
-        assert_eq!(focuses(3)[1].areas, ["spec", "tests"]);
-        assert_eq!(focuses(3)[2].areas, ["architecture", "docs and comments"]);
+        assert_eq!(focuses(3)[0].areas, [Area::Correctness, Area::Security]);
+        assert_eq!(focuses(3)[1].areas, [Area::Spec, Area::Tests]);
+        assert_eq!(
+            focuses(3)[2].areas,
+            [Area::Architecture, Area::DocsAndComments]
+        );
         assert_eq!(focuses(6).len(), 6);
         let each: Vec<_> = focuses(6).iter().flat_map(|f| f.areas.to_vec()).collect();
         assert_eq!(each, AREAS);
@@ -452,7 +556,10 @@ mod tests {
         assert!(later.contains("# The change\n\nWHOLE\n\n# Changed since the last review\n\n"));
         assert!(later.ends_with("\nSINCE\n"));
         assert!(later.contains("Review this diff."));
-        assert!(later.contains("only when it is Critical"));
+        assert!(
+            later.contains("Raise a new Important finding only for a defect this diff introduced")
+        );
+        assert!(later.contains("A Critical finding is raised wherever it is."));
         assert!(later.contains("Fixed or Withdrawn"));
     }
 
@@ -478,6 +585,132 @@ mod tests {
         let skill = crate::skill::load(crate::skill::REVIEW).unwrap();
         assert!(skill.contains("report one finding that names the class and lists every instance"));
         assert!(skill.contains("`# Changed since the last review`"));
+        assert!(
+            skill.contains("Raise a new Important finding only for a defect the diff introduced")
+        );
+    }
+
+    const CODE_EDIT: &str = "diff --git a/src/a.rs b/src/a.rs\nindex 1..2 100644\n\
+        --- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-let a = 1;\n+let a = 2;\n";
+    const DOC_EDIT: &str = "diff --git a/README.md b/README.md\nindex 1..2 100644\n\
+        --- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-old\n+new\n";
+    fn edit_of(file: &str) -> String {
+        format!(
+            "diff --git a/{file} b/{file}\nindex 1..2 100644\n--- a/{file}\n+++ b/{file}\n\
+             @@ -1 +1 @@\n-old\n+new\n"
+        )
+    }
+
+    fn reached_by(diff: &str) -> Vec<&'static str> {
+        AREAS
+            .into_iter()
+            .filter(|&area| reaches(diff, area))
+            .map(Area::name)
+            .collect()
+    }
+
+    const EVERY_AREA: [&str; 6] = [
+        "correctness",
+        "security",
+        "spec",
+        "tests",
+        "architecture",
+        "docs and comments",
+    ];
+
+    #[test]
+    fn a_change_to_code_reaches_every_area() {
+        assert_eq!(reached_by(CODE_EDIT), EVERY_AREA);
+    }
+
+    #[test]
+    fn a_change_to_a_doc_reaches_spec_and_docs_only() {
+        assert_eq!(reached_by(DOC_EDIT), ["spec", "docs and comments"]);
+        let added = "diff --git a/docs/b.md b/docs/b.md\nnew file mode 100644\n";
+        assert_eq!(reached_by(added), ["spec", "docs and comments"]);
+    }
+
+    #[test]
+    fn a_change_to_a_build_file_or_test_data_reaches_every_area() {
+        for file in ["CMakeLists.txt", "requirements.txt", "tests/vectors.txt"] {
+            assert_eq!(reached_by(&edit_of(file)), EVERY_AREA, "{file}");
+        }
+    }
+
+    #[test]
+    fn a_diff_of_a_doc_and_code_reaches_every_area() {
+        let diff = format!("{DOC_EDIT}{CODE_EDIT}");
+        assert_eq!(reached_by(&diff), EVERY_AREA);
+    }
+
+    #[test]
+    fn a_rename_from_code_to_a_doc_reaches_every_area() {
+        let diff = "diff --git a/src/a.rs b/docs/a.md\nsimilarity index 100%\n\
+            rename from src/a.rs\nrename to docs/a.md\n";
+        assert_eq!(reached_by(diff), EVERY_AREA);
+    }
+
+    #[test]
+    fn a_rename_between_docs_reaches_spec_and_docs_only() {
+        let diff = "diff --git a/docs/a.md b/docs/b.rst\nsimilarity index 100%\n\
+            rename from docs/a.md\nrename to docs/b.rst\n";
+        assert_eq!(reached_by(diff), ["spec", "docs and comments"]);
+    }
+
+    #[test]
+    fn a_changed_binary_file_reaches_every_area() {
+        let diff = "diff --git a/logo.png b/logo.png\nindex 1..2 100644\n\
+            Binary files a/logo.png and b/logo.png differ\n";
+        assert_eq!(reached_by(diff), EVERY_AREA);
+    }
+
+    #[test]
+    fn a_diff_it_cannot_read_reaches_every_area() {
+        let coloured = "\x1b[1mdiff --git a/README.md b/README.md\x1b[m\n\
+            \x1b[31m-old\x1b[m\n\x1b[32m+new\x1b[m\n";
+        assert_eq!(reached_by(coloured), EVERY_AREA);
+    }
+
+    #[test]
+    fn an_empty_diff_reaches_nothing() {
+        assert!(reached_by("").is_empty());
+        assert!(reached_by("\n").is_empty());
+    }
+
+    #[test]
+    fn a_session_that_passed_and_is_not_reached_keeps_its_pass() {
+        let last = merge(
+            &[
+                (&EACH[0], found("hole\nVERDICT: FAIL\n")),
+                (&EACH[1], found("safe\nVERDICT: PASS\n")),
+                (&EACH[2], found("met\nVERDICT: PASS\n")),
+            ],
+            false,
+        );
+        let last = Some(last.as_str());
+        // A diff of a doc reaches neither security nor anything else that judges code only.
+        assert_eq!(
+            kept(last, Some(DOC_EDIT), &EACH[1]),
+            Some("safe\nVERDICT: PASS")
+        );
+        // A session whose areas the diff reaches runs, even after a pass.
+        assert_eq!(kept(last, Some(DOC_EDIT), &EACH[2]), None);
+        assert_eq!(kept(last, Some(CODE_EDIT), &EACH[1]), None);
+        // A session that failed runs, whatever the diff reaches.
+        assert_eq!(kept(last, Some(""), &EACH[0]), None);
+        assert_eq!(kept(last, Some(""), &EACH[2]), Some("met\nVERDICT: PASS"));
+    }
+
+    #[test]
+    fn every_session_runs_without_a_diff_since_the_last_review_or_its_section() {
+        let last = merge(&[(&GROUPS[2], found("tidy\nVERDICT: PASS\n"))], true);
+        assert_eq!(kept(Some(&last), None, &GROUPS[2]), None);
+        assert_eq!(kept(None, Some(""), &GROUPS[2]), None);
+        assert_eq!(kept(Some(&last), Some(""), &EACH[4]), None);
+        assert_eq!(
+            kept(Some(&last), Some(""), &GROUPS[2]),
+            Some("tidy\nVERDICT: PASS")
+        );
     }
 
     #[test]

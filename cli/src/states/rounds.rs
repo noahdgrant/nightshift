@@ -31,20 +31,23 @@ impl<'a> Rounds<'a> {
         n
     }
 
-    /// The text of the last run, when it ended in a failing or inconclusive verdict.
-    pub fn last_unmet(&self) -> Option<String> {
+    /// The text of the last run, whatever its verdict.
+    pub fn last(&self) -> Option<String> {
         let n = self.so_far();
         if n == 0 {
             return None;
         }
-        artifact::read(self.dir, self.unit, &self.file(n))
-            .ok()
-            .filter(|text| {
-                matches!(
-                    verdict::parse(text),
-                    Some(Verdict::Fail | Verdict::Inconclusive)
-                )
-            })
+        artifact::read(self.dir, self.unit, &self.file(n)).ok()
+    }
+
+    /// The text of the last run, when it ended in a failing or inconclusive verdict.
+    pub fn last_unmet(&self) -> Option<String> {
+        self.last().filter(|text| {
+            matches!(
+                verdict::parse(text),
+                Some(Verdict::Fail | Verdict::Inconclusive)
+            )
+        })
     }
 
     /// Keeps `text` as the next run and returns the path of the file.
@@ -63,6 +66,7 @@ mod tests {
         let rounds = Rounds::new(tmp.path(), "7", "review");
         assert_eq!(rounds.so_far(), 0);
         assert_eq!(rounds.last_unmet(), None);
+        assert_eq!(rounds.last(), None);
         rounds.keep("bad\nVERDICT: FAIL\n").unwrap();
         assert_eq!(rounds.so_far(), 1);
         assert_eq!(rounds.last_unmet().as_deref(), Some("bad\nVERDICT: FAIL\n"));
@@ -74,6 +78,7 @@ mod tests {
         rounds.keep("ok\nVERDICT: PASS\n").unwrap();
         assert_eq!(rounds.so_far(), 3);
         assert_eq!(rounds.last_unmet(), None);
+        assert_eq!(rounds.last().as_deref(), Some("ok\nVERDICT: PASS\n"));
     }
 
     #[test]
