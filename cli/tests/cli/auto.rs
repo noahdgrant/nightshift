@@ -567,20 +567,20 @@ fn units_stuck_for_failing_checks_do_not_stop_the_night() {
     assert!(events(&out).iter().all(|e| e.get("stopped").is_none()));
 }
 
-/// How many times each unit's review ran, by unit.
-fn review_runs(repo: &Repo, unit: &str) -> usize {
+/// How many times each unit's verification ran, by unit.
+fn verify_runs(repo: &Repo, unit: &str) -> usize {
     std::fs::read_to_string(repo.path.join(".git/ns/runs.jsonl"))
         .unwrap_or_default()
         .lines()
         .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
-        .filter(|e| e["unit"] == unit && e["from"] == "review")
+        .filter(|e| e["unit"] == unit && e["from"] == "verify")
         .count()
 }
 
-fn failing_reviews_of_two_units() -> Fakes {
+fn failing_verifications_of_two_units() -> Fakes {
     Fakes {
-        first_review: FAIL,
-        review: FAIL,
+        first_verdict: FAIL,
+        verdict: FAIL,
         labels_follow_edits: false,
         units: &[1, 2],
         ..Fakes::passing()
@@ -591,17 +591,33 @@ fn failing_reviews_of_two_units() -> Fakes {
 fn auto_gives_every_unit_the_setting_of_the_repository() {
     let repo = Repo::new();
     set_manifest(&repo, "[run]\nmax_attempts = 4\n");
-    auto_run(&repo, &failing_reviews_of_two_units(), &[], None, true, &[]).failure();
-    assert_eq!(review_runs(&repo, "1"), 4);
-    assert_eq!(review_runs(&repo, "2"), 4);
+    auto_run(
+        &repo,
+        &failing_verifications_of_two_units(),
+        &[],
+        None,
+        true,
+        &[],
+    )
+    .failure();
+    assert_eq!(verify_runs(&repo, "1"), 4);
+    assert_eq!(verify_runs(&repo, "2"), 4);
 }
 
 #[test]
 fn auto_with_no_setting_gives_every_unit_three_attempts() {
     let repo = Repo::new();
-    auto_run(&repo, &failing_reviews_of_two_units(), &[], None, true, &[]).failure();
-    assert_eq!(review_runs(&repo, "1"), 3);
-    assert_eq!(review_runs(&repo, "2"), 3);
+    auto_run(
+        &repo,
+        &failing_verifications_of_two_units(),
+        &[],
+        None,
+        true,
+        &[],
+    )
+    .failure();
+    assert_eq!(verify_runs(&repo, "1"), 3);
+    assert_eq!(verify_runs(&repo, "2"), 3);
 }
 
 #[test]
@@ -610,12 +626,12 @@ fn auto_gives_every_unit_the_option_over_the_setting() {
     set_manifest(&repo, "[run]\nmax_attempts = 4\n");
     auto(
         &repo,
-        &failing_reviews_of_two_units(),
+        &failing_verifications_of_two_units(),
         &["--max-attempts", "1"],
     )
     .failure();
-    assert_eq!(review_runs(&repo, "1"), 1);
-    assert_eq!(review_runs(&repo, "2"), 1);
+    assert_eq!(verify_runs(&repo, "1"), 1);
+    assert_eq!(verify_runs(&repo, "2"), 1);
 }
 
 #[test]
@@ -648,6 +664,18 @@ fn auto_with_a_bad_review_verifiers_setting_is_an_error_and_runs_nothing() {
         let out = auto_run(&repo, &Fakes::passing(), &[], None, true, &[]).failure();
         let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
         assert!(err.contains("review.verifiers"), "{value}: {err}");
+        assert!(out.get_output().stdout.is_empty(), "{value}");
+    }
+}
+
+#[test]
+fn auto_with_a_bad_review_max_rounds_setting_is_an_error_and_runs_nothing() {
+    for value in ["0", "-1", "\"5\"", "2.5"] {
+        let repo = Repo::new();
+        set_manifest(&repo, &format!("[review]\nmax_rounds = {value}\n"));
+        let out = auto_run(&repo, &Fakes::passing(), &[], None, true, &[]).failure();
+        let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
+        assert!(err.contains("review.max_rounds"), "{value}: {err}");
         assert!(out.get_output().stdout.is_empty(), "{value}");
     }
 }

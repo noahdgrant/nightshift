@@ -14,9 +14,9 @@ use crate::auto::{
 use crate::common::Repo;
 use crate::log::{kept, log};
 use crate::run::{
-    finished_then, forge_mark, gate_on_heartbeat, lines, manifest_set, open_behind, run, run_args,
-    run_with, stuck_unproven_then_answered, stuck_with_person_opened_change_request, tools,
-    BuildCommits, Ci, Fakes, FAIL, OPEN_BLOCKER,
+    finished_then, forge_mark, gate_on_heartbeat, lines, manifest_set, open_behind, out_of_rounds,
+    run, run_args, run_with, stuck_unproven_then_answered, stuck_with_person_opened_change_request,
+    tools, BuildCommits, Ci, Fakes, FAIL, OPEN_BLOCKER,
 };
 use crate::wait::{stuck, wait};
 
@@ -74,6 +74,7 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
             _ if has("took_over") => "took_over",
             _ if has("merged") => "merged",
             _ if has("comments_since_stuck") => "comments_since_stuck",
+            _ if has("decided") => "decided",
             _ if has("waiting") => "waiting",
             _ if has("not_merged") => "not_merged",
             _ if has("rerun") => "rerun",
@@ -219,6 +220,20 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
     let repo = Repo::new();
     let path = stuck_unproven_then_answered(&repo);
     all.push(run_out("run", run(&repo, &path)));
+    // A person decides on the findings a review left open after its last round: back to `build`
+    // with a note, and closed.
+    let repo = Repo::new();
+    let path = out_of_rounds(&repo);
+    all.push(run_out(
+        "run",
+        run_with(&repo, &path, &["--decide", "build", "--note", "leave it"]),
+    ));
+    let repo = Repo::new();
+    let path = out_of_rounds(&repo);
+    all.push(run_out(
+        "run",
+        run_with(&repo, &path, &["--decide", "close"]),
+    ));
     // Blocked by an open unit.
     let repo = Repo::new();
     let blocked = Fakes {

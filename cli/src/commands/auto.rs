@@ -286,6 +286,7 @@ fn night_run(
     // Read here so a bad value stops `ns` before it runs anything.
     manifest::review_sessions_read(root)?;
     manifest::review_verifiers_read(root)?;
+    manifest::review_max_rounds_read(root)?;
     manifest::retrospective_share_read(root)?;
     manifest::model_read(root, Place::Build, None)?;
     let forge = forge::get();

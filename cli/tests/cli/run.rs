@@ -28,6 +28,9 @@ pub struct Fakes {
     /// The name of the review session that always ends FAIL, whatever the other reviews say. Empty
     /// for none.
     pub review_fails_in: &'static str,
+    /// How many rounds, counted by the builds before them, the session `review_fails_in` names
+    /// fails. `0` fails it in every round.
+    pub review_fails_rounds: usize,
     /// The name of the review session that dies without a word the first time it runs. Empty for
     /// none.
     pub review_dies_in: &'static str,
@@ -150,6 +153,7 @@ impl Fakes {
             first_review: PASS,
             review: PASS,
             review_fails_in: "",
+            review_fails_rounds: 0,
             review_dies_in: "",
             finding: false,
             fails_with: FAIL,
@@ -350,7 +354,7 @@ case "$p" in
   n=$(ls "{bin}"/review.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/review.prompt.$((n+1))"
   if [ -n "{review_dies_in}" ] && [ ! -e "{bin}/review.died" ] && printf %s "$p" | grep -q "^{review_dies_in}: review only"; then touch "{bin}/review.died"; exit 9; fi
   if echo "$p" | grep -q thing.txt; then echo reviewed the diff; else echo saw no diff; fi
-  if [ -n "{review_fails_in}" ] && printf %s "$p" | grep -q "^{review_fails_in}: review only"; then {finding}echo '{fails_with}'
+  if [ -n "{review_fails_in}" ] && printf %s "$p" | grep -q "^{review_fails_in}: review only" && {{ [ {review_fails_rounds} -eq 0 ] || [ "$(grep -c '^build' "{bin}/claude.calls")" -le {review_fails_rounds} ]; }}; then {finding}echo '{fails_with}'
   elif [ -e "$reviewed" ]; then echo '{review}'; else touch "$reviewed"; echo '{first_review}'; fi;;
 *"You grade how one unit went"*)
   if [ -e "{bin}/gate" ]; then log="$(cat "{bin}/gate")"; i=0; while [ $i -lt 600 ] && ! grep -q '"heartbeat"' "$log" 2>/dev/null; do i=$((i+1)); sleep 0.05; done; fi
@@ -381,6 +385,7 @@ exit {exit}"#,
             first_review = fakes.first_review,
             retro = fakes.retro,
             review_fails_in = fakes.review_fails_in,
+            review_fails_rounds = fakes.review_fails_rounds,
             review_dies_in = fakes.review_dies_in,
             verifiers = fakes.verifiers,
             fails_with = fakes.fails_with,
@@ -453,63 +458,56 @@ fn run_unset(repo: &Repo, path: &str) -> assert_cmd::assert::Assert {
     )
 }
 
-/// The states a failing review ran, in order, as `ns run` left them in the log.
-fn review_runs(repo: &Repo) -> usize {
+/// How many times verify ran, as `ns run` left it in the log.
+fn verify_runs(repo: &Repo) -> usize {
     run_log(repo)
         .iter()
-        .filter(|e| e["from"] == "review")
+        .filter(|e| e["from"] == "verify")
         .count()
+}
+
+/// A unit whose every verification fails.
+fn verify_fails() -> Fakes {
+    Fakes {
+        first_verdict: FAIL,
+        verdict: FAIL,
+        ..Fakes::passing()
+    }
 }
 
 #[test]
 fn with_no_option_and_no_setting_a_state_runs_three_times_before_the_unit_is_stuck() {
     let repo = Repo::new();
-    let fakes = Fakes {
-        first_review: FAIL,
-        review: FAIL,
-        ..Fakes::passing()
-    };
+    let fakes = verify_fails();
     run_unset(&repo, &tools(&repo, &fakes)).failure();
-    assert_eq!(review_runs(&repo), 3);
+    assert_eq!(verify_runs(&repo), 3);
 }
 
 #[test]
 fn a_setting_of_one_runs_a_state_once() {
     let repo = Repo::new();
     set_manifest(&repo, "[run]\nmax_attempts = 1\n");
-    let fakes = Fakes {
-        first_review: FAIL,
-        review: FAIL,
-        ..Fakes::passing()
-    };
+    let fakes = verify_fails();
     run_unset(&repo, &tools(&repo, &fakes)).failure();
-    assert_eq!(review_runs(&repo), 1);
+    assert_eq!(verify_runs(&repo), 1);
 }
 
 #[test]
 fn the_option_wins_over_the_setting() {
     let repo = Repo::new();
     set_manifest(&repo, "[run]\nmax_attempts = 5\n");
-    let fakes = Fakes {
-        first_review: FAIL,
-        review: FAIL,
-        ..Fakes::passing()
-    };
+    let fakes = verify_fails();
     run_with(&repo, &tools(&repo, &fakes), &["--max-attempts", "2"]).failure();
-    assert_eq!(review_runs(&repo), 2);
+    assert_eq!(verify_runs(&repo), 2);
 }
 
 #[test]
 fn a_setting_of_five_is_used_when_there_is_no_option() {
     let repo = Repo::new();
     set_manifest(&repo, "[run]\nmax_attempts = 5\n");
-    let fakes = Fakes {
-        first_review: FAIL,
-        review: FAIL,
-        ..Fakes::passing()
-    };
+    let fakes = verify_fails();
     run_unset(&repo, &tools(&repo, &fakes)).failure();
-    assert_eq!(review_runs(&repo), 5);
+    assert_eq!(verify_runs(&repo), 5);
 }
 
 #[test]
@@ -1677,7 +1675,7 @@ fn a_unit_resumed_after_stuck_gets_the_last_reviews_findings() {
         review: FAIL,
         ..Fakes::passing()
     };
-    run(&repo, &tools(&repo, &failing)).failure();
+    stuck_in_review_as_before(&repo, &tools(&repo, &failing));
     let before = std::fs::read_dir(repo.path.parent().unwrap().join("bin"))
         .unwrap()
         .filter(|e| {
@@ -1770,6 +1768,435 @@ fn a_review_that_keeps_failing_sticks_the_unit() {
     let moves = moves(out);
     assert_eq!(moves.last().unwrap(), "review>stuck");
     assert!(!moves.iter().any(|m| m.starts_with("ship")), "{moves:?}");
+}
+
+/// Runs unit 5 until its review fails its second and last round, the Maintainability session
+/// raising one finding each time and every verifier confirming it.
+pub fn out_of_rounds(repo: &Repo) -> String {
+    set_manifest(repo, "[review]\nmax_rounds = 2\n");
+    let fakes = Fakes {
+        labels: r#"[{"name":"status:ready-for-agent"}]"#,
+        labels_follow_edits: true,
+        ..one_finding("")
+    };
+    let path = tools(repo, &fakes);
+    run_with(repo, &path, &["--max-attempts", "3"]).failure();
+    path
+}
+
+fn claude_calls(repo: &Repo) -> usize {
+    std::fs::read_to_string(repo.path.parent().unwrap().join("bin/claude.calls"))
+        .unwrap_or_default()
+        .lines()
+        .count()
+}
+
+#[test]
+fn a_review_that_fails_its_last_round_stops_the_unit_and_comments_the_open_findings() {
+    let repo = Repo::new();
+    out_of_rounds(&repo);
+    assert!(repo.workspace("5").join(".ns/5/review-2.md").is_file());
+    assert!(!repo.workspace("5").join(".ns/5/review-3.md").exists());
+    let last = run_log(&repo).last().unwrap().clone();
+    assert_eq!(
+        (&last["from"], &last["to"], &last["reason"]),
+        (&"review".into(), &"stuck".into(), &"max_rounds".into())
+    );
+    let gh = gh_log(&repo);
+    assert!(gh.contains("--add-label status:stuck"), "{gh}");
+    let comment = gh
+        .lines()
+        .skip_while(|l| !l.starts_with("issue comment 5"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        comment.contains(
+            "These findings are open:\n\n## Maintainability\n\nreviewed the diff\n\n\
+             - thing.txt:1 the thing is wrong\n- Fix level: none\n"
+        ),
+        "{gh}"
+    );
+    assert!(comment.contains("`ns run 5 --decide accept`"), "{gh}");
+}
+
+/// The moves of `ns run` that stopped in a state, or went back, as `from>to reason`.
+fn stops(repo: &Repo) -> Vec<String> {
+    run_log(repo)
+        .iter()
+        .filter_map(|e| {
+            let reason = e["reason"].as_str()?;
+            Some(format!(
+                "{}>{} {reason}",
+                e["from"].as_str()?,
+                e["to"].as_str()?
+            ))
+        })
+        .collect()
+}
+
+#[test]
+fn with_default_settings_a_review_that_fails_four_rounds_and_passes_the_fifth_ships_with_no_stop() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        review_fails_rounds: 4,
+        ..one_finding("")
+    };
+    run_unset(&repo, &tools(&repo, &fakes)).success();
+    let mut expected = vec!["review>build failed".to_string(); 4];
+    expected.push("ship>clean_up waiting_for_human".into());
+    assert_eq!(stops(&repo), expected);
+    assert!(repo.workspace("5").join(".ns/5/review-5.md").is_file());
+    assert!(gh_log(&repo).contains("pr create"));
+}
+
+#[test]
+fn with_default_settings_a_review_that_fails_five_rounds_stops_for_a_decision_not_as_failed() {
+    let repo = Repo::new();
+    run_unset(&repo, &tools(&repo, &one_finding(""))).failure();
+    let mut expected = vec!["review>build failed".to_string(); 4];
+    expected.push("review>stuck max_rounds".into());
+    assert_eq!(stops(&repo), expected);
+    assert!(repo.workspace("5").join(".ns/5/review-5.md").is_file());
+}
+
+#[test]
+fn a_findings_comment_the_forge_refuses_is_said_and_the_unit_is_still_stuck() {
+    let repo = Repo::new();
+    set_manifest(&repo, "[review]\nmax_rounds = 1\n");
+    let fakes = Fakes {
+        refuses_comment: true,
+        ..one_finding("")
+    };
+    let out = run(&repo, &tools(&repo, &fakes)).failure();
+    let err = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(
+        err.contains("cannot list the findings review left open"),
+        "{err}"
+    );
+    assert!(gh_log(&repo).contains("--add-label status:stuck"));
+    assert_eq!(run_log(&repo).last().unwrap()["reason"], "max_rounds");
+}
+
+#[test]
+fn a_unit_out_of_review_rounds_is_not_reviewed_again_without_a_decision() {
+    let repo = Repo::new();
+    let path = out_of_rounds(&repo);
+    let (calls, events) = (claude_calls(&repo), run_log(&repo).len());
+    let out = run_with(&repo, &path, &[]).failure();
+    let err = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(err.contains("--decide accept"), "{err}");
+    assert_eq!(claude_calls(&repo), calls);
+    assert_eq!(run_log(&repo).len(), events);
+    assert!(!gh_log(&repo).contains("status:in-progress --remove-label status:stuck"));
+}
+
+#[test]
+fn accepting_the_open_findings_ships_the_change_labeled_accepted_with_findings() {
+    let repo = Repo::new();
+    let path = out_of_rounds(&repo);
+    let calls = claude_calls(&repo);
+    let out = run_with(&repo, &path, &["--decide", "accept"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let moves = moves(out);
+    assert_eq!(
+        moves,
+        ["stuck>ship", "start ship", "ship>clean_up", "clean_up>done"]
+    );
+    let decided = run_log(&repo)
+        .into_iter()
+        .find(|e| e.get("decided").is_some())
+        .unwrap();
+    assert_eq!(
+        (&decided["from"], &decided["to"], &decided["decided"]),
+        (&"stuck".into(), &"ship".into(), &"accept".into())
+    );
+    assert!(gh_log(&repo).contains("pr edit 9 --add-label accepted-with-findings"));
+    // No build, verify or review ran.
+    assert_eq!(claude_calls(&repo), calls);
+}
+
+#[test]
+fn a_change_whose_last_review_passed_is_not_labeled_accepted_with_findings() {
+    let repo = Repo::new();
+    run(&repo, &tools(&repo, &Fakes::passing())).success();
+    assert!(!gh_log(&repo).contains("--add-label accepted-with-findings"));
+}
+
+#[test]
+fn sending_the_findings_back_to_build_tells_build_the_note_and_reviews_once_more() {
+    let repo = Repo::new();
+    out_of_rounds(&repo);
+    // The review passes from now on.
+    let path = tools(&repo, &Fakes::passing());
+    let out = run_with(
+        &repo,
+        &path,
+        &["--decide", "build", "--note", "the thing is right as it is"],
+    )
+    .success()
+    .get_output()
+    .stdout
+    .clone();
+    let moves = moves(out);
+    assert_eq!(
+        moves,
+        [
+            "stuck>build",
+            "start build",
+            "build>verify",
+            "verify>review",
+            "review>ship",
+            "ship>clean_up",
+            "clean_up>done"
+        ]
+    );
+    let prompt =
+        std::fs::read_to_string(repo.path.parent().unwrap().join("bin/rebuild.prompt")).unwrap();
+    assert!(
+        prompt.contains(
+            "# What a person decided about these findings\n\nthe thing is right as it is\n"
+        ),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("- thing.txt:1 the thing is wrong"),
+        "{prompt}"
+    );
+    assert!(repo.workspace("5").join(".ns/5/review-3.md").is_file());
+    assert!(!gh_log(&repo).contains("--add-label accepted-with-findings"));
+}
+
+#[test]
+fn closing_a_unit_out_of_review_rounds_closes_it_and_runs_nothing() {
+    let repo = Repo::new();
+    let path = out_of_rounds(&repo);
+    let calls = claude_calls(&repo);
+    let out = run_with(&repo, &path, &["--decide", "close"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "{\"decided\":\"close\",\"unit\":\"5\"}\n"
+    );
+    let gh = gh_log(&repo);
+    assert!(gh.contains("issue close 5 --reason not planned"), "{gh}");
+    assert!(
+        gh.ends_with("issue edit 5 --remove-label status:stuck\n"),
+        "{gh}"
+    );
+    assert_eq!(claude_calls(&repo), calls);
+}
+
+#[test]
+fn a_unit_out_of_rounds_with_an_open_change_request_takes_the_decision_not_the_takeover() {
+    takes_the_decision_not_the_takeover(None);
+}
+
+#[test]
+fn a_unit_out_of_rounds_with_a_closed_change_request_takes_the_decision_not_the_takeover() {
+    takes_the_decision_not_the_takeover(Some("closed"));
+}
+
+/// A unit out of rounds whose change request is open, or marked `state`, at the workspace's head
+/// and then at another commit: neither is taken over, and `--decide close` closes the unit.
+fn takes_the_decision_not_the_takeover(state: Option<&str>) {
+    for head in [None, Some("0123456789abcdef0123456789abcdef01234567")] {
+        let repo = Repo::new();
+        let path = out_of_rounds(&repo);
+        forge_mark(&repo, "opened", "");
+        if let Some(state) = state {
+            forge_mark(&repo, state, "");
+        }
+        if let Some(head) = head {
+            forge_mark(&repo, "pr-head", head);
+        }
+        let calls = claude_calls(&repo);
+        let out = run_with(&repo, &path, &[]).failure();
+        let err = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+        assert!(err.contains("--decide accept"), "{head:?}: {err}");
+        assert!(out.get_output().stdout.is_empty(), "{head:?}");
+        let out = run_with(&repo, &path, &["--decide", "close"])
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "{\"decided\":\"close\",\"unit\":\"5\"}\n",
+            "{head:?}"
+        );
+        assert!(gh_log(&repo).contains("issue close 5"), "{head:?}");
+        assert!(!gh_log(&repo).contains("pr merge"), "{head:?}");
+        assert!(run_log(&repo).iter().all(|e| e.get("took_over").is_none()));
+        assert_eq!(claude_calls(&repo), calls, "{head:?}");
+    }
+}
+
+#[test]
+fn a_unit_out_of_rounds_whose_change_request_a_person_merged_goes_to_retrospective() {
+    let repo = Repo::new();
+    let path = out_of_rounds(&repo);
+    forge_mark(&repo, "opened", "");
+    forge_mark(&repo, "merged", "");
+    let calls = claude_calls(&repo);
+    let out = run(&repo, &path).success().get_output().stdout.clone();
+    let events = lines(&out);
+    assert_eq!(events[0]["took_over"], 9);
+    let taken: Vec<String> = events
+        .iter()
+        .filter(|e| e.get("to").is_some())
+        .map(|e| {
+            format!(
+                "{}>{}",
+                e["from"].as_str().unwrap(),
+                e["to"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(
+        taken,
+        ["retrospective>clean_up", "clean_up>done"],
+        "no decision, build, review or ship"
+    );
+    assert!(!gh_log(&repo).contains("pr merge"));
+    assert!(!gh_log(&repo).contains("--add-label accepted-with-findings"));
+    assert!(run_log(&repo).iter().all(|e| e.get("decided").is_none()));
+    // The retrospective's session is the only one: no build or review ran.
+    assert_eq!(claude_calls(&repo), calls + 1);
+}
+
+#[test]
+fn a_decision_for_a_unit_out_of_rounds_whose_change_request_a_person_merged_is_ignored_and_it_goes_to_retrospective(
+) {
+    let repo = Repo::new();
+    let path = out_of_rounds(&repo);
+    forge_mark(&repo, "opened", "");
+    forge_mark(&repo, "merged", "");
+    let out = run_with(&repo, &path, &["--decide", "close"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let events = lines(&out);
+    assert_eq!(events[0]["took_over"], 9);
+    let taken: Vec<String> = events
+        .iter()
+        .filter(|e| e.get("to").is_some())
+        .map(|e| {
+            format!(
+                "{}>{}",
+                e["from"].as_str().unwrap(),
+                e["to"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(taken, ["retrospective>clean_up", "clean_up>done"]);
+    assert!(!gh_log(&repo).contains("issue close 5"));
+    assert!(run_log(&repo).iter().all(|e| e.get("decided").is_none()));
+}
+
+#[test]
+fn a_unit_out_of_rounds_whose_merged_change_request_is_not_the_workspaces_head_changes_nothing() {
+    let repo = Repo::new();
+    let path = out_of_rounds(&repo);
+    forge_mark(&repo, "opened", "");
+    forge_mark(&repo, "merged", "");
+    forge_mark(
+        &repo,
+        "pr-head",
+        "0123456789abcdef0123456789abcdef01234567\n",
+    );
+    let before = run_log(&repo).len();
+    let out = run(&repo, &path).failure().get_output().clone();
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(err.contains("not the head of the change request"), "{err}");
+    assert_eq!(run_log(&repo).len(), before);
+    assert!(repo.workspace("5").is_dir());
+}
+
+#[test]
+fn accepting_the_open_findings_of_a_unit_with_an_open_change_request_ships_that_one() {
+    let repo = Repo::new();
+    let path = out_of_rounds(&repo);
+    forge_mark(&repo, "opened", "");
+    let out = run_with(&repo, &path, &["--decide", "accept"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(
+        moves(out),
+        ["stuck>ship", "start ship", "ship>clean_up", "clean_up>done"]
+    );
+    let gh = gh_log(&repo);
+    assert!(!gh.contains("pr create"), "{gh}");
+    assert!(
+        gh.contains("pr edit 9 --add-label accepted-with-findings"),
+        "{gh}"
+    );
+}
+
+/// A unit whose first review fails and whose every verification after the first fails, so it is
+/// stuck in `verify` after a failed review.
+fn review_then_verify_fail() -> Fakes {
+    Fakes {
+        first_review: FAIL,
+        verdict: FAIL,
+        ..Fakes::passing()
+    }
+}
+
+#[test]
+fn a_change_request_a_person_opened_after_a_failed_review_is_not_labeled_accepted_with_findings() {
+    let repo = Repo::new();
+    let fakes = review_then_verify_fail();
+    run(&repo, &tools(&repo, &fakes)).failure();
+    assert_eq!(run_log(&repo).last().unwrap()["reason"], "failed");
+    forge_mark(&repo, "opened", "");
+    run(&repo, &tools(&repo, &Fakes::passing())).success();
+    let gh = gh_log(&repo);
+    // `ship` published the change request a person opened.
+    assert!(gh.contains("pr edit 9 --add-assignee"), "{gh}");
+    assert!(!gh.contains("accepted-with-findings"), "{gh}");
+}
+
+#[test]
+fn a_decision_for_a_unit_that_waits_for_none_is_an_error_and_nothing_runs() {
+    let repo = Repo::new();
+    let fakes = review_then_verify_fail();
+    let path = tools(&repo, &fakes);
+    run(&repo, &path).failure();
+    let calls = claude_calls(&repo);
+    let out = run_with(&repo, &path, &["--decide", "accept"]).failure();
+    let err = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(err.contains("not waiting for a decision"), "{err}");
+    assert_eq!(claude_calls(&repo), calls);
+}
+
+#[test]
+fn a_note_goes_only_with_build_and_build_needs_one() {
+    let repo = Repo::new();
+    let path = tools(&repo, &Fakes::passing());
+    for (args, says) in [
+        (&["--decide", "build"][..], "--decide build needs --note"),
+        (
+            &["--decide", "accept", "--note", "x"][..],
+            "--note goes only with --decide build",
+        ),
+        (&["--note", "x"][..], "--decide"),
+        (&["--decide", "accept", "--fresh"][..], "--fresh"),
+        (&["--decide", "build", "--note", ""][..], "--note"),
+    ] {
+        let out = run_with(&repo, &path, args).failure();
+        let err = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+        assert!(err.contains(says), "{args:?}: {err}");
+        assert_eq!(claude_calls(&repo), 0, "{args:?}");
+    }
 }
 
 /// Makes the repository's checks log each run to `bin/checks.log`, and pass once `bin/fixed` exists
@@ -2760,21 +3187,35 @@ fn a_stuck_unit_with_no_change_request_resumes_as_before() {
     assert!(events.iter().all(|e| e.get("took_over").is_none()));
 }
 
+/// Runs unit 5 on `path` until it is stuck in `review` with the reason `failed`, as an `ns` older
+/// than `[review] max_rounds` left a unit whose review ran out of attempts. This `ns` never does, so
+/// the review runs out of rounds and the run log's last reason is written as an older one wrote it.
+fn stuck_in_review_as_before(repo: &Repo, path: &str) {
+    set_manifest(repo, "[review]\nmax_rounds = 1\n");
+    run(repo, path).failure();
+    std::fs::remove_file(repo.path.join(".nightshift/nightshift.toml")).unwrap();
+    let log = repo.path.join(".git/ns/runs.jsonl");
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.contains(r#""reason":"max_rounds""#), "{text}");
+    std::fs::write(
+        &log,
+        text.replace(r#""reason":"max_rounds""#, r#""reason":"failed""#),
+    )
+    .unwrap();
+}
+
 /// Sticks unit 5 in `state` by failing every check of it, then returns the `PATH` of fakes that pass.
 fn stuck_in(repo: &Repo, state: &str) -> String {
-    let failing = match state {
-        "review" => Fakes {
+    if state == "review" {
+        let failing = Fakes {
             first_review: FAIL,
             review: FAIL,
             ..Fakes::passing()
-        },
-        _ => Fakes {
-            first_verdict: FAIL,
-            verdict: FAIL,
-            ..Fakes::passing()
-        },
-    };
-    run(repo, &tools(repo, &failing)).failure();
+        };
+        stuck_in_review_as_before(repo, &tools(repo, &failing));
+    } else {
+        run(repo, &tools(repo, &verify_fails())).failure();
+    }
     let last = run_log(repo).last().unwrap().clone();
     assert_eq!(
         (last["from"].as_str(), last["to"].as_str()),
@@ -4296,12 +4737,13 @@ fn one_failing_session_fails_the_review_and_the_kept_review_names_it() {
 #[test]
 fn the_next_review_shows_a_session_only_its_own_unmet_findings() {
     let repo = Repo::new();
+    set_manifest(&repo, "[review]\nmax_rounds = 2\n");
     let fakes = Fakes {
         review_fails_in: "Maintainability",
         ..Fakes::passing()
     };
     run(&repo, &tools(&repo, &fakes)).failure();
-    // Two attempts: round 1 is prompts 1-3; round 2 runs only the session that failed, for the
+    // Two rounds: round 1 is prompts 1-3; round 2 runs only the session that failed, for the
     // rework changed nothing the others judge.
     assert_eq!(review_prompts(&repo), 4);
     assert!(focus_line(&review_prompt(&repo, 4)).starts_with("Maintainability:"));
@@ -4432,6 +4874,7 @@ fn a_verifier_is_shown_the_finding_the_build_summary_and_the_diff() {
 #[test]
 fn a_finding_a_majority_confirms_fails_the_review_and_goes_to_the_build() {
     let repo = Repo::new();
+    set_manifest(&repo, "[review]\nmax_rounds = 2\n");
     // `x` gives no answer, which counts as confirming, so two of three confirm.
     let out = run(&repo, &tools(&repo, &one_finding("ncxncx")))
         .code(1)
@@ -4562,6 +5005,20 @@ fn a_review_verifiers_setting_that_is_not_a_whole_number_stops_ns_run_before_any
         let out = run(&repo, &tools(&repo, &Fakes::passing())).failure();
         let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
         assert!(err.contains("review.verifiers"), "{value}: {err}");
+        assert!(out.get_output().stdout.is_empty(), "{value}");
+        assert!(!repo.workspace("5").exists(), "{value}");
+    }
+}
+
+#[test]
+fn a_review_max_rounds_setting_that_is_not_a_whole_number_of_at_least_1_stops_ns_run_before_anything_runs(
+) {
+    for value in ["0", "-1", "\"5\"", "2.5"] {
+        let repo = Repo::new();
+        set_manifest(&repo, &format!("[review]\nmax_rounds = {value}\n"));
+        let out = run(&repo, &tools(&repo, &Fakes::passing())).failure();
+        let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
+        assert!(err.contains("review.max_rounds"), "{value}: {err}");
         assert!(out.get_output().stdout.is_empty(), "{value}");
         assert!(!repo.workspace("5").exists(), "{value}");
     }
@@ -6341,6 +6798,8 @@ fn a_summary_fix_that_replies_nothing_or_does_not_finish_makes_the_review_go_wro
 #[test]
 fn a_summary_still_wrong_after_its_rewrite_sends_the_unit_back_to_build() {
     let repo = Repo::new();
+    // Round 1 fails and its rewrite is judged in round 2; round 3 fails, and so does round 4.
+    set_manifest(&repo, "[review]\nmax_rounds = 4\n");
     let fakes = Fakes {
         recheck: FAIL,
         ..summary_finding()
@@ -6357,6 +6816,67 @@ fn a_summary_still_wrong_after_its_rewrite_sends_the_unit_back_to_build() {
         "{review}"
     );
     assert_eq!(prompts_of(&repo, "recheck"), 2);
+}
+
+#[test]
+fn a_summary_rewrite_in_the_last_review_round_ships_on_a_pass_and_stops_for_a_person_on_a_fail() {
+    let repo = Repo::new();
+    set_manifest(&repo, "[review]\nmax_rounds = 1\n");
+    let out = run(&repo, &tools(&repo, &summary_finding()))
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let review = move_out_of(&events(out), "review");
+    assert_eq!(review["to"], "ship", "{review}");
+    assert!(repo.workspace("5").join(".ns/5/review-2.md").is_file());
+
+    let repo = Repo::new();
+    set_manifest(&repo, "[review]\nmax_rounds = 1\n");
+    let fakes = Fakes {
+        recheck: FAIL,
+        ..summary_finding()
+    };
+    let out = run(&repo, &tools(&repo, &fakes))
+        .failure()
+        .get_output()
+        .stdout
+        .clone();
+    let review = move_out_of(&events(out), "review");
+    assert_eq!(
+        (&review["to"], &review["reason"]),
+        (&"stuck".into(), &"max_rounds".into()),
+        "{review}"
+    );
+    assert!(repo.workspace("5").join(".ns/5/review-2.md").is_file());
+    assert!(!repo.workspace("5").join(".ns/5/review-3.md").exists());
+    assert_eq!(sessions_of(&repo, "build"), 1);
+}
+
+#[test]
+fn a_summary_rewrite_that_fails_the_round_before_the_cap_stops_for_a_person_at_the_cap() {
+    let repo = Repo::new();
+    set_manifest(&repo, "[review]\nmax_rounds = 2\n");
+    let fakes = Fakes {
+        recheck: FAIL,
+        ..summary_finding()
+    };
+    let out = run(&repo, &tools(&repo, &fakes))
+        .failure()
+        .get_output()
+        .stdout
+        .clone();
+    let review = move_out_of(&events(out), "review");
+    assert_eq!(
+        (&review["to"], &review["reason"]),
+        (&"stuck".into(), &"max_rounds".into()),
+        "{review}"
+    );
+    assert_eq!(
+        review["artifact"].as_str().unwrap().rsplit('/').next(),
+        Some("review-2.md")
+    );
+    assert_eq!(sessions_of(&repo, "build"), 1);
 }
 
 #[test]

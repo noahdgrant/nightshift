@@ -26,6 +26,9 @@ const TYPES: [(&str, &str); 11] = [
 /// On a change request that `ns` left for a person to merge, though its checks passed.
 pub const NEEDS_HUMAN_MERGE: &str = "needs-human-merge";
 
+/// On a change request a person let ship though its last review left findings open.
+pub const ACCEPTED_WITH_FINDINGS: &str = "accepted-with-findings";
+
 const PRIORITY_DESCRIPTIONS: [&str; 4] = [
     "Drop everything",
     "Before new features",
@@ -97,11 +100,15 @@ pub fn all(native: &[String]) -> Vec<(String, String)> {
         NEEDS_HUMAN_MERGE.to_string(),
         "A person merges this: it touches files the repository wants reviewed".to_string(),
     );
+    let accepted_with_findings = (
+        ACCEPTED_WITH_FINDINGS.to_string(),
+        "A person let this ship with review findings still open".to_string(),
+    );
     status
         .into_iter()
         .chain(types)
         .chain(priorities)
-        .chain([needs_human_merge])
+        .chain([needs_human_merge, accepted_with_findings])
         .collect()
 }
 
@@ -168,7 +175,8 @@ mod tests {
     #[test]
     fn every_label_is_there_once() {
         let names: Vec<String> = all(&[]).into_iter().map(|(name, _)| name).collect();
-        assert_eq!(names.len(), 9 + 11 + 4 + 1);
+        assert_eq!(names.len(), 9 + 11 + 4 + 2);
+        assert!(names.contains(&"accepted-with-findings".to_string()));
         let mut sorted = names.clone();
         sorted.sort();
         sorted.dedup();
@@ -236,7 +244,7 @@ mod tests {
             .into_iter()
             .map(|(name, _)| name)
             .collect();
-        assert_eq!(names.len(), 9 + 9 + 4 + 1);
+        assert_eq!(names.len(), 9 + 9 + 4 + 2);
         assert!(!names.contains(&"type:feat".to_string()));
         assert!(!names.contains(&"type:fix".to_string()));
         assert!(names.contains(&"type:refactor".to_string()));
