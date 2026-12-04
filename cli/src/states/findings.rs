@@ -1,14 +1,42 @@
-//! The findings in the evidence `verify` and `review` keep, read back for `ns status`. A
-//! verification's finding is a requirement section (`### R<n>`) that is FAIL or INCONCLUSIVE; a
-//! review's is a block that ends in the `Fix level:` line the review skill asks of every finding,
-//! with its `Durable fix:` line when it has one. A review keeps a section per session, headed
-//! `# Review session: <name>`.
+//! The findings in the evidence `verify` and `review` keep. `ns status` reads them back, and the
+//! review state marks each finding with what its verifiers said and removes the ones they did not
+//! confirm from what the build and the next review are told. A verification's finding is a
+//! requirement section (`### R<n>`) that is FAIL or INCONCLUSIVE; a review's is as [`spans`] reads
+//! it. A review keeps a section per session, headed `# Review session: <name>`.
 
-/// What a review session found: its name and the text of each finding.
+/// What a review session found: its name, the text of each finding that stands and of each one its
+/// verifiers did not confirm.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Session {
     pub name: String,
     pub findings: Vec<String>,
+    pub not_confirmed: Vec<String>,
+}
+
+/// The label of the line the verifiers of a finding leave under it.
+pub const VERIFICATION: &str = "Verification:";
+
+/// How the verification line of a finding the verifiers did not confirm starts.
+const NOT_CONFIRMED: &str = "Verification: not confirmed";
+
+/// How the verification line of a finding the verifiers confirmed starts.
+const CONFIRMED: &str = "Verification: confirmed";
+
+/// The line the verifiers of a finding leave under it: whether it is `confirmed`, how many of
+/// them (`yes` of `reasons.len()`) confirmed it, and each one's reason.
+pub fn verification_line(confirmed: bool, yes: usize, reasons: &[&str]) -> String {
+    format!(
+        "- {} ({yes} of {} verifiers confirmed it): {}",
+        if confirmed { CONFIRMED } else { NOT_CONFIRMED },
+        reasons.len(),
+        reasons.join(" | ")
+    )
+}
+
+/// Whether `text` gives an earlier finding the status still open, in bold as the review skill
+/// asks.
+pub fn still_open(text: &str) -> bool {
+    text.lines().any(|line| bold(line, STILL_OPEN))
 }
 
 /// The text of each requirement section of a verification that is FAIL or INCONCLUSIVE.
@@ -53,38 +81,170 @@ pub fn review(text: &str) -> Vec<Session> {
     }
     sessions
         .into_iter()
-        .map(|(name, lines)| Session {
-            name,
-            findings: findings_split(&lines),
+        .map(|(name, lines)| {
+            let (findings, not_confirmed) = spans(&lines)
+                .into_iter()
+                .map(|span| lines[span].join("\n"))
+                .partition(|f| confirmed(f));
+            Session {
+                name,
+                findings,
+                not_confirmed,
+            }
         })
         .collect()
 }
 
-/// Each block of `lines` that ends in a `Fix level:` line, with the `Durable fix:` line after it.
-fn findings_split(lines: &[&str]) -> Vec<String> {
-    let starts = |line: &str, label: &str| {
-        line.trim_start_matches(|c: char| c.is_whitespace() || "-*`".contains(c))
-            .starts_with(label)
-    };
-    let mut found = Vec::new();
-    let mut block: Vec<&str> = Vec::new();
-    let mut closed = false;
-    for &line in lines {
-        if closed && starts(line, "Durable fix:") {
-            block.push(line);
-            continue;
+/// Each finding in `text`, one session's section or more, as it is written there.
+pub fn split(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    spans(&lines)
+        .into_iter()
+        .map(|span| lines[span].join("\n"))
+        .collect()
+}
+
+/// Whether `finding` stands: its verifiers confirmed it, or none checked it.
+pub fn confirmed(finding: &str) -> bool {
+    !finding.lines().any(|line| labelled(line, NOT_CONFIRMED))
+}
+
+/// `text` with `marks[k]` as a line of its own under the `k`th finding, each in its place.
+pub fn mark(text: &str, marks: &[String]) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let ends: Vec<usize> = spans(&lines).into_iter().map(|span| span.end).collect();
+    let mut out = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if let Some(k) = ends.iter().position(|&end| end == i) {
+            out.extend(marks.get(k).map(String::as_str));
         }
-        if closed {
-            found.push(block.join("\n").trim().to_string());
-            block.clear();
-        }
-        block.push(line);
-        closed = starts(line, "Fix level:");
+        out.push(line);
     }
-    if closed {
-        found.push(block.join("\n").trim().to_string());
+    if let Some(k) = ends.iter().position(|&end| end == lines.len()) {
+        out.extend(marks.get(k).map(String::as_str));
+    }
+    joined(text, &out)
+}
+
+/// `text` without the findings its verifiers did not confirm, for the build and the next review.
+pub fn unconfirmed_removed(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let dropped: Vec<_> = spans(&lines)
+        .into_iter()
+        .filter(|span| !confirmed(&lines[span.clone()].join("\n")))
+        .collect();
+    let kept: Vec<&str> = lines
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !dropped.iter().any(|span| span.contains(i)))
+        .map(|(_, line)| *line)
+        .collect();
+    joined(text, &kept)
+}
+
+/// `lines` as one text, ending in a newline when `like` does.
+fn joined(like: &str, lines: &[&str]) -> String {
+    let mut text = lines.join("\n");
+    if like.ends_with('\n') {
+        text.push('\n');
+    }
+    text
+}
+
+/// Whether `line` starts with `label`, however it is bulleted or quoted.
+fn labelled(line: &str, label: &str) -> bool {
+    line.trim_start_matches(|c: char| c.is_whitespace() || "-*`".contains(c))
+        .starts_with(label)
+}
+
+/// Whether `line` titles a finding: a heading below the top level, or a bold title that starts
+/// with its number, as in `**1. ...**`.
+fn title(line: &str) -> bool {
+    line.starts_with("##")
+        || line
+            .strip_prefix("**")
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Whether `line` gives an earlier finding its status, so the paragraph it starts is not part of a
+/// new finding.
+fn status(line: &str) -> bool {
+    ["Fixed", STILL_OPEN, "Withdrawn"]
+        .iter()
+        .any(|word| bold(line, word))
+}
+
+/// The status of an earlier finding that is not fixed.
+const STILL_OPEN: &str = "Still open";
+
+/// Whether `line` has `word` in bold, at the start or the end of the bold text.
+fn bold(line: &str, word: &str) -> bool {
+    line.contains(&format!("**{word}")) || line.contains(&format!("{word}**"))
+}
+
+/// Whether `line` is the top of a section a finding never reaches back past: a top-level heading
+/// such as a session's, or a verdict.
+fn wall(line: &str) -> bool {
+    line.starts_with("# ") || line.starts_with("VERDICT:")
+}
+
+/// The lines of each finding in `lines`. A finding ends in its `Fix level:` line and takes the
+/// `Durable fix:` and `Verification:` lines after it, with the indented lines and the bold-labelled
+/// bullets that follow on. It starts at the last title before it, so blank lines and paragraphs
+/// inside it are kept; with no title, it starts where the text before it ended.
+fn spans(lines: &[&str]) -> Vec<std::ops::Range<usize>> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    let mut titled = None;
+    let mut earlier = false;
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        if line.trim().is_empty() {
+            earlier = false;
+        } else if wall(line) || earlier || status(line) {
+            earlier = !wall(line);
+            from = i + 1;
+            titled = None;
+        } else if labelled(line, "Fix level:") {
+            let mut start = titled.unwrap_or(from);
+            while lines[start].trim().is_empty() {
+                start += 1;
+            }
+            let end = finding_end(lines, i);
+            found.push(start..end);
+            from = end;
+            titled = None;
+            i = end;
+            continue;
+        } else if title(line) {
+            titled = Some(i);
+        }
+        i += 1;
     }
     found
+}
+
+/// The line after the finding whose `Fix level:` line is `lines[at]`.
+fn finding_end(lines: &[&str], at: usize) -> usize {
+    let bulleted = |line: &str| line.starts_with("- ") || line.starts_with("* ");
+    let in_list = bulleted(lines[at]);
+    let mut end = at + 1;
+    for (i, &line) in lines.iter().enumerate().skip(at + 1) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let follows = i == end;
+        let label = labelled(line, "Durable fix:") || labelled(line, VERIFICATION);
+        let indented = line.starts_with([' ', '\t']);
+        let bold_bullet = in_list && bulleted(line) && line[2..].trim_start().starts_with("**");
+        if label || (follows && (indented || bold_bullet)) {
+            end = i + 1;
+        } else {
+            break;
+        }
+    }
+    end
 }
 
 #[cfg(test)]
@@ -162,5 +322,189 @@ VERDICT: FAIL
     #[test]
     fn text_with_no_session_heading_has_no_sessions() {
         assert!(review("Fix level: code\nVERDICT: FAIL\n").is_empty());
+    }
+
+    #[test]
+    fn a_finding_starts_at_the_title_before_it() {
+        let text = "## Earlier findings\n\n1. Fixed: the test is there.\n\n### Tests\n\
+                    **a.rs:3** no test\n- Fix level: check\n- Durable fix: a test\n  - `named_test`\n\
+                    VERDICT: FAIL\n";
+        assert_eq!(
+            split(text),
+            ["### Tests\n**a.rs:3** no test\n- Fix level: check\n- Durable fix: a test\n  - `named_test`"]
+        );
+    }
+
+    const VERIFIED: &str = "# Review session: Behavior
+
+- `a.rs:3` wrong
+- Fix level: code
+- Verification: confirmed (2 of 3 verifiers confirmed it): yes | yes | no
+
+- `b.rs:9` a guess
+- Fix level: none
+- Verification: not confirmed (0 of 3 verifiers confirmed it): no | no | no
+
+VERDICT: FAIL
+
+VERDICT: FAIL
+";
+
+    #[test]
+    fn a_finding_its_verifiers_did_not_confirm_is_counted_apart() {
+        let sessions = review(VERIFIED);
+        assert_eq!(
+            sessions,
+            [Session {
+                name: "Behavior".to_string(),
+                findings: vec!["- `a.rs:3` wrong\n- Fix level: code\n\
+                    - Verification: confirmed (2 of 3 verifiers confirmed it): yes | yes | no"
+                    .to_string()],
+                not_confirmed: vec!["- `b.rs:9` a guess\n- Fix level: none\n\
+                    - Verification: not confirmed (0 of 3 verifiers confirmed it): no | no | no"
+                    .to_string()],
+            }]
+        );
+    }
+
+    #[test]
+    fn a_finding_its_verifiers_did_not_confirm_is_left_out_of_what_the_build_reads() {
+        assert_eq!(
+            unconfirmed_removed(VERIFIED),
+            "# Review session: Behavior
+
+- `a.rs:3` wrong
+- Fix level: code
+- Verification: confirmed (2 of 3 verifiers confirmed it): yes | yes | no
+
+
+VERDICT: FAIL
+
+VERDICT: FAIL
+"
+        );
+        assert_eq!(unconfirmed_removed(REVIEW), REVIEW);
+    }
+
+    /// A review laid out as real sessions write it: a heading per finding, each part a bold-labelled
+    /// paragraph, and the `Durable fix:` a paragraph of its own.
+    const PARAGRAPHS: &str = "I reviewed correctness only.
+
+## New findings
+
+### 1. The credential is read from a file nobody checks (Important)
+
+**Where:** `config.rs:29`.
+
+**What is wrong:** it is read with no permission check.
+- `Config::load` reads it.
+
+**Why it matters:** anyone can sign.
+
+**Fix:** check the mode.
+
+**Fix level:** `code`
+
+**Durable fix:** a `read_private_file` helper.
+
+### 2. A service that never answers stalls signing (Important)
+
+**Where:** `service.rs:56`.
+
+**What is wrong:** no timeout.
+
+**Fix level:** `code`
+
+**Durable fix:** a required timeout.
+
+## Checked and fine
+
+- **Retry scope:** safe.
+
+VERDICT: FAIL
+";
+
+    #[test]
+    fn a_finding_written_as_paragraphs_is_kept_whole_from_its_heading() {
+        assert_eq!(
+            split(PARAGRAPHS),
+            [
+                "### 1. The credential is read from a file nobody checks (Important)\n\n\
+                 **Where:** `config.rs:29`.\n\n\
+                 **What is wrong:** it is read with no permission check.\n- `Config::load` reads it.\n\n\
+                 **Why it matters:** anyone can sign.\n\n**Fix:** check the mode.\n\n\
+                 **Fix level:** `code`\n\n**Durable fix:** a `read_private_file` helper.",
+                "### 2. A service that never answers stalls signing (Important)\n\n\
+                 **Where:** `service.rs:56`.\n\n**What is wrong:** no timeout.\n\n\
+                 **Fix level:** `code`\n\n**Durable fix:** a required timeout.",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_finding_with_a_blank_line_inside_its_list_is_kept_whole() {
+        let text = "## New findings\n\n### 3. A rerun is logged when nothing was rerun (Important)\n\n\
+                    - **Where:** `github.rs`.\n- **What is wrong:** it returns early:\n  - one case.\n\n  \
+                    `checks_settle` still records it.\n- **Fix level:** `code`\n\
+                    - **Durable fix:** a `Rerun` type.\n- **Severity:** Important.\n\n## Security\n\nNone.\n";
+        assert_eq!(
+            split(text),
+            ["### 3. A rerun is logged when nothing was rerun (Important)\n\n\
+              - **Where:** `github.rs`.\n- **What is wrong:** it returns early:\n  - one case.\n\n  \
+              `checks_settle` still records it.\n- **Fix level:** `code`\n\
+              - **Durable fix:** a `Rerun` type.\n- **Severity:** Important."]
+        );
+    }
+
+    #[test]
+    fn a_bold_numbered_title_starts_a_finding() {
+        let text = "## Review\n\n**Tests.** One gap.\n\n### New findings\n\n\
+                    **1. Important: the retry has no test** (`service.rs:126`)\n\
+                    - **What is wrong:** untested.\n- **Fix level:** `check`\n\nVERDICT: FAIL\n";
+        assert_eq!(
+            split(text),
+            [
+                "**1. Important: the retry has no test** (`service.rs:126`)\n\
+              - **What is wrong:** untested.\n- **Fix level:** `check`"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_earlier_finding_is_not_part_of_the_new_finding_after_it() {
+        let text = "## Earlier findings\n\n1. **Still open**: the leak,\nstill there.\n\n\
+                    - `a.rs:3` wrong\n- Fix level: code\n\nVERDICT: FAIL\n";
+        assert_eq!(split(text), ["- `a.rs:3` wrong\n- Fix level: code"]);
+    }
+
+    #[test]
+    fn a_finding_does_not_reach_back_past_its_session_heading() {
+        let text = "# Review session: Spec\n\nVERDICT: PASS\n\n# Review session: Behavior\n\n\
+                    `a.rs:3` wrong\nFix level: code\n\nVERDICT: FAIL\n";
+        assert_eq!(split(text), ["`a.rs:3` wrong\nFix level: code"]);
+    }
+
+    /// Two findings whose text is the same, as two that differ only above a blank line once were.
+    const TWINS: &str = "### 1. one\n\n**Fix level:** `code`\n\n### 1. one\n\n**Fix level:** `code`\n\nVERDICT: FAIL\n";
+
+    #[test]
+    fn each_finding_is_marked_in_its_own_place_even_when_two_read_the_same() {
+        let marked = mark(TWINS, &["- A".to_string(), "- B".to_string()]);
+        assert_eq!(
+            marked,
+            "### 1. one\n\n**Fix level:** `code`\n- A\n\n### 1. one\n\n**Fix level:** `code`\n- B\n\n\
+             VERDICT: FAIL\n"
+        );
+        let marked = mark(
+            TWINS,
+            &[
+                format!("- {NOT_CONFIRMED} (0 of 1)"),
+                format!("- {VERIFICATION} confirmed (1 of 1)"),
+            ],
+        );
+        assert_eq!(
+            unconfirmed_removed(&marked),
+            "\n### 1. one\n\n**Fix level:** `code`\n- Verification: confirmed (1 of 1)\n\nVERDICT: FAIL\n"
+        );
     }
 }

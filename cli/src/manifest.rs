@@ -129,6 +129,27 @@ pub fn review_sessions_read(root: &Path) -> Result<u32> {
         })
 }
 
+/// How many verifier sessions check each finding of a review, when the person gives no number.
+const REVIEW_VERIFIERS_DEFAULT: u32 = 3;
+
+/// The verifier sessions that check each finding of a review: `[review] verifiers`, or the
+/// built-in default when the key is missing. `0` turns the check off. A value that is not a whole
+/// number of at least 0 is an error.
+pub fn review_verifiers_read(root: &Path) -> Result<u32> {
+    let document = document_read(root)?;
+    let Some(item) = document.get("review").and_then(|r| r.get("verifiers")) else {
+        return Ok(REVIEW_VERIFIERS_DEFAULT);
+    };
+    item.as_integer()
+        .and_then(|n| u32::try_from(n).ok())
+        .with_context(|| {
+            format!(
+                "`review.verifiers` in {} is not a whole number of at least 0",
+                file_find(root).display()
+            )
+        })
+}
+
 /// The level of `ns grades`' retrospective share, in percent, when the person gives none. A first
 /// guess: revisit it once there is data.
 const RETROSPECTIVE_SHARE_DEFAULT: f64 = 25.0;
@@ -687,6 +708,45 @@ mod tests {
             let err = review_sessions_read(tmp.path()).unwrap_err().to_string();
             assert!(
                 err.contains("review.sessions") && err.contains("nightshift.toml"),
+                "{text}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn review_verifiers_is_the_setting_or_3() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(review_verifiers_read(tmp.path()).unwrap(), 3);
+        std::fs::create_dir_all(tmp.path().join(".nightshift")).unwrap();
+        for (text, verifiers) in [
+            ("[review]\nverifiers = 0\n", 0),
+            ("[review]\nverifiers = 1\n", 1),
+            ("[review]\nverifiers = 5\n", 5),
+            ("[review]\nsessions = 6\n", 3),
+        ] {
+            std::fs::write(file_find(tmp.path()), text).unwrap();
+            assert_eq!(
+                review_verifiers_read(tmp.path()).unwrap(),
+                verifiers,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn review_verifiers_that_is_not_a_whole_number_of_at_least_0_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join(".nightshift")).unwrap();
+        for text in [
+            "[review]\nverifiers = -1\n",
+            "[review]\nverifiers = \"3\"\n",
+            "[review]\nverifiers = 1.5\n",
+            "[review]\nverifiers = 4294967296\n",
+        ] {
+            std::fs::write(file_find(tmp.path()), text).unwrap();
+            let err = review_verifiers_read(tmp.path()).unwrap_err().to_string();
+            assert!(
+                err.contains("review.verifiers") && err.contains("nightshift.toml"),
                 "{text}: {err}"
             );
         }

@@ -31,6 +31,14 @@ pub struct Fakes {
     /// The name of the review session that dies without a word the first time it runs. Empty for
     /// none.
     pub review_dies_in: &'static str,
+    /// Whether the session `review_fails_in` names writes a finding before its FAIL.
+    pub finding: bool,
+    /// The verdict line the session `review_fails_in` names ends with.
+    pub fails_with: &'static str,
+    /// How each verifier of a finding answers, one letter per verifier in the order they run: `n`
+    /// does not confirm, `x` ends without an answer, `e` exits non-zero, `w` writes a file into the
+    /// workspace and confirms, `c` confirms. Verifiers past its end confirm.
+    pub verifiers: &'static str,
     /// The labels the unit has before anything is done to it.
     pub labels: &'static str,
     /// Whether the unit's labels change when `ns` edits them. Without it the unit stays as it began.
@@ -134,6 +142,9 @@ impl Fakes {
             review: PASS,
             review_fails_in: "",
             review_dies_in: "",
+            finding: false,
+            fails_with: FAIL,
+            verifiers: "",
             labels: r#"[{"name":"status:ready-for-agent"}]"#,
             labels_follow_edits: true,
             units: &[5],
@@ -304,16 +315,19 @@ esac"#,
 reviewed="{bin}/reviewed"
 p="$(cat)"
 kind=build
-case "$p" in *"You diagnose one bug"*) kind=troubleshoot;; *"decide what happens to one unit"*) kind=triage;; *"Find what must be fixed before this change merges"*) kind=review;; *"Run the real thing and record what you saw"*) kind=verify;; *"You grade how one unit went"*) kind=retrospective;; esac
+case "$p" in *"Check one review finding"*) kind=verifier;; *"You diagnose one bug"*) kind=troubleshoot;; *"decide what happens to one unit"*) kind=triage;; *"Find what must be fixed before this change merges"*) kind=review;; *"Run the real thing and record what you saw"*) kind=verify;; *"You grade how one unit went"*) kind=retrospective;; esac
 echo "$kind $*" >> "{bin}/claude.calls"
 case "$p" in
+*"Check one review finding"*)
+  n=$(ls "{bin}"/verifier.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/verifier.prompt.$((n+1))"
+  case "$(printf %s '{verifiers}' | cut -c$((n+1)))" in n) printf 'REASON: the code is right\nNOT CONFIRMED\n';; x) echo 'Ran out of ideas.';; e) exit 3;; w) touch stray.txt; printf 'REASON: it is wrong\nCONFIRMED\n';; *) printf 'REASON: it is wrong\nCONFIRMED\n';; esac;;
 *"You diagnose one bug"*) {session}*) printf '### Repro\nrun it\n\nROUTE: build\n';; esac;;
 *"decide what happens to one unit"*) {session}*) printf 'Small.\nLABELS: type:feat\nROUTE: build\n';; esac;;
 *"Find what must be fixed before this change merges"*)
   n=$(ls "{bin}"/review.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/review.prompt.$((n+1))"
   if [ -n "{review_dies_in}" ] && [ ! -e "{bin}/review.died" ] && printf %s "$p" | grep -q "^{review_dies_in}: review only"; then touch "{bin}/review.died"; exit 9; fi
   if echo "$p" | grep -q thing.txt; then echo reviewed the diff; else echo saw no diff; fi
-  if [ -n "{review_fails_in}" ] && printf %s "$p" | grep -q "^{review_fails_in}: review only"; then echo '{FAIL}'
+  if [ -n "{review_fails_in}" ] && printf %s "$p" | grep -q "^{review_fails_in}: review only"; then {finding}echo '{fails_with}'
   elif [ -e "$reviewed" ]; then echo '{review}'; else touch "$reviewed"; echo '{first_review}'; fi;;
 *"You grade how one unit went"*)
   if [ -e "{bin}/gate" ]; then log="$(cat "{bin}/gate")"; i=0; while [ $i -lt 600 ] && ! grep -q '"heartbeat"' "$log" 2>/dev/null; do i=$((i+1)); sleep 0.05; done; fi
@@ -345,6 +359,13 @@ exit {exit}"#,
             retro = fakes.retro,
             review_fails_in = fakes.review_fails_in,
             review_dies_in = fakes.review_dies_in,
+            verifiers = fakes.verifiers,
+            fails_with = fakes.fails_with,
+            finding = if fakes.finding {
+                r#"printf '\n- thing.txt:1 the thing is wrong\n- Fix level: none\n\n'; "#
+            } else {
+                ""
+            },
             drop = if fakes.first_build_dropped {
                 format!(
                     r#"if [ ! -e "{bin}/dropped" ]; then touch "{bin}/dropped"; echo 'API Error: 529 Overloaded'; exit 1; fi; "#,
@@ -3819,6 +3840,227 @@ fn a_review_sessions_setting_that_is_not_1_3_or_6_stops_ns_run_before_anything_r
         let out = run(&repo, &tools(&repo, &Fakes::passing())).failure();
         let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
         assert!(err.contains("review.sessions"), "{value}: {err}");
+        assert!(out.get_output().stdout.is_empty(), "{value}");
+        assert!(!repo.workspace("5").exists(), "{value}");
+    }
+}
+
+/// Sets `[review] verifiers` in the repository's `nightshift.toml`, as committed before the unit
+/// starts.
+fn review_verifiers_set(repo: &Repo, value: &str) {
+    std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
+    std::fs::write(
+        repo.path.join(".nightshift/nightshift.toml"),
+        format!("[review]\nverifiers = {value}\n"),
+    )
+    .unwrap();
+    git(&repo.path, &["add", ".nightshift/nightshift.toml"]);
+    git(&repo.path, &["commit", "-q", "-m", "set review verifiers"]);
+}
+
+fn verifier_prompts(repo: &Repo) -> usize {
+    (1..)
+        .take_while(|n| {
+            repo.path
+                .parent()
+                .unwrap()
+                .join(format!("bin/verifier.prompt.{n}"))
+                .exists()
+        })
+        .count()
+}
+
+/// A review whose Maintainability session raises one finding, each time it runs.
+fn one_finding(verifiers: &'static str) -> Fakes {
+    Fakes {
+        review_fails_in: "Maintainability",
+        finding: true,
+        verifiers,
+        ..Fakes::passing()
+    }
+}
+
+#[test]
+fn a_finding_three_verifiers_do_not_confirm_is_kept_marked_and_the_unit_ships_with_no_attempt_spent(
+) {
+    let repo = Repo::new();
+    let out = run(&repo, &tools(&repo, &one_finding("nnc")))
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let events = events(out);
+    let review = move_out_of(&events, "review");
+    assert_eq!(review["to"], "ship", "{review}");
+    assert!(review.get("attempt").is_none(), "{review}");
+    assert_eq!(review["verdict"], "PASS");
+    assert_eq!(
+        (&review["findings"], &review["not_confirmed"]),
+        (&0.into(), &1.into())
+    );
+    assert_eq!(verifier_prompts(&repo), 3);
+    assert!(read(&repo, "review-1.md").contains(
+        "- thing.txt:1 the thing is wrong\n- Fix level: none\n\
+         - Verification: not confirmed (1 of 3 verifiers confirmed it): \
+         the code is right | the code is right | it is wrong\n\n\
+         No finding of this session was confirmed, so it passes.\nVERDICT: PASS\n"
+    ));
+}
+
+#[test]
+fn a_verifier_is_shown_the_finding_the_build_summary_and_the_diff() {
+    let repo = Repo::new();
+    run(&repo, &tools(&repo, &one_finding("nnn"))).success();
+    let prompt = prompt_of(&repo, "verifier", 1);
+    assert!(prompt.contains("You did not raise it"), "{prompt}");
+    assert!(
+        prompt.contains(
+            "# The finding, from the Maintainability session\n\n\
+         reviewed the diff\n\n- thing.txt:1 the thing is wrong\n- Fix level: none\n\n"
+        ),
+        "{prompt}"
+    );
+    assert!(prompt.contains("# The build summary\n\nbuilt the thing\n"));
+    assert!(prompt.contains("# The change\n\ndiff --git "), "{prompt}");
+    assert!(
+        prompt.contains("+++ b/thing.txt\n@@ -0,0 +1 @@\n+thing\n"),
+        "{prompt}"
+    );
+}
+
+#[test]
+fn a_finding_a_majority_confirms_fails_the_review_and_goes_to_the_build() {
+    let repo = Repo::new();
+    // `x` gives no answer, which counts as confirming, so two of three confirm.
+    let out = run(&repo, &tools(&repo, &one_finding("ncxncx")))
+        .code(1)
+        .get_output()
+        .stdout
+        .clone();
+    let review = move_out_of(&events(out), "review");
+    assert_eq!(review["to"], "build", "{review}");
+    assert_eq!(
+        (&review["findings"], &review["not_confirmed"]),
+        (&1.into(), &0.into())
+    );
+    // `evidence.md` is what the next build is told.
+    let build = read(&repo, "evidence.md");
+    assert!(
+        build.contains(
+            "- thing.txt:1 the thing is wrong\n- Fix level: none\n\
+         - Verification: confirmed (2 of 3 verifiers confirmed it): \
+         the code is right | it is wrong | no answer, so it counts as confirmed"
+        ),
+        "{build}"
+    );
+}
+
+#[test]
+fn one_verifier_decides_alone() {
+    let repo = Repo::new();
+    review_verifiers_set(&repo, "1");
+    run(&repo, &tools(&repo, &one_finding("n"))).success();
+    assert_eq!(verifier_prompts(&repo), 1);
+    assert!(read(&repo, "review-1.md").contains(
+        "- Verification: not confirmed (0 of 1 verifiers confirmed it): the code is right"
+    ));
+}
+
+#[test]
+fn with_no_verifiers_every_finding_fails_the_review_as_it_is() {
+    let repo = Repo::new();
+    review_verifiers_set(&repo, "0");
+    let out = run(&repo, &tools(&repo, &one_finding("nnn")))
+        .code(1)
+        .get_output()
+        .stdout
+        .clone();
+    let review = move_out_of(&events(out), "review");
+    assert_eq!(review["to"], "build", "{review}");
+    assert_eq!(
+        (&review["findings"], &review["not_confirmed"]),
+        (&1.into(), &0.into())
+    );
+    assert_eq!(verifier_prompts(&repo), 0);
+    assert!(!read(&repo, "review-1.md").contains("Verification:"));
+}
+
+#[test]
+fn a_review_session_that_ends_in_error_with_an_unconfirmed_finding_does_not_ship() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        fails_with: "VERDICT: ERROR",
+        ..one_finding("nnn")
+    };
+    let out = run(&repo, &tools(&repo, &fakes))
+        .failure()
+        .get_output()
+        .stdout
+        .clone();
+    let moves = moves(out);
+    assert!(!moves.contains(&"review>ship".to_string()), "{moves:?}");
+    assert_eq!(verifier_prompts(&repo), 0);
+    assert!(read(&repo, "review-1.md").ends_with("VERDICT: FAIL\n"));
+}
+
+#[test]
+fn a_verifier_that_changes_the_workspace_makes_the_review_go_wrong() {
+    let repo = Repo::new();
+    let out = run(&repo, &tools(&repo, &one_finding("w")))
+        .failure()
+        .get_output()
+        .stdout
+        .clone();
+    let events = events(out);
+    let review = move_out_of(&events, "review");
+    assert_eq!(
+        (&review["to"], &review["reason"]),
+        (&"review".into(), &"went_wrong".into()),
+        "{review}"
+    );
+    assert!(!events.iter().any(|e| e["to"] == "ship"), "{events:?}");
+    assert_eq!(verifier_prompts(&repo), 1);
+    let evidence = read(&repo, "evidence.md");
+    assert!(evidence.contains("not as the build left it"), "{evidence}");
+    assert!(evidence.ends_with("VERDICT: ERROR\n"), "{evidence}");
+}
+
+#[test]
+fn a_verifier_whose_session_fails_counts_as_confirming() {
+    let repo = Repo::new();
+    review_verifiers_set(&repo, "1");
+    let out = run(&repo, &tools(&repo, &one_finding("e")))
+        .code(1)
+        .get_output()
+        .stdout
+        .clone();
+    let review = move_out_of(&events(out), "review");
+    assert_eq!(review["to"], "build", "{review}");
+    assert!(read(&repo, "review-1.md").contains(
+        "- Verification: confirmed (1 of 1 verifiers confirmed it): \
+         no answer, so it counts as confirmed"
+    ));
+}
+
+#[test]
+fn a_failing_session_with_no_finding_runs_no_verifier() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        review_fails_in: "Maintainability",
+        ..Fakes::passing()
+    };
+    run(&repo, &tools(&repo, &fakes)).code(1);
+    assert_eq!(verifier_prompts(&repo), 0);
+}
+
+#[test]
+fn a_review_verifiers_setting_that_is_not_a_whole_number_stops_ns_run_before_anything_runs() {
+    for value in ["-1", "\"3\"", "1.5"] {
+        let repo = Repo::new();
+        review_verifiers_set(&repo, value);
+        let out = run(&repo, &tools(&repo, &Fakes::passing())).failure();
+        let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
+        assert!(err.contains("review.verifiers"), "{value}: {err}");
         assert!(out.get_output().stdout.is_empty(), "{value}");
         assert!(!repo.workspace("5").exists(), "{value}");
     }

@@ -1,9 +1,11 @@
-use anyhow::{bail, Context as _, Result};
+use std::path::{Path, PathBuf};
+
+use anyhow::{anyhow, Context as _, Result};
 
 use super::verdict::{self, Verdict, ERROR_LINE};
 use super::{session_run, Context, BUILT_SNAPSHOT};
 use crate::artifact;
-use crate::harness::Task;
+use crate::harness::{Reply, Task};
 use crate::manifest::Place;
 use crate::state::{Outcome, State};
 
@@ -23,14 +25,8 @@ pub fn run(
     write: bool,
     prompt: String,
 ) -> Result<Outcome> {
-    let dir = ctx
-        .workspace
-        .as_ref()
-        .context("a check ran before setup made a workspace")?
-        .path
-        .clone();
+    let dir = workspace(ctx)?;
     let id = ctx.unit.to_string();
-    let built = artifact::read(&dir, &id, BUILT_SNAPSHOT)?;
     let mut prompt = prompt;
     if let Some(error) = verdict::evidence_ending_in(&dir, &id, Verdict::Error) {
         prompt.push_str(&format!(
@@ -38,6 +34,35 @@ pub fn run(
              (undo any change you made to files), then check again.\n\n{error}\n"
         ));
     }
+    let reply = session_look(ctx, state, place, write, prompt)?;
+    let problem = if !reply.success {
+        "the harness did not finish the check"
+    } else if verdict::parse(&reply.text).is_none() {
+        "the evidence does not end with a verdict"
+    } else {
+        artifact::write(&dir, &id, "evidence.md", &reply.text)?;
+        return Ok(match verdict::parse(&reply.text) {
+            Some(Verdict::Pass) => Outcome::Pass,
+            Some(Verdict::Inconclusive) => Outcome::Inconclusive,
+            _ => Outcome::Fail,
+        });
+    };
+    Err(went_wrong(&dir, &id, &reply.text, problem)?)
+}
+
+/// Runs a session that must leave the workspace as the build left it, and returns its reply. When
+/// the workspace changed, the check went wrong: the evidence is the reply ending in an error
+/// verdict, and the error says so. `write` is whether the harness may change files while it runs.
+pub fn session_look(
+    ctx: &mut Context,
+    state: State,
+    place: Place,
+    write: bool,
+    prompt: String,
+) -> Result<Reply> {
+    let dir = workspace(ctx)?;
+    let id = ctx.unit.to_string();
+    let built = artifact::read(&dir, &id, BUILT_SNAPSHOT)?;
     let reply = session_run(
         ctx,
         state,
@@ -51,27 +76,30 @@ pub fn run(
             events: None,
         },
     )?;
-    let problem = if !reply.success {
-        Some("the harness did not finish the check")
-    } else if ctx.vcs.workspace_snapshot(&dir)? != built {
-        Some("the workspace is not as the build left it; a check must only look")
-    } else if verdict::parse(&reply.text).is_none() {
-        Some("the evidence does not end with a verdict")
-    } else {
-        None
-    };
-    let Some(problem) = problem else {
-        artifact::write(&dir, &id, "evidence.md", &reply.text)?;
-        return Ok(match verdict::parse(&reply.text) {
-            Some(Verdict::Pass) => Outcome::Pass,
-            Some(Verdict::Inconclusive) => Outcome::Inconclusive,
-            _ => Outcome::Fail,
-        });
-    };
+    if ctx.vcs.workspace_snapshot(&dir)? != built {
+        let problem = "the workspace is not as the build left it; a check must only look";
+        return Err(went_wrong(&dir, &id, &reply.text, problem)?);
+    }
+    Ok(reply)
+}
+
+/// Keeps `text` as the evidence of a check that went wrong for `problem`, ending in an error
+/// verdict, and returns the error that says so.
+fn went_wrong(dir: &Path, id: &str, text: &str, problem: &str) -> Result<anyhow::Error> {
     let evidence = format!(
         "{}\n\nThe check itself went wrong: {problem}.\n{ERROR_LINE}\n",
-        reply.text.trim_end()
+        text.trim_end()
     );
-    artifact::write(&dir, &id, "evidence.md", &evidence)?;
-    bail!("{problem}")
+    artifact::write(dir, id, "evidence.md", &evidence)?;
+    Ok(anyhow!("{problem}"))
+}
+
+/// The unit's workspace, which setup made before any check runs.
+fn workspace(ctx: &Context) -> Result<PathBuf> {
+    Ok(ctx
+        .workspace
+        .as_ref()
+        .context("a check ran before setup made a workspace")?
+        .path
+        .clone())
 }
