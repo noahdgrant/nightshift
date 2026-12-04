@@ -47,7 +47,7 @@ Every path, command or file a committed file names exists in a fresh checkout, o
 
 Trace the call path before you accept a hypothetical. Leave out style and personal preference.
 
-When the prompt has a section `# Changed since the last review`, this is not the first review of the unit: review that diff, and read the whole change only as reference. Report a finding in code the diff does not touch only when it is Critical. Do not raise again a finding the previous review marked Fixed or Withdrawn, unless the diff undid the fix.
+When the prompt has a section `# Changed since the last review`, this is not the first review of the unit: review that diff, and read the whole change only as reference. Raise a new Important finding only for a defect the diff introduced: a defect that was already there when the last review read that code is not raised, even in code the diff touches. A Critical finding is raised wherever it is. Do not raise again a finding the previous review marked Fixed or Withdrawn, unless the diff undid the fix.
 
 Done when each area you cover has been checked against the diff.
 

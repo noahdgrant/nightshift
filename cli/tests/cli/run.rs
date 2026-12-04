@@ -1072,6 +1072,20 @@ fn prompt_of(repo: &Repo, kind: &str, n: usize) -> String {
 
 const PREVIOUS: &str = "\n# Findings from the previous review";
 
+/// The review lines of the run log: each round, how it read the change, and the sessions that ran
+/// and that kept their earlier verdict.
+fn review_rounds(repo: &Repo) -> Vec<serde_json::Value> {
+    run_log(repo)
+        .into_iter()
+        .filter(|e| e["state"] == "review" && e.get("round").is_some())
+        .map(|e| {
+            serde_json::json!({
+                "round": e["round"], "read": e["read"], "ran": e["ran"], "kept": e["kept"],
+            })
+        })
+        .collect()
+}
+
 #[test]
 fn a_first_review_has_no_previous_findings_and_a_review_after_a_failure_has_them() {
     let repo = Repo::new();
@@ -1084,30 +1098,53 @@ fn a_first_review_has_no_previous_findings_and_a_review_after_a_failure_has_them
         assert!(!review_prompt(&repo, n).contains(PREVIOUS));
         assert!(!review_prompt(&repo, n).contains("\n# Changed since the last review\n"));
     }
-    for n in 4..=6 {
-        assert!(review_prompt(&repo, n).contains("\n# Changed since the last review\n"));
-    }
-    let log = run_log(&repo);
-    let reads: Vec<_> = log
-        .iter()
-        .filter(|e| e["state"] == "review")
-        .map(|e| {
-            (
-                e["round"].as_u64().unwrap(),
-                e["read"].as_str().unwrap().to_string(),
-            )
-        })
-        .collect();
+    assert!(review_prompt(&repo, 4).contains("\n# Changed since the last review\n"));
+    // The rework changed nothing, so the two sessions that passed keep their verdict.
+    assert_eq!(review_prompts(&repo), 4);
     assert_eq!(
-        reads,
-        [(1, "whole".to_string()), (2, "since_last".to_string())]
+        review_rounds(&repo),
+        [
+            serde_json::json!({"round": 1, "read": "whole",
+                "ran": ["Behavior", "Requirements and tests", "Maintainability"], "kept": []}),
+            serde_json::json!({"round": 2, "read": "since_last",
+                "ran": ["Behavior"], "kept": ["Requirements and tests", "Maintainability"]}),
+        ]
     );
     // Only the session that failed is shown its findings, and not the verdict of the review.
     assert!(review_prompt(&repo, 4).contains(&format!(
         "{PREVIOUS}\n\nreviewed the diff\nVERDICT: FAIL\n\n# The change"
     )));
-    assert!(!review_prompt(&repo, 5).contains(PREVIOUS));
-    assert!(!review_prompt(&repo, 6).contains(PREVIOUS));
+    // A session that kept its verdict keeps its section in the kept review.
+    assert_eq!(
+        read(&repo, "review-2.md"),
+        merged_review([PASS, PASS, PASS])
+    );
+}
+
+#[test]
+fn a_rework_that_changes_code_runs_every_session_again() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        first_review: FAIL,
+        builds: "src/thing.rs",
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    let bin = repo.path.parent().unwrap().join("bin");
+    script(
+        &bin,
+        "on-rebuild",
+        r#"echo 'let more = 1;' >> src/thing.rs
+git add -A
+git -c user.name=t -c user.email=t@t commit -q --amend --no-edit"#,
+    );
+    run(&repo, &path).success();
+    assert_eq!(review_prompts(&repo), 6);
+    assert_eq!(
+        review_rounds(&repo)[1],
+        serde_json::json!({"round": 2, "read": "since_last",
+            "ran": ["Behavior", "Requirements and tests", "Maintainability"], "kept": []})
+    );
 }
 
 #[test]
@@ -2691,11 +2728,11 @@ fn each_session_of_a_state_leaves_a_numbered_transcript_in_the_state_directory()
     );
     assert!(dir.join("verify-1.jsonl").is_file());
     assert!(dir.join("verify-2.jsonl").is_file());
-    // Three sessions to a review, two reviews.
-    for n in 1..=6 {
+    // Three sessions to the first review; the second runs only the one that failed.
+    for n in 1..=4 {
         assert!(dir.join(format!("review-{n}.jsonl")).is_file(), "{n}");
     }
-    assert!(!dir.join("review-7.jsonl").exists());
+    assert!(!dir.join("review-5.jsonl").exists());
 }
 
 #[test]
@@ -3339,10 +3376,11 @@ fn the_next_review_shows_a_session_only_its_own_unmet_findings() {
         ..Fakes::passing()
     };
     run(&repo, &tools(&repo, &fakes)).failure();
-    // Two attempts: round 1 is prompts 1-3, round 2 is prompts 4-6.
-    assert!(!review_prompt(&repo, 4).contains(PREVIOUS));
-    assert!(!review_prompt(&repo, 5).contains(PREVIOUS));
-    assert!(review_prompt(&repo, 6).contains(PREVIOUS));
+    // Two attempts: round 1 is prompts 1-3; round 2 runs only the session that failed, for the
+    // rework changed nothing the others judge.
+    assert_eq!(review_prompts(&repo), 4);
+    assert!(focus_line(&review_prompt(&repo, 4)).starts_with("Maintainability:"));
+    assert!(review_prompt(&repo, 4).contains(PREVIOUS));
 }
 
 #[test]
