@@ -24,16 +24,51 @@ pub fn session_find(raw: &str) -> Option<String> {
         .and_then(|event| event["session_id"].as_str().map(String::from))
 }
 
-/// The model of the stream, and the tokens of each of its assistant messages that reports usage.
-fn token_messages(raw: &str) -> (Option<String>, Vec<Kinds>) {
-    let mut counted: Vec<(Option<String>, Kinds)> = Vec::new();
-    let mut model = None;
-    for event in raw
+/// The four kinds of tokens one `usage` object reports, `None` for a kind it leaves out.
+fn usage_kinds(usage: &serde_json::Map<String, Value>) -> Kinds {
+    let n = |key: &str| usage.get(key).and_then(Value::as_u64);
+    Kinds {
+        input: n("input_tokens"),
+        output: n("output_tokens"),
+        cache_read: n("cache_read_input_tokens"),
+        cache_write: n("cache_creation_input_tokens"),
+    }
+}
+
+/// The model of a stream and its tokens.
+struct Totals {
+    /// The first model an assistant message names, `None` when none does.
+    model: Option<String>,
+    /// The session's tokens, `None` when nothing in the stream reports usage.
+    tokens: Option<Kinds>,
+}
+
+/// The usage of one assistant message, by the message's id.
+struct Counted {
+    id: Option<String>,
+    kinds: Kinds,
+}
+
+/// The model of the stream, and its tokens.
+///
+/// The final `result` event's usage is the session's total. An `assistant` event carries its
+/// message's usage from before the message was generated, so its output tokens are a handful; it
+/// is counted only for a stream that ends without a `result` usage (killed or out of time). Then
+/// a message is printed once for each content block it holds, all with its id, so the last copy
+/// of an id is the one counted, and each kind is summed on its own: `None` for a kind that no
+/// message reports, which is not the same as a total of 0.
+fn totals(raw: &str) -> Totals {
+    let events: Vec<Value> = raw
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .collect();
+    let mut counted: Vec<Counted> = Vec::new();
+    let mut model = None;
+    for message in events
+        .iter()
         .filter(|e| e["type"] == "assistant")
+        .map(|e| &e["message"])
     {
-        let message = &event["message"];
         if model.is_none() {
             model = message["model"]
                 .as_str()
@@ -43,53 +78,53 @@ fn token_messages(raw: &str) -> (Option<String>, Vec<Kinds>) {
         let Some(usage) = message["usage"].as_object() else {
             continue;
         };
-        let n = |key: &str| usage.get(key).and_then(Value::as_u64);
-        let kinds = Kinds {
-            input: n("input_tokens"),
-            output: n("output_tokens"),
-            cache_read: n("cache_read_input_tokens"),
-            cache_write: n("cache_creation_input_tokens"),
-        };
+        let kinds = usage_kinds(usage);
         let id = message["id"].as_str().map(String::from);
-        match counted.iter_mut().find(|(i, _)| id.is_some() && *i == id) {
-            Some(slot) => slot.1 = kinds,
-            None => counted.push((id, kinds)),
+        match counted.iter_mut().find(|c| id.is_some() && c.id == id) {
+            Some(slot) => slot.kinds = kinds,
+            None => counted.push(Counted { id, kinds }),
         }
     }
-    (model, counted.into_iter().map(|(_, k)| k).collect())
-}
-
-/// The tokens of the stream (a message is printed once for each content block it holds, all with
-/// its id, so the last copy of an id is the one counted), each kind summed on its own: `None` for a kind that no message
-/// reports, which is not the same as a total of 0.
-pub fn kinds(raw: &str) -> Kinds {
-    let counted = token_messages(raw).1;
+    let result = events
+        .iter()
+        .rfind(|e| e["type"] == "result")
+        .and_then(|e| e["usage"].as_object())
+        .map(usage_kinds);
+    if result.is_some() {
+        return Totals {
+            model,
+            tokens: result,
+        };
+    }
     let sum = |f: fn(&Kinds) -> Option<u64>| {
         counted
             .iter()
-            .filter_map(f)
+            .filter_map(|c| f(&c.kinds))
             .fold(None, |sum, n| Some(sum.unwrap_or(0) + n))
     };
-    Kinds {
+    let tokens = (!counted.is_empty()).then(|| Kinds {
         input: sum(|k| k.input),
         output: sum(|k| k.output),
         cache_read: sum(|k| k.cache_read),
         cache_write: sum(|k| k.cache_write),
-    }
+    });
+    Totals { model, tokens }
 }
 
-/// The model and the summed tokens of the stream's assistant messages. The model is the first one
-/// named (`<synthetic>` stands for no model); `None` for what no message says.
+/// The tokens of the stream, each kind `None` when nothing reports it.
+pub fn kinds(raw: &str) -> Kinds {
+    totals(raw).tokens.unwrap_or_default()
+}
+
+/// The model and the tokens of the stream. The model is the first one an assistant message
+/// names (`<synthetic>` stands for no model); `None` for what the stream does not say.
 pub fn usage(raw: &str) -> Usage {
-    let (model, messages) = token_messages(raw);
-    let tokens = (!messages.is_empty()).then(|| {
-        let total = |f: fn(&Kinds) -> Option<u64>| messages.iter().filter_map(f).sum();
-        Tokens {
-            input: total(|k| k.input),
-            output: total(|k| k.output),
-            cache_read: total(|k| k.cache_read),
-            cache_write: total(|k| k.cache_write),
-        }
+    let Totals { model, tokens } = totals(raw);
+    let tokens = tokens.map(|k| Tokens {
+        input: k.input.unwrap_or(0),
+        output: k.output.unwrap_or(0),
+        cache_read: k.cache_read.unwrap_or(0),
+        cache_write: k.cache_write.unwrap_or(0),
     });
     Usage { model, tokens }
 }
@@ -244,6 +279,62 @@ mod tests {
             }
         );
         assert_eq!(kinds("not json"), Kinds::default());
+    }
+
+    #[test]
+    fn the_result_usage_is_the_total_and_not_the_starting_usage_of_each_message() {
+        let raw = r#"{"type":"assistant","message":{"id":"a","model":"claude-opus-5-5","usage":{"input_tokens":3,"output_tokens":8,"cache_read_input_tokens":50,"cache_creation_input_tokens":500},"content":[{"type":"thinking","thinking":"hm"}]}}
+{"type":"assistant","message":{"id":"a","model":"claude-opus-5-5","usage":{"input_tokens":3,"output_tokens":8,"cache_read_input_tokens":50,"cache_creation_input_tokens":500},"content":[{"type":"text","text":"x"}]}}
+{"type":"result","subtype":"success","result":"x","usage":{"input_tokens":3,"output_tokens":1826,"cache_read_input_tokens":50,"cache_creation_input_tokens":500}}
+"#;
+        assert_eq!(
+            usage(raw),
+            Usage {
+                model: Some("claude-opus-5-5".into()),
+                tokens: Some(Tokens {
+                    input: 3,
+                    output: 1826,
+                    cache_read: 50,
+                    cache_write: 500
+                }),
+            }
+        );
+        assert_eq!(
+            kinds(raw),
+            Kinds {
+                input: Some(3),
+                output: Some(1826),
+                cache_read: Some(50),
+                cache_write: Some(500)
+            }
+        );
+    }
+
+    #[test]
+    fn a_stream_cut_off_before_its_result_counts_the_last_usage_of_each_message() {
+        let raw = r#"{"type":"assistant","message":{"id":"a","model":"m","usage":{"input_tokens":3,"output_tokens":8},"content":[]}}
+{"type":"assistant","message":{"id":"a","model":"m","usage":{"input_tokens":3,"output_tokens":40},"content":[]}}
+{"type":"assistant","message":{"id":"b","model":"m","usage":{"input_tokens":2,"output_tokens":5},"content":[]}}
+{"type":"result","subtype":"error_during_execution"}
+"#;
+        assert_eq!(
+            kinds(raw),
+            Kinds {
+                input: Some(5),
+                output: Some(45),
+                cache_read: None,
+                cache_write: None
+            }
+        );
+        assert_eq!(
+            usage(raw).tokens,
+            Some(Tokens {
+                input: 5,
+                output: 45,
+                cache_read: 0,
+                cache_write: 0
+            })
+        );
     }
 
     #[test]
