@@ -10,12 +10,13 @@ use serde_json::json;
 
 use super::{run as unit_run, triage, troubleshoot};
 use crate::auto::Streak;
+use crate::forge::ChangeState;
 use crate::forge::Forge;
 use crate::harness::Sessions;
 use crate::manifest::Place;
 use crate::notify::{self, Facts, Move as Notice};
 use crate::os::Os;
-use crate::runlog::{Move, Reason, RunLog};
+use crate::runlog::{Move, Reason, Resume, RunLog};
 use crate::state::State;
 use crate::token_totals::{self, Sum};
 use crate::transcripts::Session;
@@ -311,6 +312,10 @@ fn night_run(
     };
 
     Transcripts::open(vcs, root)?.prune(keep, SystemTime::now());
+    let deadline = args
+        .until
+        .map(|time| until::deadline_find(os.time_now(), time));
+    let merged = merged_since_find(log, forge.as_ref(), root)?;
     let harness = harness::get();
     let triage_model = manifest::model_read(root, Place::Triage, args.options.model.as_deref())?;
     let troubleshoot_model =
@@ -344,11 +349,10 @@ fn night_run(
         },
         streak,
     );
-    let limits = Limits {
+    let limits = Night {
+        first: merged,
         max_units: args.max_units,
-        deadline: args
-            .until
-            .map(|time| until::deadline_find(os.time_now(), time)),
+        deadline,
     };
     // The unit's last move before it ran, to tell a move this run wrote from an older one.
     let before = RefCell::new(None);
@@ -387,6 +391,47 @@ fn night_run(
     Ok(failed)
 }
 
+/// The units whose run is done and whose change request a person merged since, while their
+/// workspace is still there to grade them from. Running one, as `ns run <unit>` would, grades it,
+/// unless it has grades, and cleans it up. A unit the forge or the disk cannot tell about is said
+/// on stderr and left for another night, and the next is looked at.
+fn merged_since_find(log: &RunLog, forge: &dyn Forge, root: &Path) -> Result<Vec<u64>> {
+    let mut units: Vec<String> = Vec::new();
+    for event in log.events()? {
+        if let Some(unit) = event["unit"].as_str() {
+            if !units.iter().any(|u| u == unit) {
+                units.push(unit.to_string());
+            }
+        }
+    }
+    let mut merged = Vec::new();
+    for unit in units {
+        let Ok(number) = unit.parse::<u64>() else {
+            continue;
+        };
+        if !matches!(log.resume(&unit), Ok(Resume::Finished)) {
+            continue;
+        }
+        match merged_since(forge, root, &unit) {
+            Ok(true) => merged.push(number),
+            Ok(false) => {}
+            Err(e) => eprintln!("ns: unit {unit}: {e:#}"),
+        }
+    }
+    Ok(merged)
+}
+
+/// Whether the finished `unit` still has its workspace and its change request has merged.
+fn merged_since(forge: &dyn Forge, root: &Path, unit: &str) -> Result<bool> {
+    let wanted = workspace::locate(root, unit)?;
+    if !wanted.path.exists() {
+        return Ok(false);
+    }
+    Ok(forge
+        .change_request_get(root, &wanted.branch)?
+        .is_some_and(|cr| cr.state == ChangeState::Merged))
+}
+
 /// The lock that keeps two `ns auto` out of one repository. It fails at once, naming itself, when
 /// another holds it; the operating system lets go of it when its holder dies.
 fn night_lock(state_dir: &Path) -> Result<lock::Lock> {
@@ -421,15 +466,19 @@ fn went_wrong_since(before: Option<Move>, after: Option<Move>) -> bool {
         )
 }
 
-/// When `units_run` stops starting units.
-struct Limits {
+/// What `units_run` starts before the ready units, and when it stops starting units.
+struct Night {
+    /// The units to start first, before the ready ones: those whose change request a person merged
+    /// since their run finished.
+    first: Vec<u64>,
     /// How many units to start. `None` is every ready one.
     max_units: Option<usize>,
     /// The moment after which no unit is started. A unit already running finishes.
     deadline: Option<DateTime<Local>>,
 }
 
-/// Starts the ready units one at a time with `run_unit` until none is left or `limits` say stop,
+/// Starts the units the night runs first, then the ready units, one at a time with `run_unit`
+/// until none is left or the night says stop,
 /// printing how each ended with the night's running tokens, and returns how many did not end well.
 /// `run_unit` gives the unit's result and the tokens of the sessions it kept. `went_wrong` says, of
 /// a unit that did not end well, whether it got stuck because a state kept going wrong; those count
@@ -438,7 +487,7 @@ fn units_run(
     forge: &dyn Forge,
     os: &dyn Os,
     root: &Path,
-    limits: &Limits,
+    limits: &Night,
     streak: &mut Streak,
     run_unit: &mut dyn FnMut(u64) -> (Result<()>, Sum),
     went_wrong: &mut dyn FnMut(u64) -> bool,
@@ -452,15 +501,25 @@ fn units_run(
             println!("{}", json!({ "stopped": "until" }));
             break;
         }
-        // Read again: triage and the units just run change what is ready and what is blocked.
-        let open = forge.unit_list(root)?;
-        let plan = auto::plan(&open, &blockers_read(forge, root, &open));
-        let Some(unit) = plan
-            .queue
+        let next = match limits
+            .first
             .iter()
-            .map(|u| u.number)
+            .copied()
             .find(|n| !run_already.contains(n))
-        else {
+        {
+            Some(unit) => Some(unit),
+            None => {
+                // Read again: triage and the units just run change what is ready and what is
+                // blocked.
+                let open = forge.unit_list(root)?;
+                let plan = auto::plan(&open, &blockers_read(forge, root, &open));
+                plan.queue
+                    .iter()
+                    .map(|u| u.number)
+                    .find(|n| !run_already.contains(n))
+            }
+        };
+        let Some(unit) = next else {
             break;
         };
         run_already.insert(unit);
@@ -689,7 +748,7 @@ mod tests {
 
     /// Runs the ready units with a clock that each unit moves on by `each`, and returns the units
     /// that were started.
-    fn started(limits: Limits, each: Span) -> Vec<u64> {
+    fn started(limits: Night, each: Span) -> Vec<u64> {
         let clock = Clock(Cell::new(start()));
         let started = RefCell::new(Vec::new());
         units_run(
@@ -711,7 +770,8 @@ mod tests {
 
     #[test]
     fn no_unit_is_started_after_the_deadline_and_the_one_running_finishes() {
-        let limits = Limits {
+        let limits = Night {
+            first: Vec::new(),
             max_units: None,
             deadline: Some(start() + Span::hours(1)),
         };
@@ -719,6 +779,30 @@ mod tests {
         // starts.
         let started = started(limits, Span::minutes(30) + Span::seconds(30));
         assert_eq!(started, [1, 2]);
+    }
+
+    #[test]
+    fn the_first_units_run_before_the_queue_and_count_toward_max_units() {
+        let started = RefCell::new(Vec::new());
+        units_run(
+            &Ready::default(),
+            &Clock(Cell::new(start())),
+            Path::new("."),
+            &Night {
+                first: vec![7, 2],
+                max_units: Some(3),
+                deadline: None,
+            },
+            &mut Streak::new(0),
+            &mut |unit| {
+                started.borrow_mut().push(unit);
+                (Ok(()), Sum::default())
+            },
+            &mut |_| false,
+        )
+        .unwrap();
+        // Unit 2 is ready too, and is run once.
+        assert_eq!(started.into_inner(), [7, 2, 1]);
     }
 
     #[test]
@@ -731,7 +815,8 @@ mod tests {
             },
             &Clock(Cell::new(start())),
             Path::new("."),
-            &Limits {
+            &Night {
+                first: Vec::new(),
                 max_units: None,
                 deadline: None,
             },
@@ -775,7 +860,8 @@ mod tests {
 
     #[test]
     fn a_deadline_that_has_already_passed_starts_nothing() {
-        let limits = Limits {
+        let limits = Night {
+            first: Vec::new(),
             max_units: None,
             deadline: Some(start() - Span::minutes(1)),
         };
@@ -784,7 +870,8 @@ mod tests {
 
     #[test]
     fn without_a_deadline_every_ready_unit_is_started() {
-        let limits = Limits {
+        let limits = Night {
+            first: Vec::new(),
             max_units: None,
             deadline: None,
         };
@@ -793,7 +880,8 @@ mod tests {
 
     #[test]
     fn the_deadline_and_the_count_each_stop_the_night() {
-        let limits = Limits {
+        let limits = Night {
+            first: Vec::new(),
             max_units: Some(1),
             deadline: Some(start() + Span::hours(9)),
         };
@@ -1038,7 +1126,8 @@ mod tests {
 
     /// Runs the ready units, each ending as the next of `ends`, and returns the units started.
     fn ended(streak: &mut Streak, ends: [End; 3]) -> Vec<u64> {
-        let limits = Limits {
+        let limits = Night {
+            first: Vec::new(),
             max_units: None,
             deadline: None,
         };
@@ -1073,7 +1162,8 @@ mod tests {
             &Ready::default(),
             &Clock(Cell::new(start())),
             Path::new("."),
-            &Limits {
+            &Night {
+                first: Vec::new(),
                 max_units: None,
                 deadline: None,
             },

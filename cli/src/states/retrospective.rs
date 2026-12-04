@@ -5,6 +5,7 @@ use serde_json::json;
 
 use super::{session_run, Context, BUILT_SNAPSHOT};
 use crate::artifact::{self, DIR};
+use crate::forge::ChangeState;
 use crate::grades;
 use crate::harness::{usage_limit_of, Task};
 use crate::manifest::{self, Retrospective};
@@ -12,6 +13,7 @@ use crate::rubric::{self, Rubric};
 use crate::runlog::RunLog;
 use crate::state::{Outcome, State};
 use crate::transcripts::Transcripts;
+use crate::workspace;
 
 /// The most a session's text may be in the retrospective's prompt, in bytes. A longer one is cut
 /// from the middle.
@@ -30,13 +32,16 @@ them:\n\nGRADE: <rubric> <score> <reason>\n\n`<rubric>` is the rubric's name, `<
 from 0 to 1, and `<reason>` one line.";
 
 /// Grades the merged unit once, by each rubric in force, with one read-only harness session, and
-/// keeps each grade in `grades.jsonl`. It never fails the unit: when it is disabled, or the session
-/// fails, times out or gives no valid grade line, the run log says `skipped` with the reason and
-/// the unit goes on, for the change has merged.
+/// keeps each grade in `grades.jsonl`. A unit that already has grades is not graded again. It never
+/// fails the unit: when it is disabled, or the session fails, times out or gives no valid grade
+/// line, the run log says `skipped` with the reason and the unit goes on, for the change has merged.
 pub fn run(ctx: &mut Context) -> Result<Outcome> {
     let root = ctx.vcs.root_find(&ctx.from)?;
-    let setting = manifest::retrospective_read(&root)?;
     let id = ctx.unit.to_string();
+    if graded(ctx, &root, &id)? {
+        return Ok(Outcome::Pass);
+    }
+    let setting = manifest::retrospective_read(&root)?;
     let log = RunLog::open(ctx.vcs.as_ref(), &root)?;
     let mut skips = Vec::new();
     if !setting.enabled {
@@ -55,6 +60,60 @@ pub fn run(ctx: &mut Context) -> Result<Outcome> {
         log.append(&event)?;
     }
     Ok(Outcome::Pass)
+}
+
+/// Whether `grades.jsonl` holds a grade of `unit`.
+fn graded(ctx: &Context, root: &Path, unit: &str) -> Result<bool> {
+    let store = RunLog::sibling_open(&*ctx.vcs, root, GRADES_FILE)?;
+    Ok(store.events()?.iter().any(|e| e["unit"] == unit))
+}
+
+/// What became of grading a unit whose change request merged after `ship` left it.
+#[derive(Debug, PartialEq)]
+pub enum Late {
+    /// The retrospective ran and kept grades of the unit.
+    Graded,
+    /// The retrospective ran and kept no grade: it is disabled, or its session failed, timed out or
+    /// gave no valid grade line. The run log says why.
+    Skipped,
+    /// The unit has grades already, so nothing ran.
+    AlreadyGraded,
+    /// The unit has no change request, or it has not merged.
+    NotMerged,
+    /// The change request merged but the workspace to grade from is gone.
+    NoWorkspace,
+}
+
+/// Grades a unit whose change request a person merged after `ship` left it for them, once. The
+/// merge is logged with its `merged_at` first, so `ns grades` counts the unit as merged, and then
+/// the retrospective runs from the unit's workspace as if the unit had come from `ship`.
+pub fn merged_grade(ctx: &mut Context) -> Result<Late> {
+    let root = ctx.vcs.root_find(&ctx.from)?;
+    let id = ctx.unit.to_string();
+    if graded(ctx, &root, &id)? {
+        return Ok(Late::AlreadyGraded);
+    }
+    let wanted = workspace::locate(&root, &id)?;
+    let cr = match ctx.forge.change_request_get(&root, &wanted.branch)? {
+        Some(cr) if cr.state == ChangeState::Merged => cr,
+        Some(_) | None => return Ok(Late::NotMerged),
+    };
+    if !wanted.path.exists() {
+        return Ok(Late::NoWorkspace);
+    }
+    let mut event = json!({ "unit": id, "merged": cr.number });
+    if let Some(merged_at) = cr.merged_at {
+        event["merged_at"] = merged_at.into();
+    }
+    println!("{event}");
+    RunLog::open(ctx.vcs.as_ref(), &root)?.append(&event)?;
+    ctx.workspace = Some(wanted);
+    run(ctx)?;
+    Ok(if graded(ctx, &root, &id)? {
+        Late::Graded
+    } else {
+        Late::Skipped
+    })
 }
 
 /// Grades the unit. What is left out on the way, a rubric file that is not valid or a rubric the

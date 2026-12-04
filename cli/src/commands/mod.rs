@@ -11,6 +11,7 @@ mod improve;
 mod init;
 mod log;
 mod plan;
+mod retro;
 mod run;
 mod runner;
 mod self_;
@@ -48,6 +49,8 @@ pub enum Command {
     Plan(plan::Args),
     /// Pin the repository to this version of ns.
     Init(init::Args),
+    /// Grade a unit whose change request a person merged, once.
+    Retro(retro::Args),
     /// Move a unit through the states, printing each move.
     Run(run::Args),
     /// Start `ns auto` on a schedule, unattended.
@@ -82,6 +85,7 @@ pub fn run(command: Command) -> Result<()> {
         Command::Init(args) => init::run(args),
         Command::Log(args) => log::run(args),
         Command::Plan(args) => plan::run(args),
+        Command::Retro(args) => retro::run(args),
         Command::Run(args) => run::run(args),
         Command::Runner(args) => runner::run(args),
         Command::Status(args) => status::run(args),

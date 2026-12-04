@@ -42,4 +42,4 @@ Start `ns run <unit>` in the background and read the JSON lines it prints:
 
 ## A unit waiting for a person
 
-It carries `status:waiting-for-human`, and `ns status` shows its change request. Tell the user what it needs. Merge only when they say to.
+It carries `status:waiting-for-human`, and `ns status` shows its change request. Its last move is to `clean_up` with the reason `waiting_for_human`, which is not a failure. Tell the user what it needs. Merge only when they say to. Once it has merged, `ns run <unit>` grades it and cleans up.

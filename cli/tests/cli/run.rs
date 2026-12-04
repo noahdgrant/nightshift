@@ -203,6 +203,7 @@ labels() {{
   esac
 }}
 [ -x "{bin}/on-$1-$2" ] && "{bin}/on-$1-$2"
+[ -e "{bin}/fails-$1-$2" ] && {{ echo "the forge is down" >&2; exit 1; }}
 case "$1 $2" in "pr create"|"pr edit") prev=; for a in "$@"; do [ "$prev" = --title ] && printf %s "$a" > "{bin}/pr-title"; prev=$a; done;; esac
 case "$*" in *dependencies/blocked_by*) {blocked_by};; */comments*) echo '{comments}'; exit 0;; esac
 case "$1 $2" in
@@ -315,6 +316,7 @@ case "$p" in
   if [ -n "{review_fails_in}" ] && printf %s "$p" | grep -q "^{review_fails_in}: review only"; then echo '{FAIL}'
   elif [ -e "$reviewed" ]; then echo '{review}'; else touch "$reviewed"; echo '{first_review}'; fi;;
 *"You grade how one unit went"*)
+  if [ -e "{bin}/gate" ]; then log="$(cat "{bin}/gate")"; i=0; while [ $i -lt 600 ] && ! grep -q '"heartbeat"' "$log" 2>/dev/null; do i=$((i+1)); sleep 0.05; done; fi
   printf %s "$p" > "{bin}/retro.prompt"
   case "{retro}" in
   fail) exit 1;;
@@ -710,7 +712,7 @@ fn heartbeats_of(out: &[u8]) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// Makes the fake `claude` hold its build session until the run log holds a heartbeat line, so a
+/// Makes the fake `claude` hold its build and retrospective sessions until the run log holds a heartbeat line, so a
 /// test waits on the event and not on the clock.
 pub fn gate_on_heartbeat(repo: &Repo) {
     let bin = repo.path.parent().unwrap().join("bin");
@@ -2424,19 +2426,27 @@ pub fn finished_then(repo: &Repo, how: &str) -> String {
 }
 
 #[test]
-fn a_finished_unit_whose_change_request_merged_since_is_cleaned_up() {
+fn a_finished_unit_whose_change_request_merged_since_is_graded_then_cleaned_up() {
     let repo = Repo::new();
     let path = finished_then(&repo, "merged");
+    assert!(grades(&repo).is_empty());
     let before = run_log(&repo).len();
     let out = run(&repo, &path).success().get_output().stdout.clone();
     assert_eq!(
-        lines(&out),
-        [serde_json::json!({"unit": "5", "state": "done"})]
+        lines(&out)[0],
+        serde_json::json!({"unit": "5", "state": "done"})
     );
+    assert_eq!(grades(&repo).len(), 4);
+    assert!(grades(&repo).iter().all(|g| g["unit"] == "5"));
+    assert!(skipped(&repo).is_empty());
     assert!(!repo.workspace("5").exists());
     assert!(!repo.branches().contains(&"ns/5".to_string()));
     assert!(gh_log(&repo).contains("--remove-label status:waiting-for-human"));
-    assert_eq!(run_log(&repo).len(), before);
+    let added: Vec<_> = run_log(&repo).into_iter().skip(before).collect();
+    assert_eq!(added.len(), 1, "{added:?}");
+    assert_eq!(added[0]["unit"], "5");
+    assert_eq!(added[0]["merged"], 9);
+    assert_eq!(added[0]["merged_at"], 1_793_966_400);
 }
 
 #[test]
@@ -2445,11 +2455,206 @@ fn cleaning_up_a_finished_unit_again_changes_nothing() {
     let path = finished_then(&repo, "merged");
     run(&repo, &path).success();
     let log = gh_log(&repo);
+    let calls = bin_file(&repo, "claude.calls");
     run(&repo, &path).success();
     assert_eq!(
         gh_log(&repo).matches("issue edit").count(),
         log.matches("issue edit").count()
     );
+    assert_eq!(bin_file(&repo, "claude.calls"), calls);
+    assert_eq!(grades(&repo).len(), 4);
+}
+
+fn retro(repo: &Repo, path: &str) -> assert_cmd::assert::Assert {
+    run_args(repo, path, &["retro", "5"])
+}
+
+#[test]
+fn retro_grades_a_finished_unit_whose_change_request_a_person_merged_once() {
+    let repo = Repo::new();
+    let path = finished_then(&repo, "merged");
+    let out = retro(&repo, &path).success().get_output().stdout.clone();
+    assert_eq!(
+        lines(&out).last().unwrap(),
+        &serde_json::json!({"unit": "5", "retrospective": "graded"})
+    );
+    assert_eq!(grades(&repo).len(), 4);
+    assert!(repo.workspace("5").is_dir(), "retro only grades");
+    let calls = bin_file(&repo, "claude.calls");
+    let out = retro(&repo, &path).success().get_output().stdout.clone();
+    assert_eq!(
+        lines(&out),
+        [serde_json::json!({"unit": "5", "retrospective": "already_graded"})]
+    );
+    // `ns run` finds the grades there and only cleans up.
+    run(&repo, &path).success();
+    assert_eq!(bin_file(&repo, "claude.calls"), calls);
+    assert_eq!(grades(&repo).len(), 4);
+    assert!(!repo.workspace("5").exists());
+}
+
+#[test]
+fn retro_says_skipped_when_the_retrospective_is_disabled() {
+    let repo = Repo::new();
+    let path = finished_then(&repo, "merged");
+    manifest_append(&repo, "[retrospective]\nenabled = false\n");
+    let out = retro(&repo, &path).success().get_output().stdout.clone();
+    assert_eq!(
+        lines(&out).last().unwrap(),
+        &serde_json::json!({"unit": "5", "retrospective": "skipped"})
+    );
+    assert!(grades(&repo).is_empty());
+    assert_eq!(skipped(&repo)[0]["reason"], "disabled");
+}
+
+#[test]
+fn retro_model_option_beats_the_retrospective_setting() {
+    let repo = Repo::new();
+    let path = finished_then(&repo, "merged");
+    manifest_append(&repo, "[retrospective]\nmodel = \"haiku\"\n");
+    run_args(&repo, &path, &["retro", "5", "--model", "opus"]).success();
+    assert_eq!(grades(&repo).len(), 4);
+    assert!(grades(&repo).iter().all(|g| g["model"] == "opus"));
+    let calls = bin_file(&repo, "claude.calls");
+    assert!(calls
+        .lines()
+        .any(|l| l.starts_with("retrospective") && l.contains("opus") && !l.contains("haiku")));
+}
+
+#[test]
+fn retro_heartbeat_seconds_prints_heartbeats() {
+    let repo = Repo::new();
+    let path = finished_then(&repo, "merged");
+    gate_on_heartbeat(&repo);
+    let out = run_args(&repo, &path, &["retro", "5", "--heartbeat-seconds", "1"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let beats = heartbeats_of(&out);
+    assert!(!beats.is_empty(), "{:?}", lines(&out));
+    assert_eq!(beats[0]["heartbeat"], "retrospective");
+}
+
+#[test]
+fn retro_harness_timeout_skips_a_session_that_hangs() {
+    let repo = Repo::new();
+    finished_then(&repo, "merged");
+    let hang = Fakes {
+        retro: "hang",
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &hang);
+    let out = run_args(
+        &repo,
+        &path,
+        &["retro", "5", "--harness-timeout-seconds", "1"],
+    )
+    .success()
+    .get_output()
+    .stdout
+    .clone();
+    assert_eq!(
+        lines(&out).last().unwrap(),
+        &serde_json::json!({"unit": "5", "retrospective": "skipped"})
+    );
+    assert!(grades(&repo).is_empty());
+    let skips = skipped(&repo);
+    assert!(
+        skips[0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("did not finish"),
+        "{skips:?}"
+    );
+}
+
+/// The `cycle` lines of `ns grades --json`, one for each week with a merged unit.
+fn merged_weeks(repo: &Repo, path: &str) -> Vec<serde_json::Value> {
+    let out = run_args(repo, path, &["grades", "--json", "--weeks", "520"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    lines(&out)
+        .into_iter()
+        .filter(|l| l["kind"] == "cycle")
+        .collect()
+}
+
+#[test]
+fn grades_counts_a_change_request_a_person_merged_as_merged_once_it_is_graded() {
+    let repo = Repo::new();
+    let path = finished_then(&repo, "merged");
+    retro(&repo, &path).success();
+    let weeks = merged_weeks(&repo, &path);
+    assert_eq!(weeks.len(), 1, "{weeks:?}");
+    assert_eq!(weeks[0]["period"], "2026-W45");
+    assert_eq!(weeks[0]["units"], 1);
+}
+
+#[test]
+fn retro_refuses_a_unit_whose_change_request_has_not_merged() {
+    let repo = Repo::new();
+    let path = finished_then(&repo, "opened");
+    let out = retro(&repo, &path).failure().get_output().clone();
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("the change request of unit 5 has not merged"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.stdout.is_empty());
+    assert!(grades(&repo).is_empty());
+}
+
+#[test]
+fn retro_refuses_a_merged_unit_whose_workspace_is_gone() {
+    let repo = Repo::new();
+    let path = finished_then(&repo, "merged");
+    git(
+        &repo.path,
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            repo.workspace("5").to_str().unwrap(),
+        ],
+    );
+    let err = retro(&repo, &path).failure().get_output().stderr.clone();
+    assert!(
+        String::from_utf8_lossy(&err).contains("the workspace of unit 5 is gone"),
+        "{}",
+        String::from_utf8_lossy(&err)
+    );
+    assert!(grades(&repo).is_empty());
+}
+
+#[test]
+fn a_stuck_unit_graded_by_retro_is_not_graded_again_when_it_is_taken_over() {
+    let repo = Repo::new();
+    let never = Fakes {
+        ci: Ci::NeverFinishes,
+        ..Fakes::passing()
+    };
+    run_with(
+        &repo,
+        &tools(&repo, &never),
+        &["--merge", "--ci-timeout-seconds", "0"],
+    )
+    .failure();
+    forge_mark(&repo, "merged", "");
+    let path = tools(&repo, &Fakes::passing());
+    retro(&repo, &path).success();
+    assert_eq!(grades(&repo).len(), 4);
+    let merged: Vec<_> = run_log(&repo)
+        .into_iter()
+        .filter(|e| e.get("merged_at").is_some())
+        .collect();
+    assert_eq!(merged.len(), 1);
+    run(&repo, &path).success();
+    assert_eq!(grades(&repo).len(), 4);
+    assert!(!repo.workspace("5").exists());
 }
 
 #[test]

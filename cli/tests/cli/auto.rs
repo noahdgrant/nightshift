@@ -366,6 +366,91 @@ fn a_change_ready_to_merge_is_reported_with_its_address_and_left_for_a_human() {
     );
 }
 
+fn grade_count(repo: &Repo) -> usize {
+    std::fs::read_to_string(repo.path.join(".git/ns/grades.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .count()
+}
+
+#[test]
+fn auto_grades_and_cleans_up_a_unit_whose_change_request_a_person_merged_once() {
+    let repo = Repo::new();
+    auto(&repo, &Fakes::passing(), &[]).success();
+    assert_eq!(grade_count(&repo), 0);
+    // A night that finds the change still waiting for a person leaves the unit as it is.
+    auto(&repo, &Fakes::passing(), &[]).success();
+    assert_eq!(grade_count(&repo), 0);
+    assert!(repo.workspace("5").is_dir());
+    std::fs::write(repo.path.parent().unwrap().join("bin/merged"), "").unwrap();
+    let out = auto(&repo, &Fakes::passing(), &[]).success();
+    let stdout = String::from_utf8_lossy(&out.get_output().stdout).into_owned();
+    assert_eq!(grade_count(&repo), 4, "{stdout}");
+    assert!(!repo.workspace("5").exists());
+    assert!(!gh_log(&repo).contains("pr merge"));
+    auto(&repo, &Fakes::passing(), &[]).success();
+    assert_eq!(grade_count(&repo), 4);
+}
+
+#[test]
+fn a_merged_unit_whose_grading_goes_wrong_is_said_and_left_for_another_night() {
+    let repo = Repo::new();
+    auto(&repo, &Fakes::passing(), &[]).success();
+    std::fs::write(repo.path.parent().unwrap().join("bin/merged"), "").unwrap();
+    let limited = Fakes {
+        retro: "limit",
+        ..Fakes::passing()
+    };
+    let out = auto(&repo, &limited, &[]).success();
+    assert!(
+        stderr(&out).contains("ns: unit 5: the harness usage limit is reached"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(grade_count(&repo), 0);
+    assert!(repo.workspace("5").is_dir());
+    auto(&repo, &Fakes::passing(), &[]).success();
+    assert_eq!(grade_count(&repo), 4);
+    assert!(!repo.workspace("5").exists());
+}
+
+#[test]
+fn a_merged_unit_graded_by_auto_is_reported_as_a_unit_of_the_night() {
+    let repo = Repo::new();
+    auto(&repo, &Fakes::passing(), &[]).success();
+    std::fs::write(repo.path.parent().unwrap().join("bin/merged"), "").unwrap();
+    let out = auto(&repo, &Fakes::passing(), &[]).success();
+    let units: Vec<_> = events(&out)
+        .into_iter()
+        .filter(|e| e.get("ok").is_some())
+        .collect();
+    assert_eq!(units.len(), 1, "{units:?}");
+    assert_eq!(units[0]["unit"], 5);
+    assert_eq!(units[0]["ok"], true);
+    assert_eq!(units[0]["error"], serde_json::Value::Null);
+}
+
+#[test]
+fn a_forge_error_on_a_merged_unit_does_not_stop_the_night() {
+    let repo = Repo::new();
+    auto(&repo, &Fakes::passing(), &[]).success();
+    std::fs::write(repo.path.parent().unwrap().join("bin/fails-pr-list"), "").unwrap();
+    let six = Fakes {
+        units: &[6],
+        labels_follow_edits: false,
+        ..Fakes::passing()
+    };
+    let out = auto(&repo, &six, &[]).failure();
+    assert!(stderr(&out).contains("ns: unit 5: "), "{}", stderr(&out));
+    let ran: Vec<_> = events(&out)
+        .into_iter()
+        .filter(|e| e.get("ok").is_some())
+        .map(|e| e["unit"].clone())
+        .collect();
+    assert_eq!(ran, [6]);
+    assert!(repo.workspace("5").is_dir());
+}
+
 #[test]
 fn auto_reports_why_a_change_was_not_merged() {
     let repo = Repo::new();

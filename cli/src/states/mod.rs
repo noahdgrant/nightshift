@@ -66,6 +66,27 @@ pub struct Context {
 }
 
 impl Context {
+    /// The context of `unit` with the real forge, harness and operating system, no workspace yet,
+    /// and nothing to wait for: it does not ship, gives sessions and checks no time and beats no
+    /// heartbeat. A command sets on top what it uses.
+    pub fn new(vcs: Box<dyn Vcs>, from: PathBuf, unit: u64) -> Self {
+        Context {
+            vcs,
+            forge: crate::forge::get(),
+            harness: crate::harness::get(),
+            os: crate::os::get(),
+            from,
+            unit,
+            workspace: None,
+            ship: ship::Options::default(),
+            harness_timeout: Duration::ZERO,
+            checks_timeout: Duration::ZERO,
+            model: None,
+            until: None,
+            heartbeat: Duration::ZERO,
+        }
+    }
+
     /// The model a session at `place` uses.
     pub(crate) fn model_find(&self, place: Place) -> Result<Option<String>> {
         let root = self.vcs.root_find(&self.from)?;
@@ -365,26 +386,11 @@ mod tests {
         kept.keep("7", State::Build, b"{}", None).unwrap();
         kept.keep("7", State::Build, b"{}", None).unwrap();
         let ctx = Context {
-            vcs: crate::vcs::get(),
-            forge: crate::forge::get(),
             harness: Box::new(Limited(calls.clone(), logged.clone())),
             os: Box::new(Clock(slept.clone())),
-            from: repo.path().to_path_buf(),
-            unit: 7,
-            workspace: None,
-            ship: ship::Options {
-                merge: false,
-                poll: Duration::ZERO,
-                timeout: Duration::ZERO,
-                start: Duration::ZERO,
-                queue: false,
-                max_base_moves: 0,
-            },
             harness_timeout: Duration::from_secs(1),
             checks_timeout: Duration::from_secs(1),
-            model: None,
-            until: None,
-            heartbeat: Duration::ZERO,
+            ..Context::new(crate::vcs::get(), repo.path().to_path_buf(), 7)
         };
         let task = Task {
             dir: repo.path().to_path_buf(),

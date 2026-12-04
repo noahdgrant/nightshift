@@ -56,6 +56,8 @@ pub enum Reason {
     /// CI itself failed the change request's checks: they were cancelled, timed out or never
     /// started, also when run again.
     ChecksInfra,
+    /// `ship` left the change request for a person to merge. Nothing failed.
+    WaitingForHuman,
 }
 
 impl Reason {
@@ -73,6 +75,7 @@ impl Reason {
             Reason::ChecksInfra => {
                 "CI itself kept failing the change request's checks: cancelled, timed out or never started"
             }
+            Reason::WaitingForHuman => "the change request waits for a person to merge it",
         }
     }
 
@@ -84,6 +87,7 @@ impl Reason {
             Reason::Inconclusive => "inconclusive",
             Reason::BaseMoved => "base_moved",
             Reason::ChecksInfra => "checks_infra",
+            Reason::WaitingForHuman => "waiting_for_human",
         }
     }
 
@@ -94,6 +98,7 @@ impl Reason {
             "inconclusive" => Some(Reason::Inconclusive),
             "base_moved" => Some(Reason::BaseMoved),
             "checks_infra" => Some(Reason::ChecksInfra),
+            "waiting_for_human" => Some(Reason::WaitingForHuman),
             _ => None,
         }
     }
@@ -318,7 +323,8 @@ mod tests {
 {"unit":"8","from":"build","to":"verify"}
 {"unit":"9","from":"verify","to":"stuck","reason":"inconclusive"}
 {"unit":"10","from":"ship","to":"stuck","reason":"base_moved"}
-{"unit":"11","from":"ship","to":"stuck","reason":"checks_infra"}"#,
+{"unit":"11","from":"ship","to":"stuck","reason":"checks_infra"}
+{"unit":"12","from":"ship","to":"clean_up","reason":"waiting_for_human"}"#,
         );
         let reason = |unit| log.last_move(unit).unwrap().unwrap().reason;
         assert_eq!(reason("5"), Some(Reason::WentWrong));
@@ -328,6 +334,7 @@ mod tests {
         assert_eq!(reason("9"), Some(Reason::Inconclusive));
         assert_eq!(reason("10"), Some(Reason::BaseMoved));
         assert_eq!(reason("11"), Some(Reason::ChecksInfra));
+        assert_eq!(reason("12"), Some(Reason::WaitingForHuman));
     }
 
     #[test]
@@ -379,7 +386,14 @@ mod tests {
 
     #[test]
     fn a_reason_names_itself_as_the_log_spells_it() {
-        for r in ["failed", "went_wrong", "inconclusive", "base_moved"] {
+        for r in [
+            "failed",
+            "went_wrong",
+            "inconclusive",
+            "base_moved",
+            "checks_infra",
+            "waiting_for_human",
+        ] {
             assert_eq!(Reason::parse(r).unwrap().name(), r);
         }
     }

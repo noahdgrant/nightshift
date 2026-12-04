@@ -19,6 +19,8 @@ use crate::vcs::{Rebase, Vcs};
 /// The lock that lets one unit at a time merge into the base branch.
 const MERGE_LOCK: &str = "merge.lock";
 
+/// The default waits for nothing and merges nothing: for a command that never ships.
+#[derive(Default)]
 pub struct Options {
     /// Merge the change request once its checks pass.
     pub merge: bool,
