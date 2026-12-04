@@ -129,12 +129,14 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         .clone();
     let root = ctx.vcs.root_find(&ctx.from)?;
     let sessions = manifest::review_sessions_read(&root)?;
+    let verifiers = manifest::review_verifiers_read(&root)?;
     let unit = crate::forge::unit_described_get(ctx.forge.as_ref(), &dir, ctx.unit)?;
     let build = artifact::read(&dir, &ctx.unit.to_string(), "build.md")?;
     let base = ctx.vcs.workspace_base_find(&dir)?;
     let diff = ctx.vcs.workspace_diff(&dir, &base)?;
     let skill = skill::load(skill::REVIEW)?;
-    let skill = instructions(&skill, &standards_read(&root));
+    let standards = standards_read(&root);
+    let skill = instructions(&skill, &standards);
     let id = ctx.unit.to_string();
     let reviews = Rounds::new(&dir, &id, "review");
     let last = reviews.last();
@@ -168,7 +170,8 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         let earlier = previous
             .as_deref()
             .and_then(|text| earlier_findings(text, focus));
-        let outcome = check::run(
+        let earlier = earlier.as_deref();
+        check::run(
             ctx,
             State::Review,
             Place::Review,
@@ -186,12 +189,31 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
                 },
             ),
         )?;
-        passed &= matches!(outcome, Outcome::Pass);
-        kept.push((focus, artifact::read(&dir, &id, "evidence.md")?));
+        let mut found = artifact::read(&dir, &id, "evidence.md")?;
+        // Only a FAIL is checked: an ERROR or any other verdict stays as it is.
+        if verdict::parse(&found) == Some(Verdict::Fail) && verifiers > 0 {
+            let checked = Checked {
+                focus,
+                title: &unit.title,
+                body: &unit.body,
+                build: &build,
+                diff: &diff,
+                standards: &standards,
+            };
+            found = findings_verify(ctx, verifiers, &checked, &found)?;
+        }
+        // A review asks for only PASS and FAIL; any other verdict does not let the unit ship.
+        passed &= verdict::parse(&found) == Some(Verdict::Pass);
+        kept.push((focus, found));
     }
-    // A review asks for only PASS and FAIL; any other verdict does not let the unit ship.
     let text = merge(&kept, passed);
-    artifact::write(&dir, &id, "evidence.md", &text)?;
+    // The build is told only the findings that stand; the kept review has them all.
+    artifact::write(
+        &dir,
+        &id,
+        "evidence.md",
+        &findings::unconfirmed_removed(&text),
+    )?;
     let path = reviews.keep(&text)?;
     artifact::write(&dir, &id, HEAD_FILE, &head)?;
     Ok(Done {
@@ -200,14 +222,14 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     })
 }
 
-/// The facts of a review: the merged `verdict`, the `findings` of every session added up, the
-/// `artifact` and a `sessions` entry with the name and verdict of each session.
+/// The facts of a review: the merged `verdict`, the `findings` of every session that stand added
+/// up, those its verifiers did not confirm as `not_confirmed`, the `artifact` and a `sessions`
+/// entry with the name and verdict of each session.
 fn facts(sessions: &[(&Focus, String)], merged: &str, artifact: &std::path::Path) -> Facts {
-    let found = findings::review(merged)
-        .iter()
-        .map(|s| s.findings.len())
-        .sum();
+    let each = findings::review(merged);
+    let found = each.iter().map(|s| s.findings.len()).sum();
     let mut facts = Facts::check(verdict::parse(merged), found, artifact);
+    facts.not_confirmed = Some(each.iter().map(|s| s.not_confirmed.len()).sum());
     facts.sessions = Some(
         sessions
             .iter()
@@ -218,6 +240,136 @@ fn facts(sessions: &[(&Focus, String)], merged: &str, artifact: &std::path::Path
             .collect(),
     );
     facts
+}
+
+/// What a verifier is shown besides the finding: the session that raised it, the unit, the build
+/// summary, the change and the coding standards.
+struct Checked<'a> {
+    focus: &'a Focus,
+    title: &'a str,
+    body: &'a str,
+    build: &'a str,
+    diff: &'a str,
+    standards: &'a str,
+}
+
+/// Has `verifiers` sessions, none of them the one that raised it, check each finding in `found`,
+/// what one review session said, and returns it with each finding marked. See [`verified`].
+fn findings_verify(
+    ctx: &mut Context,
+    verifiers: u32,
+    checked: &Checked,
+    found: &str,
+) -> Result<String> {
+    let mut votes = Vec::new();
+    for finding in findings::split(found) {
+        let mut each = Vec::new();
+        for _ in 0..verifiers {
+            let prompt = verifier_prompt(checked, &finding);
+            let reply = check::session_look(ctx, State::Review, Place::Review, false, prompt)?;
+            each.push(if reply.success {
+                vote_parse(&reply.text)
+            } else {
+                Vote::unanswered()
+            });
+        }
+        votes.push(each);
+    }
+    Ok(verified(found, &votes))
+}
+
+/// What a verifier is told: what to judge and how to answer, then the finding and what it needs to
+/// judge it.
+const VERIFIER_RULES: &str = "# Check one review finding\n\n\
+    A review session raised the finding below against this change. You did not raise it: judge it \
+    on its merits. Read the change, the build summary and the code in the workspace, and change \
+    nothing.\n\n\
+    Confirm it only when the defect is in the change as the finding says, and it is Critical (the \
+    change breaks, loses data or opens a hole) or Important (it misses a requirement of the unit or \
+    a test the change needs). Do not confirm a finding that is only style or preference, a guess \
+    about what a run would do that the code does not bear out, or a disagreement with a choice the \
+    build summary defends with a sound reason.\n\n\
+    End with two lines: `REASON: <one sentence>`, then exactly `CONFIRMED` or `NOT CONFIRMED`.";
+
+/// The prompt that has a verifier check one finding.
+fn verifier_prompt(checked: &Checked, finding: &str) -> String {
+    format!(
+        "{VERIFIER_RULES}\n\n# The finding, from the {} session\n\n{finding}\n\n\
+         # The unit\n\n## {}\n\n{}\n\n# The build summary\n\n{}\n\n# The change\n\n{}\n\n\
+         # The coding standards\n\n{}",
+        checked.focus.name,
+        checked.title,
+        checked.body,
+        checked.build,
+        checked.diff,
+        checked.standards
+    )
+}
+
+/// How one verifier answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Vote {
+    confirmed: bool,
+    reason: String,
+}
+
+impl Vote {
+    /// The vote of a verifier that gave no answer: the finding stands, as it would with no check.
+    fn unanswered() -> Vote {
+        Vote {
+            confirmed: true,
+            reason: "no answer, so it counts as confirmed".to_string(),
+        }
+    }
+}
+
+/// The vote in a verifier's `reply`: its last line `CONFIRMED` or `NOT CONFIRMED`, and its reason
+/// on one line. A reply that ends in neither is [`Vote::unanswered`].
+fn vote_parse(reply: &str) -> Vote {
+    let confirmed = match reply
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .map(str::trim)
+    {
+        Some("CONFIRMED") => true,
+        Some("NOT CONFIRMED") => false,
+        _ => return Vote::unanswered(),
+    };
+    let reason = reply
+        .lines()
+        .rev()
+        .find_map(|l| l.trim().strip_prefix("REASON:"))
+        .map(|r| r.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| "no reason given".to_string());
+    Vote { confirmed, reason }
+}
+
+/// `found`, what one review session said, with a `Verification:` line under each finding that
+/// says whether a majority of its `votes` confirmed it, and why each verifier voted as it did. A
+/// session that failed and none of whose findings were confirmed passes, unless it holds an earlier
+/// finding still open, which its verifiers do not judge. Any other verdict, such as ERROR, stays.
+fn verified(found: &str, votes: &[Vec<Vote>]) -> String {
+    let mut marks = Vec::new();
+    let mut any = false;
+    for each in votes {
+        let yes = each.iter().filter(|v| v.confirmed).count();
+        let confirmed = yes * 2 > each.len();
+        any |= confirmed;
+        let reasons: Vec<&str> = each.iter().map(|v| v.reason.as_str()).collect();
+        marks.push(findings::verification_line(confirmed, yes, &reasons));
+    }
+    let text = findings::mark(found, &marks);
+    let failed = verdict::parse(found) == Some(Verdict::Fail);
+    if votes.is_empty() || any || !failed || findings::still_open(found) {
+        return text;
+    }
+    let body = text
+        .trim_end()
+        .rsplit_once('\n')
+        .map_or("", |(body, _)| body.trim_end());
+    format!("{body}\n\nNo finding of this session was confirmed, so it passes.\n{PASS_LINE}\n")
 }
 
 /// The commit the last review saw, kept with the unit's other notes.
@@ -257,14 +409,17 @@ fn merge(sessions: &[(&Focus, String)], passed: bool) -> String {
     text
 }
 
-/// What the session of `focus` found in the kept review `text`, when its verdict was not a pass.
-fn earlier_findings<'a>(text: &'a str, focus: &Focus) -> Option<&'a str> {
-    section(text, focus).filter(|section| {
-        matches!(
-            verdict::parse(section),
-            Some(Verdict::Fail | Verdict::Inconclusive)
-        )
-    })
+/// What the session of `focus` found in the kept review `text`, when its verdict was not a pass,
+/// without the findings its verifiers did not confirm.
+fn earlier_findings(text: &str, focus: &Focus) -> Option<String> {
+    section(text, focus)
+        .filter(|section| {
+            matches!(
+                verdict::parse(section),
+                Some(Verdict::Fail | Verdict::Inconclusive)
+            )
+        })
+        .map(findings::unconfirmed_removed)
 }
 
 /// The section the session of `focus` keeps from the last review `last`, instead of running again:
@@ -461,6 +616,7 @@ mod tests {
             serde_json::json!({
                 "verdict": "FAIL",
                 "findings": 2,
+                "not_confirmed": 0,
                 "artifact": "/w/.ns/7/review-1.md",
                 "sessions": [
                     {"name": "Behavior", "verdict": "FAIL"},
@@ -814,12 +970,12 @@ mod tests {
             false,
         );
         assert_eq!(
-            earlier_findings(&text, &GROUPS[0]),
+            earlier_findings(&text, &GROUPS[0]).as_deref(),
             Some("hole\nVERDICT: FAIL")
         );
         assert_eq!(earlier_findings(&text, &GROUPS[1]), None);
         assert_eq!(
-            earlier_findings(&text, &GROUPS[2]),
+            earlier_findings(&text, &GROUPS[2]).as_deref(),
             Some("hm\nVERDICT: INCONCLUSIVE")
         );
         assert_eq!(earlier_findings(&text, &EACH[0]), None);
@@ -834,7 +990,7 @@ mod tests {
         let finding = "src/a.rs:3 a path built from a string\nFix level: code\nDurable fix: a `RepoPath` type\nVERDICT: FAIL\n";
         let text = merge(&[(&GROUPS[0], found(finding))], false);
         assert_eq!(
-            earlier_findings(&text, &GROUPS[0]),
+            earlier_findings(&text, &GROUPS[0]).as_deref(),
             Some(finding.trim_end())
         );
     }
@@ -864,5 +1020,192 @@ mod tests {
         assert_eq!(verdicts_merge(&[Some(Error), Some(Fail)]), Some(Error));
         assert_eq!(verdicts_merge(&[Some(Fail), None]), None);
         assert_eq!(verdicts_merge(&[None]), None);
+    }
+
+    fn vote(confirmed: bool, reason: &str) -> Vote {
+        Vote {
+            confirmed,
+            reason: reason.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_verifier_votes_by_its_last_line_and_gives_its_reason_on_one_line() {
+        assert_eq!(
+            vote_parse("Read it.\nREASON: the loop\n  skips the last item\nCONFIRMED\n"),
+            vote(true, "the loop")
+        );
+        assert_eq!(
+            vote_parse("REASON:  the test   covers it\n\nNOT CONFIRMED\n"),
+            vote(false, "the test covers it")
+        );
+        assert_eq!(vote_parse("NOT CONFIRMED"), vote(false, "no reason given"));
+    }
+
+    #[test]
+    fn a_verifier_that_gives_no_answer_counts_as_confirming() {
+        for reply in ["", "REASON: unsure\nMAYBE\n", "CONFIRMED.\n"] {
+            assert_eq!(
+                vote_parse(reply),
+                vote(true, "no answer, so it counts as confirmed"),
+                "{reply}"
+            );
+        }
+    }
+
+    const TWO: &str = "Looked hard.\n\n- `a.rs:3` wrong\n- Fix level: code\n\n\
+                       - `b.rs:9` a guess\n- Fix level: none\n\nVERDICT: FAIL\n";
+
+    #[test]
+    fn a_majority_confirms_a_finding_and_the_session_still_fails() {
+        let got = verified(
+            TWO,
+            &[
+                vec![vote(true, "r1"), vote(true, "r2"), vote(false, "r3")],
+                vec![vote(true, "s1"), vote(false, "s2"), vote(false, "s3")],
+            ],
+        );
+        assert_eq!(
+            got,
+            "Looked hard.\n\n- `a.rs:3` wrong\n- Fix level: code\n\
+             - Verification: confirmed (2 of 3 verifiers confirmed it): r1 | r2 | r3\n\n\
+             - `b.rs:9` a guess\n- Fix level: none\n\
+             - Verification: not confirmed (1 of 3 verifiers confirmed it): s1 | s2 | s3\n\n\
+             VERDICT: FAIL\n"
+        );
+    }
+
+    #[test]
+    fn a_session_none_of_whose_findings_is_confirmed_passes_and_keeps_them_marked() {
+        let got = verified(
+            TWO,
+            &[vec![vote(false, "no")], vec![vote(false, "nor this")]],
+        );
+        assert_eq!(
+            got,
+            "Looked hard.\n\n- `a.rs:3` wrong\n- Fix level: code\n\
+             - Verification: not confirmed (0 of 1 verifiers confirmed it): no\n\n\
+             - `b.rs:9` a guess\n- Fix level: none\n\
+             - Verification: not confirmed (0 of 1 verifiers confirmed it): nor this\n\n\
+             No finding of this session was confirmed, so it passes.\nVERDICT: PASS\n"
+        );
+        let sessions = findings::review(&format!("{SECTION}Behavior\n\n{got}"));
+        assert_eq!(
+            (sessions[0].findings.len(), sessions[0].not_confirmed.len()),
+            (0, 2)
+        );
+    }
+
+    #[test]
+    fn a_tie_does_not_confirm() {
+        let one = "- `a.rs:3` wrong\n- Fix level: code\nVERDICT: FAIL\n";
+        let got = verified(one, &[vec![vote(true, "y"), vote(false, "n")]]);
+        assert!(got.contains("not confirmed (1 of 2 verifiers confirmed it)"));
+        assert!(got.ends_with(PASS_LINE_END));
+    }
+
+    const PASS_LINE_END: &str = "VERDICT: PASS\n";
+
+    #[test]
+    fn a_session_with_an_earlier_finding_still_open_or_no_finding_keeps_its_fail() {
+        let open = "## Earlier findings\n\n1. **Still open**: the leak.\n\n\
+                    - `a.rs:3` wrong\n- Fix level: code\n\nVERDICT: FAIL\n";
+        let got = verified(open, &[vec![vote(false, "no")]]);
+        assert!(got.contains("- Verification: not confirmed"), "{got}");
+        assert!(got.ends_with("VERDICT: FAIL\n"), "{got}");
+        assert_eq!(
+            verified("bad\nVERDICT: FAIL\n", &[]),
+            "bad\nVERDICT: FAIL\n"
+        );
+    }
+
+    #[test]
+    fn a_session_that_ends_in_error_is_not_turned_into_a_pass() {
+        let broke = "- `a.rs:3` wrong\n- Fix level: code\n\nbroke\nVERDICT: ERROR\n";
+        let got = verified(broke, &[vec![vote(false, "no")]]);
+        assert_eq!(
+            got,
+            "- `a.rs:3` wrong\n- Fix level: code\n\
+             - Verification: not confirmed (0 of 1 verifiers confirmed it): no\n\n\
+             broke\nVERDICT: ERROR\n"
+        );
+    }
+
+    #[test]
+    fn a_finding_that_says_still_open_in_plain_text_can_be_passed() {
+        let plain =
+            "- Still open: the handle is never closed\n- Fix level: code\n\nVERDICT: FAIL\n";
+        let got = verified(plain, &[vec![vote(false, "no")]]);
+        assert!(got.ends_with(PASS_LINE_END), "{got}");
+    }
+
+    #[test]
+    fn findings_that_read_the_same_are_each_marked_so_none_confirmed_passes() {
+        let twins =
+            "### 1. one\n\n**Fix level:** `code`\n\n### 1. one\n\n**Fix level:** `code`\n\n\
+                     VERDICT: FAIL\n";
+        let got = verified(twins, &[vec![vote(false, "a")], vec![vote(false, "b")]]);
+        assert_eq!(
+            got,
+            "### 1. one\n\n**Fix level:** `code`\n\
+             - Verification: not confirmed (0 of 1 verifiers confirmed it): a\n\n\
+             ### 1. one\n\n**Fix level:** `code`\n\
+             - Verification: not confirmed (0 of 1 verifiers confirmed it): b\n\n\
+             No finding of this session was confirmed, so it passes.\nVERDICT: PASS\n"
+        );
+        let kept: Vec<(&Focus, String)> = vec![(&GROUPS[0], got)];
+        let text = merge(&kept, true);
+        let facts = facts(&kept, &text, std::path::Path::new("/w/.ns/7/review-1.md"));
+        let mut event = serde_json::json!({});
+        facts.onto(&mut event);
+        assert_eq!(
+            (&event["findings"], &event["not_confirmed"]),
+            (&0.into(), &2.into())
+        );
+    }
+
+    #[test]
+    fn a_review_counts_the_findings_its_verifiers_did_not_confirm_apart() {
+        let found = verified(TWO, &[vec![vote(true, "y")], vec![vote(false, "n")]]);
+        let kept: Vec<(&Focus, String)> = vec![(&GROUPS[0], found)];
+        let text = merge(&kept, false);
+        let facts = facts(&kept, &text, std::path::Path::new("/w/.ns/7/review-1.md"));
+        let mut event = serde_json::json!({});
+        facts.onto(&mut event);
+        assert_eq!(
+            (&event["findings"], &event["not_confirmed"]),
+            (&1.into(), &1.into())
+        );
+    }
+
+    #[test]
+    fn the_next_review_is_not_shown_the_findings_its_verifiers_did_not_confirm() {
+        let found = verified(TWO, &[vec![vote(true, "y")], vec![vote(false, "n")]]);
+        let text = merge(&[(&GROUPS[0], found)], false);
+        let earlier = earlier_findings(&text, &GROUPS[0]).unwrap();
+        assert!(earlier.contains("`a.rs:3` wrong"), "{earlier}");
+        assert!(!earlier.contains("`b.rs:9`"), "{earlier}");
+    }
+
+    #[test]
+    fn a_verifier_is_shown_the_rules_the_finding_the_unit_the_build_the_change_and_the_standards() {
+        let checked = Checked {
+            focus: &GROUPS[1],
+            title: "T",
+            body: "B",
+            build: "built",
+            diff: "DIFF",
+            standards: "STD",
+        };
+        let got = verifier_prompt(&checked, "- `a.rs:3` wrong\n- Fix level: code");
+        assert!(got.starts_with("# Check one review finding\n\n"), "{got}");
+        assert!(got.contains("You did not raise it"));
+        assert!(got.contains("exactly `CONFIRMED` or `NOT CONFIRMED`"));
+        assert!(got.ends_with(
+            "# The finding, from the Requirements and tests session\n\n\
+             - `a.rs:3` wrong\n- Fix level: code\n\n# The unit\n\n## T\n\nB\n\n\
+             # The build summary\n\nbuilt\n\n# The change\n\nDIFF\n\n\
+             # The coding standards\n\nSTD"
+        ));
     }
 }

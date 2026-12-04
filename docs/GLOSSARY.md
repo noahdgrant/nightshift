@@ -28,6 +28,10 @@ _Avoid_: Rating
 One thing a review looks at: correctness, security, spec, tests, architecture, or docs and comments. A review session covers one, three or all six of them, as `[review] sessions` says.
 _Avoid_: Axis, aspect, dimension
 
+**Verifier**:
+A session that checks one finding of a review that it did not raise, and answers confirmed or not confirmed. A finding fails the review only when a majority of its verifiers confirm it.
+_Avoid_: Judge, voter
+
 **Attempt**:
 One go at a state. A failed state is tried again until its attempts run out.
 _Avoid_: Retry, try

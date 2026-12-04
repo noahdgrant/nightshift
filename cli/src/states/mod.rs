@@ -106,6 +106,8 @@ pub struct Facts {
     pub artifact: Option<std::path::PathBuf>,
     /// The name and verdict of each review session.
     pub sessions: Option<Vec<SessionVerdict>>,
+    /// How many findings of a review its verifiers did not confirm. They are not in `findings`.
+    pub not_confirmed: Option<usize>,
 }
 
 /// How one review session ended.
@@ -134,6 +136,7 @@ impl Facts {
             findings: Some(findings),
             artifact: Some(artifact.to_path_buf()),
             sessions: None,
+            not_confirmed: None,
         }
     }
 
@@ -145,6 +148,9 @@ impl Facts {
         }
         if let Some(n) = self.findings {
             event["findings"] = n.into();
+        }
+        if let Some(n) = self.not_confirmed {
+            event["not_confirmed"] = n.into();
         }
         if let Some(path) = &self.artifact {
             event["artifact"] = path.display().to_string().into();
