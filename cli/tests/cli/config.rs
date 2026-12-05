@@ -7,7 +7,7 @@ use assert_cmd::Command;
 fn config(file: &Path, args: &[&str]) -> assert_cmd::assert::Assert {
     Command::cargo_bin("ns")
         .unwrap()
-        .arg("config")
+        .args(["forge", "set"])
         .args(args)
         .env("NS_CONFIG", file)
         .assert()
@@ -19,7 +19,7 @@ fn the_account_is_recorded_and_the_rest_of_the_config_is_kept() {
     let file = tmp.path().join("nightshift/config.toml");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "# mine\n[other]\nkey = 1\n").unwrap();
-    config(&file, &["forge", "github", "--account", "alice-1"]).success();
+    config(&file, &["github", "alice-1"]).success();
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.starts_with("# mine\n[other]\nkey = 1\n"), "{text}");
     assert!(
@@ -32,11 +32,11 @@ fn the_account_is_recorded_and_the_rest_of_the_config_is_kept() {
 fn an_account_that_is_not_a_name_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let file = tmp.path().join("config.toml");
-    config(&file, &["forge", "github", "--account", "a b; rm"]).failure();
+    config(&file, &["github", "a b; rm"]).failure();
     assert!(!file.exists());
 }
 
-/// Runs `ns auto --dry-run`, which asks the forge for the open units, with a `gh` that logs the
+/// Runs `ns runner start --dry-run`, which asks the forge for the open units, with a `gh` that logs the
 /// `GH_TOKEN` each call has, and answers `auth token` with `tok-<account>`.
 fn dry_run(config_text: Option<&str>, token_in_env: Option<&str>) -> String {
     let repo = Repo::new();
@@ -56,7 +56,7 @@ fn dry_run(config_text: Option<&str>, token_in_env: Option<&str>) -> String {
         std::fs::write(&file, text).unwrap();
     }
     let mut cmd = Command::cargo_bin("ns").unwrap();
-    cmd.args(["auto", "--dry-run"])
+    cmd.args(["runner", "start", "--dry-run"])
         .env("NS_CONFIG", &file)
         .env(
             "PATH",
@@ -113,7 +113,7 @@ fn an_account_gh_has_no_login_for_is_an_error_that_names_gh_token() {
     std::fs::write(&file, "[forge.github]\naccount = \"alice\"\n").unwrap();
     let out = Command::cargo_bin("ns")
         .unwrap()
-        .args(["auto", "--dry-run"])
+        .args(["runner", "start", "--dry-run"])
         .env("NS_CONFIG", &file)
         .env(
             "PATH",

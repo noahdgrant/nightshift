@@ -47,8 +47,8 @@ fn a_repository_pinned_to_another_version_runs_under_that_version() {
     let home = tempfile::tempdir().unwrap();
     pin(&repo, "9.9.9");
     installed(home.path(), "9.9.9");
-    let out = stdout(ns(&repo, home.path(), &["triage", "--help"]).success());
-    assert_eq!(out, "ns 1 9.9.9 triage --help\n");
+    let out = stdout(ns(&repo, home.path(), &["unit", "triage", "--help"]).success());
+    assert_eq!(out, "ns 1 9.9.9 unit triage --help\n");
 }
 
 #[test]
@@ -56,10 +56,10 @@ fn a_pinned_version_that_is_not_installed_says_how_to_install_it() {
     let repo = Repo::new();
     let home = tempfile::tempdir().unwrap();
     pin(&repo, "9.9.9");
-    let assert = ns(&repo, home.path(), &["triage", "--help"]).failure();
+    let assert = ns(&repo, home.path(), &["unit", "triage", "--help"]).failure();
     let err = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
     assert!(
-        err.contains("pinned to ns 9.9.9") && err.contains("ns self install 9.9.9"),
+        err.contains("pinned to ns 9.9.9") && err.contains("ns release install 9.9.9"),
         "{err}"
     );
 }
@@ -70,7 +70,7 @@ fn the_version_the_repository_is_pinned_to_runs_without_handing_over() {
     let home = tempfile::tempdir().unwrap();
     pin(&repo, OWN);
     ns(&repo, home.path(), &["--version"]).success();
-    ns(&repo, home.path(), &["plan", "--help"]).success();
+    ns(&repo, home.path(), &["unit", "plan", "--help"]).success();
 }
 
 #[test]
@@ -78,12 +78,45 @@ fn the_commands_that_set_the_pin_run_under_any_version() {
     let repo = Repo::new();
     let home = tempfile::tempdir().unwrap();
     pin(&repo, "9.9.9");
-    ns(&repo, home.path(), &["upgrade"]).success();
+    ns(&repo, home.path(), &["pin", "set"]).success();
     assert!(
         std::fs::read_to_string(repo.path.join(".nightshift/nightshift.toml"))
             .unwrap()
             .contains(OWN)
     );
+}
+
+#[test]
+fn a_new_spelling_for_a_version_from_before_noun_verb_stops_and_says_to_move_the_pin() {
+    let repo = Repo::new();
+    let home = tempfile::tempdir().unwrap();
+    pin(&repo, "0.10.0");
+    installed(home.path(), "0.10.0");
+    let assert = ns(&repo, home.path(), &["unit", "triage", "4"]).failure();
+    assert!(assert.get_output().stdout.is_empty());
+    let err = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+    assert_eq!(
+        err,
+        "ns: this repository is pinned to ns 0.10.0, which does not know `ns unit triage`: \
+         its commands are spelled the old way. Nothing was changed. Run `ns pin set` to pin \
+         this version, then run the command again.\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path.join(".nightshift/nightshift.toml")).unwrap(),
+        "version = \"0.10.0\"\n"
+    );
+}
+
+#[test]
+fn an_old_spelling_for_a_version_from_before_noun_verb_runs_under_that_version() {
+    let repo = Repo::new();
+    let home = tempfile::tempdir().unwrap();
+    pin(&repo, "0.10.0");
+    installed(home.path(), "0.10.0");
+    let out = stdout(ns(&repo, home.path(), &["triage", "4"]).success());
+    assert_eq!(out, "ns 1 0.10.0 triage 4\n");
+    let out = stdout(ns(&repo, home.path(), &["workspace", "new", "4"]).success());
+    assert_eq!(out, "ns 1 0.10.0 workspace new 4\n");
 }
 
 #[test]
@@ -103,7 +136,7 @@ fn version_in_a_repository_pinned_to_a_version_not_installed_says_how_to_install
     pin(&repo, "9.9.9");
     let assert = ns(&repo, home.path(), &["--version"]).failure();
     let err = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
-    assert!(err.contains("ns self install 9.9.9"), "{err}");
+    assert!(err.contains("ns release install 9.9.9"), "{err}");
 }
 
 #[test]
@@ -121,7 +154,7 @@ fn ns_dev_runs_this_version_whatever_the_pin() {
     pin(&repo, "9.9.9");
     Command::cargo_bin("ns")
         .unwrap()
-        .args(["plan", "--help"])
+        .args(["unit", "plan", "--help"])
         .env("NS_HOME", home.path())
         .env("NS_DEV", "1")
         .current_dir(&repo.path)
@@ -134,7 +167,7 @@ fn outside_a_repository_there_is_no_pin() {
     let tmp = tempfile::tempdir().unwrap();
     Command::cargo_bin("ns")
         .unwrap()
-        .args(["plan", "--help"])
+        .args(["unit", "plan", "--help"])
         .env("NS_HOME", tmp.path())
         .env_remove("NS_DISPATCHED")
         .current_dir(tmp.path())
@@ -194,7 +227,7 @@ fn self_install(repo: &Repo, home: &Path, bin: &Path) -> assert_cmd::assert::Ass
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     Command::cargo_bin("ns")
         .unwrap()
-        .args(["self", "install", "9.9.9"])
+        .args(["release", "install", "9.9.9"])
         .env("NS_HOME", home)
         .env("PATH", path)
         .current_dir(&repo.path)
@@ -252,7 +285,7 @@ fn a_version_that_is_a_path_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     Command::cargo_bin("ns")
         .unwrap()
-        .args(["self", "install", "../evil"])
+        .args(["release", "install", "../evil"])
         .env("NS_HOME", tmp.path())
         .current_dir(&repo.path)
         .assert()

@@ -29,7 +29,7 @@ pub fn lock_take(dir: &Path, name: &str, busy: &str) -> Result<Lock> {
     lock_open(dir, name, Some(busy))
 }
 
-/// The name of the lock held while a unit is worked on, by `ns run` or `ns retro`.
+/// The name of the lock held while a unit is worked on, by `ns unit run` or `ns unit grade`.
 pub fn unit_lock_name(unit: &str) -> String {
     format!("unit-{unit}.lock")
 }

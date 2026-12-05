@@ -15,7 +15,7 @@ fn unit(number: u64, labels: &[&str]) -> String {
     )
 }
 
-/// Runs `ns status` against a fake `gh` that lists `issues` and has a change request only on the
+/// Runs `ns unit list` against a fake `gh` that lists `issues` and has a change request only on the
 /// branches of `change_requests`, each with its state. `runs` is the run log.
 fn run_status(
     issues: &[String],
@@ -31,7 +31,7 @@ fn run_status_in(
     change_requests: &[(u64, &str)],
     runs: &str,
 ) -> assert_cmd::assert::Assert {
-    run_ns(repo, issues, change_requests, runs, "[]", &["status"])
+    run_ns(repo, issues, change_requests, runs, "[]", &["unit", "list"])
 }
 
 /// Runs `ns` with `args` against a fake `gh`. It answers `gh api .../issues/<n>` with the issue
@@ -301,7 +301,7 @@ fn a_merged_change_request_shows_no_base() {
     assert_eq!(json["units"][0]["change_request"]["base"], Value::Null);
 }
 
-/// Holds `unit-<n>.lock` in the repository's `ns` state directory the way `ns run` does.
+/// Holds `unit-<n>.lock` in the repository's `ns` state directory the way `ns unit run` does.
 fn lock_held(repo: &Repo, unit: u64, record: &str) -> std::fs::File {
     let dir = repo.path.join(".git/ns");
     std::fs::create_dir_all(&dir).unwrap();
@@ -399,7 +399,7 @@ fn a_unit_not_in_progress_is_never_stale() {
     }
 }
 
-// `ns status <unit>`
+// `ns unit list <unit>`
 
 fn detail_in(
     repo: &Repo,
@@ -419,7 +419,7 @@ fn detail_with(
     checks: &str,
     flags: &[&str],
 ) -> Value {
-    let mut args = vec!["status", "7"];
+    let mut args = vec!["unit", "show", "7"];
     args.extend(flags);
     let out = run_ns(repo, issues, crs, runs, checks, &args).success();
     serde_json::from_slice(&out.get_output().stdout).unwrap()
@@ -475,7 +475,7 @@ fn a_unit_is_described_with_its_base_fields_and_nothing_is_changed() {
 fn a_unit_that_does_not_exist_is_an_error_naming_it() {
     let repo = Repo::new();
     let issues = [unit(7, &[])];
-    let failed = run_ns(&repo, &issues, &[], "", "[]", &["status", "999"]).failure();
+    let failed = run_ns(&repo, &issues, &[], "", "[]", &["unit", "show", "999"]).failure();
     let stderr = String::from_utf8_lossy(&failed.get_output().stderr).to_string();
     assert!(stderr.contains("unit 999"), "{stderr}");
 }
@@ -489,7 +489,7 @@ fn findings_without_a_unit_is_refused() {
         &[],
         "",
         "[]",
-        &["status", "--findings"],
+        &["unit", "list", "--findings"],
     )
     .failure();
 }
@@ -764,7 +764,7 @@ fn tokens_of_7(repo: &Repo) -> Value {
         &[],
         "",
         "[]",
-        &["status", "7"],
+        &["unit", "show", "7"],
     )
     .success();
     serde_json::from_slice::<Value>(&out.get_output().stdout).unwrap()["tokens"].clone()
@@ -807,7 +807,7 @@ fn a_unit_with_no_kept_session_has_no_totals_and_zero_known() {
     );
 }
 
-// `ns status --attention`
+// `ns unit list --attention`
 
 /// A unit as the fake `gh` lists it, with a body and its address on the forge.
 fn unit_at(number: u64, labels: &[&str], body: &str) -> String {
@@ -824,7 +824,7 @@ fn attention(issues: &[String], crs: &[(u64, &str)], runs: &str, checks: &str) -
         crs,
         runs,
         checks,
-        &["status", "--attention", "--json"],
+        &["unit", "list", "--attention", "--json"],
     )
     .success();
     String::from_utf8(out.get_output().stdout.clone())
@@ -863,7 +863,7 @@ fn a_stuck_unit_says_read_why_with_its_reason_and_state() {
         [json!({
             "unit": 4, "title": "unit 4", "action": "stuck",
             "what": "read why it got stuck: inconclusive in verify",
-            "where": "ns status 4",
+            "where": "ns unit show 4",
             "stopped": {"reason": "inconclusive", "state": "verify"},
         })]
     );
@@ -876,7 +876,7 @@ fn a_stuck_unit_the_run_log_does_not_explain_says_only_read_why() {
         out,
         [json!({
             "unit": 4, "title": "unit 4", "action": "stuck",
-            "what": "read why it got stuck", "where": "ns status 4",
+            "what": "read why it got stuck", "where": "ns unit show 4",
         })]
     );
 }
@@ -890,7 +890,7 @@ fn a_stuck_unit_whose_last_move_is_not_to_stuck_says_only_read_why() {
         out,
         [json!({
             "unit": 4, "title": "unit 4", "action": "stuck",
-            "what": "read why it got stuck", "where": "ns status 4",
+            "what": "read why it got stuck", "where": "ns unit show 4",
         })]
     );
 }
@@ -908,7 +908,7 @@ fn a_merged_unit_stopped_at_a_gate_says_run_the_next_state() {
         out,
         [json!({
             "unit": 7, "title": "unit 7", "action": "gate",
-            "what": "read the artifacts, then run retrospective", "where": "ns run 7",
+            "what": "read the artifacts, then run retrospective", "where": "ns unit run 7",
             "waiting": "retrospective",
         })]
     );
@@ -927,7 +927,7 @@ fn a_unit_stopped_at_a_gate_says_which_state_runs_next() {
         out,
         [json!({
             "unit": 5, "title": "unit 5", "action": "gate",
-            "what": "read the artifacts, then run verify", "where": "ns run 5",
+            "what": "read the artifacts, then run verify", "where": "ns unit run 5",
             "waiting": "verify",
         })]
     );
@@ -957,7 +957,7 @@ fn a_unit_that_needs_a_decision_points_at_the_unit_or_at_ns_define() {
             }),
             json!({
                 "unit": 2, "title": "unit 2", "action": "decide",
-                "what": "define what to build with the agent", "where": "ns define 2",
+                "what": "define what to build with the agent", "where": "ns unit define 2",
             }),
             json!({
                 "unit": 3, "title": "unit 3", "action": "decide",
@@ -1018,7 +1018,7 @@ fn without_json_each_unit_is_two_lines_of_text() {
         &[(7, "OPEN")],
         "",
         r#"[{"name":"a","bucket":"pass"}]"#,
-        &["status", "--attention"],
+        &["unit", "list", "--attention"],
     )
     .success();
     assert_eq!(
@@ -1038,7 +1038,7 @@ fn a_title_with_control_characters_is_printed_escaped() {
         &[],
         "",
         "[]",
-        &["status", "--attention"],
+        &["unit", "list", "--attention"],
     )
     .success();
     assert_eq!(
@@ -1056,7 +1056,7 @@ fn with_nothing_to_do_the_text_says_so_and_json_prints_nothing() {
         &[],
         "",
         "[]",
-        &["status", "--attention"],
+        &["unit", "list", "--attention"],
     )
     .success();
     assert_eq!(
@@ -1070,9 +1070,9 @@ fn with_nothing_to_do_the_text_says_so_and_json_prints_nothing() {
 fn attention_with_a_unit_and_json_without_attention_are_refused() {
     let issues = [unit_at(7, &[], "")];
     for args in [
-        &["status", "7", "--attention"][..],
-        &["status", "--json"][..],
-        &["status", "7", "--json"][..],
+        &["unit", "show", "7", "--attention"][..],
+        &["unit", "list", "--json"][..],
+        &["unit", "show", "7", "--json"][..],
     ] {
         let failed = run_ns(&Repo::new(), &issues, &[], "", "[]", args).failure();
         assert_eq!(failed.get_output().status.code(), Some(2), "{args:?}");

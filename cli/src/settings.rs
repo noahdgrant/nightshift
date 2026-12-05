@@ -1,6 +1,6 @@
 //! Every setting `ns` reads from `.nightshift/nightshift.toml`, with its default and what it does.
-//! `ns init`, `ns sync` and `ns upgrade` keep the file holding all of them, so a person sees the
-//! whole configuration in one place; `ns doctor` reports the file when it does not.
+//! `ns repository init`, `ns repository sync` and `ns pin set` keep the file holding all of them, so a person sees the
+//! whole configuration in one place; `ns repository check` reports the file when it does not.
 
 use std::path::Path;
 
@@ -91,9 +91,9 @@ pub const SETTINGS: &[Setting] = &[
     set("merge", "max_base_moves", "3", "Times the base branch may move while one change request is merged before the unit is stuck: a whole number of at least 1."),
     set("merge", "human_review", "[\"**\"]", "Globs of the files whose change a person must merge: a list of globs; [] lets every change merge."),
     set("ship", "ci_timeout_seconds", "1800", "Seconds ship waits for the change request's checks: a whole number above 0. `--ci-timeout-seconds` wins over it."),
-    unset("check", "tools", "[\"cargo\"]", "no tool is checked", "Commands the checks need, which `ns doctor` runs with `--version`: a list of command names."),
-    set("check", "tools_timeout_seconds", "30", "Seconds `ns doctor` waits for each tool's `--version`: a whole number above 0."),
-    set("grades", "retrospective_share", "25.0", "Share of a week's tokens spent in retrospectives above which `ns grades` marks the week: a percentage from 0 to 100."),
+    unset("check", "tools", "[\"cargo\"]", "no tool is checked", "Commands the checks need, which `ns repository check` runs with `--version`: a list of command names."),
+    set("check", "tools_timeout_seconds", "30", "Seconds `ns repository check` waits for each tool's `--version`: a whole number above 0."),
+    set("grades", "retrospective_share", "25.0", "Share of a week's tokens spent in retrospectives above which `ns grade list` marks the week: a percentage from 0 to 100."),
     unset("model", "default", "\"<model>\"", "the harness's default model", "The model of every session without a key of its own: the harness's model name or alias."),
     unset("model", "triage", "\"<model>\"", "`default`, else the harness's default model", "The model of triage sessions: the harness's model name or alias."),
     unset("model", "troubleshoot", "\"<model>\"", "`default`, else the harness's default model", "The model of troubleshoot sessions: the harness's model name or alias."),
@@ -102,9 +102,9 @@ pub const SETTINGS: &[Setting] = &[
     unset("model", "review", "\"<model>\"", "`default`, else the harness's default model", "The model of review sessions: the harness's model name or alias."),
     unset("retrospective", "model", "\"<model>\"", "the harness's default model", "The model of the retrospective's session: the harness's model name or alias."),
     set("retrospective", "enabled", "true", "Whether a merged unit is graded by the retrospective: true or false."),
-    set("supervise", "hooks", "true", "Whether `ns init` and `ns sync` install the hooks that hold a supervising session to ns-supervise: true or false."),
-    set("runner", "start", "\"22:00\"", "Time of day the runner starts `ns auto`: like \"22:00\"."),
-    set("runner", "until", "\"06:00\"", "Time of day `ns auto` stops starting units: like \"06:00\"."),
+    set("supervise", "hooks", "true", "Whether `ns repository init` and `ns repository sync` install the hooks that hold a supervising session to ns-supervise: true or false."),
+    set("runner", "start", "\"22:00\"", "Time of day the runner starts working through the units: like \"22:00\"."),
+    set("runner", "until", "\"06:00\"", "Time of day `ns runner start` stops starting units: like \"06:00\"."),
 ];
 
 /// A key `ns` read once and reads no more.
@@ -369,7 +369,7 @@ pub struct DefaultChange {
 }
 
 /// Every default that changed since the file began to hold every setting, oldest first. A change to
-/// a default in `SETTINGS` adds a line here, so `ns upgrade` can tell a person about it.
+/// a default in `SETTINGS` adds a line here, so `ns pin set` can tell a person about it.
 pub const DEFAULT_CHANGES: &[DefaultChange] = &[];
 
 /// The numbers of a version like `1.2.3`, for ordering; a part that is not a number counts as 0.
@@ -439,7 +439,7 @@ mod tests {
     use super::*;
     use crate::manifest::{self, Keep, Place};
 
-    /// The text `ns init` writes for the settings into an empty file: every table, every key,
+    /// The text `ns repository init` writes for the settings into an empty file: every table, every key,
     /// every comment. The README shows it.
     fn reference() -> String {
         let mut document = DocumentMut::new();
@@ -465,7 +465,7 @@ mod tests {
         );
         assert!(text.contains("\nhuman_review = [\"**\"]\n"), "{text}");
         assert!(
-            text.ends_with("[runner]\n# Time of day the runner starts `ns auto`: like \"22:00\".\nstart = \"22:00\"\n# Time of day `ns auto` stops starting units: like \"06:00\".\nuntil = \"06:00\"\n"),
+            text.ends_with("[runner]\n# Time of day the runner starts working through the units: like \"22:00\".\nstart = \"22:00\"\n# Time of day `ns runner start` stops starting units: like \"06:00\".\nuntil = \"06:00\"\n"),
             "{text}"
         );
         for table in [
@@ -496,7 +496,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("[check]\n# Commands the checks need, which `ns doctor` runs with `--version`: a list of command names.\n# tools = [\"cargo\"]  # unset: no tool is checked\n"),
+            text.contains("[check]\n# Commands the checks need, which `ns repository check` runs with `--version`: a list of command names.\n# tools = [\"cargo\"]  # unset: no tool is checked\n"),
             "{text}"
         );
         let document: DocumentMut = text.parse().unwrap();

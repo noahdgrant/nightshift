@@ -28,7 +28,7 @@ pub(crate) fn document_read(root: &Path) -> Result<DocumentMut> {
 /// What the repository says about how it uses nightshift.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Pin {
-    /// The version of `ns` the repository uses. `None` before `ns init`.
+    /// The version of `ns` the repository uses. `None` before `ns repository init`.
     pub version: Option<String>,
     /// The harnesses whose skills the repository wants. `claude` when it names none.
     pub harness: Vec<Kind>,
@@ -199,7 +199,7 @@ pub fn review_max_rounds_read(root: &Path) -> Result<u32> {
         })
 }
 
-/// The level of `ns grades`' retrospective share, in percent, when the person gives none. A first
+/// The level of `ns grade list`' retrospective share, in percent, when the person gives none. A first
 /// guess: revisit it once there is data.
 const RETROSPECTIVE_SHARE_DEFAULT: f64 = 25.0;
 
@@ -314,7 +314,7 @@ pub fn merge_queue_read(root: &Path) -> Result<bool> {
     })
 }
 
-/// Whether `ns init` and `ns sync` install the hooks that hold a session supervising `ns` to the
+/// Whether `ns repository init` and `ns repository sync` install the hooks that hold a session supervising `ns` to the
 /// rules of `ns-supervise`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SuperviseHooks {
@@ -405,10 +405,10 @@ pub fn ci_timeout_read(root: &Path) -> Result<u64> {
     )
 }
 
-/// How long `ns doctor` waits for `<tool> --version`, when the person gives no number.
+/// How long `ns repository check` waits for `<tool> --version`, when the person gives no number.
 const TOOLS_TIMEOUT_SECONDS_DEFAULT: u64 = 30;
 
-/// Seconds `ns doctor` waits for each tool's `--version`: `[check] tools_timeout_seconds`, or 30
+/// Seconds `ns repository check` waits for each tool's `--version`: `[check] tools_timeout_seconds`, or 30
 /// when the key is missing. A value that is not a whole number above 0 is an error.
 pub fn check_tools_timeout_read(root: &Path) -> Result<u64> {
     seconds_read(
@@ -471,7 +471,7 @@ pub fn retrospective_read(root: &Path) -> Result<Retrospective> {
     Ok(Retrospective { enabled, model })
 }
 
-/// When the runner starts `ns auto` and when `ns auto` stops starting units.
+/// When the runner starts `ns runner start` and when `ns runner start` stops starting units.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct RunnerTimes {
     pub start: NaiveTime,

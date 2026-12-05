@@ -126,7 +126,7 @@ esac"#,
 fn replay(repo: &Repo, extra: &[&str]) -> assert_cmd::assert::Assert {
     Command::cargo_bin("ns")
         .unwrap()
-        .args(["eval", "replay"])
+        .args(["replay", "run"])
         .args(extra)
         .env(
             "PATH",
@@ -163,11 +163,7 @@ fn two_models_over_three_runs_give_the_pass_rate_its_spread_and_the_median_token
     fake(&repo);
     let branches = git(&repo.path, &["branch", "--format=%(refname)"]);
     let head = git(&repo.path, &["rev-parse", "HEAD"]);
-    let out = replay(
-        &repo,
-        &["--model", "flaky", "--model", "big", "--yes", "--json"],
-    )
-    .success();
+    let out = replay(&repo, &["flaky", "big", "--yes", "--json"]).success();
     assert_eq!(
         json_lines(&out),
         [
@@ -213,7 +209,7 @@ fn a_replay_that_fails_the_checks_or_a_rubric_or_the_clock_is_a_fail() {
         ("picky", vec![]),
         ("hang", vec!["--harness-timeout-seconds", "1"]),
     ] {
-        let mut args = vec!["--model", model, "--runs", "1", "--yes", "--json"];
+        let mut args = vec![model, "--runs", "1", "--yes", "--json"];
         args.extend(extra);
         let out = replay(&repo, &args).success();
         let line = &json_lines(&out)[0];
@@ -231,7 +227,7 @@ fn the_workspace_and_its_branch_are_removed_after_a_failed_replay_and_a_timeout(
         ("lazy", vec![]),
         ("hang", vec!["--harness-timeout-seconds", "1"]),
     ] {
-        let mut args = vec!["--model", model, "--runs", "1", "--yes"];
+        let mut args = vec![model, "--runs", "1", "--yes"];
         args.extend(extra);
         replay(&repo, &args).success();
         let log = std::fs::read_to_string(bin(&repo).join("claude.log")).unwrap();
@@ -252,7 +248,7 @@ fn a_case_whose_commit_is_not_found_stops_before_any_session() {
     let (repo, _) = fixture();
     fake(&repo);
     case(&repo, "lost", Some("4"), &"0".repeat(40));
-    let out = replay(&repo, &["--model", "m", "--yes"]).code(1);
+    let out = replay(&repo, &["m", "--yes"]).code(1);
     let err = stderr(&out);
     assert!(
         err.contains("case lost") && err.contains("not a commit"),
@@ -266,7 +262,7 @@ fn a_case_that_cannot_be_read_exits_1() {
     let (repo, _) = fixture();
     fake(&repo);
     std::fs::remove_file(repo.path.join("evals/replay/old/unit.md")).unwrap();
-    let out = replay(&repo, &["--model", "m", "--yes"]).code(1);
+    let out = replay(&repo, &["m", "--yes"]).code(1);
     assert!(
         stderr(&out).contains("case old: cannot read"),
         "{}",
@@ -281,11 +277,7 @@ fn it_prints_the_sessions_and_the_token_estimate_and_counts_cases_with_no_usage(
     fake(&repo);
     case(&repo, "newer", Some("5"), &base);
     grade_line(&repo, "5", &base, None);
-    let out = replay(
-        &repo,
-        &["--model", "a", "--model", "b", "--runs", "2", "--yes"],
-    )
-    .success();
+    let out = replay(&repo, &["a", "b", "--runs", "2", "--yes"]).success();
     let err = stderr(&out);
     assert!(
         err.contains("2 cases on 2 models, 2 runs: 8 replays, up to 16 sessions"),
@@ -302,7 +294,7 @@ fn it_prints_the_sessions_and_the_token_estimate_and_counts_cases_with_no_usage(
 fn a_usage_limit_stops_the_run_with_exit_1_and_prints_no_figures() {
     let (repo, _) = fixture();
     fake(&repo);
-    let out = replay(&repo, &["--model", "limited", "--yes", "--json"]).code(1);
+    let out = replay(&repo, &["limited", "--yes", "--json"]).code(1);
     assert_eq!(stdout(&out), "");
     assert_eq!(calls(&repo), 1);
 }
@@ -312,7 +304,7 @@ fn a_case_without_a_unit_file_counts_as_unknown_in_the_estimate() {
     let (repo, base) = fixture();
     fake(&repo);
     case(&repo, "hand", None, &base);
-    let out = replay(&repo, &["--model", "a", "--runs", "1", "--yes"]).success();
+    let out = replay(&repo, &["a", "--runs", "1", "--yes"]).success();
     let err = stderr(&out);
     assert!(err.contains("1 of 2 cases have no recorded usage"), "{err}");
 }
@@ -321,7 +313,7 @@ fn a_case_without_a_unit_file_counts_as_unknown_in_the_estimate() {
 fn without_a_terminal_and_without_yes_it_refuses_to_start() {
     let (repo, _) = fixture();
     fake(&repo);
-    let out = replay(&repo, &["--model", "m"]).failure();
+    let out = replay(&repo, &["m"]).failure();
     assert!(stderr(&out).contains("--yes"), "{}", stderr(&out));
     assert_eq!(calls(&repo), 0);
 }
@@ -331,7 +323,7 @@ fn max_runs_refuses_when_the_sessions_would_be_more() {
     let (repo, _) = fixture();
     fake(&repo);
     // 1 case, 2 models, 3 runs: 12 sessions.
-    let args = ["--model", "a", "--model", "b", "--yes", "--max-runs"];
+    let args = ["a", "b", "--yes", "--max-runs"];
     let out = replay(&repo, &[&args[..], &["11"]].concat()).failure();
     assert!(stderr(&out).contains("12 sessions"), "{}", stderr(&out));
     assert_eq!(calls(&repo), 0);
@@ -344,18 +336,14 @@ fn case_runs_only_that_case_and_the_text_report_names_the_figures() {
     let (repo, base) = fixture();
     fake(&repo);
     case(&repo, "other", Some("5"), &base);
-    let out = replay(
-        &repo,
-        &["--model", "m", "--case", "old", "--runs", "2", "--yes"],
-    )
-    .success();
+    let out = replay(&repo, &["m", "--case", "old", "--runs", "2", "--yes"]).success();
     assert_eq!(
         stdout(&out),
         "m: 2 replays, pass rate 100% (lowest 100%, highest 100% over the runs), median tokens 180\n"
     );
 }
 
-/// Runs `ns eval add replay` with `extra` arguments. The fake `gh` knows unit 4 only.
+/// Runs `ns replay add` with `extra` arguments. The fake `gh` knows unit 4 only.
 fn add(repo: &Repo, extra: &[&str]) -> assert_cmd::assert::Assert {
     let b = bin(repo);
     script(
@@ -368,7 +356,7 @@ esac"#,
     );
     Command::cargo_bin("ns")
         .unwrap()
-        .args(["eval", "add", "replay"])
+        .args(["replay", "add"])
         .args(extra)
         .env(
             "PATH",
@@ -388,7 +376,7 @@ fn add_writes_the_unit_text_and_the_commit_of_its_grade_line() {
     let base = git(&repo.path, &["rev-parse", "HEAD"]).trim().to_string();
     grade_line(&repo, "4", "somethingelse", None);
     grade_line(&repo, "4", &base, None);
-    let out = add(&repo, &["4", "--as", "first-case"]).success();
+    let out = add(&repo, &["4", "first-case"]).success();
     assert_eq!(
         json_lines(&out),
         [serde_json::json!({
@@ -410,7 +398,7 @@ fn add_that_cannot_write_a_case_writes_nothing() {
     grade_line(&repo, "4", &base, None);
     grade_line(&repo, "9", &base, None);
     grade_line(&repo, "8", &"0".repeat(40), None);
-    add(&repo, &["4", "--as", "taken"]).success();
+    add(&repo, &["4", "taken"]).success();
     let before = read(&repo, "taken", "unit.md");
     let cases = repo.path.join("evals/replay");
     let names = || {
@@ -422,14 +410,14 @@ fn add_that_cannot_write_a_case_writes_nothing() {
         n
     };
     for (args, said) in [
-        (vec!["4", "--as", "taken"], "already exists"),
+        (vec!["4", "taken"], "already exists"),
         (
-            vec!["4", "--as", "Bad Name"],
+            vec!["4", "Bad Name"],
             "lowercase letters, digits and hyphens",
         ),
-        (vec!["6", "--as", "ungraded"], "unit 6 has no grade line"),
-        (vec!["8", "--as", "lost"], "is not a commit"),
-        (vec!["9", "--as", "orphan"], "cannot read unit 9"),
+        (vec!["6", "ungraded"], "unit 6 has no grade line"),
+        (vec!["8", "lost"], "is not a commit"),
+        (vec!["9", "orphan"], "cannot read unit 9"),
     ] {
         let out = add(&repo, &args).failure();
         assert!(stderr(&out).contains(said), "{said}: {}", stderr(&out));

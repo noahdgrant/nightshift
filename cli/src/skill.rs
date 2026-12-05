@@ -18,7 +18,7 @@ pub const DESIGN_DOC: &str = "ns-design-doc";
 pub const TROUBLESHOOT: &str = "ns-troubleshoot";
 
 /// The coding standards that hold in any language, which a repository's own standards point to.
-/// It is committed, at this path from the repository root, and `ns sync` keeps it current.
+/// It is committed, at this path from the repository root, and `ns repository sync` keeps it current.
 pub const STANDARDS_PATH: &str = ".nightshift/coding-standards.md";
 pub const STANDARDS: &str = include_str!("../../standards/ns-coding-standards.md");
 
@@ -351,7 +351,7 @@ mod tests {
         for needed in [
             "git blame",
             "git log -S",
-            "ns log <unit>",
+            "ns unit log <unit>",
             "`recorded`",
             "`inferred`",
             "the record does not say",
@@ -391,16 +391,18 @@ mod tests {
         }
     }
 
-    /// The `ns` subcommands and `--flags` that `text` names in backticks and the real `ns` does
+    /// The `ns` commands and `--flags` that `text` names in backticks and the real `ns` does
     /// not have. Each line or quoted part of a span is read on its own, so an `ns` command
-    /// inside another program's, such as `systemd-run ... -lc 'ns auto --merge'`, is checked
-    /// and the other program's own flags are not. A part that starts with a bare `--flag` is
-    /// read as `ns run` or `ns log`'s.
+    /// inside another program's, such as `systemd-run ... -lc 'ns runner start --merge'`, is
+    /// checked and the other program's own flags are not. A noun named alone is known when the
+    /// real `ns` has it. A part that starts with a bare `--flag` is read as `ns unit run` or
+    /// `ns unit log`'s.
     fn unknown_ns_names(text: &str) -> Vec<String> {
         use clap::CommandFactory;
         let cli = crate::Cli::command();
-        let flags_of = |sub: &str| -> Vec<String> {
-            cli.find_subcommand(sub)
+        let flags_of = |(noun, verb): &(&str, &str)| -> Vec<String> {
+            cli.find_subcommand(noun)
+                .and_then(|c| c.find_subcommand(verb))
                 .map(|c| {
                     c.get_arguments()
                         .filter_map(|a| a.get_long().map(|l| format!("--{l}")))
@@ -412,20 +414,28 @@ mod tests {
         let spans = text.split('`').skip(1).step_by(2);
         for part in spans.flat_map(|span| span.split(['\n', '\'', '"'])) {
             let words: Vec<&str> = part.split_whitespace().collect();
-            let (subs, rest): (Vec<&str>, &[&str]) = match words.iter().position(|w| *w == "ns") {
-                Some(at) if at + 1 < words.len() => {
-                    let sub = words[at + 1];
-                    if cli.find_subcommand(sub).is_none() {
-                        unknown.push(format!("ns {sub}"));
-                        continue;
+            let (subs, rest): (Vec<(&str, &str)>, &[&str]) =
+                match words.iter().position(|w| *w == "ns") {
+                    Some(at) if at + 1 < words.len() => {
+                        let noun = words[at + 1];
+                        let Some(command) = cli.find_subcommand(noun) else {
+                            unknown.push(format!("ns {noun}"));
+                            continue;
+                        };
+                        let Some(verb) = words.get(at + 2) else {
+                            continue;
+                        };
+                        if command.find_subcommand(verb).is_none() {
+                            unknown.push(format!("ns {noun} {verb}"));
+                            continue;
+                        }
+                        (vec![(noun, *verb)], &words[at + 3..])
                     }
-                    (vec![sub], &words[at + 2..])
-                }
-                _ if words.first().is_some_and(|w| w.starts_with("--")) => {
-                    (vec!["run", "log"], &words[..])
-                }
-                _ => continue,
-            };
+                    _ if words.first().is_some_and(|w| w.starts_with("--")) => {
+                        (vec![("unit", "run"), ("unit", "log")], &words[..])
+                    }
+                    _ => continue,
+                };
             for flag in rest.iter().filter(|w| w.starts_with("--")) {
                 if !subs.iter().any(|s| flags_of(s).contains(&flag.to_string())) {
                     unknown.push((*flag).to_string());
@@ -454,11 +464,11 @@ mod tests {
             "`NS_DEV",
             "`PATH`",
             "--fresh",
-            "`ns run <unit>`",
+            "`ns unit run <unit>`",
             "`ns/<unit>`",
             "--gates stop",
             "`.ns/<unit>/`",
-            "`ns log <unit>`",
+            "`ns unit log <unit>`",
             "`needs-human-merge`",
             "`failed`",
             "`went_wrong`",
@@ -497,9 +507,12 @@ mod tests {
     #[test]
     fn the_checker_finds_a_made_up_command_and_a_made_up_flag() {
         assert_eq!(unknown_ns_names("`ns frobnicate`"), ["ns frobnicate"]);
-        assert_eq!(unknown_ns_names("`ns run 3 --bogus`"), ["--bogus"]);
+        assert_eq!(unknown_ns_names("`ns run 3`"), ["ns run"]);
+        assert_eq!(unknown_ns_names("`ns unit frob 3`"), ["ns unit frob"]);
+        assert_eq!(unknown_ns_names("`ns unit`"), Vec::<String>::new());
+        assert_eq!(unknown_ns_names("`ns unit run 3 --bogus`"), ["--bogus"]);
         assert_eq!(
-            unknown_ns_names("`ns run 3 --fresh` `--last`"),
+            unknown_ns_names("`ns unit run 3 --fresh` `--last`"),
             Vec::<String>::new()
         );
         assert_eq!(
@@ -507,12 +520,12 @@ mod tests {
             Vec::<String>::new()
         );
         assert_eq!(
-            unknown_ns_names("`systemd-run --user /bin/bash -lc 'ns run 1 --bogus'`"),
+            unknown_ns_names("`systemd-run --user /bin/bash -lc 'ns unit run 1 --bogus'`"),
             ["--bogus"]
         );
         assert_eq!(
             unknown_ns_names(
-                "`a --unit=x /bin/bash -lc 'ns auto --merge'\nb -lc 'ns frob --merge'`"
+                "`a --unit=x /bin/bash -lc 'ns runner start --merge'\nb -lc 'ns frob --merge'`"
             ),
             ["ns frob"]
         );

@@ -1,4 +1,4 @@
-//! `ns eval replay`: replay past units on other models, and show quality against cost.
+//! `ns replay run`: replay past units on other models, and show quality against cost.
 
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
@@ -19,9 +19,8 @@ use crate::{harness, rubric, vcs};
 
 #[derive(ClapArgs)]
 pub struct ReplayArgs {
-    /// The model to replay the cases on. Give it again to compare models.
+    /// The models to replay the cases on. Give more than one to compare them.
     #[arg(
-        long,
         required = true,
         num_args = 1..,
         value_parser = clap::builder::NonEmptyStringValueParser::new()
@@ -53,7 +52,6 @@ pub struct AddReplayArgs {
     /// The unit to keep as a case, read from the forge.
     unit: u64,
     /// The case's name: lowercase letters, digits and hyphens.
-    #[arg(long = "as")]
     case: String,
 }
 

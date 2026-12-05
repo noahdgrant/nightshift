@@ -1,4 +1,4 @@
-//! `ns improve`: turns the grades that did not pass into units that fix their cause. It files
+//! `ns grade improve`: turns the grades that did not pass into units that fix their cause. It files
 //! units and changes nothing else, so the normal states check every fix.
 
 use std::collections::{BTreeMap, BTreeSet};

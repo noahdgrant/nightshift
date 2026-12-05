@@ -1,17 +1,17 @@
 use std::io::Read;
 
 use anyhow::Result;
-use clap::{Args as ClapArgs, Subcommand};
+use clap::{Args as ClapArgs, ValueEnum};
 
 use crate::{forge, harness, os, supervise, vcs};
 
 #[derive(ClapArgs)]
 pub struct Args {
-    #[command(subcommand)]
+    /// The session's event.
     event: Event,
 }
 
-#[derive(Subcommand)]
+#[derive(Clone, ValueEnum)]
 enum Event {
     /// Print the open units and the skill to load, for a session that starts.
     SessionStart,
@@ -19,7 +19,7 @@ enum Event {
     PreTool,
 }
 
-/// What the hooks `ns init` and `ns sync` install run, in a session a person drives. Neither
+/// What the hooks `ns repository init` and `ns repository sync` install run, in a session a person drives. Neither
 /// changes anything. In a session `ns` started for a unit, both print nothing: the rules are for
 /// the session that supervises `ns`.
 pub fn run(args: Args) -> Result<()> {

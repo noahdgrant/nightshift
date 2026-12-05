@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use assert_cmd::Command;
 
-/// Runs `ns auto --dry-run` against a fake `gh` that lists `issues` on one page.
+/// Runs `ns runner start --dry-run` against a fake `gh` that lists `issues` on one page.
 pub fn dry_run(issues: &str) -> serde_json::Value {
     let repo = Repo::new();
     let bin = repo.path.parent().unwrap().join("bin");
@@ -17,7 +17,7 @@ pub fn dry_run(issues: &str) -> serde_json::Value {
     script(&bin, "gh", &format!("cat <<'EOF'\n[[{issues}]]\nEOF"));
     let out = Command::cargo_bin("ns")
         .unwrap()
-        .args(["auto", "--dry-run"])
+        .args(["runner", "start", "--dry-run"])
         .env(
             "PATH",
             format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
@@ -64,8 +64,8 @@ fn the_plan_lists_the_queue_and_what_to_triage_in_order() {
 
 const UNTRIAGED: &str = "[]";
 
-/// Runs `ns auto` with `extra` arguments against the fakes of `ns run`, which serve one unit, 5.
-/// Runs `ns auto` with two attempts a state unless `extra` says otherwise.
+/// Runs `ns runner start` with `extra` arguments against the fakes of `ns unit run`, which serve one unit, 5.
+/// Runs `ns runner start` with two attempts a state unless `extra` says otherwise.
 pub fn auto(repo: &Repo, fakes: &Fakes, extra: &[&str]) -> assert_cmd::assert::Assert {
     auto_by(repo, fakes, extra, None)
 }
@@ -104,7 +104,7 @@ fn auto_run(
     if let Some(guard) = hang_guard {
         cmd.timeout(guard);
     }
-    cmd.args(["auto", "--ci-poll-seconds", "0"]);
+    cmd.args(["runner", "start", "--ci-poll-seconds", "0"]);
     if !extra.contains(&"--max-attempts") && !attempts_unset {
         cmd.args(["--max-attempts", "2"]);
     }
@@ -224,7 +224,7 @@ fn auto_does_not_take_over_a_change_request_a_person_opened_for_a_stuck_unit() {
     };
     auto(&repo, &broken, &["--merge"]).failure();
     std::fs::write(repo.path.parent().unwrap().join("bin/opened"), "").unwrap();
-    // The forge still lists the unit as ready, so `ns auto` reaches it.
+    // The forge still lists the unit as ready, so `ns runner start` reaches it.
     let still_ready = Fakes {
         labels_follow_edits: false,
         ..Fakes::passing()
@@ -261,7 +261,7 @@ fn lock_path(repo: &Repo) -> std::path::PathBuf {
     repo.path.join(".git/ns/auto.lock")
 }
 
-/// Holds the lock `ns auto` takes, as another `ns auto` would.
+/// Holds the lock `ns runner start` takes, as another `ns runner start` would.
 fn lock_held(repo: &Repo) -> std::fs::File {
     std::fs::create_dir_all(lock_path(repo).parent().unwrap()).unwrap();
     let file = std::fs::File::create(lock_path(repo)).unwrap();
@@ -275,7 +275,7 @@ fn a_second_auto_does_not_start_while_one_runs() {
     let held = lock_held(&repo);
     let out = auto(&repo, &Fakes::passing(), &[]).failure();
     let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
-    assert!(err.contains("another ns auto is running"), "{err}");
+    assert!(err.contains("another ns runner start is running"), "{err}");
     assert!(label_edits_none(&repo));
     drop(held);
     auto(&repo, &Fakes::passing(), &["--merge"]).success();
@@ -872,7 +872,7 @@ esac"#
     );
     let out = Command::cargo_bin("ns")
         .unwrap()
-        .args(["auto", "--dry-run"])
+        .args(["runner", "start", "--dry-run"])
         .env(
             "PATH",
             format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
@@ -991,7 +991,14 @@ printf %s "$p" | "{b}/claude.real" "$@""#,
         ),
     );
     let mut auto = std::process::Command::new(assert_cmd::cargo::cargo_bin("ns"))
-        .args(["auto", "--ci-poll-seconds", "0", "--max-attempts", "2"])
+        .args([
+            "runner",
+            "start",
+            "--ci-poll-seconds",
+            "0",
+            "--max-attempts",
+            "2",
+        ])
         .env("PATH", &path)
         .env("GIT_AUTHOR_NAME", "t")
         .env("GIT_AUTHOR_EMAIL", "t@example.com")
@@ -1013,7 +1020,7 @@ printf %s "$p" | "{b}/claude.real" "$@""#,
     let read = || -> serde_json::Value {
         let out = Command::cargo_bin("ns")
             .unwrap()
-            .arg("status")
+            .args(["unit", "list"])
             .env("PATH", &path)
             .current_dir(&repo.path)
             .output()

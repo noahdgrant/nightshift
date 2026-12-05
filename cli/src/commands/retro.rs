@@ -28,13 +28,13 @@ pub struct Args {
 /// Grades a unit whose change request a person merged, by the same retrospective `ship` leads to,
 /// and prints `{"unit", "retrospective"}`: `graded`, `skipped` when the retrospective kept no
 /// grade (the run log says why), or `already_graded` when the unit has grades and nothing ran. Its
-/// workspace and branch are left for `ns run` to clean up.
+/// workspace and branch are left for `ns unit run` to clean up.
 pub fn run(args: Args) -> Result<()> {
     let from = std::env::current_dir()?;
     let vcs = vcs::get();
     let root = vcs.root_find(&from)?;
     let unit = args.unit.to_string();
-    // The same lock as `ns run`, so the two never grade or clean up the unit at once.
+    // The same lock as `ns unit run`, so the two never grade or clean up the unit at once.
     let _lock = lock::unit_lock_take(&vcs.state_dir_find(&root)?, &unit)?;
     let mut ctx = Context {
         harness_timeout: Duration::from_secs(args.harness_timeout_seconds),

@@ -14,7 +14,7 @@ use crate::{brief, plan, skill, status};
 
 /// Defines unit `number` of the repository at `root` and plans it, and returns its slices. A
 /// session that writes no spec leaves the unit as it was. When only the plan fails, the unit keeps
-/// its spec and `ns plan` can be run on it.
+/// its spec and `ns unit plan` can be run on it.
 pub fn run(
     forge: &dyn Forge,
     harness: &dyn Harness,
@@ -51,7 +51,7 @@ pub fn run(
     status::unit_status_set(forge, root, number, status::NEEDS_DEFINE)?;
     let _ = std::fs::remove_file(&file);
     plan::unit_plan(forge, harness, root, &defined, plan_timeout).with_context(|| {
-        format!("unit {number} has its spec but is not planned; run `ns plan {number}`")
+        format!("unit {number} has its spec but is not planned; run `ns unit plan {number}`")
     })
 }
 

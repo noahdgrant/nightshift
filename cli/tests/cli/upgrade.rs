@@ -5,7 +5,7 @@ use assert_cmd::Command;
 fn upgrade(repo: &Repo, extra: &[&str]) -> serde_json::Value {
     let out = Command::cargo_bin("ns")
         .unwrap()
-        .arg("upgrade")
+        .args(["pin", "set"])
         .args(extra)
         .current_dir(&repo.path)
         .assert()
@@ -32,8 +32,27 @@ fn upgrade_pins_this_version_and_writes_its_skills() {
     assert!(manifest(&repo).contains(&format!("version = \"{}\"", env!("CARGO_PKG_VERSION"))));
     assert!(repo.path.join(".claude/skills/ns-build/SKILL.md").is_file());
     let settings = std::fs::read_to_string(repo.path.join(".claude/settings.json")).unwrap();
-    assert!(settings.contains("ns hook session-start"), "{settings}");
-    assert!(settings.contains("ns hook pre-tool"), "{settings}");
+    assert!(settings.contains("ns hook run session-start"), "{settings}");
+    assert!(settings.contains("ns hook run pre-tool"), "{settings}");
+}
+
+#[test]
+fn upgrade_rewrites_the_old_sync_hook_to_the_new_spelling() {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.path.join(".claude")).unwrap();
+    std::fs::write(
+        repo.path.join(".claude/settings.json"),
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"command -v ns >/dev/null 2>&1 && ns sync >/dev/null || true"}]}]}}"#,
+    )
+    .unwrap();
+    upgrade(&repo, &[]);
+    let settings = std::fs::read_to_string(repo.path.join(".claude/settings.json")).unwrap();
+    assert!(
+        settings
+            .contains("\"command -v ns >/dev/null 2>&1 && ns repository sync >/dev/null || true\""),
+        "{settings}"
+    );
+    assert!(!settings.contains("&& ns sync "), "{settings}");
 }
 
 #[test]
@@ -91,7 +110,7 @@ fn upgrade_in_a_worktree_changes_the_worktree_and_names_it() {
     let dir = worktree(&repo);
     let out = Command::cargo_bin("ns")
         .unwrap()
-        .args(["upgrade", "9.9.9"])
+        .args(["pin", "set", "9.9.9"])
         .current_dir(&dir)
         .assert()
         .success();
@@ -114,4 +133,66 @@ fn upgrade_in_the_main_checkout_names_it() {
         repo.path.canonicalize().unwrap().to_string_lossy().as_ref()
     );
     assert!(manifest(&repo).contains("version = \"9.9.9\""));
+}
+
+const SETTINGS_NEW: &str = r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"command -v ns >/dev/null 2>&1 && ns repository sync >/dev/null || true"}]},{"hooks":[{"type":"command","command":"command -v ns >/dev/null 2>&1 && ns hook run session-start || true"}]}],"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true"}]}]}}"#;
+
+const SETTINGS_OLD: &str = r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"command -v ns >/dev/null 2>&1 && ns sync >/dev/null || true"}]},{"hooks":[{"type":"command","command":"command -v ns >/dev/null 2>&1 && ns hook session-start || true"}]}],"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"command -v ns >/dev/null 2>&1 && ns hook pre-tool || true"}]}]}}"#;
+
+fn settings_write(repo: &Repo, text: &str) {
+    std::fs::create_dir_all(repo.path.join(".claude")).unwrap();
+    std::fs::write(repo.path.join(".claude/settings.json"), text).unwrap();
+}
+
+fn hook_commands(repo: &Repo) -> Vec<String> {
+    let text = std::fs::read_to_string(repo.path.join(".claude/settings.json")).unwrap();
+    let settings: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let mut commands = Vec::new();
+    for groups in settings["hooks"].as_object().unwrap().values() {
+        for group in groups.as_array().unwrap() {
+            for hook in group["hooks"].as_array().unwrap() {
+                commands.push(hook["command"].as_str().unwrap().to_string());
+            }
+        }
+    }
+    commands.sort();
+    commands
+}
+
+#[test]
+fn upgrade_to_a_version_before_noun_verb_spells_the_hooks_the_old_way() {
+    let repo = Repo::new();
+    settings_write(&repo, SETTINGS_NEW);
+    upgrade(&repo, &["0.10.0"]);
+    assert_eq!(
+        hook_commands(&repo),
+        [
+            "command -v ns >/dev/null 2>&1 && ns hook pre-tool || true",
+            "command -v ns >/dev/null 2>&1 && ns hook session-start || true",
+            "command -v ns >/dev/null 2>&1 && ns sync >/dev/null || true",
+        ]
+    );
+}
+
+#[test]
+fn upgrade_to_another_version_after_noun_verb_spells_the_hooks_the_new_way() {
+    let repo = Repo::new();
+    settings_write(&repo, SETTINGS_OLD);
+    upgrade(&repo, &["9.9.9"]);
+    assert_eq!(
+        hook_commands(&repo),
+        [
+            "command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true",
+            "command -v ns >/dev/null 2>&1 && ns hook run session-start || true",
+            "command -v ns >/dev/null 2>&1 && ns repository sync >/dev/null || true",
+        ]
+    );
+}
+
+#[test]
+fn upgrade_to_another_version_adds_no_hook_the_settings_lacked() {
+    let repo = Repo::new();
+    settings_write(&repo, r#"{"hooks":{}}"#);
+    upgrade(&repo, &["0.10.0"]);
+    assert_eq!(hook_commands(&repo), Vec::<String>::new());
 }

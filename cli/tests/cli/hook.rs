@@ -39,7 +39,7 @@ fn gh_log(repo: &Repo) -> String {
 fn hook(repo: &Repo, event: &str, input: &str) -> Command {
     let bin = gh(repo);
     let mut cmd = Command::cargo_bin("ns").unwrap();
-    cmd.args(["hook", event])
+    cmd.args(["hook", "run", event])
         .env(
             "PATH",
             format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
@@ -52,7 +52,7 @@ fn hook(repo: &Repo, event: &str, input: &str) -> Command {
     cmd
 }
 
-/// What `ns hook pre-tool` prints for a Bash call of `command` run in `repo`: the decision and its
+/// What `ns hook run pre-tool` prints for a Bash call of `command` run in `repo`: the decision and its
 /// reason, or `None` when it lets the command run.
 fn decide(repo: &Repo, command: &str) -> Option<(String, String)> {
     let input = json!({
@@ -89,7 +89,7 @@ fn a_push_naming_a_unit_branch_is_refused_with_what_to_run_instead() {
     let repo = Repo::new();
     let (decision, reason) = decide(&repo, "git push origin ns/12").unwrap();
     assert_eq!(decision, "deny");
-    assert!(reason.contains("ns run <unit>"), "{reason}");
+    assert!(reason.contains("ns unit run <unit>"), "{reason}");
     for command in [
         "git push --force-with-lease origin ns/12",
         "git push origin HEAD:ns/12",
@@ -151,7 +151,7 @@ fn closing_a_unit_change_request_is_refused() {
     change_request(&repo, "ns/12", &[]);
     let (decision, reason) = decide(&repo, "gh pr close 34 --comment 'redo'").unwrap();
     assert_eq!(decision, "deny");
-    assert!(reason.contains("ns run <unit> --fresh"), "{reason}");
+    assert!(reason.contains("ns unit run <unit> --fresh"), "{reason}");
     assert!(gh_log(&repo).contains("pr view 34 --json headRefName,labels"));
 }
 
@@ -268,6 +268,6 @@ fn a_session_still_hears_of_the_skill_when_the_units_cannot_be_read() {
     let repo = Repo::new();
     let out = hook(&repo, "session-start", "{}").assert().success();
     let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
-    assert!(text.contains("`ns status` failed"), "{text}");
+    assert!(text.contains("`ns unit list` failed"), "{text}");
     assert!(text.contains("load the ns-supervise skill"), "{text}");
 }

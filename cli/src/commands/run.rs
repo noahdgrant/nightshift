@@ -41,15 +41,15 @@ pub struct Args {
     note: Option<String>,
     #[command(flatten)]
     options: Options,
-    /// Whether `ns auto` started the run, which never refreshes an open change request.
+    /// Whether `ns runner start` started the run, which never refreshes an open change request.
     #[arg(skip)]
     from_auto: bool,
-    /// The moment `ns auto` stops, which a usage limit must not make a run wait past.
+    /// The moment `ns runner start` stops, which a usage limit must not make a run wait past.
     #[arg(skip)]
     until: Option<DateTime<Local>>,
 }
 
-/// What a run of a unit is told, which `ns auto` passes on to each unit it runs.
+/// What a run of a unit is told, which `ns runner start` passes on to each unit it runs.
 #[derive(ClapArgs, Clone)]
 pub struct Options {
     /// How many attempts a state may spend before the unit is stuck; a rebase conflict in `ship`
@@ -104,7 +104,7 @@ impl Args {
     }
 }
 
-/// Whether `ns run` stops for the human between states.
+/// Whether `ns unit run` stops for the human between states.
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Gates {
     /// Stop before each state after the first one this run starts. Run again to go on.
@@ -228,7 +228,7 @@ pub fn run(args: Args) -> Result<()> {
                 Next::Close => return unit_close(&ctx, &log, &root, &unit),
             },
         },
-        // `ns auto` never resumes a stuck unit, so it never takes one over either. A unit stuck in
+        // `ns runner start` never resumes a stuck unit, so it never takes one over either. A unit stuck in
         // `setup` has no workspace, and one stuck in `clean_up` is past the change request. In
         // `ship` the change request is `ns`'s own while it is open, so only a merge or a close by a
         // person moves the unit.
@@ -457,7 +457,7 @@ fn decided(
         None => bail!(
             "unit {unit} is stuck: its review still found the work wanting after `[review] \
              max_rounds` rounds, and its open findings are in a comment on the unit. Decide with \
-             `ns run {unit} --decide accept`, `--decide build --note \"<what to do>\"` or \
+             `ns unit run {unit} --decide accept`, `--decide build --note \"<what to do>\"` or \
              `--decide close`"
         ),
         Some(Decision::Close) => return Ok(Next::Close),
@@ -619,7 +619,7 @@ fn comments_since_note(
 }
 
 /// Looks again at a unit whose run is done and prints it as one JSON line. A change request that
-/// is still open and behind its base branch is refreshed first, unless `ns auto` asked: the line
+/// is still open and behind its base branch is refreshed first, unless `ns runner start` asked: the line
 /// then says whether it was current, refreshed, or sent back to `build`. One that has merged since
 /// is graded, unless it has grades, then cleaned up, and the unit's status goes with it. A change
 /// request still open changes nothing else.
@@ -699,7 +699,7 @@ fn sent_back(ctx: &Context, log: &RunLog, unit: &str) -> Result<()> {
     Ok(())
 }
 
-/// What `ns run` needs to tell a person about the unit it runs.
+/// What `ns unit run` needs to tell a person about the unit it runs.
 struct Told<'a> {
     ctx: &'a Context,
     log: &'a RunLog,
@@ -710,7 +710,7 @@ struct Told<'a> {
 impl Told<'_> {
     /// Logs `mv` and runs the notify command for it, with the unit's title and the address of its
     /// change request, or of the unit before it has one. A forge that cannot say leaves them empty,
-    /// so the move is still logged for `ns wait`.
+    /// so the move is still logged for `ns unit wait`.
     fn tell(&self, mv: Notice, state: &str, reason: &str) {
         let ctx = self.ctx;
         let (title, unit_url) = match ctx.forge.unit_get(self.root, ctx.unit) {

@@ -1,6 +1,6 @@
 # Events
 
-What `ns run`, `ns auto`, `ns retro`, `ns wait` and `ns log --json` print on stdout, for a session or a script that reads it. Each event is one JSON object on one line. What `ns` writes to stderr is not described here and is not a contract.
+What `ns unit run`, `ns runner start`, `ns unit grade`, `ns unit wait` and `ns unit log --json` print on stdout, for a session or a script that reads it. Each event is one JSON object on one line. What `ns` writes to stderr is not described here and is not a contract.
 
 A test (`cli/tests/cli/events.rs`) runs the commands through the fakes and compares what they print with the tables below. It fails when `ns` prints an event or a field that is not listed, when a listed one is never printed, and when a field has a type that is not listed.
 
@@ -12,13 +12,13 @@ A test (`cli/tests/cli/events.rs`) runs the commands through the fakes and compa
 - The types are JSON types. A field is present when its row says nothing else; one that is printed only sometimes says when.
 - `unit` is a number on every event, as on every other line `ns` prints, so a script matches a unit across commands without converting it. The events of a run's states once printed it as a string; that changed as a deliberate break.
 
-The `squash`, `read`, `skipped`, `notified`, `notify` and `attention` entries that `ns run` and `ns auto` append to the run log (`.git/ns/runs.jsonl`) are not printed, so they are not events here. `notified` and `notify` are described under Notify in the README; `ns wait` prints an `attention` entry as described under `ns wait`.
+The `squash`, `read`, `skipped`, `notified`, `notify` and `attention` entries that `ns unit run` and `ns runner start` append to the run log (`.git/ns/runs.jsonl`) are not printed, so they are not events here. `notified` and `notify` are described under Notify in the README; `ns unit wait` prints an `attention` entry as described under `ns unit wait`.
 
-## `ns run`
+## `ns unit run`
 
-`ns run <unit>` prints one event for each thing it does, in order, as it does it. A reader tells the events apart by the field they have: `blocked_by`, `took_over`, `merged`, `comments_since_stuck`, `decided`, `waiting`, `not_merged`, `rerun`, `stopped`, `session`, `heartbeat`, `from`, or else `state`. `ns auto` prints the events of the units it runs in the same way, among its own.
+`ns unit run <unit>` prints one event for each thing it does, in order, as it does it. A reader tells the events apart by the field they have: `blocked_by`, `took_over`, `merged`, `comments_since_stuck`, `decided`, `waiting`, `not_merged`, `rerun`, `stopped`, `session`, `heartbeat`, `from`, or else `state`. `ns runner start` prints the events of the units it runs in the same way, among its own.
 
-### `ns run: state`
+### `ns unit run: state`
 
 Printed when a run begins at a state, when it resumes there, and when it finishes: the last line of a run that reached `done`.
 
@@ -26,9 +26,9 @@ Printed when a run begins at a state, when it resumes there, and when it finishe
 |---|---|---|
 | `unit` | `number` | The unit's number. |
 | `state` | `string` | The state the run is in: `setup`, `build`, `verify`, `review`, `ship`, `retrospective`, `clean_up` or `done`. |
-| `refresh` | `string` | Only on `done`, for a unit whose change request is open and whose run is not from `ns auto`: `current` when the change request was up to date with the base branch, `refreshed` when `ns` rebased it and ran the checks again, `rechecked` when it was up to date but CI itself had failed its checks, and they passed when run again. |
+| `refresh` | `string` | Only on `done`, for a unit whose change request is open and whose run is not from `ns runner start`: `current` when the change request was up to date with the base branch, `refreshed` when `ns` rebased it and ran the checks again, `rechecked` when it was up to date but CI itself had failed its checks, and they passed when run again. |
 
-### `ns run: session start`
+### `ns unit run: session start`
 
 Printed when a harness session starts.
 
@@ -40,7 +40,7 @@ Printed when a harness session starts.
 | `n` | `number` | The number the session's transcript is kept under, from 1. |
 | `model` | `string or null` | The model the session uses; `null` is the harness's own. |
 
-### `ns run: heartbeat`
+### `ns unit run: heartbeat`
 
 Printed every 60 seconds while a session runs (`--heartbeat-seconds` sets the interval, `0` turns it off).
 
@@ -51,7 +51,7 @@ Printed every 60 seconds while a session runs (`--heartbeat-seconds` sets the in
 | `seconds` | `number` | The seconds the session has run. |
 | `last_tool` | `string or null` | The name of the last tool the harness ran; `null` before it has run one. |
 
-### `ns run: session end`
+### `ns unit run: session end`
 
 Printed when a session ends, however it ends: finished, timed out, a usage limit or a harness that failed.
 
@@ -64,7 +64,7 @@ Printed when a session ends, however it ends: finished, timed out, a usage limit
 | `seconds` | `number` | The seconds the session ran. |
 | `tokens` | `object` | `input`, `output`, `cache_read` and `cache_write`, each a number or `null` when the harness's stream does not report that kind. Never summed across kinds. |
 
-### `ns run: move`
+### `ns unit run: move`
 
 Printed when a unit moves from one state to another, and also written to the run log. A move that goes on to the next state has no `attempt` and no `reason`.
 
@@ -84,9 +84,9 @@ Printed when a unit moves from one state to another, and also written to the run
 | `sessions` | `array` | One `{"name":..,"verdict":..}` for each review session; a session's `verdict` is left out when its evidence has none of the three, for example `ERROR`. Only on a move out of `review`. |
 | `evidence` | `string` | The text of `evidence.md`, why the refresh failed. Only on the move from `done` back to `build` that a failed refresh causes. |
 
-### `ns run: waiting`
+### `ns unit run: waiting`
 
-Printed when the run stops before a state because gates ask it to (the default), and the next `ns run` goes on from there.
+Printed when the run stops before a state because gates ask it to (the default), and the next `ns unit run` goes on from there.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -98,9 +98,9 @@ Printed when the run stops before a state because gates ask it to (the default),
 | `artifact` | `string` | Repeated from the move just before, when it had it. |
 | `sessions` | `array` | Repeated from the move just before, when it had it. |
 
-### `ns run: took_over`
+### `ns unit run: took_over`
 
-Printed when `ns run` finds that a change request for the unit's branch exists, opened by a person, and takes it over. Also written to the run log.
+Printed when `ns unit run` finds that a change request for the unit's branch exists, opened by a person, and takes it over. Also written to the run log.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -108,9 +108,9 @@ Printed when `ns run` finds that a change request for the unit's branch exists, 
 | `took_over` | `number` | The number of the change request. |
 | `merged_at` | `number` | Only when the change request has merged: when, in seconds since the epoch. |
 
-### `ns run: merged`
+### `ns unit run: merged`
 
-Printed when `ns run`, `ns auto` or `ns retro` finds that a person merged the change request `ship` left for them, just before the retrospective grades the unit. Also written to the run log.
+Printed when `ns unit run`, `ns runner start` or `ns unit grade` finds that a person merged the change request `ship` left for them, just before the retrospective grades the unit. Also written to the run log.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -118,18 +118,18 @@ Printed when `ns run`, `ns auto` or `ns retro` finds that a person merged the ch
 | `merged` | `number` | The number of the change request. |
 | `merged_at` | `number` | When it merged, in seconds since the epoch, when the forge says. |
 
-### `ns run: comments_since_stuck`
+### `ns unit run: comments_since_stuck`
 
-Printed when `ns run` resumes a unit stuck as `inconclusive` that has comments from the team, not posted by `ns`, newer than the move to `stuck`, so a person can tell `verify` is shown their answer. Also written to the run log.
+Printed when `ns unit run` resumes a unit stuck as `inconclusive` that has comments from the team, not posted by `ns`, newer than the move to `stuck`, so a person can tell `verify` is shown their answer. Also written to the run log.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `unit` | `number` | The unit's number. |
 | `comments_since_stuck` | `number` | How many such comments there are. |
 
-### `ns run: decided`
+### `ns unit run: decided`
 
-Printed when `ns run --decide` acts on a unit whose review still found the work wanting after `[review] max_rounds` rounds. Also written to the run log. For `accept` and `build` it is the move out of `stuck`, which `ns run` resumes from; for `close` it moves nothing.
+Printed when `ns unit run --decide` acts on a unit whose review still found the work wanting after `[review] max_rounds` rounds. Also written to the run log. For `accept` and `build` it is the move out of `stuck`, which `ns unit run` resumes from; for `close` it moves nothing.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -139,7 +139,7 @@ Printed when `ns run --decide` acts on a unit whose review still found the work 
 | `to` | `string` | `ship` for `accept`, `build` for `build`. Not for `close`. |
 | `note` | `string` | The `--note` that `build` is told. Only for `build`. |
 
-### `ns run: blocked_by`
+### `ns unit run: blocked_by`
 
 Printed, and nothing else runs, when open units block the unit and `--ignore-blockers` is not given. The exit status is not zero.
 
@@ -148,7 +148,7 @@ Printed, and nothing else runs, when open units block the unit and `--ignore-blo
 | `unit` | `number` | The unit's number. |
 | `blocked_by` | `array` | The numbers of the open units that block it. |
 
-### `ns run: not_merged`
+### `ns unit run: not_merged`
 
 Printed when `ship` does not merge the change request, so a person does: the change falls under `[merge] human_review`, or the base branch kept moving. Also written to the run log, except when the base branch kept moving.
 
@@ -158,7 +158,7 @@ Printed when `ship` does not merge the change request, so a person does: the cha
 | `state` | `string` | Always `ship`. |
 | `not_merged` | `string` | Why, in a sentence. |
 
-### `ns run: rerun`
+### `ns unit run: rerun`
 
 Printed when `ship` finds checks on the change request failed and the forge starts running them again, once, before `ship` decides, and again when the rerun has ended. When the forge refuses the rerun or can run none of the failed checks again, only the line with `result` is printed. Also written to the run log.
 
@@ -169,7 +169,7 @@ Printed when `ship` finds checks on the change request failed and the forge star
 | `rerun` | `array` | The names of the checks that failed and are run again. |
 | `result` | `string` | Only once the rerun has ended: `passed`, `failed` (a check failed for the code, and the unit goes back to `build`), `checks_infra` (every failed check was cancelled, timed out or never started, and `ship` runs again), `unfinished` when the rerun did not finish in time or its checks could not be read, or `not_rerun` when the forge refused the rerun or could run none of the failed checks again, and the first failure stands. |
 
-### `ns run: stopped`
+### `ns unit run: stopped`
 
 Printed when the harness has reached its usage limit. The unit is left as it was, with its status as before, and the exit status is not zero.
 
@@ -179,13 +179,13 @@ Printed when the harness has reached its usage limit. The unit is left as it was
 | `stopped` | `string` | Always `usage_limit`. |
 | `reason` | `string` | The limit, in a sentence, with when it resets when the harness says. |
 
-## `ns auto`
+## `ns runner start`
 
-`ns auto` prints the events of each unit it runs, as `ns run` does, and the events below.
+`ns runner start` prints the events of each unit it runs, as `ns unit run` does, and the events below.
 
-### `ns auto: plan`
+### `ns runner start: plan`
 
-Printed by `ns auto --dry-run` instead of running anything: what a night would do. Each list holds objects with `unit` (a number) and `title`; `skipped` holds `unit` and `why`.
+Printed by `ns runner start --dry-run` instead of running anything: what a night would do. Each list holds objects with `unit` (a number) and `title`; `skipped` holds `unit` and `why`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -194,7 +194,7 @@ Printed by `ns auto --dry-run` instead of running anything: what a night would d
 | `repro` | `array` | The units that would be given a reproduction first. |
 | `skipped` | `array` | The units left out, each with `why`. |
 
-### `ns auto: stopped`
+### `ns runner start: stopped`
 
 Printed when the night ends before the units run out. `usage_limit` and `until` end it with a zero exit status; `went_wrong` with a non-zero one.
 
@@ -204,9 +204,9 @@ Printed when the night ends before the units run out. `usage_limit` and `until` 
 | `reason` | `string` | Only with `usage_limit` and `went_wrong`: the cause, in a sentence. |
 | `units` | `array` | Only with `went_wrong`: the numbers of the units that went wrong, in order. |
 
-### `ns auto: unit`
+### `ns runner start: unit`
 
-Printed after each unit `ns auto` ran, whether it finished or not.
+Printed after each unit `ns runner start` ran, whether it finished or not.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -217,11 +217,11 @@ Printed after each unit `ns auto` ran, whether it finished or not.
 | `tokens` | `object` | The night's running total after this unit: `input`, `output`, `cache_read` and `cache_write`, kept apart and never summed, over the sessions kept so far in the night, `known` and `unknown` (sessions whose tokens cannot be read, left out of the totals). With no known session the four totals are absent. |
 | `error` | `string or null` | What went wrong; `null` when `ok`. |
 
-## `ns retro`
+## `ns unit grade`
 
-`ns retro <unit>` prints the events of `ns run` its retrospective prints (`merged`, `session` and `heartbeat`), then the line below. It prints nothing on stdout when it fails.
+`ns unit grade <unit>` prints the events of `ns unit run` its retrospective prints (`merged`, `session` and `heartbeat`), then the line below. It prints nothing on stdout when it fails.
 
-### `ns retro: retrospective`
+### `ns unit grade: retrospective`
 
 The last line: what became of grading the unit.
 
@@ -230,11 +230,11 @@ The last line: what became of grading the unit.
 | `unit` | `number` | The unit's number. |
 | `retrospective` | `string` | `graded` when grades of the unit were kept, `skipped` when the retrospective ran and kept none (it is disabled, or its session failed, timed out or gave no valid grade line; the run log says why), `already_graded` when the unit had grades and nothing ran. |
 
-## `ns wait`
+## `ns unit wait`
 
-`ns wait` prints one line, the first move that matches `--unit` and `--on`, then exits 0. It prints nothing when `--timeout` passes first. A reader tells the two events apart by `move`: `night_ended`, or else a unit's move. Each is the run log's `attention` entry with `attention` renamed `move` and `unit` a number.
+`ns unit wait` prints one line, the first move that matches `--unit` and `--on`, then exits 0. It prints nothing when `--timeout` passes first. A reader tells the two events apart by `move`: `night_ended`, or else a unit's move. Each is the run log's `attention` entry with `attention` renamed `move` and `unit` a number.
 
-### `ns wait: unit`
+### `ns unit wait: unit`
 
 A unit moved: `stuck`, `waiting_for_human` or `merged`. Its fields are the facts a `[notify]` command gets.
 
@@ -248,9 +248,9 @@ A unit moved: `stuck`, `waiting_for_human` or `merged`. Its fields are the facts
 | `url` | `string` | The address of the unit's change request, or of the unit before it has one; empty when the forge could not say. |
 | `at` | `number` | When the move was logged, in seconds since the epoch. |
 
-### `ns wait: night_ended`
+### `ns unit wait: night_ended`
 
-A night of `ns auto` ended.
+A night of `ns runner start` ended.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -258,11 +258,11 @@ A night of `ns auto` ended.
 | `summary` | `string` | The path of the night's summary. |
 | `at` | `number` | When the night ended, in seconds since the epoch. |
 
-## `ns log --json`
+## `ns unit log --json`
 
-`ns log <unit> --json` prints each message of the unit's harness sessions, oldest session first, as one line, instead of the rendered text. `--state` and `--last` pick the same sessions as without `--json`. A message is what the agent said, a tool it called or what the tool returned.
+`ns unit log <unit> --json` prints each message of the unit's harness sessions, oldest session first, as one line, instead of the rendered text. `--state` and `--last` pick the same sessions as without `--json`. A message is what the agent said, a tool it called or what the tool returned.
 
-### `ns log --json: message`
+### `ns unit log --json: message`
 
 | Field | Type | Meaning |
 |---|---|---|

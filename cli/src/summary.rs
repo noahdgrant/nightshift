@@ -1,4 +1,4 @@
-//! What a night of `ns auto` did, as a file a person reads in the morning: the units that merged,
+//! What a night of `ns runner start` did, as a file a person reads in the morning: the units that merged,
 //! those that wait for a human and those that are stuck, each with its reason.
 
 use chrono::NaiveDate;
@@ -23,7 +23,7 @@ pub enum Run {
     Failed(String),
 }
 
-/// A unit that `ns auto` ran, and how its run ended.
+/// A unit that `ns runner start` ran, and how its run ended.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Ended {
     pub unit: u64,
@@ -48,7 +48,7 @@ pub struct Entry {
     pub tokens: Sum,
 }
 
-/// Where a unit that `ns auto` ran ended up. `labels` are its labels on the forge now, or why they
+/// Where a unit that `ns runner start` ran ended up. `labels` are its labels on the forge now, or why they
 /// could not be read: a unit whose labels are unknown is never reported as merged. `last_move` is
 /// its last move in the run log and `run` how its run ended.
 pub fn entry_find(
@@ -105,7 +105,7 @@ pub fn entry_find(
 
 /// The file's text. `stopped` is why the night ended before the units ran out, if it did.
 pub fn render(date: NaiveDate, entries: &[Entry], stopped: Option<&str>) -> String {
-    let mut text = format!("# ns auto, night of {date}\n");
+    let mut text = format!("# ns runner, night of {date}\n");
     if let Some(why) = stopped {
         text.push_str(&format!("\nStopped early: {why}\n"));
     }
@@ -166,7 +166,7 @@ mod tests {
     fn a_night_with_no_unit_says_so() {
         assert_eq!(
             render(date(), &[], None),
-            "# ns auto, night of 2026-03-10\n\nNo unit was ready to run.\n"
+            "# ns runner, night of 2026-03-10\n\nNo unit was ready to run.\n"
         );
     }
 
@@ -210,7 +210,7 @@ mod tests {
         ];
         assert_eq!(
             render(date(), &entries, Some("2 units in a row went wrong")),
-            "# ns auto, night of 2026-03-10\n\
+            "# ns runner, night of 2026-03-10\n\
              \n\
              Stopped early: 2 units in a row went wrong\n\
              \n\

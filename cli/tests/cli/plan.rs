@@ -63,7 +63,7 @@ fn a_planned_unit_gets_its_slices_in_its_description_and_is_made_ready() {
     let repo = Repo::new();
     forge(&repo, "Make the thing.", &["status:needs-define"]);
     claude_answers(&repo, &format!("Here is the plan.\n\n{SLICES}"));
-    ns(&repo, &["plan", "4"]).success();
+    ns(&repo, &["unit", "plan", "4"]).success();
     let log = gh_log(&repo);
     assert!(log.contains("issue edit 4 --body 🤖 *Posted by nightshift, an AI agent.*\n\nMake the thing.\n\n## Slices\n\n1. **First**"), "{log}");
     assert!(
@@ -79,7 +79,7 @@ fn an_answer_with_no_slices_leaves_the_unit_as_it_was() {
     let repo = Repo::new();
     forge(&repo, "Make the thing.", &["status:needs-define"]);
     claude_answers(&repo, "I could not decide.");
-    ns(&repo, &["plan", "4"]).failure();
+    ns(&repo, &["unit", "plan", "4"]).failure();
     assert!(!gh_log(&repo).contains("issue edit"));
 }
 
@@ -92,7 +92,7 @@ fn a_unit_that_already_has_slices_is_not_planned_again() {
         &["status:needs-define"],
     );
     claude_answers(&repo, SLICES);
-    let out = ns(&repo, &["plan", "4"]).failure();
+    let out = ns(&repo, &["unit", "plan", "4"]).failure();
     let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
     assert!(err.contains("already has slices"), "{err}");
     assert!(!gh_log(&repo).contains("issue edit"));
