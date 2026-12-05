@@ -209,6 +209,8 @@ The command gets the move and its facts in its environment, and never on its com
 
 A command that fails, is missing, or runs more than 30 seconds, when it is killed, never changes what happens to the unit or the night: `ns` writes `{"notify":"failed","reason":..}` to the run log and goes on. A move notifies once for a unit, so resuming it does not tell you again what you were already told; a move it has not made yet still does. With no `[notify]`, nothing runs. `ns doctor` checks that the command's program exists.
 
+A session or script that supervises `ns` runs `ns wait` instead: it blocks until a unit gets stuck, waits for a person or merges, or the night ends, in any `ns run` or `ns auto` of the repository, and prints that move as one JSON line with the same facts. It works with no `[notify]`. `ns wait --help` lists its flags.
+
 ## Credits
 
 Adapted from [mattpocock/skills](https://github.com/mattpocock/skills), [cursor/plugins pstack](https://github.com/cursor/plugins/tree/main/pstack) and [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills). See [`NOTICE.md`](NOTICE.md).

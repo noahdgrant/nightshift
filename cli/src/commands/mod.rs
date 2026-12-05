@@ -20,6 +20,7 @@ mod sync;
 mod triage;
 mod troubleshoot;
 mod upgrade;
+mod wait;
 mod workspace;
 
 use anyhow::Result;
@@ -68,6 +69,8 @@ pub enum Command {
     Troubleshoot(troubleshoot::Args),
     /// Decide what a unit needs next and record it on the forge.
     Triage(triage::Args),
+    /// Block until a unit needs attention or the night ends, and print that move.
+    Wait(wait::Args),
     /// Create and remove a unit's workspace.
     Workspace(workspace::Args),
 }
@@ -94,6 +97,7 @@ pub fn run(command: Command) -> Result<()> {
         Command::SelfManage(args) => self_::run(args),
         Command::Triage(args) => triage::run(args),
         Command::Troubleshoot(args) => troubleshoot::run(args),
+        Command::Wait(args) => wait::run(args),
         Command::Workspace(args) => workspace::run(args),
     }
 }

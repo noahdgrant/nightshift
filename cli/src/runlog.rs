@@ -190,6 +190,40 @@ impl RunLog {
             .collect())
     }
 
+    /// Where the file ends now, in bytes: 0 when it does not exist.
+    pub fn end(&self) -> Result<u64> {
+        match std::fs::metadata(&self.path) {
+            Ok(meta) => Ok(meta.len()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(e).with_context(|| format!("cannot read {}", self.path.display())),
+        }
+    }
+
+    /// The events whole lines hold from byte `offset` on, and the offset just past the last whole
+    /// line. A line still being written is left for the next read, so it is never half-read.
+    pub fn events_from(&self, offset: u64) -> Result<(Vec<Value>, u64)> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut file = match std::fs::File::open(&self.path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), offset)),
+            Err(e) => {
+                return Err(e).with_context(|| format!("cannot read {}", self.path.display()))
+            }
+        };
+        file.seek(SeekFrom::Start(offset))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        let whole = bytes
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |at| at + 1);
+        let events = String::from_utf8_lossy(&bytes[..whole])
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .collect();
+        Ok((events, offset + whole as u64))
+    }
+
     /// Where `unit` picks up, from its last move.
     pub fn resume(&self, unit: &str) -> Result<Resume> {
         Ok(match self.last_move(unit)? {
@@ -459,5 +493,28 @@ mod tests {
         );
         assert_eq!(log.attempt("5").unwrap(), None);
         assert_eq!(log.attempt("6").unwrap(), None);
+    }
+
+    #[test]
+    fn events_from_an_offset_leave_a_half_written_line_for_later() {
+        let (_tmp, log) =
+            log_with("{\"unit\":\"5\",\"a\":1}\n{\"unit\":\"5\",\"b\":2}\n{\"unit\":\"5\"");
+        assert_eq!(log.end().unwrap(), 49);
+        let (events, next) = log.events_from(19).unwrap();
+        assert_eq!(events, vec![serde_json::json!({"unit": "5", "b": 2})]);
+        assert_eq!(next, 38);
+        let (events, next) = log.events_from(38).unwrap();
+        assert!(events.is_empty());
+        assert_eq!(next, 38);
+    }
+
+    #[test]
+    fn a_missing_log_ends_at_nothing_and_holds_no_events() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = RunLog {
+            path: tmp.path().join("none.jsonl"),
+        };
+        assert_eq!(log.end().unwrap(), 0);
+        assert_eq!(log.events_from(0).unwrap(), (Vec::new(), 0));
     }
 }

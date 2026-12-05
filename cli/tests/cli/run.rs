@@ -2151,7 +2151,11 @@ pub fn lines(out: &[u8]) -> Vec<serde_json::Value> {
 fn run_log(repo: &Repo) -> Vec<serde_json::Value> {
     run_log_all(repo)
         .into_iter()
-        .filter(|e| e.get("session").is_none() && e.get("heartbeat").is_none())
+        .filter(|e| {
+            e.get("session").is_none()
+                && e.get("heartbeat").is_none()
+                && e.get("attention").is_none()
+        })
         .collect()
 }
 

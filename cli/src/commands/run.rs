@@ -564,25 +564,26 @@ struct Told<'a> {
 }
 
 impl Told<'_> {
-    /// Runs the notify command for `mv`, with the unit's title and the address of its change
-    /// request, or of the unit before it has one. Skips the forge when nothing would run.
+    /// Logs `mv` and runs the notify command for it, with the unit's title and the address of its
+    /// change request, or of the unit before it has one. A forge that cannot say leaves them empty,
+    /// so the move is still logged for `ns wait`.
     fn tell(&self, mv: Notice, state: &str, reason: &str) {
-        if !self.settings.is_some_and(|s| s.on.contains(&mv)) {
-            return;
-        }
         let ctx = self.ctx;
-        let unit = match ctx.forge.unit_get(self.root, ctx.unit) {
-            Ok(unit) => unit,
-            Err(e) => return eprintln!("ns: cannot tell about unit {}: {e:#}", ctx.unit),
+        let (title, unit_url) = match ctx.forge.unit_get(self.root, ctx.unit) {
+            Ok(unit) => (unit.title, unit.url),
+            Err(e) => {
+                eprintln!("ns: cannot get unit {} to tell about it: {e:#}", ctx.unit);
+                (String::new(), String::new())
+            }
         };
         let branch = workspace::locate(self.root, &ctx.unit.to_string()).map(|w| w.branch);
         let url = match branch.map(|b| ctx.forge.change_request_get(self.root, &b)) {
             Ok(Ok(Some(cr))) => cr.url,
-            _ => unit.url,
+            _ => unit_url,
         };
         let facts = Facts::Unit {
             unit: ctx.unit,
-            title: &unit.title,
+            title: &title,
             state,
             reason,
             url: &url,

@@ -1,6 +1,6 @@
 # Events
 
-What `ns run`, `ns auto`, `ns retro` and `ns log --json` print on stdout, for a session or a script that reads it. Each event is one JSON object on one line. What `ns` writes to stderr is not described here and is not a contract.
+What `ns run`, `ns auto`, `ns retro`, `ns wait` and `ns log --json` print on stdout, for a session or a script that reads it. Each event is one JSON object on one line. What `ns` writes to stderr is not described here and is not a contract.
 
 A test (`cli/tests/cli/events.rs`) runs the commands through the fakes and compares what they print with the tables below. It fails when `ns` prints an event or a field that is not listed, when a listed one is never printed, and when a field has a type that is not listed.
 
@@ -12,7 +12,7 @@ A test (`cli/tests/cli/events.rs`) runs the commands through the fakes and compa
 - The types are JSON types. A field is present when its row says nothing else; one that is printed only sometimes says when.
 - `unit` is a string on the events of a run's states and a number on `blocked_by`, on `stopped` and on the events of `ns auto`. That is how it was first printed, and it stays.
 
-The `squash`, `read`, `skipped`, `notified` and `notify` entries that `ns run` and `ns auto` append to the run log (`.git/ns/runs.jsonl`) are not printed, so they are not events here. `notified` and `notify` are described under Notify in the README.
+The `squash`, `read`, `skipped`, `notified`, `notify` and `attention` entries that `ns run` and `ns auto` append to the run log (`.git/ns/runs.jsonl`) are not printed, so they are not events here. `notified` and `notify` are described under Notify in the README; `ns wait` prints an `attention` entry as described under `ns wait`.
 
 ## `ns run`
 
@@ -217,6 +217,34 @@ The last line: what became of grading the unit.
 |---|---|---|
 | `unit` | `string` | The unit's number. |
 | `retrospective` | `string` | `graded` when grades of the unit were kept, `skipped` when the retrospective ran and kept none (it is disabled, or its session failed, timed out or gave no valid grade line; the run log says why), `already_graded` when the unit had grades and nothing ran. |
+
+## `ns wait`
+
+`ns wait` prints one line, the first move that matches `--unit` and `--on`, then exits 0. It prints nothing when `--timeout` passes first. A reader tells the two events apart by `move`: `night_ended`, or else a unit's move. Each is the run log's `attention` entry with `attention` renamed `move`.
+
+### `ns wait: unit`
+
+A unit moved: `stuck`, `waiting_for_human` or `merged`. Its fields are the facts a `[notify]` command gets.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `move` | `string` | `stuck`, `waiting_for_human` or `merged`. |
+| `unit` | `string` | The unit's number. |
+| `title` | `string` | The unit's title; empty when the forge could not say. |
+| `state` | `string` | The state the unit is in: `stuck`, the state it waits before, or `done`. |
+| `reason` | `string` | Why: the reason of the move to `stuck`, `gate`, `merge`, or empty. |
+| `url` | `string` | The address of the unit's change request, or of the unit before it has one; empty when the forge could not say. |
+| `at` | `number` | When the move was logged, in seconds since the epoch. |
+
+### `ns wait: night_ended`
+
+A night of `ns auto` ended.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `move` | `string` | Always `night_ended`. |
+| `summary` | `string` | The path of the night's summary. |
+| `at` | `number` | When the night ended, in seconds since the epoch. |
 
 ## `ns log --json`
 

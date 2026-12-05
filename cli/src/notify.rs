@@ -1,13 +1,16 @@
 //! Tells a person, with a command of their choosing, when a unit needs them. The command is in the
 //! machine's config (see `config::notify`) and is never allowed to change what happens to a unit
 //! or a night: whatever goes wrong with it is logged and `ns` goes on.
+//!
+//! Every such move is also written to the run log, with the facts the command gets, whether or not
+//! a command is set, so that `ns wait` in another process sees it.
 
 use std::path::Path;
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::os::Os;
 use crate::runlog::RunLog;
@@ -72,8 +75,9 @@ pub enum Facts<'a> {
     Night { summary: &'a Path },
 }
 
-/// Runs the command for `mv` when `settings` names one for it, and the person was not already told
-/// this of the unit. Never fails and never waits more than 30 seconds.
+/// Writes `mv` and its facts to the run log, then runs the command for `mv` when `settings` names
+/// one for it, and the person was not already told this of the unit. Never fails and never waits
+/// more than 30 seconds.
 pub fn notify(os: &dyn Os, log: &RunLog, settings: Option<&Settings>, mv: Move, facts: &Facts) {
     notify_within(os, log, settings, mv, facts, TIMEOUT);
 }
@@ -86,6 +90,9 @@ fn notify_within(
     facts: &Facts,
     timeout: Duration,
 ) {
+    if let Err(e) = log.append(&attention_event(mv, facts)) {
+        eprintln!("ns: cannot log that {} happened: {e:#}", mv.name());
+    }
     let Some(settings) = settings.filter(|s| s.on.contains(&mv)) else {
         return;
     };
@@ -114,6 +121,122 @@ fn notify_within(
         if let Err(e) = log.append(&event) {
             eprintln!("ns: cannot log it: {e:#}");
         }
+    }
+}
+
+/// The run log's line for `mv`: its name under `attention`, and the facts the command gets.
+fn attention_event(mv: Move, facts: &Facts) -> Value {
+    match facts {
+        Facts::Unit {
+            unit,
+            title,
+            state,
+            reason,
+            url,
+        } => json!({
+            "attention": mv.name(),
+            "unit": unit.to_string(),
+            "title": title,
+            "state": state,
+            "reason": reason,
+            "url": url,
+        }),
+        Facts::Night { summary } => json!({
+            "attention": mv.name(),
+            "summary": summary.display().to_string(),
+        }),
+    }
+}
+
+/// Which units `ns wait` reports. A night that ends is reported for any of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Units {
+    All,
+    One(u64),
+}
+
+/// Which moves of the run log `ns wait` looks at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// Only those written after it started.
+    Now,
+    /// Those the log recorded at or after this time, in seconds since the epoch.
+    Since(u64),
+}
+
+/// How long `ns wait` waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Timeout {
+    Never,
+    After(Duration),
+}
+
+/// Reads the run log for the next move that needs attention.
+pub struct Watch<'a> {
+    log: &'a RunLog,
+    units: Units,
+    on: Vec<Move>,
+    since: u64,
+    offset: u64,
+}
+
+impl<'a> Watch<'a> {
+    /// Starts watching `log` for the moves in `on` of `units`, from `start`.
+    pub fn start(log: &'a RunLog, units: Units, on: Vec<Move>, start: Start) -> Result<Watch<'a>> {
+        let (offset, since) = match start {
+            Start::Now => (log.end()?, 0),
+            Start::Since(at) => (0, at),
+        };
+        Ok(Watch {
+            log,
+            units,
+            on,
+            since,
+            offset,
+        })
+    }
+
+    /// The next move it watches for, as `ns wait` prints it: `move`, the facts the notify command
+    /// gets, and `at`. Reads the log every `poll` until one is there; `None` when `timeout` passes
+    /// first.
+    pub fn next(&mut self, timeout: Timeout, poll: Duration) -> Result<Option<Value>> {
+        let started = Instant::now();
+        loop {
+            let (events, offset) = self.log.events_from(self.offset)?;
+            self.offset = offset;
+            if let Some(found) = events.into_iter().find_map(|e| self.matched(e)) {
+                return Ok(Some(found));
+            }
+            let wait = match timeout {
+                Timeout::Never => poll,
+                Timeout::After(limit) => match limit.checked_sub(started.elapsed()) {
+                    Some(left) if !left.is_zero() => left.min(poll),
+                    _ => return Ok(None),
+                },
+            };
+            std::thread::sleep(wait);
+        }
+    }
+
+    /// `event` as `ns wait` prints it, when it is a move this watch looks for.
+    fn matched(&self, mut event: Value) -> Option<Value> {
+        let mv = Move::parse(event.get("attention")?.as_str()?)?;
+        if !self.on.contains(&mv) || event["at"].as_u64().unwrap_or(0) < self.since {
+            return None;
+        }
+        let of_a_unit = match mv {
+            Move::Stuck | Move::WaitingForHuman | Move::Merged => true,
+            Move::NightEnded => false,
+        };
+        if let (Units::One(unit), true) = (self.units, of_a_unit) {
+            if event["unit"].as_str() != Some(unit.to_string().as_str()) {
+                return None;
+            }
+        }
+        let fields = event.as_object_mut()?;
+        fields.remove("attention");
+        fields.insert("move".into(), mv.name().into());
+        Some(event)
     }
 }
 
@@ -357,5 +480,137 @@ mod tests {
             assert_eq!(Move::parse(m.name()), Some(m));
         }
         assert_eq!(Move::parse("asleep"), None);
+    }
+
+    const NO_WAIT: Timeout = Timeout::After(Duration::ZERO);
+    const POLL: Duration = Duration::from_millis(10);
+
+    fn stuck(f: &Fixture, unit: u64) {
+        let facts = Facts::Unit {
+            unit,
+            title: "Add a thing",
+            state: "stuck",
+            reason: "failed",
+            url: "https://example.com/7",
+        };
+        notify_within(os::get().as_ref(), &f.log, None, Move::Stuck, &facts, LONG);
+    }
+
+    fn without_at(mut event: Value) -> Value {
+        event.as_object_mut().unwrap().remove("at");
+        event
+    }
+
+    #[test]
+    fn a_move_with_no_command_set_is_still_written_with_its_facts() {
+        let f = fixture();
+        stuck(&f, 7);
+        let summary = Path::new("/state/night.md");
+        notify_within(
+            os::get().as_ref(),
+            &f.log,
+            None,
+            Move::NightEnded,
+            &Facts::Night { summary },
+            LONG,
+        );
+        let events: Vec<_> = f
+            .log
+            .events()
+            .unwrap()
+            .into_iter()
+            .map(without_at)
+            .collect();
+        assert_eq!(
+            events,
+            [
+                json!({"attention": "stuck", "unit": "7", "title": "Add a thing", "state": "stuck",
+                       "reason": "failed", "url": "https://example.com/7"}),
+                json!({"attention": "night_ended", "summary": "/state/night.md"}),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_watch_reports_a_move_made_after_it_started_with_the_facts_the_command_gets() {
+        let f = fixture();
+        let mut watch = Watch::start(&f.log, Units::All, Move::ALL.to_vec(), Start::Now).unwrap();
+        stuck(&f, 7);
+        let found = watch.next(NO_WAIT, POLL).unwrap().unwrap();
+        assert!(found["at"].as_u64().unwrap() > 1_700_000_000);
+        assert_eq!(
+            without_at(found),
+            json!({"move": "stuck", "unit": "7", "title": "Add a thing", "state": "stuck",
+                   "reason": "failed", "url": "https://example.com/7"})
+        );
+        assert_eq!(watch.next(NO_WAIT, POLL).unwrap(), None);
+    }
+
+    #[test]
+    fn a_watch_ignores_a_move_made_before_it_started_unless_asked_since() {
+        let f = fixture();
+        stuck(&f, 7);
+        let mut now = Watch::start(&f.log, Units::All, Move::ALL.to_vec(), Start::Now).unwrap();
+        assert_eq!(now.next(NO_WAIT, POLL).unwrap(), None);
+        let mut since =
+            Watch::start(&f.log, Units::All, Move::ALL.to_vec(), Start::Since(0)).unwrap();
+        assert_eq!(since.next(NO_WAIT, POLL).unwrap().unwrap()["unit"], "7");
+        let mut later = Watch::start(
+            &f.log,
+            Units::All,
+            Move::ALL.to_vec(),
+            Start::Since(u64::MAX),
+        )
+        .unwrap();
+        assert_eq!(later.next(NO_WAIT, POLL).unwrap(), None);
+    }
+
+    #[test]
+    fn a_watch_of_one_unit_skips_others_but_not_the_night() {
+        let f = fixture();
+        let mut watch =
+            Watch::start(&f.log, Units::One(8), Move::ALL.to_vec(), Start::Now).unwrap();
+        stuck(&f, 7);
+        assert_eq!(watch.next(NO_WAIT, POLL).unwrap(), None);
+        stuck(&f, 8);
+        assert_eq!(watch.next(NO_WAIT, POLL).unwrap().unwrap()["unit"], "8");
+        let summary = Path::new("/s.md");
+        notify_within(
+            os::get().as_ref(),
+            &f.log,
+            None,
+            Move::NightEnded,
+            &Facts::Night { summary },
+            LONG,
+        );
+        assert_eq!(
+            watch.next(NO_WAIT, POLL).unwrap().unwrap()["move"],
+            "night_ended"
+        );
+    }
+
+    #[test]
+    fn a_watch_skips_moves_not_in_on_and_lines_that_are_no_move() {
+        let f = fixture();
+        let mut watch = Watch::start(&f.log, Units::All, vec![Move::Merged], Start::Now).unwrap();
+        stuck(&f, 7);
+        f.log
+            .append(&json!({"unit": "7", "from": "build", "to": "verify"}))
+            .unwrap();
+        f.log
+            .append(&json!({"attention": "asleep", "unit": "7"}))
+            .unwrap();
+        assert_eq!(watch.next(NO_WAIT, POLL).unwrap(), None);
+        let short = Timeout::After(Duration::from_millis(30));
+        assert_eq!(watch.next(short, POLL).unwrap(), None);
+    }
+
+    #[test]
+    fn a_watch_that_never_times_out_returns_once_a_move_is_there() {
+        let f = fixture();
+        let mut watch = Watch::start(&f.log, Units::All, Move::ALL.to_vec(), Start::Now).unwrap();
+        stuck(&f, 7);
+        let found = watch.next(Timeout::Never, POLL).unwrap().unwrap();
+        assert_eq!(found["move"], "stuck");
     }
 }
