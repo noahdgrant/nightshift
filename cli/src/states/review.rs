@@ -205,7 +205,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
                 &diff,
                 Earlier {
                     findings: earlier,
-                    since: since.as_deref(),
+                    since: since.as_deref().filter(|_| judged(last.as_deref(), focus)),
                 },
             ),
         )?;
@@ -667,6 +667,17 @@ fn earlier_findings(text: &str, focus: &Focus) -> Option<String> {
         .map(findings::unconfirmed_removed)
 }
 
+/// Whether the session of `focus` judged the change in the last review `last`: its section ended
+/// PASS, FAIL or INCONCLUSIVE. Only such a session is given the diff since that review; one that
+/// ended ERROR, or had no section, never read the change, so it reads the whole of it.
+fn judged(last: Option<&str>, focus: &Focus) -> bool {
+    matches!(
+        last.and_then(|text| section(text, focus))
+            .and_then(verdict::parse),
+        Some(Verdict::Pass | Verdict::Fail | Verdict::Inconclusive)
+    )
+}
+
 /// The section the session of `focus` keeps from the last review `last`, instead of running again:
 /// only when that section passed, and `since`, the diff since that review, reaches none of the
 /// session's areas. `None` when the session runs: on a first review, when the whole change is
@@ -1086,6 +1097,41 @@ mod tests {
         // A session that failed runs, whatever the diff reaches.
         assert_eq!(kept(last, Some(""), &EACH[0]), None);
         assert_eq!(kept(last, Some(""), &EACH[2]), Some("met\nVERDICT: PASS"));
+    }
+
+    #[test]
+    fn only_a_session_that_judged_the_change_last_review_is_given_the_diff_since() {
+        let last = merge(
+            &[
+                Section {
+                    focus: &GROUPS[0],
+                    text: found("broke\nVERDICT: ERROR\n"),
+                },
+                Section {
+                    focus: &GROUPS[1],
+                    text: found("bad\nVERDICT: FAIL\n"),
+                },
+                Section {
+                    focus: &GROUPS[2],
+                    text: found("hm\nVERDICT: INCONCLUSIVE\n"),
+                },
+            ],
+            false,
+        );
+        assert!(!judged(Some(&last), &GROUPS[0]));
+        assert!(judged(Some(&last), &GROUPS[1]));
+        assert!(judged(Some(&last), &GROUPS[2]));
+        // A session with no section in the last review, or with no last review, never read it.
+        assert!(!judged(Some(&last), &EACH[0]));
+        assert!(!judged(None, &GROUPS[1]));
+        let passed = merge(
+            &[Section {
+                focus: &GROUPS[0],
+                text: found("fine\nVERDICT: PASS\n"),
+            }],
+            true,
+        );
+        assert!(judged(Some(&passed), &GROUPS[0]));
     }
 
     #[test]
