@@ -304,11 +304,15 @@ fn attention_find(
     }
     let branch = workspace::locate(root, &id)?.branch;
     match forge.change_request_get(root, &branch)? {
-        // Only a run that reached `done` is graded and cleaned up by `ns` on its own; one that
-        // stopped at a gate after the merge waits for a person like any other gate.
+        // Only a run that reached `done` or waited for the merge is graded and cleaned up by `ns`
+        // on its own; one that stopped at a gate after the merge waits for a person like any
+        // other gate.
         Some(cr)
             if cr.state == ChangeState::Merged
-                && matches!(log.resume(&id), Ok(Resume::Finished)) =>
+                && matches!(
+                    log.resume(&id),
+                    Ok(Resume::Finished | Resume::WaitingForMerge)
+                ) =>
         {
             return Ok(None)
         }

@@ -194,7 +194,8 @@ fn a_change_request_ready_to_merge_tells_waiting_for_human_with_its_url() {
         made[0].contains("NS_NOTIFY_MOVE=waiting_for_human\n"),
         "{made:?}"
     );
-    assert!(made[0].contains("NS_NOTIFY_STATE=done\n"), "{made:?}");
+    assert!(made[0].contains("NS_NOTIFY_STATE=clean_up\n"), "{made:?}");
+    assert!(made[0].contains("NS_NOTIFY_REASON=merge\n"), "{made:?}");
     assert!(
         made[0].contains("NS_NOTIFY_URL=https://forge.example/9\n"),
         "{made:?}"

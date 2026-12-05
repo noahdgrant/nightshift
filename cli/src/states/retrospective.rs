@@ -5,7 +5,7 @@ use serde_json::json;
 
 use super::{session_run, Context, BUILT_SNAPSHOT};
 use crate::artifact::{self, DIR};
-use crate::forge::ChangeState;
+use crate::forge::{ChangeRequest, ChangeState};
 use crate::grades;
 use crate::harness::{usage_limit_of, Task};
 use crate::manifest::{self, Retrospective};
@@ -101,12 +101,7 @@ pub fn merged_grade(ctx: &mut Context) -> Result<Late> {
     if !wanted.path.exists() {
         return Ok(Late::NoWorkspace);
     }
-    let mut event = json!({ "unit": id, "merged": cr.number });
-    if let Some(merged_at) = cr.merged_at {
-        event["merged_at"] = merged_at.into();
-    }
-    println!("{}", runlog::event_printed(&event));
-    RunLog::open(ctx.vcs.as_ref(), &root)?.append(&event)?;
+    merged_note(&RunLog::open(ctx.vcs.as_ref(), &root)?, &id, &cr)?;
     ctx.workspace = Some(wanted);
     run(ctx)?;
     Ok(if graded(ctx, &root, &id)? {
@@ -114,6 +109,17 @@ pub fn merged_grade(ctx: &mut Context) -> Result<Late> {
     } else {
         Late::Skipped
     })
+}
+
+/// Prints and logs that a person merged `cr`, the change request of `unit`, with its `merged_at`,
+/// so `ns grade list` counts the unit as merged.
+pub fn merged_note(log: &RunLog, unit: &str, cr: &ChangeRequest) -> Result<()> {
+    let mut event = json!({ "unit": unit, "merged": cr.number });
+    if let Some(merged_at) = cr.merged_at {
+        event["merged_at"] = merged_at.into();
+    }
+    println!("{}", runlog::event_printed(&event));
+    log.append(&event)
 }
 
 /// Grades the unit. What is left out on the way, a rubric file that is not valid or a rubric the

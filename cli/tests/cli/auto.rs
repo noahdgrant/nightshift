@@ -403,7 +403,7 @@ fn a_merged_unit_whose_grading_goes_wrong_is_said_and_left_for_another_night() {
     };
     let out = auto(&repo, &limited, &[]).success();
     assert!(
-        stderr(&out).contains("ns: unit 5: the harness usage limit is reached"),
+        stderr(&out).contains("ns: unit 5: stopped: unit 5 is left as it was"),
         "{}",
         stderr(&out)
     );

@@ -109,6 +109,8 @@ pub struct Facts {
     pub sessions: Option<Vec<SessionVerdict>>,
     /// How many findings of a review its verifiers did not confirm. They are not in `findings`.
     pub not_confirmed: Option<usize>,
+    /// The address of the change request `ship` left for a person to merge.
+    pub change_request: Option<String>,
 }
 
 /// How one review session ended.
@@ -138,6 +140,7 @@ impl Facts {
             artifact: Some(artifact.to_path_buf()),
             sessions: None,
             not_confirmed: None,
+            change_request: None,
         }
     }
 
@@ -152,6 +155,9 @@ impl Facts {
         }
         if let Some(n) = self.not_confirmed {
             event["not_confirmed"] = n.into();
+        }
+        if let Some(url) = &self.change_request {
+            event["change_request"] = url.as_str().into();
         }
         if let Some(path) = &self.artifact {
             event["artifact"] = path.display().to_string().into();
@@ -194,7 +200,7 @@ pub fn run(ctx: &mut Context, state: State) -> Result<Done> {
         State::Build => build::run(ctx),
         State::Verify => verify::run(ctx),
         State::Review => review::run(ctx),
-        State::Ship => ship::run(ctx).map(Done::from),
+        State::Ship => ship::run(ctx),
         State::Retrospective => retrospective::run(ctx).map(Done::from),
         State::CleanUp => clean_up::run(ctx).map(Done::from),
         _ => Ok(Outcome::Pass.into()),

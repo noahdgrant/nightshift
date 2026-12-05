@@ -393,7 +393,7 @@ fn night_run(
     Ok(failed)
 }
 
-/// The units whose run is done and whose change request a person merged since, while their
+/// The units whose run is done, or waits for a merge, and whose change request a person merged since, while their
 /// workspace is still there to grade them from. Running one, as `ns unit run <unit>` would, grades it,
 /// unless it has grades, and cleans it up. A unit the forge or the disk cannot tell about is said
 /// on stderr and left for another night, and the next is looked at.
@@ -411,7 +411,10 @@ fn merged_since_find(log: &RunLog, forge: &dyn Forge, root: &Path) -> Result<Vec
         let Ok(number) = unit.parse::<u64>() else {
             continue;
         };
-        if !matches!(log.resume(&unit), Ok(Resume::Finished)) {
+        if !matches!(
+            log.resume(&unit),
+            Ok(Resume::Finished | Resume::WaitingForMerge)
+        ) {
             continue;
         }
         match merged_since(forge, root, &unit) {
