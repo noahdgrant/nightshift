@@ -60,7 +60,7 @@ MAX_RETRIES = 3
 # ns:human-review end
 ```
 
-Run `ns doctor` to confirm the setup. It prints a JSON object with one check each for the pin, the harness, the forge login, `.nightshift/check`, the labels, the protection of the default branch (classic branch protection or an active ruleset, which together must require the `Closes a unit` check), the `closes-unit` workflow, the coding standards (the file must equal the pinned version's), the `hooks` (the settings of each harness must hold this version's hooks for a supervising session, or none when they are turned off), the `runner` (when one is installed, its unit must match `[runner]` in the settings and the running `ns`), the `notify` command's program, and the `tools`, says how to fix any that fails, and exits 1 when one does. It changes nothing.
+Run `ns doctor` to confirm the setup. It prints a JSON object with one check each for the pin, the harness, the forge login, `.nightshift/check`, the labels, the protection of the default branch (classic branch protection or an active ruleset, which together must require the `Closes a unit` check), the `closes-unit` workflow, the coding standards (the file must equal the pinned version's), the `hooks` (the settings of each harness must hold this version's hooks for a supervising session, or none when they are turned off), the `runner` (when one is installed, its unit must match `[runner]` in the settings and the running `ns`), the `notify` command's program, the `tools`, and the `settings` (`.nightshift/nightshift.toml` must hold every setting `ns` reads and none it no longer reads), says how to fix any that fails, and exits 1 when one does. It changes nothing.
 
 Harness sessions get the environment `ns` runs with, so where `ns` runs without a login shell (a runner, `systemd-run`, `nohup`, cron) a tool the check needs, such as `cargo` in `~/.cargo/bin`, may be missing from `PATH`, and every session would rediscover it. List those tools in `.nightshift/nightshift.toml`:
 
@@ -87,6 +87,82 @@ hooks = false
 A value that is not `true` or `false` is an error.
 
 To move a repository to a newer `ns`, install it, then run `ns upgrade <version>` and commit the new pin.
+
+### Settings
+
+`.nightshift/nightshift.toml` holds every setting `ns` reads, each with a comment above it that says what it does and its valid values. `ns init` writes them all with their defaults. `ns sync` and `ns upgrade` add the settings the file lacks, with their defaults, and remove the keys of these tables that `ns` no longer reads; a value already in the file is never changed, and your comments and order are kept. A key whose default is no value is a commented-out line that says what leaving it unset means; set it by removing the `#` and giving a value. A value in the file is the value used, even when it equals the default, so a later version that changes a default leaves your file as it is: `ns upgrade` lists each key whose default changed, under `defaults_changed`, with the old default, the new default and the file's value, so you can choose. `ns sync` run in a unit's own session leaves the file as committed. `ns doctor` fails its `settings` check on a missing key or one `ns` no longer reads, and says to run `ns sync`. A file with every setting at its default looks like this:
+
+```toml
+# The harnesses that run the sessions: a list of harness names; only "claude" is supported.
+harness = ["claude"]
+
+[run]
+# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.
+max_attempts = 3
+# Days a session's transcript is kept: a whole number; 0 keeps them for ever.
+transcript_days = 7
+
+[review]
+# Review sessions that share the six review areas: 1, 3 or 6.
+sessions = 3
+# Verifier sessions that check each finding of a review: a whole number; 0 turns the check off.
+verifiers = 3
+# Rounds a unit's review gets before its open findings go to a person: a whole number of at least 1.
+max_rounds = 5
+
+[merge]
+# Whether ship rebases and merges one unit at a time under a lock: true or false.
+queue = true
+# Times the base branch may move while one change request is merged before the unit is stuck: a whole number of at least 1.
+max_base_moves = 3
+# Globs of the files whose change a person must merge: a list of globs; [] lets every change merge.
+human_review = ["**"]
+
+[ship]
+# Seconds ship waits for the change request's checks: a whole number above 0. `--ci-timeout-seconds` wins over it.
+ci_timeout_seconds = 1800
+
+[check]
+# Commands the checks need, which `ns doctor` runs with `--version`: a list of command names.
+# tools = ["cargo"]  # unset: no tool is checked
+# Seconds `ns doctor` waits for each tool's `--version`: a whole number above 0.
+tools_timeout_seconds = 30
+
+[grades]
+# Share of a week's tokens spent in retrospectives above which `ns grades` marks the week: a percentage from 0 to 100.
+retrospective_share = 25.0
+
+[model]
+# The model of every session without a key of its own: the harness's model name or alias.
+# default = "<model>"  # unset: the harness's default model
+# The model of triage sessions: the harness's model name or alias.
+# triage = "<model>"  # unset: `default`, else the harness's default model
+# The model of troubleshoot sessions: the harness's model name or alias.
+# troubleshoot = "<model>"  # unset: `default`, else the harness's default model
+# The model of build sessions: the harness's model name or alias.
+# build = "<model>"  # unset: `default`, else the harness's default model
+# The model of verify sessions: the harness's model name or alias.
+# verify = "<model>"  # unset: `default`, else the harness's default model
+# The model of review sessions: the harness's model name or alias.
+# review = "<model>"  # unset: `default`, else the harness's default model
+
+[retrospective]
+# The model of the retrospective's session: the harness's model name or alias.
+# model = "<model>"  # unset: the harness's default model
+# Whether a merged unit is graded by the retrospective: true or false.
+enabled = true
+
+[supervise]
+# Whether `ns init` and `ns sync` install the hooks that hold a supervising session to ns-supervise: true or false.
+hooks = true
+
+[runner]
+# Time of day the runner starts `ns auto`: like "22:00".
+start = "22:00"
+# Time of day `ns auto` stops starting units: like "06:00".
+until = "06:00"
+```
+
 
 ## Run your first unit
 

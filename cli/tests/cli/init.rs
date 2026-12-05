@@ -66,6 +66,24 @@ fn init_pins_the_repository_to_this_version_with_the_claude_harness() {
 }
 
 #[test]
+fn init_writes_every_setting_with_its_default_and_comment() {
+    let repo = Repo::new();
+    init_in(&repo);
+    let text = manifest(&repo);
+    assert!(
+        text.contains("[run]\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 3\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "\n# build = \"<model>\"  # unset: `default`, else the harness's default model\n"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("[runner]\n"), "{text}");
+}
+
+#[test]
 fn init_run_again_changes_nothing() {
     let repo = Repo::new();
     init_in(&repo);

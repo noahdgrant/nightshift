@@ -5,16 +5,16 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use chrono::NaiveTime;
-use toml_edit::{value, Array, DocumentMut};
+use toml_edit::{value, Array, DocumentMut, Item};
 
 use crate::harness::Kind;
 use crate::merge::HumanReview;
 
-fn file_find(root: &Path) -> PathBuf {
+pub(crate) fn file_find(root: &Path) -> PathBuf {
     root.join(".nightshift").join("nightshift.toml")
 }
 
-fn document_read(root: &Path) -> Result<DocumentMut> {
+pub(crate) fn document_read(root: &Path) -> Result<DocumentMut> {
     let file = file_find(root);
     let text = match std::fs::read_to_string(&file) {
         Ok(text) => text,
@@ -505,11 +505,18 @@ pub fn runner_read(root: &Path) -> Result<RunnerTimes> {
 /// `ns` that copied skills into the repository is dropped.
 pub fn pin_write(root: &Path, pin: &Pin) -> Result<()> {
     let mut document = document_read(root)?;
+    // Replacing the item, not the key, keeps the comment above the key.
+    let mut set = |key: &str, new: Item| match document.get_mut(key) {
+        Some(item) => *item = new,
+        None => {
+            document.insert(key, new);
+        }
+    };
     if let Some(version) = &pin.version {
-        document.insert("version", value(version));
+        set("version", value(version));
     }
     let names: Array = pin.harness.iter().map(|kind| kind.name()).collect();
-    document.insert("harness", value(names));
+    set("harness", value(names));
     document.remove("skills");
     let file = file_find(root);
     std::fs::create_dir_all(file.parent().context("the manifest has no directory")?)?;
@@ -533,6 +540,26 @@ mod tests {
         std::fs::create_dir_all(tmp.path().join(".nightshift")).unwrap();
         std::fs::write(file_find(tmp.path()), text).unwrap();
         tmp
+    }
+
+    #[test]
+    fn a_new_pin_keeps_the_comment_above_the_harness_key() {
+        let tmp = model_file("version = \"0.1.0\"\n# what it is\nharness = [\"claude\"]\n");
+        pin_write(tmp.path(), &pin("0.2.0")).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(file_find(tmp.path())).unwrap(),
+            "version = \"0.2.0\"\n# what it is\nharness = [\"claude\"]\n"
+        );
+    }
+
+    #[test]
+    fn a_new_pin_keeps_the_comment_above_the_version_key() {
+        let tmp = model_file("# ask before bumping\nversion = \"0.1.0\"\nharness = [\"claude\"]\n");
+        pin_write(tmp.path(), &pin("0.2.0")).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(file_find(tmp.path())).unwrap(),
+            "# ask before bumping\nversion = \"0.2.0\"\nharness = [\"claude\"]\n"
+        );
     }
 
     #[test]

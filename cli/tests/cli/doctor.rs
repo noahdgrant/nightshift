@@ -32,6 +32,15 @@ const ALL_LABELS: [&str; 26] = [
     "needs-human-merge",
 ];
 
+/// Every setting at its default, as the README shows it (a unit test holds the README to the code).
+fn every_setting() -> String {
+    let readme = include_str!("../../../README.md");
+    let start = "A file with every setting at its default looks like this:\n\n```toml\n";
+    let from = readme.find(start).unwrap() + start.len();
+    let len = readme[from..].find("```").unwrap();
+    readme[from..from + len].to_string()
+}
+
 /// A repository whose setup is complete, with a `gh` that is logged in as `octo`, a `claude` that
 /// starts, and a config that names no account. Each test breaks one thing.
 struct Setup {
@@ -65,12 +74,21 @@ impl Setup {
         bin
     }
 
+    /// The pin, with every setting at its default.
     fn pin(&self, version: &str) {
         std::fs::write(
             self.repo.path.join(".nightshift/nightshift.toml"),
-            format!("version = \"{version}\"\nharness = [\"claude\"]\n"),
+            format!("version = \"{version}\"\n{}", every_setting()),
         )
         .unwrap();
+    }
+
+    /// Replaces `from` with `to` in `.nightshift/nightshift.toml`, which must hold `from`.
+    fn manifest_edit(&self, from: &str, to: &str) {
+        let file = self.repo.path.join(".nightshift/nightshift.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains(from), "{text}");
+        std::fs::write(file, text.replace(from, to)).unwrap();
     }
 
     fn labels(&self, names: &[&str]) {
@@ -258,7 +276,8 @@ fn a_complete_setup_passes_every_check() {
             "hooks",
             "runner",
             "notify",
-            "tools"
+            "tools",
+            "settings"
         ]
     );
     assert_eq!(check(&report, "runner")["detail"], "not installed");
@@ -269,6 +288,26 @@ fn a_complete_setup_passes_every_check() {
     );
     assert_eq!(check(&report, "pin")["detail"], env!("CARGO_PKG_VERSION"));
     assert_eq!(check(&report, "hooks")["detail"], "claude: installed");
+    assert_eq!(
+        check(&report, "settings")["detail"],
+        "every setting ns reads is in .nightshift/nightshift.toml"
+    );
+}
+
+#[test]
+fn a_settings_file_missing_a_key_or_holding_one_no_longer_read_fails_the_settings_check() {
+    let setup = Setup::new();
+    let file = setup.repo.path.join(".nightshift/nightshift.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let text = text
+        .replace("max_attempts = 3\n", "")
+        .replace("[ship]\n", "[ship]\nold_knob = 1\n");
+    std::fs::write(&file, text).unwrap();
+    only_fails(
+        &setup,
+        "settings",
+        "missing: run.max_attempts; no longer read: ship.old_knob; run `ns sync`, then commit .nightshift/nightshift.toml",
+    );
 }
 
 fn notify_set(setup: &Setup, command: &str) {
@@ -324,7 +363,7 @@ fn supervise_hooks_an_older_ns_wrote_fail_and_say_to_sync() {
 fn hooks_off(setup: &Setup) {
     let file = setup.repo.path.join(".nightshift/nightshift.toml");
     let text = std::fs::read_to_string(&file).unwrap();
-    std::fs::write(file, format!("{text}[supervise]\nhooks = false\n")).unwrap();
+    std::fs::write(file, text.replace("\nhooks = true\n", "\nhooks = false\n")).unwrap();
 }
 
 #[test]
@@ -332,7 +371,7 @@ fn a_hooks_setting_that_is_not_true_or_false_fails_the_hooks() {
     let setup = Setup::new();
     let file = setup.repo.path.join(".nightshift/nightshift.toml");
     let text = std::fs::read_to_string(&file).unwrap();
-    std::fs::write(file, format!("{text}[supervise]\nhooks = 1\n")).unwrap();
+    std::fs::write(file, text.replace("\nhooks = true\n", "\nhooks = 1\n")).unwrap();
     only_fails(&setup, "hooks", "`supervise.hooks`");
 }
 
@@ -370,11 +409,10 @@ fn a_pin_to_another_version_fails_and_says_to_upgrade() {
 #[test]
 fn a_repository_that_is_not_pinned_fails_the_pin_and_says_to_init() {
     let setup = Setup::new();
-    std::fs::write(
-        setup.repo.path.join(".nightshift/nightshift.toml"),
-        "harness = [\"claude\"]\n",
-    )
-    .unwrap();
+    setup.manifest_edit(
+        &format!("version = \"{}\"\n", env!("CARGO_PKG_VERSION")),
+        "",
+    );
     only_fails(&setup, "pin", "ns init");
 }
 
@@ -388,14 +426,7 @@ fn a_harness_that_cannot_be_started_fails() {
 #[test]
 fn a_harness_the_manifest_names_wrongly_fails_only_the_harness() {
     let setup = Setup::new();
-    std::fs::write(
-        setup.repo.path.join(".nightshift/nightshift.toml"),
-        format!(
-            "version = \"{}\"\nharness = [\"vim\"]\n",
-            env!("CARGO_PKG_VERSION")
-        ),
-    )
-    .unwrap();
+    setup.manifest_edit("harness = [\"claude\"]", "harness = [\"vim\"]");
     only_fails(&setup, "harness", "no harness named vim");
 }
 
@@ -616,14 +647,10 @@ fn rules_that_cannot_be_read_fail_the_protection_and_say_to_fix_the_forge_first(
 #[test]
 fn every_harness_is_checked_and_the_first_that_fails_is_named() {
     let setup = Setup::new();
-    std::fs::write(
-        setup.repo.path.join(".nightshift/nightshift.toml"),
-        format!(
-            "version = \"{}\"\nharness = [\"claude\", \"claude\"]\n",
-            env!("CARGO_PKG_VERSION")
-        ),
-    )
-    .unwrap();
+    setup.manifest_edit(
+        "harness = [\"claude\"]",
+        "harness = [\"claude\", \"claude\"]",
+    );
     let (ok, report) = setup.doctor();
     assert!(ok, "{report}");
     assert_eq!(
@@ -842,15 +869,10 @@ fn a_label_with_another_description_fails_naming_it_and_says_to_init() {
     assert!(!detail.contains("status:wontfix"), "{detail}");
 }
 
+const TOOLS_UNSET: &str = "# tools = [\"cargo\"]  # unset: no tool is checked";
+
 fn tools_set(setup: &Setup, tools: &str) {
-    std::fs::write(
-        setup.repo.path.join(".nightshift/nightshift.toml"),
-        format!(
-            "version = \"{}\"\nharness = [\"claude\"]\n\n[check]\ntools = {tools}\n",
-            env!("CARGO_PKG_VERSION")
-        ),
-    )
-    .unwrap();
+    setup.manifest_edit(TOOLS_UNSET, &format!("tools = {tools}"));
 }
 
 #[test]
@@ -964,15 +986,8 @@ fn a_tool_whose_version_never_finishes_fails_and_is_named() {
     let setup = Setup::new();
     script(&setup.bin(), "cargo", "echo 'cargo 1.80.0'");
     script(&setup.bin(), "stuck", "sleep 600");
-    std::fs::write(
-        setup.repo.path.join(".nightshift/nightshift.toml"),
-        format!(
-            "version = \"{}\"\nharness = [\"claude\"]\n\n[check]\n\
-             tools = [\"stuck\", \"cargo\"]\ntools_timeout_seconds = 1\n",
-            env!("CARGO_PKG_VERSION")
-        ),
-    )
-    .unwrap();
+    tools_set(&setup, "[\"stuck\", \"cargo\"]");
+    setup.manifest_edit("tools_timeout_seconds = 30", "tools_timeout_seconds = 1");
     let (ok, report) = setup.doctor();
     assert!(!ok, "{report}");
     assert_eq!(
@@ -1011,15 +1026,8 @@ fn a_tools_timeout_that_is_not_a_whole_number_above_0_fails_naming_the_key() {
         &format!("touch '{}'", setup.tmp().join("cargo-ran").display()),
     );
     let file = setup.repo.path.join(".nightshift/nightshift.toml");
-    std::fs::write(
-        &file,
-        format!(
-            "version = \"{}\"\nharness = [\"claude\"]\n\n[check]\n\
-             tools = [\"cargo\"]\ntools_timeout_seconds = 0\n",
-            env!("CARGO_PKG_VERSION")
-        ),
-    )
-    .unwrap();
+    tools_set(&setup, "[\"cargo\"]");
+    setup.manifest_edit("tools_timeout_seconds = 30", "tools_timeout_seconds = 0");
     let says = format!(
         "`check.tools_timeout_seconds` in {} is not a whole number above 0",
         file.display()

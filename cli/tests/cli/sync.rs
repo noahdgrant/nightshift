@@ -483,3 +483,69 @@ fn a_skills_link_to_a_sibling_folder_is_excluded_from_the_top() {
     );
     assert!(repo.path.join(".claude/real/ns-tdd/SKILL.md").exists());
 }
+
+fn manifest_write(repo: &Repo, text: &str) {
+    std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
+    std::fs::write(repo.path.join(".nightshift/nightshift.toml"), text).unwrap();
+}
+
+fn manifest(repo: &Repo) -> String {
+    std::fs::read_to_string(repo.path.join(".nightshift/nightshift.toml")).unwrap()
+}
+
+#[test]
+fn sync_adds_the_settings_the_file_lacks_and_removes_the_ones_no_longer_read() {
+    let repo = Repo::new();
+    manifest_write(
+        &repo,
+        "# mine\n[run]\nmax_attempts = 9 # why\nold_knob = 1\n",
+    );
+    let report = sync_in(&repo.path);
+    assert_eq!(
+        report["settings"]["removed"],
+        serde_json::json!(["run.old_knob"])
+    );
+    let added = report["settings"]["added"].as_array().unwrap();
+    assert!(added.contains(&"run.transcript_days".into()), "{report}");
+    assert!(!added.contains(&"run.max_attempts".into()), "{report}");
+    let text = manifest(&repo);
+    assert!(
+        text.contains("harness = [\"claude\"]\n# mine\n[run]\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 9 # why\n"),
+        "{text}"
+    );
+    assert!(!text.contains("old_knob"), "{text}");
+    assert!(text.contains("\ntranscript_days = 7\n"), "{text}");
+    let again = sync_in(&repo.path);
+    assert_eq!(
+        again["settings"],
+        serde_json::json!({ "added": [], "removed": [] })
+    );
+    assert_eq!(manifest(&repo), text);
+}
+
+#[test]
+fn sync_in_a_units_session_leaves_the_settings_file_as_committed() {
+    let repo = Repo::new();
+    manifest_write(&repo, "[run]\nold_knob = 1\n");
+    let out = Command::cargo_bin("ns")
+        .unwrap()
+        .arg("sync")
+        .env_remove("NS_DEV")
+        .env("NS_SESSION", "1")
+        .current_dir(&repo.path)
+        .assert()
+        .success();
+    let report: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(
+        report["settings"],
+        serde_json::json!({ "added": [], "removed": [] })
+    );
+    assert_eq!(manifest(&repo), "[run]\nold_knob = 1\n");
+}
+
+#[test]
+fn sync_without_a_settings_file_writes_none() {
+    let repo = Repo::new();
+    sync_in(&repo.path);
+    assert!(!repo.path.join(".nightshift/nightshift.toml").exists());
+}
