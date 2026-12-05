@@ -13,8 +13,9 @@ use crate::manifest::Place;
 use crate::notify::{self, Facts, Move as Notice, Settings};
 use crate::runlog::{self, Decision, Move, Reason, Resume, RunLog};
 use crate::state::{Outcome, State};
+use crate::states::clean_up::{self, CleanUp};
 use crate::states::ship::Refresh;
-use crate::states::{self, clean_up, retrospective, review, ship, Context, Done, BUILT_SNAPSHOT};
+use crate::states::{self, retrospective, review, ship, Context, Done, BUILT_SNAPSHOT};
 use crate::transcripts::Transcripts;
 use crate::{auto, config, forge, harness, lock, manifest, status, vcs, workspace};
 
@@ -707,10 +708,11 @@ fn finished(mut ctx: Context, log: &RunLog, from_auto: bool, finish: Finish) -> 
     }
     // A change request a person merged after `ship` left it is graded before its workspace goes.
     retrospective::merged_grade(&mut ctx)?;
-    if clean_up::merged_clean_up(&mut ctx)? {
-        status::unit_status_clear(ctx.forge.as_ref(), &root, ctx.unit)?;
+    match clean_up::merged_clean_up(&mut ctx)? {
+        CleanUp::Removed => status::unit_status_clear(ctx.forge.as_ref(), &root, ctx.unit),
+        CleanUp::Open => Ok(()),
+        CleanUp::Kept(why) => bail!("the workspace was kept: {why}"),
     }
-    Ok(())
 }
 
 /// Brings the change request of a finished unit up to date with the base branch when it is open

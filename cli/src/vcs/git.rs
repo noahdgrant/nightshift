@@ -315,6 +315,18 @@ impl Vcs for Git {
         Ok(Some(run(root, &["rev-parse", &tracking])?))
     }
 
+    fn commit_contains(&self, path: &Path, head: &str, commit: &str) -> Result<bool> {
+        // The forge can move a branch by itself, as its "Update branch" does, to a commit no
+        // local branch has.
+        if !succeeds(path, &["cat-file", "-e", &format!("{head}^{{commit}}")]) {
+            self.remote_run(path, &["fetch", "-q", "origin", head])?;
+        }
+        Ok(succeeds(
+            path,
+            &["merge-base", "--is-ancestor", commit, head],
+        ))
+    }
+
     fn workspace_contains(&self, path: &Path, commit: &str) -> Result<bool> {
         Ok(succeeds(
             path,
@@ -395,6 +407,11 @@ impl Vcs for Git {
 
     fn workspace_remove(&self, root: &Path, path: &Path) -> Result<()> {
         run(root, &["worktree", "remove", &path.to_string_lossy()])?;
+        Ok(())
+    }
+
+    fn workspaces_prune(&self, root: &Path) -> Result<()> {
+        run(root, &["worktree", "prune"])?;
         Ok(())
     }
 }

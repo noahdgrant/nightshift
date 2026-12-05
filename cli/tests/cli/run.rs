@@ -366,7 +366,7 @@ case "$p" in
   elif [ -e "$reviewed" ]; then echo '{review}'; else touch "$reviewed"; echo '{first_review}'; fi;;
 *"You grade how one unit went"*)
   if [ -e "{bin}/gate" ]; then log="$(cat "{bin}/gate")"; i=0; while [ $i -lt 600 ] && ! grep -q '"heartbeat"' "$log" 2>/dev/null; do i=$((i+1)); sleep 0.05; done; fi
-  printf %s "$p" > "{bin}/retro.prompt"
+  printf %s "$p" > "{bin}/retro.prompt"; [ -x "{bin}/on-retro" ] && "{bin}/on-retro"
   case "{retro}" in
   fail) exit 1;;
   limit) echo 'Claude AI usage limit reached'; exit 1;;
@@ -2704,6 +2704,28 @@ fn clean_up_removes_the_workspace_and_branch_of_a_merged_unit() {
 }
 
 #[test]
+fn clean_up_prunes_the_record_of_a_workspace_whose_directory_is_gone() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    let gone = repo.path.parent().unwrap().join("gone");
+    git(
+        &repo.path,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "gone",
+            &gone.to_string_lossy(),
+        ],
+    );
+    std::fs::remove_dir_all(&gone).unwrap();
+    run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"]).success();
+    let listed = git(&repo.path, &["worktree", "list", "--porcelain"]);
+    assert!(!listed.contains("gone"), "{listed}");
+}
+
+#[test]
 fn clean_up_brings_the_main_checkout_up_to_date() {
     let repo = Repo::new();
     manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
@@ -2727,6 +2749,96 @@ fn clean_up_brings_the_main_checkout_up_to_date() {
         git(&repo.path, &["log", "-1", "--format=%s", "main"]),
         "merged elsewhere\n"
     );
+}
+
+/// Makes the retrospective pin the change request's head where the workspace is, then commit in
+/// the workspace, as a person might while the unit is graded.
+pub fn commit_during_retrospective(repo: &Repo) {
+    let bin = repo.path.parent().unwrap().join("bin");
+    script(
+        &bin,
+        "on-retro",
+        &format!(
+            "cd '{ws}' && git rev-parse HEAD > '{bin}/pr-head' && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m later",
+            ws = repo.workspace("5").display(),
+            bin = bin.display()
+        ),
+    );
+}
+
+/// Makes the retrospective move the change request's branch one commit past the workspace on
+/// the forge alone, as its "Update branch" does, so the workspace does not have that commit.
+pub fn forge_ahead_during_retrospective(repo: &Repo) {
+    let tmp = repo.path.parent().unwrap();
+    let bin = tmp.join("bin");
+    script(
+        &bin,
+        "on-retro",
+        &format!(
+            "cd '{ws}' && git push -q origin HEAD:refs/heads/ns/5 && git clone -q -b ns/5 '{origin}' '{other}' && git -C '{other}' -c user.name=t -c user.email=t@t commit -q --allow-empty -m 'update branch' && git -C '{other}' push -q origin ns/5 && git -C '{other}' rev-parse HEAD > '{bin}/pr-head'",
+            ws = repo.workspace("5").display(),
+            origin = tmp.join("origin.git").display(),
+            other = tmp.join("other").display(),
+            bin = bin.display()
+        ),
+    );
+}
+
+#[test]
+fn clean_up_removes_a_workspace_the_forge_moved_the_change_request_past() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    let path = tools(&repo, &Fakes::passing());
+    forge_ahead_during_retrospective(&repo);
+    let out = run_with(&repo, &path, &["--merge"]).success();
+    assert_eq!(
+        moves(out.get_output().stdout.clone()).last().unwrap(),
+        "clean_up>done"
+    );
+    assert!(!repo.workspace("5").exists());
+    assert!(!repo.branches().contains(&"ns/5".to_string()));
+}
+
+#[test]
+fn a_merged_unit_the_forge_moved_past_its_workspace_is_cleaned_up_and_done() {
+    let repo = Repo::new();
+    let path = finished_then(&repo, "merged");
+    forge_ahead_during_retrospective(&repo);
+    run(&repo, &path).success();
+    assert!(!repo.workspace("5").exists());
+    assert!(!repo.branches().contains(&"ns/5".to_string()));
+}
+
+#[test]
+fn clean_up_keeps_a_workspace_with_a_commit_the_change_request_does_not_hold() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    let path = tools(&repo, &Fakes::passing());
+    commit_during_retrospective(&repo);
+    let out = run_with(&repo, &path, &["--merge"]).get_output().clone();
+    assert_eq!(moves(out.stdout).last().unwrap(), "clean_up>stuck");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("the workspace was kept: commits not on the forge"),
+        "{stderr}"
+    );
+    assert!(repo.workspace("5").is_dir());
+    assert!(repo.branches().contains(&"ns/5".to_string()));
+}
+
+#[test]
+fn a_merged_unit_with_a_commit_made_while_it_was_graded_keeps_its_workspace() {
+    let repo = Repo::new();
+    let path = finished_then(&repo, "merged");
+    commit_during_retrospective(&repo);
+    let out = run(&repo, &path).failure();
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+    assert!(
+        stderr.contains("the workspace was kept: commits not on the forge"),
+        "{stderr}"
+    );
+    assert!(repo.workspace("5").is_dir());
+    assert!(repo.branches().contains(&"ns/5".to_string()));
 }
 
 #[test]
@@ -6422,7 +6534,7 @@ fn manifest_append(repo: &Repo, text: &str) {
     set_manifest(repo, &format!("{old}{text}"));
 }
 
-fn grades(repo: &Repo) -> Vec<serde_json::Value> {
+pub fn grades(repo: &Repo) -> Vec<serde_json::Value> {
     lines(&std::fs::read(repo.path.join(".git/ns/grades.jsonl")).unwrap_or_default())
 }
 
