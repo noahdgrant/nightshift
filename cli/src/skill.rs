@@ -157,12 +157,24 @@ mod tests {
     }
 
     #[test]
-    fn the_verify_skill_reruns_the_earlier_failed_requirements_and_trusts_no_earlier_pass() {
+    fn the_verify_skill_reruns_the_earlier_failed_requirements_and_carries_a_pass_only_on_proof() {
         let file = format!("{}/../skills/{VERIFY}/SKILL.md", env!("CARGO_MANIFEST_DIR"));
         let skill = std::fs::read_to_string(file).unwrap();
         assert!(skill.contains("Findings from the previous verification"));
         assert!(skill.contains("re-run each requirement that was FAIL or INCONCLUSIVE"));
-        assert!(skill.contains("An earlier PASS is not carried forward"));
+        // The diff is taken from the commit ns names on the earlier report's first line.
+        assert!(skill.contains("`Judged commit: <sha>`"));
+        // Without --no-renames, a renamed file's old path, which a proof may read, is not listed.
+        assert!(skill.contains("git diff --name-only --no-renames <sha> HEAD"));
+        // Any rework, not only one after a failed verification.
+        assert!(!skill.contains("that verification failed"));
+        assert!(skill.contains("touches none of the files its proof read"));
+        assert!(skill.contains("Doubt means re-prove"));
+        assert!(!skill.contains("An earlier PASS is not carried forward"));
+        // What a carried PASS states, on a line still read as PASS.
+        assert!(skill.contains(
+            "`PASS (carried forward from the verification of <sha>): <command>. <why the diff cannot affect it>`"
+        ));
     }
 
     #[test]

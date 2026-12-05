@@ -1701,20 +1701,23 @@ fn a_first_verification_has_no_previous_findings_and_one_after_a_failure_has_the
     };
     run(&repo, &tools(&repo, &fakes)).success();
     assert!(!verify_prompt(&repo, 1).contains(PREVIOUS_VERIFICATION));
-    assert!(verify_prompt(&repo, 2).contains(&format!(
-        "{PREVIOUS_VERIFICATION}\n\nchecked it\nVERDICT: FAIL"
-    )));
+    let second = verify_prompt(&repo, 2);
+    assert!(second.contains(PREVIOUS_VERIFICATION), "{second}");
+    assert!(second.contains("\n\nchecked it\nVERDICT: FAIL"), "{second}");
 }
 
 #[test]
-fn a_verification_after_a_pass_has_no_previous_findings() {
+fn a_verification_after_a_review_rework_is_shown_the_last_judged_commit() {
     let repo = Repo::new();
     let fakes = Fakes {
         first_review: FAIL,
         ..Fakes::passing()
     };
     run(&repo, &tools(&repo, &fakes)).success();
-    assert!(!verify_prompt(&repo, 2).contains(PREVIOUS_VERIFICATION));
+    let first = judged(&read(&repo, "verify-1.md"));
+    assert!(verify_prompt(&repo, 2).contains(&format!(
+        "{PREVIOUS_VERIFICATION}\n\nJudged commit: {first}\n\nchecked it\nVERDICT: PASS"
+    )));
 }
 
 #[test]
@@ -1725,8 +1728,39 @@ fn every_verification_is_kept_as_verify_n() {
         ..Fakes::passing()
     };
     run(&repo, &tools(&repo, &fakes)).success();
-    assert_eq!(read(&repo, "verify-1.md"), "checked it\nVERDICT: FAIL\n");
-    assert_eq!(read(&repo, "verify-2.md"), "checked it\nVERDICT: PASS\n");
+    assert!(read(&repo, "verify-1.md").ends_with("\n\nchecked it\nVERDICT: FAIL\n"));
+    assert!(read(&repo, "verify-2.md").ends_with("\n\nchecked it\nVERDICT: PASS\n"));
+}
+
+/// The commit a verification names as the one it judged.
+fn judged(report: &str) -> String {
+    report
+        .lines()
+        .next()
+        .and_then(|l| l.strip_prefix("Judged commit: "))
+        .unwrap_or_else(|| panic!("{report}"))
+        .to_string()
+}
+
+#[test]
+fn each_verification_names_the_commit_it_judged() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        first_verdict: FAIL,
+        ..Fakes::passing()
+    };
+    run(&repo, &tools(&repo, &fakes)).success();
+    let first = judged(&read(&repo, "verify-1.md"));
+    let second = judged(&read(&repo, "verify-2.md"));
+    let workspace = repo.workspace("5");
+    assert_eq!(second, git(&workspace, &["rev-parse", "HEAD"]).trim());
+    assert_eq!(
+        git(&workspace, &["cat-file", "-t", &first]).trim(),
+        "commit"
+    );
+    assert!(verify_prompt(&repo, 2).contains(&format!(
+        "{PREVIOUS_VERIFICATION}\n\nJudged commit: {first}\n\nchecked it\nVERDICT: FAIL"
+    )));
 }
 
 #[test]
@@ -4185,11 +4219,12 @@ fn the_second_verification_is_shown_the_unproven_requirements_of_the_first() {
     run(&repo, &tools(&repo, &fakes)).success();
     assert!(!verify_prompt(&repo, 1).contains(PREVIOUS_VERIFICATION));
     assert!(
-        verify_prompt(&repo, 2).contains(&format!("{PREVIOUS_VERIFICATION}\n\nchecked it\n### R1"))
+        verify_prompt(&repo, 2).contains(PREVIOUS_VERIFICATION)
+            && verify_prompt(&repo, 2).contains("\n\nchecked it\n### R1")
     );
     assert!(verify_prompt(&repo, 2).contains("INCONCLUSIVE: needs a live service"));
     assert!(read(&repo, "verify-1.md").ends_with("VERDICT: INCONCLUSIVE\n"));
-    assert_eq!(read(&repo, "verify-2.md"), "checked it\nVERDICT: PASS\n");
+    assert!(read(&repo, "verify-2.md").ends_with("\n\nchecked it\nVERDICT: PASS\n"));
 }
 
 #[test]
