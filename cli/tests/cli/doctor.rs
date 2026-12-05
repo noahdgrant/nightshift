@@ -184,6 +184,10 @@ impl Setup {
     }
 
     fn doctor(&self) -> (bool, Value) {
+        self.doctor_in(&self.repo.path)
+    }
+
+    fn doctor_in(&self, dir: &std::path::Path) -> (bool, Value) {
         let out = Command::cargo_bin("ns")
             .unwrap()
             .arg("doctor")
@@ -197,7 +201,7 @@ impl Setup {
             )
             .env("NS_CONFIG", self.tmp().join("config.toml"))
             .env_remove("GH_TOKEN")
-            .current_dir(&self.repo.path)
+            .current_dir(dir)
             .output()
             .unwrap();
         let ok = out.status.success();
@@ -250,11 +254,16 @@ fn a_complete_setup_passes_every_check() {
             "workflow",
             "standards",
             "runner",
-            "notify"
+            "notify",
+            "tools"
         ]
     );
     assert_eq!(check(&report, "runner")["detail"], "not installed");
     assert_eq!(check(&report, "notify")["detail"], "not set");
+    assert_eq!(
+        check(&report, "tools")["detail"],
+        "`check.tools` in nightshift.toml is not set, so no tool is checked"
+    );
     assert_eq!(check(&report, "pin")["detail"], env!("CARGO_PKG_VERSION"));
 }
 
@@ -770,4 +779,217 @@ fn a_label_with_another_description_fails_naming_it_and_says_to_init() {
     assert!(detail.contains("description"), "{detail}");
     assert!(detail.contains("ns init"), "{detail}");
     assert!(!detail.contains("status:wontfix"), "{detail}");
+}
+
+fn tools_set(setup: &Setup, tools: &str) {
+    std::fs::write(
+        setup.repo.path.join(".nightshift/nightshift.toml"),
+        format!(
+            "version = \"{}\"\nharness = [\"claude\"]\n\n[check]\ntools = {tools}\n",
+            env!("CARGO_PKG_VERSION")
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn tools_that_are_found_and_run_pass_and_are_named() {
+    let setup = Setup::new();
+    script(&setup.bin(), "cargo", "echo 'cargo 1.80.0'");
+    script(
+        &setup.bin(),
+        "ctest",
+        "[ \"$1\" = --version ] || exit 2; echo 'ctest 3.28'",
+    );
+    tools_set(&setup, r#"["cargo", "ctest"]"#);
+    let (ok, report) = setup.doctor();
+    assert!(ok, "{report}");
+    assert_eq!(check(&report, "tools")["detail"], "cargo, ctest");
+}
+
+#[test]
+fn a_tool_that_is_not_on_the_path_fails_and_is_named() {
+    let setup = Setup::new();
+    script(&setup.bin(), "cargo", "echo 'cargo 1.80.0'");
+    tools_set(&setup, r#"["cargo", "no-such-tool"]"#);
+    only_fails(&setup, "tools", "no-such-tool is not found on PATH");
+    let (_, report) = setup.doctor();
+    let detail = check(&report, "tools")["detail"].as_str().unwrap();
+    assert!(!detail.contains("cargo"), "{detail}");
+}
+
+#[test]
+fn a_tool_whose_version_fails_fails_and_says_what_it_printed() {
+    let setup = Setup::new();
+    script(
+        &setup.bin(),
+        "ctest",
+        "echo \"ModuleNotFoundError: No module named 'cmake'\" >&2; exit 1",
+    );
+    tools_set(&setup, r#"["ctest"]"#);
+    only_fails(
+        &setup,
+        "tools",
+        "`ctest --version` fails: ModuleNotFoundError: No module named 'cmake'",
+    );
+}
+
+#[test]
+fn every_missing_or_failing_tool_is_named_with_the_fix() {
+    let setup = Setup::new();
+    script(&setup.bin(), "ctest", "exit 3");
+    tools_set(&setup, r#"["no-such-tool", "ctest"]"#);
+    let (ok, report) = setup.doctor();
+    assert!(!ok);
+    assert_eq!(
+        check(&report, "tools")["detail"],
+        "no-such-tool is not found on PATH; `ctest --version` fails: it exits with failure and prints nothing; \
+         harness sessions get the PATH ns runs with, so put each tool on it or fix it"
+    );
+}
+
+#[test]
+fn a_tools_list_that_is_not_a_list_of_names_fails_naming_the_key() {
+    for (tools, says) in [
+        (r#""cargo""#, "is not a list"),
+        ("[1]", "holds something that is not a command name"),
+        (r#"[""]"#, "holds something that is not a command name"),
+        (r#"["  "]"#, "holds something that is not a command name"),
+    ] {
+        let setup = Setup::new();
+        tools_set(&setup, tools);
+        let file = setup.repo.path.join(".nightshift/nightshift.toml");
+        only_fails(
+            &setup,
+            "tools",
+            &format!("`check.tools` in {} {says}", file.display()),
+        );
+        let (_, report) = setup.doctor();
+        assert_eq!(
+            check(&report, "tools")["detail"],
+            format!("`check.tools` in {} {says}", file.display()),
+            "{tools}"
+        );
+    }
+}
+
+#[test]
+fn a_tool_that_fails_printing_only_on_stdout_is_quoted() {
+    let setup = Setup::new();
+    script(&setup.bin(), "tool", "printf '\\n  \\nboom\\n'; exit 1");
+    tools_set(&setup, r#"["tool"]"#);
+    let (ok, report) = setup.doctor();
+    assert!(!ok, "{report}");
+    assert_eq!(
+        check(&report, "tools")["detail"],
+        "`tool --version` fails: boom; \
+         harness sessions get the PATH ns runs with, so put each tool on it or fix it"
+    );
+}
+
+#[test]
+fn a_tool_named_relative_to_the_root_is_found_from_a_subdirectory() {
+    let setup = Setup::new();
+    std::fs::create_dir_all(setup.repo.path.join("cli")).unwrap();
+    script(&setup.repo.path, "gradlew", "echo 'Gradle 8.5'");
+    tools_set(&setup, r#"["./gradlew"]"#);
+    let (ok, report) = setup.doctor_in(&setup.repo.path.join("cli"));
+    assert!(ok, "{report}");
+    assert_eq!(check(&report, "tools")["detail"], "./gradlew");
+}
+
+#[test]
+fn a_tool_whose_version_never_finishes_fails_and_is_named() {
+    let setup = Setup::new();
+    script(&setup.bin(), "cargo", "echo 'cargo 1.80.0'");
+    script(&setup.bin(), "stuck", "sleep 600");
+    std::fs::write(
+        setup.repo.path.join(".nightshift/nightshift.toml"),
+        format!(
+            "version = \"{}\"\nharness = [\"claude\"]\n\n[check]\n\
+             tools = [\"stuck\", \"cargo\"]\ntools_timeout_seconds = 1\n",
+            env!("CARGO_PKG_VERSION")
+        ),
+    )
+    .unwrap();
+    let (ok, report) = setup.doctor();
+    assert!(!ok, "{report}");
+    assert_eq!(
+        check(&report, "tools")["detail"],
+        "`stuck --version` did not finish within 1 seconds; \
+         harness sessions get the PATH ns runs with, so put each tool on it or fix it"
+    );
+}
+
+#[test]
+fn an_empty_tools_list_checks_no_tool() {
+    let setup = Setup::new();
+    tools_set(&setup, "[]");
+    let (ok, report) = setup.doctor();
+    assert!(ok, "{report}");
+    assert_eq!(
+        check(&report, "tools")["detail"],
+        "`check.tools` in nightshift.toml is not set, so no tool is checked"
+    );
+}
+
+#[test]
+fn a_tool_that_cannot_be_started_fails_and_is_named() {
+    let setup = Setup::new();
+    std::fs::write(setup.bin().join("stale-shim"), "not a program").unwrap();
+    tools_set(&setup, r#"["stale-shim"]"#);
+    only_fails(&setup, "tools", "`stale-shim --version` cannot start");
+}
+
+#[test]
+fn a_tools_timeout_that_is_not_a_whole_number_above_0_fails_naming_the_key() {
+    let setup = Setup::new();
+    script(
+        &setup.bin(),
+        "cargo",
+        &format!("touch '{}'", setup.tmp().join("cargo-ran").display()),
+    );
+    let file = setup.repo.path.join(".nightshift/nightshift.toml");
+    std::fs::write(
+        &file,
+        format!(
+            "version = \"{}\"\nharness = [\"claude\"]\n\n[check]\n\
+             tools = [\"cargo\"]\ntools_timeout_seconds = 0\n",
+            env!("CARGO_PKG_VERSION")
+        ),
+    )
+    .unwrap();
+    let says = format!(
+        "`check.tools_timeout_seconds` in {} is not a whole number above 0",
+        file.display()
+    );
+    only_fails(&setup, "tools", &says);
+    let (_, report) = setup.doctor();
+    assert_eq!(check(&report, "tools")["detail"], says);
+    assert!(!setup.tmp().join("cargo-ran").exists());
+}
+
+#[test]
+fn a_failing_tool_that_leaves_a_process_running_is_still_reported() {
+    let setup = Setup::new();
+    let pid = setup.tmp().join("left-running.pid");
+    // The background sleep inherits the pipe the tool writes to and keeps it open.
+    script(
+        &setup.bin(),
+        "tool",
+        &format!(
+            "sleep 600 & echo $! > '{}'; echo broken; exit 1",
+            pid.display()
+        ),
+    );
+    tools_set(&setup, r#"["tool"]"#);
+    let (ok, report) = setup.doctor();
+    let left = std::fs::read_to_string(&pid).unwrap();
+    let _ = std::process::Command::new("kill").arg(left.trim()).status();
+    assert!(!ok, "{report}");
+    assert_eq!(
+        check(&report, "tools")["detail"],
+        "`tool --version` fails: it exits with failure and prints nothing; \
+         harness sessions get the PATH ns runs with, so put each tool on it or fix it"
+    );
 }

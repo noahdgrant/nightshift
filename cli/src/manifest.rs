@@ -87,6 +87,32 @@ pub fn human_review_read(root: &Path) -> Result<HumanReview> {
     Ok(HumanReview::new(globs))
 }
 
+/// The commands the repository's check and its agents' instructions need: `[check] tools`, or
+/// `None` when the key is missing. A value that is not a list of names is an error.
+pub fn check_tools_read(root: &Path) -> Result<Option<Vec<String>>> {
+    let document = document_read(root)?;
+    let Some(item) = document.get("check").and_then(|c| c.get("tools")) else {
+        return Ok(None);
+    };
+    let file = file_find(root);
+    item.as_array()
+        .with_context(|| format!("`check.tools` in {} is not a list", file.display()))?
+        .iter()
+        .map(|tool| {
+            tool.as_str()
+                .filter(|tool| !tool.trim().is_empty())
+                .map(str::to_string)
+                .with_context(|| {
+                    format!(
+                        "`check.tools` in {} holds something that is not a command name",
+                        file.display()
+                    )
+                })
+        })
+        .collect::<Result<_>>()
+        .map(Some)
+}
+
 /// How many times a state may run before the unit is stuck, when the person gives no number.
 const MAX_ATTEMPTS_DEFAULT: u32 = 3;
 
@@ -321,19 +347,40 @@ const CI_TIMEOUT_SECONDS_DEFAULT: u64 = 1800;
 /// Seconds `ship` waits for the checks: `[ship] ci_timeout_seconds`, or 1800 when the key is
 /// missing. A value that is not a whole number above 0 is an error.
 pub fn ci_timeout_read(root: &Path) -> Result<u64> {
+    seconds_read(
+        root,
+        "ship",
+        "ci_timeout_seconds",
+        CI_TIMEOUT_SECONDS_DEFAULT,
+    )
+}
+
+/// How long `ns doctor` waits for `<tool> --version`, when the person gives no number.
+const TOOLS_TIMEOUT_SECONDS_DEFAULT: u64 = 30;
+
+/// Seconds `ns doctor` waits for each tool's `--version`: `[check] tools_timeout_seconds`, or 30
+/// when the key is missing. A value that is not a whole number above 0 is an error.
+pub fn check_tools_timeout_read(root: &Path) -> Result<u64> {
+    seconds_read(
+        root,
+        "check",
+        "tools_timeout_seconds",
+        TOOLS_TIMEOUT_SECONDS_DEFAULT,
+    )
+}
+
+/// `[table] key` as a whole number of seconds above 0, or `default` when the key is missing.
+fn seconds_read(root: &Path, table: &str, key: &str, default: u64) -> Result<u64> {
     let document = document_read(root)?;
-    let Some(item) = document
-        .get("ship")
-        .and_then(|r| r.get("ci_timeout_seconds"))
-    else {
-        return Ok(CI_TIMEOUT_SECONDS_DEFAULT);
+    let Some(item) = document.get(table).and_then(|t| t.get(key)) else {
+        return Ok(default);
     };
     item.as_integer()
         .and_then(|n| u64::try_from(n).ok())
         .filter(|&n| n > 0)
         .with_context(|| {
             format!(
-                "`ship.ci_timeout_seconds` in {} is not a whole number above 0",
+                "`{table}.{key}` in {} is not a whole number above 0",
                 file_find(root).display()
             )
         })
@@ -928,6 +975,37 @@ mod tests {
                 "{text}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn check_tools_timeout_is_the_setting_or_30_seconds() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(check_tools_timeout_read(tmp.path()).unwrap(), 30);
+        std::fs::create_dir_all(tmp.path().join(".nightshift")).unwrap();
+        for (text, seconds) in [
+            ("[check]\ntools_timeout_seconds = 1\n", 1),
+            ("[check]\ntools = [\"cargo\"]\n", 30),
+        ] {
+            std::fs::write(file_find(tmp.path()), text).unwrap();
+            assert_eq!(
+                check_tools_timeout_read(tmp.path()).unwrap(),
+                seconds,
+                "{text}"
+            );
+        }
+        std::fs::write(
+            file_find(tmp.path()),
+            "[check]\ntools_timeout_seconds = 0\n",
+        )
+        .unwrap();
+        let err = check_tools_timeout_read(tmp.path())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("`check.tools_timeout_seconds` in")
+                && err.contains("is not a whole number above 0"),
+            "{err}"
+        );
     }
 
     #[test]
