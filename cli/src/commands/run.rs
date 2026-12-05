@@ -8,13 +8,13 @@ use clap::{Args as ClapArgs, ValueEnum};
 use serde_json::{json, Value};
 
 use crate::artifact;
-use crate::forge::ChangeState;
+use crate::forge::{ChangeRequest, ChangeState};
 use crate::manifest::Place;
 use crate::notify::{self, Facts, Move as Notice, Settings};
-use crate::runlog::{Move, Reason, Resume, RunLog};
+use crate::runlog::{Decision, Move, Reason, Resume, RunLog};
 use crate::state::{Outcome, State};
 use crate::states::ship::Refresh;
-use crate::states::{self, clean_up, retrospective, ship, Context, Done, BUILT_SNAPSHOT};
+use crate::states::{self, clean_up, retrospective, review, ship, Context, Done, BUILT_SNAPSHOT};
 use crate::transcripts::Transcripts;
 use crate::{auto, config, forge, harness, lock, manifest, status, vcs, workspace};
 
@@ -31,6 +31,14 @@ pub struct Args {
     /// Stop between states for the human, or go on.
     #[arg(long, value_enum, default_value_t = Gates::Stop)]
     gates: Gates,
+    /// What to do with a unit whose review still found the work wanting after `[review]
+    /// max_rounds` rounds. Without it such a unit does not run, unless a person merged its change
+    /// request: then it is taken over to `retrospective`.
+    #[arg(long, value_enum, conflicts_with = "fresh")]
+    decide: Option<Decision>,
+    /// What `build` is told, with the open findings, when `--decide build` sends the unit to it.
+    #[arg(long, requires = "decide", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    note: Option<String>,
     #[command(flatten)]
     options: Options,
     /// Whether `ns auto` started the run, which never refreshes an open change request.
@@ -87,6 +95,8 @@ impl Args {
             fresh: false,
             ignore_blockers: false,
             gates: Gates::Auto,
+            decide: None,
+            note: None,
             options,
             from_auto: true,
             until,
@@ -106,6 +116,15 @@ pub enum Gates {
 /// Walks the unit through its states, from where it last stopped.
 pub fn run(args: Args) -> Result<()> {
     let unit = args.unit.to_string();
+    match (args.decide, &args.note) {
+        (Some(Decision::Build), None) => {
+            bail!("--decide build needs --note with what build is to do")
+        }
+        (Some(Decision::Accept | Decision::Close), Some(_)) => {
+            bail!("--note goes only with --decide build")
+        }
+        _ => {}
+    }
     // Read first so a bad value stops `ns` before it runs anything.
     let notify = config::notify()?;
     let from = std::env::current_dir()?;
@@ -123,6 +142,7 @@ pub fn run(args: Args) -> Result<()> {
     // Read here so a bad value stops `ns` before it runs anything.
     manifest::review_sessions_read(&root)?;
     manifest::review_verifiers_read(&root)?;
+    manifest::review_max_rounds_read(&root)?;
     manifest::retrospective_share_read(&root)?;
     manifest::model_read(&root, Place::Build, None)?;
     manifest::retrospective_read(&root)?;
@@ -145,6 +165,18 @@ pub fn run(args: Args) -> Result<()> {
     } else {
         log.resume(&unit)?
     };
+    // A unit whose review ran out of rounds waits for a person's decision, and only it takes one.
+    let out_of_rounds = matches!(resume, Resume::Stuck(State::Review))
+        && matches!(
+            log.last_move(&unit)?,
+            Some(Move {
+                reason: Some(Reason::MaxRounds),
+                ..
+            })
+        );
+    if args.decide.is_some() && !out_of_rounds {
+        bail!("unit {unit} is not waiting for a decision on its review's findings; run it without --decide");
+    }
     let mut ctx = Context {
         ship: ship::Options {
             merge: args.options.merge,
@@ -176,36 +208,59 @@ pub fn run(args: Args) -> Result<()> {
         }
         ctx.workspace = Some(workspace);
     }
-    // `ns auto` never resumes a stuck unit, so it never takes one over either.
-    let taken_over =
-        match resume {
-            // A unit stuck in `setup` has no workspace, and one stuck in `clean_up` is past the change
-            // request. In `ship` the change request is `ns`'s own while it is open, so only a merge or
-            // a close by a person moves the unit.
-            Resume::Stuck(
-                stuck_in @ (State::Build | State::Verify | State::Review | State::Ship),
-            ) if !args.from_auto => takeover_find(&ctx, &log, &root, &unit, stuck_in)?,
-            _ => None,
-        };
-    let start = match (taken_over, resume) {
-        (Some(state), _) => state,
-        (None, Resume::Stuck(stuck_in @ (State::Verify | State::Review))) => {
+    let start = match resume {
+        // A merge by a person already decided; otherwise the person's decision comes first, and an
+        // open or closed change request on the branch does not take it over.
+        Resume::Stuck(State::Review) if out_of_rounds => match change_request_find(&ctx, &root)? {
+            Some(
+                cr @ ChangeRequest {
+                    state: ChangeState::Merged,
+                    ..
+                },
+            ) => takeover(&ctx, &log, &unit, cr, State::Review)?
+                .context("a merged change request is always taken over")?,
+            Some(ChangeRequest {
+                state: ChangeState::Open | ChangeState::Closed,
+                ..
+            })
+            | None => match decided(&ctx, &log, &unit, args.decide, args.note.as_deref())? {
+                Next::Resume(state) => state,
+                Next::Close => return unit_close(&ctx, &log, &root, &unit),
+            },
+        },
+        // `ns auto` never resumes a stuck unit, so it never takes one over either. A unit stuck in
+        // `setup` has no workspace, and one stuck in `clean_up` is past the change request. In
+        // `ship` the change request is `ns`'s own while it is open, so only a merge or a close by a
+        // person moves the unit.
+        Resume::Stuck(stuck_in @ (State::Build | State::Verify | State::Review | State::Ship))
+            if !args.from_auto =>
+        {
+            let found = match change_request_find(&ctx, &root)? {
+                Some(cr) => takeover(&ctx, &log, &unit, cr, stuck_in)?,
+                None => None,
+            };
+            match (found, stuck_in) {
+                (Some(state), _) => state,
+                (None, State::Verify | State::Review) => {
+                    stuck_check_resume(&ctx, &log, &unit, stuck_in)?
+                }
+                (None, _) => planned,
+            }
+        }
+        Resume::Stuck(stuck_in @ (State::Verify | State::Review)) => {
             stuck_check_resume(&ctx, &log, &unit, stuck_in)?
         }
-        (
-            None,
-            Resume::Fresh
-            | Resume::At(_)
-            | Resume::Finished
-            | Resume::Stuck(
-                State::Setup
-                | State::Build
-                | State::Ship
-                | State::Retrospective
-                | State::CleanUp
-                | State::Done
-                | State::Stuck,
-            ),
+        Resume::Fresh
+        | Resume::At(_)
+        | Resume::Finished
+        | Resume::Stuck(
+            State::Setup
+            | State::Build
+            | State::Ship
+            | State::Retrospective
+            | State::CleanUp
+            | State::Done
+            | State::Stuck,
         ) => planned,
     };
     // What the unit was labeled before, to give back when a usage limit stops the run.
@@ -267,8 +322,8 @@ pub fn run(args: Args) -> Result<()> {
         )));
     }
     if ended.is_err() {
-        if let Err(e) = unproven_comment_add(&ctx, &log, &root, &unit) {
-            eprintln!("ns: cannot say what verification left unproven: {e:#}");
+        if let Err(e) = stuck_comment_add(&ctx, &log, &root, &unit) {
+            eprintln!("ns: {e:#}");
         }
     }
     let told = Told {
@@ -338,49 +393,137 @@ fn blockers_check(forge: &dyn forge::Forge, root: &Path, unit: u64) -> Result<()
     bail!("unit {unit} is blocked; run it anyway with --ignore-blockers")
 }
 
-/// Tells the forge what verification could not prove, for a unit that got stuck because of it.
-fn unproven_comment_add(ctx: &Context, log: &RunLog, root: &Path, unit: &str) -> Result<()> {
-    let stuck_unproven = matches!(
-        log.last_move(unit)?,
+/// Tells the forge what a person needs to go on with a stuck unit: what verification could not
+/// prove, or the findings its review left open after its last round. Nothing for any other reason.
+fn stuck_comment_add(ctx: &Context, log: &RunLog, root: &Path, unit: &str) -> Result<()> {
+    let reason = match log.last_move(unit)? {
         Some(Move {
             to: State::Stuck,
-            reason: Some(Reason::Inconclusive),
+            reason: Some(reason),
             ..
-        })
-    );
-    if !stuck_unproven {
-        return Ok(());
-    }
+        }) => reason,
+        _ => return Ok(()),
+    };
+    let (note, what): (fn(&Path, &str) -> Result<String>, _) = match reason {
+        Reason::Inconclusive => (
+            states::unproven_note,
+            "cannot say what verification left unproven",
+        ),
+        Reason::MaxRounds => (
+            review::open_findings_note,
+            "cannot list the findings review left open",
+        ),
+        Reason::Failed
+        | Reason::WentWrong
+        | Reason::BaseMoved
+        | Reason::ChecksInfra
+        | Reason::WaitingForHuman => return Ok(()),
+    };
     let dir = &ctx
         .workspace
         .as_ref()
         .context("a stuck unit has no workspace")?
         .path;
-    let note = states::unproven_note(dir, unit)?;
-    forge::unit_comment_post(ctx.forge.as_ref(), root, ctx.unit, &note)
+    note(dir, unit)
+        .and_then(|note| forge::unit_comment_post(ctx.forge.as_ref(), root, ctx.unit, &note))
+        .context(what)
 }
 
-/// Where a stuck unit goes when a person opened its change request by hand: `ship` for an open
-/// one, so `ns` waits for it and merges it as for a unit it shipped itself, `retrospective` for one
-/// that has merged, and `clean_up` for a closed one, where it reports it and removes nothing, so
-/// the unit ends `stuck`. `None` when the forge has none for the unit's branch, or when the unit
-/// is stuck in `ship` and the change request is open. An open or merged
-/// one must be at the commit the workspace holds, or `ns` stops before it changes anything. The
-/// take-over is printed and logged with the change request's number.
-fn takeover_find(
+/// What a unit whose review ran out of rounds does next, as a person decided.
+enum Next {
+    /// It picks up at this state.
+    Resume(State),
+    /// It is closed, and nothing runs.
+    Close,
+}
+
+/// Where a unit whose review ran out of rounds picks up, as the person `decision` says: `ship`
+/// for `accept`, `build` for `build`, which is told `note` before the open findings, and
+/// [`Next::Close`] for `close`, which the caller does. With no decision it is an error, and
+/// nothing runs. The move is printed and logged with the decision.
+fn decided(
     ctx: &Context,
     log: &RunLog,
-    root: &Path,
     unit: &str,
+    decision: Option<Decision>,
+    note: Option<&str>,
+) -> Result<Next> {
+    let dir = &ctx
+        .workspace
+        .as_ref()
+        .context("a stuck unit has no workspace")?
+        .path;
+    let (to, decision) = match decision {
+        None => bail!(
+            "unit {unit} is stuck: its review still found the work wanting after `[review] \
+             max_rounds` rounds, and its open findings are in a comment on the unit. Decide with \
+             `ns run {unit} --decide accept`, `--decide build --note \"<what to do>\"` or \
+             `--decide close`"
+        ),
+        Some(Decision::Close) => return Ok(Next::Close),
+        Some(Decision::Accept) => (State::Ship, Decision::Accept),
+        Some(Decision::Build) => {
+            let note = note.context("--decide build needs --note")?;
+            let findings = artifact::read(dir, unit, "evidence.md")?;
+            artifact::write(
+                dir,
+                unit,
+                "evidence.md",
+                &format!("# What a person decided about these findings\n\n{note}\n\n{findings}"),
+            )?;
+            (State::Build, Decision::Build)
+        }
+    };
+    let mut event = json!({
+        "unit": unit,
+        "from": State::Stuck.to_string(),
+        "to": to.to_string(),
+        "decided": decision.name(),
+    });
+    if let Some(note) = note {
+        event["note"] = note.into();
+    }
+    println!("{event}");
+    log.append(&event)?;
+    Ok(Next::Resume(to))
+}
+
+/// Closes a unit a person decided not to go on with after its review ran out of rounds, and takes
+/// its status away. Its workspace and branch stay. The decision is printed and logged.
+fn unit_close(ctx: &Context, log: &RunLog, root: &Path, unit: &str) -> Result<()> {
+    ctx.forge.unit_close(root, ctx.unit)?;
+    status::unit_status_clear(ctx.forge.as_ref(), root, ctx.unit)?;
+    let event = json!({ "unit": unit, "decided": Decision::Close.name() });
+    println!("{event}");
+    log.append(&event)
+}
+
+/// The change request of the stuck unit's branch, if the forge has one.
+fn change_request_find(ctx: &Context, root: &Path) -> Result<Option<ChangeRequest>> {
+    let workspace = ctx
+        .workspace
+        .as_ref()
+        .context("a stuck unit has no workspace")?;
+    ctx.forge.change_request_get(root, &workspace.branch)
+}
+
+/// Where a stuck unit goes when a person opened its change request `cr` by hand: `ship` for an open
+/// one, so `ns` waits for it and merges it as for a unit it shipped itself, `retrospective` for one
+/// that has merged, and `clean_up` for a closed one, where it reports it and removes nothing, so
+/// the unit ends `stuck`. `None` when the unit is stuck in `ship` and the change request is open. An open or merged
+/// one must be at the commit the workspace holds, or `ns` stops before it changes anything. The
+/// take-over is printed and logged with the change request's number.
+fn takeover(
+    ctx: &Context,
+    log: &RunLog,
+    unit: &str,
+    cr: ChangeRequest,
     stuck_in: State,
 ) -> Result<Option<State>> {
     let workspace = ctx
         .workspace
         .as_ref()
         .context("a stuck unit has no workspace")?;
-    let Some(cr) = ctx.forge.change_request_get(root, &workspace.branch)? else {
-        return Ok(None);
-    };
     let state = match cr.state {
         ChangeState::Open => State::Ship,
         ChangeState::Merged => State::Retrospective,
@@ -622,7 +765,9 @@ fn finished_status_set(told: &Told, unit: &str) -> Result<()> {
 
 /// Moves the unit from `start` to `done`, or to `stuck` when a state would spend more than
 /// `max_attempts` attempts in all. A rebase conflict in `ship` gives back the attempts of `build`,
-/// `verify`, `review` and `ship`, so it spends none. With `Gates::Stop` it also stops, ready to go on, before every
+/// `verify`, `review` and `ship`, so it spends none. A failed review is not counted either: it sends
+/// the unit to `build` with the count of `build`, `verify` and `review` started again, for
+/// `[review] max_rounds` limits it. With `Gates::Stop` it also stops, ready to go on, before every
 /// state after the first. `phase` runs a state given its attempt number (from 1). Every move is
 /// passed to `sink` as one JSON event.
 fn walk<D: Into<Done>>(
@@ -650,7 +795,18 @@ fn walk<D: Into<Done>>(
             Outcome::Unmerged => State::CleanUp,
             Outcome::Unchanged => State::Ship,
             Outcome::Halt => unreachable!("a halted run returns before it moves"),
-            Outcome::Unprovable | Outcome::BaseMoved | Outcome::Unresumable => State::Stuck,
+            Outcome::Unprovable
+            | Outcome::MaxRounds
+            | Outcome::BaseMoved
+            | Outcome::Unresumable => State::Stuck,
+            // A failed review spends no attempt: `[review] max_rounds` is its only limit. The
+            // build and verify it sends the unit back to start their count again.
+            Outcome::Fail if state == State::Review => {
+                for again in [State::Build, State::Verify, State::Review] {
+                    runs.remove(&again);
+                }
+                state.on_fail()
+            }
             Outcome::Conflict => {
                 // Another merge caused the conflict, so the run of `ship` that met it and the
                 // runs it causes of the states before it are given back.
@@ -691,6 +847,7 @@ fn walk<D: Into<Done>>(
                 Outcome::Unchanged => "unchanged",
                 Outcome::Pass | Outcome::Fail => "failed",
                 Outcome::Inconclusive | Outcome::Unprovable => "inconclusive",
+                Outcome::MaxRounds => "max_rounds",
                 Outcome::BaseMoved => "base_moved",
                 Outcome::ChecksInfra => "checks_infra",
                 Outcome::Conflict => "conflict",
@@ -1342,6 +1499,96 @@ mod tests {
                 "ship>retrospective",
                 "retrospective>clean_up",
                 "clean_up>done",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_review_out_of_rounds_sticks_the_unit_at_once_as_max_rounds() {
+        let (moves, ok) = moves_with(3, |s, _| match s {
+            State::Review => Outcome::MaxRounds,
+            _ => Outcome::Pass,
+        });
+        assert!(!ok);
+        assert_eq!(
+            moves,
+            [
+                "setup>build",
+                "build>verify",
+                "verify>review",
+                "review>stuck"
+            ]
+        );
+        assert_eq!(reasons(|| Outcome::MaxRounds), ["max_rounds"]);
+    }
+
+    #[test]
+    fn a_failed_review_spends_no_attempt_and_build_and_verify_start_their_count_again() {
+        // Review fails four times, then passes in its fifth round, with 3 attempts: it ships.
+        let mut rounds = 0;
+        let (moves, ok) = moves_with(3, |s, _| match s {
+            State::Review => {
+                rounds += 1;
+                if rounds < 5 {
+                    Outcome::Fail
+                } else {
+                    Outcome::Pass
+                }
+            }
+            _ => Outcome::Pass,
+        });
+        assert!(ok);
+        assert_eq!(moves.iter().filter(|m| *m == "review>build").count(), 4);
+        assert!(moves.contains(&"review>ship".to_string()));
+
+        // A build that a failed review sent back is still limited by its attempts.
+        let mut verifies = 0;
+        let mut events = Vec::new();
+        let _ = walk(
+            "u1",
+            State::START,
+            Gates::Auto,
+            2,
+            |s, _| match s {
+                State::Review => Outcome::Fail,
+                State::Verify => {
+                    verifies += 1;
+                    if verifies == 1 {
+                        Outcome::Pass
+                    } else {
+                        Outcome::Fail
+                    }
+                }
+                _ => Outcome::Pass,
+            },
+            &mut |e| {
+                events.push(e);
+                Ok(())
+            },
+        );
+        let seen: Vec<String> = events
+            .iter()
+            .skip(1)
+            .map(|e| {
+                format!(
+                    "{}>{} {}",
+                    e["from"].as_str().unwrap(),
+                    e["to"].as_str().unwrap(),
+                    e["to_attempt"]
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                "setup>build 1",
+                "build>verify 1",
+                "verify>review 1",
+                "review>build 1",
+                "build>verify 1",
+                "verify>build 2",
+                "build>verify 2",
+                "verify>stuck 1",
             ]
         );
     }

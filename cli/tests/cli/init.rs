@@ -228,10 +228,10 @@ fn init_creates_the_labels_the_forge_lacks_and_only_those() {
     .unwrap();
     let report = init_in(&repo);
     let created = report["labels_created"].as_array().unwrap();
-    assert_eq!(created.len(), 25 - 2);
+    assert_eq!(created.len(), 26 - 2);
     assert!(!created.iter().any(|l| l == "status:wontfix"));
     let log = gh_log(&repo);
-    assert_eq!(log.matches("label create").count(), 23, "{log}");
+    assert_eq!(log.matches("label create").count(), 24, "{log}");
     assert!(
         log.contains("label create status:ready-for-agent --description"),
         "{log}"
@@ -259,7 +259,7 @@ fn on_a_repository_with_native_types_init_skips_the_feat_and_fix_labels() {
     )
     .unwrap();
     let report = init_in(&repo);
-    assert_eq!(report["labels_created"].as_array().unwrap().len(), 25 - 2);
+    assert_eq!(report["labels_created"].as_array().unwrap().len(), 26 - 2);
     let log = gh_log(&repo);
     assert!(!log.contains("label create type:feat"), "{log}");
     assert!(!log.contains("label create type:fix"), "{log}");

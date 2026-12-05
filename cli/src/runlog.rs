@@ -42,6 +42,35 @@ pub struct Move {
     pub reason: Option<Reason>,
 }
 
+/// What a person decides for a unit whose review still found the work wanting after its last
+/// round. `ns run --decide` takes it, and the run log keeps it as a `decided` event.
+#[derive(Debug, PartialEq, Eq, Clone, Copy, clap::ValueEnum)]
+pub enum Decision {
+    /// Ship the change as it is. Its change request is labeled `accepted-with-findings`.
+    Accept,
+    /// Send it back to `build`, which is told `--note` with the open findings.
+    Build,
+    /// Close the unit and run nothing.
+    Close,
+}
+
+impl Decision {
+    /// The word `--decide` takes and the `decided` event holds.
+    pub fn name(self) -> &'static str {
+        match self {
+            Decision::Accept => "accept",
+            Decision::Build => "build",
+            Decision::Close => "close",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Decision> {
+        [Decision::Accept, Decision::Build, Decision::Close]
+            .into_iter()
+            .find(|d| d.name() == text)
+    }
+}
+
 /// Why a unit went back to a state or got stuck.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Reason {
@@ -51,6 +80,8 @@ pub enum Reason {
     WentWrong,
     /// Verification could not prove every requirement, twice, or found one only a merge can show.
     Inconclusive,
+    /// Review still failed after `[review] max_rounds` rounds, and a person decides.
+    MaxRounds,
     /// The base branch moved more often than the unit could keep up with.
     BaseMoved,
     /// CI itself failed the change request's checks: they were cancelled, timed out or never
@@ -69,6 +100,9 @@ impl Reason {
                 "a state kept going wrong: the harness, the forge or the clock let it down"
             }
             Reason::Inconclusive => "verification could not prove every requirement, twice, or found one only a merge can show",
+            Reason::MaxRounds => {
+                "review still found work wanting after its last round, and a person decides"
+            }
             Reason::BaseMoved => {
                 "the base branch moved more often than the unit could keep up with"
             }
@@ -85,6 +119,7 @@ impl Reason {
             Reason::Failed => "failed",
             Reason::WentWrong => "went_wrong",
             Reason::Inconclusive => "inconclusive",
+            Reason::MaxRounds => "max_rounds",
             Reason::BaseMoved => "base_moved",
             Reason::ChecksInfra => "checks_infra",
             Reason::WaitingForHuman => "waiting_for_human",
@@ -96,6 +131,7 @@ impl Reason {
             "failed" => Some(Reason::Failed),
             "went_wrong" => Some(Reason::WentWrong),
             "inconclusive" => Some(Reason::Inconclusive),
+            "max_rounds" => Some(Reason::MaxRounds),
             "base_moved" => Some(Reason::BaseMoved),
             "checks_infra" => Some(Reason::ChecksInfra),
             "waiting_for_human" => Some(Reason::WaitingForHuman),
@@ -263,6 +299,23 @@ impl RunLog {
         }))
     }
 
+    /// The last decision a person took for `unit` on its review's open findings, or `None` when
+    /// no person was ever asked for one.
+    pub fn decision_last(&self, unit: &str) -> Result<Option<Decision>> {
+        let Some(last) = self
+            .events()?
+            .into_iter()
+            .rfind(|e| e["unit"] == unit && e.get("decided").is_some())
+        else {
+            return Ok(None);
+        };
+        last["decided"]
+            .as_str()
+            .and_then(Decision::parse)
+            .map(Some)
+            .with_context(|| format!("the run log holds a bad decision: {last}"))
+    }
+
     /// Which attempt of its state `unit` is in, or was stuck in, as `ns run` counted it and logged
     /// it on the last move: `to_attempt` for a unit that is not stuck, `attempt` for one that is.
     /// A move with neither is the first attempt. `None` for a unit that never moved, is done, or
@@ -302,6 +355,30 @@ mod tests {
         let path = tmp.path().join("runs.jsonl");
         std::fs::write(&path, text).unwrap();
         (tmp, RunLog { path })
+    }
+
+    #[test]
+    fn the_last_decision_is_the_latest_decided_event_of_the_unit() {
+        let (_t, log) = log_with(
+            r#"{"unit":"5","from":"stuck","to":"ship","decided":"accept"}
+{"unit":"6","decided":"close"}
+{"unit":"5","from":"review","to":"stuck","reason":"max_rounds"}
+{"unit":"5","from":"stuck","to":"build","decided":"build","note":"n"}
+"#,
+        );
+        assert_eq!(log.decision_last("5").unwrap(), Some(Decision::Build));
+        assert_eq!(log.decision_last("6").unwrap(), Some(Decision::Close));
+        assert_eq!(log.decision_last("7").unwrap(), None);
+        let (_u, bad) = log_with(r#"{"unit":"5","decided":"ship"}"#);
+        assert!(bad.decision_last("5").is_err());
+    }
+
+    #[test]
+    fn a_decision_is_logged_by_the_word_decide_takes() {
+        use clap::ValueEnum;
+        for d in Decision::value_variants() {
+            assert_eq!(d.to_possible_value().unwrap().get_name(), d.name());
+        }
     }
 
     #[test]
@@ -406,6 +483,7 @@ mod tests {
             Reason::Failed,
             Reason::WentWrong,
             Reason::Inconclusive,
+            Reason::MaxRounds,
             Reason::ChecksInfra,
         ] {
             assert!(!r.describe().is_empty());
@@ -423,6 +501,7 @@ mod tests {
         for r in [
             "failed",
             "went_wrong",
+            "max_rounds",
             "inconclusive",
             "base_moved",
             "checks_infra",

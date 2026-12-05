@@ -146,6 +146,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let root = ctx.vcs.root_find(&ctx.from)?;
     let sessions = manifest::review_sessions_read(&root)?;
     let verifiers = manifest::review_verifiers_read(&root)?;
+    let max_rounds = manifest::review_max_rounds_read(&root)?;
     let unit = crate::forge::unit_described_get(ctx.forge.as_ref(), &dir, ctx.unit)?;
     let build = artifact::read(&dir, &ctx.unit.to_string(), "build.md")?;
     let base = ctx.vcs.workspace_base_find(&dir)?;
@@ -225,7 +226,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         passed &= verdict::parse(&found) == Some(Verdict::Pass);
         kept.push(Section { focus, text: found });
     }
-    let done = conclude(&dir, &id, &reviews, &head, &kept, passed)?;
+    let done = conclude(&dir, &id, &reviews, &head, &kept, passed, max_rounds)?;
     let Some(raised) = summary_fixable(&kept).filter(|_| !passed) else {
         return Ok(done);
     };
@@ -253,7 +254,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let passed = kept
         .iter()
         .all(|s| verdict::parse(&s.text) == Some(Verdict::Pass));
-    conclude(&dir, &id, &reviews, &head, &kept, passed)
+    conclude(&dir, &id, &reviews, &head, &kept, passed, max_rounds)
 }
 
 /// Keeps the review that merges `kept`, what each session said, as the next round, tells the
@@ -265,8 +266,11 @@ fn conclude(
     head: &str,
     kept: &[Section],
     passed: bool,
+    max_rounds: u32,
 ) -> Result<Done> {
     let text = merge(kept, passed);
+    // A review that rewrote the build summary kept a round of its own, so it counts toward the cap.
+    let round = reviews.so_far() + 1;
     // The build is told only the findings that stand; the kept review has them all.
     artifact::write(
         dir,
@@ -277,9 +281,26 @@ fn conclude(
     let path = reviews.keep(&text)?;
     artifact::write(dir, id, HEAD_FILE, head)?;
     Ok(Done {
-        outcome: if passed { Outcome::Pass } else { Outcome::Fail },
+        outcome: outcome(
+            if passed { Verdict::Pass } else { Verdict::Fail },
+            round,
+            max_rounds,
+        ),
         facts: facts(kept, &text, &path),
     })
+}
+
+/// How a review in `round` with the merged `verdict` ends: it passes, or it fails and the unit
+/// goes back to `build`, or it fails in round `max_rounds` or later and the unit stops for a person
+/// to decide on the findings. Only a pass lets the unit ship.
+fn outcome(verdict: Verdict, round: usize, max_rounds: u32) -> Outcome {
+    match verdict {
+        Verdict::Pass => Outcome::Pass,
+        Verdict::Fail | Verdict::Inconclusive | Verdict::Error if round >= max_rounds as usize => {
+            Outcome::MaxRounds
+        }
+        Verdict::Fail | Verdict::Inconclusive | Verdict::Error => Outcome::Fail,
+    }
 }
 
 /// What the session that rewrites the build summary is told, before the findings, the summary and
@@ -367,6 +388,37 @@ fn facts(sessions: &[Section], merged: &str, artifact: &std::path::Path) -> Fact
             .collect(),
     );
     facts
+}
+
+/// What a person is told when the unit's review failed in its last round: the findings of the last
+/// review that stand, under the name of the session that raised them, and the three ways to go
+/// on. The whole review when no finding can be told apart; an error when the unit has no review.
+pub fn open_findings_note(dir: &std::path::Path, unit: &str) -> Result<String> {
+    let text = Rounds::new(dir, unit, "review")
+        .last()
+        .with_context(|| format!("unit {unit} has no review to read the findings of"))?;
+    let open: Vec<String> = findings::review(&text)
+        .into_iter()
+        .filter(|s| !s.findings.is_empty())
+        .map(|s| format!("## {}\n\n{}", s.name, s.findings.join("\n\n")))
+        .collect();
+    let body = if open.is_empty() {
+        text.trim().to_string()
+    } else {
+        open.join("\n\n")
+    };
+    Ok(format!(
+        "Review still found the work wanting after its last round, as `[review] max_rounds` \
+         counts them, so this unit stops here for a person to decide. These findings are open:\n\n\
+         {body}\n\n\
+         Decide with one of:\n\n\
+         - `ns run {unit} --decide accept`: ship the change as it is. Its change request is labeled \
+         `{ACCEPTED}`.\n\
+         - `ns run {unit} --decide build --note \"<what to do>\"`: send it back to `build`, which is \
+         told your note with the findings.\n\
+         - `ns run {unit} --decide close`: close the unit.\n",
+        ACCEPTED = crate::labels::ACCEPTED_WITH_FINDINGS,
+    ))
 }
 
 /// What a verifier is shown besides the finding: the session that raised it, the unit, the build
@@ -818,6 +870,17 @@ mod tests {
                 ],
             })
         );
+    }
+
+    #[test]
+    fn a_review_that_fails_in_its_last_round_stops_for_a_person() {
+        use Verdict::*;
+        assert!(matches!(outcome(Pass, 5, 5), Outcome::Pass));
+        assert!(matches!(outcome(Fail, 4, 5), Outcome::Fail));
+        assert!(matches!(outcome(Fail, 5, 5), Outcome::MaxRounds));
+        // A person sent it back to `build` after the last round: each round after it stops again.
+        assert!(matches!(outcome(Fail, 6, 5), Outcome::MaxRounds));
+        assert!(matches!(outcome(Fail, 1, 1), Outcome::MaxRounds));
     }
 
     #[test]
@@ -1473,6 +1536,62 @@ mod tests {
             (&event["findings"], &event["not_confirmed"]),
             (&0.into(), &2.into())
         );
+    }
+
+    #[test]
+    fn the_note_for_a_person_lists_the_findings_that_stand_by_session_and_the_three_decisions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let checked = verified(TWO, &[vec![vote(true, "y")], vec![vote(false, "n")]]);
+        let text = merge(
+            &[
+                Section {
+                    focus: &GROUPS[0],
+                    text: checked,
+                },
+                Section {
+                    focus: &GROUPS[1],
+                    text: found("fine\nVERDICT: PASS\n"),
+                },
+            ],
+            false,
+        );
+        Rounds::new(tmp.path(), "7", "review").keep(&text).unwrap();
+        assert_eq!(
+            open_findings_note(tmp.path(), "7").unwrap(),
+            "Review still found the work wanting after its last round, as `[review] max_rounds` \
+             counts them, so this unit stops here for a person to decide. These findings are open:\n\n\
+             ## Behavior\n\nLooked hard.\n\n\
+             - `a.rs:3` wrong\n- Fix level: code\n\
+             - Verification: confirmed (1 of 1 verifiers confirmed it): y\n\n\
+             Decide with one of:\n\n\
+             - `ns run 7 --decide accept`: ship the change as it is. Its change request is labeled \
+             `accepted-with-findings`.\n\
+             - `ns run 7 --decide build --note \"<what to do>\"`: send it back to `build`, which is \
+             told your note with the findings.\n\
+             - `ns run 7 --decide close`: close the unit.\n"
+        );
+    }
+
+    #[test]
+    fn a_review_whose_findings_cannot_be_told_apart_is_given_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let text = merge(
+            &[Section {
+                focus: &GROUPS[0],
+                text: found("no list\nVERDICT: FAIL\n"),
+            }],
+            false,
+        );
+        Rounds::new(tmp.path(), "7", "review").keep(&text).unwrap();
+        let note = open_findings_note(tmp.path(), "7").unwrap();
+        assert!(
+            note.contains(
+                "These findings are open:\n\n# Review session: Behavior\n\nno list\nVERDICT: FAIL\n\n\
+                 VERDICT: FAIL\n\nDecide with one of:"
+            ),
+            "{note}"
+        );
+        assert!(open_findings_note(tempfile::tempdir().unwrap().path(), "7").is_err());
     }
 
     #[test]

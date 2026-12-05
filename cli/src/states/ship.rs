@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context as _, Result};
 use serde_json::json;
 
+use super::rounds::Rounds;
 use super::Context;
 use crate::artifact;
 use crate::checks;
@@ -12,7 +13,7 @@ use crate::labels;
 use crate::lock;
 use crate::manifest;
 use crate::merge::{self, Verdict};
-use crate::runlog::RunLog;
+use crate::runlog::{Decision, RunLog};
 use crate::state::Outcome;
 use crate::vcs::{Rebase, Vcs};
 
@@ -392,6 +393,18 @@ fn publish(ctx: &Context, dir: &Path, branch: &str, id: &str) -> Result<u64> {
         .change_request_assignee_add(dir, change_request.number)
     {
         eprintln!("ns: cannot assign the change request: {e:#}");
+    }
+    // A change shipped though its last review failed is one a person let through, but only when a
+    // person said so: a change request someone opened by hand after a failed review is not one.
+    let accepted = RunLog::open(ctx.vcs.as_ref(), &ctx.vcs.root_find(&ctx.from)?)?
+        .decision_last(id)?
+        == Some(Decision::Accept);
+    if accepted && Rounds::new(dir, id, "review").last_unmet().is_some() {
+        ctx.forge.change_request_label_add(
+            dir,
+            change_request.number,
+            labels::ACCEPTED_WITH_FINDINGS,
+        )?;
     }
     artifact::write(dir, id, "ship.md", &format!("{}\n", change_request.url))?;
     Ok(change_request.number)

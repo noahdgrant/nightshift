@@ -28,6 +28,9 @@ pub enum Outcome {
     /// unit's commit conflicts with it. The unit goes back to `build` to resolve it, and that
     /// costs no attempt, for the unit's own work was not found wrong.
     Conflict,
+    /// `review` failed in its last round, as `[review] max_rounds` counts them. The unit is stuck
+    /// until a person decides what to do with the findings still open.
+    MaxRounds,
     /// The state could not go on because the base branch kept moving. The unit is stuck.
     BaseMoved,
     /// The state could not resume the session it needed to. The unit is stuck for a human.

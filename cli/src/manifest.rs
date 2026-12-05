@@ -176,6 +176,29 @@ pub fn review_verifiers_read(root: &Path) -> Result<u32> {
         })
 }
 
+/// How many rounds a unit's review gets before its open findings go to a person, when the
+/// person gives no number.
+const REVIEW_MAX_ROUNDS_DEFAULT: u32 = 5;
+
+/// The rounds a unit's review gets, counted over every run of the unit, before a review that
+/// still fails stops the unit for a person: `[review] max_rounds`, or the built-in default when
+/// the key is missing. A value that is not a whole number of at least 1 is an error.
+pub fn review_max_rounds_read(root: &Path) -> Result<u32> {
+    let document = document_read(root)?;
+    let Some(item) = document.get("review").and_then(|r| r.get("max_rounds")) else {
+        return Ok(REVIEW_MAX_ROUNDS_DEFAULT);
+    };
+    item.as_integer()
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|&n| n >= 1)
+        .with_context(|| {
+            format!(
+                "`review.max_rounds` in {} is not a whole number of at least 1",
+                file_find(root).display()
+            )
+        })
+}
+
 /// The level of `ns grades`' retrospective share, in percent, when the person gives none. A first
 /// guess: revisit it once there is data.
 const RETROSPECTIVE_SHARE_DEFAULT: f64 = 25.0;
@@ -776,6 +799,44 @@ mod tests {
                 review_verifiers_read(tmp.path()).unwrap(),
                 verifiers,
                 "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn review_max_rounds_is_the_setting_or_5() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(review_max_rounds_read(tmp.path()).unwrap(), 5);
+        std::fs::create_dir_all(tmp.path().join(".nightshift")).unwrap();
+        for (text, rounds) in [
+            ("[review]\nmax_rounds = 1\n", 1),
+            ("[review]\nmax_rounds = 8\n", 8),
+            ("[run]\nmax_attempts = 2\n", 5),
+        ] {
+            std::fs::write(file_find(tmp.path()), text).unwrap();
+            assert_eq!(
+                review_max_rounds_read(tmp.path()).unwrap(),
+                rounds,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn review_max_rounds_that_is_not_a_whole_number_of_at_least_1_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join(".nightshift")).unwrap();
+        for text in [
+            "[review]\nmax_rounds = 0\n",
+            "[review]\nmax_rounds = -1\n",
+            "[review]\nmax_rounds = \"5\"\n",
+            "[review]\nmax_rounds = 2.5\n",
+        ] {
+            std::fs::write(file_find(tmp.path()), text).unwrap();
+            let err = review_max_rounds_read(tmp.path()).unwrap_err().to_string();
+            assert!(
+                err.contains("review.max_rounds") && err.contains("nightshift.toml"),
+                "{text}: {err}"
             );
         }
     }
