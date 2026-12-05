@@ -806,3 +806,330 @@ fn a_unit_with_no_kept_session_has_no_totals_and_zero_known() {
         json!({"known": 0, "unknown": 0, "by_state": {}})
     );
 }
+
+// `ns status --attention`
+
+/// A unit as the fake `gh` lists it, with a body and its address on the forge.
+fn unit_at(number: u64, labels: &[&str], body: &str) -> String {
+    let mut unit: Value = serde_json::from_str(&unit(number, labels)).unwrap();
+    unit["body"] = body.into();
+    unit["html_url"] = format!("https://forge.example/issues/{number}").into();
+    unit.to_string()
+}
+
+fn attention(issues: &[String], crs: &[(u64, &str)], runs: &str, checks: &str) -> Vec<Value> {
+    let out = run_ns(
+        &Repo::new(),
+        issues,
+        crs,
+        runs,
+        checks,
+        &["status", "--attention", "--json"],
+    )
+    .success();
+    String::from_utf8(out.get_output().stdout.clone())
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_change_request_waiting_for_a_merge_says_merge_it_with_its_checks() {
+    let runs = r#"{"unit":"7","from":"ship","to":"clean_up","reason":"waiting_for_human","at":1}"#;
+    let out = attention(
+        &[unit_at(7, &["status:waiting-for-human"], "")],
+        &[(7, "OPEN")],
+        runs,
+        r#"[{"name":"lint","bucket":"fail"},{"name":"a","bucket":"pass"}]"#,
+    );
+    assert_eq!(
+        out,
+        [json!({
+            "unit": 7, "title": "unit 7", "action": "merge",
+            "what": "merge the change request; checks failing: lint",
+            "where": "https://forge.example/7",
+            "checks": {"state": "failing", "failing": ["lint"]},
+        })]
+    );
+}
+
+#[test]
+fn a_stuck_unit_says_read_why_with_its_reason_and_state() {
+    let runs = r#"{"unit":"4","from":"verify","to":"stuck","reason":"inconclusive","at":3}"#;
+    let out = attention(&[unit_at(4, &["status:stuck"], "")], &[], runs, "[]");
+    assert_eq!(
+        out,
+        [json!({
+            "unit": 4, "title": "unit 4", "action": "stuck",
+            "what": "read why it got stuck: inconclusive in verify",
+            "where": "ns status 4",
+            "stopped": {"reason": "inconclusive", "state": "verify"},
+        })]
+    );
+}
+
+#[test]
+fn a_stuck_unit_the_run_log_does_not_explain_says_only_read_why() {
+    let out = attention(&[unit_at(4, &["status:stuck"], "")], &[], "", "[]");
+    assert_eq!(
+        out,
+        [json!({
+            "unit": 4, "title": "unit 4", "action": "stuck",
+            "what": "read why it got stuck", "where": "ns status 4",
+        })]
+    );
+}
+
+#[test]
+fn a_stuck_unit_whose_last_move_is_not_to_stuck_says_only_read_why() {
+    // A halted run marks the unit stuck without logging a move to `stuck`.
+    let runs = r#"{"unit":"4","from":"setup","to":"build","at":1}"#;
+    let out = attention(&[unit_at(4, &["status:stuck"], "")], &[], runs, "[]");
+    assert_eq!(
+        out,
+        [json!({
+            "unit": 4, "title": "unit 4", "action": "stuck",
+            "what": "read why it got stuck", "where": "ns status 4",
+        })]
+    );
+}
+
+#[test]
+fn a_merged_unit_stopped_at_a_gate_says_run_the_next_state() {
+    let runs = r#"{"unit":"7","from":"ship","to":"retrospective","at":2}"#;
+    let out = attention(
+        &[unit_at(7, &["status:waiting-for-human"], "")],
+        &[(7, "MERGED")],
+        runs,
+        "[]",
+    );
+    assert_eq!(
+        out,
+        [json!({
+            "unit": 7, "title": "unit 7", "action": "gate",
+            "what": "read the artifacts, then run retrospective", "where": "ns run 7",
+            "waiting": "retrospective",
+        })]
+    );
+}
+
+#[test]
+fn a_unit_stopped_at_a_gate_says_which_state_runs_next() {
+    let runs = r#"{"unit":"5","from":"build","to":"verify","at":2}"#;
+    let out = attention(
+        &[unit_at(5, &["status:waiting-for-human"], "")],
+        &[],
+        runs,
+        "[]",
+    );
+    assert_eq!(
+        out,
+        [json!({
+            "unit": 5, "title": "unit 5", "action": "gate",
+            "what": "read the artifacts, then run verify", "where": "ns run 5",
+            "waiting": "verify",
+        })]
+    );
+}
+
+#[test]
+fn a_unit_that_needs_a_decision_points_at_the_unit_or_at_ns_define() {
+    let out = attention(
+        &[
+            unit_at(1, &["status:needs-info"], ""),
+            unit_at(2, &["status:needs-define"], ""),
+            // Waiting with its run done and no open change request: hardware, credentials or a
+            // decision only the person knows.
+            unit_at(3, &["status:waiting-for-human"], ""),
+        ],
+        &[(3, "CLOSED")],
+        r#"{"unit":"3","from":"clean_up","to":"done","at":2}"#,
+        "[]",
+    );
+    assert_eq!(
+        out,
+        [
+            json!({
+                "unit": 1, "title": "unit 1", "action": "decide",
+                "what": "answer the question on the unit",
+                "where": "https://forge.example/issues/1",
+            }),
+            json!({
+                "unit": 2, "title": "unit 2", "action": "decide",
+                "what": "define what to build with the agent", "where": "ns define 2",
+            }),
+            json!({
+                "unit": 3, "title": "unit 3", "action": "decide",
+                "what": "decide what it waits for: hardware, credentials or a decision",
+                "where": "https://forge.example/issues/3",
+            }),
+        ]
+    );
+}
+
+#[test]
+fn units_that_need_nobody_are_left_out() {
+    let out = attention(
+        &[
+            unit_at(1, &["status:ready-for-agent"], ""),
+            // Waits only on unit 4, which needs a person and is listed instead.
+            unit_at(2, &["status:ready-for-agent"], "Blocked by: #4"),
+            unit_at(3, &["status:in-progress"], ""),
+            unit_at(4, &["status:needs-info"], ""),
+            unit_at(5, &["status:needs-triage"], ""),
+            unit_at(6, &["status:needs-repro"], ""),
+            // Done, and merged by a person: `ns` grades and cleans it up on its own.
+            unit_at(7, &["status:waiting-for-human"], ""),
+        ],
+        &[(7, "MERGED")],
+        r#"{"unit":"7","from":"clean_up","to":"done","at":2}"#,
+        "[]",
+    );
+    let listed: Vec<u64> = out.iter().map(|u| u["unit"].as_u64().unwrap()).collect();
+    assert_eq!(listed, [4]);
+}
+
+#[test]
+fn units_needing_a_person_come_in_the_order_ns_auto_takes_them() {
+    let out = attention(
+        &[
+            unit_at(3, &["status:needs-info"], ""),
+            unit_at(1, &["status:stuck", "priority:low"], ""),
+            unit_at(2, &["status:needs-info", "priority:high"], ""),
+        ],
+        &[],
+        "",
+        "[]",
+    );
+    let listed: Vec<u64> = out.iter().map(|u| u["unit"].as_u64().unwrap()).collect();
+    assert_eq!(listed, [2, 1, 3]);
+}
+
+#[test]
+fn without_json_each_unit_is_two_lines_of_text() {
+    let issues = [
+        unit_at(7, &["status:waiting-for-human"], ""),
+        unit_at(4, &["status:needs-info"], ""),
+    ];
+    let out = run_ns(
+        &Repo::new(),
+        &issues,
+        &[(7, "OPEN")],
+        "",
+        r#"[{"name":"a","bucket":"pass"}]"#,
+        &["status", "--attention"],
+    )
+    .success();
+    assert_eq!(
+        String::from_utf8_lossy(&out.get_output().stdout),
+        "#4 unit 4\n    answer the question on the unit: https://forge.example/issues/4\n\
+         #7 unit 7\n    merge the change request; checks passing: https://forge.example/7\n"
+    );
+}
+
+#[test]
+fn a_title_with_control_characters_is_printed_escaped() {
+    let mut issue: Value = serde_json::from_str(&unit_at(4, &["status:needs-info"], "")).unwrap();
+    issue["title"] = "bad\u{1b}]0;x\u{7}\nline".into();
+    let out = run_ns(
+        &Repo::new(),
+        &[issue.to_string()],
+        &[],
+        "",
+        "[]",
+        &["status", "--attention"],
+    )
+    .success();
+    assert_eq!(
+        String::from_utf8_lossy(&out.get_output().stdout),
+        "#4 bad\\u{1b}]0;x\\u{7}\\nline\n    answer the question on the unit: https://forge.example/issues/4\n"
+    );
+}
+
+#[test]
+fn with_nothing_to_do_the_text_says_so_and_json_prints_nothing() {
+    let issues = [unit_at(1, &["status:ready-for-agent"], "")];
+    let text = run_ns(
+        &Repo::new(),
+        &issues,
+        &[],
+        "",
+        "[]",
+        &["status", "--attention"],
+    )
+    .success();
+    assert_eq!(
+        String::from_utf8_lossy(&text.get_output().stdout),
+        "Nothing needs a person.\n"
+    );
+    assert_eq!(attention(&issues, &[], "", "[]"), Vec::<Value>::new());
+}
+
+#[test]
+fn attention_with_a_unit_and_json_without_attention_are_refused() {
+    let issues = [unit_at(7, &[], "")];
+    for args in [
+        &["status", "7", "--attention"][..],
+        &["status", "--json"][..],
+        &["status", "7", "--json"][..],
+    ] {
+        let failed = run_ns(&Repo::new(), &issues, &[], "", "[]", args).failure();
+        assert_eq!(failed.get_output().status.code(), Some(2), "{args:?}");
+    }
+}
+
+#[test]
+fn a_stuck_move_missing_its_reason_or_its_state_says_what_it_has() {
+    let runs = concat!(
+        r#"{"unit":"1","from":"build","to":"stuck","at":1}"#,
+        "\n",
+        r#"{"unit":"2","from":"nowhere","to":"stuck","reason":"failed","at":1}"#,
+        "\n",
+        r#"{"unit":"3","from":"nowhere","to":"stuck","at":1}"#,
+        "\n",
+    );
+    let out = attention(
+        &[
+            unit_at(1, &["status:stuck"], ""),
+            unit_at(2, &["status:stuck"], ""),
+            unit_at(3, &["status:stuck"], ""),
+        ],
+        &[],
+        runs,
+        "[]",
+    );
+    let said: Vec<(&str, &Value)> = out
+        .iter()
+        .map(|u| (u["what"].as_str().unwrap(), &u["stopped"]))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (
+                "read why it got stuck: in build",
+                &json!({"reason": null, "state": "build"})
+            ),
+            (
+                "read why it got stuck: failed",
+                &json!({"reason": "failed", "state": null})
+            ),
+            (
+                "read why it got stuck",
+                &json!({"reason": null, "state": null})
+            ),
+        ]
+    );
+}
+
+#[test]
+fn the_old_waiting_label_also_needs_a_person_and_pending_checks_are_named() {
+    let out = attention(
+        &[unit_at(7, &["status:ready-for-human"], "")],
+        &[(7, "OPEN")],
+        "",
+        "[]",
+    );
+    assert_eq!(out[0]["what"], "merge the change request; checks pending");
+    assert_eq!(out[0]["checks"], json!({"state": "pending"}));
+}

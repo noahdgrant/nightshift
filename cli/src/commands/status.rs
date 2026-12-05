@@ -3,7 +3,7 @@ use clap::Args as ClapArgs;
 use serde_json::{json, Value};
 
 use crate::forge::{ChangeState, Checks, Forge, Unit};
-use crate::runlog::RunLog;
+use crate::runlog::{Resume, RunLog};
 use crate::state::State;
 use crate::states::{self, findings, ship};
 use crate::transcripts::Transcripts;
@@ -38,6 +38,13 @@ pub struct Args {
     /// With a unit, also give the text of its findings.
     #[arg(long, requires = "unit")]
     pub findings: bool,
+    /// List only the units a person must act on, each with what to do and where: a change
+    /// request to merge, a stuck unit to read, a gate to pass, or a decision on the unit.
+    #[arg(long, conflicts_with = "unit")]
+    pub attention: bool,
+    /// With `--attention`, print one JSON line for each unit instead of text.
+    #[arg(long, requires = "attention", conflicts_with = "unit")]
+    pub json: bool,
 }
 
 /// Prints every open unit, in the order `ns auto` takes them, with its status, where the run log
@@ -72,6 +79,29 @@ pub fn run(args: Args) -> Result<()> {
     }
     let mut open = forge.unit_list(&root)?;
     open.sort_by_key(auto::order);
+    if args.attention {
+        let mut items = Vec::new();
+        for unit in &open {
+            items.extend(attention_find(forge.as_ref(), &log, &root, unit)?);
+        }
+        if args.json {
+            items.iter().for_each(|item| println!("{item}"));
+        } else if items.is_empty() {
+            println!("Nothing needs a person.");
+        } else {
+            for item in &items {
+                let text = |key: &str| terminal_safe(item[key].as_str().unwrap_or_default());
+                println!(
+                    "#{} {}\n    {}: {}",
+                    item["unit"],
+                    text("title"),
+                    text("what"),
+                    text("where")
+                );
+            }
+        }
+        return Ok(());
+    }
     let units = open
         .iter()
         .map(|unit| {
@@ -88,6 +118,20 @@ pub fn run(args: Args) -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
     println!("{}", json!({ "units": units }));
     Ok(())
+}
+
+/// `text` with each control character written as its escape, so forge text (a title anyone who
+/// opens an issue chooses) cannot move the cursor or send sequences to the person's terminal.
+fn terminal_safe(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
 }
 
 fn unit_describe(
@@ -112,15 +156,8 @@ fn unit_describe(
             };
             let mut described = json!({ "url": cr.url, "state": state });
             if checks == ChecksRead::Read && cr.state == ChangeState::Open {
-                described["checks"] = match forge.change_request_checks_get(root, cr.number)? {
-                    Checks::Passed(_) => json!({ "state": "passing" }),
-                    Checks::Failed(names) | Checks::Infra(names) => {
-                        json!({ "state": "failing", "failing": names })
-                    }
-                    // No check reported yet on an open request: none has started, so it is not
-                    // passing.
-                    Checks::Pending | Checks::NoneReported => json!({ "state": "pending" }),
-                };
+                described["checks"] =
+                    checks_describe(forge.change_request_checks_get(root, cr.number)?);
             }
             if queue && cr.state == ChangeState::Open && wanted.path.exists() {
                 // An unreachable origin must not fail the whole list; the base is just unknown.
@@ -153,6 +190,124 @@ fn unit_describe(
         described["stale"] = true.into();
     }
     Ok(described)
+}
+
+fn checks_describe(checks: Checks) -> Value {
+    match checks {
+        Checks::Passed(_) => json!({ "state": "passing" }),
+        Checks::Failed(names) | Checks::Infra(names) => {
+            json!({ "state": "failing", "failing": names })
+        }
+        // No check reported yet on an open request: none has started, so it is not passing.
+        Checks::Pending | Checks::NoneReported => json!({ "state": "pending" }),
+    }
+}
+
+/// What a person must do next on `unit`, in a few words, and where to do it, or `None` when the
+/// unit needs nobody: it is ready, running, waiting on other units, or its run reached `done` and
+/// it waits only for `ns` to grade a change request a person merged. The status label says whether a person is needed; the run log
+/// and the change request say which action.
+fn attention_find(
+    forge: &dyn Forge,
+    log: &RunLog,
+    root: &std::path::Path,
+    unit: &Unit,
+) -> Result<Option<Value>> {
+    let has = |label: &str| unit.labels.iter().any(|l| l == label);
+    let n = unit.number;
+    let id = n.to_string();
+    let item = |action: &str, what: &str, place: &str| json!({ "unit": n, "title": unit.title, "action": action, "what": what, "where": place });
+    if has(status::NEEDS_INFO) {
+        return Ok(Some(item(
+            "decide",
+            "answer the question on the unit",
+            &unit.url,
+        )));
+    }
+    if has(status::NEEDS_DEFINE) {
+        return Ok(Some(item(
+            "decide",
+            "define what to build with the agent",
+            &format!("ns define {n}"),
+        )));
+    }
+    if has(status::STUCK) {
+        let Some(stopped) = log.last_move(&id)?.filter(|m| m.to == State::Stuck) else {
+            return Ok(Some(item(
+                "stuck",
+                "read why it got stuck",
+                &format!("ns status {n}"),
+            )));
+        };
+        let reason = stopped.reason.map(|r| r.name());
+        let state = stopped.from.map(|s| s.to_string());
+        let why = match (reason, &state) {
+            (Some(reason), Some(state)) => format!(": {reason} in {state}"),
+            (Some(reason), None) => format!(": {reason}"),
+            (None, Some(state)) => format!(": in {state}"),
+            (None, None) => String::new(),
+        };
+        let mut found = item(
+            "stuck",
+            &format!("read why it got stuck{why}"),
+            &format!("ns status {n}"),
+        );
+        found["stopped"] = json!({ "reason": reason, "state": state });
+        return Ok(Some(found));
+    }
+    if !has(status::WAITING_FOR_HUMAN) && !has(status::LEGACY_READY_FOR_HUMAN) {
+        return Ok(None);
+    }
+    let branch = workspace::locate(root, &id)?.branch;
+    match forge.change_request_get(root, &branch)? {
+        // Only a run that reached `done` is graded and cleaned up by `ns` on its own; one that
+        // stopped at a gate after the merge waits for a person like any other gate.
+        Some(cr)
+            if cr.state == ChangeState::Merged
+                && matches!(log.resume(&id), Ok(Resume::Finished)) =>
+        {
+            return Ok(None)
+        }
+        Some(cr) if cr.state == ChangeState::Open => {
+            let checks = checks_describe(forge.change_request_checks_get(root, cr.number)?);
+            let said = match checks["failing"].as_array() {
+                Some(names) => {
+                    let names: Vec<&str> = names.iter().filter_map(Value::as_str).collect();
+                    format!("failing: {}", names.join(", "))
+                }
+                None => checks["state"].as_str().unwrap_or_default().to_string(),
+            };
+            let mut found = item(
+                "merge",
+                &format!("merge the change request; checks {said}"),
+                &cr.url,
+            );
+            found["checks"] = checks;
+            return Ok(Some(found));
+        }
+        Some(_) | None => {}
+    }
+    // A run stopped at a gate leaves the unit's last move into the state it runs next.
+    let gate = log
+        .last_move(&id)?
+        .map(|m| m.to)
+        .filter(|s| s.next().is_some());
+    Ok(Some(match gate {
+        Some(next) => {
+            let mut found = item(
+                "gate",
+                &format!("read the artifacts, then run {next}"),
+                &format!("ns run {n}"),
+            );
+            found["waiting"] = next.to_string().into();
+            found
+        }
+        None => item(
+            "decide",
+            "decide what it waits for: hardware, credentials or a decision",
+            &unit.url,
+        ),
+    }))
 }
 
 /// One unit in full: what `unit_describe` gives, with the attempt it is in out of the most a state

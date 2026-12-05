@@ -54,6 +54,15 @@ Each of those moves, and `ns auto`'s `night_ended`, is also written to the run l
 
 A unit that does not exist is an error that names it, with a non-zero exit.
 
+`ns status --attention` lists only the units a person must act on, in the order `ns auto` takes them, as two lines of text each: the unit, then what to do and where. With none it prints `Nothing needs a person.` `--json` prints one JSON line per unit instead, and nothing when there is none: `unit`, `title`, `action`, `what` (the few words of the text) and `where` (an address or the `ns` command to run). `action` is one of:
+
+- `merge`: waiting for a person, with an open change request. `where` is its address, and `checks` is as in `ns status <unit>`.
+- `stuck`: carries `status:stuck`. `where` is `ns status <unit>`, and `stopped` is as in `ns status <unit>` when the run log's last move is to `stuck`.
+- `gate`: waiting for a person, with no open change request, after a run that stopped at a gate. `where` is `ns run <unit>`, and `waiting` names the state it runs next.
+- `decide`: `status:needs-info` (`where` is the unit's address), `status:needs-define` (`where` is `ns define <unit>`), or waiting for a person for another reason, such as hardware, credentials or a decision (`where` is the unit's address).
+
+A unit that waits only on other units, is ready, running, or whose run reached `done` and waits for `ns` to grade a change request a person merged is left out. One stopped at a gate after its change request merged is a `gate`.
+
 ## `ns run`
 
 The table in `cli/src/state.rs` is the source of truth.
