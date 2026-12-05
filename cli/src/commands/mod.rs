@@ -18,6 +18,7 @@ mod run;
 mod runner;
 mod self_;
 mod status;
+mod stop;
 mod sync;
 mod triage;
 mod troubleshoot;
@@ -86,6 +87,8 @@ pub enum Unit {
     Troubleshoot(troubleshoot::Args),
     /// Move a unit through the states, printing each move.
     Run(run::Args),
+    /// End the run of a unit now, in the state it is in, to resume it later.
+    Stop(stop::Args),
     /// List the open units and where each stands. Changes nothing.
     List(status::ListArgs),
     /// Show one unit in full. Changes nothing.
@@ -196,6 +199,7 @@ pub fn run(command: Command) -> Result<()> {
             Unit::Plan(args) => plan::run(args),
             Unit::Troubleshoot(args) => troubleshoot::run(args),
             Unit::Run(args) => run::run(args),
+            Unit::Stop(args) => stop::run(args),
             Unit::List(args) => status::run(args.into()),
             Unit::Show(args) => status::run(args.into()),
             Unit::Log(args) => log::run(args),

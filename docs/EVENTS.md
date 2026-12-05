@@ -1,6 +1,6 @@
 # Events
 
-What `ns unit run`, `ns runner start`, `ns unit grade`, `ns unit wait`, `ns unit log --json` and `ns event list` print on stdout, for a session or a script that reads it. Each event is one JSON object on one line. What `ns` writes to stderr is not described here and is not a contract.
+What `ns unit run`, `ns runner start`, `ns unit grade`, `ns unit stop`, `ns unit wait`, `ns unit log --json` and `ns event list` print on stdout, for a session or a script that reads it. Each event is one JSON object on one line. What `ns` writes to stderr is not described here and is not a contract.
 
 A test (`cli/tests/cli/events.rs`) runs the commands through the fakes and compares what they print with the tables below. It fails when `ns` prints an event or a field that is not listed, when a listed one is never printed, and when a field has a type that is not listed.
 
@@ -173,13 +173,14 @@ Printed when `ship` finds checks on the change request failed and the forge star
 
 ### `ns unit run: stopped`
 
-Printed when the harness has reached its usage limit. The unit is left as it was, with its status as before, and the exit status is not zero. Also written to the run log.
+Printed when the harness has reached its usage limit, or when `ns unit stop` stopped the unit. With a usage limit the unit is left as it was, with its status as before; stopped by request it is labeled `status:waiting-for-human`. Either way nothing is logged for the state it was in, so `ns unit run <unit>` resumes there, and the exit status is not zero. Also written to the run log.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `unit` | `number` | The unit's number. |
-| `stopped` | `string` | Always `usage_limit`. |
-| `reason` | `string` | The limit, in a sentence, with when it resets when the harness says. |
+| `stopped` | `string` | `usage_limit`, or `by_request` when `ns unit stop` stopped it. |
+| `reason` | `string` | Only with `usage_limit`: the limit, in a sentence, with when it resets when the harness says. |
+| `state` | `string` | Only with `by_request`: the state the unit was stopped in, where it resumes. |
 
 ## `ns runner start`
 
@@ -221,7 +222,7 @@ Printed after each unit `ns runner start` ran, whether it finished or not.
 
 ## `ns unit grade`
 
-`ns unit grade <unit>` prints the events of `ns unit run` its retrospective prints (`merged`, `session` and `heartbeat`), then the line below. It prints nothing on stdout when it fails.
+`ns unit grade <unit>` prints the events of `ns unit run` its retrospective prints (`merged`, `session` and `heartbeat`), then the line below. It prints nothing more on stdout when it fails. When `ns unit stop` stops it, it prints `ns unit run: stopped` with `by_request` and the state `retrospective` instead of the line below, logs it, leaves the labels as they are and exits non-zero; `ns unit grade <unit>` grades the unit again.
 
 ### `ns unit grade: retrospective`
 
@@ -231,6 +232,17 @@ The last line: what became of grading the unit.
 |---|---|---|
 | `unit` | `number` | The unit's number. |
 | `retrospective` | `string` | `graded` when grades of the unit were kept, `skipped` when the retrospective ran and kept none (it is disabled, or its session failed, timed out or gave no valid grade line; the run log says why), `already_graded` when the unit had grades and nothing ran. |
+
+## `ns unit stop`
+
+`ns unit stop <unit>` prints one line once it has asked the process that runs the unit to stop it, and nothing when no process runs it. What that process prints then is under `ns unit run: stopped`. When it is `ns unit grade` or `ns workspace prune`, the state is `retrospective`, the labels are left as they are, the workspace and branch are kept, and `ns unit grade <unit>` grades the unit again.
+
+### `ns unit stop: stop`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | The unit's number. |
+| `pid` | `number` | The process asked to stop: the `ns unit run`, `ns runner start`, `ns unit grade` or `ns workspace prune` that runs the unit. |
 
 ## `ns unit wait`
 

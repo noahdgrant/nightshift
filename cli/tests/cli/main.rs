@@ -17,6 +17,7 @@ mod notify;
 pub mod plan;
 pub mod run;
 mod status;
+pub mod stop;
 mod sync;
 mod triage;
 mod troubleshoot;

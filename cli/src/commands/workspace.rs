@@ -32,10 +32,11 @@ Prints one JSON line for each workspace whose unit's change request merged: {\"u
 \"prune\"} with \"bytes\" when it is \"removed\" or, with --dry-run, \"would_remove\", and \"why\"
 when it is \"skipped\" for uncommitted changes or commits not on the forge. The last line is
 {\"workspaces\", \"bytes\", \"dry_run\"}: how many it removed and the bytes that freed. A unit
-that has no grades is graded first, which runs its retrospective.
+that has no grades is graded first, which runs its retrospective. When ns unit stop stops that
+grading, the unit's workspace and branch are kept, and prune goes on to the next unit.
 
 Exits 0 when every merged unit's workspace was removed or skipped, 1 when one could not be looked
-at or removed (stderr says why), and 2 on a flag it does not know.
+at or removed or its grading was stopped (stderr says why), and 2 on a flag it does not know.
 
 Example: ns workspace prune --dry-run")]
 pub struct PruneArgs {

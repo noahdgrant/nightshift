@@ -40,6 +40,9 @@ pub enum Outcome {
     /// The harness has no usage left and `ns` cannot wait for it. The run stops with the unit as
     /// it was, and the state is not counted as an attempt.
     Halt,
+    /// A person asked the run to stop with `ns unit stop`. The run stops with the unit in the
+    /// state it was in, and the state is not counted as an attempt.
+    Stop,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

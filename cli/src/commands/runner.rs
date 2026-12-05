@@ -84,6 +84,12 @@ mod tests {
         fn interrupt_catch(&self) -> Result<std::sync::Arc<std::sync::atomic::AtomicBool>> {
             unreachable!()
         }
+        fn stop_catch(&self) -> Result<()> {
+            unreachable!()
+        }
+        fn process_kill(&self, _: u32) -> Result<()> {
+            unreachable!()
+        }
         fn process_stream(
             &self,
             _: Command,

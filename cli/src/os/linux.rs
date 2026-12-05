@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local};
-use signal_hook::consts::{SIGINT, SIGTERM};
+use signal_hook::consts::{SIGINT, SIGTERM, SIGUSR1};
 
 use super::{systemd, Finished, Installed, Os, Runner, RunnerState, Streamed};
 
@@ -77,6 +77,27 @@ impl Os for Linux {
                 .context("cannot catch the signals that stop ns")?;
         }
         Ok(caught)
+    }
+
+    fn stop_catch(&self) -> Result<()> {
+        static CAUGHT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        if CAUGHT.get().is_some() {
+            return Ok(());
+        }
+        signal_hook::flag::register(SIGUSR1, Arc::clone(&super::STOP))
+            .context("cannot catch the signal that stops a unit")?;
+        let _ = CAUGHT.set(());
+        Ok(())
+    }
+
+    fn process_kill(&self, pid: u32) -> Result<()> {
+        let status = Command::new("kill")
+            .args(["-s", "USR1", "--", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .context("cannot run kill")?;
+        anyhow::ensure!(status.success(), "no process {pid} to stop");
+        Ok(())
     }
 
     fn runner_install(&self, runner: &Runner) -> Result<Installed> {
@@ -247,6 +268,13 @@ fn run(
     let mut next_tick = tick;
     let mut open = reader.is_some();
     let success = loop {
+        // A stop asked of `ns` ends the child at once, whatever it is doing.
+        if super::stop_requested() {
+            kill_group(child.id());
+            child.wait().context("cannot wait for the process")?;
+            group.0 = None;
+            return Err(super::Stopped.into());
+        }
         if let Some(status) = child.try_wait().context("cannot wait for the process")? {
             break Some(status.success());
         }
@@ -493,5 +521,21 @@ mod tests {
         assert!(outcome.is_err());
         thread::sleep(Duration::from_millis(1500));
         assert!(!marker.exists());
+    }
+
+    #[test]
+    fn a_process_that_does_not_catch_the_stop_is_killed_by_it() {
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        Linux.process_kill(child.id()).unwrap();
+        assert!(!child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn a_stop_for_a_process_that_is_gone_is_an_error_naming_it() {
+        let mut child = Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        let err = Linux.process_kill(pid).unwrap_err();
+        assert_eq!(err.to_string(), format!("no process {pid} to stop"));
     }
 }

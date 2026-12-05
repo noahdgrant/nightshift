@@ -9,6 +9,7 @@ use crate::forge::{ChangeRequest, ChangeState};
 use crate::grades;
 use crate::harness::{usage_limit_of, Task};
 use crate::manifest::{self, Retrospective};
+use crate::os;
 use crate::rubric::{self, Rubric};
 use crate::runlog::{self, RunLog};
 use crate::state::{Outcome, State};
@@ -101,9 +102,20 @@ pub fn merged_grade(ctx: &mut Context) -> Result<Late> {
     if !wanted.path.exists() {
         return Ok(Late::NoWorkspace);
     }
-    merged_note(&RunLog::open(ctx.vcs.as_ref(), &root)?, &id, &cr)?;
+    let log = RunLog::open(ctx.vcs.as_ref(), &root)?;
+    merged_note(&log, &id, &cr)?;
     ctx.workspace = Some(wanted);
     run(ctx)?;
+    if os::stop_requested() {
+        // The retrospective made a skip of its killed session. Failing here, and not in each
+        // caller, means none of them cleans up the workspace the grading still needs.
+        let event = json!({ "unit": id, "stopped": "by_request", "state": State::Retrospective.to_string() });
+        println!("{}", runlog::event_printed(&event));
+        log.append(&event)?;
+        return Err(anyhow::Error::new(os::Stopped).context(format!(
+            "stopped: grading unit {id} was stopped by request; `ns unit grade {id}` grades it again"
+        )));
+    }
     Ok(if graded(ctx, &root, &id)? {
         Late::Graded
     } else {
