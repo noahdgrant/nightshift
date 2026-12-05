@@ -649,7 +649,7 @@ fn a_unit_stuck_as_inconclusive_lists_the_requirements_still_unproven() {
     let out = detail_in(&repo, &issues, &[], runs, "[]");
     assert_eq!(
         out["needs"],
-        json!({"unproven": ["### R2\nINCONCLUSIVE: needs staging\n"]})
+        json!({"unproven": ["### R2\nINCONCLUSIVE: needs staging"]})
     );
     // The workspace is where the list comes from: without it there is none.
     git(

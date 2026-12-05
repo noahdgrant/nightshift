@@ -390,14 +390,19 @@ fn publish(ctx: &Context, dir: &Path, branch: &str, id: &str) -> Result<u64> {
     Ok(change_request.number)
 }
 
-/// Waits for the checks on change request `number`, running the failed ones again once. `Some`
-/// when they failed: `Fail` when the code failed them and the unit must go back to `build`, and
-/// `ChecksInfra` when CI itself failed them and `ship` is to be tried again. Each rerun and how it
-/// ended is kept in the run log.
+/// Waits for the checks on change request `number`, running the failed ones again once, and for
+/// every check the last verification left a requirement to to have passed. `Some` when they
+/// failed: `Fail` when the code failed them, or when, once the others have finished (or none is
+/// reported) after the first check had time to start, one that a requirement was left to has not
+/// passed, and the unit must go back to `build`; and `ChecksInfra` when CI itself failed them and
+/// `ship` is to be tried again. Each rerun and how it ended is kept in the run log.
 fn checks_wait(ctx: &Context, dir: &Path, number: u64, id: &str) -> Result<Option<Outcome>> {
+    let deferred = super::verify::deferred_list(dir, id)?;
+    let required: Vec<String> = deferred.iter().map(|d| d.check.clone()).collect();
     let log = RunLog::open(ctx.vcs.as_ref(), &ctx.vcs.root_find(&ctx.from)?)?;
     let ended = checks_settle(
         &ctx.ship,
+        &required,
         || ctx.forge.change_request_checks_get(dir, number),
         || ctx.forge.change_request_checks_rerun(dir, number),
         |mut note| {
@@ -407,17 +412,52 @@ fn checks_wait(ctx: &Context, dir: &Path, number: u64, id: &str) -> Result<Optio
             log.append(&note)
         },
     )?;
-    Ok(match ended {
-        Ended::Passed => None,
-        Ended::Failed(names) => {
-            let evidence = format!(
-                "The checks on the change request failed, and again when they ran again: {}. \
-                 Fix them.\n{}\n",
+    let fail = |evidence: String| -> Result<Option<Outcome>> {
+        artifact::write(
+            dir,
+            id,
+            "evidence.md",
+            &format!("{evidence}\n{}\n", super::verdict::FAIL_LINE),
+        )?;
+        Ok(Some(Outcome::Fail))
+    };
+    match ended {
+        Ended::Passed(passed) => {
+            let missing: Vec<&super::verify::Deferred> = deferred
+                .iter()
+                .filter(|d| !passed.contains(&d.check))
+                .collect();
+            if missing.is_empty() {
+                return Ok(None);
+            }
+            let mut names: Vec<&str> = missing.iter().map(|d| d.check.as_str()).collect();
+            names.dedup();
+            let sections: Vec<&str> = missing.iter().map(|d| d.section.as_str()).collect();
+            fail(format!(
+                "The check {} that verify left requirements to did not run on the change \
+                 request, or was skipped. Make it run, or prove the requirements another way.\n{}\n",
                 names.join(", "),
-                super::verdict::FAIL_LINE
+                sections.join("\n\n")
+            ))
+        }
+        Ended::Failed(names) => {
+            let mut evidence = format!(
+                "The checks on the change request failed, and again when they ran again: {}. \
+                 Fix them.\n",
+                names.join(", ")
             );
-            artifact::write(dir, id, "evidence.md", &evidence)?;
-            Some(Outcome::Fail)
+            let left: Vec<&str> = deferred
+                .iter()
+                .filter(|d| names.contains(&d.check))
+                .map(|d| d.section.as_str())
+                .collect();
+            if !left.is_empty() {
+                evidence.push_str(&format!(
+                    "Verify left these requirements to them:\n{}\n",
+                    left.join("\n\n")
+                ));
+            }
+            fail(evidence)
         }
         // The code is not to blame, so nothing is written for `build`.
         Ended::Infra(names) => {
@@ -426,15 +466,16 @@ fn checks_wait(ctx: &Context, dir: &Path, number: u64, id: &str) -> Result<Optio
                  again: {}",
                 names.join(", ")
             );
-            Some(Outcome::ChecksInfra)
+            Ok(Some(Outcome::ChecksInfra))
         }
-    })
+    }
 }
 
 /// How the checks on a change request ended.
 #[derive(Debug, PartialEq, Eq)]
 enum Ended {
-    Passed,
+    /// The names of the checks that passed.
+    Passed(Vec<String>),
     /// The names of the checks that failed, one of them for the code.
     Failed(Vec<String>),
     /// The names of the checks that failed, every one for CI itself.
@@ -442,20 +483,23 @@ enum Ended {
 }
 
 /// Looks at the checks with `get` until they end, and runs the failed ones again with `rerun`
-/// once before it decides: a check that passes when run again did not fail. `note` is given the
-/// rerun once the forge has started it, with the names of the checks it runs again, and then how
-/// it ended: `passed`, `failed`, `checks_infra`, or `unfinished` when the rerun did not finish in
-/// time or its checks could not be read. When the forge refuses the rerun or has nothing to run
-/// again, `note` is given `not_rerun` alone and the first failure stands.
+/// once before it decides: a check that passes when run again did not fail. Checks that pass
+/// without every one of `required` have not ended until `[ship] start` has passed, so a required
+/// check the forge reports late is waited for. `note` is given the rerun once the forge has
+/// started it, with the names of the checks it runs again, and then how it ended: `passed`,
+/// `failed`, `checks_infra`, or `unfinished` when the rerun did not finish in time or its checks
+/// could not be read. When the forge refuses the rerun or has nothing to run again, `note` is
+/// given `not_rerun` alone and the first failure stands.
 fn checks_settle(
     options: &Options,
+    required: &[String],
     mut get: impl FnMut() -> Result<Checks>,
     rerun: impl FnOnce() -> Result<Rerun>,
     mut note: impl FnMut(serde_json::Value) -> Result<()>,
 ) -> Result<Ended> {
-    let first = checks_end(options, &mut get, NoneReported::Passes)?;
+    let first = checks_end(options, required, &mut get, NoneReported::Passes)?;
     let names = match &first {
-        Ended::Passed => return Ok(first),
+        Ended::Passed(_) => return Ok(first),
         Ended::Failed(names) | Ended::Infra(names) => names.clone(),
     };
     match rerun() {
@@ -473,9 +517,9 @@ fn checks_settle(
     note(json!({ "rerun": names }))?;
     // The forge gets a moment to start the rerun.
     std::thread::sleep(options.poll);
-    let again = checks_end(options, &mut get, NoneReported::Waits);
+    let again = checks_end(options, required, &mut get, NoneReported::Waits);
     let result = match &again {
-        Ok(Ended::Passed) => "passed",
+        Ok(Ended::Passed(_)) => "passed",
         Ok(Ended::Failed(_)) => "failed",
         Ok(Ended::Infra(_)) => "checks_infra",
         Err(_) => "unfinished",
@@ -493,27 +537,38 @@ enum NoneReported {
     Waits,
 }
 
-/// Looks at the checks with `get` until they end or `[ship] timeout` passes.
+/// Looks at the checks with `get` until they end or `[ship] timeout` passes. Checks that passed
+/// without one of `required` end once `[ship] start` has passed.
 fn checks_end(
     options: &Options,
+    required: &[String],
     get: &mut impl FnMut() -> Result<Checks>,
     none_reported: NoneReported,
 ) -> Result<Ended> {
     let started = Instant::now();
     loop {
         match get()? {
-            Checks::Passed => return Ok(Ended::Passed),
+            Checks::Passed(names) if required.iter().all(|r| names.contains(r)) => {
+                return Ok(Ended::Passed(names))
+            }
+            Checks::Passed(names) if started.elapsed() >= options.start => {
+                return Ok(Ended::Passed(names))
+            }
             Checks::Failed(names) => return Ok(Ended::Failed(names)),
             Checks::Infra(names) => return Ok(Ended::Infra(names)),
             Checks::NoneReported
                 if none_reported == NoneReported::Passes && started.elapsed() >= options.start =>
             {
-                return Ok(Ended::Passed)
+                return Ok(Ended::Passed(Vec::new()))
             }
-            Checks::NoneReported | Checks::Pending if started.elapsed() >= options.timeout => {
+            Checks::NoneReported | Checks::Pending | Checks::Passed(_)
+                if started.elapsed() >= options.timeout =>
+            {
                 bail!("the checks on the change request did not finish in time")
             }
-            Checks::NoneReported | Checks::Pending => std::thread::sleep(options.poll),
+            Checks::NoneReported | Checks::Pending | Checks::Passed(_) => {
+                std::thread::sleep(options.poll)
+            }
         }
     }
 }
@@ -546,11 +601,22 @@ mod tests {
         reported: Vec<Checks>,
         rerun: fn() -> Result<Rerun>,
     ) -> (Result<Ended>, usize, Vec<Value>) {
+        settled_requiring(options, &[], reported, rerun)
+    }
+
+    /// `settled_with`, waiting for each check in `required` to pass.
+    fn settled_requiring(
+        options: &Options,
+        required: &[String],
+        reported: Vec<Checks>,
+        rerun: fn() -> Result<Rerun>,
+    ) -> (Result<Ended>, usize, Vec<Value>) {
         let reported = RefCell::new(VecDeque::from(reported));
         let reruns = RefCell::new(0);
         let mut notes = Vec::new();
         let ended = checks_settle(
             options,
+            required,
             || {
                 Ok(reported
                     .borrow_mut()
@@ -582,8 +648,10 @@ mod tests {
     #[test]
     fn checks_that_pass_are_not_run_again() {
         let (ended, reruns, notes) =
-            settled(vec![Checks::Pending, Checks::Passed], || Ok(Rerun::Started));
-        assert_eq!(ended, Ended::Passed);
+            settled(vec![Checks::Pending, Checks::Passed(Vec::new())], || {
+                Ok(Rerun::Started)
+            });
+        assert_eq!(ended, Ended::Passed(Vec::new()));
         assert_eq!(reruns, 0);
         assert!(notes.is_empty());
     }
@@ -594,11 +662,11 @@ mod tests {
             vec![
                 Checks::Failed(names(&["e2e"])),
                 Checks::Pending,
-                Checks::Passed,
+                Checks::Passed(Vec::new()),
             ],
             || Ok(Rerun::Started),
         );
-        assert_eq!(ended, Ended::Passed);
+        assert_eq!(ended, Ended::Passed(Vec::new()));
         assert_eq!(reruns, 1);
         assert_eq!(
             notes,
@@ -700,6 +768,47 @@ mod tests {
                 serde_json::json!({ "rerun": ["e2e"] }),
                 serde_json::json!({ "rerun": ["e2e"], "result": "unfinished" }),
             ]
+        );
+    }
+
+    #[test]
+    fn a_required_check_reported_late_is_waited_for() {
+        let (ended, reruns, _) = settled_requiring(
+            &waiting(3600, 3600),
+            &names(&["Check"]),
+            vec![
+                Checks::Passed(names(&["lint"])),
+                Checks::Passed(names(&["lint", "Check"])),
+            ],
+            || Ok(Rerun::Started),
+        );
+        assert_eq!(ended.unwrap(), Ended::Passed(names(&["lint", "Check"])));
+        assert_eq!(reruns, 0);
+    }
+
+    #[test]
+    fn checks_that_pass_without_a_required_one_end_once_start_has_passed() {
+        let (ended, reruns, _) = settled_requiring(
+            &waiting(0, 3600),
+            &names(&["Check"]),
+            vec![Checks::Passed(names(&["lint"]))],
+            || Ok(Rerun::Started),
+        );
+        assert_eq!(ended.unwrap(), Ended::Passed(names(&["lint"])));
+        assert_eq!(reruns, 0);
+    }
+
+    #[test]
+    fn checks_that_pass_without_a_required_one_time_out_before_start() {
+        let (ended, _, _) = settled_requiring(
+            &waiting(3600, 0),
+            &names(&["Check"]),
+            vec![Checks::Passed(names(&["lint"]))],
+            || Ok(Rerun::Started),
+        );
+        assert_eq!(
+            ended.unwrap_err().to_string(),
+            "the checks on the change request did not finish in time"
         );
     }
 }

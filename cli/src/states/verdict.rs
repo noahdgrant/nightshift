@@ -23,10 +23,18 @@ impl Verdict {
         }
     }
 
-    /// The word after `VERDICT: ` that says it.
+    /// The word after [`VERDICT_PREFIX`] that says it.
     pub fn word(&self) -> &'static str {
-        self.line().strip_prefix("VERDICT: ").unwrap_or_default()
+        self.line().strip_prefix(VERDICT_PREFIX).unwrap_or_default()
     }
+}
+
+/// What every verdict line starts with.
+pub const VERDICT_PREFIX: &str = "VERDICT: ";
+
+/// Whether `line` is a verdict line, however it is indented.
+pub fn is_verdict_line(line: &str) -> bool {
+    line.trim_start().starts_with(VERDICT_PREFIX)
 }
 
 pub const PASS_LINE: &str = "VERDICT: PASS";
@@ -48,6 +56,205 @@ pub fn parse(evidence: &str) -> Option<Verdict> {
         ERROR_LINE => Some(Verdict::Error),
         _ => None,
     }
+}
+
+macro_rules! check_word {
+    () => {
+        "CHECK"
+    };
+}
+
+/// The word that starts the verdict line of a requirement left to a check of the change request.
+pub const CHECK_WORD: &str = check_word!();
+
+/// The verdict line of a requirement left to a check of the change request, as the verifier
+/// writes it.
+pub const CHECK_FORMAT: &str = concat!(check_word!(), " `<name>`: <why>");
+
+/// The words that start the verdict line of a requirement only a merge can show.
+pub const AFTER_MERGE_WORDS: &str = "AFTER MERGE";
+
+/// The heading a verification puts its unproven Should and Could requirements under.
+pub const NOT_PROVEN_HEADING: &str = "Not proven (Should, Could)";
+
+/// How a verification judged one requirement, from the first line of its section that starts
+/// with a verdict, except that a section that mentions `CHECK` is never a plain PASS (see
+/// `section_verdict`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequirementVerdict {
+    Pass,
+    Fail,
+    Inconclusive,
+    /// Left to the named checks of the change request, one per CHECK line, each of which `ship`
+    /// waits on.
+    Check(Vec<String>),
+    /// Only the merge, or what happens after it, can show it.
+    AfterMerge,
+    /// The section mentions `CHECK` on a line that is not a CHECK line naming one check in
+    /// backticks (a PASS line or the heading included), or has a CHECK line but its first verdict
+    /// is FAIL, INCONCLUSIVE or AFTER MERGE, so `ship` could not wait on that check.
+    /// Unmet, and a passing verification with one, whether a Must, Should or Could, is refused,
+    /// so a slip in the format does not let the unit merge without waiting.
+    Unreadable,
+}
+
+impl RequirementVerdict {
+    /// Whether it leaves the requirement unmet, so the verification counts it as a finding.
+    pub fn unmet(&self) -> bool {
+        match self {
+            RequirementVerdict::Fail
+            | RequirementVerdict::Inconclusive
+            | RequirementVerdict::AfterMerge
+            | RequirementVerdict::Unreadable => true,
+            RequirementVerdict::Pass | RequirementVerdict::Check(_) => false,
+        }
+    }
+}
+
+/// One requirement section (`### R<n>`) of a verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Requirement {
+    /// The section's text, trimmed, without any `VERDICT: ` line.
+    pub section: String,
+    pub verdict: Option<RequirementVerdict>,
+    /// Whether it is under the `Not proven (Should, Could)` heading, so a Should or Could.
+    pub should_or_could: bool,
+}
+
+impl Requirement {
+    /// The verdict of the first line of the section, after its heading, that gives one, before
+    /// any CHECK line can make the section unreadable.
+    pub fn first_verdict(&self) -> Option<RequirementVerdict> {
+        self.section.lines().skip(1).find_map(requirement_verdict)
+    }
+}
+
+/// The requirement sections of a verification, in order. A `### ` heading starts one; any
+/// heading above that level ends it, so `## Workarounds` is not part of one.
+pub fn requirements(text: &str) -> Vec<Requirement> {
+    let mut found: Vec<(Vec<&str>, bool)> = Vec::new();
+    let mut inside = false;
+    // The level of the `Not proven (Should, Could)` heading while inside it.
+    let mut not_proven: Option<usize> = None;
+    // Inside a ``` fence, where a `#` line is a shell comment or a shebang, not a heading.
+    let mut fenced = false;
+    for line in text.lines() {
+        if is_verdict_line(line) {
+            continue;
+        }
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        } else if !fenced && line.starts_with('#') {
+            let level = line.chars().take_while(|c| *c == '#').count();
+            if not_proven.is_some_and(|l| level <= l) {
+                not_proven = None;
+            }
+            if line.contains(NOT_PROVEN_HEADING) {
+                not_proven = Some(level);
+                inside = false;
+            } else if level == 3 {
+                found.push((Vec::new(), not_proven.is_some()));
+                inside = true;
+            } else if level < 3 {
+                inside = false;
+            }
+        }
+        if let Some((lines, _)) = found.last_mut().filter(|_| inside) {
+            lines.push(line);
+        }
+    }
+    found
+        .into_iter()
+        .map(|(lines, should_or_could)| Requirement {
+            verdict: section_verdict(&lines),
+            section: lines.join("\n").trim().to_string(),
+            should_or_could,
+        })
+        .collect()
+}
+
+/// The verdict of a section, its heading first: its first verdict line's, except that a section
+/// whose first verdict line is PASS or CHECK, and that has a CHECK line, is left to every check
+/// its CHECK lines name, each of which `ship` waits on. Every line that mentions `CHECK`, the
+/// heading and PASS lines included, must be a CHECK line (see `check_line`), and a section that
+/// mentions `CHECK` must have PASS or CHECK as its first verdict, or the section is unreadable,
+/// so no check a verifier names is dropped, even under an INCONCLUSIVE Should or Could.
+fn section_verdict(lines: &[&str]) -> Option<RequirementVerdict> {
+    let verdicts: Vec<(usize, RequirementVerdict)> = lines
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter_map(|(i, l)| requirement_verdict(l).map(|v| (i, v)))
+        .collect();
+    let mut checks: Vec<String> = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if !mentions_check(line) {
+            continue;
+        }
+        match verdicts.iter().find(|(at, _)| *at == i) {
+            Some((_, RequirementVerdict::Check(names))) => {
+                for name in names {
+                    if !checks.contains(name) {
+                        checks.push(name.clone());
+                    }
+                }
+            }
+            Some(_) | None => return Some(RequirementVerdict::Unreadable),
+        }
+    }
+    match verdicts.first() {
+        None => None,
+        Some((_, first)) if checks.is_empty() => Some(first.clone()),
+        Some((_, RequirementVerdict::Pass | RequirementVerdict::Check(_))) => {
+            Some(RequirementVerdict::Check(checks))
+        }
+        Some(_) => Some(RequirementVerdict::Unreadable),
+    }
+}
+
+/// Whether `line` has the word `CHECK` anywhere in it, as a whole word.
+fn mentions_check(line: &str) -> bool {
+    line.split(|c: char| !c.is_alphanumeric())
+        .any(|word| word == CHECK_WORD)
+}
+
+/// The verdict a line of a requirement section gives, however it is bulleted or bolded.
+fn requirement_verdict(line: &str) -> Option<RequirementVerdict> {
+    let unbulleted = line.trim_start_matches(|c: char| c.is_whitespace() || "-*+".contains(c));
+    if let Some(rest) = unbulleted
+        .strip_prefix(CHECK_WORD)
+        .filter(|r| !r.starts_with(|c: char| c.is_alphanumeric()))
+    {
+        return Some(
+            check_line(rest).map_or(RequirementVerdict::Unreadable, |name| {
+                RequirementVerdict::Check(vec![name.to_string()])
+            }),
+        );
+    }
+    let line = line.trim_start_matches(|c: char| c.is_whitespace() || "-*`".contains(c));
+    [
+        ("PASS", RequirementVerdict::Pass),
+        ("FAIL", RequirementVerdict::Fail),
+        ("INCONCLUSIVE", RequirementVerdict::Inconclusive),
+        (AFTER_MERGE_WORDS, RequirementVerdict::AfterMerge),
+    ]
+    .into_iter()
+    .find_map(|(word, verdict)| line.starts_with(word).then_some(verdict))
+}
+
+/// The one check a CHECK line names, from what follows the word `CHECK`: an optional `**`, a
+/// space, the name in backticks, then `:` and the reason, or the end of the line. Only the first
+/// backticked span is the name, so the reason may have code in backticks. None for anything
+/// else, such as no name, an empty one, or a second name after the first.
+fn check_line(rest: &str) -> Option<&str> {
+    let rest = rest.strip_prefix("**").unwrap_or(rest);
+    let (name, after) = rest
+        .strip_prefix(' ')?
+        .trim_start()
+        .strip_prefix('`')?
+        .split_once('`')?;
+    let name = name.trim();
+    (!name.is_empty() && (after.trim().is_empty() || after.starts_with(':'))).then_some(name)
 }
 
 /// The evidence the unit has so far, if it ends in `verdict`.
@@ -76,6 +283,186 @@ mod tests {
             assert_eq!(v.word(), word);
             assert_eq!(parse(&format!("VERDICT: {word}")), Some(v));
         }
+    }
+
+    fn verdicts(text: &str) -> Vec<Option<RequirementVerdict>> {
+        requirements(text).into_iter().map(|r| r.verdict).collect()
+    }
+
+    #[test]
+    fn each_requirement_takes_the_first_line_that_gives_a_verdict() {
+        let text = "### R1\nran it\n- **PASS**: saw it\nFAIL was the old output\n\n\
+                    ### R2\nFAIL: wrong\n### R3\n`INCONCLUSIVE`: staging\n\n\
+                    ### R4\nCHECK `release / build`: forge only\n\n\
+                    ### R5\n**AFTER MERGE**: the release. Follow-up: read it\n\n\
+                    ### R6\nnotes, no verdict\n";
+        assert_eq!(
+            verdicts(text),
+            [
+                Some(RequirementVerdict::Pass),
+                Some(RequirementVerdict::Fail),
+                Some(RequirementVerdict::Inconclusive),
+                Some(RequirementVerdict::Check(vec![
+                    "release / build".to_string()
+                ])),
+                Some(RequirementVerdict::AfterMerge),
+                None,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_word_that_only_starts_with_check_is_no_verdict() {
+        assert_eq!(verdicts("### R1\nCHECKED by hand in `ci`\n"), [None]);
+    }
+
+    #[test]
+    fn a_section_that_mentions_check_is_read_by_the_check_line_grammar() {
+        let check = |names: &[&str]| {
+            Some(RequirementVerdict::Check(
+                names.iter().map(|n| n.to_string()).collect(),
+            ))
+        };
+        let unreadable = Some(RequirementVerdict::Unreadable);
+        let cases = [
+            // Well formed: optional list markers and bold, CHECK, one name, then `:` or the end.
+            ("### R1\nCHECK `ci`: forge only", check(&["ci"])),
+            ("### R1\nCHECK `release / build`", check(&["release / build"])),
+            ("### R1\nCHECK `ci`:", check(&["ci"])),
+            ("### R1\n- CHECK `ci`: forge only", check(&["ci"])),
+            ("### R1\n* CHECK `ci`: forge only", check(&["ci"])),
+            ("### R1\n+ CHECK `ci`: forge only", check(&["ci"])),
+            (
+                "### R1\n- **CHECK** `ci`: runs `scripts/check.sh`",
+                check(&["ci"]),
+            ),
+            ("### R1\nCHECK `ci`: the CHECK job", check(&["ci"])),
+            (
+                "### R1\n- PASS locally: script ran\n- CHECK `ci`: forge only",
+                check(&["ci"]),
+            ),
+            (
+                "### R1\n```\nPASS  tests/x.test.js\n```\nCHECK `e2e`: forge only",
+                check(&["e2e"]),
+            ),
+            (
+                "### R1\n- CHECK `lint`: forge only\n- CHECK `e2e`: forge only",
+                check(&["lint", "e2e"]),
+            ),
+            (
+                "### R1\n- PASS locally\n- CHECK `lint`: a\n- CHECK `e2e`: b\n- CHECK `lint`: again",
+                check(&["lint", "e2e"]),
+            ),
+            // No name, or not exactly one name in backticks.
+            ("### R1\nCHECK: the forge", unreadable.clone()),
+            ("### R1\nCHECK ci: forge only", unreadable.clone()),
+            ("### R1\nCHECK ``: empty", unreadable.clone()),
+            ("### R1\nCHECK `ci: unclosed", unreadable.clone()),
+            ("### R1\nCHECK`ci`: no space", unreadable.clone()),
+            ("### R1\nCHECK `lint`, `e2e`: x", unreadable.clone()),
+            ("### R1\nCHECK `lint` and `e2e`: x", unreadable.clone()),
+            ("### R1\nCHECK `lint`/`e2e`: x", unreadable.clone()),
+            ("### R1\nCHECK `ci`. forge only", unreadable.clone()),
+            ("### R1\n**CHECK `ci`**: forge only", unreadable.clone()),
+            ("### R1\n`CHECK` `ci`: forge only", unreadable.clone()),
+            // CHECK off the start of the line: a number, a label, a quote, a heading.
+            ("### R1\n1. CHECK `ci`: forge only", unreadable.clone()),
+            ("### R1\nVerdict: CHECK `ci`", unreadable.clone()),
+            ("### R1\n> CHECK `ci`: forge only", unreadable.clone()),
+            ("### R1: CHECK `ci`\nforge only", unreadable.clone()),
+            ("### R1: CHECK `ci`\nPASS: ran it", unreadable.clone()),
+            // Any other line that mentions CHECK, a PASS line included.
+            ("### R1\nPASS: the `CHECK` job ran", unreadable.clone()),
+            (
+                "### R1\nCHECK `ci`: forge only\nPASS locally: the `CHECK` job's script ran",
+                unreadable.clone(),
+            ),
+            (
+                "### R1\nPASS locally: script ran\n1. CHECK `ci`: forge only",
+                unreadable.clone(),
+            ),
+            ("### R1\nPASS locally\nCHECK ci: forge only", unreadable.clone()),
+            (
+                "### R1\nCHECK `lint`: forge only\n1. CHECK `e2e`: forge only",
+                unreadable.clone(),
+            ),
+            (
+                "### R1\nCHECK `lint`: forge only\nCHECK e2e: forge only",
+                unreadable.clone(),
+            ),
+            (
+                "### R1\nCHECK `lint`: forge only\nCHECK `e2e`, `ci`: forge only",
+                unreadable.clone(),
+            ),
+            // CHECK in a section whose first verdict line is not PASS or CHECK.
+            ("### R1\nINCONCLUSIVE: CHECK e2e would show it", unreadable.clone()),
+            (
+                "### R1\nINCONCLUSIVE: no runner here\nCHECK `e2e`: only the forge runs it",
+                unreadable.clone(),
+            ),
+            ("### R1\nFAIL: wrong\nCHECK `e2e`: forge only", unreadable.clone()),
+            (
+                "### R1\nAFTER MERGE: the release\nCHECK `e2e`: forge only",
+                unreadable.clone(),
+            ),
+        ];
+        for (section, expected) in cases {
+            assert_eq!(verdicts(section), [expected], "{section}");
+        }
+        assert!(RequirementVerdict::Unreadable.unmet());
+    }
+
+    #[test]
+    fn a_hash_line_in_a_code_fence_does_not_end_the_requirement() {
+        let text =
+            "### R1\n```sh\n#!/bin/sh\n# run the job script locally\nscripts/check.sh\n```\n\
+                    PASS locally\nCHECK `ci`: forge only\n### R2\nPASS: ran it\n";
+        assert_eq!(
+            requirements(text),
+            [
+                Requirement {
+                    section: "### R1\n```sh\n#!/bin/sh\n# run the job script locally\n\
+                              scripts/check.sh\n```\nPASS locally\nCHECK `ci`: forge only"
+                        .to_string(),
+                    verdict: Some(RequirementVerdict::Check(vec!["ci".to_string()])),
+                    should_or_could: false,
+                },
+                Requirement {
+                    section: "### R2\nPASS: ran it".to_string(),
+                    verdict: Some(RequirementVerdict::Pass),
+                    should_or_could: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_requirement_under_the_not_proven_heading_is_a_should_or_could() {
+        let text = "intro\n### R1\nINCONCLUSIVE: a\n\n## Not proven (Should, Could)\n\n\
+                    ### R2\nINCONCLUSIVE: b\n\n## Workarounds\nNone\nVERDICT: INCONCLUSIVE\n";
+        assert_eq!(
+            requirements(text),
+            [
+                Requirement {
+                    section: "### R1\nINCONCLUSIVE: a".to_string(),
+                    verdict: Some(RequirementVerdict::Inconclusive),
+                    should_or_could: false,
+                },
+                Requirement {
+                    section: "### R2\nINCONCLUSIVE: b".to_string(),
+                    verdict: Some(RequirementVerdict::Inconclusive),
+                    should_or_could: true,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_verdict_line_is_not_part_of_the_last_requirement() {
+        assert_eq!(
+            requirements("### R1\nPASS\nVERDICT: PASS\n")[0].section,
+            "### R1\nPASS"
+        );
     }
 
     #[test]

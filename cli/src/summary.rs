@@ -262,7 +262,7 @@ mod tests {
         let failed = |e: &str| Run::Failed(e.to_string());
         assert_eq!(
             find(&[status::STUCK], Some(&stuck_move), &failed("x")),
-            Outcome::Stuck("verification could not prove every requirement, twice".into())
+            Outcome::Stuck("verification could not prove every requirement, twice, or found one only a merge can show".into())
         );
         assert_eq!(
             find(&[status::STUCK], None, &failed("the harness died")),

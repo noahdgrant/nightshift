@@ -1,8 +1,8 @@
 //! The findings in the evidence `verify` and `review` keep. `ns status` reads them back, and the
 //! review state marks each finding with what its verifiers said and removes the ones they did not
 //! confirm from what the build and the next review are told. A verification's finding is a
-//! requirement section (`### R<n>`) that is FAIL or INCONCLUSIVE; a review's is as [`spans`] reads
-//! it. A review keeps a section per session, headed `# Review session: <name>`.
+//! requirement section (`### R<n>`) that is FAIL, INCONCLUSIVE or AFTER MERGE; a review's is as
+//! [`spans`] reads it. A review keeps a section per session, headed `# Review session: <name>`.
 
 /// What a review session found: its name, the text of each finding that stands and of each one its
 /// verifiers did not confirm.
@@ -67,34 +67,14 @@ pub fn still_open(text: &str) -> bool {
     text.lines().any(|line| bold(line, STILL_OPEN))
 }
 
-/// The text of each requirement section of a verification that is FAIL or INCONCLUSIVE.
+/// The text of each requirement section of a verification that is FAIL, INCONCLUSIVE or AFTER
+/// MERGE.
 pub fn verification(text: &str) -> Vec<String> {
-    let mut sections: Vec<Vec<&str>> = Vec::new();
-    let mut inside = false;
-    for line in text.lines() {
-        if line.starts_with("### ") {
-            sections.push(Vec::new());
-            inside = true;
-        } else if line.starts_with("# ") || line.starts_with("## ") {
-            // A heading above a requirement's ends it, so `## Workarounds` is not part of one.
-            inside = false;
-        }
-        if let Some(section) = sections.last_mut().filter(|_| inside) {
-            section.push(line);
-        }
-    }
-    sections
-        .iter()
-        .filter(|s| s.iter().skip(1).any(|l| unmet(l)))
-        .map(|s| s.join("\n").trim().to_string())
+    super::verdict::requirements(text)
+        .into_iter()
+        .filter(|r| r.verdict.as_ref().is_some_and(|v| v.unmet()))
+        .map(|r| r.section)
         .collect()
-}
-
-/// Whether a line gives a requirement's verdict as FAIL or INCONCLUSIVE, however it is bulleted
-/// or bolded.
-fn unmet(line: &str) -> bool {
-    let line = line.trim_start_matches(|c: char| c.is_whitespace() || "-*`".contains(c));
-    line.starts_with("FAIL") || line.starts_with("INCONCLUSIVE")
 }
 
 /// What each session of a review found, in the order the review keeps them.
@@ -289,6 +269,17 @@ mod tests {
             vec![
                 "### R2\nFAIL: wrong output".to_string(),
                 "### R3\n- **INCONCLUSIVE**: needs staging".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_requirement_only_a_merge_can_show_is_a_finding_and_one_left_to_a_check_is_not() {
+        let text = "### R1\nCHECK `ci`: runs on the forge\n\n### R2\n**AFTER MERGE**: the first release. Follow-up: read its notes\n\n## Workarounds\nNone\nVERDICT: INCONCLUSIVE\n";
+        assert_eq!(
+            verification(text),
+            vec![
+                "### R2\n**AFTER MERGE**: the first release. Follow-up: read its notes".to_string()
             ]
         );
     }

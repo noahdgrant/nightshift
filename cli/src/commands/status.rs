@@ -113,7 +113,7 @@ fn unit_describe(
             let mut described = json!({ "url": cr.url, "state": state });
             if checks == ChecksRead::Read && cr.state == ChangeState::Open {
                 described["checks"] = match forge.change_request_checks_get(root, cr.number)? {
-                    Checks::Passed => json!({ "state": "passing" }),
+                    Checks::Passed(_) => json!({ "state": "passing" }),
                     Checks::Failed(names) | Checks::Infra(names) => {
                         json!({ "state": "failing", "failing": names })
                     }
