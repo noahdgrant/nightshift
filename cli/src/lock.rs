@@ -12,7 +12,7 @@ use anyhow::{bail, Context, Result};
 
 /// Held for as long as it lives.
 pub struct Lock {
-    _file: File,
+    file: File,
     path: PathBuf,
 }
 
@@ -20,6 +20,9 @@ impl Drop for Lock {
     fn drop(&mut self) {
         // Removed while still locked, so no one can take it between the two.
         let _ = std::fs::remove_file(&self.path);
+        // Let go explicitly: a process another thread is starting may hold a copy of the
+        // descriptor until it execs, and the lock lasts until every copy is closed.
+        let _ = self.file.unlock();
     }
 }
 
@@ -60,17 +63,25 @@ pub struct Holder {
 /// system's lock decides, never the pid in the file.
 pub fn lock_holder(dir: &Path, name: &str) -> Option<Holder> {
     let path = dir.join(name);
-    let file = File::open(&path).ok()?;
+    holder_probe(File::open(&path).ok()?, &path)
+}
+
+/// Who holds the lock on `file`, opened from `path`, as `lock_holder` says.
+fn holder_probe(file: File, path: &Path) -> Option<Holder> {
     match file.try_lock_shared() {
-        // Nobody holds it. The shared lock lasts only until `file` drops, which `lock_take`
-        // steps past with a few short tries.
-        Ok(()) => None,
+        // Nobody holds it. Let go at once, not when `file` drops: a process another thread is
+        // starting may hold a copy of the descriptor until it execs, and the shared lock lasts
+        // until every copy is closed. `lock_take` steps past the instant it is held.
+        Ok(()) => {
+            let _ = file.unlock();
+            None
+        }
         Err(TryLockError::WouldBlock) => {
             // The holder writes its record just after it locks; give it a moment. A plain loop, not
             // `retry::retry`: this is a local read of an instant's gap, and that helper prints each
             // wait and doubles it, which would make a probe slow and noisy.
             for _ in 0..20 {
-                if let Some(holder) = std::fs::read_to_string(&path)
+                if let Some(holder) = std::fs::read_to_string(path)
                     .ok()
                     .and_then(|text| holder_parse(&text))
                 {
@@ -144,7 +155,7 @@ fn lock_open(dir: &Path, name: &str, busy: Option<&str>) -> Result<Lock> {
             .is_ok_and(|m| m.ino() == file.metadata().map_or(0, |f| f.ino()));
         if same {
             holder_write(&file).with_context(|| format!("cannot write {}", path.display()))?;
-            return Ok(Lock { _file: file, path });
+            return Ok(Lock { file, path });
         }
     }
 }
@@ -276,8 +287,33 @@ mod tests {
             lock_take(&dir, "x.lock", "busy").map(|_| ())
         });
         wait.recv().unwrap();
-        drop(probe);
+        probe.unlock().unwrap();
         taker.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_dropped_lock_is_free_while_a_copy_of_its_descriptor_lives() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lock = lock_take(tmp.path(), "x.lock", "busy").unwrap();
+        // A clone shares the lock, as a copy a forked child inherits does.
+        let copy = lock.file.try_clone().unwrap();
+        // Opened before the drop removes the file, so it names the file the lock was on.
+        let other = File::open(tmp.path().join("x.lock")).unwrap();
+        drop(lock);
+        other.try_lock().unwrap();
+        drop(copy);
+    }
+
+    #[test]
+    fn a_probe_lets_go_while_a_copy_of_its_descriptor_lives() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("x.lock");
+        std::fs::write(&path, "").unwrap();
+        let probe = File::open(&path).unwrap();
+        let copy = probe.try_clone().unwrap();
+        assert_eq!(holder_probe(probe, &path), None);
+        File::open(&path).unwrap().try_lock().unwrap();
+        drop(copy);
     }
 
     #[test]

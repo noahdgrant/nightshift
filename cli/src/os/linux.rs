@@ -396,7 +396,6 @@ mod tests {
 
     #[test]
     fn a_process_that_finishes_gives_its_output() {
-        let _spawn = crate::testutil::spawning();
         let done = Linux
             .process_run(sh("cat; exit 3"), b"hi", Duration::from_secs(30))
             .unwrap();
@@ -406,7 +405,6 @@ mod tests {
 
     #[test]
     fn a_line_reaches_the_callback_before_the_child_exits() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let marker = tmp.path().join("child-went-on");
         let script = format!(
@@ -437,7 +435,6 @@ mod tests {
 
     #[test]
     fn a_silent_child_gets_a_tick_each_interval_until_it_ends() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let go = tmp.path().join("go");
         // The child ends when the callback has seen two ticks, so the test waits on that event and
@@ -467,7 +464,6 @@ mod tests {
 
     #[test]
     fn a_process_out_of_time_is_killed_with_what_it_started() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let marker = tmp.path().join("grandchild-lived");
         // The grandchild would write the marker after the kill, if it survived.
@@ -482,7 +478,6 @@ mod tests {
 
     #[test]
     fn a_callback_that_panics_does_not_leave_the_child_running() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let marker = tmp.path().join("child-lived");
         let script = format!("echo hi; sleep 1; touch {}", marker.display());
