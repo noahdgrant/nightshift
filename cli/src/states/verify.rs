@@ -11,8 +11,10 @@ use crate::skill;
 use crate::state::{Outcome, State};
 
 /// Has the harness check the build against the unit's description by running it. See
-/// [`check::run`] for how it ends. Every verification is kept as `verify-<n>.md`, and one after a
-/// failing or inconclusive verification is shown that one. A verification that is inconclusive
+/// [`check::run`] for how it ends. Every verification is kept as `verify-<n>.md`, and each one after
+/// the first is shown the last one with a verdict, whatever it was, under the commit it judged, so
+/// a verification after any rework can carry forward a PASS the rework did not touch. A
+/// verification that is inconclusive
 /// right after an inconclusive one leaves the unit unprovable, so it is stuck, and so does one
 /// that is inconclusive because a Must requirement can only be shown after the merge, which no
 /// second verification could change.
@@ -29,12 +31,16 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let skill = skill::load(skill::VERIFY)?;
     let verifications = Rounds::new(&dir, &id, "verify");
     let previous = verifications.last_unmet();
+    let earlier = verifications
+        .last()
+        .filter(|text| verdict::parse(text).is_some());
+    let judged = ctx.vcs.workspace_head_find(&dir)?;
     let outcome = check::run(
         ctx,
         State::Verify,
         Place::Verify,
         true,
-        prompt(&skill, &unit.title, &unit.body, &build, previous.as_deref()),
+        prompt(&skill, &unit.title, &unit.body, &build, earlier.as_deref()),
     )?;
     let mut outcome = outcome;
     let mut text = artifact::read(&dir, &id, "evidence.md")?;
@@ -43,7 +49,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         artifact::write(&dir, &id, "evidence.md", &text)?;
         outcome = Outcome::Fail;
     }
-    let kept = verifications.keep(&text)?;
+    let kept = verifications.keep(&judged_named(&judged, &text))?;
     let stop = stops(previous.as_deref(), &text);
     Ok(Done {
         outcome: match outcome {
@@ -56,6 +62,12 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             &kept,
         ),
     })
+}
+
+/// The evidence kept as `verify-<n>.md`: the evidence under a first line naming the commit it
+/// judged, so the next verification can diff against it to see what the rework touched.
+fn judged_named(commit: &str, text: &str) -> String {
+    format!("Judged commit: {commit}\n\n{text}")
 }
 
 /// Whether an inconclusive verification sticks the unit now rather than running `verify` again:

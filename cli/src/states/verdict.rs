@@ -466,6 +466,16 @@ mod tests {
     }
 
     #[test]
+    fn a_pass_carried_forward_counts_as_a_pass_under_the_judged_commit() {
+        let text = "Judged commit: 0123abc\n\n### R1\nPASS (carried forward from the verification of 89ef012): `cargo test e2e`. The diff touches only `README.md`.\nVERDICT: PASS\n";
+        assert_eq!(
+            requirements(text)[0].verdict,
+            Some(RequirementVerdict::Pass)
+        );
+        assert_eq!(parse(text), Some(Verdict::Pass));
+    }
+
+    #[test]
     fn only_the_last_line_counts() {
         assert_eq!(parse("a\nVERDICT: PASS\n\n"), Some(Verdict::Pass));
         assert_eq!(

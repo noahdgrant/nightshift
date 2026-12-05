@@ -20,9 +20,13 @@ Done when every requirement has an ID and names the observable end state that wo
 
 ## 2. Re-run what failed before
 
-When you are given "Findings from the previous verification", that verification failed and the unit was reworked. First re-run each requirement that was FAIL or INCONCLUSIVE in it, and say its new verdict with the command and the excerpt. Then check the rest as below. An earlier PASS is not carried forward: every requirement is proven again on the current build.
+When you are given "Findings from the previous verification", the unit was reworked since that verification, after it failed or after a later step such as review sent the unit back. First re-run each requirement that was FAIL or INCONCLUSIVE in it, and say its new verdict with the command and the excerpt. Then check the rest as below.
 
-Done when each earlier FAIL and INCONCLUSIVE has a new verdict.
+An earlier PASS may be carried forward instead of proven again. `ns` writes the commit each verification judged on the first line of its evidence, `Judged commit: <sha>`. List what the rework changed with `git diff --name-only --no-renames <sha> HEAD`, which counts a rebase onto a moved base as part of the diff and lists both the old and the new path of a renamed or moved file. Carry a PASS forward only when you can tell which files its proof read and the diff touches none of the files its proof read. A proof reads every file its command builds, runs or loads: a test reads its test files, the code they build and the scripts and configuration they run. When the repository lists the files each check reads, use that list. Write the requirement's line as `PASS (carried forward from the verification of <sha>): <command>. <why the diff cannot affect it>`, naming the files the diff touched and why the proof does not read them.
+
+Doubt means re-prove: when you cannot tell which files a proof read, or the diff touches any of them, prove the requirement again on the current build.
+
+Done when each earlier FAIL and INCONCLUSIVE has a new verdict, and each earlier PASS is proven again or carried forward with its reason.
 
 ## 3. Drive each requirement
 
