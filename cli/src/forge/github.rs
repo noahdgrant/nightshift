@@ -8,8 +8,8 @@ use anyhow::{bail, Context, Result};
 use serde_json::Value;
 
 use super::{
-    BranchProtection, BranchRules, ChangeRequest, ChangeState, Checks, Comment, Forge, Label,
-    Rerun, Unit,
+    BranchProtection, BranchRules, ChangeRequest, ChangeRequestAction, ChangeRequestName,
+    ChangeRequestVerb, ChangeState, Checks, Comment, Forge, HeadAndLabels, Label, Rerun, Unit,
 };
 use crate::{config, retry};
 
@@ -474,6 +474,29 @@ impl Forge for GitHub {
         }
     }
 
+    fn change_request_action_read(&self, words: &[String]) -> Option<ChangeRequestAction> {
+        action_read(words)
+    }
+
+    fn change_request_find(&self, dir: &Path, name: &ChangeRequestName) -> Result<HeadAndLabels> {
+        let mut args = vec!["pr", "view"];
+        if let ChangeRequestName::Given(name) = name {
+            args.push(name);
+        }
+        args.extend(["--json", "headRefName,labels"]);
+        let json = self.gh(dir, &args)?;
+        let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
+        Ok(HeadAndLabels {
+            branch: text(&v["headRefName"]),
+            labels: v["labels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|l| text(&l["name"]))
+                .collect(),
+        })
+    }
+
     fn change_request_get(&self, repo: &Path, branch: &str) -> Result<Option<ChangeRequest>> {
         let json = self.gh(
             repo,
@@ -705,6 +728,46 @@ fn kind(c: &Value) -> Kind {
     }
 }
 
+/// The options of `gh pr close` and `gh pr merge` that take the next word as their value.
+const PR_VALUED: [&str; 13] = [
+    "-c",
+    "--comment",
+    "-b",
+    "--body",
+    "-F",
+    "--body-file",
+    "-t",
+    "--subject",
+    "-A",
+    "--author-email",
+    "--match-head-commit",
+    "-R",
+    "--repo",
+];
+
+/// `gh pr close` or `gh pr merge` read from its words, with the change request it names.
+fn action_read(words: &[String]) -> Option<ChangeRequestAction> {
+    let mut rest = words.iter();
+    if rest.next()? != "gh" || rest.next()? != "pr" {
+        return None;
+    }
+    let verb = match rest.next()?.as_str() {
+        "close" => ChangeRequestVerb::Close,
+        "merge" => ChangeRequestVerb::Merge,
+        _ => return None,
+    };
+    let mut name = ChangeRequestName::CurrentBranch;
+    while let Some(word) = rest.next() {
+        if PR_VALUED.contains(&word.as_str()) {
+            rest.next();
+        } else if !word.starts_with('-') {
+            name = ChangeRequestName::Given(word.clone());
+            break;
+        }
+    }
+    Some(ChangeRequestAction { verb, name })
+}
+
 fn unit_from(v: &Value) -> Result<Unit> {
     Ok(Unit {
         number: v["number"].as_u64().context("unit has no number")?,
@@ -738,6 +801,42 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    fn words(script: &str) -> Vec<String> {
+        script.split(' ').map(String::from).collect()
+    }
+
+    #[test]
+    fn a_close_or_merge_is_read_with_the_change_request_it_names() {
+        let given = |name: &str| ChangeRequestName::Given(name.into());
+        for (script, verb, name) in [
+            ("gh pr close 34", ChangeRequestVerb::Close, given("34")),
+            (
+                "gh pr close -c done --repo o/r ns/12",
+                ChangeRequestVerb::Close,
+                given("ns/12"),
+            ),
+            (
+                "gh pr merge --squash -t title https://github.com/o/r/pull/34",
+                ChangeRequestVerb::Merge,
+                given("https://github.com/o/r/pull/34"),
+            ),
+            (
+                "gh pr merge --squash",
+                ChangeRequestVerb::Merge,
+                ChangeRequestName::CurrentBranch,
+            ),
+        ] {
+            assert_eq!(
+                action_read(&words(script)),
+                Some(ChangeRequestAction { verb, name }),
+                "{script}"
+            );
+        }
+        for script in ["gh pr view 34", "gh issue close 34", "git merge 34", "gh"] {
+            assert_eq!(action_read(&words(script)), None, "{script}");
+        }
+    }
 
     /// A stand-in for `gh` that prints `stdout` whatever it is asked.
     fn fake(dir: &Path, stdout: &str) -> GitHub {

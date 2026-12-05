@@ -12,7 +12,7 @@ use serde_json::json;
 use crate::commands::init::{CLOSES_UNIT_CHECK, CLOSES_UNIT_PATH};
 use crate::forge::Forge;
 use crate::os::{self, Os, RunnerState};
-use crate::{checks, config, forge, harness, labels, manifest, skill, status, vcs};
+use crate::{checks, config, forge, harness, labels, manifest, skill, status, supervise, vcs};
 
 #[derive(ClapArgs)]
 pub struct Args {}
@@ -53,6 +53,7 @@ pub fn run(_args: Args) -> Result<()> {
         protection(&root, forge.as_ref()),
         workflow(&root),
         standards(&root),
+        hooks(&root),
         runner(&root),
         notify(),
         tools(&root),
@@ -399,6 +400,53 @@ fn workflow(root: &Path) -> Check {
         )
     } else {
         pass("workflow", PATH)
+    }
+}
+
+/// The settings of each harness must hold exactly this version's hooks for a session that
+/// supervises `ns`, or none when `[supervise] hooks` turns them off.
+fn hooks(root: &Path) -> Check {
+    const FIX: &str = "run `ns sync`, then commit the settings it changes";
+    // The harness check already fails on harnesses it cannot read.
+    let Ok(kinds) = manifest::harness_read(root) else {
+        return pass("hooks", "not checked: the harnesses cannot be read");
+    };
+    let wanted = match supervise::hooks_wanted(root) {
+        Ok(wanted) => wanted,
+        Err(e) => return fail("hooks", format!("{e:#}")),
+    };
+    let mut stale = Vec::new();
+    for kind in &kinds {
+        match harness::of(*kind).hooks_current(root, wanted, supervise::OWNED) {
+            Ok(true) => {}
+            Ok(false) => stale.push(kind.name()),
+            Err(e) => return fail("hooks", format!("{e:#}")),
+        }
+    }
+    let names = |kinds: &[&str]| kinds.join(", ");
+    match (stale.is_empty(), wanted.is_empty()) {
+        (true, true) => pass("hooks", "turned off"),
+        (true, false) => pass(
+            "hooks",
+            format!(
+                "{}: installed",
+                names(&kinds.iter().map(|k| k.name()).collect::<Vec<_>>())
+            ),
+        ),
+        (false, true) => fail(
+            "hooks",
+            format!(
+                "the settings of {} still hold the hooks `[supervise] hooks` turns off; {FIX}",
+                names(&stale)
+            ),
+        ),
+        (false, false) => fail(
+            "hooks",
+            format!(
+                "the hooks of {} that hold a session supervising ns to ns-supervise are missing or differ from this version's; {FIX}",
+                names(&stale)
+            ),
+        ),
     }
 }
 

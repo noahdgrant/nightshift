@@ -41,6 +41,12 @@ pub trait Os {
     /// A command that runs `script` in the system's shell.
     fn shell_command(&self, script: &str) -> Command;
 
+    /// The simple commands of `script`, as the system's shell would split it, each as its words
+    /// with the quoting taken off. Text inside quotes stays one word, so a command named only in
+    /// an argument is not one of them. A redirection and its target are not words, and
+    /// substitutions are not read.
+    fn script_commands(&self, script: &str) -> Vec<Vec<String>>;
+
     /// The time of day by the clock on the wall.
     fn time_now(&self) -> DateTime<Local>;
 

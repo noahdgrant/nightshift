@@ -314,6 +314,33 @@ pub fn merge_queue_read(root: &Path) -> Result<bool> {
     })
 }
 
+/// Whether `ns init` and `ns sync` install the hooks that hold a session supervising `ns` to the
+/// rules of `ns-supervise`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuperviseHooks {
+    On,
+    Off,
+}
+
+/// `[supervise] hooks`, or on when the key is missing. A value that is not a boolean is an error.
+pub fn supervise_hooks_read(root: &Path) -> Result<SuperviseHooks> {
+    let document = document_read(root)?;
+    let Some(item) = document.get("supervise").and_then(|s| s.get("hooks")) else {
+        return Ok(SuperviseHooks::On);
+    };
+    let on = item.as_bool().with_context(|| {
+        format!(
+            "`supervise.hooks` in {} is not true or false",
+            file_find(root).display()
+        )
+    })?;
+    Ok(if on {
+        SuperviseHooks::On
+    } else {
+        SuperviseHooks::Off
+    })
+}
+
 /// How many times the base branch may move while one change request is merged, when the person
 /// gives no number.
 const MAX_BASE_MOVES_DEFAULT: u32 = 3;
@@ -901,6 +928,28 @@ mod tests {
                 "{text}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn the_supervise_hooks_are_on_unless_the_setting_turns_them_off() {
+        assert_eq!(
+            supervise_hooks_read(model_file("").path()).unwrap(),
+            SuperviseHooks::On
+        );
+        for (text, want) in [
+            ("[supervise]\nhooks = true\n", SuperviseHooks::On),
+            ("[supervise]\nhooks = false\n", SuperviseHooks::Off),
+        ] {
+            assert_eq!(
+                supervise_hooks_read(model_file(text).path()).unwrap(),
+                want,
+                "{text}"
+            );
+        }
+        let tmp = model_file("[supervise]\nhooks = \"no\"\n");
+        let err = supervise_hooks_read(tmp.path()).unwrap_err().to_string();
+        assert!(err.contains("`supervise.hooks`"), "{err}");
+        assert!(err.contains("is not true or false"), "{err}");
     }
 
     #[test]

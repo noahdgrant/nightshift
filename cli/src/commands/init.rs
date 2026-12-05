@@ -3,7 +3,7 @@ use clap::Args as ClapArgs;
 use serde_json::json;
 
 use crate::checks::COMMAND_FILE;
-use crate::{forge, harness, labels, manifest, skill, status, sync, vcs};
+use crate::{forge, harness, labels, manifest, skill, status, supervise, sync, vcs};
 
 /// The check that fails a change request which closes no unit.
 const CLOSES_UNIT: &str = include_str!("../../../.github/workflows/closes-unit.yml");
@@ -59,7 +59,8 @@ pub struct Args {
 
 /// Pins the repository to this `ns`: records its version in `.nightshift/nightshift.toml`, along
 /// with the harnesses the repository uses, writes their skills, and makes a session start with
-/// the skills up to date, and creates the labels the forge lacks. When the repository has neither
+/// the skills up to date and holds a session that supervises `ns` to the rules of `ns-supervise`
+/// (unless `[supervise] hooks` turns that off), and creates the labels the forge lacks. When the repository has neither
 /// `AGENTS.md` nor `CLAUDE.md`, writes both. Either way `AGENTS.md`, or `CLAUDE.md` when that is
 /// all there is, is given a pointer to the coding standards. The files it leaves to commit are the
 /// manifest, the hook, those files and the workflows that check a change request closes a unit and has a Conventional Commit title.
@@ -77,11 +78,18 @@ pub fn run(args: Args) -> Result<()> {
     let instruction_files = sync::instruction_files_write(&root)?;
     agents_point(&root)?;
     agent_pages_write(&root)?;
-    let mut hooks = Vec::new();
-    for kind in &pin.harness {
-        let wrote = harness::of(*kind).session_start_hook_install(&root, sync::HOOK)?;
-        hooks.push(json!({ "harness": kind.name(), "written": wrote }));
-    }
+    let synced_hooks = pin
+        .harness
+        .iter()
+        .map(|kind| harness::of(*kind).session_start_hook_install(&root, sync::HOOK))
+        .collect::<Result<Vec<_>>>()?;
+    // After the `ns sync` hook, so a session syncs before it is told where the units stand.
+    let supervised = supervise::install(&root, &pin.harness)?;
+    let hooks: Vec<_> = supervised
+        .iter()
+        .zip(synced_hooks)
+        .map(|(s, wrote)| json!({ "harness": s.harness.name(), "written": wrote || s.written }))
+        .collect();
     let mut workflows_written = 0;
     for (path, text) in WORKFLOWS {
         let workflow = root.join(path);

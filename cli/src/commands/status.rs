@@ -77,9 +77,9 @@ pub fn run(args: Args) -> Result<()> {
         println!("{detail}");
         return Ok(());
     }
-    let mut open = forge.unit_list(&root)?;
-    open.sort_by_key(auto::order);
     if args.attention {
+        let mut open = forge.unit_list(&root)?;
+        open.sort_by_key(auto::order);
         let mut items = Vec::new();
         for unit in &open {
             items.extend(attention_find(forge.as_ref(), &log, &root, unit)?);
@@ -102,22 +102,32 @@ pub fn run(args: Args) -> Result<()> {
         }
         return Ok(());
     }
-    let units = open
-        .iter()
+    println!("{}", json!({ "units": units_list(&root)? }));
+    Ok(())
+}
+
+/// Every open unit of the repository at `root`, in the order `ns auto` takes them, as `ns status`
+/// lists it.
+pub(crate) fn units_list(root: &std::path::Path) -> Result<Vec<Value>> {
+    let vcs = vcs::get();
+    let forge = forge::get();
+    let log = RunLog::open(vcs.as_ref(), root)?;
+    let queue = manifest::merge_queue_read(root)?;
+    let mut open = forge.unit_list(root)?;
+    open.sort_by_key(auto::order);
+    open.iter()
         .map(|unit| {
             unit_describe(
                 forge.as_ref(),
                 vcs.as_ref(),
                 &log,
-                &root,
+                root,
                 queue,
                 unit,
                 ChecksRead::Skip,
             )
         })
-        .collect::<Result<Vec<_>>>()?;
-    println!("{}", json!({ "units": units }));
-    Ok(())
+        .collect()
 }
 
 /// `text` with each control character written as its escape, so forge text (a title anyone who

@@ -87,6 +87,12 @@ pub trait Vcs {
     /// Publishes `branch` from the workspace at `path` to the remote.
     fn branch_push(&self, path: &Path, branch: &str) -> Result<()>;
 
+    /// The branches of the remote that `words`, one command of a shell script run in `dir`, would
+    /// write to when it is a push with the VCS's own command-line tool; `None` when it is not one.
+    /// A push that names no branch, or names only the current one by an alias, writes to the
+    /// branch `dir` is on.
+    fn push_branches_find(&self, dir: &Path, words: &[String]) -> Result<Option<Vec<String>>>;
+
     /// The commit the workspace's branch is at.
     fn workspace_head_find(&self, path: &Path) -> Result<String>;
 

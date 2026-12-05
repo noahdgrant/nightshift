@@ -8,6 +8,7 @@ mod eval;
 mod eval_replay;
 mod events;
 mod grades;
+mod hook;
 mod improve;
 mod init;
 pub mod log;

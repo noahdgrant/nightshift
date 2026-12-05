@@ -581,6 +581,19 @@ mod tests {
     }
 
     impl Forge for Ready {
+        fn change_request_action_read(
+            &self,
+            _: &[String],
+        ) -> Option<crate::forge::ChangeRequestAction> {
+            unreachable!()
+        }
+        fn change_request_find(
+            &self,
+            _: &Path,
+            _: &crate::forge::ChangeRequestName,
+        ) -> Result<crate::forge::HeadAndLabels> {
+            unreachable!()
+        }
         fn branch_protection_get(&self, _: &Path) -> Result<crate::forge::BranchProtection> {
             unreachable!()
         }
@@ -705,6 +718,9 @@ mod tests {
     struct Clock(Cell<DateTime<Local>>);
 
     impl Os for Clock {
+        fn script_commands(&self, _: &str) -> Vec<Vec<String>> {
+            unreachable!()
+        }
         fn process_stream(
             &self,
             _: Command,

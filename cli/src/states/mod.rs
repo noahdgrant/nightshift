@@ -286,6 +286,9 @@ mod tests {
     struct Clock(Rc<RefCell<Vec<Duration>>>);
 
     impl Os for Clock {
+        fn script_commands(&self, _: &str) -> Vec<Vec<String>> {
+            unreachable!()
+        }
         fn process_stream(
             &self,
             _: Command,
@@ -333,6 +336,28 @@ mod tests {
             unreachable!()
         }
         fn session_start_hook_install(&self, _: &std::path::Path, _: &str) -> Result<bool> {
+            unreachable!()
+        }
+        fn hooks_set(
+            &self,
+            _: &std::path::Path,
+            _: &[crate::harness::Hook],
+            _: &str,
+        ) -> anyhow::Result<bool> {
+            unreachable!()
+        }
+        fn hooks_current(
+            &self,
+            _: &std::path::Path,
+            _: &[crate::harness::Hook],
+            _: &str,
+        ) -> anyhow::Result<bool> {
+            unreachable!()
+        }
+        fn hook_shell_command_read(&self, _: &str) -> Option<crate::harness::ShellCommand> {
+            unreachable!()
+        }
+        fn hook_decision_write(&self, _: &crate::harness::Decision) -> String {
             unreachable!()
         }
         fn task_run(&self, task: &Task) -> Result<Reply> {

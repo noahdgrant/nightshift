@@ -81,6 +81,15 @@ pub trait Forge {
     /// The newest change request opened from `branch`, if there is one.
     fn change_request_get(&self, repo: &Path, branch: &str) -> Result<Option<ChangeRequest>>;
 
+    /// What `words`, one command of a shell script, does to a change request when it is the
+    /// forge's own command-line tool closing or merging one; `None` when it is not.
+    fn change_request_action_read(&self, words: &[String]) -> Option<ChangeRequestAction>;
+
+    /// The head branch and labels of the change request `name` stands for, as the forge's own
+    /// command-line tool reads it run in `dir`: [`ChangeRequestName`] says how. An error when
+    /// there is none or the forge cannot say.
+    fn change_request_find(&self, dir: &Path, name: &ChangeRequestName) -> Result<HeadAndLabels>;
+
     /// Opens a change request from `branch` for unit `unit`, linked to the unit so that merging
     /// it closes the unit on the forge. The change request carries `labels`.
     fn change_request_create(
@@ -287,6 +296,36 @@ pub struct ChangeRequest {
     pub merged_at: Option<i64>,
 }
 
+/// A change request named as a person names it to the forge's own command-line tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChangeRequestName {
+    /// Its number, its address or its head branch, as the tool takes them.
+    Given(String),
+    /// None: the tool takes the one of the branch it runs on.
+    CurrentBranch,
+}
+
+/// What a command does to a change request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeRequestVerb {
+    Close,
+    Merge,
+}
+
+/// A command that closes or merges a change request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangeRequestAction {
+    pub verb: ChangeRequestVerb,
+    pub name: ChangeRequestName,
+}
+
+/// The head branch of a change request and the names of its labels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadAndLabels {
+    pub branch: String,
+    pub labels: Vec<String>,
+}
+
 /// What asking the forge to run failed checks again did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Rerun {
@@ -407,6 +446,19 @@ mod tests {
     struct Types(Result<Vec<String>, &'static str>);
 
     impl Forge for Types {
+        fn change_request_action_read(
+            &self,
+            _: &[String],
+        ) -> Option<crate::forge::ChangeRequestAction> {
+            unreachable!()
+        }
+        fn change_request_find(
+            &self,
+            _: &Path,
+            _: &crate::forge::ChangeRequestName,
+        ) -> Result<crate::forge::HeadAndLabels> {
+            unreachable!()
+        }
         fn unit_types_list(&self, _: &Path) -> Result<Vec<String>> {
             self.0.clone().map_err(|e| anyhow::anyhow!(e))
         }
@@ -505,6 +557,19 @@ mod tests {
     }
 
     impl Forge for Blockers {
+        fn change_request_action_read(
+            &self,
+            _: &[String],
+        ) -> Option<crate::forge::ChangeRequestAction> {
+            unreachable!()
+        }
+        fn change_request_find(
+            &self,
+            _: &Path,
+            _: &crate::forge::ChangeRequestName,
+        ) -> Result<crate::forge::HeadAndLabels> {
+            unreachable!()
+        }
         fn unit_types_list(&self, _: &Path) -> Result<Vec<String>> {
             unreachable!()
         }

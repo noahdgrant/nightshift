@@ -63,10 +63,124 @@ fn sync_run_again_writes_nothing_and_repairs_an_edited_skill() {
     );
 }
 
+fn settings(repo: &Repo) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(repo.path.join(".claude/settings.json")).unwrap())
+        .unwrap()
+}
+
+const SESSION_START: &str = "command -v ns >/dev/null 2>&1 && ns hook session-start || true";
+const PRE_TOOL: &str = "command -v ns >/dev/null 2>&1 && ns hook pre-tool || true";
+
+#[test]
+fn sync_installs_the_hooks_that_hold_a_supervising_session_to_the_rules() {
+    let repo = Repo::new();
+    let report = sync_in(&repo.path);
+    assert_eq!(
+        report["hooks"],
+        serde_json::json!([{ "harness": "claude", "written": true }])
+    );
+    assert_eq!(
+        settings(&repo),
+        serde_json::json!({
+            "hooks": {
+                "SessionStart": [
+                    { "hooks": [{ "type": "command", "command": SESSION_START }] }
+                ],
+                "PreToolUse": [
+                    { "matcher": "Bash", "hooks": [{ "type": "command", "command": PRE_TOOL }] }
+                ]
+            }
+        })
+    );
+    assert_eq!(sync_in(&repo.path)["hooks"][0]["written"], false);
+}
+
+#[test]
+fn sync_replaces_the_hooks_an_older_ns_wrote_and_leaves_the_rest() {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.path.join(".claude")).unwrap();
+    std::fs::write(
+        repo.path.join(".claude/settings.json"),
+        r#"{"permissions":{"allow":["Bash(ls)"]},"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo hi"},{"type":"command","command":"ns hook orient"}]}],"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"ns hook guard"}]}],"Stop":[]}}"#,
+    )
+    .unwrap();
+    assert_eq!(sync_in(&repo.path)["hooks"][0]["written"], true);
+    assert_eq!(
+        settings(&repo),
+        serde_json::json!({
+            "permissions": { "allow": ["Bash(ls)"] },
+            "hooks": {
+                "SessionStart": [
+                    { "hooks": [{ "type": "command", "command": "echo hi" }] },
+                    { "hooks": [{ "type": "command", "command": SESSION_START }] }
+                ],
+                "PreToolUse": [
+                    { "matcher": "Bash", "hooks": [{ "type": "command", "command": PRE_TOOL }] }
+                ],
+                "Stop": []
+            }
+        })
+    );
+}
+
+#[test]
+fn with_the_hooks_turned_off_sync_removes_them_and_leaves_the_rest() {
+    let repo = Repo::new();
+    sync_in(&repo.path);
+    std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
+    std::fs::write(
+        repo.path.join(".nightshift/nightshift.toml"),
+        "[supervise]\nhooks = false\n",
+    )
+    .unwrap();
+    let mut with_mine = settings(&repo);
+    with_mine["hooks"]["SessionStart"]
+        .as_array_mut()
+        .unwrap()
+        .insert(
+            0,
+            serde_json::json!({ "hooks": [{ "type": "command", "command": "echo hi" }] }),
+        );
+    std::fs::write(
+        repo.path.join(".claude/settings.json"),
+        with_mine.to_string(),
+    )
+    .unwrap();
+    assert_eq!(sync_in(&repo.path)["hooks"][0]["written"], true);
+    assert_eq!(
+        settings(&repo),
+        serde_json::json!({
+            "hooks": {
+                "SessionStart": [{ "hooks": [{ "type": "command", "command": "echo hi" }] }]
+            }
+        })
+    );
+}
+
+#[test]
+fn a_hooks_setting_that_is_not_true_or_false_fails_sync() {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
+    std::fs::write(
+        repo.path.join(".nightshift/nightshift.toml"),
+        "[supervise]\nhooks = 1\n",
+    )
+    .unwrap();
+    let out = Command::cargo_bin("ns")
+        .unwrap()
+        .arg("sync")
+        .current_dir(&repo.path)
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+    assert!(stderr.contains("`supervise.hooks`"), "{stderr}");
+}
+
 #[test]
 fn the_skills_are_not_changes_to_the_repository() {
     let repo = Repo::new();
     repo.standards_commit();
+    repo.hooks_commit();
     sync_in(&repo.path);
     assert_eq!(git(&repo.path, &["status", "--porcelain"]), "");
 }
@@ -91,6 +205,7 @@ fn a_skill_of_the_users_own_is_left_alone_and_one_this_version_lacks_is_removed(
 fn a_workspace_of_the_repository_ignores_the_skills_too() {
     let repo = Repo::new();
     repo.standards_commit();
+    repo.hooks_commit();
     sync_in(&repo.path);
     let workspace = repo.path.parent().unwrap().join("other");
     git(
@@ -105,6 +220,36 @@ fn a_workspace_of_the_repository_ignores_the_skills_too() {
         ],
     );
     sync_in(&workspace);
+    assert!(workspace.join(".claude/skills/ns-build/SKILL.md").is_file());
+    assert_eq!(git(&workspace, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn sync_in_a_units_session_leaves_the_supervise_hooks_alone() {
+    let repo = Repo::new();
+    repo.standards_commit();
+    let workspace = repo.path.parent().unwrap().join("other");
+    git(
+        &repo.path,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "other",
+            &workspace.to_string_lossy(),
+        ],
+    );
+    let out = Command::cargo_bin("ns")
+        .unwrap()
+        .arg("sync")
+        .env_remove("NS_DEV")
+        .env("NS_SESSION", "1")
+        .current_dir(&workspace)
+        .assert()
+        .success();
+    let report: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(report["hooks"], serde_json::json!([]));
     assert!(workspace.join(".claude/skills/ns-build/SKILL.md").is_file());
     assert_eq!(git(&workspace, &["status", "--porcelain"]), "");
 }
@@ -129,6 +274,7 @@ fn source_skill(repo: &Repo, name: &str, text: &str) {
 fn in_development_a_skill_is_a_link_to_the_repositorys_own_so_an_edit_shows_at_once() {
     let repo = Repo::new();
     repo.standards_commit();
+    repo.hooks_commit();
     source_skill(&repo, "ns-build", "FIRST\n");
     sync_dev(&repo);
     let link = repo.path.join(".claude/skills/ns-build");
@@ -246,6 +392,7 @@ fn linked_skills(repo: &Repo, target: &str) {
 fn skills_written_through_a_symlinked_skills_folder_are_not_changes_to_the_repository() {
     let repo = Repo::new();
     repo.standards_commit();
+    repo.hooks_commit();
     let mine = repo.path.join(".agents/skills/mine");
     std::fs::create_dir_all(&mine).unwrap();
     std::fs::write(mine.join("SKILL.md"), "MINE\n").unwrap();

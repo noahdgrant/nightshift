@@ -31,6 +31,9 @@ fn upgrade_pins_this_version_and_writes_its_skills() {
     assert_eq!(report["synced"], true);
     assert!(manifest(&repo).contains(&format!("version = \"{}\"", env!("CARGO_PKG_VERSION"))));
     assert!(repo.path.join(".claude/skills/ns-build/SKILL.md").is_file());
+    let settings = std::fs::read_to_string(repo.path.join(".claude/settings.json")).unwrap();
+    assert!(settings.contains("ns hook session-start"), "{settings}");
+    assert!(settings.contains("ns hook pre-tool"), "{settings}");
 }
 
 #[test]
