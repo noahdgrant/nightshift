@@ -12,7 +12,9 @@ use serde_json::json;
 use crate::commands::init::{CLOSES_UNIT_CHECK, CLOSES_UNIT_PATH};
 use crate::forge::Forge;
 use crate::os::{self, Os, RunnerState};
-use crate::{checks, config, forge, harness, labels, manifest, skill, status, supervise, vcs};
+use crate::{
+    checks, config, forge, harness, labels, manifest, settings, skill, status, supervise, vcs,
+};
 
 #[derive(ClapArgs)]
 pub struct Args {}
@@ -57,6 +59,7 @@ pub fn run(_args: Args) -> Result<()> {
         runner(&root),
         notify(),
         tools(&root),
+        settings_complete(&root),
     ];
     let ok = results.iter().all(|c| c.ok);
     let list: Vec<_> = results
@@ -68,6 +71,31 @@ pub fn run(_args: Args) -> Result<()> {
         bail!("the setup has problems; each failed check says how to fix it");
     }
     Ok(())
+}
+
+/// `.nightshift/nightshift.toml` must hold every setting `ns` reads, and none of its tables a key
+/// `ns` no longer reads.
+fn settings_complete(root: &Path) -> Check {
+    const FILE: &str = ".nightshift/nightshift.toml";
+    let document = match manifest::document_read(root) {
+        Ok(document) => document,
+        Err(e) => return fail("settings", format!("{e:#}")),
+    };
+    let found = settings::audit(&document);
+    if found == settings::Completed::default() {
+        return pass("settings", format!("every setting ns reads is in {FILE}"));
+    }
+    let mut problems = Vec::new();
+    if !found.added.is_empty() {
+        problems.push(format!("missing: {}", found.added.join(", ")));
+    }
+    if !found.removed.is_empty() {
+        problems.push(format!("no longer read: {}", found.removed.join(", ")));
+    }
+    fail(
+        "settings",
+        format!("{}; run `ns sync`, then commit {FILE}", problems.join("; ")),
+    )
 }
 
 /// With `[notify]` set, the program its command starts must exist.

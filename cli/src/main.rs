@@ -23,6 +23,7 @@ mod plan;
 mod retry;
 mod rubric;
 mod runlog;
+mod settings;
 mod skill;
 mod state;
 mod states;

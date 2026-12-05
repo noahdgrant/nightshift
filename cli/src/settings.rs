@@ -1,0 +1,842 @@
+//! Every setting `ns` reads from `.nightshift/nightshift.toml`, with its default and what it does.
+//! `ns init`, `ns sync` and `ns upgrade` keep the file holding all of them, so a person sees the
+//! whole configuration in one place; `ns doctor` reports the file when it does not.
+
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use toml_edit::{DocumentMut, Item, Table};
+
+/// What a setting is when the file does not set it.
+pub enum DefaultValue {
+    /// A value, as TOML text.
+    Value(&'static str),
+    /// No value: leaving it unset means something of its own. `example` shows the shape of a value.
+    Unset {
+        example: &'static str,
+        meaning: &'static str,
+    },
+}
+
+/// One key `ns` reads.
+pub struct Setting {
+    /// The table the key is in; `""` is the top of the file, before every table.
+    pub table: &'static str,
+    pub key: &'static str,
+    pub default: DefaultValue,
+    /// One line: what it does and its valid values.
+    pub comment: &'static str,
+}
+
+impl Setting {
+    /// `table.key`, or `key` at the top of the file.
+    pub fn name(&self) -> String {
+        if self.table.is_empty() {
+            self.key.to_string()
+        } else {
+            format!("{}.{}", self.table, self.key)
+        }
+    }
+
+    /// The commented-out line a key with no default is written as.
+    fn unset_line(&self) -> Option<String> {
+        match self.default {
+            DefaultValue::Value(_) => None,
+            DefaultValue::Unset { example, meaning } => {
+                Some(format!("# {} = {example}  # unset: {meaning}", self.key))
+            }
+        }
+    }
+}
+
+const fn set(
+    table: &'static str,
+    key: &'static str,
+    default: &'static str,
+    comment: &'static str,
+) -> Setting {
+    Setting {
+        table,
+        key,
+        default: DefaultValue::Value(default),
+        comment,
+    }
+}
+
+const fn unset(
+    table: &'static str,
+    key: &'static str,
+    example: &'static str,
+    meaning: &'static str,
+    comment: &'static str,
+) -> Setting {
+    Setting {
+        table,
+        key,
+        default: DefaultValue::Unset { example, meaning },
+        comment,
+    }
+}
+
+/// Every setting, grouped by table in the order the file shows them. Within a table, the keys with
+/// no default come first, because they are written just under the table's header.
+pub const SETTINGS: &[Setting] = &[
+    set("", "harness", "[\"claude\"]", "The harnesses that run the sessions: a list of harness names; only \"claude\" is supported."),
+    set("run", "max_attempts", "3", "Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it."),
+    set("run", "transcript_days", "7", "Days a session's transcript is kept: a whole number; 0 keeps them for ever."),
+    set("review", "sessions", "3", "Review sessions that share the six review areas: 1, 3 or 6."),
+    set("review", "verifiers", "3", "Verifier sessions that check each finding of a review: a whole number; 0 turns the check off."),
+    set("review", "max_rounds", "5", "Rounds a unit's review gets before its open findings go to a person: a whole number of at least 1."),
+    set("merge", "queue", "true", "Whether ship rebases and merges one unit at a time under a lock: true or false."),
+    set("merge", "max_base_moves", "3", "Times the base branch may move while one change request is merged before the unit is stuck: a whole number of at least 1."),
+    set("merge", "human_review", "[\"**\"]", "Globs of the files whose change a person must merge: a list of globs; [] lets every change merge."),
+    set("ship", "ci_timeout_seconds", "1800", "Seconds ship waits for the change request's checks: a whole number above 0. `--ci-timeout-seconds` wins over it."),
+    unset("check", "tools", "[\"cargo\"]", "no tool is checked", "Commands the checks need, which `ns doctor` runs with `--version`: a list of command names."),
+    set("check", "tools_timeout_seconds", "30", "Seconds `ns doctor` waits for each tool's `--version`: a whole number above 0."),
+    set("grades", "retrospective_share", "25.0", "Share of a week's tokens spent in retrospectives above which `ns grades` marks the week: a percentage from 0 to 100."),
+    unset("model", "default", "\"<model>\"", "the harness's default model", "The model of every session without a key of its own: the harness's model name or alias."),
+    unset("model", "triage", "\"<model>\"", "`default`, else the harness's default model", "The model of triage sessions: the harness's model name or alias."),
+    unset("model", "troubleshoot", "\"<model>\"", "`default`, else the harness's default model", "The model of troubleshoot sessions: the harness's model name or alias."),
+    unset("model", "build", "\"<model>\"", "`default`, else the harness's default model", "The model of build sessions: the harness's model name or alias."),
+    unset("model", "verify", "\"<model>\"", "`default`, else the harness's default model", "The model of verify sessions: the harness's model name or alias."),
+    unset("model", "review", "\"<model>\"", "`default`, else the harness's default model", "The model of review sessions: the harness's model name or alias."),
+    unset("retrospective", "model", "\"<model>\"", "the harness's default model", "The model of the retrospective's session: the harness's model name or alias."),
+    set("retrospective", "enabled", "true", "Whether a merged unit is graded by the retrospective: true or false."),
+    set("supervise", "hooks", "true", "Whether `ns init` and `ns sync` install the hooks that hold a supervising session to ns-supervise: true or false."),
+    set("runner", "start", "\"22:00\"", "Time of day the runner starts `ns auto`: like \"22:00\"."),
+    set("runner", "until", "\"06:00\"", "Time of day `ns auto` stops starting units: like \"06:00\"."),
+];
+
+/// A key `ns` read once and reads no more.
+pub struct Retired {
+    pub table: &'static str,
+    pub key: &'static str,
+    /// The comment `ns` wrote above the key, which goes with it.
+    pub comment: &'static str,
+}
+
+/// Every setting `ns` no longer reads, with the comment it was written with. A setting taken out
+/// of `SETTINGS` moves here, so a sync removes its comment with it.
+pub const RETIRED: &[Retired] = &[];
+
+/// The tables of `SETTINGS`, in order, each once.
+fn tables() -> Vec<&'static str> {
+    let mut tables: Vec<&str> = Vec::new();
+    for s in SETTINGS {
+        if !tables.contains(&s.table) {
+            tables.push(s.table);
+        }
+    }
+    tables
+}
+
+fn known(table: &str, key: &str) -> bool {
+    SETTINGS.iter().any(|s| s.table == table && s.key == key)
+}
+
+/// Adds each top-level setting the document lacks, with its default and its comment, and gives a
+/// top-level setting that has no comment above it its comment. The top of the file also holds
+/// keys that are not settings, like `version`, so no key there is removed.
+fn top_complete(document: &mut DocumentMut, done: &mut Completed) {
+    for setting in SETTINGS.iter().filter(|s| s.table.is_empty()) {
+        let DefaultValue::Value(default) = setting.default else {
+            continue;
+        };
+        if !document.contains_key(setting.key) {
+            let value: toml_edit::Value = default
+                .parse()
+                .expect("a default in SETTINGS is a TOML value");
+            document.insert(setting.key, Item::Value(value));
+            done.added.push(setting.name());
+        }
+        if let Some(key) = document.key_mut(setting.key) {
+            give_comment(key, setting.comment);
+        }
+    }
+}
+
+/// Puts the comment above a key that has no comment above it, so a person's own comment is kept.
+fn give_comment(mut key: toml_edit::KeyMut<'_>, comment: &str) {
+    let prefix = key
+        .leaf_decor()
+        .prefix()
+        .and_then(|p| p.as_str())
+        .unwrap_or("")
+        .to_string();
+    if !prefix.contains('#') {
+        key.leaf_decor_mut()
+            .set_prefix(format!("{prefix}# {comment}\n"));
+    }
+}
+
+/// What completing the file changed, by `table.key`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Completed {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+/// Whether the text holds, inside `[table]`, a commented-out line for `key`.
+fn commented(text: &str, table: &str, key: &str) -> bool {
+    let mut current = "";
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') && !line.starts_with("[[") {
+            current = line
+                .trim_start_matches('[')
+                .split(']')
+                .next()
+                .unwrap_or("")
+                .trim();
+        } else if current == table {
+            let Some(rest) = line.strip_prefix('#') else {
+                continue;
+            };
+            let rest = rest.trim_start();
+            if rest
+                .strip_prefix(key)
+                .is_some_and(|after| after.trim_start().starts_with('='))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Removes each key of the table `ns` no longer reads. `toml_edit` holds the comment lines above a
+/// key as part of it, so they move to the next key kept, or under the table's header when none
+/// follows, rather than going with the key. The comment `ns` wrote for a retired key goes with it.
+fn stale_remove(name: &str, table: &mut Table, retired: &[Retired], done: &mut Completed) {
+    let keys: Vec<String> = table.iter().map(|(key, _)| key.to_string()).collect();
+    let mut carried = String::new();
+    for key in &keys {
+        let Some(mut decorated) = table.key_mut(key) else {
+            continue;
+        };
+        let prefix = decorated
+            .leaf_decor()
+            .prefix()
+            .and_then(|p| p.as_str())
+            .unwrap_or("")
+            .to_string();
+        if !known(name, key) {
+            let own = retired
+                .iter()
+                .find(|r| r.table == name && r.key == key)
+                .map(|r| format!("# {}", r.comment));
+            let prefix: String = prefix
+                .split_inclusive('\n')
+                .filter(|line| Some(line.trim_end()) != own.as_deref())
+                .collect();
+            if prefix.contains('#') {
+                carried.push_str(&prefix);
+            }
+            table.remove(key);
+            done.removed.push(format!("{name}.{key}"));
+        } else if !carried.is_empty() {
+            decorated
+                .leaf_decor_mut()
+                .set_prefix(format!("{}{prefix}", std::mem::take(&mut carried)));
+        }
+    }
+    if !carried.is_empty() {
+        let suffix = table
+            .decor()
+            .suffix()
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string();
+        let carried = carried.trim_end_matches('\n');
+        table.decor_mut().set_suffix(format!("{suffix}\n{carried}"));
+    }
+}
+
+/// Adds each setting the document lacks, with its default and its comment, gives a setting already
+/// set that has no comment above it its comment, and removes each key of `ns`'s tables it no
+/// longer reads. A value already set is never changed. A table that is not a
+/// plain `[table]` is left alone.
+pub fn complete(document: &mut DocumentMut) -> Completed {
+    complete_retiring(document, RETIRED)
+}
+
+/// [`complete`], with the settings `ns` no longer reads given.
+fn complete_retiring(document: &mut DocumentMut, retired: &[Retired]) -> Completed {
+    let mut done = Completed::default();
+    top_complete(document, &mut done);
+    for name in tables().into_iter().filter(|t| !t.is_empty()) {
+        if let Some(table) = document.get_mut(name).and_then(Item::as_table_mut) {
+            stale_remove(name, table, retired, &mut done);
+        }
+    }
+    // Read after the removals, which may have moved commented-out lines.
+    let text = document.to_string();
+    for name in tables().into_iter().filter(|t| !t.is_empty()) {
+        let created = !document.contains_key(name);
+        if created {
+            let mut table = Table::new();
+            if !document.to_string().is_empty() {
+                // `toml_edit` keeps the text after the last key at the end of the document, so it
+                // goes in front of the new table to stay in the table it was written in.
+                let trailing = document.trailing().as_str().unwrap_or("").to_string();
+                document.set_trailing("");
+                table.decor_mut().set_prefix(format!("{trailing}\n"));
+            }
+            document.insert(name, Item::Table(table));
+        }
+        let Some(table) = document.get_mut(name).and_then(Item::as_table_mut) else {
+            continue;
+        };
+        let mut under_header = String::new();
+        for setting in SETTINGS.iter().filter(|s| s.table == name) {
+            if table.contains_key(setting.key) {
+                if let Some(key) = table.key_mut(setting.key) {
+                    give_comment(key, setting.comment);
+                }
+                continue;
+            }
+            match setting.default {
+                DefaultValue::Value(default) => {
+                    let value: toml_edit::Value = default
+                        .parse()
+                        .expect("a default in SETTINGS is a TOML value");
+                    table.insert(setting.key, Item::Value(value));
+                    if let Some(mut key) = table.key_mut(setting.key) {
+                        key.leaf_decor_mut()
+                            .set_prefix(format!("# {}\n", setting.comment));
+                    }
+                }
+                DefaultValue::Unset { .. } => {
+                    if !created && commented(&text, name, setting.key) {
+                        continue;
+                    }
+                    let line = setting.unset_line().unwrap_or_default();
+                    under_header.push_str(&format!("\n# {}\n{line}", setting.comment));
+                }
+            }
+            done.added.push(setting.name());
+        }
+        if !under_header.is_empty() {
+            let suffix = table
+                .decor()
+                .suffix()
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string();
+            table
+                .decor_mut()
+                .set_suffix(format!("{suffix}{under_header}"));
+        }
+    }
+    done
+}
+
+/// The settings a file lacks and the keys of `ns`'s tables it holds that `ns` no longer reads, by
+/// `table.key`. A key with no default is never missing.
+pub fn audit(document: &DocumentMut) -> Completed {
+    let mut found = Completed::default();
+    for name in tables() {
+        let table = if name.is_empty() {
+            Some(document.as_table() as &dyn toml_edit::TableLike)
+        } else {
+            document.get(name).and_then(Item::as_table_like)
+        };
+        for setting in SETTINGS.iter().filter(|s| s.table == name) {
+            let present = table.is_some_and(|t| t.contains_key(setting.key));
+            if !present && matches!(setting.default, DefaultValue::Value(_)) {
+                found.added.push(setting.name());
+            }
+        }
+        if let Some(table) = table.filter(|_| !name.is_empty()) {
+            for (key, _) in table.iter() {
+                if !known(name, key) {
+                    found.removed.push(format!("{name}.{key}"));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// A default that changed in a version of `ns`.
+pub struct DefaultChange {
+    /// The first version with the new default.
+    pub version: &'static str,
+    pub table: &'static str,
+    pub key: &'static str,
+    pub old: &'static str,
+    pub new: &'static str,
+}
+
+/// Every default that changed since the file began to hold every setting, oldest first. A change to
+/// a default in `SETTINGS` adds a line here, so `ns upgrade` can tell a person about it.
+pub const DEFAULT_CHANGES: &[DefaultChange] = &[];
+
+/// The numbers of a version like `1.2.3`, for ordering; a part that is not a number counts as 0.
+fn version_order(version: &str) -> Vec<u64> {
+    version
+        .split(['-', '+'])
+        .next()
+        .unwrap_or("")
+        .split('.')
+        .map(|part| part.parse().unwrap_or(0))
+        .collect()
+}
+
+/// A changed default, with the value the file holds for it, if any.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Changed {
+    pub key: String,
+    pub old: String,
+    pub new: String,
+    pub value: Option<String>,
+}
+
+/// The defaults in `changes` that changed after `from` and up to `to`, with the file's value of
+/// each.
+pub fn defaults_changed(
+    changes: &[DefaultChange],
+    document: &DocumentMut,
+    from: &str,
+    to: &str,
+) -> Vec<Changed> {
+    let (from, to) = (version_order(from), version_order(to));
+    changes
+        .iter()
+        .filter(|c| {
+            let at = version_order(c.version);
+            from < at && at <= to
+        })
+        .map(|c| Changed {
+            key: format!("{}.{}", c.table, c.key),
+            old: c.old.to_string(),
+            new: c.new.to_string(),
+            value: document
+                .get(c.table)
+                .and_then(|t| t.get(c.key))
+                .and_then(Item::as_value)
+                .map(|v| v.clone().decorated("", "").to_string()),
+        })
+        .collect()
+}
+
+/// Completes the repository's settings file and writes it when that changed anything.
+pub fn file_complete(root: &Path) -> Result<Completed> {
+    let mut document = crate::manifest::document_read(root)?;
+    let before = document.to_string();
+    let done = complete(&mut document);
+    if document.to_string() != before {
+        let file = crate::manifest::file_find(root);
+        std::fs::create_dir_all(file.parent().context("the manifest has no directory")?)?;
+        std::fs::write(&file, document.to_string())
+            .with_context(|| format!("cannot write {}", file.display()))?;
+    }
+    Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::{self, Keep, Place};
+
+    /// The text `ns init` writes for the settings into an empty file: every table, every key,
+    /// every comment. The README shows it.
+    fn reference() -> String {
+        let mut document = DocumentMut::new();
+        complete(&mut document);
+        document.to_string()
+    }
+
+    fn completed(text: &str) -> (Completed, String) {
+        let mut document: DocumentMut = text.parse().unwrap();
+        let done = complete(&mut document);
+        (done, document.to_string())
+    }
+
+    #[test]
+    fn an_empty_file_gets_every_key_with_its_default_and_comment_grouped_by_table() {
+        let text = reference();
+        assert!(text.contains(
+            "\n\n[run]\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 3\n# Days a session's transcript is kept: a whole number; 0 keeps them for ever.\ntranscript_days = 7\n\n[review]\n"
+        ), "{text}");
+        assert!(
+            text.contains("\n[merge]\n# Whether ship rebases and merges one unit at a time under a lock: true or false.\nqueue = true\n"),
+            "{text}"
+        );
+        assert!(text.contains("\nhuman_review = [\"**\"]\n"), "{text}");
+        assert!(
+            text.ends_with("[runner]\n# Time of day the runner starts `ns auto`: like \"22:00\".\nstart = \"22:00\"\n# Time of day `ns auto` stops starting units: like \"06:00\".\nuntil = \"06:00\"\n"),
+            "{text}"
+        );
+        for table in [
+            "run",
+            "review",
+            "merge",
+            "ship",
+            "check",
+            "grades",
+            "model",
+            "retrospective",
+            "supervise",
+            "runner",
+        ] {
+            assert_eq!(text.matches(&format!("[{table}]\n")).count(), 1, "{table}");
+        }
+    }
+
+    #[test]
+    fn a_key_with_no_default_is_a_commented_out_line_saying_what_unset_means() {
+        let text = reference();
+        assert!(
+            text.contains("[model]\n# The model of every session without a key of its own: the harness's model name or alias.\n# default = \"<model>\"  # unset: the harness's default model\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\n# The model of build sessions: the harness's model name or alias.\n# build = \"<model>\"  # unset: `default`, else the harness's default model\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("[check]\n# Commands the checks need, which `ns doctor` runs with `--version`: a list of command names.\n# tools = [\"cargo\"]  # unset: no tool is checked\n"),
+            "{text}"
+        );
+        let document: DocumentMut = text.parse().unwrap();
+        assert!(document["model"].as_table().unwrap().is_empty());
+    }
+
+    #[test]
+    fn every_setting_has_a_one_line_comment() {
+        for setting in SETTINGS {
+            assert!(
+                !setting.comment.is_empty() && !setting.comment.contains('\n'),
+                "{}",
+                setting.name()
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_in_the_file_and_a_persons_comments_and_order_are_kept() {
+        let (done, text) = completed(
+            "version = \"1\"\n# mine\n[run]\ntranscript_days = 7 # same as the default, kept\nmax_attempts = 9 # why\n\n[queue]\nx = 1\n",
+        );
+        assert!(
+            text.starts_with("version = \"1\"\n# The harnesses that run the sessions: a list of harness names; only \"claude\" is supported.\nharness = [\"claude\"]\n# mine\n[run]\n# Days a session's transcript is kept: a whole number; 0 keeps them for ever.\ntranscript_days = 7 # same as the default, kept\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 9 # why\n\n[queue]\nx = 1\n\n[review]\n"),
+            "{text}"
+        );
+        assert!(!done.added.contains(&"run.max_attempts".to_string()));
+        assert!(done.added.contains(&"review.sessions".to_string()));
+        assert_eq!(done.removed, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_key_ns_no_longer_reads_is_removed_from_its_table() {
+        let (done, text) =
+            completed("[run]\nmax_attempts = 2\nold_knob = 1\n[model]\nbuidl = \"x\"\n");
+        assert_eq!(done.removed, ["run.old_knob", "model.buidl"]);
+        assert!(
+            !text.contains("old_knob") && !text.contains("buidl"),
+            "{text}"
+        );
+        assert!(text.contains("max_attempts = 2\n"), "{text}");
+    }
+
+    #[test]
+    fn a_removed_key_leaves_the_comments_above_it() {
+        let (done, text) = completed("[model]\n# mine\n# build = \"x\"\nbuidl = \"o\"\n");
+        assert_eq!(done.removed, ["model.buidl"]);
+        assert!(
+            text.contains("[model]\n# mine\n# build = \"x\"\n"),
+            "{text}"
+        );
+        assert!(!text.contains("buidl"), "{text}");
+        assert!(!done.added.contains(&"model.build".to_string()));
+        let (done, text) =
+            completed("[run]\nold = 1\n# on attempts\nold_too = 2\n# kept\nmax_attempts = 2\n");
+        assert_eq!(done.removed, ["run.old", "run.old_too"]);
+        assert!(
+            text.contains("[run]\n# on attempts\n# kept\nmax_attempts = 2\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_removed_setting_takes_its_own_comment_with_it() {
+        const OLD: &[Retired] = &[Retired {
+            table: "run",
+            key: "old_knob",
+            comment: "What old_knob did: a whole number.",
+        }];
+        let text = reference().replace(
+            "max_attempts = 3\n",
+            "max_attempts = 3\n# mine\n# What old_knob did: a whole number.\nold_knob = 1\n",
+        );
+        let mut document: DocumentMut = text.parse().unwrap();
+        let done = complete_retiring(&mut document, OLD);
+        let text = document.to_string();
+        assert_eq!(done.removed, ["run.old_knob"]);
+        assert!(!text.contains("old_knob"), "{text}");
+        assert!(
+            text.contains("max_attempts = 3\n# mine\n# Days a session's transcript is kept: a whole number; 0 keeps them for ever.\ntranscript_days = 7\n"),
+            "{text}"
+        );
+        let text = reference().replace(
+            "[runner]\n",
+            "[runner]\n# What old_knob did: a whole number.\nold_knob = 1\n",
+        );
+        assert!(text.contains("[runner]\n# What old_knob did"), "{text}");
+        let mut document: DocumentMut = text.parse().unwrap();
+        complete_retiring(
+            &mut document,
+            &[Retired {
+                table: "runner",
+                key: "old_knob",
+                comment: "What old_knob did: a whole number.",
+            }],
+        );
+        assert_eq!(document.to_string(), reference());
+    }
+
+    #[test]
+    fn completing_twice_after_a_removal_changes_nothing() {
+        let (_, first) = completed("[model]\n# mine\n# build = \"x\"\nbuidl = \"o\"\n");
+        let (done, again) = completed(&first);
+        assert_eq!(done, Completed::default());
+        assert_eq!(again, first);
+    }
+
+    #[test]
+    fn a_commented_out_line_ending_the_last_table_stays_in_it() {
+        let (done, text) = completed("[model]\nbuild = \"opus\"\n# triage = \"sonnet\"\n");
+        assert!(!done.added.contains(&"model.triage".to_string()));
+        assert!(
+            text.contains("build = \"opus\"\n# triage = \"sonnet\"\n\n[run]\n"),
+            "{text}"
+        );
+        let (done, again) = completed(&text);
+        assert_eq!(done, Completed::default());
+        assert_eq!(again, text);
+    }
+
+    #[test]
+    fn a_key_with_no_default_that_is_set_stays_set_and_gets_no_commented_line() {
+        let (done, text) = completed("[model]\nbuild = \"opus\"\n");
+        assert!(text.contains("build = \"opus\"\n"), "{text}");
+        assert!(!text.contains("# build ="), "{text}");
+        assert!(!done.added.contains(&"model.build".to_string()));
+        assert!(done.added.contains(&"model.review".to_string()));
+    }
+
+    #[test]
+    fn completing_a_complete_file_changes_nothing() {
+        let first = reference();
+        let (done, again) = completed(&first);
+        assert_eq!(done, Completed::default());
+        assert_eq!(again, first);
+    }
+
+    #[test]
+    fn a_commented_out_line_in_another_table_does_not_count() {
+        // `[retrospective] model` is unset; a `# model =` line under `[run]` is not it.
+        let (done, _) = completed("[run]\n# model = \"x\"\n[retrospective]\nenabled = true\n");
+        assert!(done.added.contains(&"retrospective.model".to_string()));
+    }
+
+    #[test]
+    fn a_table_that_is_not_a_plain_table_is_left_alone() {
+        let (done, text) = completed("run = 3\n");
+        assert!(text.starts_with("run = 3\n"), "{text}");
+        assert!(!done.added.iter().any(|k| k.starts_with("run.")));
+    }
+
+    #[test]
+    fn the_written_defaults_are_the_defaults_ns_uses_for_a_missing_key() {
+        let empty = tempfile::tempdir().unwrap();
+        let full = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(full.path().join(".nightshift")).unwrap();
+        std::fs::write(manifest::file_find(full.path()), reference()).unwrap();
+        let (e, f) = (empty.path(), full.path());
+        assert_eq!(
+            manifest::max_attempts_read(e).unwrap(),
+            manifest::max_attempts_read(f).unwrap()
+        );
+        assert_eq!(manifest::transcript_days_read(f).unwrap(), Keep::Days(7));
+        assert_eq!(
+            manifest::transcript_days_read(e).unwrap(),
+            manifest::transcript_days_read(f).unwrap()
+        );
+        assert_eq!(
+            manifest::review_sessions_read(e).unwrap(),
+            manifest::review_sessions_read(f).unwrap()
+        );
+        assert_eq!(
+            manifest::review_verifiers_read(e).unwrap(),
+            manifest::review_verifiers_read(f).unwrap()
+        );
+        assert_eq!(
+            manifest::review_max_rounds_read(e).unwrap(),
+            manifest::review_max_rounds_read(f).unwrap()
+        );
+        assert_eq!(
+            manifest::merge_queue_read(e).unwrap(),
+            manifest::merge_queue_read(f).unwrap()
+        );
+        assert_eq!(
+            manifest::max_base_moves_read(e).unwrap(),
+            manifest::max_base_moves_read(f).unwrap()
+        );
+        assert_eq!(
+            manifest::human_review_read(e).unwrap(),
+            manifest::human_review_read(f).unwrap()
+        );
+        assert_eq!(
+            manifest::ci_timeout_read(e).unwrap(),
+            manifest::ci_timeout_read(f).unwrap()
+        );
+        assert_eq!(
+            manifest::check_tools_read(e).unwrap(),
+            manifest::check_tools_read(f).unwrap()
+        );
+        assert_eq!(
+            manifest::check_tools_timeout_read(e).unwrap(),
+            manifest::check_tools_timeout_read(f).unwrap()
+        );
+        assert_eq!(
+            manifest::retrospective_share_read(e).unwrap(),
+            manifest::retrospective_share_read(f).unwrap()
+        );
+        for place in [
+            Place::Triage,
+            Place::Troubleshoot,
+            Place::Build,
+            Place::Verify,
+            Place::Review,
+        ] {
+            assert_eq!(manifest::model_read(f, place, None).unwrap(), None);
+        }
+        assert_eq!(
+            manifest::retrospective_read(e).unwrap(),
+            manifest::retrospective_read(f).unwrap()
+        );
+        assert_eq!(
+            manifest::supervise_hooks_read(e).unwrap(),
+            manifest::supervise_hooks_read(f).unwrap()
+        );
+        assert_eq!(
+            manifest::runner_read(e).unwrap(),
+            manifest::runner_read(f).unwrap()
+        );
+    }
+
+    #[test]
+    fn the_readme_shows_the_settings_as_the_code_writes_them() {
+        let readme = include_str!("../../README.md");
+        let block = format!("```toml\n{}```\n", reference());
+        assert!(
+            readme.contains(&block),
+            "the README's settings differ from the code's; put this in its Settings section:\n{block}"
+        );
+    }
+
+    #[test]
+    fn audit_names_the_missing_keys_and_the_ones_no_longer_read() {
+        let document: DocumentMut = reference()
+            .replace("max_attempts = 3\n", "")
+            .parse()
+            .unwrap();
+        assert_eq!(
+            audit(&document),
+            Completed {
+                added: vec!["run.max_attempts".into()],
+                removed: vec![]
+            }
+        );
+        let document: DocumentMut = reference()
+            .replace("[ship]\n", "[ship]\nold = 1\n")
+            .parse()
+            .unwrap();
+        assert_eq!(
+            audit(&document),
+            Completed {
+                added: vec![],
+                removed: vec!["ship.old".into()]
+            }
+        );
+    }
+
+    const CHANGES: &[DefaultChange] = &[
+        DefaultChange {
+            version: "0.12.0",
+            table: "run",
+            key: "max_attempts",
+            old: "3",
+            new: "4",
+        },
+        DefaultChange {
+            version: "0.14.0",
+            table: "review",
+            key: "sessions",
+            old: "3",
+            new: "6",
+        },
+    ];
+
+    #[test]
+    fn the_harness_key_at_the_top_is_written_with_its_comment() {
+        assert!(reference().starts_with(
+            "# The harnesses that run the sessions: a list of harness names; only \"claude\" is supported.\nharness = [\"claude\"]\n\n[run]\n"
+        ), "{}", reference());
+        let (done, text) = completed("version = \"1\"\nharness = [\"claude\"]\n");
+        assert!(text.starts_with(
+            "version = \"1\"\n# The harnesses that run the sessions: a list of harness names; only \"claude\" is supported.\nharness = [\"claude\"]\n\n[run]\n"
+        ), "{text}");
+        assert!(!done.added.contains(&"harness".to_string()));
+        let (_, kept) = completed("# mine\nharness = [\"claude\"]\n");
+        assert!(
+            kept.starts_with("# mine\nharness = [\"claude\"]\n\n[run]"),
+            "{kept}"
+        );
+    }
+
+    #[test]
+    fn a_key_already_set_in_a_table_gets_its_comment_unless_a_comment_is_there() {
+        let (done, text) =
+            completed("[run]\nmax_attempts = 2\n[review]\n# my note on rounds\nmax_rounds = 9\n");
+        assert!(
+            text.contains("\n[run]\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 2\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("[review]\n# my note on rounds\nmax_rounds = 9\n"),
+            "{text}"
+        );
+        assert!(!done.added.contains(&"run.max_attempts".to_string()));
+    }
+
+    #[test]
+    fn a_changed_default_is_reported_with_the_bare_value_without_its_comment() {
+        let document: DocumentMut = "[run]\nmax_attempts = 3  # I like 3\n".parse().unwrap();
+        assert_eq!(
+            defaults_changed(CHANGES, &document, "0.11.0", "0.12.0")[0].value,
+            Some("3".into())
+        );
+    }
+
+    #[test]
+    fn an_upgrade_reports_the_defaults_that_changed_with_the_files_value() {
+        let document: DocumentMut = "[run]\nmax_attempts = 3\n".parse().unwrap();
+        assert_eq!(
+            defaults_changed(CHANGES, &document, "0.11.0", "0.13.1"),
+            [Changed {
+                key: "run.max_attempts".into(),
+                old: "3".into(),
+                new: "4".into(),
+                value: Some("3".into())
+            }]
+        );
+        let both = defaults_changed(CHANGES, &document, "0.9.0", "0.14.0");
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[1].value, None);
+        assert_eq!(defaults_changed(CHANGES, &document, "0.12.0", "0.13.0"), []);
+        assert_eq!(defaults_changed(CHANGES, &document, "0.10.0", "0.11.0"), []);
+    }
+}

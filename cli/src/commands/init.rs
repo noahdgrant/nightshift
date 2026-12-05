@@ -3,7 +3,7 @@ use clap::Args as ClapArgs;
 use serde_json::json;
 
 use crate::checks::COMMAND_FILE;
-use crate::{forge, harness, labels, manifest, skill, status, supervise, sync, vcs};
+use crate::{forge, harness, labels, manifest, settings, skill, status, supervise, sync, vcs};
 
 /// The check that fails a change request which closes no unit.
 const CLOSES_UNIT: &str = include_str!("../../../.github/workflows/closes-unit.yml");
@@ -58,7 +58,7 @@ pub struct Args {
 }
 
 /// Pins the repository to this `ns`: records its version in `.nightshift/nightshift.toml`, along
-/// with the harnesses the repository uses, writes their skills, and makes a session start with
+/// with the harnesses the repository uses and every setting `ns` reads with its default, writes their skills, and makes a session start with
 /// the skills up to date and holds a session that supervises `ns` to the rules of `ns-supervise`
 /// (unless `[supervise] hooks` turns that off), and creates the labels the forge lacks. When the repository has neither
 /// `AGENTS.md` nor `CLAUDE.md`, writes both. Either way `AGENTS.md`, or `CLAUDE.md` when that is
@@ -74,6 +74,7 @@ pub fn run(args: Args) -> Result<()> {
     let mut pin = manifest::pin_read(&root)?;
     pin.version = Some(env!("CARGO_PKG_VERSION").to_string());
     manifest::pin_write(&root, &pin)?;
+    settings::file_complete(&root)?;
     let synced = sync::run(&root, &pin.harness)?;
     let instruction_files = sync::instruction_files_write(&root)?;
     agents_point(&root)?;
