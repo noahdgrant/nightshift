@@ -359,7 +359,10 @@ mod tests {
     }
 
     /// The `ns` subcommands and `--flags` that `text` names in backticks and the real `ns` does
-    /// not have.
+    /// not have. Each line or quoted part of a span is read on its own, so an `ns` command
+    /// inside another program's, such as `systemd-run ... -lc 'ns auto --merge'`, is checked
+    /// and the other program's own flags are not. A part that starts with a bare `--flag` is
+    /// read as `ns run` or `ns log`'s.
     fn unknown_ns_names(text: &str) -> Vec<String> {
         use clap::CommandFactory;
         let cli = crate::Cli::command();
@@ -373,20 +376,24 @@ mod tests {
                 .unwrap_or_default()
         };
         let mut unknown = Vec::new();
-        for span in text.split('`').skip(1).step_by(2) {
-            let words: Vec<&str> = span.split_whitespace().collect();
-            let flags = words.iter().filter(|w| w.starts_with("--"));
-            let subs: Vec<&str> = match words.as_slice() {
-                ["ns", sub, ..] => {
+        let spans = text.split('`').skip(1).step_by(2);
+        for part in spans.flat_map(|span| span.split(['\n', '\'', '"'])) {
+            let words: Vec<&str> = part.split_whitespace().collect();
+            let (subs, rest): (Vec<&str>, &[&str]) = match words.iter().position(|w| *w == "ns") {
+                Some(at) if at + 1 < words.len() => {
+                    let sub = words[at + 1];
                     if cli.find_subcommand(sub).is_none() {
                         unknown.push(format!("ns {sub}"));
                         continue;
                     }
-                    vec![*sub]
+                    (vec![sub], &words[at + 2..])
                 }
-                _ => vec!["run", "log"],
+                _ if words.first().is_some_and(|w| w.starts_with("--")) => {
+                    (vec!["run", "log"], &words[..])
+                }
+                _ => continue,
             };
-            for flag in flags {
+            for flag in rest.iter().filter(|w| w.starts_with("--")) {
                 if !subs.iter().any(|s| flags_of(s).contains(&flag.to_string())) {
                     unknown.push((*flag).to_string());
                 }
@@ -402,7 +409,7 @@ mod tests {
             .find(|(n, _)| *n == "ns-supervise")
             .unwrap()
             .1;
-        assert!(text.lines().count() <= 60);
+        assert!(text.lines().count() <= 70);
         assert!(!file_for_session("ns-supervise", text).contains("disable-model-invocation"));
         let description = text
             .lines()
@@ -431,6 +438,14 @@ mod tests {
             "--ignore-blockers",
             "`status:waiting-for-human`",
             "is merged only when the person says to",
+            "systemd-run --user",
+            "/bin/bash -lc",
+            "loginctl enable-linger",
+            "runs.jsonl",
+            "\"stale\": true",
+            "`refresh`",
+            "Never push to an `ns/<unit>` branch",
+            "Run units one at a time",
         ] {
             assert!(text.contains(needed), "{needed}");
         }
@@ -453,6 +468,20 @@ mod tests {
         assert_eq!(
             unknown_ns_names("`ns run 3 --fresh` `--last`"),
             Vec::<String>::new()
+        );
+        assert_eq!(
+            unknown_ns_names("`systemd-run --user --collect true`"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            unknown_ns_names("`systemd-run --user /bin/bash -lc 'ns run 1 --bogus'`"),
+            ["--bogus"]
+        );
+        assert_eq!(
+            unknown_ns_names(
+                "`a --unit=x /bin/bash -lc 'ns auto --merge'\nb -lc 'ns frob --merge'`"
+            ),
+            ["ns frob"]
         );
     }
 }

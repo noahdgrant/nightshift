@@ -19,9 +19,24 @@ Run `ns` from the repository's main checkout, so the pinned version runs. A deve
 
 A change that needs a person (labeled `needs-human-merge`, or touching files that match `[merge] human_review`) is merged only when the person says to.
 
-## Run in the background
+## Run it so it outlives you
 
-Start `ns run <unit>` in the background and read the JSON lines it prints:
+A process you start is a child of your session's shell: when the session ends, is summarised or its tool call times out, it dies mid-unit. Start `ns auto` and any long `ns run` as a user service instead, from the main checkout, through a login shell (`-l`) so `ns` and the toolchains are on `PATH`:
+
+```bash
+systemd-run --user --collect --unit=ns-auto --working-directory="$PWD" /bin/bash -lc 'ns auto --merge'
+systemd-run --user --collect --unit=ns-run-42 --working-directory="$PWD" /bin/bash -lc 'ns run 42 --gates auto --merge'
+```
+
+This needs Linux with systemd. Run `loginctl enable-linger` once, or the user service is stopped with the rest when your last login ends, such as a dropped SSH connection. Without systemd, tell the user the run lasts only as long as you do.
+
+Follow it with `ns wait` and `ns status` below, its printed lines with `journalctl --user -u ns-auto -o cat -f`, and every move in the run log, `runs.jsonl` in `$(git rev-parse --git-common-dir)/ns`. `systemctl --user stop ns-auto` stops it. A run that is killed leaves its unit labeled `status:in-progress`, and `ns status` marks it `"stale": true`; `ns auto` skips it, so resume it with `ns run <unit>`.
+
+Run units one at a time: one `ns auto`, or one `ns run`, never several side by side or an `ns run` beside `ns auto`. Two units run at once can change the same files, such as each writing the next version of the same design file, and then one must start over with `--fresh`. `ns auto` takes its units one at a time.
+
+## What a run prints
+
+`ns run <unit>` prints JSON lines:
 
 - `{"from","to"}`: the unit moved. A `to` of `stuck` means stuck, and `reason` says why.
 - `{"waiting":"<state>"}`: it waits at a gate.
@@ -48,3 +63,5 @@ To answer what needs the user, run `ns status --attention`: it lists only the un
 ## A unit waiting for a person
 
 It carries `status:waiting-for-human`, and `ns status` shows its change request. Its last move is to `clean_up` with the reason `waiting_for_human`, which is not a failure. Tell the user what it needs. Merge only when they say to. Once it has merged, `ns run <unit>` grades it and cleans up.
+
+To bring its change request up to date with the base branch, run `ns run <unit>` on the `done` unit: it rebases, runs the checks, pushes and prints `refresh` as `current` or `refreshed`, and a conflict or failing check sends the unit back to `build`. `ns status` shows each open change request as `current` or `behind`. Never push to an `ns/<unit>` branch or rename its change request by hand: a change request at a commit the workspace does not hold stops `ns`.
