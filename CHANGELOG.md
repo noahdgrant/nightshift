@@ -1,5 +1,71 @@
 # Changelog
 
+## [0.12.0](https://github.com/noahdgrant/nightshift/compare/v0.11.0...v0.12.0) (2026-12-05)
+
+
+### ⚠ BREAKING CHANGES
+
+* **cli:** every command is renamed, with no alias:
+    - ns auto -> ns runner start
+    - ns check -> ns workspace check
+    - ns config forge <forge> --account <a> -> ns forge set <forge> <a>
+    - ns define <unit> -> ns unit define <unit>
+    - ns doctor -> ns repository check
+    - ns eval review -> ns eval run review
+    - ns eval verify -> ns eval run verify
+    - ns eval replay --model <m>... -> ns replay run <m>...
+    - ns eval add review <commit> --unit <n> --as <case> -> ns eval add <commit> <n> <case>
+    - ns eval add replay <unit> --as <case> -> ns replay add <unit> <case>
+    - ns eval suggest -> ns eval suggest (unchanged)
+    - ns grades -> ns grade list
+    - ns hook session-start|pre-tool -> ns hook run session-start|pre-tool
+    - ns improve -> ns grade improve
+    - ns init -> ns repository init
+    - ns log <unit> -> ns unit log <unit>
+    - ns plan <unit> -> ns unit plan <unit>
+    - ns retro <unit> -> ns unit grade <unit>
+    - ns run <unit> -> ns unit run <unit>
+    - ns runner install|remove -> unchanged
+    - ns self install <v> -> ns release install <v>
+    - ns status -> ns unit list
+    - ns status --attention [--json] -> ns unit list --attention [--json]
+    - ns status <unit> [--findings] -> ns unit show <unit> [--findings]
+    - ns sync -> ns repository sync
+    - ns triage [unit] -> ns unit triage [unit]
+    - ns troubleshoot <unit> -> ns unit troubleshoot <unit>
+    - ns upgrade [v] -> ns pin set [v]
+    - ns wait -> ns unit wait
+    - ns workspace new|remove -> unchanged
+    A runner installed before this runs `ns auto`; run `ns runner install`
+    again after moving the pin.
+* **cli:** `unit` is a number, not a string, on the `ns run` events `state`, `move`, `waiting`, `took_over`, `merged`, `comments_since_stuck`, `decided`, `not_merged`, `rerun`, `session` and `heartbeat`, on the `retrospective` line of `ns retro`, on the line `ns wait` prints, on `ns eval suggest --json`, and on the lines of `ns workspace new` and `ns workspace remove`. `ns workspace` now refuses a unit that is not a number, as `ns run` does.
+
+### Features
+
+* **cli:** every command is ns &lt;noun&gt; &lt;verb&gt; ([#1145](https://github.com/noahdgrant/nightshift/issues/1145)) ([43ac3d8](https://github.com/noahdgrant/nightshift/commit/43ac3d8bc9ee055e5ea591368bf2f32405596b7e))
+* **cli:** nightshift.toml holds every setting, with its default and a comment ([#1140](https://github.com/noahdgrant/nightshift/issues/1140)) ([4ff55fa](https://github.com/noahdgrant/nightshift/commit/4ff55fab4650d6b1032e52aeb0a0c46b5dc22338))
+* **cli:** ns doctor finds a tool the check needs that harness sessions cannot find or run ([#1131](https://github.com/noahdgrant/nightshift/issues/1131)) ([f869e97](https://github.com/noahdgrant/nightshift/commit/f869e97110a79e0e7f55fd36293c7a0a56befcf2))
+* **cli:** ns init installs hooks that hold a supervising session to the ns-supervise rules ([#1138](https://github.com/noahdgrant/nightshift/issues/1138)) ([3209c3d](https://github.com/noahdgrant/nightshift/commit/3209c3d6ae21050daeb3f79c7cc04aa735f1cecc))
+* **cli:** ns status --attention lists only what a person must do next ([#1137](https://github.com/noahdgrant/nightshift/issues/1137)) ([82785de](https://github.com/noahdgrant/nightshift/commit/82785de1a97e303104d1bedba00577bfa16961e9))
+* **cli:** review has its own round cap, then hands the open findings to a person ([#1136](https://github.com/noahdgrant/nightshift/issues/1136)) ([822b49c](https://github.com/noahdgrant/nightshift/commit/822b49c075f0a0e436f8cbfb898ffeb9ba271f2f))
+* **cli:** the build is given the coding standards, as the review is ([#1142](https://github.com/noahdgrant/nightshift/issues/1142)) ([eb6fdcc](https://github.com/noahdgrant/nightshift/commit/eb6fdcc747a1f9c68c0363ea39e3c30a32c431d6))
+* **cli:** verify can defer a requirement to the change request's checks instead of getting stuck ([#1134](https://github.com/noahdgrant/nightshift/issues/1134)) ([2257b53](https://github.com/noahdgrant/nightshift/commit/2257b5381e6dee6c6b4cf6a42199e948b6633254))
+* **verify:** carry an earlier PASS forward when the rework did not touch what its proof reads ([#1139](https://github.com/noahdgrant/nightshift/issues/1139)) ([96cdd16](https://github.com/noahdgrant/nightshift/commit/96cdd16df34c3ac3065b6992f9e848eae6b33aa7))
+
+
+### Bug Fixes
+
+* **cli:** a rebase conflict in ship caused by another unit's merge does not cost an attempt ([#1135](https://github.com/noahdgrant/nightshift/issues/1135)) ([9efa3ef](https://github.com/noahdgrant/nightshift/commit/9efa3ef49cc8111c47521fe099955ac5f0ac849f))
+* **cli:** ns check, ns doctor and ns self install keep their familiar spellings ([#1149](https://github.com/noahdgrant/nightshift/issues/1149)) ([57dbc62](https://github.com/noahdgrant/nightshift/commit/57dbc6246e66dd503536e847c623be05705822d5))
+* **cli:** read a check's verdict through light markdown and resume once for a missing one ([#1143](https://github.com/noahdgrant/nightshift/issues/1143)) ([bebb332](https://github.com/noahdgrant/nightshift/commit/bebb332b8e7d0f12313799b173d7d35d9d2eea85))
+* **cli:** the unit is the same type in every line ns prints ([#1146](https://github.com/noahdgrant/nightshift/issues/1146)) ([0d4d964](https://github.com/noahdgrant/nightshift/commit/0d4d964a0a34f07c01e3cd748b98faa302e29178))
+
+
+### Documentation
+
+* **skills:** ns-supervise says how to start ns auto so it outlives the session ([#1141](https://github.com/noahdgrant/nightshift/issues/1141)) ([ff2f974](https://github.com/noahdgrant/nightshift/commit/ff2f974292f169d4f720062a0a1adf5b4b34250a))
+* **skills:** sessions search the workspace, not the whole disk, and do not re-verify unchanged code ([#1147](https://github.com/noahdgrant/nightshift/issues/1147)) ([83f9a65](https://github.com/noahdgrant/nightshift/commit/83f9a65125d5dcea5e840354d248332b63fe0214))
+
 ## [0.11.0](https://github.com/noahdgrant/nightshift/compare/v0.10.0...v0.11.0) (2026-12-05)
 
 
