@@ -100,6 +100,10 @@ pub trait Vcs {
     /// returns the commit it is at there. `None` when the remote has no such branch.
     fn base_fetch(&self, root: &Path) -> Result<Option<String>>;
 
+    /// Whether `commit` is part of the history of `head`, a commit the remote has, such as a change
+    /// request's head. The workspace at `path` fetches `head` when it does not have it.
+    fn commit_contains(&self, path: &Path, head: &str, commit: &str) -> Result<bool>;
+
     /// Whether `commit` is part of the workspace's branch.
     fn workspace_contains(&self, path: &Path, commit: &str) -> Result<bool>;
 
@@ -130,6 +134,9 @@ pub trait Vcs {
     /// Removes the workspace at `path` and keeps its branch. Fails when the workspace has
     /// uncommitted changes.
     fn workspace_remove(&self, root: &Path, path: &Path) -> Result<()>;
+
+    /// Forgets the workspaces of the repository at `root` whose directory is gone.
+    fn workspaces_prune(&self, root: &Path) -> Result<()>;
 }
 
 /// How a rebase of the workspace's branch ended.

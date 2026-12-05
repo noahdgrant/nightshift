@@ -63,6 +63,14 @@ pub fn discard(vcs: &dyn Vcs, from: &Path, unit: &str) -> Result<()> {
 }
 
 pub fn locate(root: &Path, unit: &str) -> Result<Workspace> {
+    Ok(Workspace {
+        path: dir_find(root)?.join(unit),
+        branch: format!("{BRANCH_PREFIX}{unit}"),
+    })
+}
+
+/// The directory that holds the workspaces of the repository at `root`.
+fn dir_find(root: &Path) -> Result<PathBuf> {
     let name = root
         .file_name()
         .context("repository has no directory name")?;
@@ -71,8 +79,42 @@ pub fn locate(root: &Path, unit: &str) -> Result<Workspace> {
     let parent = root
         .parent()
         .context("repository has no parent directory")?;
-    Ok(Workspace {
-        path: parent.join(dir).join(unit),
-        branch: format!("{BRANCH_PREFIX}{unit}"),
-    })
+    Ok(parent.join(dir))
+}
+
+/// The units with a workspace of the repository at `root`, in order. A directory there whose name
+/// is not a unit's number is not a unit's workspace.
+pub fn units_list(root: &Path) -> Result<Vec<u64>> {
+    let dir = dir_find(root)?;
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).with_context(|| format!("cannot read {}", dir.display())),
+    };
+    let mut units = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        if let Some(unit) = entry.file_name().to_str().and_then(|n| n.parse().ok()) {
+            units.push(unit);
+        }
+    }
+    units.sort_unstable();
+    Ok(units)
+}
+
+/// How many bytes the files under `path` take, without following links.
+pub fn size(path: &Path) -> Result<u64> {
+    let meta = std::fs::symlink_metadata(path)
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    if !meta.is_dir() {
+        return Ok(meta.len());
+    }
+    let mut total = 0;
+    for entry in std::fs::read_dir(path)? {
+        total += size(&entry?.path())?;
+    }
+    Ok(total)
 }

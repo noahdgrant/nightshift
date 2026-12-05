@@ -35,7 +35,7 @@ pub enum Command {
     /// Take a unit from the forge to a merged change, and see where each unit stands.
     #[command(subcommand, arg_required_else_help = true)]
     Unit(Unit),
-    /// Create and remove a unit's workspace.
+    /// Create and remove a unit's workspace, and prune those of merged units.
     #[command(subcommand, arg_required_else_help = true)]
     Workspace(Workspace),
     /// Run the repository's checks on this workspace.
@@ -104,6 +104,8 @@ pub enum Workspace {
     New(workspace::NewArgs),
     /// Remove a unit's workspace and keep its branch.
     Remove(workspace::RemoveArgs),
+    /// Grade, then remove, the workspace and branch of each unit whose change request merged.
+    Prune(workspace::PruneArgs),
 }
 
 #[derive(Subcommand)]
@@ -203,6 +205,7 @@ pub fn run(command: Command) -> Result<()> {
         Command::Workspace(verb) => match verb {
             Workspace::New(args) => workspace::new(args),
             Workspace::Remove(args) => workspace::remove(args),
+            Workspace::Prune(args) => workspace::prune(args),
         },
         Command::Check(args) => check::run(args),
         Command::Doctor(args) => doctor::run(args),
