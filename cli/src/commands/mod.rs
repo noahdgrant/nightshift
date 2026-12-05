@@ -6,6 +6,7 @@ mod config;
 mod define;
 mod doctor;
 mod eval;
+mod event;
 mod grades;
 mod hook;
 mod improve;
@@ -62,6 +63,9 @@ pub enum Command {
     /// What the hooks that hold a supervising session to ns-supervise run.
     #[command(subcommand, arg_required_else_help = true)]
     Hook(Hook),
+    /// Read the run log: every unit's moves, however each was started.
+    #[command(subcommand, arg_required_else_help = true)]
+    Event(Event),
     /// Install the versions of ns this machine runs.
     #[command(name = "self", subcommand, arg_required_else_help = true)]
     Self_(Self_),
@@ -165,6 +169,12 @@ pub enum Hook {
 }
 
 #[derive(Subcommand)]
+pub enum Event {
+    /// Print the events of the repository's run log, oldest first. Changes nothing.
+    List(event::ListArgs),
+}
+
+#[derive(Subcommand)]
 pub enum Self_ {
     /// Download a version of ns from its release, so a repository pinned to it can run.
     Install(self_::Args),
@@ -220,6 +230,7 @@ pub fn run(command: Command) -> Result<()> {
             Replay::Add(args) => eval::replay_add(args),
         },
         Command::Hook(Hook::Run(args)) => hook::run(args),
+        Command::Event(Event::List(args)) => event::list(args),
         Command::Self_(Self_::Install(args)) => self_::run(args),
         Command::Forge(Forge::Set(args)) => config::run(args),
     }

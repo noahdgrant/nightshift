@@ -30,7 +30,7 @@ systemd-run --user --collect --unit=ns-run-42 --working-directory="$PWD" /bin/ba
 
 This needs Linux with systemd. Run `loginctl enable-linger` once, or the user service is stopped with the rest when your last login ends, such as a dropped SSH connection. Without systemd, tell the user the run lasts only as long as you do.
 
-Follow it with `ns unit wait` and `ns unit list` below, its printed lines with `journalctl --user -u ns-runner -o cat -f`, and every move in the run log, `runs.jsonl` in `$(git rev-parse --git-common-dir)/ns`. `systemctl --user stop ns-runner` stops it. A run that is killed leaves its unit labeled `status:in-progress`, and `ns unit list` marks it `"stale": true`; `ns runner start` skips it, so resume it with `ns unit run <unit>`.
+Follow it with `ns unit wait` and `ns unit list` below, and every unit's events with `ns event list --follow`, whoever started the unit; `ns event list --follow --unit <n>` follows one. Read the run log only through `ns event list`, not its `runs.jsonl`. `systemctl --user stop ns-runner` stops it. A run that is killed leaves its unit labeled `status:in-progress`, and `ns unit list` marks it `"stale": true`; `ns runner start` skips it, so resume it with `ns unit run <unit>`.
 
 Run units one at a time: one `ns runner start`, or one `ns unit run`, never several side by side or an `ns unit run` beside `ns runner start`. Two units run at once can change the same files, such as each writing the next version of the same design file, and then one must start over with `--fresh`. `ns runner start` takes its units one at a time.
 
