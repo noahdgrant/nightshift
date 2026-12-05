@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.13.0](https://github.com/noahdgrant/nightshift/compare/v0.12.0...v0.13.0) (2026-12-05)
+
+
+### Features
+
+* **cli:** ns event list follows every unit's moves in one stream ([#1153](https://github.com/noahdgrant/nightshift/issues/1153)) ([2881680](https://github.com/noahdgrant/nightshift/commit/2881680f944bc10b8d122fc820ca5ebd49fd91cc))
+
+
+### Bug Fixes
+
+* **cli:** a unit waiting for a person to merge is no longer logged as done ([#1151](https://github.com/noahdgrant/nightshift/issues/1151)) ([3c2d19c](https://github.com/noahdgrant/nightshift/commit/3c2d19c1dc00a01698fffc327bf2a5d0c329a775))
+* **cli:** no test runs a program another test's child can hold busy ([#1155](https://github.com/noahdgrant/nightshift/issues/1155)) ([08afdfd](https://github.com/noahdgrant/nightshift/commit/08afdfd532fe1f00a7660a48080c7cea021aac25))
+
 ## [0.12.0](https://github.com/noahdgrant/nightshift/compare/v0.11.0...v0.12.0) (2026-12-05)
 
 
