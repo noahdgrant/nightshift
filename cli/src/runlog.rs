@@ -140,6 +140,16 @@ impl Reason {
     }
 }
 
+/// `event` as `ns` prints it: `unit` is a number, as on every line `ns` prints. The run log keeps
+/// it as the string it has always held there, so its readers and the logs already written agree.
+pub fn event_printed(event: &Value) -> Value {
+    let mut printed = event.clone();
+    if let Some(number) = event["unit"].as_str().and_then(|u| u.parse::<u64>().ok()) {
+        printed["unit"] = number.into();
+    }
+    printed
+}
+
 impl RunLog {
     pub fn open(vcs: &dyn Vcs, root: &Path) -> Result<RunLog> {
         Ok(RunLog {
@@ -355,6 +365,31 @@ mod tests {
         let path = tmp.path().join("runs.jsonl");
         std::fs::write(&path, text).unwrap();
         (tmp, RunLog { path })
+    }
+
+    #[test]
+    fn an_event_is_printed_with_its_unit_a_number() {
+        let event = serde_json::json!({"unit": "7", "state": "build"});
+        assert_eq!(
+            event_printed(&event),
+            serde_json::json!({"unit": 7, "state": "build"})
+        );
+    }
+
+    #[test]
+    fn an_event_whose_unit_is_already_a_number_or_absent_is_printed_as_it_is() {
+        for event in [
+            serde_json::json!({"unit": 7, "blocked_by": [3]}),
+            serde_json::json!({"stopped": "until"}),
+        ] {
+            assert_eq!(event_printed(&event), event);
+        }
+    }
+
+    #[test]
+    fn an_event_whose_unit_is_not_a_number_keeps_it() {
+        let event = serde_json::json!({"unit": "u1", "state": "build"});
+        assert_eq!(event_printed(&event), event);
     }
 
     #[test]

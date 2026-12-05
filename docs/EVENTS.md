@@ -10,7 +10,7 @@ A test (`cli/tests/cli/events.rs`) runs the commands through the fakes and compa
 - A break (a field renamed or removed, a type changed, an event dropped) is deliberate, and the commit says so: its title or body names the event and the field.
 - There is no version field on an event. The version of `ns` is the version of the contract.
 - The types are JSON types. A field is present when its row says nothing else; one that is printed only sometimes says when.
-- `unit` is a string on the events of a run's states and a number on `blocked_by`, on `stopped` and on the events of `ns auto`. That is how it was first printed, and it stays.
+- `unit` is a number on every event, as on every other line `ns` prints, so a script matches a unit across commands without converting it. The events of a run's states once printed it as a string; that changed as a deliberate break.
 
 The `squash`, `read`, `skipped`, `notified`, `notify` and `attention` entries that `ns run` and `ns auto` append to the run log (`.git/ns/runs.jsonl`) are not printed, so they are not events here. `notified` and `notify` are described under Notify in the README; `ns wait` prints an `attention` entry as described under `ns wait`.
 
@@ -24,7 +24,7 @@ Printed when a run begins at a state, when it resumes there, and when it finishe
 
 | Field | Type | Meaning |
 |---|---|---|
-| `unit` | `string` | The unit's number. |
+| `unit` | `number` | The unit's number. |
 | `state` | `string` | The state the run is in: `setup`, `build`, `verify`, `review`, `ship`, `retrospective`, `clean_up` or `done`. |
 | `refresh` | `string` | Only on `done`, for a unit whose change request is open and whose run is not from `ns auto`: `current` when the change request was up to date with the base branch, `refreshed` when `ns` rebased it and ran the checks again, `rechecked` when it was up to date but CI itself had failed its checks, and they passed when run again. |
 
@@ -34,7 +34,7 @@ Printed when a harness session starts.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `unit` | `string` | The unit's number. |
+| `unit` | `number` | The unit's number. |
 | `session` | `string` | Always `start`. |
 | `state` | `string` | The state the session runs for. |
 | `n` | `number` | The number the session's transcript is kept under, from 1. |
@@ -46,7 +46,7 @@ Printed every 60 seconds while a session runs (`--heartbeat-seconds` sets the in
 
 | Field | Type | Meaning |
 |---|---|---|
-| `unit` | `string` | The unit's number. |
+| `unit` | `number` | The unit's number. |
 | `heartbeat` | `string` | The state the session runs for. |
 | `seconds` | `number` | The seconds the session has run. |
 | `last_tool` | `string or null` | The name of the last tool the harness ran; `null` before it has run one. |
@@ -57,7 +57,7 @@ Printed when a session ends, however it ends: finished, timed out, a usage limit
 
 | Field | Type | Meaning |
 |---|---|---|
-| `unit` | `string` | The unit's number. |
+| `unit` | `number` | The unit's number. |
 | `session` | `string` | Always `end`. |
 | `state` | `string` | The state the session ran for. |
 | `n` | `number` | The number the session's transcript is kept under. |
@@ -70,7 +70,7 @@ Printed when a unit moves from one state to another, and also written to the run
 
 | Field | Type | Meaning |
 |---|---|---|
-| `unit` | `string` | The unit's number. |
+| `unit` | `number` | The unit's number. |
 | `from` | `string` | The state the unit leaves, or `stuck`. |
 | `to` | `string` | The state the unit moves to: the next one, an earlier one to try again, or `stuck`. |
 | `to_attempt` | `number` | Which attempt of `to` this will be, from 1. Not on the move that sends a finished unit back to `build` after a refresh failed. |
@@ -90,7 +90,7 @@ Printed when the run stops before a state because gates ask it to (the default),
 
 | Field | Type | Meaning |
 |---|---|---|
-| `unit` | `string` | The unit's number. |
+| `unit` | `number` | The unit's number. |
 | `waiting` | `string` | The state the unit waits to run. |
 | `verdict` | `string` | Repeated from the move just before, when it had it. |
 | `findings` | `number` | Repeated from the move just before, when it had it. |
@@ -104,7 +104,7 @@ Printed when `ns run` finds that a change request for the unit's branch exists, 
 
 | Field | Type | Meaning |
 |---|---|---|
-| `unit` | `string` | The unit's number. |
+| `unit` | `number` | The unit's number. |
 | `took_over` | `number` | The number of the change request. |
 | `merged_at` | `number` | Only when the change request has merged: when, in seconds since the epoch. |
 
@@ -114,7 +114,7 @@ Printed when `ns run`, `ns auto` or `ns retro` finds that a person merged the ch
 
 | Field | Type | Meaning |
 |---|---|---|
-| `unit` | `string` | The unit's number. |
+| `unit` | `number` | The unit's number. |
 | `merged` | `number` | The number of the change request. |
 | `merged_at` | `number` | When it merged, in seconds since the epoch, when the forge says. |
 
@@ -124,7 +124,7 @@ Printed when `ns run` resumes a unit stuck as `inconclusive` that has comments f
 
 | Field | Type | Meaning |
 |---|---|---|
-| `unit` | `string` | The unit's number. |
+| `unit` | `number` | The unit's number. |
 | `comments_since_stuck` | `number` | How many such comments there are. |
 
 ### `ns run: decided`
@@ -133,7 +133,7 @@ Printed when `ns run --decide` acts on a unit whose review still found the work 
 
 | Field | Type | Meaning |
 |---|---|---|
-| `unit` | `string` | The unit's number. |
+| `unit` | `number` | The unit's number. |
 | `decided` | `string` | `accept`, `build` or `close`, as `--decide` said. |
 | `from` | `string` | `stuck`. Not for `close`. |
 | `to` | `string` | `ship` for `accept`, `build` for `build`. Not for `close`. |
@@ -154,7 +154,7 @@ Printed when `ship` does not merge the change request, so a person does: the cha
 
 | Field | Type | Meaning |
 |---|---|---|
-| `unit` | `string` | The unit's number. |
+| `unit` | `number` | The unit's number. |
 | `state` | `string` | Always `ship`. |
 | `not_merged` | `string` | Why, in a sentence. |
 
@@ -164,7 +164,7 @@ Printed when `ship` finds checks on the change request failed and the forge star
 
 | Field | Type | Meaning |
 |---|---|---|
-| `unit` | `string` | The unit's number. |
+| `unit` | `number` | The unit's number. |
 | `state` | `string` | Always `ship`. |
 | `rerun` | `array` | The names of the checks that failed and are run again. |
 | `result` | `string` | Only once the rerun has ended: `passed`, `failed` (a check failed for the code, and the unit goes back to `build`), `checks_infra` (every failed check was cancelled, timed out or never started, and `ship` runs again), `unfinished` when the rerun did not finish in time or its checks could not be read, or `not_rerun` when the forge refused the rerun or could run none of the failed checks again, and the first failure stands. |
@@ -227,12 +227,12 @@ The last line: what became of grading the unit.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `unit` | `string` | The unit's number. |
+| `unit` | `number` | The unit's number. |
 | `retrospective` | `string` | `graded` when grades of the unit were kept, `skipped` when the retrospective ran and kept none (it is disabled, or its session failed, timed out or gave no valid grade line; the run log says why), `already_graded` when the unit had grades and nothing ran. |
 
 ## `ns wait`
 
-`ns wait` prints one line, the first move that matches `--unit` and `--on`, then exits 0. It prints nothing when `--timeout` passes first. A reader tells the two events apart by `move`: `night_ended`, or else a unit's move. Each is the run log's `attention` entry with `attention` renamed `move`.
+`ns wait` prints one line, the first move that matches `--unit` and `--on`, then exits 0. It prints nothing when `--timeout` passes first. A reader tells the two events apart by `move`: `night_ended`, or else a unit's move. Each is the run log's `attention` entry with `attention` renamed `move` and `unit` a number.
 
 ### `ns wait: unit`
 
@@ -241,7 +241,7 @@ A unit moved: `stuck`, `waiting_for_human` or `merged`. Its fields are the facts
 | Field | Type | Meaning |
 |---|---|---|
 | `move` | `string` | `stuck`, `waiting_for_human` or `merged`. |
-| `unit` | `string` | The unit's number. |
+| `unit` | `number` | The unit's number. |
 | `title` | `string` | The unit's title; empty when the forge could not say. |
 | `state` | `string` | The state the unit is in: `stuck`, the state it waits before, or `done`. |
 | `reason` | `string` | Why: the reason of the move to `stuck`, `gate`, `merge`, or empty. |

@@ -48,7 +48,7 @@ fn wait_since_prints_a_move_another_run_made_with_no_notify_set() {
     found.as_object_mut().unwrap().remove("at");
     assert_eq!(
         found,
-        json!({"move": "stuck", "unit": "5", "title": "Add a thing", "state": "stuck",
+        json!({"move": "stuck", "unit": 5, "title": "Add a thing", "state": "stuck",
                "reason": "went_wrong", "url": ""})
     );
 }
@@ -83,7 +83,7 @@ fn a_move_is_logged_for_wait_when_the_forge_cannot_get_the_unit() {
     found.as_object_mut().unwrap().remove("at");
     assert_eq!(
         found,
-        json!({"move": "stuck", "unit": "5", "title": "", "state": "stuck",
+        json!({"move": "stuck", "unit": 5, "title": "", "state": "stuck",
                "reason": "went_wrong", "url": ""})
     );
 }

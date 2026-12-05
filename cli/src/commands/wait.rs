@@ -4,7 +4,7 @@ use anyhow::Result;
 use clap::Args as ClapArgs;
 
 use crate::notify::{Move, Start, Timeout, Units, Watch};
-use crate::runlog::RunLog;
+use crate::runlog::{self, RunLog};
 use crate::vcs;
 
 /// How often the run log is read again while nothing has happened.
@@ -64,7 +64,7 @@ pub fn run(args: Args) -> Result<()> {
         .map_or(Timeout::Never, |s| Timeout::After(Duration::from_secs(s)));
     let mut watch = Watch::start(&log, units, on, start)?;
     match watch.next(timeout, POLL)? {
-        Some(found) => println!("{found}"),
+        Some(found) => println!("{}", runlog::event_printed(&found)),
         None => std::process::exit(1),
     }
     Ok(())

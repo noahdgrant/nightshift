@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use crate::harness::{Harness, Sessions, Task};
 use crate::manifest::Place;
-use crate::runlog::RunLog;
+use crate::runlog::{self, RunLog};
 use crate::skill;
 use crate::states::review::{self, Focus};
 use crate::states::standards;
@@ -233,7 +233,9 @@ fn suggest_run(args: SuggestArgs) -> Result<()> {
         if args.json {
             println!(
                 "{}",
-                json!({ "unit": candidate.unit, "title": title, "reasons": candidate.reasons, "case": case })
+                runlog::event_printed(
+                    &json!({ "unit": candidate.unit, "title": title, "reasons": candidate.reasons, "case": case })
+                )
             );
         } else {
             let mark = case.map_or(String::new(), |n| format!(" [already a case: {n}]"));

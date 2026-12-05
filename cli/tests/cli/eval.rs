@@ -946,7 +946,7 @@ fn suggest_json_is_one_line_for_each_unit() {
     let out = suggest(&repo, &log, &["--json"]);
     assert_eq!(
         out,
-        "{\"case\":null,\"reasons\":[\"was stuck in verify\"],\"title\":\"feat: four\",\"unit\":\"4\"}\n"
+        "{\"case\":null,\"reasons\":[\"was stuck in verify\"],\"title\":\"feat: four\",\"unit\":4}\n"
     );
 }
 

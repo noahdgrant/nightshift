@@ -117,6 +117,16 @@ fn type_of(value: &Value) -> &'static str {
 fn problems(document: &str, seen: &[Seen]) -> Vec<String> {
     let documented = document_parse(document);
     let mut problems = Vec::new();
+    // A script matches a unit across commands, so it is one type on every event.
+    for (name, event) in &documented {
+        if let Some(types) = event.fields.get("unit") {
+            if types.iter().ne(["number"].iter()) {
+                problems.push(format!(
+                    "{name}: unit must be a number, the document says {types:?}"
+                ));
+            }
+        }
+    }
     let mut printed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (command, line) in seen {
         let Some(name) = event_of(command, line) else {
@@ -393,10 +403,10 @@ fn the_document_lists_exactly_what_ns_run_ns_auto_ns_retro_ns_wait_and_ns_log_pr
 }
 
 const SAMPLE: &str = "\
-### ns run: state\n\n| Field | Type | Meaning |\n|---|---|---|\n| `unit` | string | the unit |\n| `state` | string | the state |\n";
+### ns run: state\n\n| Field | Type | Meaning |\n|---|---|---|\n| `unit` | number | the unit |\n| `state` | string | the state |\n";
 
 fn sample() -> Vec<Seen> {
-    vec![("run", serde_json::json!({"unit": "5", "state": "build"}))]
+    vec![("run", serde_json::json!({"unit": 5, "state": "build"}))]
 }
 
 #[test]
@@ -415,7 +425,7 @@ fn the_checker_fails_when_a_printed_field_is_dropped_from_the_document() {
 
 #[test]
 fn the_checker_fails_when_a_printed_event_is_not_in_the_document() {
-    let seen = vec![("run", serde_json::json!({"unit": "5", "waiting": "build"}))];
+    let seen = vec![("run", serde_json::json!({"unit": 5, "waiting": "build"}))];
     assert_eq!(
         problems(SAMPLE, &seen),
         [
@@ -427,7 +437,7 @@ fn the_checker_fails_when_a_printed_event_is_not_in_the_document() {
 
 #[test]
 fn the_checker_fails_when_a_documented_field_or_event_is_never_printed() {
-    let more = format!("{SAMPLE}| `extra` | string | never printed |\n\n### ns run: waiting\n\n| `unit` | string | x |\n");
+    let more = format!("{SAMPLE}| `extra` | string | never printed |\n\n### ns run: waiting\n\n| `unit` | number | x |\n");
     assert_eq!(
         problems(&more, &sample()),
         [
@@ -439,11 +449,21 @@ fn the_checker_fails_when_a_documented_field_or_event_is_never_printed() {
 
 #[test]
 fn the_checker_fails_when_a_field_has_a_type_the_document_does_not_list() {
-    let seen = vec![("run", serde_json::json!({"unit": 5, "state": "build"}))];
+    let seen = vec![("run", serde_json::json!({"unit": "5", "state": "build"}))];
     let got = problems(SAMPLE, &seen);
     assert_eq!(got.len(), 1, "{got:?}");
     assert!(
-        got[0].starts_with("ns run: state: unit is a number"),
+        got[0].starts_with("ns run: state: unit is a string"),
         "{got:?}"
+    );
+}
+
+#[test]
+fn the_checker_fails_when_the_document_gives_unit_a_type_other_than_number() {
+    let split = SAMPLE.replace("| `unit` | number |", "| `unit` | string |");
+    let seen = vec![("run", serde_json::json!({"unit": "5", "state": "build"}))];
+    assert_eq!(
+        problems(&split, &seen),
+        ["ns run: state: unit must be a number, the document says {\"string\"}"]
     );
 }

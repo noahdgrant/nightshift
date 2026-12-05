@@ -2025,7 +2025,7 @@ fn closing_a_unit_out_of_review_rounds_closes_it_and_runs_nothing() {
         .clone();
     assert_eq!(
         String::from_utf8(out).unwrap(),
-        "{\"decided\":\"close\",\"unit\":\"5\"}\n"
+        "{\"decided\":\"close\",\"unit\":5}\n"
     );
     let gh = gh_log(&repo);
     assert!(gh.contains("issue close 5 --reason not planned"), "{gh}");
@@ -2071,7 +2071,7 @@ fn takes_the_decision_not_the_takeover(state: Option<&str>) {
             .clone();
         assert_eq!(
             String::from_utf8(out).unwrap(),
-            "{\"decided\":\"close\",\"unit\":\"5\"}\n",
+            "{\"decided\":\"close\",\"unit\":5}\n",
             "{head:?}"
         );
         assert!(gh_log(&repo).contains("issue close 5"), "{head:?}");
@@ -3077,7 +3077,7 @@ fn a_stuck_unit_with_a_change_request_a_person_opened_goes_to_ship_and_is_cleane
         .stdout
         .clone();
     let events = lines(&out);
-    assert_eq!(events[0], serde_json::json!({"unit": "5", "took_over": 9}));
+    assert_eq!(events[0], serde_json::json!({"unit": 5, "took_over": 9}));
     let taken: Vec<String> = events
         .iter()
         .filter(|e| e.get("to").is_some())
@@ -3235,7 +3235,7 @@ fn a_unit_stuck_in_verify_with_a_change_request_a_person_opened_is_taken_over() 
         .stdout
         .clone();
     let events = lines(&out);
-    assert_eq!(events[0], serde_json::json!({"unit": "5", "took_over": 9}));
+    assert_eq!(events[0], serde_json::json!({"unit": 5, "took_over": 9}));
     assert!(events.iter().all(|e| e["from"] != "stuck"), "{events:?}");
     assert_eq!(sessions(), before + 1, "only the retrospective ran");
     assert!(gh_log(&repo).contains("pr merge"));
@@ -3307,7 +3307,7 @@ fn a_unit_stuck_in_a_check_with_nothing_changed_resumes_at_build_and_says_why() 
         assert_eq!(
             events[0],
             serde_json::json!({
-                "unit": "5",
+                "unit": 5,
                 "from": "stuck",
                 "to": "build",
                 "reason": format!("nothing changed since {state} failed"),
@@ -3414,7 +3414,7 @@ fn a_finished_unit_is_not_run_again() {
         .clone();
     assert_eq!(
         lines(&out),
-        [serde_json::json!({"unit": "5", "state": "done"})]
+        [serde_json::json!({"unit": 5, "state": "done"})]
     );
     assert_eq!(run_log(&repo).len(), before);
 }
@@ -3436,7 +3436,7 @@ fn a_finished_unit_whose_change_request_merged_since_is_graded_then_cleaned_up()
     let out = run(&repo, &path).success().get_output().stdout.clone();
     assert_eq!(
         lines(&out)[0],
-        serde_json::json!({"unit": "5", "state": "done"})
+        serde_json::json!({"unit": 5, "state": "done"})
     );
     assert_eq!(grades(&repo).len(), 4);
     assert!(grades(&repo).iter().all(|g| g["unit"] == "5"));
@@ -3478,7 +3478,7 @@ fn retro_grades_a_finished_unit_whose_change_request_a_person_merged_once() {
     let out = retro(&repo, &path).success().get_output().stdout.clone();
     assert_eq!(
         lines(&out).last().unwrap(),
-        &serde_json::json!({"unit": "5", "retrospective": "graded"})
+        &serde_json::json!({"unit": 5, "retrospective": "graded"})
     );
     assert_eq!(grades(&repo).len(), 4);
     assert!(repo.workspace("5").is_dir(), "retro only grades");
@@ -3486,7 +3486,7 @@ fn retro_grades_a_finished_unit_whose_change_request_a_person_merged_once() {
     let out = retro(&repo, &path).success().get_output().stdout.clone();
     assert_eq!(
         lines(&out),
-        [serde_json::json!({"unit": "5", "retrospective": "already_graded"})]
+        [serde_json::json!({"unit": 5, "retrospective": "already_graded"})]
     );
     // `ns run` finds the grades there and only cleans up.
     run(&repo, &path).success();
@@ -3503,7 +3503,7 @@ fn retro_says_skipped_when_the_retrospective_is_disabled() {
     let out = retro(&repo, &path).success().get_output().stdout.clone();
     assert_eq!(
         lines(&out).last().unwrap(),
-        &serde_json::json!({"unit": "5", "retrospective": "skipped"})
+        &serde_json::json!({"unit": 5, "retrospective": "skipped"})
     );
     assert!(grades(&repo).is_empty());
     assert_eq!(skipped(&repo)[0]["reason"], "disabled");
@@ -3558,7 +3558,7 @@ fn retro_harness_timeout_skips_a_session_that_hangs() {
     .clone();
     assert_eq!(
         lines(&out).last().unwrap(),
-        &serde_json::json!({"unit": "5", "retrospective": "skipped"})
+        &serde_json::json!({"unit": 5, "retrospective": "skipped"})
     );
     assert!(grades(&repo).is_empty());
     let skips = skipped(&repo);
@@ -3667,7 +3667,7 @@ fn a_finished_unit_whose_change_request_is_still_open_is_left_alone() {
     let out = run(&repo, &path).success().get_output().stdout.clone();
     assert_eq!(
         lines(&out),
-        [serde_json::json!({"unit": "5", "state": "done", "refresh": "current"})]
+        [serde_json::json!({"unit": 5, "state": "done", "refresh": "current"})]
     );
     assert!(repo.workspace("5").is_dir());
     assert!(repo.branches().contains(&"ns/5".to_string()));
@@ -4664,8 +4664,11 @@ fn a_unit_stuck_unproven_notes_in_the_run_log_a_team_comment_newer_than_it_got_s
     let repo = Repo::new();
     let path = stuck_unproven_then_answered(&repo);
     let out = run(&repo, &path).success().get_output().stdout.clone();
+    assert_eq!(
+        lines(&out)[0],
+        serde_json::json!({ "unit": 5, "comments_since_stuck": 1 })
+    );
     let noted = serde_json::json!({ "unit": "5", "comments_since_stuck": 1 });
-    assert_eq!(lines(&out)[0], noted);
     let logged: Vec<_> = run_log(&repo)
         .into_iter()
         .filter(|e| e.get("comments_since_stuck").is_some())
@@ -5952,7 +5955,7 @@ fn a_done_unit_with_an_open_change_request_behind_its_base_is_rebased_checked_an
     let out = run_stdout(&repo, &path);
     assert_eq!(
         out,
-        [serde_json::json!({"unit": "5", "state": "done", "refresh": "refreshed"})]
+        [serde_json::json!({"unit": 5, "state": "done", "refresh": "refreshed"})]
     );
     assert_eq!(branch_parent(&repo), tip);
     assert_eq!(git(&origin(&repo), &["rev-parse", "ns/5~1"]).trim(), tip);
@@ -5980,7 +5983,7 @@ fn a_done_unit_whose_change_request_is_current_prints_so_and_runs_nothing() {
     let out = run_stdout(&repo, &path);
     assert_eq!(
         out,
-        [serde_json::json!({"unit": "5", "state": "done", "refresh": "current"})]
+        [serde_json::json!({"unit": 5, "state": "done", "refresh": "current"})]
     );
     assert_eq!(check_runs(&repo), 1);
     assert_eq!(git(&origin(&repo), &["rev-parse", "ns/5"]), pushed);
@@ -6174,7 +6177,7 @@ fn a_refresh_whose_change_request_checks_ci_fails_leaves_the_unit_done() {
     let out = run_stdout(&repo, &tools(&repo, &again));
     assert_eq!(
         out.last().unwrap(),
-        &serde_json::json!({"unit": "5", "state": "done", "refresh": "rechecked"})
+        &serde_json::json!({"unit": 5, "state": "done", "refresh": "rechecked"})
     );
     assert_eq!(out[1]["result"], "passed", "{out:?}");
     assert_eq!(
@@ -6206,7 +6209,7 @@ fn with_the_queue_off_a_done_unit_is_not_refreshed() {
     let (path, tip) = open_behind(&repo, "other.txt");
     let pushed = git(&origin(&repo), &["rev-parse", "ns/5"]);
     let out = run_stdout(&repo, &path);
-    assert_eq!(out, [serde_json::json!({"unit": "5", "state": "done"})]);
+    assert_eq!(out, [serde_json::json!({"unit": 5, "state": "done"})]);
     assert_ne!(branch_parent(&repo), tip);
     assert_eq!(git(&origin(&repo), &["rev-parse", "ns/5"]), pushed);
     assert_eq!(check_runs(&repo), 1);

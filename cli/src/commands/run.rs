@@ -11,7 +11,7 @@ use crate::artifact;
 use crate::forge::{ChangeRequest, ChangeState};
 use crate::manifest::Place;
 use crate::notify::{self, Facts, Move as Notice, Settings};
-use crate::runlog::{Decision, Move, Reason, Resume, RunLog};
+use crate::runlog::{self, Decision, Move, Reason, Resume, RunLog};
 use crate::state::{Outcome, State};
 use crate::states::ship::Refresh;
 use crate::states::{self, clean_up, retrospective, review, ship, Context, Done, BUILT_SNAPSHOT};
@@ -297,7 +297,7 @@ pub fn run(args: Args) -> Result<()> {
             event["model"] =
                 manifest::model_read(&root, place, args.options.model.as_deref())?.into();
         }
-        println!("{event}");
+        println!("{}", runlog::event_printed(&event));
         if event.get("to").is_some() {
             log.append(&event)?;
         }
@@ -483,7 +483,7 @@ fn decided(
     if let Some(note) = note {
         event["note"] = note.into();
     }
-    println!("{event}");
+    println!("{}", runlog::event_printed(&event));
     log.append(&event)?;
     Ok(Next::Resume(to))
 }
@@ -494,7 +494,7 @@ fn unit_close(ctx: &Context, log: &RunLog, root: &Path, unit: &str) -> Result<()
     ctx.forge.unit_close(root, ctx.unit)?;
     status::unit_status_clear(ctx.forge.as_ref(), root, ctx.unit)?;
     let event = json!({ "unit": unit, "decided": Decision::Close.name() });
-    println!("{event}");
+    println!("{}", runlog::event_printed(&event));
     log.append(&event)
 }
 
@@ -550,7 +550,7 @@ fn takeover(
     if let Some(merged_at) = cr.merged_at {
         event["merged_at"] = merged_at.into();
     }
-    println!("{event}");
+    println!("{}", runlog::event_printed(&event));
     log.append(&event)?;
     Ok(Some(state))
 }
@@ -584,7 +584,7 @@ fn stuck_check_resume(ctx: &Context, log: &RunLog, unit: &str, stuck_in: State) 
                 "to": State::Build.to_string(),
                 "reason": format!("nothing changed since {stuck_in} failed"),
             });
-            println!("{event}");
+            println!("{}", runlog::event_printed(&event));
             log.append(&event)?;
             Ok(State::Build)
         }
@@ -612,7 +612,7 @@ fn comments_since_note(
         .count();
     if newer > 0 {
         let event = json!({ "unit": unit, "comments_since_stuck": newer });
-        println!("{event}");
+        println!("{}", runlog::event_printed(&event));
         log.append(&event)?;
     }
     Ok(())
@@ -637,7 +637,7 @@ fn finished(mut ctx: Context, log: &RunLog, from_auto: bool) -> Result<()> {
             }
         }
     }
-    println!("{line}");
+    println!("{}", runlog::event_printed(&line));
     // A change request a person merged after `ship` left it is graded before its workspace goes.
     retrospective::merged_grade(&mut ctx)?;
     if clean_up::merged_clean_up(&mut ctx)? {
@@ -695,7 +695,7 @@ fn sent_back(ctx: &Context, log: &RunLog, unit: &str) -> Result<()> {
     log.append(&event)?;
     let mut line = event;
     line["evidence"] = artifact::read(dir, unit, "evidence.md")?.into();
-    println!("{line}");
+    println!("{}", runlog::event_printed(&line));
     Ok(())
 }
 

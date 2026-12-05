@@ -10,7 +10,7 @@ use crate::grades;
 use crate::harness::{usage_limit_of, Task};
 use crate::manifest::{self, Retrospective};
 use crate::rubric::{self, Rubric};
-use crate::runlog::RunLog;
+use crate::runlog::{self, RunLog};
 use crate::state::{Outcome, State};
 use crate::transcripts::Transcripts;
 use crate::workspace;
@@ -105,7 +105,7 @@ pub fn merged_grade(ctx: &mut Context) -> Result<Late> {
     if let Some(merged_at) = cr.merged_at {
         event["merged_at"] = merged_at.into();
     }
-    println!("{event}");
+    println!("{}", runlog::event_printed(&event));
     RunLog::open(ctx.vcs.as_ref(), &root)?.append(&event)?;
     ctx.workspace = Some(wanted);
     run(ctx)?;
