@@ -74,7 +74,7 @@ pub struct Fakes {
     /// What the forge answers when asked for the unit's comments, as the pages of its list.
     pub comments: &'static str,
     /// How the retrospective session ends: `""` grades well, `"fail"` exits non-zero, `"bad"`
-    /// answers with no grade line, `"limit"` ends on a usage limit with no reset, `"hang"` never finishes, `"line:<text>"` answers `<text>`.
+    /// answers with no grade line, `"limit"` ends on a usage limit with no reset, `"hang"` never finishes and writes its pid to `retro.pid`, `"line:<text>"` answers `<text>`.
     pub retro: &'static str,
     /// When not empty, every verification ends with no verdict in a session that can be resumed,
     /// and this is what the resumed session answers when told to end with a verdict line, except
@@ -371,7 +371,7 @@ case "$p" in
   fail) exit 1;;
   limit) echo 'Claude AI usage limit reached'; exit 1;;
   bad) echo 'It went fine.';;
-  hang) exec sleep 30;;
+  hang) echo $$ > "{bin}/retro.pid.new"; mv "{bin}/retro.pid.new" "{bin}/retro.pid"; exec sleep 30;;
   line:*) echo "$(printf %s '{retro}' | cut -c6-)";;
   *) echo 'Looked at everything.'; echo 'GRADE: efficiency 0.8 one failed call, then straight on'; echo 'GRADE: redundant-tests 1 none'; echo 'GRADE: verbosity 0.9 tight'; echo 'GRADE: followed-the-brief 0.7 one extra';  if printf %s "$p" | grep -q '^## mine$'; then echo 'GRADE: mine 0.5 fine'; fi;;
   esac;;
@@ -384,7 +384,7 @@ case "$p" in
 *"The checks failed:"*) touch "{bin}/fixed"; echo fixed it;;
 *"left uncommitted changes"*) {when_told}echo committed when told;;
 *"commits on the branch"*|*"Squash them into one commit"*) {squash}echo squashed when told;;
-*) if [ -e "{bin}/gate" ]; then log="$(cat "{bin}/gate")"; i=0; while [ $i -lt 600 ] && ! grep -q '"heartbeat"' "$log" 2>/dev/null; do i=$((i+1)); sleep 0.05; done; fi; {limited}{drop}printf %s "$p" > "{bin}/build.prompt"; mkdir -p "$(dirname '{builds}')"; printf %s '{content}' > '{builds}'; {run_checks}{commit}{built};;
+*) if [ -e "{bin}/gate" ]; then log="$(cat "{bin}/gate")"; i=0; while [ $i -lt 600 ] && ! grep -q '"heartbeat"' "$log" 2>/dev/null; do i=$((i+1)); sleep 0.05; done; fi; [ -x "{bin}/on-build" ] && "{bin}/on-build"; {limited}{drop}printf %s "$p" > "{bin}/build.prompt"; mkdir -p "$(dirname '{builds}')"; printf %s '{content}' > '{builds}'; {run_checks}{commit}{built};;
 esac
 exit {exit}"#,
             bin = bin.display(),

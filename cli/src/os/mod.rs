@@ -6,8 +6,8 @@ mod systemd;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -58,6 +58,15 @@ pub trait Os {
     /// From now on, an interrupt or a request to terminate sets the flag returned instead of
     /// ending the process, so the caller can stop where it is safe and exit as it chooses.
     fn interrupt_catch(&self) -> Result<Arc<AtomicBool>>;
+
+    /// From now on, the signal [`Os::process_kill`] sends sets the flag [`stop_requested`] reads
+    /// instead of ending the process. Calling it again changes nothing.
+    fn stop_catch(&self) -> Result<()>;
+
+    /// Asks the process `pid` to stop the unit it runs. One that called [`Os::stop_catch`] kills
+    /// the child it runs at once, with its group, and goes on to report the stop; any other
+    /// process is killed. Fails when there is no such process.
+    fn process_kill(&self, pid: u32) -> Result<()>;
 
     /// Writes what starts `ns runner start` for `runner.root` on a schedule, and turns the schedule on.
     /// Changes nothing that is already as `runner` says.
@@ -114,6 +123,50 @@ pub struct Finished {
     pub success: Option<bool>,
     /// What the child printed to a piped stdout, up to the end or the kill.
     pub stdout: Vec<u8>,
+}
+
+/// Set when a stop was asked of this process, once [`Os::stop_catch`] was called. An `Arc` because
+/// the signal handler holds it.
+static STOP: LazyLock<Arc<AtomicBool>> = LazyLock::new(|| Arc::new(AtomicBool::new(false)));
+
+/// Set while this process holds a unit's lock, so a stop that arrives as the unit ends never
+/// reaches a program run after it, such as the command that tells the night ended.
+static ARMED: AtomicBool = AtomicBool::new(false);
+
+/// Whether a stop was asked of the unit this process holds since [`stop_arm`].
+pub fn stop_requested() -> bool {
+    ARMED.load(Ordering::SeqCst) && STOP.load(Ordering::SeqCst)
+}
+
+/// Catches the stop with `os` and forgets one asked before, so a stop from now on is this unit's.
+/// Called before the unit's lock names this process, so the stop is never its default action.
+pub fn stop_arm(os: &dyn Os) -> Result<()> {
+    os.stop_catch()?;
+    STOP.store(false, Ordering::SeqCst);
+    ARMED.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+/// Ends the unit's hold on the stop: a stop asked from now on changes nothing.
+pub fn stop_disarm() {
+    ARMED.store(false, Ordering::SeqCst);
+}
+
+/// A child killed, or never started, because a stop was asked of this process.
+#[derive(Debug)]
+pub struct Stopped;
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("stopped by request")
+    }
+}
+
+impl std::error::Error for Stopped {}
+
+/// Whether `error` is, or was caused by, a stop asked of this process.
+pub fn stopped_of(error: &anyhow::Error) -> bool {
+    error.chain().any(|e| e.is::<Stopped>())
 }
 
 /// The operating system `ns` runs on. The only place one is chosen.

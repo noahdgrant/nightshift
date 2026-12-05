@@ -17,7 +17,7 @@ use crate::states::clean_up::{self, CleanUp};
 use crate::states::ship::Refresh;
 use crate::states::{self, retrospective, review, ship, Context, Done, BUILT_SNAPSHOT};
 use crate::transcripts::Transcripts;
-use crate::{auto, config, forge, harness, lock, manifest, status, vcs, workspace};
+use crate::{auto, config, forge, harness, lock, manifest, os, status, vcs, workspace};
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -149,7 +149,8 @@ pub fn run(args: Args) -> Result<()> {
     manifest::retrospective_read(&root)?;
     let queue = manifest::merge_queue_read(&root)?;
     let max_base_moves = manifest::max_base_moves_read(&root)?;
-    // Held until the function ends. Taken before anything of the unit's is read or deleted.
+    // Held until the function ends. Taken before anything of the unit's is read or deleted, and
+    // a stop is caught from here on.
     let _lock = lock::unit_lock_take(&vcs.state_dir_find(&root)?, &unit)?;
     Transcripts::open(vcs.as_ref(), &root)?.prune(keep, SystemTime::now());
     let log = RunLog::open(vcs.as_ref(), &root)?;
@@ -296,17 +297,35 @@ pub fn run(args: Args) -> Result<()> {
         eprintln!("ns: cannot assign the unit: {e:#}");
     }
     let halted = std::cell::RefCell::new(None);
-    let phase = |state, _attempt| match states::run(&mut ctx, state) {
-        Ok(done) => done,
-        // A usage limit is not the state going wrong: the run stops and the state is not counted.
-        Err(e) if harness::usage_limit_of(&e).is_some() => {
-            *halted.borrow_mut() = Some(e);
-            Outcome::Halt.into()
+    let stopped = std::cell::Cell::new(None);
+    let phase = |state, _attempt| {
+        // A stop wins over whatever the state made of its killed session, and the state it
+        // stopped is where the unit resumes.
+        let stop = || {
+            stopped.set(Some(state));
+            Outcome::Stop.into()
+        };
+        if os::stop_requested() {
+            return stop();
         }
-        Err(e) => {
-            eprintln!("ns: {state} went wrong: {e:#}");
-            Outcome::Redo.into()
+        let done = match states::run(&mut ctx, state) {
+            Ok(done) => done,
+            Err(_) if os::stop_requested() => return stop(),
+            // A usage limit is not the state going wrong: the run stops and the state is not
+            // counted.
+            Err(e) if harness::usage_limit_of(&e).is_some() => {
+                *halted.borrow_mut() = Some(e);
+                Outcome::Halt.into()
+            }
+            Err(e) => {
+                eprintln!("ns: {state} went wrong: {e:#}");
+                Outcome::Redo.into()
+            }
+        };
+        if os::stop_requested() {
+            return stop();
         }
+        done
     };
     let mut sink = |mut event: Value| -> Result<()> {
         if let Some(place) = event["from"]
@@ -326,6 +345,27 @@ pub fn run(args: Args) -> Result<()> {
         Resume::Fresh | Resume::At(_) | Resume::Stuck(_) | Resume::Finished => args.gates,
     };
     let ended = walk(&unit, start, gates, max_attempts, phase, &mut sink);
+    if let Some(state) = stopped.get() {
+        // Nothing was logged for the state that was stopped, so a run resumes in it. A person
+        // stopped it, so it waits for them and is not stuck.
+        let set = status::unit_status_set(
+            ctx.forge.as_ref(),
+            &root,
+            args.unit,
+            status::WAITING_FOR_HUMAN,
+        );
+        if let Err(e) = set {
+            eprintln!("ns: cannot set the status of unit {unit}: {e:#}");
+        }
+        let event = json!({ "unit": unit, "stopped": "by_request", "state": state.to_string() });
+        println!("{}", runlog::event_printed(&event));
+        if let Err(l) = log.append(&event) {
+            eprintln!("ns: cannot log an event: {l:#}");
+        }
+        return Err(anyhow::Error::new(os::Stopped).context(format!(
+            "stopped: unit {unit} was stopped by request in {state}; `ns unit run {unit}` resumes it there"
+        )));
+    }
     if let Some(e) = halted.into_inner() {
         // Nothing was logged for the state that hit the limit, so a run resumes where this began.
         let restored = match &label_before {
@@ -861,14 +901,16 @@ fn walk<D: Into<Done>>(
         *attempt += 1;
         let attempt = *attempt;
         let Done { outcome, facts } = phase(state, attempt).into();
-        if matches!(outcome, Outcome::Halt) {
+        if matches!(outcome, Outcome::Halt | Outcome::Stop) {
             bail!("unit {unit} was stopped in {state}");
         }
         let to = match outcome {
             Outcome::Pass => next,
             Outcome::Unmerged => State::CleanUp,
             Outcome::Unchanged => State::Ship,
-            Outcome::Halt => unreachable!("a halted run returns before it moves"),
+            Outcome::Halt | Outcome::Stop => {
+                unreachable!("a halted or stopped run returns before it moves")
+            }
             Outcome::Unprovable
             | Outcome::MaxRounds
             | Outcome::BaseMoved
@@ -916,7 +958,9 @@ fn walk<D: Into<Done>>(
             event["attempt"] = attempt.into();
             event["reason"] = match outcome {
                 Outcome::Redo | Outcome::Unresumable => "went_wrong",
-                Outcome::Halt => unreachable!("a halted run returns before it moves"),
+                Outcome::Halt | Outcome::Stop => {
+                    unreachable!("a halted or stopped run returns before it moves")
+                }
                 Outcome::Unmerged => "waiting_for_human",
                 Outcome::Unchanged => "unchanged",
                 Outcome::Pass | Outcome::Fail => "failed",
@@ -1191,6 +1235,32 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(calls, 1);
         assert_eq!(events.len(), 1, "only the starting state is reported");
+    }
+
+    #[test]
+    fn a_stopped_state_ends_the_walk_with_no_move_and_no_attempt_spent() {
+        let mut events = Vec::new();
+        let mut calls = 0;
+        let result = walk(
+            "u1",
+            State::Verify,
+            Gates::Auto,
+            1,
+            |_, _| {
+                calls += 1;
+                Outcome::Stop
+            },
+            &mut |e| {
+                events.push(e);
+                Ok(())
+            },
+        );
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "unit u1 was stopped in verify"
+        );
+        assert_eq!(calls, 1);
+        assert_eq!(events, vec![json!({"unit": "u1", "state": "verify"})]);
     }
 
     #[test]

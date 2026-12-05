@@ -1,4 +1,4 @@
-//! `docs/EVENTS.md` is the contract of what `ns unit run`, `ns runner start`, `ns unit grade`, `ns unit wait` and
+//! `docs/EVENTS.md` is the contract of what `ns unit run`, `ns runner start`, `ns unit grade`, `ns unit stop`, `ns unit wait` and
 //! `ns unit log --json` print. These
 //! tests drive the commands through the fakes of `run.rs` and `auto.rs`, and fail when the output
 //! and the document disagree in either direction: a line or field the document does not list, or
@@ -18,6 +18,7 @@ use crate::run::{
     run, run_args, run_with, stuck_unproven_then_answered, stuck_with_person_opened_change_request,
     tools, BuildCommits, Ci, Fakes, FAIL, OPEN_BLOCKER,
 };
+use crate::stop::stopped_in_build;
 use crate::wait::{stuck, wait};
 
 /// A line `ns` printed, and the command that printed it.
@@ -89,6 +90,7 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
         "log" if has("kind") => "message",
         "wait" if line["move"] == "night_ended" => "night_ended",
         "wait" if has("move") => "unit",
+        "stop" if has("pid") => "stop",
         _ => return None,
     };
     let owner = match (command, name) {
@@ -96,6 +98,7 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
         ("auto", "plan" | "unit" | "stopped") => "ns runner start",
         ("retro", "retrospective") => "ns unit grade",
         ("wait", _) => "ns unit wait",
+        ("stop", _) => "ns unit stop",
         _ => "ns unit run",
     };
     Some(format!("{owner}: {name}"))
@@ -385,6 +388,14 @@ fn wait_scenario() -> Vec<Seen> {
     wait_out(&repo, "stuck")
 }
 
+/// `ns unit stop` on a unit whose build session hangs, and what its run prints.
+fn stop_scenario() -> Vec<Seen> {
+    let (run, stop) = stopped_in_build();
+    let mut seen = tagged("run", &run);
+    seen.extend(tagged("stop", &stop));
+    seen
+}
+
 /// `ns unit log --json` on a unit with three sessions.
 fn log_scenario() -> Vec<Seen> {
     let out = log(&kept(), &["5", "--json"]).success();
@@ -400,6 +411,7 @@ fn everything_printed() -> Vec<Seen> {
         all.extend(log_scenario());
         all.extend(retro_scenario());
         all.extend(wait_scenario());
+        all.extend(stop_scenario());
         all
     })
 }

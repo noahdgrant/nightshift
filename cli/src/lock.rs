@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
+use crate::os;
+
 /// Held for as long as it lives.
 pub struct Lock {
     file: File,
@@ -37,13 +39,37 @@ pub fn unit_lock_name(unit: &str) -> String {
     format!("unit-{unit}.lock")
 }
 
+/// The lock held while a unit is worked on. Holding it means catching `ns unit stop`, which finds
+/// the holder through it: a stop asked of the holder kills the child it runs, with its group, and
+/// none outlives the hold.
+pub struct UnitLock {
+    _lock: Lock,
+}
+
+impl Drop for UnitLock {
+    // Runs before the lock is let go, so a stop that arrives after this changes nothing.
+    fn drop(&mut self) {
+        os::stop_disarm();
+    }
+}
+
 /// Takes the lock held while `unit` is worked on, or fails at once when another process holds it.
-pub fn unit_lock_take(dir: &Path, unit: &str) -> Result<Lock> {
-    lock_take(
+pub fn unit_lock_take(dir: &Path, unit: &str) -> Result<UnitLock> {
+    // Caught before the lock's record names this process, so no stop meets the default action of
+    // its signal, which would end `ns` and leave the child it runs alive in its own group.
+    os::stop_arm(os::get().as_ref())?;
+    let taken = lock_take(
         dir,
         &unit_lock_name(unit),
         &format!("unit {unit} is already being run"),
-    )
+    );
+    match taken {
+        Ok(lock) => Ok(UnitLock { _lock: lock }),
+        Err(e) => {
+            os::stop_disarm();
+            Err(e)
+        }
+    }
 }
 
 /// Takes the lock called `name` in `dir`, waiting for as long as another process holds it.

@@ -376,6 +376,7 @@ fn night_run(
             });
             let run = match &result {
                 Ok(()) => summary::Run::Done,
+                Err(e) if os::stopped_of(e) => summary::Run::Stopped,
                 Err(e) => summary::Run::Failed(format!("{e:#}")),
             };
             ended
@@ -529,12 +530,18 @@ fn units_run(
         };
         run_already.insert(unit);
         let (ended, unit_tokens) = run_unit(unit);
-        if let Err(e) = &ended {
-            eprintln!("ns: unit {unit}: {e:#}");
-            failed += 1;
-            streak.error_record(unit, e, went_wrong(unit));
-        } else {
-            streak.record(unit, false);
+        match &ended {
+            // A person stopped it: the unit did not go wrong, and the night goes on.
+            Err(e) if os::stopped_of(e) => {
+                eprintln!("ns: unit {unit}: {e:#}");
+                streak.record(unit, false);
+            }
+            Err(e) => {
+                eprintln!("ns: unit {unit}: {e:#}");
+                failed += 1;
+                streak.error_record(unit, e, went_wrong(unit));
+            }
+            Ok(()) => streak.record(unit, false),
         }
         let status: Vec<String> = forge
             .unit_get(root, unit)
@@ -725,6 +732,12 @@ mod tests {
             unreachable!()
         }
         fn interrupt_catch(&self) -> Result<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+            unreachable!()
+        }
+        fn stop_catch(&self) -> Result<()> {
+            unreachable!()
+        }
+        fn process_kill(&self, _: u32) -> Result<()> {
             unreachable!()
         }
         fn process_stream(
@@ -1146,10 +1159,16 @@ mod tests {
         Finishes,
         ChecksFail,
         WentWrong,
+        Stopped,
     }
 
     /// Runs the ready units, each ending as the next of `ends`, and returns the units started.
     fn ended(streak: &mut Streak, ends: [End; 3]) -> Vec<u64> {
+        ended_counted(streak, ends).0
+    }
+
+    /// Like [`ended`], also with how many units `units_run` counts as not ending well.
+    fn ended_counted(streak: &mut Streak, ends: [End; 3]) -> (Vec<u64>, usize) {
         let limits = Night {
             first: Vec::new(),
             max_units: None,
@@ -1158,7 +1177,7 @@ mod tests {
         let clock = Clock(Cell::new(start()));
         let started = RefCell::new(Vec::new());
         let end_of = |unit: u64| ends[unit as usize - 1];
-        units_run(
+        let failed = units_run(
             &Ready::default(),
             &clock,
             Path::new("."),
@@ -1169,13 +1188,25 @@ mod tests {
                 let ended = match end_of(unit) {
                     End::Finishes => Ok(()),
                     End::ChecksFail | End::WentWrong => Err(anyhow::anyhow!("stuck")),
+                    End::Stopped => Err(anyhow::Error::new(os::Stopped).context("stopped")),
                 };
                 (ended, Sum::default())
             },
             &mut |unit| matches!(end_of(unit), End::WentWrong),
         )
         .unwrap();
-        started.into_inner()
+        (started.into_inner(), failed)
+    }
+
+    #[test]
+    fn a_stopped_unit_between_two_that_went_wrong_ends_the_streak_and_is_not_a_failure() {
+        let mut streak = Streak::new(2);
+        let (started, failed) =
+            ended_counted(&mut streak, [End::WentWrong, End::Stopped, End::WentWrong]);
+        assert_eq!(started, [1, 2, 3]);
+        assert!(!streak.reached());
+        assert_eq!(streak.units(), [3]);
+        assert_eq!(failed, 2);
     }
 
     #[test]

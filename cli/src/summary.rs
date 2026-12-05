@@ -20,6 +20,8 @@ pub fn file_name(date: NaiveDate) -> String {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Run {
     Done,
+    /// A person stopped it with `ns unit stop`.
+    Stopped,
     Failed(String),
 }
 
@@ -60,7 +62,7 @@ pub fn entry_find(
 ) -> Entry {
     let error = match run {
         Run::Failed(e) => Some(e.as_str()),
-        Run::Done => None,
+        Run::Done | Run::Stopped => None,
     };
     let labels = match labels {
         Ok(labels) => labels,
@@ -74,7 +76,11 @@ pub fn entry_find(
         }
     };
     let has = |label: &str| labels.iter().any(|l| l == label);
-    let outcome = if has(status::STUCK) {
+    let outcome = if *run == Run::Stopped {
+        Outcome::Waiting(format!(
+            "a person stopped it; `ns unit run {unit}` resumes it where it stopped"
+        ))
+    } else if has(status::STUCK) {
         let reason = last_move
             .filter(|m| m.to == State::Stuck)
             .and_then(|m| m.reason)
@@ -245,6 +251,16 @@ mod tests {
 
     fn find(labels: &[&str], last_move: Option<&Move>, run: &Run) -> Outcome {
         entry_find(1, Ok(&labels_of(labels)), last_move, run, Sum::default()).outcome
+    }
+
+    #[test]
+    fn a_unit_a_person_stopped_waits_for_them_and_says_how_to_resume_it() {
+        assert_eq!(
+            find(&[status::WAITING_FOR_HUMAN], None, &Run::Stopped),
+            Outcome::Waiting(
+                "a person stopped it; `ns unit run 1` resumes it where it stopped".into()
+            )
+        );
     }
 
     fn labels_of(l: &[&str]) -> Vec<String> {

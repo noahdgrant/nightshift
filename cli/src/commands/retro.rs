@@ -34,7 +34,8 @@ pub fn run(args: Args) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&from)?;
     let unit = args.unit.to_string();
-    // The same lock as `ns unit run`, so the two never grade or clean up the unit at once.
+    // The same lock as `ns unit run`, so the two never grade or clean up the unit at once, and
+    // `ns unit stop` stops the grading.
     let _lock = lock::unit_lock_take(&vcs.state_dir_find(&root)?, &unit)?;
     let mut ctx = Context {
         harness_timeout: Duration::from_secs(args.harness_timeout_seconds),
