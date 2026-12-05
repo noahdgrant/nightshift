@@ -722,9 +722,10 @@ fn moves(out: Vec<u8>) -> Vec<String> {
         .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
         // A harness session's own lines are not moves or states.
         .filter(|v| v.get("session").is_none() && v.get("heartbeat").is_none())
-        .map(|v| match v.get("to") {
-            Some(to) => format!("{}>{}", v["from"].as_str().unwrap(), to.as_str().unwrap()),
-            None => format!("start {}", v["state"].as_str().unwrap()),
+        .map(|v| match (v.get("to"), v.get("waiting")) {
+            (Some(to), _) => format!("{}>{}", v["from"].as_str().unwrap(), to.as_str().unwrap()),
+            (None, Some(waiting)) => format!("waiting {}", waiting.as_str().unwrap()),
+            (None, None) => format!("start {}", v["state"].as_str().unwrap()),
         })
         .collect()
 }
@@ -898,7 +899,7 @@ fn run_sets_up_builds_verifies_and_prints_each_move() {
             "verify>review",
             "review>ship",
             "ship>clean_up",
-            "clean_up>done",
+            "waiting merge",
         ]
     );
     assert!(repo.branches().contains(&"ns/5".to_string()));
@@ -985,7 +986,7 @@ fn a_title_check_passes_on_the_first_ship_and_spends_no_build_attempt() {
         .clone();
     let moves = moves(out);
     assert!(!moves.contains(&"ship>build".to_string()), "{moves:?}");
-    assert_eq!(moves.last().unwrap(), "clean_up>done", "{moves:?}");
+    assert_eq!(moves.last().unwrap(), "waiting merge", "{moves:?}");
 }
 
 #[test]
@@ -1987,7 +1988,7 @@ fn accepting_the_open_findings_ships_the_change_labeled_accepted_with_findings()
     let moves = moves(out);
     assert_eq!(
         moves,
-        ["stuck>ship", "start ship", "ship>clean_up", "clean_up>done"]
+        ["stuck>ship", "start ship", "ship>clean_up", "waiting merge"]
     );
     let decided = run_log(&repo)
         .into_iter()
@@ -2034,7 +2035,7 @@ fn sending_the_findings_back_to_build_tells_build_the_note_and_reviews_once_more
             "verify>review",
             "review>ship",
             "ship>clean_up",
-            "clean_up>done"
+            "waiting merge"
         ]
     );
     let prompt =
@@ -2215,7 +2216,7 @@ fn accepting_the_open_findings_of_a_unit_with_an_open_change_request_ships_that_
         .clone();
     assert_eq!(
         moves(out),
-        ["stuck>ship", "start ship", "ship>clean_up", "clean_up>done"]
+        ["stuck>ship", "start ship", "ship>clean_up", "waiting merge"]
     );
     let gh = gh_log(&repo);
     assert!(!gh.contains("pr create"), "{gh}");
@@ -2336,7 +2337,7 @@ fn failing_checks_send_the_build_around_again_told_what_failed() {
         .clone();
     let moves = moves(out);
     assert!(moves.contains(&"build>build".to_string()), "{moves:?}");
-    assert_eq!(moves.last().unwrap(), "clean_up>done");
+    assert_eq!(moves.last().unwrap(), "waiting merge");
     assert_eq!(read(&repo, "build.md"), "fixed it\n");
 }
 
@@ -2736,7 +2737,7 @@ fn clean_up_leaves_the_workspace_of_a_change_request_still_open() {
         .get_output()
         .stdout
         .clone();
-    assert_eq!(moves(out).last().unwrap(), "clean_up>done");
+    assert_eq!(moves(out).last().unwrap(), "waiting merge");
     assert!(repo.workspace("5").is_dir());
     assert!(repo.branches().contains(&"ns/5".to_string()));
 }
@@ -2824,7 +2825,7 @@ fn a_check_that_passes_when_run_again_does_not_send_the_unit_to_build() {
         .clone();
     let moves = moves(out);
     assert!(!moves.contains(&"ship>build".to_string()), "{moves:?}");
-    assert_eq!(moves.last().unwrap(), "clean_up>done");
+    assert_eq!(moves.last().unwrap(), "waiting merge");
     assert_eq!(gh_log(&repo).matches("run rerun 7 --failed").count(), 1);
     let reruns: Vec<_> = run_log(&repo)
         .into_iter()
@@ -2880,7 +2881,7 @@ fn failed_checks_send_the_unit_back_to_build_with_their_names() {
         .clone();
     let moves = moves(out);
     assert!(moves.contains(&"ship>build".to_string()), "{moves:?}");
-    assert_eq!(moves.last().unwrap(), "clean_up>done");
+    assert_eq!(moves.last().unwrap(), "waiting merge");
     assert_eq!(read(&repo, "build.md"), "rebuilt with the evidence\n");
     let log = gh_log(&repo);
     assert_eq!(
@@ -3058,8 +3059,7 @@ fn gates_stop_the_unit_before_each_state_and_running_again_goes_on() {
         .clone();
         runs += 1;
         let last = lines(&out).last().unwrap().clone();
-        if last.get("waiting").is_none() {
-            assert_eq!(last["to"], "done");
+        if last["waiting"] == "merge" {
             break;
         }
         assert!(runs < 12, "never finished");
@@ -3087,7 +3087,7 @@ fn a_stuck_unit_resumes_at_the_state_it_stuck_in_with_fresh_attempts() {
         .clone();
     let events = lines(&out);
     assert_eq!(events[0]["state"], "build", "resumed at build, not setup");
-    assert_eq!(events.last().unwrap()["to"], "done");
+    assert_eq!(events.last().unwrap()["waiting"], "merge");
 }
 
 /// Sticks unit 5 in build with its work done, then has a person open its change request: the
@@ -3443,7 +3443,7 @@ fn fresh_deletes_the_workspace_and_branch_and_starts_over_from_setup() {
         .clone();
     let events = lines(&out);
     assert_eq!(events[0]["state"], "setup");
-    assert_eq!(events.last().unwrap()["to"], "done");
+    assert_eq!(events.last().unwrap()["waiting"], "merge");
     assert!(!leftover.exists(), "the first try's files are gone");
     let commits = common::git(&repo.path, &["rev-list", "--count", "main..ns/5"]);
     assert_eq!(commits.trim(), "1");
@@ -3476,7 +3476,7 @@ pub fn finished_then(repo: &Repo, how: &str) -> String {
 }
 
 #[test]
-fn a_finished_unit_whose_change_request_merged_since_is_graded_then_cleaned_up() {
+fn a_unit_waiting_for_a_merge_that_merged_since_is_graded_cleaned_up_and_done() {
     let repo = Repo::new();
     let path = finished_then(&repo, "merged");
     assert!(grades(&repo).is_empty());
@@ -3484,7 +3484,11 @@ fn a_finished_unit_whose_change_request_merged_since_is_graded_then_cleaned_up()
     let out = run(&repo, &path).success().get_output().stdout.clone();
     assert_eq!(
         lines(&out)[0],
-        serde_json::json!({"unit": 5, "state": "done"})
+        serde_json::json!({"unit": 5, "merged": 9, "merged_at": 1_793_966_400})
+    );
+    assert_eq!(
+        lines(&out).last().unwrap(),
+        &serde_json::json!({"unit": 5, "from": "clean_up", "to": "done", "to_attempt": 1})
     );
     assert_eq!(grades(&repo).len(), 4);
     assert!(grades(&repo).iter().all(|g| g["unit"] == "5"));
@@ -3493,10 +3497,81 @@ fn a_finished_unit_whose_change_request_merged_since_is_graded_then_cleaned_up()
     assert!(!repo.branches().contains(&"ns/5".to_string()));
     assert!(gh_log(&repo).contains("--remove-label status:waiting-for-human"));
     let added: Vec<_> = run_log(&repo).into_iter().skip(before).collect();
-    assert_eq!(added.len(), 1, "{added:?}");
     assert_eq!(added[0]["unit"], "5");
     assert_eq!(added[0]["merged"], 9);
     assert_eq!(added[0]["merged_at"], 1_793_966_400);
+    let moved: Vec<_> = added.iter().filter(|e| e.get("to").is_some()).collect();
+    assert_eq!(moved[0]["from"], "retrospective");
+    assert_eq!(moved.last().unwrap()["to"], "done");
+}
+
+#[test]
+fn a_unit_waiting_for_a_merge_that_merged_since_is_done_in_one_run_with_the_default_gates() {
+    let repo = Repo::new();
+    let path = finished_then(&repo, "merged");
+    let out = run_args(
+        &repo,
+        &path,
+        &["unit", "run", "5", "--ci-poll-seconds", "0"],
+    )
+    .success()
+    .get_output()
+    .stdout
+    .clone();
+    let out = lines(&out);
+    assert!(!out.iter().any(|l| l.get("waiting").is_some()), "{out:?}");
+    assert_eq!(
+        out.last().unwrap(),
+        &serde_json::json!({"unit": 5, "from": "clean_up", "to": "done", "to_attempt": 1})
+    );
+    assert!(!repo.workspace("5").exists());
+}
+
+#[test]
+fn a_change_request_left_for_a_person_ends_the_run_waiting_and_the_unit_is_not_shown_done() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    let path = tools(&repo, &Fakes::passing());
+    let out = run_with(&repo, &path, &["--merge"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(
+        lines(&out).last().unwrap(),
+        &serde_json::json!({"unit": 5, "waiting": "merge", "change_request": "https://forge.example/9"})
+    );
+    assert!(!lines(&out).iter().any(|l| l["to"] == "done"), "{out:?}");
+    let shown = run_args(&repo, &path, &["unit", "show", "5"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let shown: serde_json::Value = serde_json::from_slice(&shown).unwrap();
+    assert_eq!(shown["state"], "clean_up");
+    assert_eq!(shown["change_request"]["state"], "open");
+    // Run again while it is still open, it still waits and moves nowhere.
+    let before = run_log(&repo).len();
+    let again = run_stdout(&repo, &path);
+    assert_eq!(again.last().unwrap()["waiting"], "merge");
+    assert_eq!(run_log(&repo).len(), before);
+}
+
+#[test]
+fn a_unit_an_older_ns_logged_as_done_whose_change_request_merged_since_is_graded_then_cleaned_up() {
+    let repo = Repo::new();
+    let path = finished_then(&repo, "merged");
+    let log = repo.path.join(".git/ns/runs.jsonl");
+    let mut text = std::fs::read_to_string(&log).unwrap();
+    text.push_str("{\"unit\":\"5\",\"from\":\"clean_up\",\"to\":\"done\",\"to_attempt\":1}\n");
+    std::fs::write(&log, text).unwrap();
+    let out = run(&repo, &path).success().get_output().stdout.clone();
+    assert_eq!(
+        lines(&out)[0],
+        serde_json::json!({"unit": 5, "state": "done"})
+    );
+    assert_eq!(grades(&repo).len(), 4);
+    assert!(!repo.workspace("5").exists());
 }
 
 #[test]
@@ -3712,14 +3787,16 @@ fn a_stuck_unit_graded_by_retro_is_not_graded_again_when_it_is_taken_over() {
 }
 
 #[test]
-fn a_finished_unit_whose_change_request_is_still_open_is_left_alone() {
+fn a_unit_whose_change_request_is_still_open_still_waits_for_the_merge_and_is_left_alone() {
     let repo = Repo::new();
     let path = finished_then(&repo, "opened");
     let edits = gh_log(&repo).matches("issue edit").count();
     let out = run(&repo, &path).success().get_output().stdout.clone();
     assert_eq!(
         lines(&out),
-        [serde_json::json!({"unit": 5, "state": "done", "refresh": "current"})]
+        [
+            serde_json::json!({"unit": 5, "waiting": "merge", "change_request": "https://forge.example/9", "refresh": "current"})
+        ]
     );
     assert!(repo.workspace("5").is_dir());
     assert!(repo.branches().contains(&"ns/5".to_string()));
@@ -3760,7 +3837,6 @@ fn the_run_log_holds_every_move_with_its_time() {
             "verify>review",
             "review>ship",
             "ship>clean_up",
-            "clean_up>done"
         ]
     );
     assert!(log.iter().all(|e| e["at"].as_u64().is_some_and(|t| t > 0)));
@@ -3780,7 +3856,7 @@ fn a_build_that_leaves_changes_uncommitted_is_run_again_and_told_which() {
         .clone();
     let moves = moves(out);
     assert!(moves.contains(&"build>build".to_string()), "{moves:?}");
-    assert_eq!(moves.last().unwrap(), "clean_up>done");
+    assert_eq!(moves.last().unwrap(), "waiting merge");
     assert_eq!(read(&repo, "build.md"), "committed when told\n");
 }
 
@@ -3798,7 +3874,7 @@ fn a_build_that_leaves_two_commits_is_squashed_by_its_own_session_without_an_att
         .clone();
     let moves = moves(out);
     assert!(!moves.contains(&"build>build".to_string()), "{moves:?}");
-    assert_eq!(moves.last().unwrap(), "clean_up>done");
+    assert_eq!(moves.last().unwrap(), "waiting merge");
     assert_eq!(read(&repo, "build.md"), "built the thing\n");
     let commits = common::git(&repo.path, &["rev-list", "--count", "main..ns/5"]);
     assert_eq!(commits.trim(), "1");
@@ -3951,7 +4027,7 @@ fn a_failed_check_sends_the_unit_back_to_build_with_the_evidence() {
             "verify>review",
             "review>ship",
             "ship>clean_up",
-            "clean_up>done",
+            "waiting merge",
         ]
     );
     assert_eq!(read(&repo, "build.md"), "rebuilt with the evidence\n");
@@ -4016,7 +4092,7 @@ fn a_check_with_no_verdict_is_resumed_once_and_told_to_end_with_the_plain_line()
         .clone();
     let moves = moves(out);
     assert!(!moves.contains(&"verify>verify".to_string()), "{moves:?}");
-    assert_eq!(moves.last().unwrap(), "clean_up>done");
+    assert_eq!(moves.last().unwrap(), "waiting merge");
     assert!(
         read(&repo, "verify-1.md").ends_with("\n\nchecked it\nall fine\nVERDICT: PASS\n"),
         "{}",
@@ -4118,7 +4194,7 @@ fn a_check_that_changes_the_workspace_is_run_again_and_must_put_it_right() {
     let moves = moves(out);
     assert!(moves.contains(&"verify>verify".to_string()), "{moves:?}");
     assert!(!moves.contains(&"verify>build".to_string()), "{moves:?}");
-    assert_eq!(moves.last().unwrap(), "clean_up>done");
+    assert_eq!(moves.last().unwrap(), "waiting merge");
     assert!(!repo.workspace("5").join("touched.txt").exists());
     assert_eq!(read(&repo, "build.md"), "built the thing\n");
 }
@@ -4665,7 +4741,7 @@ fn a_unit_stuck_unproven_resumes_at_verify_not_build_though_nothing_changed() {
         .clone();
     let events = lines(&out);
     assert_eq!(events[0]["state"], "verify");
-    assert_eq!(events.last().unwrap()["to"], "done");
+    assert_eq!(events.last().unwrap()["waiting"], "merge");
 }
 
 #[test]
@@ -5686,7 +5762,7 @@ GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/nul
         .unwrap();
     assert_eq!(back["reason"], "conflict");
     assert_eq!(back["to_attempt"], 1);
-    assert_eq!(moves(out).last().unwrap(), "clean_up>done");
+    assert_eq!(moves(out).last().unwrap(), "waiting merge");
 }
 
 #[test]
@@ -6019,7 +6095,7 @@ fn run_stdout(repo: &Repo, path: &str) -> Vec<serde_json::Value> {
 }
 
 #[test]
-fn a_done_unit_with_an_open_change_request_behind_its_base_is_rebased_checked_and_pushed() {
+fn a_unit_waiting_for_a_merge_behind_its_base_is_rebased_checked_and_pushed() {
     let repo = Repo::new();
     let (path, tip) = open_behind(&repo, "other.txt");
     let looks = pr_checks_looks(&repo);
@@ -6027,7 +6103,9 @@ fn a_done_unit_with_an_open_change_request_behind_its_base_is_rebased_checked_an
     let out = run_stdout(&repo, &path);
     assert_eq!(
         out,
-        [serde_json::json!({"unit": 5, "state": "done", "refresh": "refreshed"})]
+        [
+            serde_json::json!({"unit": 5, "waiting": "merge", "change_request": "https://forge.example/9", "refresh": "refreshed"})
+        ]
     );
     assert_eq!(branch_parent(&repo), tip);
     assert_eq!(git(&origin(&repo), &["rev-parse", "ns/5~1"]).trim(), tip);
@@ -6044,7 +6122,7 @@ fn a_done_unit_with_an_open_change_request_behind_its_base_is_rebased_checked_an
 }
 
 #[test]
-fn a_done_unit_whose_change_request_is_current_prints_so_and_runs_nothing() {
+fn a_unit_waiting_for_a_merge_whose_change_request_is_current_prints_so_and_runs_nothing() {
     let repo = Repo::new();
     counted_check(&repo, false);
     main_published(&repo);
@@ -6055,7 +6133,9 @@ fn a_done_unit_whose_change_request_is_current_prints_so_and_runs_nothing() {
     let out = run_stdout(&repo, &path);
     assert_eq!(
         out,
-        [serde_json::json!({"unit": 5, "state": "done", "refresh": "current"})]
+        [
+            serde_json::json!({"unit": 5, "waiting": "merge", "change_request": "https://forge.example/9", "refresh": "current"})
+        ]
     );
     assert_eq!(check_runs(&repo), 1);
     assert_eq!(git(&origin(&repo), &["rev-parse", "ns/5"]), pushed);
@@ -6103,7 +6183,7 @@ fn a_refresh_that_conflicts_puts_the_unit_back_at_build_with_the_evidence_in_the
     let (path, _) = open_behind(&repo, "thing.txt");
     let out = run_stdout(&repo, &path);
     assert_eq!(out.len(), 1);
-    assert_eq!(out[0]["from"], "done");
+    assert_eq!(out[0]["from"], "clean_up");
     assert_eq!(out[0]["to"], "build");
     assert_eq!(out[0]["reason"], "failed");
     let evidence = out[0]["evidence"].as_str().unwrap();
@@ -6228,7 +6308,7 @@ fn a_refresh_whose_change_request_checks_fail_puts_the_unit_back_at_build() {
 }
 
 #[test]
-fn a_refresh_whose_change_request_checks_ci_fails_leaves_the_unit_done() {
+fn a_refresh_whose_change_request_checks_ci_fails_leaves_the_unit_waiting() {
     let repo = Repo::new();
     let (_, _) = open_behind(&repo, "other.txt");
     let cancelled = Fakes {
@@ -6239,7 +6319,7 @@ fn a_refresh_whose_change_request_checks_ci_fails_leaves_the_unit_done() {
     let err = String::from_utf8_lossy(&out.get_output().stderr).to_string();
     assert!(err.contains("CI itself failed"), "{err}");
     let last = run_log(&repo).into_iter().rfind(|e| e.get("to").is_some());
-    assert_eq!(last.unwrap()["to"], "done");
+    assert_eq!(last.unwrap()["to"], "clean_up");
     // The branch is current, but the next run runs the checks CI failed again.
     let again = Fakes {
         ci: Ci::CancelledOnce,
@@ -6249,7 +6329,7 @@ fn a_refresh_whose_change_request_checks_ci_fails_leaves_the_unit_done() {
     let out = run_stdout(&repo, &tools(&repo, &again));
     assert_eq!(
         out.last().unwrap(),
-        &serde_json::json!({"unit": 5, "state": "done", "refresh": "rechecked"})
+        &serde_json::json!({"unit": 5, "waiting": "merge", "change_request": "https://forge.example/9", "refresh": "rechecked"})
     );
     assert_eq!(out[1]["result"], "passed", "{out:?}");
     assert_eq!(
@@ -6259,7 +6339,7 @@ fn a_refresh_whose_change_request_checks_ci_fails_leaves_the_unit_done() {
 }
 
 #[test]
-fn a_refresh_whose_change_request_checks_never_finish_goes_wrong_and_leaves_the_unit_done() {
+fn a_refresh_whose_change_request_checks_never_finish_goes_wrong_and_leaves_the_unit_waiting() {
     let repo = Repo::new();
     let (_, _) = open_behind(&repo, "other.txt");
     let pending = Fakes {
@@ -6271,17 +6351,22 @@ fn a_refresh_whose_change_request_checks_never_finish_goes_wrong_and_leaves_the_
     let err = String::from_utf8_lossy(&out.get_output().stderr).to_string();
     assert!(err.contains("did not finish in time"), "{err}");
     let last = run_log(&repo).into_iter().rfind(|e| e.get("to").is_some());
-    assert_eq!(last.unwrap()["to"], "done");
+    assert_eq!(last.unwrap()["to"], "clean_up");
 }
 
 #[test]
-fn with_the_queue_off_a_done_unit_is_not_refreshed() {
+fn with_the_queue_off_a_unit_waiting_for_a_merge_is_not_refreshed() {
     let repo = Repo::new();
     manifest_set(&repo, "[merge]\nqueue = false\n");
     let (path, tip) = open_behind(&repo, "other.txt");
     let pushed = git(&origin(&repo), &["rev-parse", "ns/5"]);
     let out = run_stdout(&repo, &path);
-    assert_eq!(out, [serde_json::json!({"unit": 5, "state": "done"})]);
+    assert_eq!(
+        out,
+        [
+            serde_json::json!({"unit": 5, "waiting": "merge", "change_request": "https://forge.example/9"})
+        ]
+    );
     assert_ne!(branch_parent(&repo), tip);
     assert_eq!(git(&origin(&repo), &["rev-parse", "ns/5"]), pushed);
     assert_eq!(check_runs(&repo), 1);

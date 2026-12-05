@@ -26,7 +26,6 @@ Printed when a run begins at a state, when it resumes there, and when it finishe
 |---|---|---|
 | `unit` | `number` | The unit's number. |
 | `state` | `string` | The state the run is in: `setup`, `build`, `verify`, `review`, `ship`, `retrospective`, `clean_up` or `done`. |
-| `refresh` | `string` | Only on `done`, for a unit whose change request is open and whose run is not from `ns runner start`: `current` when the change request was up to date with the base branch, `refreshed` when `ns` rebased it and ran the checks again, `rechecked` when it was up to date but CI itself had failed its checks, and they passed when run again. |
 
 ### `ns unit run: session start`
 
@@ -75,23 +74,26 @@ Printed when a unit moves from one state to another, and also written to the run
 | `to` | `string` | The state the unit moves to: the next one, an earlier one to try again, or `stuck`. |
 | `to_attempt` | `number` | Which attempt of `to` this will be, from 1. Not on the move that sends a finished unit back to `build` after a refresh failed. |
 | `attempt` | `number` | Which attempt of `from` just ended. Only on a move that is not to the next state. |
-| `reason` | `string` | Why the move is not to the next state: `failed`, `went_wrong`, `inconclusive`, `max_rounds` (review still found the work wanting in its last round, as `[review] max_rounds` counts them; the unit waits for a person's decision), `base_moved`, `checks_infra` (CI itself failed the change request's checks: cancelled, timed out or never started, also when run again), `conflict` (`ship` could not rebase the unit onto a base branch another merge moved, so the unit goes back to `build` to resolve it; it spends no attempt, so `to_attempt` is the attempt `build` was already in), `waiting_for_human` (`ship` left the change request for a person to merge, so the unit goes to `clean_up` without a retrospective; nothing failed), `unchanged` (`build` left the code as the last review that passed saw it, so the unit goes straight to `ship` without `verify` or `review`), or a sentence when a stuck unit goes back to `build` because nothing changed since the check failed. Only on a move that is not to the next state. |
+| `reason` | `string` | Why the move is not to the next state: `failed`, `went_wrong`, `inconclusive`, `max_rounds` (review still found the work wanting in its last round, as `[review] max_rounds` counts them; the unit waits for a person's decision), `base_moved`, `checks_infra` (CI itself failed the change request's checks: cancelled, timed out or never started, also when run again), `conflict` (`ship` could not rebase the unit onto a base branch another merge moved, so the unit goes back to `build` to resolve it; it spends no attempt, so `to_attempt` is the attempt `build` was already in), `waiting_for_human` (`ship` left the change request for a person to merge, so the unit goes to `clean_up` without a retrospective and the run ends there with a `waiting` event; nothing failed), `unchanged` (`build` left the code as the last review that passed saw it, so the unit goes straight to `ship` without `verify` or `review`), or a sentence when a stuck unit goes back to `build` because nothing changed since the check failed. Only on a move that is not to the next state. |
 | `model` | `string or null` | The model the session of `from` used; `null` is the harness's own. Only on a move out of `build`, `verify` or `review`. |
 | `verdict` | `string` | `PASS`, `FAIL` or `INCONCLUSIVE`, as the state judged. Only on a move out of `verify` or `review`, and on the `waiting` event after it. Left out when the evidence has none of these three, for example `ERROR`. |
 | `findings` | `number` | The findings the state counted, summed over review sessions; for `review`, only those that stand, not those its verifiers did not confirm. On every move out of `verify` or `review`, with or without `verdict`. |
 | `not_confirmed` | `number` | The findings of a review its verifiers did not confirm, summed over review sessions. Only on a move out of `review`. |
 | `artifact` | `string` | The path in the workspace of the notes the state kept: `verify-<n>.md`, `review-<n>.md` or `build.md`. Only on a move out of `build`, `verify` or `review`. |
 | `sessions` | `array` | One `{"name":..,"verdict":..}` for each review session; a session's `verdict` is left out when its evidence has none of the three, for example `ERROR`. Only on a move out of `review`. |
-| `evidence` | `string` | The text of `evidence.md`, why the refresh failed. Only on the move from `done` back to `build` that a failed refresh causes. |
+| `change_request` | `string` | The address of the change request `ship` left for a person to merge. Only on the move out of `ship` with the reason `waiting_for_human`. |
+| `evidence` | `string` | The text of `evidence.md`, why the refresh failed. Only on the move from `clean_up` back to `build` that a failed refresh causes. |
 
 ### `ns unit run: waiting`
 
-Printed when the run stops before a state because gates ask it to (the default), and the next `ns unit run` goes on from there.
+Printed when the run stops before a state because gates ask it to (the default), and the next `ns unit run` goes on from there. Also the last line of a run whose change request `ship` left for a person to merge, gates or not, and of each `ns unit run` of the unit while the change request is open. Once it has merged, the next `ns unit run` grades the unit, cleans up and moves it to `done`.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `unit` | `number` | The unit's number. |
-| `waiting` | `string` | The state the unit waits to run. |
+| `waiting` | `string` | The state the unit waits to run, or `merge` when it waits for a person to merge its change request. |
+| `change_request` | `string` | Only with `merge`: the address of the change request. |
+| `refresh` | `string` | Only with `merge`, when the run is not from `ns runner start`: `current` when the change request was up to date with the base branch, `refreshed` when `ns` rebased it and ran the checks again, `rechecked` when it was up to date but CI itself had failed its checks, and they passed when run again. A unit an older `ns` logged as `done` with its change request open gets it on its `state` line. |
 | `verdict` | `string` | Repeated from the move just before, when it had it. |
 | `findings` | `number` | Repeated from the move just before, when it had it. |
 | `not_confirmed` | `number` | Repeated from the move just before, when it had it. |

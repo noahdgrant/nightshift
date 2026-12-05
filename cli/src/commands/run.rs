@@ -196,7 +196,25 @@ pub fn run(args: Args) -> Result<()> {
     let planned = match resume {
         Resume::Fresh => State::START,
         Resume::At(state) | Resume::Stuck(state) => state,
-        Resume::Finished => return finished(ctx, &log, args.from_auto),
+        Resume::Finished => return finished(ctx, &log, args.from_auto, Finish::Done),
+        // The person's merge, once it is there, is graded and cleaned up like `ns`'s own.
+        Resume::WaitingForMerge => {
+            let branch = workspace::locate(&root, &unit)?.branch;
+            match ctx.forge.change_request_get(&root, &branch)? {
+                Some(cr) => match cr.state {
+                    ChangeState::Merged => {
+                        retrospective::merged_note(&log, &unit, &cr)?;
+                        State::Retrospective
+                    }
+                    ChangeState::Open => {
+                        let finish = Finish::WaitingForMerge(cr.url);
+                        return finished(ctx, &log, args.from_auto, finish);
+                    }
+                    ChangeState::Closed => State::CleanUp,
+                },
+                None => State::CleanUp,
+            }
+        }
     };
     if planned != State::Setup {
         let workspace = workspace::locate(&root, &unit)?;
@@ -253,6 +271,7 @@ pub fn run(args: Args) -> Result<()> {
         Resume::Fresh
         | Resume::At(_)
         | Resume::Finished
+        | Resume::WaitingForMerge
         | Resume::Stuck(
             State::Setup
             | State::Build
@@ -303,7 +322,12 @@ pub fn run(args: Args) -> Result<()> {
         }
         Ok(())
     };
-    let ended = walk(&unit, start, args.gates, max_attempts, phase, &mut sink);
+    // The person's merge was the decision a gate waits for, so the rest of the unit runs on.
+    let gates = match resume {
+        Resume::WaitingForMerge => Gates::Auto,
+        Resume::Fresh | Resume::At(_) | Resume::Stuck(_) | Resume::Finished => args.gates,
+    };
+    let ended = walk(&unit, start, gates, max_attempts, phase, &mut sink);
     if let Some(e) = halted.into_inner() {
         // Nothing was logged for the state that hit the limit, so a run resumes where this began.
         let restored = match &label_before {
@@ -353,7 +377,13 @@ pub fn run(args: Args) -> Result<()> {
                     .map_or("", Reason::name);
                 told.tell(Notice::Stuck, "stuck", reason);
             }
-            Ok(state) => told.tell(Notice::WaitingForHuman, &state.to_string(), "gate"),
+            Ok(state) => {
+                let why = match log.resume(&unit)? {
+                    Resume::WaitingForMerge => WAITING_MERGE,
+                    Resume::Fresh | Resume::At(_) | Resume::Stuck(_) | Resume::Finished => "gate",
+                };
+                told.tell(Notice::WaitingForHuman, &state.to_string(), why);
+            }
         }
         set
     };
@@ -618,26 +648,61 @@ fn comments_since_note(
     Ok(())
 }
 
-/// Looks again at a unit whose run is done and prints it as one JSON line. A change request that
-/// is still open and behind its base branch is refreshed first, unless `ns runner start` asked: the line
-/// then says whether it was current, refreshed, or sent back to `build`. One that has merged since
-/// is graded, unless it has grades, then cleaned up, and the unit's status goes with it. A change
-/// request still open changes nothing else.
-fn finished(mut ctx: Context, log: &RunLog, from_auto: bool) -> Result<()> {
+/// Where a unit whose run has ended is.
+enum Finish {
+    /// It reached `done`.
+    Done,
+    /// Its change request, at this address, is open and waits for a person to merge it.
+    WaitingForMerge(String),
+}
+
+impl Finish {
+    /// The state the unit's last move went to.
+    fn state(&self) -> State {
+        match self {
+            Finish::Done => State::Done,
+            Finish::WaitingForMerge(_) => State::CleanUp,
+        }
+    }
+
+    /// The line that says where the unit is.
+    fn line(&self, unit: &str) -> Value {
+        match self {
+            Finish::Done => json!({ "unit": unit, "state": State::Done.to_string() }),
+            Finish::WaitingForMerge(url) => {
+                json!({ "unit": unit, "waiting": WAITING_MERGE, "change_request": url })
+            }
+        }
+    }
+}
+
+/// Looks again at a unit whose run has ended, `finish` says where, and prints it as one JSON line.
+/// A change request that is still open and behind its base branch is refreshed first, unless
+/// `ns runner start` asked: the line then says whether it was current, refreshed, or sent back to
+/// `build`. For a unit that is done, one that has merged since is graded, unless it has grades,
+/// then cleaned up, and the unit's status goes with it. A change request still open changes
+/// nothing else.
+fn finished(mut ctx: Context, log: &RunLog, from_auto: bool, finish: Finish) -> Result<()> {
     let root = ctx.vcs.root_find(&ctx.from)?;
     let unit = ctx.unit.to_string();
-    let mut line = json!({ "unit": unit, "state": State::Done.to_string() });
+    let mut line = finish.line(&unit);
     if ctx.ship.queue && !from_auto {
         if let Some(refresh) = open_refresh(&mut ctx, log, &root, &unit)? {
             match refresh {
                 Refresh::Current => line["refresh"] = "current".into(),
                 Refresh::Refreshed => line["refresh"] = "refreshed".into(),
                 Refresh::Rechecked => line["refresh"] = "rechecked".into(),
-                Refresh::Failed | Refresh::Conflicted => return sent_back(&ctx, log, &unit),
+                Refresh::Failed | Refresh::Conflicted => {
+                    return sent_back(&ctx, log, &unit, finish.state())
+                }
             }
         }
     }
     println!("{}", runlog::event_printed(&line));
+    match finish {
+        Finish::WaitingForMerge(_) => return Ok(()),
+        Finish::Done => {}
+    }
     // A change request a person merged after `ship` left it is graded before its workspace goes.
     retrospective::merged_grade(&mut ctx)?;
     if clean_up::merged_clean_up(&mut ctx)? {
@@ -678,9 +743,10 @@ fn open_refresh(
     Ok(Some(refresh))
 }
 
-/// Moves a finished unit back to `build` because refreshing its change request failed, and prints
-/// the move with the evidence, so a person sees why before merging.
-fn sent_back(ctx: &Context, log: &RunLog, unit: &str) -> Result<()> {
+/// Moves a finished unit back to `build` from `from`, the state it ended in, because refreshing its
+/// change request failed, and prints the move with the evidence, so a person sees why before
+/// merging.
+fn sent_back(ctx: &Context, log: &RunLog, unit: &str, from: State) -> Result<()> {
     let dir = &ctx
         .workspace
         .as_ref()
@@ -688,7 +754,7 @@ fn sent_back(ctx: &Context, log: &RunLog, unit: &str) -> Result<()> {
         .path;
     let event = json!({
         "unit": unit,
-        "from": State::Done.to_string(),
+        "from": from.to_string(),
         "to": State::Build.to_string(),
         "reason": "failed",
     });
@@ -763,13 +829,18 @@ fn finished_status_set(told: &Told, unit: &str) -> Result<()> {
     set
 }
 
+/// What a unit waits for when `ship` left its change request for a person to merge, as the
+/// `waiting` event says it.
+const WAITING_MERGE: &str = "merge";
+
 /// Moves the unit from `start` to `done`, or to `stuck` when a state would spend more than
 /// `max_attempts` attempts in all. A rebase conflict in `ship` gives back the attempts of `build`,
 /// `verify`, `review` and `ship`, so it spends none. A failed review is not counted either: it sends
 /// the unit to `build` with the count of `build`, `verify` and `review` started again, for
 /// `[review] max_rounds` limits it. With `Gates::Stop` it also stops, ready to go on, before every
-/// state after the first. `phase` runs a state given its attempt number (from 1). Every move is
-/// passed to `sink` as one JSON event.
+/// state after the first. A change request `ship` leaves for a person to merge ends the walk at
+/// `clean_up`, waiting for the merge. `phase` runs a state given its attempt number (from 1).
+/// Every move is passed to `sink` as one JSON event.
 fn walk<D: Into<Done>>(
     unit: &str,
     start: State,
@@ -861,11 +932,16 @@ fn walk<D: Into<Done>>(
             stuck_in = state;
         }
         state = to;
+        // The rest is the person's merge: the run ends whatever the gates, and the next one goes
+        // on once it has merged.
+        if matches!(outcome, Outcome::Unmerged) {
+            let mut waiting = json!({ "unit": unit, "waiting": WAITING_MERGE });
+            facts.onto(&mut waiting);
+            sink(waiting)?;
+            return Ok(state);
+        }
         if gates == Gates::Stop
-            && matches!(
-                outcome,
-                Outcome::Pass | Outcome::Unmerged | Outcome::Unchanged
-            )
+            && matches!(outcome, Outcome::Pass | Outcome::Unchanged)
             && state.next().is_some()
         {
             let mut waiting = json!({ "unit": unit, "waiting": state.to_string() });
@@ -1165,13 +1241,42 @@ mod tests {
     }
 
     #[test]
-    fn a_ship_that_did_not_merge_skips_retrospective() {
-        let (moves, ok) = moves(|s, _| match s {
-            State::Ship => Outcome::Unmerged,
-            _ => Outcome::Pass,
-        });
-        assert!(ok);
-        assert_eq!(&moves[4..], ["ship>clean_up", "clean_up>done"]);
+    fn a_change_request_left_for_a_person_ends_the_run_waiting_for_a_merge() {
+        let mut events = Vec::new();
+        let unmerged = || {
+            let mut done = Done::from(Outcome::Unmerged);
+            done.facts.change_request = Some("https://forge/pr/9".into());
+            done
+        };
+        let end = walk(
+            "u1",
+            State::Ship,
+            Gates::Stop,
+            2,
+            |s, _| match s {
+                State::Ship => unmerged(),
+                _ => Outcome::Pass.into(),
+            },
+            &mut |e| {
+                events.push(e);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(end, State::CleanUp);
+        assert_eq!(
+            events[1..],
+            [
+                json!({
+                    "unit": "u1", "from": "ship", "to": "clean_up", "to_attempt": 1,
+                    "attempt": 1, "reason": "waiting_for_human",
+                    "change_request": "https://forge/pr/9",
+                }),
+                json!({
+                    "unit": "u1", "waiting": "merge", "change_request": "https://forge/pr/9",
+                }),
+            ]
+        );
     }
 
     #[test]

@@ -5,10 +5,10 @@ use anyhow::{bail, Context as _, Result};
 use serde_json::json;
 
 use super::rounds::Rounds;
-use super::Context;
+use super::{Context, Done, Facts};
 use crate::artifact;
 use crate::checks;
-use crate::forge::{ChangeState, Checks, Rerun, DISCLOSURE};
+use crate::forge::{ChangeRequest, ChangeState, Checks, Rerun, DISCLOSURE};
 use crate::labels;
 use crate::lock;
 use crate::manifest;
@@ -52,8 +52,8 @@ pub struct Options {
 /// Failed checks run again once before `ship` decides. Checks that fail again find the build
 /// wrong: the evidence names them, ends in a failing verdict, and the unit goes back to `build`.
 /// Checks that CI itself failed again, cancelled, timed out or never started, do not: `ship` is
-/// tried again.
-pub fn run(ctx: &mut Context) -> Result<Outcome> {
+/// tried again. A change request left for a person to merge is named in the facts.
+pub fn run(ctx: &mut Context) -> Result<Done> {
     let workspace = ctx
         .workspace
         .as_ref()
@@ -77,18 +77,18 @@ pub fn run(ctx: &mut Context) -> Result<Outcome> {
         if ctx.ship.queue {
             if let Some(tip) = ctx.vcs.base_fetch(&root)? {
                 match refresh(ctx, &root, &dir, &id, &tip)? {
-                    Refresh::Failed => return Ok(Outcome::Fail),
-                    Refresh::Conflicted => return Ok(Outcome::Conflict),
+                    Refresh::Failed => return Ok(Outcome::Fail.into()),
+                    Refresh::Conflicted => return Ok(Outcome::Conflict.into()),
                     _ => {}
                 }
             }
         }
-        let number = publish(ctx, &dir, &branch, &id)?;
+        let ChangeRequest { number, url, .. } = publish(ctx, &dir, &branch, &id)?;
         if let Some(outcome) = checks_wait(ctx, &dir, number, &id)? {
-            return Ok(outcome);
+            return Ok(outcome.into());
         }
         if !ctx.ship.merge {
-            return Ok(Outcome::Unmerged);
+            return Ok(unmerged(url));
         }
         // A rebase brings in the base's markers, so a change that was outside every region may
         // now be inside one: decide again on the tree that is to be merged.
@@ -105,7 +105,7 @@ pub fn run(ctx: &mut Context) -> Result<Outcome> {
             });
             println!("{}", runlog::event_printed(&event));
             RunLog::open(ctx.vcs.as_ref(), &root)?.append(&event)?;
-            return Ok(Outcome::Unmerged);
+            return Ok(unmerged(url));
         }
         if ctx.ship.queue && base_moved(ctx, &root, &dir)? {
             moves += 1;
@@ -116,13 +116,24 @@ pub fn run(ctx: &mut Context) -> Result<Outcome> {
                     "not_merged": format!("the base branch kept moving: it moved {moves} times while the change request was being merged"),
                 });
                 println!("{}", runlog::event_printed(&event));
-                return Ok(Outcome::BaseMoved);
+                return Ok(Outcome::BaseMoved.into());
             }
             continue;
         }
         let head = ctx.vcs.workspace_head_find(&dir)?;
         ctx.forge.change_request_merge(&dir, number, &head)?;
-        return Ok(Outcome::Pass);
+        return Ok(Outcome::Pass.into());
+    }
+}
+
+/// `ship`'s end when the change request at `url` is left for a person to merge.
+fn unmerged(url: String) -> Done {
+    Done {
+        outcome: Outcome::Unmerged,
+        facts: Facts {
+            change_request: Some(url),
+            ..Facts::default()
+        },
     }
 }
 
@@ -290,7 +301,7 @@ pub fn open_refresh(ctx: &Context, tip: &str) -> Result<Refresh> {
         Refresh::Refreshed => {}
         other => return Ok(other),
     }
-    let number = publish(ctx, &dir, &branch, &id)?;
+    let number = publish(ctx, &dir, &branch, &id)?.number;
     open_checks_wait(ctx, &dir, number, &id, Refresh::Refreshed)
 }
 
@@ -339,11 +350,11 @@ fn base_moved(ctx: &Context, root: &Path, dir: &Path) -> Result<bool> {
     }
 }
 
-/// Pushes the branch and returns the number of its change request, opened if it has none or only
+/// Pushes the branch and returns its change request, opened if it has none or only
 /// one that was closed without merging. The change request is titled with the subject of the
 /// build's commit, a Conventional Commit title that becomes the commit on the base branch when it
 /// is squash-merged; one already open is retitled when its title differs, and a merged one never is.
-fn publish(ctx: &Context, dir: &Path, branch: &str, id: &str) -> Result<u64> {
+fn publish(ctx: &Context, dir: &Path, branch: &str, id: &str) -> Result<ChangeRequest> {
     ctx.vcs.branch_push(dir, branch)?;
     let subject = ctx.vcs.commit_show(dir, "HEAD")?.subject;
     // One closed without merging is passed over: it cannot be merged, and the forge will not
@@ -405,7 +416,7 @@ fn publish(ctx: &Context, dir: &Path, branch: &str, id: &str) -> Result<u64> {
         )?;
     }
     artifact::write(dir, id, "ship.md", &format!("{}\n", change_request.url))?;
-    Ok(change_request.number)
+    Ok(change_request)
 }
 
 /// Waits for the checks on change request `number`, running the failed ones again once, and for

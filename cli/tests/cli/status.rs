@@ -991,6 +991,17 @@ fn units_that_need_nobody_are_left_out() {
 }
 
 #[test]
+fn a_unit_waiting_for_a_merge_that_merged_since_is_left_out() {
+    let out = attention(
+        &[unit_at(7, &["status:waiting-for-human"], "")],
+        &[(7, "MERGED")],
+        r#"{"unit":"7","from":"ship","to":"clean_up","reason":"waiting_for_human","at":1}"#,
+        "[]",
+    );
+    assert!(out.is_empty(), "{out:?}");
+}
+
+#[test]
 fn units_needing_a_person_come_in_the_order_ns_auto_takes_them() {
     let out = attention(
         &[

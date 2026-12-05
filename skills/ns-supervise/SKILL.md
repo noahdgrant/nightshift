@@ -40,6 +40,7 @@ Run units one at a time: one `ns runner start`, or one `ns unit run`, never seve
 
 - `{"from","to"}`: the unit moved. A `to` of `stuck` means stuck, and `reason` says why.
 - `{"waiting":"<state>"}`: it waits at a gate.
+- `{"waiting":"merge","change_request":"<url>"}`: the unit is not done. Its change request waits for a person to merge it; see "A unit waiting for a person".
 - `{"stopped":"usage_limit"}`: it stopped for a usage limit. The unit is left as it was; run it again after the reset.
 - `{"blocked_by":[…]}`: open units block it. Run it anyway only with `--ignore-blockers`, and only when the user agrees.
 
@@ -62,6 +63,6 @@ To answer what needs the user, run `ns unit list --attention`: it lists only the
 
 ## A unit waiting for a person
 
-It carries `status:waiting-for-human`, and `ns unit show <unit>` shows its change request. Its last move is to `clean_up` with the reason `waiting_for_human`, which is not a failure. Tell the user what it needs. Merge only when they say to. Once it has merged, `ns unit run <unit>` grades it and cleans up.
+It carries `status:waiting-for-human`, and `ns unit show <unit>` shows its change request. Its last move is to `clean_up` with the reason `waiting_for_human`, which is not a failure, and its run's last line is `{"waiting":"merge","change_request":"<url>"}`. Tell the user what it needs. Merge only when they say to. Once it has merged, `ns unit run <unit>` grades it, cleans up and moves it to `done`.
 
-To bring its change request up to date with the base branch, run `ns unit run <unit>` on the `done` unit: it rebases, runs the checks, pushes and prints `refresh` as `current` or `refreshed`, and a conflict or failing check sends the unit back to `build`. `ns unit list` shows each open change request as `current` or `behind`. Never push to an `ns/<unit>` branch or rename its change request by hand: a change request at a commit the workspace does not hold stops `ns`.
+To bring its change request up to date with the base branch, run `ns unit run <unit>` on it: it rebases, runs the checks, pushes and prints `refresh` as `current` or `refreshed`, and a conflict or failing check sends the unit back to `build`. `ns unit list` shows each open change request as `current` or `behind`. Never push to an `ns/<unit>` branch or rename its change request by hand: a change request at a commit the workspace does not hold stops `ns`.

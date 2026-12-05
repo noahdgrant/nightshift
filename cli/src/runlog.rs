@@ -24,6 +24,8 @@ pub enum Resume {
     At(State),
     /// The unit got stuck in this state. Where it picks up is for the caller to decide.
     Stuck(State),
+    /// `ship` left the unit's change request for a person to merge. It goes on once it has.
+    WaitingForMerge,
     /// The unit reached `done`.
     Finished,
 }
@@ -278,6 +280,11 @@ impl RunLog {
                 to: State::Done, ..
             }) => Resume::Finished,
             Some(Move {
+                to: State::CleanUp,
+                reason: Some(Reason::WaitingForHuman),
+                ..
+            }) => Resume::WaitingForMerge,
+            Some(Move {
                 from,
                 to: State::Stuck,
                 ..
@@ -442,6 +449,16 @@ mod tests {
         let (_tmp, log) = log_with(r#"{"unit":"5","from":"nowhere","to":"done","at":1}"#);
         assert_eq!(log.resume("5").unwrap(), Resume::Finished);
         assert_eq!(log.last_move("5").unwrap().unwrap().from, None);
+    }
+
+    #[test]
+    fn a_unit_whose_change_request_ship_left_for_a_person_waits_for_the_merge() {
+        let (_tmp, log) = log_with(
+            r#"{"unit":"5","from":"ship","to":"clean_up","reason":"waiting_for_human","at":1}
+{"unit":"6","from":"retrospective","to":"clean_up","at":1}"#,
+        );
+        assert_eq!(log.resume("5").unwrap(), Resume::WaitingForMerge);
+        assert_eq!(log.resume("6").unwrap(), Resume::At(State::CleanUp));
     }
 
     #[test]
