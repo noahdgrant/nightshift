@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.11.0](https://github.com/noahdgrant/nightshift/compare/v0.10.0...v0.11.0) (2026-12-05)
+
+
+### Features
+
+* **cli:** a later review raises only defects its diff introduced and skips sessions that passed ([#1119](https://github.com/noahdgrant/nightshift/issues/1119)) ([072350c](https://github.com/noahdgrant/nightshift/commit/072350c9d4fdcc2dbff5eb904497b73f0f12f16a))
+* **cli:** a review finding only the build summary must change to fix costs no build attempt ([#1126](https://github.com/noahdgrant/nightshift/issues/1126)) ([acdc91f](https://github.com/noahdgrant/nightshift/commit/acdc91f1d2d165baa65e9079ef19777b82da2120))
+* **cli:** a second session confirms each review finding before it fails the review ([#1125](https://github.com/noahdgrant/nightshift/issues/1125)) ([388a3e3](https://github.com/noahdgrant/nightshift/commit/388a3e3779792db4fae8d6a7c1a162bbff4035d3))
+* **cli:** grade a unit whose change request a person merged ([#1122](https://github.com/noahdgrant/nightshift/issues/1122)) ([b1b663e](https://github.com/noahdgrant/nightshift/commit/b1b663ed97d3679f579820232b9daa41c2a5510b))
+* **cli:** ns wait blocks until a unit needs attention and prints the move ([#1129](https://github.com/noahdgrant/nightshift/issues/1129)) ([19f78c3](https://github.com/noahdgrant/nightshift/commit/19f78c35a26757adc8b4b54e51e0792f56699417))
+* **cli:** sessions are shown the unit's comments from the team, not only its description ([#1121](https://github.com/noahdgrant/nightshift/issues/1121)) ([cb2a6e3](https://github.com/noahdgrant/nightshift/commit/cb2a6e335d6cf4b36684a336e2b1ba0906fe3d56))
+
+
+### Bug Fixes
+
+* **cli:** a return from ship that leaves the code unchanged does not verify and review it again ([#1127](https://github.com/noahdgrant/nightshift/issues/1127)) ([111f96e](https://github.com/noahdgrant/nightshift/commit/111f96ec05049ea9862c7a354b151ca085dae25e))
+* **cli:** record a Claude Code session's output tokens from its final usage ([#1117](https://github.com/noahdgrant/nightshift/issues/1117)) ([b60cb82](https://github.com/noahdgrant/nightshift/commit/b60cb824c6627cd8039d2ee35a5fd76cd5f3092a))
+* **cli:** ship reruns failed checks once and does not blame the code for a CI failure ([#1120](https://github.com/noahdgrant/nightshift/issues/1120)) ([6fb7f1e](https://github.com/noahdgrant/nightshift/commit/6fb7f1e0cbde598ab1e1d1f1212847aa78d87c6a))
+* **evals:** the default rubrics fail a grade of 0.6 ([#1123](https://github.com/noahdgrant/nightshift/issues/1123)) ([9376836](https://github.com/noahdgrant/nightshift/commit/937683685b06f925fcd9c10f75d4abdb52b9a391))
+
 ## [0.10.0](https://github.com/noahdgrant/nightshift/compare/v0.9.0...v0.10.0) (2026-12-02)
 
 
