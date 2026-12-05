@@ -1,5 +1,5 @@
 use crate::common::{script, Repo};
-use crate::run::{gh_log, lines, run, run_args, tools, Fakes};
+use crate::run::{gh_log, lines, run, run_args, tools, Ci, Fakes};
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -404,7 +404,7 @@ fn a_night_whose_last_unit_was_stopped_still_tells_that_it_ended() {
     stop(&repo, &path).success();
     let out = night.wait_with_output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{stderr}");
+    assert!(out.status.success(), "{:?} {stderr}", out.status);
     // The command can finish before a kill reaches it, so what `ns` says of it is the proof.
     assert!(!stderr.contains("the notify command failed"), "{stderr}");
     assert_eq!(
@@ -412,4 +412,322 @@ fn a_night_whose_last_unit_was_stopped_still_tells_that_it_ended() {
         "night_ended\n",
         "{stderr}"
     );
+}
+
+/// Starts a night of the ready `units`, after `first_build` set up how the first build runs. With
+/// one unit, its labels follow the edits `ns` makes.
+fn night_of(
+    repo: &Repo,
+    units: &'static [u64],
+    first_build: impl FnOnce(&Repo),
+) -> (String, Child) {
+    let fakes = Fakes {
+        labels_follow_edits: units.len() == 1,
+        units,
+        ..Fakes::passing()
+    };
+    let path = tools(repo, &fakes);
+    first_build(repo);
+    let night = spawn(
+        repo,
+        &path,
+        &[
+            "runner",
+            "start",
+            "--ci-poll-seconds",
+            "0",
+            "--max-attempts",
+            "2",
+            "--max-units",
+            "2",
+            "--harness-timeout-seconds",
+            "600",
+        ],
+    );
+    (path, night)
+}
+
+fn runner_stop(repo: &Repo, path: &str, args: &[&str]) -> assert_cmd::assert::Assert {
+    let mut all = vec!["runner", "stop"];
+    all.extend_from_slice(args);
+    run_args(repo, path, &all)
+}
+
+const STOPPED_AT_ONCE: &str = "the runner was stopped at once, with `ns runner stop --now`, an interrupt or a request to terminate";
+
+/// What a night stopped at once while unit 5 was in `state` leaves: unit 5 with its label back and
+/// logged where it stopped, the summary and no lock.
+fn stopped_at_once(repo: &Repo, path: &str, night: Child, state: &str) {
+    let out = night.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{:?} {stderr}", out.status);
+    let printed = lines(&out.stdout);
+    let unit_stopped = serde_json::json!({"unit": 5, "stopped": "runner_stop", "state": state});
+    assert!(printed.contains(&unit_stopped), "{printed:?}");
+    assert_eq!(
+        printed.last().unwrap(),
+        &serde_json::json!({"stopped": "runner_stop", "reason": STOPPED_AT_ONCE})
+    );
+    assert!(
+        stderr.contains(&format!("ns: unit 5: stopped: unit 5 was stopped with the runner in {state} and left as it was; the next `ns runner start` resumes it there")),
+        "{stderr}"
+    );
+    // Logged with no move, so the next night resumes it in `build`.
+    let logged: Vec<serde_json::Value> = run_log(repo)
+        .into_iter()
+        .filter(|e| e["unit"] == "5")
+        .collect();
+    let mut last = logged.last().unwrap().clone();
+    last.as_object_mut().unwrap().remove("at");
+    assert_eq!(
+        last,
+        serde_json::json!({"unit": "5", "stopped": "runner_stop", "state": state})
+    );
+    let edits: Vec<String> = gh_log(repo)
+        .lines()
+        .filter(|l| l.starts_with("issue edit 5") && l.contains("-label"))
+        .map(String::from)
+        .collect();
+    assert!(
+        edits
+            .last()
+            .unwrap()
+            .contains("--add-label status:ready-for-agent"),
+        "{edits:?}"
+    );
+    assert!(
+        edits
+            .iter()
+            .all(|l| !l.contains("status:stuck") && !l.contains("status:waiting-for-human")),
+        "{edits:?}"
+    );
+    let summary = night_summary(repo);
+    assert!(
+        summary.contains(&format!("\nStopped early: {STOPPED_AT_ONCE}\n")),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("## Stopped\n\n- #5: the runner was stopped while it ran; the next `ns runner start` resumes it where it stopped\n"),
+        "{summary}"
+    );
+    // The night let go of its lock, so no runner is left to stop.
+    runner_stop(repo, path, &[]).code(1);
+}
+
+/// Runs a night whose unit 5 hangs in build and stops it with `ns runner stop --now`. Returns what
+/// the night and `ns runner stop` printed.
+pub fn runner_stopped_now() -> (Vec<u8>, Vec<u8>) {
+    let repo = Repo::new();
+    let (path, night) = night_of(&repo, &[5], first_build_hangs);
+    hung_build(&repo);
+    let asked = runner_stop(&repo, &path, &["--now"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    (night.wait_with_output().unwrap().stdout, asked)
+}
+
+#[test]
+fn a_runner_stopped_now_stops_its_unit_and_leaves_it_as_it_was_with_the_summary_written() {
+    let repo = Repo::new();
+    let (path, night) = night_of(&repo, &[5], first_build_hangs);
+    let session = hung_build(&repo);
+    let asked = runner_stop(&repo, &path, &["--now"]).success();
+    assert_eq!(
+        lines(&asked.get_output().stdout),
+        [serde_json::json!({"pid": night.id(), "stop": "now"})]
+    );
+    stopped_at_once(&repo, &path, night, "build");
+    assert!(gone(session), "the harness session outlived the stop");
+}
+
+#[test]
+fn an_interrupt_or_a_request_to_terminate_ends_the_night_as_a_stop_now_does() {
+    for signal in ["INT", "TERM"] {
+        let repo = Repo::new();
+        let (path, night) = night_of(&repo, &[5], first_build_hangs);
+        let session = hung_build(&repo);
+        let sent = Command::new("kill")
+            .args(["-s", signal, "--", &night.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        stopped_at_once(&repo, &path, night, "build");
+        assert!(gone(session), "the harness session outlived the stop");
+    }
+}
+
+#[test]
+fn a_request_to_terminate_while_the_checks_are_pending_ends_the_night_in_order() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        ci: Ci::NeverFinishes,
+        labels_follow_edits: true,
+        units: &[5],
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    let bin = bin(&repo);
+    script(
+        &bin,
+        "on-pr-checks",
+        &format!(
+            r#"echo $$ > "{bin}/checks.pid.new"; mv "{bin}/checks.pid.new" "{bin}/checks.pid""#,
+            bin = bin.display()
+        ),
+    );
+    // A wait between looks far longer than the test's own timeout, so only a stop ends it.
+    let night = spawn(
+        &repo,
+        &path,
+        &["runner", "start", "--ci-poll-seconds", "86400"],
+    );
+    pid_written(&repo, "checks.pid");
+    let sent = Command::new("kill")
+        .args(["-s", "TERM", "--", &night.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    stopped_at_once(&repo, &path, night, "ship");
+}
+
+#[test]
+fn a_runner_stopped_lets_its_unit_finish_then_starts_no_other() {
+    let repo = Repo::new();
+    let bin = bin(&repo);
+    // The first build waits for `go`, so the stop is asked while the unit runs.
+    let (path, night) = night_of(&repo, &[5, 6], |repo| {
+        script(
+            &bin,
+            "on-build",
+            &format!(
+                r#"[ -e "{bin}/hung" ] && exit 0; touch "{bin}/hung"; echo $$ > "{bin}/build.pid.new"; mv "{bin}/build.pid.new" "{bin}/build.pid"; while [ ! -e "{bin}/go" ]; do sleep 0.05; done"#,
+                bin = self::bin(repo).display()
+            ),
+        )
+    });
+    hung_build(&repo);
+    let asked = runner_stop(&repo, &path, &[]).success();
+    assert_eq!(
+        lines(&asked.get_output().stdout),
+        [serde_json::json!({"pid": night.id(), "stop": "after_unit"})]
+    );
+    std::fs::write(bin.join("go"), "").unwrap();
+    let out = night.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let printed = lines(&out.stdout);
+    let ended: Vec<&serde_json::Value> = printed.iter().filter(|e| e.get("ok").is_some()).collect();
+    assert_eq!(ended.len(), 1, "{printed:?}");
+    assert_eq!(ended[0]["unit"], 5);
+    assert_eq!(ended[0]["ok"], true, "{printed:?}");
+    assert!(printed.iter().all(|e| e["unit"] != 6), "{printed:?}");
+    let reason = "the runner was stopped with `ns runner stop`, once the unit it ran had ended";
+    assert_eq!(
+        printed.last().unwrap(),
+        &serde_json::json!({"stopped": "runner_stop", "reason": reason})
+    );
+    let summary = night_summary(&repo);
+    assert!(
+        summary.contains(&format!("\nStopped early: {reason}\n")),
+        "{summary}"
+    );
+}
+
+#[test]
+fn a_runner_stop_with_no_night_running_is_an_error_and_changes_nothing() {
+    let repo = Repo::new();
+    let path = tools(&repo, &Fakes::passing());
+    let out = runner_stop(&repo, &path, &["--now"]).code(1);
+    assert!(out.get_output().stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(out.get_output().stderr.clone()).unwrap(),
+        "ns: no ns runner start is running in this repository, so nothing was stopped\n"
+    );
+    nothing_changed(&repo);
+}
+
+/// The labels of a unit triage looks at, and of one troubleshoot looks at, with what `ns` says
+/// of a unit whose session ended without an answer.
+const SESSIONS: [(&str, &str); 2] = [
+    ("[]", "was not triaged"),
+    (r#"[{"name":"status:needs-repro"}]"#, "was not troubleshot"),
+];
+
+/// Starts a night of units 1 to 3, all labeled `labels`, whose first triage or troubleshoot
+/// session waits for `go`, and waits for that session to start. A unit that goes wrong ends the
+/// night, so a stop that counted toward the units in a row would show.
+fn night_in_session(repo: &Repo, labels: &'static str) -> (String, Child, u32) {
+    let fakes = Fakes {
+        labels,
+        labels_follow_edits: false,
+        units: &[1, 2, 3],
+        sessions: "w",
+        ..Fakes::passing()
+    };
+    let path = tools(repo, &fakes);
+    let night = spawn(
+        repo,
+        &path,
+        &["runner", "start", "--max-failures-in-a-row", "1"],
+    );
+    let session = pid_written(repo, "session.pid");
+    (path, night, session)
+}
+
+/// How many triage or troubleshoot sessions the night started.
+fn sessions_started(repo: &Repo) -> u32 {
+    std::fs::read_to_string(bin(repo).join("sessions"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn a_runner_stopped_now_in_triage_or_troubleshoot_ends_the_night_without_counting_the_session() {
+    for (labels, not_done) in SESSIONS {
+        let repo = Repo::new();
+        let (path, night, session) = night_in_session(&repo, labels);
+        runner_stop(&repo, &path, &["--now"]).success();
+        let out = night.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{labels}: {:?} {stderr}", out.status);
+        assert!(gone(session), "{labels}: the session outlived the stop");
+        assert!(stderr.contains(&format!("unit 1 {not_done}")), "{stderr}");
+        assert!(!stderr.contains("went wrong"), "{stderr}");
+        assert_eq!(sessions_started(&repo), 1, "{labels}");
+        assert_eq!(
+            lines(&out.stdout).last().unwrap(),
+            &serde_json::json!({"stopped": "runner_stop", "reason": STOPPED_AT_ONCE}),
+            "{labels}"
+        );
+    }
+}
+
+#[test]
+fn a_runner_stopped_in_triage_or_troubleshoot_lets_the_session_finish_then_starts_no_other() {
+    for (labels, not_done) in SESSIONS {
+        let repo = Repo::new();
+        let (path, night, _) = night_in_session(&repo, labels);
+        runner_stop(&repo, &path, &[]).success();
+        std::fs::write(bin(&repo).join("go"), "").unwrap();
+        let out = night.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{labels}: {:?} {stderr}", out.status);
+        assert!(!stderr.contains(not_done), "{stderr}");
+        assert_eq!(sessions_started(&repo), 1, "{labels}");
+        let printed = lines(&out.stdout);
+        assert_eq!(printed[0]["unit"], 1, "{printed:?}");
+        assert!(printed.iter().all(|e| e.get("ok").is_none()), "{printed:?}");
+        assert_eq!(
+            printed.last().unwrap(),
+            &serde_json::json!({"stopped": "runner_stop", "reason": "the runner was stopped with `ns runner stop`, once the unit it ran had ended"}),
+            "{labels}"
+        );
+    }
 }

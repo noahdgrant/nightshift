@@ -9,7 +9,7 @@ use crate::auto::Streak;
 use crate::forge::Forge;
 use crate::harness::Harness;
 use crate::manifest::{self, Place};
-use crate::{auto, forge, harness, triage, vcs};
+use crate::{auto, forge, harness, os, triage, vcs};
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -78,7 +78,7 @@ pub fn units_triage(
 ) -> usize {
     let mut failed = 0;
     for unit in units {
-        if streak.reached() {
+        if streak.reached() || os::runner_stop_requested().is_some() {
             break;
         }
         match triage::run(forge, harness, root, *unit, timeout, model) {
@@ -94,6 +94,11 @@ pub fn units_triage(
                         "blocked_by": triaged.blocked_by,
                     })
                 )
+            }
+            // The runner was stopped at once: the session did not go wrong, and the night ends.
+            Err(e) if os::stopped_of(&e).is_some() => {
+                eprintln!("ns: unit {unit} was not triaged: {e:#}");
+                break;
             }
             Err(e) => {
                 eprintln!("ns: unit {unit} was not triaged: {e:#}");

@@ -52,8 +52,10 @@ pub trait Os {
     /// The time of day by the clock on the wall.
     fn time_now(&self) -> DateTime<Local>;
 
-    /// Blocks for `duration`.
-    fn sleep(&self, duration: Duration);
+    /// Blocks for `duration`, or until a stop is asked of this process ([`stop_requested`]),
+    /// which it returns as [`Stopped`]. So no wait, such as for a usage limit to reset or for a
+    /// change request's checks, outlasts a stop.
+    fn sleep(&self, duration: Duration) -> Result<()>;
 
     /// From now on, an interrupt or a request to terminate sets the flag returned instead of
     /// ending the process, so the caller can stop where it is safe and exit as it chooses.
@@ -67,6 +69,16 @@ pub trait Os {
     /// the child it runs at once, with its group, and goes on to report the stop; any other
     /// process is killed. Fails when there is no such process.
     fn process_kill(&self, pid: u32) -> Result<()>;
+
+    /// From now on, the signals [`Os::runner_stop`] sends, an interrupt and a request to terminate
+    /// set the flags [`runner_stop_requested`] reads instead of ending the process. Calling it
+    /// again changes nothing.
+    fn runner_stop_catch(&self) -> Result<()>;
+
+    /// Asks the `ns runner start` that is process `pid` to stop as `stop` says. One that called
+    /// [`Os::runner_stop_catch`] ends its night in order; any other process is ended. Fails when
+    /// there is no such process.
+    fn runner_stop(&self, pid: u32, stop: RunnerStop) -> Result<()>;
 
     /// Writes what starts `ns runner start` for `runner.root` on a schedule, and turns the schedule on.
     /// Changes nothing that is already as `runner` says.
@@ -133,9 +145,37 @@ static STOP: LazyLock<Arc<AtomicBool>> = LazyLock::new(|| Arc::new(AtomicBool::n
 /// reaches a program run after it, such as the command that tells the night ended.
 static ARMED: AtomicBool = AtomicBool::new(false);
 
-/// Whether a stop was asked of the unit this process holds since [`stop_arm`].
-pub fn stop_requested() -> bool {
-    ARMED.load(Ordering::SeqCst) && STOP.load(Ordering::SeqCst)
+/// Who asked the unit this process holds to stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// `ns unit stop`: the unit waits for the person who stopped it.
+    ByRequest,
+    /// `ns runner stop --now`, an interrupt or a request to terminate the runner: the unit is
+    /// left as it was, for the next night.
+    RunnerStop,
+}
+
+impl Stop {
+    /// Its name in the `stopped` event.
+    pub fn name(self) -> &'static str {
+        match self {
+            Stop::ByRequest => "by_request",
+            Stop::RunnerStop => "runner_stop",
+        }
+    }
+}
+
+/// Whether a stop was asked of the unit this process holds since [`stop_arm`], or of the night
+/// this process runs since [`runner_stop_arm`], and by whom. `ns unit stop` wins over the runner's
+/// stop, for it names the unit.
+pub fn stop_requested() -> Option<Stop> {
+    if ARMED.load(Ordering::SeqCst) && STOP.load(Ordering::SeqCst) {
+        Some(Stop::ByRequest)
+    } else if RUNNER_ARMED.load(Ordering::SeqCst) && RUNNER_NOW.load(Ordering::SeqCst) {
+        Some(Stop::RunnerStop)
+    } else {
+        None
+    }
 }
 
 /// Catches the stop with `os` and forgets one asked before, so a stop from now on is this unit's.
@@ -152,21 +192,73 @@ pub fn stop_disarm() {
     ARMED.store(false, Ordering::SeqCst);
 }
 
+/// How far a stop asked of `ns runner start` goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunnerStop {
+    /// The unit that runs finishes, and no other starts.
+    AfterUnit,
+    /// The unit that runs, or the session, is stopped at once too.
+    Now,
+}
+
+/// Set by the signal [`Os::runner_stop`] sends for [`RunnerStop::AfterUnit`], once
+/// [`Os::runner_stop_catch`] was called.
+static RUNNER_AFTER_UNIT: LazyLock<Arc<AtomicBool>> =
+    LazyLock::new(|| Arc::new(AtomicBool::new(false)));
+
+/// Set by [`RunnerStop::Now`], an interrupt or a request to terminate, once
+/// [`Os::runner_stop_catch`] was called.
+static RUNNER_NOW: LazyLock<Arc<AtomicBool>> = LazyLock::new(|| Arc::new(AtomicBool::new(false)));
+
+/// Set while the night runs its sessions, so a stop at once never kills the command that tells
+/// the night ended.
+static RUNNER_ARMED: AtomicBool = AtomicBool::new(false);
+
+/// Catches the runner's stop with `os`. Called before the night's lock names this process, so no
+/// stop meets the default action of its signal, which would end `ns` with no summary written.
+pub fn runner_stop_arm(os: &dyn Os) -> Result<()> {
+    os.runner_stop_catch()?;
+    RUNNER_ARMED.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+/// Ends the night's sessions: a stop at once from now on kills no child.
+pub fn runner_stop_disarm() {
+    RUNNER_ARMED.store(false, Ordering::SeqCst);
+}
+
+/// The stop asked of the night this process runs, if any. A stop at once wins.
+pub fn runner_stop_requested() -> Option<RunnerStop> {
+    if RUNNER_NOW.load(Ordering::SeqCst) {
+        Some(RunnerStop::Now)
+    } else if RUNNER_AFTER_UNIT.load(Ordering::SeqCst) {
+        Some(RunnerStop::AfterUnit)
+    } else {
+        None
+    }
+}
+
 /// A child killed, or never started, because a stop was asked of this process.
 #[derive(Debug)]
-pub struct Stopped;
+pub struct Stopped(pub Stop);
 
 impl std::fmt::Display for Stopped {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("stopped by request")
+        f.write_str(match self.0 {
+            Stop::ByRequest => "stopped by request",
+            Stop::RunnerStop => "stopped with the runner",
+        })
     }
 }
 
 impl std::error::Error for Stopped {}
 
-/// Whether `error` is, or was caused by, a stop asked of this process.
-pub fn stopped_of(error: &anyhow::Error) -> bool {
-    error.chain().any(|e| e.is::<Stopped>())
+/// Who stopped what `error` is, or was caused by, if it was a stop asked of this process.
+pub fn stopped_of(error: &anyhow::Error) -> Option<Stop> {
+    error
+        .chain()
+        .find_map(|e| e.downcast_ref::<Stopped>())
+        .map(|s| s.0)
 }
 
 /// The operating system `ns` runs on. The only place one is chosen.

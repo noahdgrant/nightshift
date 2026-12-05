@@ -66,11 +66,12 @@ const MIN_WAIT: Duration = Duration::from_secs(60);
 
 /// Makes `call`, and while it fails on a usage limit that says when it resets, prints that it is
 /// waiting, `sleep`s until then and makes it again, so the state goes on where it was. A limit
-/// with no reset time, or one that resets after `until`, is returned as the error.
+/// with no reset time, or one that resets after `until`, is returned as the error, and so is a
+/// `sleep` that fails, as one a stop ends.
 pub fn usage_limit_wait<T>(
     until: Option<DateTime<Local>>,
     now: &dyn Fn() -> DateTime<Local>,
-    sleep: &dyn Fn(Duration),
+    sleep: &dyn Fn(Duration) -> Result<()>,
     mut call: impl FnMut() -> Result<T>,
 ) -> Result<T> {
     loop {
@@ -88,7 +89,7 @@ pub fn usage_limit_wait<T>(
             "ns: usage limit reached; waiting until {}",
             at.format("%Y-%m-%d %H:%M")
         );
-        sleep((at - now()).to_std().unwrap_or_default().max(MIN_WAIT));
+        sleep((at - now()).to_std().unwrap_or_default().max(MIN_WAIT))?;
     }
 }
 
@@ -391,7 +392,11 @@ mod tests {
     ) -> (Result<&'static str>, u32, Vec<Duration>) {
         let calls = std::cell::Cell::new(0);
         let slept = std::cell::RefCell::new(Vec::new());
-        let result = usage_limit_wait(until, &|| at(10), &|d| slept.borrow_mut().push(d), || {
+        let sleep = |d| {
+            slept.borrow_mut().push(d);
+            Ok(())
+        };
+        let result = usage_limit_wait(until, &|| at(10), &sleep, || {
             calls.set(calls.get() + 1);
             if calls.get() <= times {
                 return Err(UsageLimit { resets }.into());
@@ -433,6 +438,24 @@ mod tests {
         assert_eq!(calls, 1);
         assert!(slept.is_empty());
         assert!(waited(Some(at(13)), Some(at(13)), 1).0.is_ok());
+    }
+
+    #[test]
+    fn a_stop_during_the_wait_is_returned_and_the_call_not_made_again() {
+        let mut calls = 0;
+        let stopped = |_| Err(crate::os::Stopped(crate::os::Stop::RunnerStop).into());
+        let result: Result<()> = usage_limit_wait(None, &|| at(10), &stopped, || {
+            calls += 1;
+            Err(UsageLimit {
+                resets: Some(at(13)),
+            }
+            .into())
+        });
+        assert_eq!(
+            crate::os::stopped_of(&result.unwrap_err()),
+            Some(crate::os::Stop::RunnerStop)
+        );
+        assert_eq!(calls, 1);
     }
 
     #[test]

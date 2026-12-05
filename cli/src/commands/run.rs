@@ -284,7 +284,7 @@ pub fn run(args: Args) -> Result<()> {
             | State::Stuck,
         ) => planned,
     };
-    // What the unit was labeled before, to give back when a usage limit stops the run.
+    // What the unit was labeled before, to give back when a usage limit or the runner stops the run.
     let label_before = ctx
         .forge
         .unit_get(&root, args.unit)?
@@ -301,16 +301,19 @@ pub fn run(args: Args) -> Result<()> {
     let phase = |state, _attempt| {
         // A stop wins over whatever the state made of its killed session, and the state it
         // stopped is where the unit resumes.
-        let stop = || {
-            stopped.set(Some(state));
+        let stop = |by| {
+            stopped.set(Some((state, by)));
             Outcome::Stop.into()
         };
-        if os::stop_requested() {
-            return stop();
+        if let Some(by) = os::stop_requested() {
+            return stop(by);
         }
-        let done = match states::run(&mut ctx, state) {
+        let ran = states::run(&mut ctx, state);
+        if let Some(by) = os::stop_requested() {
+            return stop(by);
+        }
+        match ran {
             Ok(done) => done,
-            Err(_) if os::stop_requested() => return stop(),
             // A usage limit is not the state going wrong: the run stops and the state is not
             // counted.
             Err(e) if harness::usage_limit_of(&e).is_some() => {
@@ -321,11 +324,7 @@ pub fn run(args: Args) -> Result<()> {
                 eprintln!("ns: {state} went wrong: {e:#}");
                 Outcome::Redo.into()
             }
-        };
-        if os::stop_requested() {
-            return stop();
         }
-        done
     };
     let mut sink = |mut event: Value| -> Result<()> {
         if let Some(place) = event["from"]
@@ -345,26 +344,40 @@ pub fn run(args: Args) -> Result<()> {
         Resume::Fresh | Resume::At(_) | Resume::Stuck(_) | Resume::Finished => args.gates,
     };
     let ended = walk(&unit, start, gates, max_attempts, phase, &mut sink);
-    if let Some(state) = stopped.get() {
-        // Nothing was logged for the state that was stopped, so a run resumes in it. A person
-        // stopped it, so it waits for them and is not stuck.
-        let set = status::unit_status_set(
-            ctx.forge.as_ref(),
-            &root,
-            args.unit,
-            status::WAITING_FOR_HUMAN,
-        );
+    if let Some((state, by)) = stopped.get() {
+        // Nothing was logged for the state that was stopped, so a run resumes in it. A person who
+        // stopped the unit is waited for, and it is not stuck; a unit the runner stopped is left
+        // as it was, for the next night.
+        let set = match (by, &label_before) {
+            (os::Stop::ByRequest, _) => status::unit_status_set(
+                ctx.forge.as_ref(),
+                &root,
+                args.unit,
+                status::WAITING_FOR_HUMAN,
+            ),
+            (os::Stop::RunnerStop, Some(label)) => {
+                status::unit_status_set(ctx.forge.as_ref(), &root, args.unit, label)
+            }
+            (os::Stop::RunnerStop, None) => {
+                status::unit_status_clear(ctx.forge.as_ref(), &root, args.unit)
+            }
+        };
         if let Err(e) = set {
             eprintln!("ns: cannot set the status of unit {unit}: {e:#}");
         }
-        let event = json!({ "unit": unit, "stopped": "by_request", "state": state.to_string() });
+        let event = json!({ "unit": unit, "stopped": by.name(), "state": state.to_string() });
         println!("{}", runlog::event_printed(&event));
         if let Err(l) = log.append(&event) {
             eprintln!("ns: cannot log an event: {l:#}");
         }
-        return Err(anyhow::Error::new(os::Stopped).context(format!(
-            "stopped: unit {unit} was stopped by request in {state}; `ns unit run {unit}` resumes it there"
-        )));
+        let how = match by {
+            os::Stop::ByRequest => format!("by request in {state}; `ns unit run {unit}` resumes it there"),
+            os::Stop::RunnerStop => format!(
+                "with the runner in {state} and left as it was; the next `ns runner start` resumes it there"
+            ),
+        };
+        return Err(anyhow::Error::new(os::Stopped(by))
+            .context(format!("stopped: unit {unit} was stopped {how}")));
     }
     if let Some(e) = halted.into_inner() {
         // Nothing was logged for the state that hit the limit, so a run resumes where this began.

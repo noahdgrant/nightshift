@@ -89,7 +89,7 @@ fn print(log: &RunLog, args: &ListArgs) -> Result<()> {
         return Ok(());
     };
     while !interrupted.load(Ordering::Relaxed) {
-        os.sleep(POLL);
+        os.sleep(POLL)?;
         let (events, next) = log.events_from(offset)?;
         offset = next;
         for line in events.iter().filter_map(|e| shown(e, args.unit)) {

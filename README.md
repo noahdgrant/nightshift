@@ -197,7 +197,7 @@ It triages the issues nobody has looked at, then takes the `status:ready-for-age
 
 ### Start it on a schedule
 
-`ns runner install` writes a systemd user service and timer for the repository you run it in and enables the timer; `ns runner remove` disables and deletes them. Both can be run twice. The service is a `Type=oneshot` that runs `ns runner start --until <until>` from the repository's main checkout, with the absolute path of the `ns` that installed it, and its output goes to journald. After `ns runner start` it runs `ns grade improve` once. `ns runner install` prints where the summary files go. The times are in `.nightshift/nightshift.toml`, as a time of day; a value that is not one is an error and nothing is written:
+`ns runner install` writes a systemd user service and timer for the repository you run it in and enables the timer; `ns runner remove` disables and deletes them. Both can be run twice. The service is a `Type=oneshot` that runs `ns runner start --until <until>` from the repository's main checkout, with the absolute path of the `ns` that installed it, and its output goes to journald. After `ns runner start` it runs `ns grade improve` once. `ns runner install` prints where the summary files go. `ns runner stop` ends a running night once its unit has ended, and `ns runner stop --now`, an interrupt or `systemctl --user stop` at once; either way the unit is left to resume and the summary is written, as [docs/STATES.md](docs/STATES.md) says. The times are in `.nightshift/nightshift.toml`, as a time of day; a value that is not one is an error and nothing is written:
 
 ```toml
 [runner]

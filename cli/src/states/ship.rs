@@ -432,6 +432,7 @@ fn checks_wait(ctx: &Context, dir: &Path, number: u64, id: &str) -> Result<Optio
     let ended = checks_settle(
         &ctx.ship,
         &required,
+        &|d| ctx.os.sleep(d),
         || ctx.forge.change_request_checks_get(dir, number),
         || ctx.forge.change_request_checks_rerun(dir, number),
         |mut note| {
@@ -518,15 +519,17 @@ enum Ended {
 /// started it, with the names of the checks it runs again, and then how it ended: `passed`,
 /// `failed`, `checks_infra`, or `unfinished` when the rerun did not finish in time or its checks
 /// could not be read. When the forge refuses the rerun or has nothing to run again, `note` is
-/// given `not_rerun` alone and the first failure stands.
+/// given `not_rerun` alone and the first failure stands. Each wait between looks is `sleep`, so a
+/// stop ends it.
 fn checks_settle(
     options: &Options,
     required: &[String],
+    sleep: &dyn Fn(Duration) -> Result<()>,
     mut get: impl FnMut() -> Result<Checks>,
     rerun: impl FnOnce() -> Result<Rerun>,
     mut note: impl FnMut(serde_json::Value) -> Result<()>,
 ) -> Result<Ended> {
-    let first = checks_end(options, required, &mut get, NoneReported::Passes)?;
+    let first = checks_end(options, required, sleep, &mut get, NoneReported::Passes)?;
     let names = match &first {
         Ended::Passed(_) => return Ok(first),
         Ended::Failed(names) | Ended::Infra(names) => names.clone(),
@@ -545,8 +548,8 @@ fn checks_settle(
     }
     note(json!({ "rerun": names }))?;
     // The forge gets a moment to start the rerun.
-    std::thread::sleep(options.poll);
-    let again = checks_end(options, required, &mut get, NoneReported::Waits);
+    sleep(options.poll)?;
+    let again = checks_end(options, required, sleep, &mut get, NoneReported::Waits);
     let result = match &again {
         Ok(Ended::Passed(_)) => "passed",
         Ok(Ended::Failed(_)) => "failed",
@@ -567,10 +570,12 @@ enum NoneReported {
 }
 
 /// Looks at the checks with `get` until they end or `[ship] timeout` passes. Checks that passed
-/// without one of `required` end once `[ship] start` has passed.
+/// without one of `required` end once `[ship] start` has passed. Each wait between looks is
+/// `sleep`.
 fn checks_end(
     options: &Options,
     required: &[String],
+    sleep: &dyn Fn(Duration) -> Result<()>,
     get: &mut impl FnMut() -> Result<Checks>,
     none_reported: NoneReported,
 ) -> Result<Ended> {
@@ -595,9 +600,7 @@ fn checks_end(
             {
                 bail!("the checks on the change request did not finish in time")
             }
-            Checks::NoneReported | Checks::Pending | Checks::Passed(_) => {
-                std::thread::sleep(options.poll)
-            }
+            Checks::NoneReported | Checks::Pending | Checks::Passed(_) => sleep(options.poll)?,
         }
     }
 }
@@ -610,6 +613,7 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+    use crate::os;
 
     /// Options that give the checks `start` to be reported and `timeout` to finish.
     fn waiting(start: u64, timeout: u64) -> Options {
@@ -646,6 +650,7 @@ mod tests {
         let ended = checks_settle(
             options,
             required,
+            &|_| Ok(()),
             || {
                 Ok(reported
                     .borrow_mut()
@@ -683,6 +688,27 @@ mod tests {
         assert_eq!(ended, Ended::Passed(Vec::new()));
         assert_eq!(reruns, 0);
         assert!(notes.is_empty());
+    }
+
+    #[test]
+    fn a_stop_while_the_checks_are_pending_ends_the_wait_with_the_stop() {
+        let looks = RefCell::new(0);
+        let ended = checks_settle(
+            &waiting(3600, 3600),
+            &[],
+            &|_| Err(os::Stopped(os::Stop::RunnerStop).into()),
+            || {
+                *looks.borrow_mut() += 1;
+                Ok(Checks::Pending)
+            },
+            || unreachable!("a stopped wait runs nothing again"),
+            |_| unreachable!("a stopped wait notes nothing"),
+        );
+        assert_eq!(
+            os::stopped_of(&ended.unwrap_err()),
+            Some(os::Stop::RunnerStop)
+        );
+        assert_eq!(looks.into_inner(), 1);
     }
 
     #[test]
