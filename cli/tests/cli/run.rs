@@ -2357,6 +2357,35 @@ fn the_build_prompt_is_the_embedded_skill_and_the_unit() {
 }
 
 #[test]
+fn the_build_prompt_carries_the_standards_the_review_prompt_carries() {
+    let repo = Repo::new();
+    std::fs::write(repo.path.join("RULES.md"), "the repository's own rules").unwrap();
+    std::fs::write(repo.path.join("AGENTS.md"), "- **Rules**: `RULES.md`.\n").unwrap();
+    run(&repo, &tools(&repo, &Fakes::passing())).success();
+    let build = build_prompt(&repo);
+    let review = review_prompt(&repo, 1);
+    let standards = |prompt: &str| {
+        let start = prompt.find("# The coding standards\n\n").expect(prompt);
+        let end = start
+            + prompt[start..]
+                .find("the repository's own rules")
+                .expect(prompt);
+        prompt[start..end].to_string()
+    };
+    assert_eq!(standards(&build), standards(&review));
+    assert!(
+        build.contains(
+            "# The coding standards\n\n## .nightshift/coding-standards.md\n\n# Coding standards"
+        ),
+        "{build}"
+    );
+    assert!(
+        build.contains("## RULES.md\n\nthe repository's own rules\n\n# The unit\n\n"),
+        "{build}"
+    );
+}
+
+#[test]
 fn ship_stops_at_ready_to_merge_unless_asked_to_merge() {
     let repo = Repo::new();
     run(&repo, &tools(&repo, &Fakes::passing())).success();

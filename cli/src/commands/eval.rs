@@ -12,6 +12,7 @@ use crate::manifest::Place;
 use crate::runlog::RunLog;
 use crate::skill;
 use crate::states::review::{self, Focus};
+use crate::states::standards;
 use crate::states::verdict::{self, Verdict};
 use crate::{harness, manifest, vcs};
 
@@ -126,7 +127,7 @@ pub fn run(args: Args) -> Result<()> {
     };
     let root = vcs::get().workspace_find(&std::env::current_dir()?)?;
     let cases = cases_load(&root.join("evals/review"), args.case.as_deref())?;
-    let skill = review::instructions(&skill::load(skill::REVIEW)?, &review::standards_read(&root));
+    let skill = standards::instructions(&skill::load(skill::REVIEW)?, &standards::read(&root));
     let focuses = review::focuses(manifest::review_sessions_read(&root)?);
     let model = manifest::model_read(&root, Place::Review, args.model.as_deref())?;
     let harness = harness::get();

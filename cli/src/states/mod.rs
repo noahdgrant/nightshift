@@ -9,6 +9,7 @@ pub mod review;
 mod rounds;
 mod setup;
 pub mod ship;
+pub mod standards;
 pub mod verdict;
 pub mod verify;
 

@@ -2,8 +2,8 @@ use std::path::Path;
 
 use anyhow::{bail, Context as _, Result};
 
-use super::review;
 use super::verdict::{self, Verdict};
+use super::{review, standards};
 use super::{session_run, Context, Done, BUILT_SNAPSHOT};
 use crate::artifact;
 use crate::checks;
@@ -35,7 +35,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let problem = artifact::read(&dir, &id, PROBLEM).ok();
     let base = ctx.vcs.workspace_base_find(&dir)?;
     let root = ctx.vcs.root_find(&ctx.from)?;
-    let (skill, checks_note) = prompt_inputs(&dir)?;
+    let (skill, checks_note) = prompt_inputs(&dir, &root)?;
     let reply = session_run(
         ctx,
         State::Build,
@@ -208,19 +208,21 @@ pub(crate) fn replay_prompt(dir: &Path, title: &str, body: &str, base: &str) -> 
         from_team: true,
         url: String::new(),
     };
-    let (skill, note) = prompt_inputs(dir)?;
+    let (skill, note) = prompt_inputs(dir, dir)?;
     Ok(prompt(&skill, &unit, base, note.as_deref(), None, None))
 }
 
 /// The skill text and the checks note every build prompt starts from, for `run` and for
-/// `replay_prompt` alike, so a replay sends what `ns run` sends.
-fn prompt_inputs(dir: &Path) -> Result<(String, Option<String>)> {
+/// `replay_prompt` alike, so a replay sends what `ns run` sends. The skill ends in the coding
+/// standards `root` holds, the text the review judges by.
+fn prompt_inputs(dir: &Path, root: &Path) -> Result<(String, Option<String>)> {
     // The build tells the harness to follow the test-driven loop, so the loop goes with it.
     let skill = format!(
         "{}\n\n{}",
         skill::load(skill::BUILD)?,
         skill::load(skill::TDD)?
     );
+    let skill = standards::instructions(&skill, standards::read(root).trim_end());
     let note = checks::command_find(dir)?
         .is_some()
         .then(checks_note)
