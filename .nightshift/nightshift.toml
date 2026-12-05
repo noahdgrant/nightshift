@@ -1,14 +1,69 @@
-version = "0.11.0"
+version = "0.12.0"
+# The harnesses that run the sessions: a list of harness names; only "claude" is supported.
 harness = ["claude"]
 
 [run]
+# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.
 max_attempts = 3
+# Days a session's transcript is kept: a whole number; 0 keeps them for ever.
 transcript_days = 7
 
 [review]
+# Review sessions that share the six review areas: 1, 3 or 6.
 sessions = 3
+# Verifier sessions that check each finding of a review: a whole number; 0 turns the check off.
+verifiers = 3
+# Rounds a unit's review gets before its open findings go to a person: a whole number of at least 1.
+max_rounds = 5
 
 [merge]
+# Whether ship rebases and merges one unit at a time under a lock: true or false.
 queue = true
+# Times the base branch may move while one change request is merged before the unit is stuck: a whole number of at least 1.
 max_base_moves = 3
+# Globs of the files whose change a person must merge: a list of globs; [] lets every change merge.
 human_review = [".github/**", ".nightshift/**", "release-please-config.json", ".release-please-manifest.json", "rust-toolchain.toml", "skills/**"]
+
+[ship]
+# Seconds ship waits for the change request's checks: a whole number above 0. `--ci-timeout-seconds` wins over it.
+ci_timeout_seconds = 1800
+
+[check]
+# Commands the checks need, which `ns doctor` runs with `--version`: a list of command names.
+# tools = ["cargo"]  # unset: no tool is checked
+# Seconds `ns doctor` waits for each tool's `--version`: a whole number above 0.
+tools_timeout_seconds = 30
+
+[grades]
+# Share of a week's tokens spent in retrospectives above which `ns grade list` marks the week: a percentage from 0 to 100.
+retrospective_share = 25.0
+
+[model]
+# The model of every session without a key of its own: the harness's model name or alias.
+# default = "<model>"  # unset: the harness's default model
+# The model of triage sessions: the harness's model name or alias.
+# triage = "<model>"  # unset: `default`, else the harness's default model
+# The model of troubleshoot sessions: the harness's model name or alias.
+# troubleshoot = "<model>"  # unset: `default`, else the harness's default model
+# The model of build sessions: the harness's model name or alias.
+# build = "<model>"  # unset: `default`, else the harness's default model
+# The model of verify sessions: the harness's model name or alias.
+# verify = "<model>"  # unset: `default`, else the harness's default model
+# The model of review sessions: the harness's model name or alias.
+# review = "<model>"  # unset: `default`, else the harness's default model
+
+[retrospective]
+# The model of the retrospective's session: the harness's model name or alias.
+# model = "<model>"  # unset: the harness's default model
+# Whether a merged unit is graded by the retrospective: true or false.
+enabled = true
+
+[supervise]
+# Whether `ns repository init` and `ns repository sync` install the hooks that hold a supervising session to ns-supervise: true or false.
+hooks = true
+
+[runner]
+# Time of day the runner starts working through the units: like "22:00".
+start = "22:00"
+# Time of day `ns runner start` stops starting units: like "06:00".
+until = "06:00"

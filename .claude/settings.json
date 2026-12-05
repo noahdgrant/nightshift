@@ -1,10 +1,29 @@
 {
   "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true",
+            "type": "command"
+          }
+        ],
+        "matcher": "Bash"
+      }
+    ],
     "SessionStart": [
       {
         "hooks": [
           {
-            "command": "command -v ns >/dev/null 2>&1 && ns sync >/dev/null || true",
+            "command": "command -v ns >/dev/null 2>&1 && ns repository sync >/dev/null || true",
+            "type": "command"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "command": "command -v ns >/dev/null 2>&1 && ns hook run session-start || true",
             "type": "command"
           }
         ]
