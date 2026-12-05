@@ -406,7 +406,9 @@ fn tree_copy(from: &Path, to: &Path) -> Result<()> {
         if entry.file_type()?.is_dir() {
             tree_copy(&entry.path(), &target)?;
         } else {
-            // `fs::copy` keeps the mode, so a script in the fixture stays executable.
+            // `fs::copy` keeps the mode, so a script in the fixture stays executable. Only the `ns`
+            // process runs this, never a test thread, so no other test's child can inherit it.
+            #[allow(clippy::disallowed_methods)]
             std::fs::copy(entry.path(), &target)?;
         }
     }

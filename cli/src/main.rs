@@ -41,17 +41,66 @@ mod vcs;
 mod versions;
 mod workspace;
 
-/// Tests that write a program and run it, or start any process, hold this guard. A process
-/// started while another thread has a program open for writing keeps that file busy until it
-/// execs, and running the program then fails with "text file busy".
 #[cfg(test)]
 mod testutil {
-    use std::sync::{Mutex, MutexGuard};
+    use std::io::Write;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
 
-    static SPAWNING: Mutex<()> = Mutex::new(());
+    /// Writes `contents` to `path` as a program a test can run.
+    ///
+    /// A child process writes the file, so this process never has it open for writing. If it did,
+    /// a process another test thread started meanwhile would inherit that descriptor and keep the
+    /// file busy until it execs, and running the program then fails with "text file busy".
+    ///
+    /// The file is left read-only, so a test cannot open it for writing itself: a program is
+    /// changed by writing it again with this function, which renames a new file over the old one.
+    pub fn program_write(path: &Path, contents: impl AsRef<[u8]>) {
+        let mut child = Command::new("sh")
+            .args([
+                "-c",
+                "cat >\"$0.new\" && chmod 555 \"$0.new\" && mv -f \"$0.new\" \"$0\"",
+            ])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(contents.as_ref()).unwrap();
+        drop(stdin);
+        assert!(
+            child.wait().unwrap().success(),
+            "writing {}",
+            path.display()
+        );
+    }
 
-    pub fn spawning() -> MutexGuard<'static, ()> {
-        SPAWNING.lock().unwrap_or_else(|e| e.into_inner())
+    #[test]
+    fn a_written_program_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("fake");
+        program_write(&path, "#!/bin/sh\necho \"ran $1\"\n");
+        let out = Command::new(&path).arg("once").output().unwrap();
+        assert_eq!(out.stdout, b"ran once\n");
+    }
+
+    #[test]
+    fn a_written_program_cannot_be_opened_for_writing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("fake");
+        program_write(&path, "#!/bin/sh\n");
+        let err = std::fs::write(&path, "#!/bin/sh\necho changed\n").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn a_written_program_can_be_written_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("fake");
+        program_write(&path, "#!/bin/sh\necho first\n");
+        program_write(&path, "#!/bin/sh\necho second\n");
+        let out = Command::new(&path).output().unwrap();
+        assert_eq!(out.stdout, b"second\n");
     }
 }
 

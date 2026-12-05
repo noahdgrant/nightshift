@@ -68,18 +68,16 @@ fn a_move_is_logged_for_wait_when_the_forge_cannot_get_the_unit() {
     // Once `ns unit run` has labelled the unit stuck, the forge's unit lookup fails.
     let gone = bin.join("fails-api-repos/{owner}/{repo}/issues/5");
     std::fs::create_dir_all(&bin).unwrap();
-    let hook = bin.join("on-issue-edit");
-    std::fs::write(
-        &hook,
-        format!(
-            "#!/bin/sh\ngrep -q status:stuck '{log}' && mkdir -p '{dir}' && touch '{gone}'\nexit 0\n",
+    crate::common::script(
+        &bin,
+        "on-issue-edit",
+        &format!(
+            "grep -q status:stuck '{log}' && mkdir -p '{dir}' && touch '{gone}'\nexit 0",
             log = bin.join("gh.log").display(),
             dir = gone.parent().unwrap().display(),
             gone = gone.display(),
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    );
     let run = stuck(&repo);
     let err = String::from_utf8(run.get_output().stderr.clone()).unwrap();
     assert!(

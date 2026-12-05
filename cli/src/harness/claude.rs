@@ -471,7 +471,6 @@ fn hooks_merged(
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::time::Duration;
 
@@ -481,8 +480,10 @@ mod tests {
     /// A stand-in for `claude` that prints its arguments, then the prompt it was sent.
     fn fake(dir: &Path, exit: i32) -> Claude {
         let path = dir.join("claude");
-        std::fs::write(&path, format!("#!/bin/sh\necho \"$@\"\ncat\nexit {exit}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testutil::program_write(
+            &path,
+            format!("#!/bin/sh\necho \"$@\"\ncat\nexit {exit}\n"),
+        );
         Claude::with_program(path, crate::os::get())
     }
 
@@ -500,7 +501,6 @@ mod tests {
 
     #[test]
     fn a_read_only_task_plans_and_a_write_task_accepts_edits() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let claude = fake(tmp.path(), 0);
         let read = claude.task_run(&task(tmp.path(), false)).unwrap();
@@ -518,11 +518,12 @@ mod tests {
 
     #[test]
     fn every_session_is_marked_as_one_ns_started() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("claude");
-        std::fs::write(&path, "#!/bin/sh\ncat >/dev/null\necho \"[$NS_SESSION]\"\n").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testutil::program_write(
+            &path,
+            "#!/bin/sh\ncat >/dev/null\necho \"[$NS_SESSION]\"\n",
+        );
         let reply = Claude::with_program(path, crate::os::get())
             .task_run(&task(tmp.path(), false))
             .unwrap();
@@ -532,8 +533,7 @@ mod tests {
     /// A stand-in for `claude` that prints the `PATH` it was started with.
     fn path_printer(dir: &Path, dev: bool) -> Claude {
         let path = dir.join("claude");
-        std::fs::write(&path, "#!/bin/sh\ncat >/dev/null\necho \"$PATH\"\n").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testutil::program_write(&path, "#!/bin/sh\ncat >/dev/null\necho \"$PATH\"\n");
         let mut claude = Claude::with_program(path, crate::os::get());
         claude.dev = dev;
         claude
@@ -541,7 +541,6 @@ mod tests {
 
     #[test]
     fn under_ns_dev_the_running_ns_comes_first_on_path_and_otherwise_path_is_as_it_was() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let ours = std::env::current_exe().unwrap();
         let first = format!("{}:", ours.parent().unwrap().display());
@@ -560,7 +559,6 @@ mod tests {
 
     #[test]
     fn a_failing_session_is_reported_not_raised() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let reply = fake(tmp.path(), 3)
             .task_run(&task(tmp.path(), true))
@@ -570,11 +568,9 @@ mod tests {
 
     #[test]
     fn a_session_out_of_time_is_an_error() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("claude");
-        std::fs::write(&path, "#!/bin/sh\nexec sleep 30\n").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testutil::program_write(&path, "#!/bin/sh\nexec sleep 30\n");
         let mut late = task(tmp.path(), true);
         late.timeout = Duration::ZERO;
         let err = Claude::with_program(path, crate::os::get())
@@ -586,12 +582,10 @@ mod tests {
     /// A stand-in for `claude` that prints `stream` as it is, then ends with `tail`.
     fn streaming(dir: &Path, stream: &str, tail: &str) -> Claude {
         let path = dir.join("claude");
-        std::fs::write(
+        crate::testutil::program_write(
             &path,
             format!("#!/bin/sh\ncat >/dev/null\ncat <<'EOF'\n{stream}\nEOF\n{tail}\n"),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         Claude::with_program(path, crate::os::get())
     }
 
@@ -603,7 +597,6 @@ mod tests {
 
     #[test]
     fn the_reply_is_the_final_result_and_the_transcript_is_the_whole_stream() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let reply = streaming(tmp.path(), STREAM, "")
             .task_run(&task(tmp.path(), true))
@@ -617,7 +610,6 @@ mod tests {
 
     #[test]
     fn a_session_out_of_time_keeps_what_it_printed() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let mut late = task(tmp.path(), true);
         late.timeout = Duration::from_secs(2);
@@ -633,7 +625,6 @@ mod tests {
 
     #[test]
     fn a_saved_stream_renders_through_the_harness() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let claude = streaming(tmp.path(), STREAM, "");
         assert_eq!(claude.transcript_render(STREAM), "working\n");
@@ -644,15 +635,10 @@ mod tests {
     fn flaky(dir: &Path, failures: u32, said: &str) -> Claude {
         let path = dir.join("claude");
         let calls = dir.join("calls");
-        std::fs::write(
-            &path,
-            format!(
+        crate::testutil::program_write(&path, format!(
                 "#!/bin/sh\ncat >/dev/null\necho x >> '{calls}'\nif [ $(wc -l < '{calls}') -le {failures} ]; then echo '{said}'; exit 1; fi\necho done\n",
                 calls = calls.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            ));
         let mut claude = Claude::with_program(path, crate::os::get());
         claude.retry_delay = Duration::ZERO;
         claude
@@ -667,7 +653,6 @@ mod tests {
 
     #[test]
     fn a_session_the_service_dropped_is_started_again() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let reply = flaky(tmp.path(), 2, "API Error: 529 Overloaded")
             .task_run(&task(tmp.path(), true))
@@ -678,7 +663,6 @@ mod tests {
 
     #[test]
     fn when_every_attempt_fails_the_last_session_is_not_also_an_earlier_one() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let reply = flaky(tmp.path(), 99, "API Error: 529 Overloaded")
             .task_run(&task(tmp.path(), true))
@@ -690,7 +674,6 @@ mod tests {
 
     #[test]
     fn the_transcript_of_each_session_started_again_travels_with_the_reply() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let reply = flaky(tmp.path(), 2, "API Error: 529 Overloaded")
             .task_run(&task(tmp.path(), true))
@@ -702,19 +685,13 @@ mod tests {
 
     #[test]
     fn a_session_out_of_time_after_a_retry_keeps_the_earlier_transcripts() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("claude");
         let calls = tmp.path().join("calls");
-        std::fs::write(
-            &path,
-            format!(
+        crate::testutil::program_write(&path, format!(
                 "#!/bin/sh\ncat >/dev/null\necho x >> '{calls}'\nif [ $(wc -l < '{calls}') -le 1 ]; then echo 'API Error: 529 Overloaded'; exit 1; fi\nexec sleep 30\n",
                 calls = calls.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            ));
         let mut claude = Claude::with_program(path, crate::os::get());
         claude.retry_delay = Duration::ZERO;
         let mut late = task(tmp.path(), true);
@@ -729,7 +706,6 @@ mod tests {
 
     #[test]
     fn a_session_that_failed_for_any_other_reason_is_not_started_again() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let reply = flaky(tmp.path(), 99, "the tests do not pass")
             .task_run(&task(tmp.path(), true))
@@ -740,15 +716,12 @@ mod tests {
 
     #[test]
     fn an_interactive_session_starts_with_the_prompt_and_reports_how_it_ended() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("claude");
-        std::fs::write(
+        crate::testutil::program_write(
             &path,
             "#!/bin/sh\necho \"$1\" > said\nexit \"${EXIT:-0}\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let claude = Claude::with_program(path, crate::os::get());
         assert!(claude.session_interact(tmp.path(), "grill me").unwrap());
         assert_eq!(
@@ -764,7 +737,6 @@ mod tests {
 
     #[test]
     fn a_usage_limit_with_a_reset_is_an_error_that_is_not_started_again() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let err = limited(tmp.path(), "Claude AI usage limit reached|1773180000")
             .task_run(&task(tmp.path(), true))
@@ -776,7 +748,6 @@ mod tests {
 
     #[test]
     fn a_usage_limit_in_a_rate_limit_event_gives_its_reset() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let stream = concat!(
             r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1773180000,"rateLimitType":"five_hour"}}"#,
@@ -792,7 +763,6 @@ mod tests {
 
     #[test]
     fn a_reset_in_milliseconds_is_read_as_one() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let stream = concat!(
             r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1773180000000}}"#,
@@ -808,7 +778,6 @@ mod tests {
 
     #[test]
     fn a_usage_limit_that_says_no_time_is_an_error_with_no_reset() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let err = limited(tmp.path(), "5-hour usage limit reached, resets 3pm")
             .task_run(&task(tmp.path(), true))
@@ -822,7 +791,6 @@ mod tests {
 
     #[test]
     fn a_usage_limit_that_also_says_429_is_still_not_started_again() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let err = limited(
             tmp.path(),
@@ -836,7 +804,6 @@ mod tests {
 
     #[test]
     fn a_429_that_is_not_a_usage_limit_is_still_started_again() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let reply = flaky(tmp.path(), 2, "API Error: 429 rate limit exceeded")
             .task_run(&task(tmp.path(), true))
@@ -879,7 +846,6 @@ mod tests {
 
     #[test]
     fn a_session_prints_start_then_end_with_each_kind_of_token() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let (ev, seen) = events(Duration::ZERO);
         let mut t = task(tmp.path(), true);
@@ -901,7 +867,6 @@ mod tests {
 
     #[test]
     fn a_session_with_no_usage_ends_with_null_tokens_and_a_null_model_when_default() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let (ev, seen) = events(Duration::ZERO);
         let mut t = task(tmp.path(), true);
@@ -918,7 +883,6 @@ mod tests {
 
     #[test]
     fn a_session_out_of_time_still_prints_its_end_line() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let (ev, seen) = events(Duration::ZERO);
         let mut late = task(tmp.path(), true);
@@ -951,7 +915,6 @@ mod tests {
 
     #[test]
     fn a_usage_limit_session_prints_an_end_line_with_its_number() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let (ev, seen) = events(Duration::ZERO);
         let mut t = task(tmp.path(), true);
@@ -970,7 +933,6 @@ mod tests {
 
     #[test]
     fn each_retried_session_prints_its_own_lines_with_the_next_number() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let (ev, seen) = events(Duration::ZERO);
         let mut t = task(tmp.path(), true);
@@ -991,7 +953,6 @@ mod tests {
 
     #[test]
     fn a_kind_the_stream_does_not_report_is_null_in_the_end_line() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let (ev, seen) = events(Duration::ZERO);
         let mut t = task(tmp.path(), true);
@@ -1006,7 +967,6 @@ mod tests {
 
     #[test]
     fn heartbeats_name_the_last_tool_and_stop_when_the_session_ends() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("claude");
         let line =
@@ -1014,15 +974,10 @@ mod tests {
         // The stand-in goes on only when the test has seen what it waits for: a heartbeat with no
         // tool, then one naming the tool the stand-in ran. No step depends on the clock.
         let dir = tmp.path().to_path_buf();
-        std::fs::write(
-            &path,
-            format!(
+        crate::testutil::program_write(&path, format!(
                 "#!/bin/sh\ncat >/dev/null\nwhile [ ! -e '{d}/go1' ]; do sleep 0.05; done\necho '{line}'\nwhile [ ! -e '{d}/go2' ]; do sleep 0.05; done\n",
                 d = dir.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            ));
         let (ev, seen) = events_hooked(Duration::from_millis(100), move |e| {
             if e["heartbeat"] == "build" {
                 let go = if e["last_tool"].is_null() {

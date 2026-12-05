@@ -301,7 +301,11 @@ fn a_failed_native_type_names_the_unit_that_was_filed() {
         "\"api --method\") ;;",
         "\"api --method\") echo denied >&2; exit 1;;",
     );
-    std::fs::write(&gh, text).unwrap();
+    script(
+        &bin(&repo),
+        "gh",
+        text.strip_prefix("#!/bin/sh\n").unwrap().trim_end(),
+    );
     let out = improve(&repo, &[]).failure();
     let err = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
     assert!(

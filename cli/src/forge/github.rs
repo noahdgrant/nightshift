@@ -798,7 +798,6 @@ fn text(v: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
 
     use super::*;
 
@@ -841,22 +840,15 @@ mod tests {
     /// A stand-in for `gh` that prints `stdout` whatever it is asked.
     fn fake(dir: &Path, stdout: &str) -> GitHub {
         let path = dir.join("gh");
-        std::fs::write(&path, format!("#!/bin/sh\ncat <<'EOF'\n{stdout}\nEOF\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testutil::program_write(&path, format!("#!/bin/sh\ncat <<'EOF'\n{stdout}\nEOF\n"));
         GitHub::with_program(path)
     }
 
     #[test]
     fn a_protected_default_branch_lists_its_required_checks() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("gh");
-        std::fs::write(
-            &path,
-            "#!/bin/sh\ncase \"$2\" in\n  repos/{owner}/{repo}) echo '{\"default_branch\":\"trunk\"}';;\n  repos/{owner}/{repo}/branches/trunk/protection) echo '{\"required_status_checks\":{\"contexts\":[\"a\",\"b\"]}}';;\nesac\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testutil::program_write(&path, "#!/bin/sh\ncase \"$2\" in\n  repos/{owner}/{repo}) echo '{\"default_branch\":\"trunk\"}';;\n  repos/{owner}/{repo}/branches/trunk/protection) echo '{\"required_status_checks\":{\"contexts\":[\"a\",\"b\"]}}';;\nesac\n");
         let got = GitHub::with_program(path)
             .branch_protection_get(tmp.path())
             .unwrap();
@@ -872,15 +864,9 @@ mod tests {
 
     #[test]
     fn a_default_branch_the_forge_says_is_not_protected_has_no_required_checks() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("gh");
-        std::fs::write(
-            &path,
-            "#!/bin/sh\ncase \"$2\" in\n  repos/{owner}/{repo}) echo '{\"default_branch\":\"main\"}';;\n  *) echo 'Branch not protected (HTTP 404)' >&2; exit 1;;\nesac\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testutil::program_write(&path, "#!/bin/sh\ncase \"$2\" in\n  repos/{owner}/{repo}) echo '{\"default_branch\":\"main\"}';;\n  *) echo 'Branch not protected (HTTP 404)' >&2; exit 1;;\nesac\n");
         let got = GitHub::with_program(path)
             .branch_protection_get(tmp.path())
             .unwrap();
@@ -890,15 +876,9 @@ mod tests {
 
     #[test]
     fn a_protection_without_status_checks_has_no_required_checks() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("gh");
-        std::fs::write(
-            &path,
-            "#!/bin/sh\ncase \"$2\" in\n  repos/{owner}/{repo}) echo '{\"default_branch\":\"main\"}';;\n  *) echo '{\"required_pull_request_reviews\":{}}';;\nesac\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testutil::program_write(&path, "#!/bin/sh\ncase \"$2\" in\n  repos/{owner}/{repo}) echo '{\"default_branch\":\"main\"}';;\n  *) echo '{\"required_pull_request_reviews\":{}}';;\nesac\n");
         let got = GitHub::with_program(path)
             .branch_protection_get(tmp.path())
             .unwrap();
@@ -908,15 +888,9 @@ mod tests {
 
     #[test]
     fn the_rules_of_a_branch_list_the_checks_they_require() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("gh");
-        std::fs::write(
-            &path,
-            "#!/bin/sh\ncase \"$2\" in\n  repos/{owner}/{repo}/rules/branches/trunk) echo '[{\"type\":\"pull_request\"},{\"type\":\"required_status_checks\",\"parameters\":{\"required_status_checks\":[{\"context\":\"a\"},{\"context\":\"b\"}]}}]';;\nesac\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testutil::program_write(&path, "#!/bin/sh\ncase \"$2\" in\n  repos/{owner}/{repo}/rules/branches/trunk) echo '[{\"type\":\"pull_request\"},{\"type\":\"required_status_checks\",\"parameters\":{\"required_status_checks\":[{\"context\":\"a\"},{\"context\":\"b\"}]}}]';;\nesac\n");
         let got = GitHub::with_program(path)
             .branch_rules_get(tmp.path(), "trunk")
             .unwrap();
@@ -926,7 +900,6 @@ mod tests {
 
     #[test]
     fn rules_the_forge_prints_as_invalid_json_are_an_error() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let gh = fake(tmp.path(), "nope");
         let err = gh.branch_rules_get(tmp.path(), "main").unwrap_err();
@@ -935,7 +908,6 @@ mod tests {
 
     #[test]
     fn rules_the_forge_prints_as_something_other_than_a_list_are_an_error() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let gh = fake(tmp.path(), "{}");
         let err = gh.branch_rules_get(tmp.path(), "main").unwrap_err();
@@ -947,7 +919,6 @@ mod tests {
 
     #[test]
     fn a_branch_no_rule_applies_to_has_no_required_checks() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let gh = fake(tmp.path(), "[]");
         let got = gh.branch_rules_get(tmp.path(), "main").unwrap();
@@ -957,7 +928,6 @@ mod tests {
 
     #[test]
     fn a_unit_is_read_with_its_label_names() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let gh = fake(
             tmp.path(),
@@ -979,7 +949,6 @@ mod tests {
 
     #[test]
     fn a_units_comments_are_read_across_pages_with_their_author_and_time() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let gh = fake(
             tmp.path(),
@@ -1008,7 +977,6 @@ mod tests {
 
     #[test]
     fn a_comment_without_a_time_is_an_error() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let gh = fake(
             tmp.path(),
@@ -1023,7 +991,6 @@ mod tests {
 
     #[test]
     fn open_units_are_listed_across_pages_without_change_requests() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let gh = fake(
             tmp.path(),
@@ -1038,19 +1005,13 @@ mod tests {
 
     #[test]
     fn an_empty_list_of_units_is_asked_for_again() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("gh");
         let seen = tmp.path().join("seen");
-        std::fs::write(
-            &path,
-            format!(
+        crate::testutil::program_write(&path, format!(
                 "#!/bin/sh\nif [ -e {seen} ]; then echo '[[{{\"number\":1,\"title\":\"a\",\"labels\":[]}}]]'; else touch {seen}; echo '[]'; fi\n",
                 seen = seen.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            ));
         let mut gh = GitHub::with_program(path);
         gh.retry_delay = Duration::ZERO;
         let units = gh.unit_list(tmp.path()).unwrap();
@@ -1059,7 +1020,6 @@ mod tests {
 
     #[test]
     fn an_answer_that_is_not_a_list_of_pages_is_an_error() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let mut gh = fake(tmp.path(), r#"{"message":"Bad gateway"}"#);
         gh.retry_delay = Duration::ZERO;
@@ -1069,7 +1029,6 @@ mod tests {
 
     #[test]
     fn the_enabled_native_types_of_an_organization_are_listed() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let gh = fake(
             tmp.path(),
@@ -1080,7 +1039,6 @@ mod tests {
 
     #[test]
     fn a_list_of_native_types_that_is_not_a_list_is_an_error() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let gh = fake(tmp.path(), r#"{"message":"Not Found"}"#);
         assert!(gh.unit_types_list(tmp.path()).is_err());
@@ -1088,16 +1046,13 @@ mod tests {
 
     #[test]
     fn a_unit_type_is_set_with_a_patch_of_its_name() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("gh");
         let log = tmp.path().join("log");
-        std::fs::write(
+        crate::testutil::program_write(
             &path,
             format!("#!/bin/sh\necho \"$@\" > \"{}\"\n", log.display()),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         GitHub::with_program(path)
             .unit_type_set(tmp.path(), 7, "Bug")
             .unwrap();
@@ -1109,7 +1064,6 @@ mod tests {
 
     #[test]
     fn only_the_open_blockers_of_a_unit_are_listed() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let gh = fake(
             tmp.path(),
@@ -1123,21 +1077,15 @@ mod tests {
     fn blocker_fake(dir: &Path, post: &str) -> GitHub {
         let path = dir.join("gh");
         let log = dir.join("gh.log");
-        std::fs::write(
-            &path,
-            format!(
+        crate::testutil::program_write(&path, format!(
                 "#!/bin/sh\necho \"$@\" >> {}\ncase \"$*\" in\n*POST*) {post};;\n*) echo '{{\"id\":555}}';;\nesac\n",
                 log.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            ));
         GitHub::with_program(path)
     }
 
     #[test]
     fn a_blocker_is_recorded_by_its_id_not_its_number() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let gh = blocker_fake(tmp.path(), "exit 0");
         gh.unit_blocker_add(tmp.path(), 1, 4).unwrap();
@@ -1151,7 +1099,6 @@ mod tests {
 
     #[test]
     fn a_blocker_that_is_already_recorded_is_fine() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let gh = blocker_fake(
             tmp.path(),
@@ -1162,7 +1109,6 @@ mod tests {
 
     #[test]
     fn a_blocker_the_forge_refuses_is_an_error() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let gh = blocker_fake(tmp.path(), "echo 'HTTP 404' >&2; exit 1");
         assert!(gh.unit_blocker_add(tmp.path(), 1, 4).is_err());
@@ -1170,7 +1116,6 @@ mod tests {
 
     #[test]
     fn a_branch_with_no_change_request_gives_none() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let gh = fake(tmp.path(), "[]");
         assert_eq!(gh.change_request_get(tmp.path(), "ns/u1").unwrap(), None);
@@ -1178,7 +1123,6 @@ mod tests {
 
     #[test]
     fn a_merged_change_request_is_read() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let gh = fake(tmp.path(), r#"[{"number":9,"url":"u","state":"MERGED"}]"#);
         let pr = gh.change_request_get(tmp.path(), "ns/u1").unwrap().unwrap();
@@ -1189,7 +1133,6 @@ mod tests {
 
     #[test]
     fn the_time_a_change_request_merged_is_read_in_seconds() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let gh = fake(
             tmp.path(),
@@ -1204,15 +1147,10 @@ mod tests {
     fn flaky(dir: &Path, failures: u32, said: &str, stdout: &str) -> GitHub {
         let path = dir.join("gh");
         let calls = dir.join("calls");
-        std::fs::write(
-            &path,
-            format!(
+        crate::testutil::program_write(&path, format!(
                 "#!/bin/sh\necho x >> '{calls}'\n[ $(wc -l < '{calls}') -le {failures} ] && {{ echo '{said}' >&2; exit 1; }}\ncat <<'EOF'\n{stdout}\nEOF\n",
                 calls = calls.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            ));
         let mut gh = GitHub::with_program(path);
         gh.retry_delay = Duration::ZERO;
         gh
@@ -1229,7 +1167,6 @@ mod tests {
 
     #[test]
     fn a_read_that_fails_is_tried_again() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let gh = flaky(tmp.path(), 2, DOWN, "[]");
         assert_eq!(gh.change_request_get(tmp.path(), "ns/u1").unwrap(), None);
@@ -1238,7 +1175,6 @@ mod tests {
 
     #[test]
     fn a_call_that_keeps_failing_gives_up_with_its_error() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let gh = flaky(tmp.path(), 99, DOWN, "");
         let err = gh
@@ -1250,7 +1186,6 @@ mod tests {
 
     /// The checks `gh pr checks` reports as `checks`, each a name, a bucket and a state.
     fn checks_of(checks: &[(&str, &str, &str)]) -> Checks {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let json: Vec<Value> = checks
             .iter()
@@ -1302,7 +1237,6 @@ mod tests {
 
     #[test]
     fn a_rerun_reruns_the_failed_jobs_of_each_run_with_a_failed_check_once() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("gh");
         let checks = r#"[{"name":"a","bucket":"fail","state":"FAILURE","link":"https://github.com/o/r/actions/runs/11/job/1"},
@@ -1310,15 +1244,10 @@ mod tests {
 {"name":"c","bucket":"pending","state":"STARTUP_FAILURE","link":"https://github.com/o/r/actions/runs/22/job/3"},
 {"name":"d","bucket":"pass","state":"SUCCESS","link":"https://github.com/o/r/actions/runs/33/job/4"},
 {"name":"e","bucket":"fail","state":"ERROR","link":"https://ci.example.com/build/5"}]"#;
-        std::fs::write(
-            &path,
-            format!(
+        crate::testutil::program_write(&path, format!(
                 "#!/bin/sh\necho \"$@\" >> '{}'\ncase \"$1\" in\npr) cat <<'EOF'\n{checks}\nEOF\n;;\nesac\n",
                 tmp.path().join("args").display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            ));
         let gh = GitHub::with_program(path);
         assert_eq!(
             gh.change_request_checks_rerun(tmp.path(), 9).unwrap(),
@@ -1332,7 +1261,6 @@ mod tests {
 
     #[test]
     fn a_rerun_of_failed_checks_outside_github_actions_reruns_nothing() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let gh = fake(
             tmp.path(),
@@ -1347,7 +1275,6 @@ mod tests {
 
     #[test]
     fn a_rerun_of_checks_gh_cannot_read_reruns_nothing() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let gh = fake(tmp.path(), "not json");
         assert_eq!(
@@ -1358,18 +1285,15 @@ mod tests {
 
     #[test]
     fn a_merge_names_the_head_commit_it_may_merge() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("gh");
-        std::fs::write(
+        crate::testutil::program_write(
             &path,
             format!(
                 "#!/bin/sh\necho \"$@\" > '{}'\n",
                 tmp.path().join("args").display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let gh = GitHub::with_program(path);
         gh.change_request_merge(tmp.path(), 9, "abc123").unwrap();
         assert_eq!(
@@ -1382,7 +1306,6 @@ mod tests {
 
     #[test]
     fn opening_and_merging_a_change_request_are_not_repeated() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let gh = flaky(tmp.path(), 99, DOWN, "");
         gh.change_request_merge(tmp.path(), 9, "abc").unwrap_err();
@@ -1394,7 +1317,6 @@ mod tests {
 
     #[test]
     fn only_a_failure_that_can_pass_is_tried_again() {
-        let _spawn = crate::testutil::spawning();
         for (said, repeated) in [
             ("gh: Not Found (HTTP 404)", false),
             ("GraphQL: user does not have the correct permissions", false),
@@ -1417,19 +1339,16 @@ mod tests {
 
     #[test]
     fn a_unit_comment_is_added_whole() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("gh");
         let said = tmp.path().join("said");
-        std::fs::write(
+        crate::testutil::program_write(
             &path,
             format!(
                 "#!/bin/sh\nfor a in \"$@\"; do printf '[%s]' \"$a\" >> '{}'; done\n",
                 said.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         GitHub::with_program(path)
             .unit_comment_add(tmp.path(), 7, "line one\nline two")
             .unwrap();
@@ -1441,19 +1360,16 @@ mod tests {
 
     #[test]
     fn a_unit_body_is_replaced_whole() {
-        let _spawn = crate::testutil::spawning();
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("gh");
         let said = tmp.path().join("said");
-        std::fs::write(
+        crate::testutil::program_write(
             &path,
             format!(
                 "#!/bin/sh\nfor a in \"$@\"; do printf '[%s]' \"$a\" >> '{}'; done\n",
                 said.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         GitHub::with_program(path)
             .unit_body_set(tmp.path(), 7, "line one\nline two")
             .unwrap();

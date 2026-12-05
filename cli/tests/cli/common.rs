@@ -112,7 +112,11 @@ impl Repo {
         let shipped =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../standards/ns-coding-standards.md");
         std::fs::create_dir_all(self.path.join(".nightshift")).unwrap();
-        std::fs::copy(shipped, self.path.join(".nightshift/coding-standards.md")).unwrap();
+        std::fs::write(
+            self.path.join(".nightshift/coding-standards.md"),
+            std::fs::read(shipped).unwrap(),
+        )
+        .unwrap();
         git(&self.path, &["add", ".nightshift/coding-standards.md"]);
         git(&self.path, &["commit", "-q", "-m", "commit the standards"]);
     }
@@ -165,11 +169,33 @@ impl Repo {
 }
 
 /// Puts a script named `name` in `bin`.
+///
+/// A child process writes the file, so this process never has it open for writing. If it did,
+/// a process another test thread started meanwhile would inherit that descriptor and keep the
+/// file busy until it execs, and running the script then fails with "text file busy".
+///
+/// The file is left read-only, so a test cannot open it for writing itself: a script is
+/// changed by writing it again with this function, which renames a new file over the old one.
 pub fn script(bin: &Path, name: &str, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
+    use std::io::Write;
     let path = bin.join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut child = Command::new("sh")
+        .args([
+            "-c",
+            "cat >\"$0.new\" && chmod 555 \"$0.new\" && mv -f \"$0.new\" \"$0\"",
+        ])
+        .arg(&path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    write!(stdin, "#!/bin/sh\n{body}\n").unwrap();
+    drop(stdin);
+    assert!(
+        child.wait().unwrap().success(),
+        "writing {}",
+        path.display()
+    );
 }
 
 pub fn git(dir: &Path, args: &[&str]) -> String {
