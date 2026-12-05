@@ -69,6 +69,10 @@ What a repository says about the version of `ns` it uses, and its harnesses. It 
 **Sync**:
 Writing the skills of the running `ns` where a harness finds them, for a session the user takes part in. It runs when a repository is set up, when a session starts, and in each workspace `ns` creates. See `docs/VERSIONING.md`.
 
+**Event**:
+One JSON line `ns` prints for something a unit or a run did, such as a move. `ns unit run` and `ns runner start` also keep each event of a unit in the repository's run log, and `ns event list` reads it. The events are in `docs/EVENTS.md`.
+_Avoid_: Message, record
+
 **Repository**:
 The code a unit changes, with its main checkout and its `.nightshift/` settings. `ns repository` sets it up and syncs it, and `ns doctor` checks it.
 

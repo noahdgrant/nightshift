@@ -157,7 +157,7 @@ pub fn run(args: Args) -> Result<()> {
         && (!matches!(log.resume(&unit)?, Resume::Fresh)
             || workspace::locate(&root, &unit)?.path.exists());
     if !begun && !args.ignore_blockers {
-        blockers_check(forge::get().as_ref(), &root, args.unit)?;
+        blockers_check(forge::get().as_ref(), &log, &root, args.unit)?;
     }
     let resume = if args.fresh {
         workspace::discard(vcs.as_ref(), &from, &unit)?;
@@ -317,10 +317,7 @@ pub fn run(args: Args) -> Result<()> {
                 manifest::model_read(&root, place, args.options.model.as_deref())?.into();
         }
         println!("{}", runlog::event_printed(&event));
-        if event.get("to").is_some() {
-            log.append(&event)?;
-        }
-        Ok(())
+        log.append(&event)
     };
     // The person's merge was the decision a gate waits for, so the rest of the unit runs on.
     let gates = match resume {
@@ -337,10 +334,12 @@ pub fn run(args: Args) -> Result<()> {
         if let Err(r) = restored {
             eprintln!("ns: cannot give unit {unit} its status back: {r:#}");
         }
-        println!(
-            "{}",
-            json!({ "unit": args.unit, "stopped": "usage_limit", "reason": format!("{e:#}") })
-        );
+        let event = json!({ "unit": unit, "stopped": "usage_limit", "reason": format!("{e:#}") });
+        println!("{}", runlog::event_printed(&event));
+        // The limit is what the caller must hear, so a log that cannot be written is only said.
+        if let Err(l) = log.append(&event) {
+            eprintln!("ns: cannot log an event: {l:#}");
+        }
         return Err(e.context(format!(
             "stopped: unit {unit} is left as it was; run it again after the limit resets"
         )));
@@ -407,9 +406,9 @@ fn session_place(state: State) -> Option<Place> {
     }
 }
 
-/// Stops a unit that open units block, after printing them as one JSON line. The blockers are those
-/// the forge names and those its `Blocked by:` line names.
-fn blockers_check(forge: &dyn forge::Forge, root: &Path, unit: u64) -> Result<()> {
+/// Stops a unit that open units block, after printing them as one JSON line and logging it. The
+/// blockers are those the forge names and those its `Blocked by:` line names.
+fn blockers_check(forge: &dyn forge::Forge, log: &RunLog, root: &Path, unit: u64) -> Result<()> {
     let open = forge.unit_list(root)?;
     let Some(this) = open.iter().find(|u| u.number == unit) else {
         return Ok(());
@@ -419,7 +418,9 @@ fn blockers_check(forge: &dyn forge::Forge, root: &Path, unit: u64) -> Result<()
     if blockers.is_empty() {
         return Ok(());
     }
-    println!("{}", json!({ "unit": unit, "blocked_by": blockers }));
+    let event = json!({ "unit": unit.to_string(), "blocked_by": blockers });
+    println!("{}", runlog::event_printed(&event));
+    log.append(&event)?;
     bail!("unit {unit} is blocked; run it anyway with --ignore-blockers")
 }
 
@@ -699,6 +700,7 @@ fn finished(mut ctx: Context, log: &RunLog, from_auto: bool, finish: Finish) -> 
         }
     }
     println!("{}", runlog::event_printed(&line));
+    log.append(&line)?;
     match finish {
         Finish::WaitingForMerge(_) => return Ok(()),
         Finish::Done => {}
@@ -757,11 +759,10 @@ fn sent_back(ctx: &Context, log: &RunLog, unit: &str, from: State) -> Result<()>
         "from": from.to_string(),
         "to": State::Build.to_string(),
         "reason": "failed",
+        "evidence": artifact::read(dir, unit, "evidence.md")?,
     });
     log.append(&event)?;
-    let mut line = event;
-    line["evidence"] = artifact::read(dir, unit, "evidence.md")?.into();
-    println!("{}", runlog::event_printed(&line));
+    println!("{}", runlog::event_printed(&event));
     Ok(())
 }
 

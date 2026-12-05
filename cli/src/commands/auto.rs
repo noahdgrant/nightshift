@@ -724,6 +724,9 @@ mod tests {
         fn script_commands(&self, _: &str) -> Vec<Vec<String>> {
             unreachable!()
         }
+        fn interrupt_catch(&self) -> Result<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+            unreachable!()
+        }
         fn process_stream(
             &self,
             _: Command,

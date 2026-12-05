@@ -3024,6 +3024,14 @@ fn run_log(repo: &Repo) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// The moves of the run log, without the lines that say where a run starts, waits or stops.
+fn run_log_moves(repo: &Repo) -> Vec<serde_json::Value> {
+    run_log(repo)
+        .into_iter()
+        .filter(|e| e.get("to").is_some())
+        .collect()
+}
+
 /// The run log with the lines a harness session writes to it.
 fn run_log_all(repo: &Repo) -> Vec<serde_json::Value> {
     let path = repo.path.join(".git/ns/runs.jsonl");
@@ -3464,7 +3472,9 @@ fn a_finished_unit_is_not_run_again() {
         lines(&out),
         [serde_json::json!({"unit": 5, "state": "done"})]
     );
-    assert_eq!(run_log(&repo).len(), before);
+    let added: Vec<_> = run_log(&repo).into_iter().skip(before).collect();
+    assert_eq!(added.len(), 1, "{added:?}");
+    assert_eq!(added[0]["state"], "done");
 }
 
 /// Ends a run with the change request open, then marks it as `how` on the forge.
@@ -3554,7 +3564,9 @@ fn a_change_request_left_for_a_person_ends_the_run_waiting_and_the_unit_is_not_s
     let before = run_log(&repo).len();
     let again = run_stdout(&repo, &path);
     assert_eq!(again.last().unwrap()["waiting"], "merge");
-    assert_eq!(run_log(&repo).len(), before);
+    let added: Vec<_> = run_log(&repo).into_iter().skip(before).collect();
+    assert_eq!(added.len(), 1, "{added:?}");
+    assert_eq!(added[0]["waiting"], "merge");
 }
 
 #[test]
@@ -4477,7 +4489,7 @@ fn an_inconclusive_verification_runs_again_and_a_pass_goes_on_to_review() {
     );
     assert!(!moves.contains(&"verify>build".to_string()), "{moves:?}");
     assert!(!moves.contains(&"build>build".to_string()), "{moves:?}");
-    let log = run_log(&repo);
+    let log = run_log_moves(&repo);
     assert_eq!(log[2]["reason"], "inconclusive");
     assert_eq!(log[2]["attempt"], 1);
 }
@@ -4669,7 +4681,7 @@ fn an_inconclusive_line_followed_by_more_text_is_a_broken_check_not_an_inconclus
         ..Fakes::passing()
     };
     run(&repo, &tools(&repo, &fakes)).success();
-    let log = run_log(&repo);
+    let log = run_log_moves(&repo);
     assert_eq!(log[2]["reason"], "went_wrong");
     assert!(!verify_prompt(&repo, 2).contains(PREVIOUS_VERIFICATION));
 }
@@ -4826,7 +4838,13 @@ fn a_unit_with_an_open_blocker_is_refused_with_a_line_naming_it() {
     let out = run_with(&repo, &tools(&repo, &fakes), &[]).failure();
     let said = lines(&out.get_output().stdout);
     assert_eq!(said, [serde_json::json!({ "unit": 5, "blocked_by": [3] })]);
-    assert!(run_log(&repo).is_empty());
+    let mut logged = run_log(&repo);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    logged[0].as_object_mut().unwrap().remove("at");
+    assert_eq!(
+        logged[0],
+        serde_json::json!({ "unit": "5", "blocked_by": [3] })
+    );
     let log = std::fs::read_to_string(repo.path.parent().unwrap().join("bin/gh.log")).unwrap();
     assert!(!log.contains("issue edit"), "nothing was changed: {log}");
 }

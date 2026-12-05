@@ -1,6 +1,6 @@
 # Events
 
-What `ns unit run`, `ns runner start`, `ns unit grade`, `ns unit wait` and `ns unit log --json` print on stdout, for a session or a script that reads it. Each event is one JSON object on one line. What `ns` writes to stderr is not described here and is not a contract.
+What `ns unit run`, `ns runner start`, `ns unit grade`, `ns unit wait`, `ns unit log --json` and `ns event list` print on stdout, for a session or a script that reads it. Each event is one JSON object on one line. What `ns` writes to stderr is not described here and is not a contract.
 
 A test (`cli/tests/cli/events.rs`) runs the commands through the fakes and compares what they print with the tables below. It fails when `ns` prints an event or a field that is not listed, when a listed one is never printed, and when a field has a type that is not listed.
 
@@ -12,7 +12,7 @@ A test (`cli/tests/cli/events.rs`) runs the commands through the fakes and compa
 - The types are JSON types. A field is present when its row says nothing else; one that is printed only sometimes says when.
 - `unit` is a number on every event, as on every other line `ns` prints, so a script matches a unit across commands without converting it. The events of a run's states once printed it as a string; that changed as a deliberate break.
 
-The `squash`, `read`, `skipped`, `notified`, `notify` and `attention` entries that `ns unit run` and `ns runner start` append to the run log (`.git/ns/runs.jsonl`) are not printed, so they are not events here. `notified` and `notify` are described under Notify in the README; `ns unit wait` prints an `attention` entry as described under `ns unit wait`.
+The `squash`, `read`, `skipped`, `notified`, `notify` and `attention` entries that `ns unit run` and `ns runner start` append to the run log are not printed by them, so they are not events here. `notified` and `notify` are described under Notify in the README; `ns unit wait` prints an `attention` entry as described under `ns unit wait`.
 
 ## `ns unit run`
 
@@ -20,7 +20,7 @@ The `squash`, `read`, `skipped`, `notified`, `notify` and `attention` entries th
 
 ### `ns unit run: state`
 
-Printed when a run begins at a state, when it resumes there, and when it finishes: the last line of a run that reached `done`.
+Printed when a run begins at a state, when it resumes there, and when it finishes: the last line of a run that reached `done`. Also written to the run log.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -29,7 +29,7 @@ Printed when a run begins at a state, when it resumes there, and when it finishe
 
 ### `ns unit run: session start`
 
-Printed when a harness session starts.
+Printed when a harness session starts. Also written to the run log.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -41,7 +41,7 @@ Printed when a harness session starts.
 
 ### `ns unit run: heartbeat`
 
-Printed every 60 seconds while a session runs (`--heartbeat-seconds` sets the interval, `0` turns it off).
+Printed every 60 seconds while a session runs (`--heartbeat-seconds` sets the interval, `0` turns it off). Also written to the run log.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -52,7 +52,7 @@ Printed every 60 seconds while a session runs (`--heartbeat-seconds` sets the in
 
 ### `ns unit run: session end`
 
-Printed when a session ends, however it ends: finished, timed out, a usage limit or a harness that failed.
+Printed when a session ends, however it ends: finished, timed out, a usage limit or a harness that failed. Also written to the run log.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -86,7 +86,7 @@ Printed when a unit moves from one state to another, and also written to the run
 
 ### `ns unit run: waiting`
 
-Printed when the run stops before a state because gates ask it to (the default), and the next `ns unit run` goes on from there. Also the last line of a run whose change request `ship` left for a person to merge, gates or not, and of each `ns unit run` of the unit while the change request is open. Once it has merged, the next `ns unit run` grades the unit, cleans up and moves it to `done`.
+Printed when the run stops before a state because gates ask it to (the default), and the next `ns unit run` goes on from there. Also the last line of a run whose change request `ship` left for a person to merge, gates or not, and of each `ns unit run` of the unit while the change request is open. Once it has merged, the next `ns unit run` grades the unit, cleans up and moves it to `done`. Also written to the run log.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -143,7 +143,7 @@ Printed when `ns unit run --decide` acts on a unit whose review still found the 
 
 ### `ns unit run: blocked_by`
 
-Printed, and nothing else runs, when open units block the unit and `--ignore-blockers` is not given. The exit status is not zero.
+Printed, and nothing else runs, when open units block the unit and `--ignore-blockers` is not given. The exit status is not zero. Also written to the run log.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -173,7 +173,7 @@ Printed when `ship` finds checks on the change request failed and the forge star
 
 ### `ns unit run: stopped`
 
-Printed when the harness has reached its usage limit. The unit is left as it was, with its status as before, and the exit status is not zero.
+Printed when the harness has reached its usage limit. The unit is left as it was, with its status as before, and the exit status is not zero. Also written to the run log.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -259,6 +259,12 @@ A night of `ns runner start` ended.
 | `move` | `string` | Always `night_ended`. |
 | `summary` | `string` | The path of the night's summary. |
 | `at` | `number` | When the night ended, in seconds since the epoch. |
+
+## `ns event list`
+
+`ns event list` prints the events of the repository's run log, oldest first, one line each, from the main checkout or any workspace, then exits 0. Each line is the event as it was written to the run log, with `unit` a number and `at`, when it was written, in seconds since the epoch. The events of `ns unit run` (and so of the units `ns runner start` runs) that say "Also written to the run log" are there with the fields they were printed with, except the `not_merged` of a base branch that kept moving, which is not written. The entries listed above as not printed are printed too, and a reader skips what it does not know.
+
+`--since <duration>` (`30s`, `30m`, `6h`, `2d`; `24h` by default) keeps the events written within that long before now, and `--unit <n>` keeps that unit's. `--follow` goes on printing each event as it is written, whatever wrote it, and waits for a log that does not exist yet; it exits 0 on an interrupt or a request to terminate. It never writes the log. This is the run log's interface: its file is not.
 
 ## `ns unit log --json`
 

@@ -5,13 +5,15 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local};
+use signal_hook::consts::{SIGINT, SIGTERM};
 
 use super::{systemd, Finished, Installed, Os, Runner, RunnerState, Streamed};
 
@@ -66,6 +68,15 @@ impl Os for Linux {
 
     fn sleep(&self, duration: Duration) {
         thread::sleep(duration);
+    }
+
+    fn interrupt_catch(&self) -> Result<Arc<AtomicBool>> {
+        let caught = Arc::new(AtomicBool::new(false));
+        for signal in [SIGINT, SIGTERM] {
+            signal_hook::flag::register(signal, Arc::clone(&caught))
+                .context("cannot catch the signals that stop ns")?;
+        }
+        Ok(caught)
     }
 
     fn runner_install(&self, runner: &Runner) -> Result<Installed> {

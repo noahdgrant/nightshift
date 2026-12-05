@@ -445,6 +445,30 @@ mod tests {
     }
 
     #[test]
+    fn the_lines_a_run_starts_waits_stops_and_ends_with_do_not_change_where_a_unit_resumes() {
+        let moves = r#"{"unit":"5","from":"build","to":"verify","to_attempt":1,"at":1}
+"#;
+        let noisy = concat!(
+            r#"{"unit":"5","state":"verify","at":2}"#,
+            "\n",
+            r#"{"unit":"5","waiting":"review","verdict":"PASS","at":3}"#,
+            "\n",
+            r#"{"unit":"5","blocked_by":[3],"at":4}"#,
+            "\n",
+            r#"{"unit":"5","stopped":"usage_limit","reason":"the limit","at":5}"#,
+            "\n",
+            r#"{"unit":"5","state":"done","refresh":"current","at":6}"#,
+            "\n",
+        );
+        let (_a, plain) = log_with(moves);
+        let (_b, with) = log_with(&format!("{moves}{noisy}"));
+        assert_eq!(with.resume("5").unwrap(), Resume::At(State::Verify));
+        assert_eq!(with.last_move("5").unwrap(), plain.last_move("5").unwrap());
+        assert_eq!(with.attempt("5").unwrap(), Some(1));
+        assert_eq!(with.base_tested("5").unwrap(), None);
+    }
+
+    #[test]
     fn a_finished_unit_is_finished_whatever_its_last_from_says() {
         let (_tmp, log) = log_with(r#"{"unit":"5","from":"nowhere","to":"done","at":1}"#);
         assert_eq!(log.resume("5").unwrap(), Resume::Finished);

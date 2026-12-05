@@ -484,7 +484,7 @@ mod tests {
             "systemd-run --user",
             "/bin/bash -lc",
             "loginctl enable-linger",
-            "runs.jsonl",
+            "`ns event list --follow`",
             "\"stale\": true",
             "`refresh`",
             "Never push to an `ns/<unit>` branch",

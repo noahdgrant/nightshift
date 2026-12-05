@@ -6,6 +6,7 @@ mod define;
 mod doctor;
 mod eval;
 mod eval_replay;
+mod event;
 mod events;
 mod grades;
 mod hook;

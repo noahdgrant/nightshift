@@ -6,6 +6,8 @@ mod systemd;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -52,6 +54,10 @@ pub trait Os {
 
     /// Blocks for `duration`.
     fn sleep(&self, duration: Duration);
+
+    /// From now on, an interrupt or a request to terminate sets the flag returned instead of
+    /// ending the process, so the caller can stop where it is safe and exit as it chooses.
+    fn interrupt_catch(&self) -> Result<Arc<AtomicBool>>;
 
     /// Writes what starts `ns runner start` for `runner.root` on a schedule, and turns the schedule on.
     /// Changes nothing that is already as `runner` says.
