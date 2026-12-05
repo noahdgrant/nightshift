@@ -210,7 +210,7 @@ impl Setup {
     fn doctor_in(&self, dir: &std::path::Path) -> (bool, Value) {
         let out = Command::cargo_bin("ns")
             .unwrap()
-            .args(["repository", "check"])
+            .args(["doctor"])
             .env(
                 "PATH",
                 format!(

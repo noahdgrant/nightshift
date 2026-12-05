@@ -405,10 +405,10 @@ pub fn ci_timeout_read(root: &Path) -> Result<u64> {
     )
 }
 
-/// How long `ns repository check` waits for `<tool> --version`, when the person gives no number.
+/// How long `ns doctor` waits for `<tool> --version`, when the person gives no number.
 const TOOLS_TIMEOUT_SECONDS_DEFAULT: u64 = 30;
 
-/// Seconds `ns repository check` waits for each tool's `--version`: `[check] tools_timeout_seconds`, or 30
+/// Seconds `ns doctor` waits for each tool's `--version`: `[check] tools_timeout_seconds`, or 30
 /// when the key is missing. A value that is not a whole number above 0 is an error.
 pub fn check_tools_timeout_read(root: &Path) -> Result<u64> {
     seconds_read(

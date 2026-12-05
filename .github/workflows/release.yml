@@ -111,5 +111,5 @@ jobs:
           git push --force origin "$branch"
           gh pr create --base main --head "$branch" \
             --title "chore(repo): pin the repository to ns $VERSION" \
-            --body "Pins the repository to ns $VERSION, the release this workflow just made. Install it with \`ns release install $VERSION\`."
+            --body "Pins the repository to ns $VERSION, the release this workflow just made. Install it with \`ns self install $VERSION\`."
           gh pr merge "$branch" --auto --squash

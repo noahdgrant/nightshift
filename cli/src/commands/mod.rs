@@ -27,21 +27,26 @@ mod workspace;
 use anyhow::Result;
 use clap::Subcommand;
 
-// The nouns. Each command is `ns <noun> <verb>`; a noun alone lists its verbs.
+// The nouns. Each command is `ns <noun> <verb>`; a noun alone lists its verbs. `check` and
+// `doctor` are the bare verbs at the top, as `ns-cli-design` allows.
 #[derive(Subcommand)]
 pub enum Command {
     /// Take a unit from the forge to a merged change, and see where each unit stands.
     #[command(subcommand, arg_required_else_help = true)]
     Unit(Unit),
-    /// Create, remove and check a unit's workspace.
+    /// Create and remove a unit's workspace.
     #[command(subcommand, arg_required_else_help = true)]
     Workspace(Workspace),
+    /// Run the repository's checks on this workspace.
+    Check(check::Args),
     /// Work through the repository's units unattended, now or each night.
     #[command(subcommand, arg_required_else_help = true)]
     Runner(Runner),
-    /// Set the repository up for ns, check it, and write the skills where its harnesses find them.
+    /// Set the repository up for ns and write the skills where its harnesses find them.
     #[command(subcommand, arg_required_else_help = true)]
     Repository(Repository),
+    /// Check that the repository and this machine are set up for ns.
+    Doctor(doctor::Args),
     /// Change the version of ns the repository is pinned to.
     #[command(subcommand, arg_required_else_help = true)]
     Pin(Pin),
@@ -57,9 +62,9 @@ pub enum Command {
     /// What the hooks that hold a supervising session to ns-supervise run.
     #[command(subcommand, arg_required_else_help = true)]
     Hook(Hook),
-    /// Install the releases of ns this machine runs.
-    #[command(subcommand, arg_required_else_help = true)]
-    Release(Release),
+    /// Install the versions of ns this machine runs.
+    #[command(name = "self", subcommand, arg_required_else_help = true)]
+    Self_(Self_),
     /// Set how ns reaches the forge on this machine.
     #[command(subcommand, arg_required_else_help = true)]
     Forge(Forge),
@@ -95,8 +100,6 @@ pub enum Workspace {
     New(workspace::NewArgs),
     /// Remove a unit's workspace and keep its branch.
     Remove(workspace::RemoveArgs),
-    /// Run the repository's checks on this workspace.
-    Check(check::Args),
 }
 
 #[derive(Subcommand)]
@@ -114,8 +117,6 @@ pub enum Runner {
 pub enum Repository {
     /// Pin the repository to this version of ns and set it up.
     Init(init::Args),
-    /// Check that the repository and this machine are set up for ns.
-    Check(doctor::Args),
     /// Write the skills where the repository's harnesses find them.
     Sync(sync::Args),
 }
@@ -164,7 +165,7 @@ pub enum Hook {
 }
 
 #[derive(Subcommand)]
-pub enum Release {
+pub enum Self_ {
     /// Download a version of ns from its release, so a repository pinned to it can run.
     Install(self_::Args),
 }
@@ -192,8 +193,9 @@ pub fn run(command: Command) -> Result<()> {
         Command::Workspace(verb) => match verb {
             Workspace::New(args) => workspace::new(args),
             Workspace::Remove(args) => workspace::remove(args),
-            Workspace::Check(args) => check::run(args),
         },
+        Command::Check(args) => check::run(args),
+        Command::Doctor(args) => doctor::run(args),
         Command::Runner(verb) => match verb {
             Runner::Start(args) => auto::run(args),
             Runner::Install => runner::run(runner::Action::Install),
@@ -201,7 +203,6 @@ pub fn run(command: Command) -> Result<()> {
         },
         Command::Repository(verb) => match verb {
             Repository::Init(args) => init::run(args),
-            Repository::Check(args) => doctor::run(args),
             Repository::Sync(args) => sync::run(args),
         },
         Command::Pin(Pin::Set(args)) => upgrade::run(args),
@@ -219,7 +220,7 @@ pub fn run(command: Command) -> Result<()> {
             Replay::Add(args) => eval::replay_add(args),
         },
         Command::Hook(Hook::Run(args)) => hook::run(args),
-        Command::Release(Release::Install(args)) => self_::run(args),
+        Command::Self_(Self_::Install(args)) => self_::run(args),
         Command::Forge(Forge::Set(args)) => config::run(args),
     }
 }

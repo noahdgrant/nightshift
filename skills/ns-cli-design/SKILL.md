@@ -17,7 +17,8 @@ Reference only. People and harnesses both script a command line, so what it prin
 
 ## Shape: noun verb
 
-- `tool noun verb [object] [flags]`. The noun is a singular term from the repository's glossary, and a noun alone lists its verbs. No bare verb sits at the top but `help` and `version`.
+- `tool noun verb [object] [flags]`. The noun is a singular term from the repository's glossary, and a noun alone lists its verbs. No bare verb sits at the top but `help`, `version`, `check` and `doctor`: they keep their established spellings, and `check` and `doctor` are the two commands people type most to ask "is this right?".
+- **`self` is the noun for the tool managing its own installed versions** (`ns self install`), as in `rustup self`, `uv self` and `pnpm self`, though it is not a glossary term.
 - **One vocabulary of verbs**, each with one meaning in every noun (`new`, `list`, `show`, `remove`, `check`, `start`, `stop`). `remove` is never `delete` somewhere else.
 - **Two levels.** A third level means the noun is two nouns.
 - **The object is positional. A flag changes how, never what.** A flag that picks a different action is a verb.
