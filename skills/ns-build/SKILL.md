@@ -9,7 +9,7 @@ metadata:
 
 # Build
 
-Turn one unit into one commit. You are given the unit's title and description, the commit the branch started from, and how to run the repository's checks. Your final message is the build summary.
+Turn one unit into one commit. You are given the repository's coding standards, the unit's title and description, the commit the branch started from, and how to run the repository's checks. Your final message is the build summary.
 
 ## 1. Read the unit
 
