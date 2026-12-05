@@ -178,6 +178,39 @@ mod tests {
     }
 
     #[test]
+    fn build_verify_and_review_search_the_workspace_and_path_never_the_whole_filesystem() {
+        for name in [BUILD, VERIFY, REVIEW] {
+            let skill = load(name).unwrap();
+            assert!(
+                skill.contains("search the workspace and `PATH` (`command -v <tool>`)"),
+                "{name}"
+            );
+            assert!(
+                skill.contains("never the whole filesystem, such as `find /`"),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_verify_skill_reuses_the_evidence_for_what_has_not_changed() {
+        let skill = load(VERIFY).unwrap();
+        // Carrying forward is what the session does, not a choice it may skip.
+        assert!(skill.contains("An earlier PASS is carried forward instead of proven again"));
+        assert!(!skill.contains("An earlier PASS may be carried forward"));
+        assert!(skill.contains("When the diff is empty, the code has not changed"));
+        assert!(skill.contains(
+            "Re-running a proof the diff cannot affect spends turns and proves nothing new."
+        ));
+    }
+
+    #[test]
+    fn the_review_skill_does_not_read_an_unchanged_diff_again() {
+        let skill = load(REVIEW).unwrap();
+        assert!(skill.contains("When that diff is empty and you are given earlier findings"));
+    }
+
+    #[test]
     fn the_review_skill_names_the_three_statuses() {
         let file = format!("{}/../skills/{REVIEW}/SKILL.md", env!("CARGO_MANIFEST_DIR"));
         let skill = std::fs::read_to_string(file).unwrap();

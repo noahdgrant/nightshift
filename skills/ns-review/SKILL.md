@@ -15,6 +15,8 @@ Find what must be fixed before this change merges. You are given the repository'
 
 When the repository has `docs/agents/review.md`, read it first. Spend the most effort where its `## Where review looks hardest` says, and report nothing its `## What to leave out` says to leave out, except a Critical finding, which is never left out.
 
+To find a file or a tool, search the workspace and `PATH` (`command -v <tool>`), never the whole filesystem, such as `find /`: a whole-disk search runs until the tool call times out, and what you need is in one of those two places.
+
 There are six review areas. A section `# Your focus` in the prompt names the ones you cover; review only those and leave the others to other sessions. With no such section, review all six, in this order.
 
 ### Correctness
@@ -47,7 +49,7 @@ Every path, command or file a committed file names exists in a fresh checkout, o
 
 Trace the call path before you accept a hypothetical. Leave out style and personal preference.
 
-When the prompt has a section `# Changed since the last review`, this is not the first review of the unit: review that diff, and read the whole change only as reference. Raise a new Important finding only for a defect the diff introduced: a defect that was already there when the last review read that code is not raised, even in code the diff touches. A Critical finding is raised wherever it is. Do not raise again a finding the previous review marked Fixed or Withdrawn, unless the diff undid the fix.
+When the prompt has a section `# Changed since the last review`, this is not the first review of the unit: review that diff, and read the whole change only as reference. Raise a new Important finding only for a defect the diff introduced: a defect that was already there when the last review read that code is not raised, even in code the diff touches. A Critical finding is raised wherever it is. Do not raise again a finding the previous review marked Fixed or Withdrawn, unless the diff undid the fix. When that diff is empty and you are given earlier findings, the change is the one the last review read: do not read it again, and only check those findings in step 2.
 
 Done when each area you cover has been checked against the diff.
 

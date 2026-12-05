@@ -1573,6 +1573,22 @@ fn a_first_review_has_no_previous_findings_and_a_review_after_a_failure_has_them
 }
 
 #[test]
+fn a_session_whose_last_review_ended_in_error_reads_the_whole_change() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        first_review: "VERDICT: ERROR",
+        ..Fakes::passing()
+    };
+    run(&repo, &tools(&repo, &fakes)).success();
+    // The session never judged the change, so an empty diff since the last review would hide it.
+    assert_eq!(review_prompts(&repo), 4);
+    let again = review_prompt(&repo, 4);
+    assert!(!again.contains("\n# Changed since the last review\n"));
+    assert!(!again.contains(PREVIOUS));
+    assert!(again.contains("thing.txt"));
+}
+
+#[test]
 fn a_rework_that_changes_code_runs_every_session_again() {
     let repo = Repo::new();
     let fakes = Fakes {

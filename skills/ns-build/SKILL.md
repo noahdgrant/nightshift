@@ -15,6 +15,8 @@ Turn one unit into one commit. You are given the repository's coding standards, 
 
 Read the files you will change, their tests, and one example of the pattern you will follow. Map each requirement to a place a test can observe it.
 
+To find a file or a tool, search the workspace and `PATH` (`command -v <tool>`), never the whole filesystem, such as `find /`: a whole-disk search runs until the tool call times out, and what you need is in one of those two places.
+
 When the unit leaves something open, take the simplest reading and name it under **Assumptions** in your summary. When the unit, the code, the docs or a test disagree, or a fact is missing, do not guess silently: take the reading that changes least and say what you assumed.
 
 Done when every requirement has a seam for its test.
