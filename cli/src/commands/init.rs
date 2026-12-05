@@ -3,7 +3,7 @@ use clap::Args as ClapArgs;
 use serde_json::json;
 
 use crate::checks::COMMAND_FILE;
-use crate::{forge, harness, labels, manifest, settings, skill, status, supervise, sync, vcs};
+use crate::{forge, labels, manifest, settings, skill, status, supervise, sync, vcs};
 
 /// The check that fails a change request which closes no unit.
 const CLOSES_UNIT: &str = include_str!("../../../.github/workflows/closes-unit.yml");
@@ -11,12 +11,12 @@ pub(crate) const CLOSES_UNIT_PATH: &str = ".github/workflows/closes-unit.yml";
 /// The check that fails a change request whose title is not a Conventional Commit.
 const PR_TITLE: &str = include_str!("../../../.github/workflows/pr-title.yml");
 const PR_TITLE_PATH: &str = ".github/workflows/pr-title.yml";
-/// The workflows `ns init` writes: path from the repository root, and text.
+/// The workflows `ns repository init` writes: path from the repository root, and text.
 const WORKFLOWS: [(&str, &str); 2] = [(CLOSES_UNIT_PATH, CLOSES_UNIT), (PR_TITLE_PATH, PR_TITLE)];
 /// The name the workflow's check reports, which the branch protection must require.
 pub(crate) const CLOSES_UNIT_CHECK: &str = "Closes a unit";
 
-/// The pages of `docs/agents/` that `ns init` writes: path from the repository root, and text.
+/// The pages of `docs/agents/` that `ns repository init` writes: path from the repository root, and text.
 /// Each is a fixed template for a person to fill in.
 const AGENT_PAGES: [(&str, &str); 4] = [
     (
@@ -79,12 +79,8 @@ pub fn run(args: Args) -> Result<()> {
     let instruction_files = sync::instruction_files_write(&root)?;
     agents_point(&root)?;
     agent_pages_write(&root)?;
-    let synced_hooks = pin
-        .harness
-        .iter()
-        .map(|kind| harness::of(*kind).session_start_hook_install(&root, sync::HOOK))
-        .collect::<Result<Vec<_>>>()?;
-    // After the `ns sync` hook, so a session syncs before it is told where the units stand.
+    let synced_hooks = sync::hook_install(&root, &pin.harness)?;
+    // After the `ns repository sync` hook, so a session syncs before it is told where the units stand.
     let supervised = supervise::install(&root, &pin.harness)?;
     let hooks: Vec<_> = supervised
         .iter()
@@ -103,7 +99,7 @@ pub fn run(args: Args) -> Result<()> {
         workflows_written += 1;
     }
     let ensured = labels::ensure(forge::get().as_ref(), &root)
-        .context("the labels were not created; run `ns init` again")?;
+        .context("the labels were not created; run `ns repository init` again")?;
     if ensured.both_left {
         eprintln!(
             "ns: the repository has both {} and {}; left both alone. Move the units from the old one and delete it",
@@ -219,7 +215,7 @@ fn check_write(
 }
 
 /// Makes sure the repository's `AGENTS.md`, or its `CLAUDE.md` when that is all it has, points to
-/// the coding standards that `ns sync` writes, and leaves the rest of the file as it is.
+/// the coding standards that `ns repository sync` writes, and leaves the rest of the file as it is.
 /// It creates nothing: a repository with neither file is given both by `instruction_files_write`.
 fn agents_point(root: &std::path::Path) -> Result<()> {
     let file = skill::STANDARDS_PATH;

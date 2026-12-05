@@ -59,7 +59,7 @@ pub struct Context {
     pub checks_timeout: Duration,
     /// The model the person asked for, which beats every key of `[model]`.
     pub model: Option<String>,
-    /// The moment `ns auto` stops, when it was told one. A usage limit that resets after it is
+    /// The moment `ns runner start` stops, when it was told one. A usage limit that resets after it is
     /// not waited for.
     pub until: Option<DateTime<Local>>,
     /// How often a running session says it is alive. Zero says nothing until it ends.
@@ -338,6 +338,14 @@ mod tests {
         }
         fn session_start_hook_install(&self, _: &std::path::Path, _: &str) -> Result<bool> {
             unreachable!()
+        }
+        fn session_start_hook_replace(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+            _: &str,
+        ) -> Result<bool> {
+            unimplemented!()
         }
         fn hooks_set(
             &self,

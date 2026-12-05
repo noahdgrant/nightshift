@@ -3,7 +3,7 @@
 //! or a night: whatever goes wrong with it is logged and `ns` goes on.
 //!
 //! Every such move is also written to the run log, with the facts the command gets, whether or not
-//! a command is set, so that `ns wait` in another process sees it.
+//! a command is set, so that `ns unit wait` in another process sees it.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -148,14 +148,14 @@ fn attention_event(mv: Move, facts: &Facts) -> Value {
     }
 }
 
-/// Which units `ns wait` reports. A night that ends is reported for any of them.
+/// Which units `ns unit wait` reports. A night that ends is reported for any of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Units {
     All,
     One(u64),
 }
 
-/// Which moves of the run log `ns wait` looks at.
+/// Which moves of the run log `ns unit wait` looks at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Start {
     /// Only those written after it started.
@@ -164,7 +164,7 @@ pub enum Start {
     Since(u64),
 }
 
-/// How long `ns wait` waits.
+/// How long `ns unit wait` waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Timeout {
     Never,
@@ -196,7 +196,7 @@ impl<'a> Watch<'a> {
         })
     }
 
-    /// The next move it watches for, as `ns wait` prints it: `move`, the facts the notify command
+    /// The next move it watches for, as `ns unit wait` prints it: `move`, the facts the notify command
     /// gets, and `at`. Reads the log every `poll` until one is there; `None` when `timeout` passes
     /// first.
     pub fn next(&mut self, timeout: Timeout, poll: Duration) -> Result<Option<Value>> {
@@ -218,7 +218,7 @@ impl<'a> Watch<'a> {
         }
     }
 
-    /// `event` as `ns wait` prints it, when it is a move this watch looks for.
+    /// `event` as `ns unit wait` prints it, when it is a move this watch looks for.
     fn matched(&self, mut event: Value) -> Option<Value> {
         let mv = Move::parse(event.get("attention")?.as_str()?)?;
         if !self.on.contains(&mv) || event["at"].as_u64().unwrap_or(0) < self.since {

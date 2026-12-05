@@ -53,7 +53,7 @@ pub trait Os {
     /// Blocks for `duration`.
     fn sleep(&self, duration: Duration);
 
-    /// Writes what starts `ns auto` for `runner.root` on a schedule, and turns the schedule on.
+    /// Writes what starts `ns runner start` for `runner.root` on a schedule, and turns the schedule on.
     /// Changes nothing that is already as `runner` says.
     fn runner_install(&self, runner: &Runner) -> Result<Installed>;
 
@@ -66,7 +66,7 @@ pub trait Os {
 
 /// What a runner is told about the repository it starts `ns` for.
 pub struct Runner {
-    /// The repository's main checkout, where `ns auto` runs.
+    /// The repository's main checkout, where `ns runner start` runs.
     pub root: PathBuf,
     /// The `ns` that starts the night: the one that installed the runner.
     pub ns: PathBuf,
@@ -74,7 +74,7 @@ pub struct Runner {
     pub path: String,
     /// When the night starts.
     pub start: NaiveTime,
-    /// The time of day `ns auto` stops starting units.
+    /// The time of day `ns runner start` stops starting units.
     pub until: NaiveTime,
 }
 

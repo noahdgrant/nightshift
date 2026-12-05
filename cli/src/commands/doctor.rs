@@ -94,7 +94,10 @@ fn settings_complete(root: &Path) -> Check {
     }
     fail(
         "settings",
-        format!("{}; run `ns sync`, then commit {FILE}", problems.join("; ")),
+        format!(
+            "{}; run `ns repository sync`, then commit {FILE}",
+            problems.join("; ")
+        ),
     )
 }
 
@@ -248,13 +251,13 @@ fn runner(root: &Path) -> Check {
 fn pin(root: &Path) -> Check {
     let own = env!("CARGO_PKG_VERSION");
     match manifest::version_read(root) {
-        Err(e) => fail("pin", format!("{e:#}; run `ns init`")),
+        Err(e) => fail("pin", format!("{e:#}; run `ns repository init`")),
         Ok(version) => match version {
-            None => fail("pin", "the repository is not pinned; run `ns init`"),
+            None => fail("pin", "the repository is not pinned; run `ns repository init`"),
             Some(version) if version == own => pass("pin", version),
             Some(version) => fail(
                 "pin",
-                format!("the repository is pinned to {version} but this is ns {own}; run `ns upgrade`, or run the ns of {version}"),
+                format!("the repository is pinned to {version} but this is ns {own}; run `ns pin set`, or run the ns of {version}"),
             ),
         },
     }
@@ -263,7 +266,7 @@ fn pin(root: &Path) -> Check {
 fn harness(root: &Path) -> Check {
     let kinds = match manifest::harness_read(root) {
         Ok(kinds) => kinds,
-        Err(e) => return fail("harness", format!("{e:#}; run `ns init`")),
+        Err(e) => return fail("harness", format!("{e:#}; run `ns repository init`")),
     };
     let mut seen = Vec::new();
     for kind in kinds {
@@ -281,7 +284,7 @@ fn harness(root: &Path) -> Check {
 }
 
 fn forge_login(root: &Path, forge: &dyn Forge) -> Check {
-    const FIX: &str = "run `ns config forge github --account <name>`";
+    const FIX: &str = "run `ns forge set github <name>`";
     match forge.login_get(root) {
         Ok(login) => pass("forge", login),
         Err(e) => fail("forge", format!("{e:#}; {FIX}")),
@@ -309,7 +312,7 @@ fn labels_present(root: &Path, forge: &dyn Forge) -> Check {
             return fail(
                 "labels",
                 format!(
-                "the labels cannot be listed: {e:#}; fix the forge check first, then run `ns init`"
+                "the labels cannot be listed: {e:#}; fix the forge check first, then run `ns repository init`"
             ),
             )
         }
@@ -350,7 +353,10 @@ fn labels_present(root: &Path, forge: &dyn Forge) -> Check {
     if problems.is_empty() {
         pass("labels", "every label is there")
     } else {
-        fail("labels", format!("{}; run `ns init`", problems.join("; ")))
+        fail(
+            "labels",
+            format!("{}; run `ns repository init`", problems.join("; ")),
+        )
     }
 }
 
@@ -418,7 +424,7 @@ fn workflow(root: &Path) -> Check {
     let Ok(text) = std::fs::read_to_string(root.join(PATH)) else {
         return fail(
             "workflow",
-            format!("{PATH} is missing; run `ns init`, then commit it"),
+            format!("{PATH} is missing; run `ns repository init`, then commit it"),
         );
     };
     if text.contains("labeled") || text.contains("cancel-in-progress") {
@@ -434,7 +440,7 @@ fn workflow(root: &Path) -> Check {
 /// The settings of each harness must hold exactly this version's hooks for a session that
 /// supervises `ns`, or none when `[supervise] hooks` turns them off.
 fn hooks(root: &Path) -> Check {
-    const FIX: &str = "run `ns sync`, then commit the settings it changes";
+    const FIX: &str = "run `ns repository sync`, then commit the settings it changes";
     // The harness check already fails on harnesses it cannot read.
     let Ok(kinds) = manifest::harness_read(root) else {
         return pass("hooks", "not checked: the harnesses cannot be read");
@@ -484,11 +490,11 @@ fn standards(root: &Path) -> Check {
         Ok(text) if text == skill::STANDARDS => pass("standards", PATH),
         Ok(_) => fail(
             "standards",
-            format!("{PATH} differs from the pinned version's; run `ns sync`, then commit it"),
+            format!("{PATH} differs from the pinned version's; run `ns repository sync`, then commit it"),
         ),
         Err(_) => fail(
             "standards",
-            format!("{PATH} is missing; run `ns sync`, then commit it"),
+            format!("{PATH} is missing; run `ns repository sync`, then commit it"),
         ),
     }
 }

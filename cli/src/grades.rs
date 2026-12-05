@@ -1272,6 +1272,14 @@ mod tests {
         fn session_start_hook_install(&self, _: &std::path::Path, _: &str) -> anyhow::Result<bool> {
             unreachable!()
         }
+        fn session_start_hook_replace(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+            _: &str,
+        ) -> anyhow::Result<bool> {
+            unimplemented!()
+        }
         fn hooks_set(
             &self,
             _: &std::path::Path,

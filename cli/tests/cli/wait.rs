@@ -4,7 +4,7 @@ use crate::run::{tools, Fakes};
 use assert_cmd::Command;
 use serde_json::{json, Value};
 
-/// Runs `ns run 5` on a unit whose harness fails, with no `[notify]`, so it gets stuck.
+/// Runs `ns unit run 5` on a unit whose harness fails, with no `[notify]`, so it gets stuck.
 pub fn stuck(repo: &Repo) -> assert_cmd::assert::Assert {
     let config = repo.path.parent().unwrap().join("machine.toml");
     std::fs::write(&config, "").unwrap();
@@ -14,7 +14,15 @@ pub fn stuck(repo: &Repo) -> assert_cmd::assert::Assert {
     };
     Command::cargo_bin("ns")
         .unwrap()
-        .args(["run", "5", "--ci-poll-seconds", "0", "--max-attempts", "2"])
+        .args([
+            "unit",
+            "run",
+            "5",
+            "--ci-poll-seconds",
+            "0",
+            "--max-attempts",
+            "2",
+        ])
         .args(["--gates", "auto"])
         .env("PATH", tools(repo, &fakes))
         .env("NS_CONFIG", &config)
@@ -30,7 +38,7 @@ pub fn stuck(repo: &Repo) -> assert_cmd::assert::Assert {
 pub fn wait(repo: &Repo, args: &[&str]) -> assert_cmd::assert::Assert {
     Command::cargo_bin("ns")
         .unwrap()
-        .arg("wait")
+        .args(["unit", "wait"])
         .args(args)
         .current_dir(&repo.path)
         .assert()
@@ -57,7 +65,7 @@ fn wait_since_prints_a_move_another_run_made_with_no_notify_set() {
 fn a_move_is_logged_for_wait_when_the_forge_cannot_get_the_unit() {
     let repo = Repo::new();
     let bin = repo.path.parent().unwrap().join("bin");
-    // Once `ns run` has labelled the unit stuck, the forge's unit lookup fails.
+    // Once `ns unit run` has labelled the unit stuck, the forge's unit lookup fails.
     let gone = bin.join("fails-api-repos/{owner}/{repo}/issues/5");
     std::fs::create_dir_all(&bin).unwrap();
     let hook = bin.join("on-issue-edit");

@@ -1,6 +1,6 @@
 //! The hooks that hold a session supervising `ns` to the rules of `ns-supervise`, which a session
 //! loads once and can lose when its context is summarised. A hook only wires the harness to
-//! `ns hook`, so the rules are kept and tested here and the repository holds the wiring alone.
+//! `ns hook run`, so the rules are kept and tested here and the repository holds the wiring alone.
 
 use std::path::Path;
 
@@ -20,6 +20,18 @@ pub const OWNED: &str = "ns hook ";
 
 /// The hooks, each a no-op on a machine without `ns`.
 const HOOKS: [Hook; 2] = [
+    Hook {
+        event: HookEvent::SessionStart,
+        command: "command -v ns >/dev/null 2>&1 && ns hook run session-start || true",
+    },
+    Hook {
+        event: HookEvent::ShellCommand,
+        command: "command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true",
+    },
+];
+
+/// [`HOOKS`] as the versions before `ns <noun> <verb>` spelled them.
+const HOOKS_OLD: [Hook; 2] = [
     Hook {
         event: HookEvent::SessionStart,
         command: "command -v ns >/dev/null 2>&1 && ns hook session-start || true",
@@ -59,7 +71,25 @@ pub fn install(root: &Path, kinds: &[Kind]) -> Result<Vec<Installed>> {
         .collect()
 }
 
-const PUSH: &str = "This pushes to an ns/<unit> branch by hand. ns then finds the unit's change request at a commit its workspace does not hold, and stops. Bring a unit's change request up to date, or resume the unit, with `ns run <unit>`.";
+/// Rewrites the hooks of each of `kinds` at `root`, when they are this `ns`'s or an earlier one's
+/// exactly, to the spelling the `ns` of `version` runs. Settings that hold other hooks, or none,
+/// are left as they are, so a version that has no hooks is given none.
+pub fn respell(root: &Path, kinds: &[Kind], version: &str) -> Result<()> {
+    let (from, to) = if crate::dispatch::spelled_old(version) {
+        (&HOOKS, &HOOKS_OLD)
+    } else {
+        (&HOOKS_OLD, &HOOKS)
+    };
+    for kind in kinds {
+        let harness = harness::of(*kind);
+        if harness.hooks_current(root, from, OWNED)? {
+            harness.hooks_set(root, to, OWNED)?;
+        }
+    }
+    Ok(())
+}
+
+const PUSH: &str = "This pushes to an ns/<unit> branch by hand. ns then finds the unit's change request at a commit its workspace does not hold, and stops. Bring a unit's change request up to date, or resume the unit, with `ns unit run <unit>`.";
 
 const MERGE: &str = "This change request is labeled needs-human-merge: merge it only when the person has said to, in this conversation.";
 
@@ -91,7 +121,7 @@ pub fn shell_command_decide(
         match action.verb {
             ChangeRequestVerb::Close if unit_branch(&found.branch) => {
                 return Some(Decision::Refuse(format!(
-                    "This closes the change request of an ns unit ({}). Closing one by hand leaves the unit stuck. Resume the unit with `ns run <unit>`, or start it over with `ns run <unit> --fresh`.",
+                    "This closes the change request of an ns unit ({}). Closing one by hand leaves the unit stuck. Resume the unit with `ns unit run <unit>`, or start it over with `ns unit run <unit> --fresh`.",
                     found.branch
                 )));
             }
@@ -106,18 +136,20 @@ pub fn shell_command_decide(
     ask
 }
 
-/// What a session is told when it starts: the open units that have a status, as `ns status`
+/// What a session is told when it starts: the open units that have a status, as `ns unit list`
 /// lists them in `units`, and to load `ns-supervise` before it drives `ns`. When the units cannot
 /// be read it says so, and still names the skill.
 pub fn orientation(units: Result<Vec<Value>>) -> String {
     let listed = match units {
-        Err(e) => format!("`ns status` failed, so the units are not listed here: {e:#}\n"),
+        Err(e) => format!("`ns unit list` failed, so the units are not listed here: {e:#}\n"),
         Ok(units) => {
             let lines: String = units.iter().filter_map(unit_line).collect();
             if lines.is_empty() {
-                "No unit of this repository has a status (from `ns status`).\n".to_string()
+                "No unit of this repository has a status (from `ns unit list`).\n".to_string()
             } else {
-                format!("Units of this repository that are not done (from `ns status`):\n{lines}")
+                format!(
+                    "Units of this repository that are not done (from `ns unit list`):\n{lines}"
+                )
             }
         }
     };

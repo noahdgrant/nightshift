@@ -1,5 +1,5 @@
-//! `docs/EVENTS.md` is the contract of what `ns run`, `ns auto`, `ns retro`, `ns wait` and
-//! `ns log --json` print. These
+//! `docs/EVENTS.md` is the contract of what `ns unit run`, `ns runner start`, `ns unit grade`, `ns unit wait` and
+//! `ns unit log --json` print. These
 //! tests drive the commands through the fakes of `run.rs` and `auto.rs`, and fail when the output
 //! and the document disagree in either direction: a line or field the document does not list, or
 //! one it lists that no scenario printed.
@@ -29,7 +29,7 @@ struct Documented {
     fields: BTreeMap<String, BTreeSet<String>>,
 }
 
-/// The events of `docs/EVENTS.md`: a `###` heading names an event, `ns run: move` for example, and
+/// The events of `docs/EVENTS.md`: a `###` heading names an event, `ns unit run: move` for example, and
 /// the table under it has one row for each field: `| `field` | type | meaning |`, the type being
 /// JSON types joined by ` or `.
 fn document_parse(text: &str) -> BTreeMap<String, Documented> {
@@ -78,7 +78,7 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
             _ if has("waiting") => "waiting",
             _ if has("not_merged") => "not_merged",
             _ if has("rerun") => "rerun",
-            _ if has("stopped") => return Some("ns run: stopped".to_string()),
+            _ if has("stopped") => return Some("ns unit run: stopped".to_string()),
             _ if line["session"] == "start" => "session start",
             _ if line["session"] == "end" => "session end",
             _ if has("heartbeat") => "heartbeat",
@@ -92,11 +92,11 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
         _ => return None,
     };
     let owner = match (command, name) {
-        ("log", _) => "ns log --json",
-        ("auto", "plan" | "unit" | "stopped") => "ns auto",
-        ("retro", "retrospective") => "ns retro",
-        ("wait", _) => "ns wait",
-        _ => "ns run",
+        ("log", _) => "ns unit log --json",
+        ("auto", "plan" | "unit" | "stopped") => "ns runner start",
+        ("retro", "retrospective") => "ns unit grade",
+        ("wait", _) => "ns unit wait",
+        _ => "ns unit run",
     };
     Some(format!("{owner}: {name}"))
 }
@@ -179,7 +179,7 @@ fn auto_seen(out: &assert_cmd::assert::Assert) -> Vec<Seen> {
     auto_events(out).into_iter().map(|l| ("auto", l)).collect()
 }
 
-/// `ns run` through a unit: its states, moves with a model, a failed state, then the gates.
+/// `ns unit run` through a unit: its states, moves with a model, a failed state, then the gates.
 fn run_scenarios() -> Vec<Vec<Seen>> {
     let mut all = Vec::new();
     let repo = Repo::new();
@@ -208,13 +208,21 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
     let path = tools(&repo, &Fakes::passing());
     all.push(run_out(
         "run",
-        run_args(&repo, &path, &["run", "5", "--ci-poll-seconds", "0"]),
+        run_args(
+            &repo,
+            &path,
+            &["unit", "run", "5", "--ci-poll-seconds", "0"],
+        ),
     ));
     // Each run goes one state further: the gates after build, verify and review.
     for _ in 0..3 {
         all.push(run_out(
             "run",
-            run_args(&repo, &path, &["run", "5", "--ci-poll-seconds", "0"]),
+            run_args(
+                &repo,
+                &path,
+                &["unit", "run", "5", "--ci-poll-seconds", "0"],
+            ),
         ));
     }
     // Taken over once a person has opened the change request; and once it has merged.
@@ -292,7 +300,7 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
     all
 }
 
-/// `ns auto`: a dry run, a night that runs a unit, one that stops on a harness that went wrong,
+/// `ns runner start`: a dry run, a night that runs a unit, one that stops on a harness that went wrong,
 /// one that stops on a usage limit, and one that stops at its time.
 fn auto_scenarios() -> Vec<Vec<Seen>> {
     let mut all = Vec::new();
@@ -349,32 +357,35 @@ fn until_stop() -> Vec<Seen> {
     auto_seen(&out)
 }
 
-/// `ns retro` on a unit a person merged: graded, then already graded.
+/// `ns unit grade` on a unit a person merged: graded, then already graded.
 fn retro_scenario() -> Vec<Seen> {
     let repo = Repo::new();
     let path = finished_then(&repo, "merged");
-    let mut seen = run_out("retro", run_args(&repo, &path, &["retro", "5"]).success());
+    let mut seen = run_out(
+        "retro",
+        run_args(&repo, &path, &["unit", "grade", "5"]).success(),
+    );
     seen.extend(run_out(
         "retro",
-        run_args(&repo, &path, &["retro", "5"]).success(),
+        run_args(&repo, &path, &["unit", "grade", "5"]).success(),
     ));
     seen
 }
 
-/// What `ns wait` prints of the first `mv` in the run log so far.
+/// What `ns unit wait` prints of the first `mv` in the run log so far.
 fn wait_out(repo: &Repo, mv: &str) -> Vec<Seen> {
     let args = ["--since", "0", "--timeout", "0", "--on", mv];
     run_out("wait", wait(repo, &args).success())
 }
 
-/// `ns wait` on a unit that got stuck.
+/// `ns unit wait` on a unit that got stuck.
 fn wait_scenario() -> Vec<Seen> {
     let repo = Repo::new();
     stuck(&repo);
     wait_out(&repo, "stuck")
 }
 
-/// `ns log --json` on a unit with three sessions.
+/// `ns unit log --json` on a unit with three sessions.
 fn log_scenario() -> Vec<Seen> {
     let out = log(&kept(), &["5", "--json"]).success();
     tagged("log", &out.get_output().stdout)
@@ -403,7 +414,7 @@ fn the_document_lists_exactly_what_ns_run_ns_auto_ns_retro_ns_wait_and_ns_log_pr
 }
 
 const SAMPLE: &str = "\
-### ns run: state\n\n| Field | Type | Meaning |\n|---|---|---|\n| `unit` | number | the unit |\n| `state` | string | the state |\n";
+### ns unit run: state\n\n| Field | Type | Meaning |\n|---|---|---|\n| `unit` | number | the unit |\n| `state` | string | the state |\n";
 
 fn sample() -> Vec<Seen> {
     vec![("run", serde_json::json!({"unit": 5, "state": "build"}))]
@@ -419,7 +430,7 @@ fn the_checker_fails_when_a_printed_field_is_dropped_from_the_document() {
     let without = SAMPLE.replace("| `state` | string | the state |\n", "");
     assert_eq!(
         problems(&without, &sample()),
-        ["ns run: state printed state, which the document lacks"]
+        ["ns unit run: state printed state, which the document lacks"]
     );
 }
 
@@ -429,20 +440,20 @@ fn the_checker_fails_when_a_printed_event_is_not_in_the_document() {
     assert_eq!(
         problems(SAMPLE, &seen),
         [
-            "ns run: state is documented and was never printed".to_string(),
-            "the document has no event ns run: waiting".to_string(),
+            "ns unit run: state is documented and was never printed".to_string(),
+            "the document has no event ns unit run: waiting".to_string(),
         ]
     );
 }
 
 #[test]
 fn the_checker_fails_when_a_documented_field_or_event_is_never_printed() {
-    let more = format!("{SAMPLE}| `extra` | string | never printed |\n\n### ns run: waiting\n\n| `unit` | number | x |\n");
+    let more = format!("{SAMPLE}| `extra` | string | never printed |\n\n### ns unit run: waiting\n\n| `unit` | number | x |\n");
     assert_eq!(
         problems(&more, &sample()),
         [
-            "ns run: state: extra is documented and was never printed".to_string(),
-            "ns run: waiting is documented and was never printed".to_string(),
+            "ns unit run: state: extra is documented and was never printed".to_string(),
+            "ns unit run: waiting is documented and was never printed".to_string(),
         ]
     );
 }
@@ -453,7 +464,7 @@ fn the_checker_fails_when_a_field_has_a_type_the_document_does_not_list() {
     let got = problems(SAMPLE, &seen);
     assert_eq!(got.len(), 1, "{got:?}");
     assert!(
-        got[0].starts_with("ns run: state: unit is a string"),
+        got[0].starts_with("ns unit run: state: unit is a string"),
         "{got:?}"
     );
 }
@@ -464,6 +475,6 @@ fn the_checker_fails_when_the_document_gives_unit_a_type_other_than_number() {
     let seen = vec![("run", serde_json::json!({"unit": "5", "state": "build"}))];
     assert_eq!(
         problems(&split, &seen),
-        ["ns run: state: unit must be a number, the document says {\"string\"}"]
+        ["ns unit run: state: unit must be a number, the document says {\"string\"}"]
     );
 }

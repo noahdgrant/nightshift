@@ -1,40 +1,30 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use clap::{Args as ClapArgs, Subcommand};
 use serde_json::{json, Value};
 
 use crate::os::{Os, Runner};
 use crate::{manifest, os, summary, vcs};
 
-#[derive(ClapArgs)]
-pub struct Args {
-    #[command(subcommand)]
-    command: Command,
-}
-
-#[derive(Subcommand)]
-enum Command {
-    /// Start `ns auto` for this repository each night, from its `[runner]` times, and keep a
-    /// summary of each night.
+/// What `ns runner` does to the schedule.
+pub enum Action {
     Install,
-    /// Stop starting `ns auto` for this repository and delete what `install` wrote.
     Remove,
 }
 
-pub fn run(args: Args) -> Result<()> {
+pub fn run(action: Action) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&std::env::current_dir()?)?;
     let os = os::get();
-    let out = match args.command {
-        Command::Install => install(
+    let out = match action {
+        Action::Install => install(
             os.as_ref(),
             &root,
             std::env::current_exe().context("cannot find the running ns")?,
             std::env::var("PATH").context("PATH is not set to a text value")?,
             &vcs.state_dir_find(&root)?,
         )?,
-        Command::Remove => remove(os.as_ref(), &root)?,
+        Action::Remove => remove(os.as_ref(), &root)?,
     };
     println!("{out}");
     Ok(())

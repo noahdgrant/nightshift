@@ -13,7 +13,7 @@ Follow the code the question is about to the commit that made it: `git log`, `gi
 
 - the unit's description and its discussion;
 - the change request's body: the build summary and its `## Defend this` section;
-- the kept sessions of the unit (`ns log <unit>`), when they are still there;
+- the kept sessions of the unit (`ns unit log <unit>`), when they are still there;
 - `docs/GLOSSARY.md` and the pages under `docs/`.
 
 A commit that names no unit, a unit that is gone, or a session that was not kept is a gap in the record. Say so, and go on with what is left.

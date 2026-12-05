@@ -32,16 +32,16 @@ fn with_logging_checks(command_tail: &str) -> (Repo, std::path::PathBuf, std::pa
 #[test]
 fn checks_that_passed_on_the_same_work_are_not_run_again() {
     let (_repo, ws, log) = with_logging_checks("exit 0");
-    let first = report(ns(&ws, &["check"]).success());
+    let first = report(ns(&ws, &["workspace", "check"]).success());
     assert_eq!(
         (first["ok"].as_bool(), first["cached"].as_bool()),
         (Some(true), Some(false))
     );
-    let second = report(ns(&ws, &["check"]).success());
+    let second = report(ns(&ws, &["workspace", "check"]).success());
     assert_eq!(second["cached"].as_bool(), Some(true));
     assert_eq!(runs(&log), 1);
     std::fs::write(ws.join("new.txt"), "changed").unwrap();
-    ns(&ws, &["check"]).success();
+    ns(&ws, &["workspace", "check"]).success();
     assert_eq!(runs(&log), 2);
 }
 
@@ -49,20 +49,20 @@ fn checks_that_passed_on_the_same_work_are_not_run_again() {
 fn checks_that_failed_are_run_again() {
     let (_repo, ws, log) = with_logging_checks("exit 1");
     assert_eq!(
-        report(ns(&ws, &["check"]).failure())["ok"].as_bool(),
+        report(ns(&ws, &["workspace", "check"]).failure())["ok"].as_bool(),
         Some(false)
     );
-    ns(&ws, &["check"]).failure();
+    ns(&ws, &["workspace", "check"]).failure();
     assert_eq!(runs(&log), 2);
 }
 
 #[test]
 fn a_unit_that_changes_the_checks_is_held_to_its_change() {
     let (_repo, ws, log) = with_logging_checks("exit 0");
-    ns(&ws, &["check"]).success();
+    ns(&ws, &["workspace", "check"]).success();
     let changed = format!("echo changed >> {}\nexit 1", log.display());
     std::fs::write(ws.join(".nightshift/check"), changed).unwrap();
-    ns(&ws, &["check"]).failure();
+    ns(&ws, &["workspace", "check"]).failure();
     assert_eq!(
         runs(&log),
         2,
@@ -76,9 +76,9 @@ fn a_check_added_later_reaches_units_started_after_it_and_not_before() {
     let later_log = repo.path.parent().unwrap().join("later.log");
     repo.set_check(&format!("echo later >> {}", later_log.display()));
     ns(&repo.path, &["workspace", "new", "2"]).success();
-    ns(&early, &["check"]).success();
+    ns(&early, &["workspace", "check"]).success();
     assert_eq!(runs(&later_log), 0);
-    ns(&repo.workspace("2"), &["check"]).success();
+    ns(&repo.workspace("2"), &["workspace", "check"]).success();
     assert_eq!(runs(&later_log), 1);
 }
 
@@ -86,17 +86,17 @@ fn a_check_added_later_reaches_units_started_after_it_and_not_before() {
 fn a_repository_with_no_checks_passes_them() {
     let repo = Repo::new();
     ns(&repo.path, &["workspace", "new", "1"]).success();
-    let r = report(ns(&repo.workspace("1"), &["check"]).success());
+    let r = report(ns(&repo.workspace("1"), &["workspace", "check"]).success());
     assert_eq!(r["configured"].as_bool(), Some(false));
 }
 
 #[test]
 fn checks_that_run_out_of_time_fail_and_are_not_remembered() {
     let (_repo, ws, _log) = with_logging_checks("sleep 30");
-    let out = report(ns(&ws, &["check", "--timeout-seconds", "0"]).failure());
+    let out = report(ns(&ws, &["workspace", "check", "--timeout-seconds", "0"]).failure());
     assert_eq!(out["ok"].as_bool(), Some(false));
     // A remembered pass would make this succeed.
-    ns(&ws, &["check", "--timeout-seconds", "0"]).failure();
+    ns(&ws, &["workspace", "check", "--timeout-seconds", "0"]).failure();
 }
 
 const START: &str = concat!("ns:human-", "review start");
@@ -133,7 +133,7 @@ fn good_markers_pass() {
         ("plain.txt", b"nothing here\n"),
     ]);
     assert_eq!(
-        report(ns(&ws, &["check"]).success())["ok"].as_bool(),
+        report(ns(&ws, &["workspace", "check"]).success())["ok"].as_bool(),
         Some(true)
     );
 }
@@ -141,7 +141,7 @@ fn good_markers_pass() {
 #[test]
 fn a_bad_marker_fails_naming_the_file_and_line() {
     let (_repo, ws) = with_files(&[("src.py", &marked("x = 1\n# @start: why\ny = 2\n"))]);
-    let out = ns(&ws, &["check"]).failure();
+    let out = ns(&ws, &["workspace", "check"]).failure();
     let stderr = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
     assert!(
         stderr.contains(&format!("src.py:2: `{START}` has no `{END}`")),
@@ -160,7 +160,7 @@ fn files_that_are_not_text_or_not_tracked_are_skipped() {
             .collect::<Vec<u8>>(),
     )]);
     std::fs::write(ws.join("untracked.txt"), marked("@end\n")).unwrap();
-    ns(&ws, &["check"]).success();
+    ns(&ws, &["workspace", "check"]).success();
 }
 
 #[test]
@@ -169,7 +169,7 @@ fn every_bad_file_is_reported_with_its_own_line() {
         ("a.rs", &marked("x\n// @end\n")),
         ("b.py", &marked("# @start\n# @start\n# @end\n")),
     ]);
-    let out = ns(&ws, &["check"]).failure();
+    let out = ns(&ws, &["workspace", "check"]).failure();
     let stderr = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
     assert!(
         stderr.contains(&format!("a.rs:2: `{END}` has no `{START}`")),
@@ -190,7 +190,7 @@ fn an_invalid_rubric_file_fails_naming_the_file() {
             b"---\nname: other\npass: 0.5\n---\nJudge.\n",
         ),
     ]);
-    let out = ns(&ws, &["check"]).failure();
+    let out = ns(&ws, &["workspace", "check"]).failure();
     let stderr = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
     assert!(
         stderr.contains("docs/agents/rubrics/bad.md: its `name` is other, not bad"),
@@ -208,7 +208,7 @@ fn an_invalid_rubric_file_fails_from_a_subdirectory_too() {
         ),
         ("sub/keep.txt", b"x\n"),
     ]);
-    let out = ns(&ws.join("sub"), &["check"]).failure();
+    let out = ns(&ws.join("sub"), &["workspace", "check"]).failure();
     let stderr = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
     assert!(
         stderr.contains("docs/agents/rubrics/bad.md: its `name` is other, not bad"),

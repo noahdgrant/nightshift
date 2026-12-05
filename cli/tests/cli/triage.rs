@@ -13,7 +13,7 @@ fn unit(number: u64, labels: &[&str], association: &str) -> String {
     )
 }
 
-/// Runs `ns triage 4` with `extra` arguments. The fake `gh` knows unit 4, which
+/// Runs `ns unit triage 4` with `extra` arguments. The fake `gh` knows unit 4, which
 /// needs triage, and the fake `claude` answers `reply`.
 fn triage(repo: &Repo, reply: &str, extra: &[&str]) -> assert_cmd::assert::Assert {
     triage_by(repo, reply, "OWNER", extra)
@@ -53,7 +53,7 @@ esac"#,
     );
     Command::cargo_bin("ns")
         .unwrap()
-        .args(["triage", "4"])
+        .args(["unit", "triage", "4"])
         .args(extra)
         .env(
             "PATH",
@@ -225,7 +225,7 @@ fn a_unit_whose_author_turns_out_not_to_be_on_the_team_is_not_triaged() {
     );
 }
 
-/// Runs `ns triage` with `extra` arguments against a fake `gh` that lists units 7 and 8 as
+/// Runs `ns unit triage` with `extra` arguments against a fake `gh` that lists units 7 and 8 as
 /// untriaged, 9 as ready and 6 as the one a stranger filed, and a fake `claude` that answers
 /// `reply` to every unit.
 fn triage_many(repo: &Repo, reply: &str, extra: &[&str]) -> assert_cmd::assert::Assert {
@@ -260,7 +260,7 @@ esac"#,
     );
     Command::cargo_bin("ns")
         .unwrap()
-        .arg("triage")
+        .args(["unit", "triage"])
         .args(extra)
         .env(
             "PATH",
@@ -334,7 +334,7 @@ fn all_and_a_count_exclude_each_other() {
     triage_many(&repo, "Text.\nROUTE: build", &["--all", "--max-units", "2"]).failure();
 }
 
-/// Runs `ns triage 4` against a fake `gh` where units 4, 3 and 5 are open and issue 6 is closed,
+/// Runs `ns unit triage 4` against a fake `gh` where units 4, 3 and 5 are open and issue 6 is closed,
 /// and a fake `claude` that answers `reply`. `list` and `post` are shell commands that stand for
 /// the forge's answer to listing the open units and to recording a blocker.
 fn triage_blocked(repo: &Repo, reply: &str, list: &str, post: &str) -> assert_cmd::assert::Assert {
@@ -363,7 +363,7 @@ esac"#,
     );
     Command::cargo_bin("ns")
         .unwrap()
-        .args(["triage", "4"])
+        .args(["unit", "triage", "4"])
         .env(
             "PATH",
             format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
@@ -533,7 +533,7 @@ fn triage_with_a_bad_model_table_names_the_key_and_runs_nothing() {
     assert!(!repo.path.parent().unwrap().join("bin/claude.args").exists());
 }
 
-/// The body of the comment `ns triage` posted on unit 4, from the fake `gh`'s log.
+/// The body of the comment `ns unit triage` posted on unit 4, from the fake `gh`'s log.
 fn comment(repo: &Repo) -> String {
     let log = gh_log(repo);
     let start = log
@@ -566,7 +566,7 @@ fn the_comment_says_it_came_from_ns_triage_and_which_version() {
     triage(&repo, "Unclear.\nLABELS: type:fix\nROUTE: info", &[]).success();
     let body = comment(&repo);
     assert!(
-        body.contains(&format!("`ns triage` {}", env!("CARGO_PKG_VERSION"))),
+        body.contains(&format!("`ns unit triage` {}", env!("CARGO_PKG_VERSION"))),
         "{body}"
     );
 }

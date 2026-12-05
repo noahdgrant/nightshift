@@ -32,7 +32,7 @@ fn gh_log(repo: &Repo) -> String {
 fn init_cmd(repo: &Repo, dir: &std::path::Path) -> Command {
     let bin = gh(repo);
     let mut cmd = Command::cargo_bin("ns").unwrap();
-    cmd.args(["init", "--check", "true"])
+    cmd.args(["repository", "init", "--check", "true"])
         .env(
             "PATH",
             format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
@@ -137,7 +137,10 @@ fn init_writes_the_skills_and_a_hook_that_keeps_them_current_in_a_session() {
     assert!(repo.path.join(".claude/skills/ns-build/SKILL.md").is_file());
     let hook = &settings(&repo)["hooks"]["SessionStart"][0]["hooks"][0];
     assert_eq!(hook["type"], "command");
-    assert!(hook["command"].as_str().unwrap().contains("ns sync"));
+    assert!(hook["command"]
+        .as_str()
+        .unwrap()
+        .contains("ns repository sync"));
 }
 
 #[test]
@@ -160,6 +163,32 @@ fn the_hook_is_added_once_and_the_rest_of_the_settings_stay() {
 }
 
 #[test]
+fn init_respells_the_sync_hook_an_older_ns_wrote_and_adds_no_second_one() {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.path.join(".claude")).unwrap();
+    std::fs::write(
+        repo.path.join(".claude/settings.json"),
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"command -v ns >/dev/null 2>&1 && ns sync >/dev/null || true"}]}]}}"#,
+    )
+    .unwrap();
+    assert_eq!(init_in(&repo)["hooks"][0]["written"], true);
+    assert_eq!(
+        settings(&repo)["hooks"]["SessionStart"][0],
+        serde_json::json!({ "hooks": [{
+            "type": "command",
+            "command": "command -v ns >/dev/null 2>&1 && ns repository sync >/dev/null || true"
+        }] })
+    );
+    assert_eq!(
+        settings(&repo)["hooks"]["SessionStart"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
 fn init_installs_the_hooks_that_hold_a_supervising_session_to_the_rules() {
     let repo = Repo::new();
     init_in(&repo);
@@ -174,8 +203,8 @@ fn init_installs_the_hooks_that_hold_a_supervising_session_to_the_rules() {
     assert_eq!(
         starts,
         [
-            "command -v ns >/dev/null 2>&1 && ns sync >/dev/null || true",
-            "command -v ns >/dev/null 2>&1 && ns hook session-start || true"
+            "command -v ns >/dev/null 2>&1 && ns repository sync >/dev/null || true",
+            "command -v ns >/dev/null 2>&1 && ns hook run session-start || true"
         ]
     );
     assert_eq!(
@@ -184,7 +213,7 @@ fn init_installs_the_hooks_that_hold_a_supervising_session_to_the_rules() {
             "matcher": "Bash",
             "hooks": [{
                 "type": "command",
-                "command": "command -v ns >/dev/null 2>&1 && ns hook pre-tool || true"
+                "command": "command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true"
             }]
         }])
     );
@@ -493,7 +522,7 @@ fn init_with_no_terminal_and_no_checks_command_fails_and_says_what_to_pass() {
     let bin = gh(&repo);
     let out = Command::cargo_bin("ns")
         .unwrap()
-        .arg("init")
+        .args(["repository", "init"])
         .env(
             "PATH",
             format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),

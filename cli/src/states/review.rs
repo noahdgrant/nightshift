@@ -412,11 +412,11 @@ pub fn open_findings_note(dir: &std::path::Path, unit: &str) -> Result<String> {
          counts them, so this unit stops here for a person to decide. These findings are open:\n\n\
          {body}\n\n\
          Decide with one of:\n\n\
-         - `ns run {unit} --decide accept`: ship the change as it is. Its change request is labeled \
+         - `ns unit run {unit} --decide accept`: ship the change as it is. Its change request is labeled \
          `{ACCEPTED}`.\n\
-         - `ns run {unit} --decide build --note \"<what to do>\"`: send it back to `build`, which is \
+         - `ns unit run {unit} --decide build --note \"<what to do>\"`: send it back to `build`, which is \
          told your note with the findings.\n\
-         - `ns run {unit} --decide close`: close the unit.\n",
+         - `ns unit run {unit} --decide close`: close the unit.\n",
         ACCEPTED = crate::labels::ACCEPTED_WITH_FINDINGS,
     ))
 }
@@ -771,7 +771,7 @@ const SINCE_RULES: &str = "# Changed since the last review\n\n\
     is. Do not raise again a finding the previous review marked Fixed or Withdrawn, unless this \
     diff undid the fix. An earlier finding still open stays open.";
 
-/// The prompt that has the harness review a change with one session. `ns eval review` builds the
+/// The prompt that has the harness review a change with one session. `ns eval run review` builds the
 /// same one.
 pub fn prompt(
     skill: &str,
@@ -1505,11 +1505,11 @@ mod tests {
              - `a.rs:3` wrong\n- Fix level: code\n\
              - Verification: confirmed (1 of 1 verifiers confirmed it): y\n\n\
              Decide with one of:\n\n\
-             - `ns run 7 --decide accept`: ship the change as it is. Its change request is labeled \
+             - `ns unit run 7 --decide accept`: ship the change as it is. Its change request is labeled \
              `accepted-with-findings`.\n\
-             - `ns run 7 --decide build --note \"<what to do>\"`: send it back to `build`, which is \
+             - `ns unit run 7 --decide build --note \"<what to do>\"`: send it back to `build`, which is \
              told your note with the findings.\n\
-             - `ns run 7 --decide close`: close the unit.\n"
+             - `ns unit run 7 --decide close`: close the unit.\n"
         );
     }
 

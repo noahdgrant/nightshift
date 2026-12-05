@@ -43,7 +43,7 @@ pub struct Move {
 }
 
 /// What a person decides for a unit whose review still found the work wanting after its last
-/// round. `ns run --decide` takes it, and the run log keeps it as a `decided` event.
+/// round. `ns unit run --decide` takes it, and the run log keeps it as a `decided` event.
 #[derive(Debug, PartialEq, Eq, Clone, Copy, clap::ValueEnum)]
 pub enum Decision {
     /// Ship the change as it is. Its change request is labeled `accepted-with-findings`.
@@ -113,7 +113,7 @@ impl Reason {
         }
     }
 
-    /// The word the run log and `ns status` use for the reason.
+    /// The word the run log and `ns unit list` use for the reason.
     pub fn name(self) -> &'static str {
         match self {
             Reason::Failed => "failed",
@@ -326,7 +326,7 @@ impl RunLog {
             .with_context(|| format!("the run log holds a bad decision: {last}"))
     }
 
-    /// Which attempt of its state `unit` is in, or was stuck in, as `ns run` counted it and logged
+    /// Which attempt of its state `unit` is in, or was stuck in, as `ns unit run` counted it and logged
     /// it on the last move: `to_attempt` for a unit that is not stuck, `attempt` for one that is.
     /// A move with neither is the first attempt. `None` for a unit that never moved, is done, or
     /// got stuck with no state.

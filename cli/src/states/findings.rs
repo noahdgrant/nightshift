@@ -1,4 +1,4 @@
-//! The findings in the evidence `verify` and `review` keep. `ns status` reads them back, and the
+//! The findings in the evidence `verify` and `review` keep. `ns unit list` reads them back, and the
 //! review state marks each finding with what its verifiers said and removes the ones they did not
 //! confirm from what the build and the next review are told. A verification's finding is a
 //! requirement section (`### R<n>`) that is FAIL, INCONCLUSIVE or AFTER MERGE; a review's is as

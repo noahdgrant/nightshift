@@ -27,81 +27,199 @@ mod workspace;
 use anyhow::Result;
 use clap::Subcommand;
 
+// The nouns. Each command is `ns <noun> <verb>`; a noun alone lists its verbs.
 #[derive(Subcommand)]
 pub enum Command {
-    /// Work through the repository's units unattended.
-    Auto(auto::Args),
-    /// Set how ns reaches the forge on this machine.
-    Config(config::Args),
-    /// Run the repository's checks on this workspace.
-    Check(check::Args),
-    /// Work out a spec for a vague unit with you, then plan it.
-    Define(define::Args),
-    /// Check that the repository and this machine are set up for ns.
-    Doctor(doctor::Args),
-    /// What the hooks that hold a supervising session to ns-supervise run.
-    Hook(hook::Args),
-    /// Show each rubric's pass rate per week, per ns version and per model of a unit's build state.
-    Grades(grades::Args),
-    /// File a unit for each cause that three graded units failed on.
-    Improve(improve::Args),
-    /// Show what a unit's harness sessions said and ran.
-    Log(log::Args),
-    /// Measure a skill on cases whose right answer is known. Makes real harness calls.
-    Eval(eval::Args),
-    /// Cut a unit into slices and make it ready for the agent.
-    Plan(plan::Args),
-    /// Pin the repository to this version of ns.
-    Init(init::Args),
-    /// Grade a unit whose change request a person merged, once.
-    Retro(retro::Args),
-    /// Move a unit through the states, printing each move.
-    Run(run::Args),
-    /// Start `ns auto` on a schedule, unattended.
-    Runner(runner::Args),
-    /// Show where each unit stands.
-    Status(status::Args),
-    /// Write the skills where the repository's harnesses find them.
-    Sync(sync::Args),
+    /// Take a unit from the forge to a merged change, and see where each unit stands.
+    #[command(subcommand, arg_required_else_help = true)]
+    Unit(Unit),
+    /// Create, remove and check a unit's workspace.
+    #[command(subcommand, arg_required_else_help = true)]
+    Workspace(Workspace),
+    /// Work through the repository's units unattended, now or each night.
+    #[command(subcommand, arg_required_else_help = true)]
+    Runner(Runner),
+    /// Set the repository up for ns, check it, and write the skills where its harnesses find them.
+    #[command(subcommand, arg_required_else_help = true)]
+    Repository(Repository),
     /// Change the version of ns the repository is pinned to.
-    Upgrade(upgrade::Args),
-    /// Manage the versions of ns installed on this machine.
-    #[command(name = "self")]
-    SelfManage(self_::Args),
-    /// Diagnose a bug nobody has reproduced and send the unit on.
-    Troubleshoot(troubleshoot::Args),
+    #[command(subcommand, arg_required_else_help = true)]
+    Pin(Pin),
+    /// Read the units' grades and file units for what they keep failing on.
+    #[command(subcommand, arg_required_else_help = true)]
+    Grade(Grade),
+    /// Measure a skill on cases whose right answer is known. Makes real harness calls.
+    #[command(subcommand, arg_required_else_help = true)]
+    Eval(Eval),
+    /// Replay past units on models to compare them. Makes real harness calls.
+    #[command(subcommand, arg_required_else_help = true)]
+    Replay(Replay),
+    /// What the hooks that hold a supervising session to ns-supervise run.
+    #[command(subcommand, arg_required_else_help = true)]
+    Hook(Hook),
+    /// Install the releases of ns this machine runs.
+    #[command(subcommand, arg_required_else_help = true)]
+    Release(Release),
+    /// Set how ns reaches the forge on this machine.
+    #[command(subcommand, arg_required_else_help = true)]
+    Forge(Forge),
+}
+
+#[derive(Subcommand)]
+pub enum Unit {
     /// Decide what a unit needs next and record it on the forge.
     Triage(triage::Args),
+    /// Work out a spec for a vague unit with you, then plan it.
+    Define(define::Args),
+    /// Cut a unit into slices and make it ready for the agent.
+    Plan(plan::Args),
+    /// Diagnose a bug nobody has reproduced and send the unit on.
+    Troubleshoot(troubleshoot::Args),
+    /// Move a unit through the states, printing each move.
+    Run(run::Args),
+    /// List the open units and where each stands. Changes nothing.
+    List(status::ListArgs),
+    /// Show one unit in full. Changes nothing.
+    Show(status::ShowArgs),
+    /// Show what a unit's harness sessions said and ran.
+    Log(log::Args),
     /// Block until a unit needs attention or the night ends, and print that move.
     Wait(wait::Args),
-    /// Create and remove a unit's workspace.
-    Workspace(workspace::Args),
+    /// Grade a unit whose change request a person merged, once.
+    Grade(retro::Args),
+}
+
+#[derive(Subcommand)]
+pub enum Workspace {
+    /// Create a unit's workspace, or print the one that exists.
+    New(workspace::NewArgs),
+    /// Remove a unit's workspace and keep its branch.
+    Remove(workspace::RemoveArgs),
+    /// Run the repository's checks on this workspace.
+    Check(check::Args),
+}
+
+#[derive(Subcommand)]
+pub enum Runner {
+    /// Work through the repository's units unattended, now.
+    Start(auto::Args),
+    /// Start `ns runner start` for this repository each night, from its `[runner]` times, and
+    /// keep a summary of each night.
+    Install,
+    /// Stop starting `ns runner start` for this repository and delete what `install` wrote.
+    Remove,
+}
+
+#[derive(Subcommand)]
+pub enum Repository {
+    /// Pin the repository to this version of ns and set it up.
+    Init(init::Args),
+    /// Check that the repository and this machine are set up for ns.
+    Check(doctor::Args),
+    /// Write the skills where the repository's harnesses find them.
+    Sync(sync::Args),
+}
+
+#[derive(Subcommand)]
+pub enum Pin {
+    /// Pin the repository to a version of ns.
+    Set(upgrade::Args),
+}
+
+#[derive(Subcommand)]
+pub enum Grade {
+    /// Show each rubric's pass rate per week, per ns version and per model of a unit's build
+    /// state.
+    List(grades::Args),
+    /// File a unit for each cause that three graded units failed on.
+    Improve(improve::Args),
+}
+
+#[derive(Subcommand)]
+pub enum Eval {
+    /// Run the review or verify skill on its cases and report whether it reaches the right
+    /// verdict each time. Every run is a real harness call and costs subscription time.
+    Run(eval::RunArgs),
+    /// Write the change a commit made, and the unit it was for, as a case in evals/review. Use
+    /// it after a defect got past review, so the change that carried it is a case.
+    Add(eval::AddArgs),
+    /// List merged units worth keeping as review cases. Changes nothing and starts no session.
+    Suggest(eval::SuggestArgs),
+}
+
+#[derive(Subcommand)]
+pub enum Replay {
+    /// Replay the cases in evals/replay on each model and show how many pass, against the tokens
+    /// they cost. Every replay is a build and a grading session and costs subscription time.
+    Run(eval::ReplayArgs),
+    /// Keep a past unit as a case in evals/replay: its text and the commit its change request was
+    /// made on.
+    Add(eval::AddReplayArgs),
+}
+
+#[derive(Subcommand)]
+pub enum Hook {
+    /// Run what a hook runs on a session's event.
+    Run(hook::Args),
+}
+
+#[derive(Subcommand)]
+pub enum Release {
+    /// Download a version of ns from its release, so a repository pinned to it can run.
+    Install(self_::Args),
+}
+
+#[derive(Subcommand)]
+pub enum Forge {
+    /// Name the account whose login ns uses for the forge. A `GH_TOKEN` already set wins.
+    Set(config::Args),
 }
 
 pub fn run(command: Command) -> Result<()> {
     match command {
-        Command::Auto(args) => auto::run(args),
-        Command::Check(args) => check::run(args),
-        Command::Config(args) => config::run(args),
-        Command::Define(args) => define::run(args),
-        Command::Doctor(args) => doctor::run(args),
-        Command::Eval(args) => eval::run(args),
-        Command::Grades(args) => grades::run(args),
-        Command::Hook(args) => hook::run(args),
-        Command::Improve(args) => improve::run(args),
-        Command::Init(args) => init::run(args),
-        Command::Log(args) => log::run(args),
-        Command::Plan(args) => plan::run(args),
-        Command::Retro(args) => retro::run(args),
-        Command::Run(args) => run::run(args),
-        Command::Runner(args) => runner::run(args),
-        Command::Status(args) => status::run(args),
-        Command::Sync(args) => sync::run(args),
-        Command::Upgrade(args) => upgrade::run(args),
-        Command::SelfManage(args) => self_::run(args),
-        Command::Triage(args) => triage::run(args),
-        Command::Troubleshoot(args) => troubleshoot::run(args),
-        Command::Wait(args) => wait::run(args),
-        Command::Workspace(args) => workspace::run(args),
+        Command::Unit(verb) => match verb {
+            Unit::Triage(args) => triage::run(args),
+            Unit::Define(args) => define::run(args),
+            Unit::Plan(args) => plan::run(args),
+            Unit::Troubleshoot(args) => troubleshoot::run(args),
+            Unit::Run(args) => run::run(args),
+            Unit::List(args) => status::run(args.into()),
+            Unit::Show(args) => status::run(args.into()),
+            Unit::Log(args) => log::run(args),
+            Unit::Wait(args) => wait::run(args),
+            Unit::Grade(args) => retro::run(args),
+        },
+        Command::Workspace(verb) => match verb {
+            Workspace::New(args) => workspace::new(args),
+            Workspace::Remove(args) => workspace::remove(args),
+            Workspace::Check(args) => check::run(args),
+        },
+        Command::Runner(verb) => match verb {
+            Runner::Start(args) => auto::run(args),
+            Runner::Install => runner::run(runner::Action::Install),
+            Runner::Remove => runner::run(runner::Action::Remove),
+        },
+        Command::Repository(verb) => match verb {
+            Repository::Init(args) => init::run(args),
+            Repository::Check(args) => doctor::run(args),
+            Repository::Sync(args) => sync::run(args),
+        },
+        Command::Pin(Pin::Set(args)) => upgrade::run(args),
+        Command::Grade(verb) => match verb {
+            Grade::List(args) => grades::run(args),
+            Grade::Improve(args) => improve::run(args),
+        },
+        Command::Eval(verb) => match verb {
+            Eval::Run(args) => eval::run(args),
+            Eval::Add(args) => eval::add(args),
+            Eval::Suggest(args) => eval::suggest(args),
+        },
+        Command::Replay(verb) => match verb {
+            Replay::Run(args) => eval::replay_run(args),
+            Replay::Add(args) => eval::replay_add(args),
+        },
+        Command::Hook(Hook::Run(args)) => hook::run(args),
+        Command::Release(Release::Install(args)) => self_::run(args),
+        Command::Forge(Forge::Set(args)) => config::run(args),
     }
 }

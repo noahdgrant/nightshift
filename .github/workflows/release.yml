@@ -72,7 +72,9 @@ jobs:
 
   # The repository pins the last release (docs/VERSIONING.md). The PR is pushed with
   # RELEASE_PLEASE_TOKEN because a push with the default token starts no workflow, and the PR needs
-  # its required checks. Its branch name is what the "Closes a unit" check skips it by.
+  # its required checks. Its branch name is what the "Closes a unit" check skips it by. The pin is
+  # moved by the released `ns pin set`, not by editing the file, so the hooks in
+  # .claude/settings.json are respelled for that version in the same commit.
   pin:
     name: Pin the repository to the release
     needs: [release-please, build]
@@ -86,21 +88,28 @@ jobs:
       - name: Open the PR and set it to merge
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          TAG: ${{ needs.release-please.outputs.tag }}
           VERSION: ${{ needs.release-please.outputs.version }}
         run: |
           branch="ns-pin--v$VERSION"
-          sed -i "s/^version = \".*\"$/version = \"$VERSION\"/" .nightshift/nightshift.toml
-          if git diff --quiet; then
+          if grep -qx "version = \"$VERSION\"" .nightshift/nightshift.toml; then
             echo "Already pinned to $VERSION."
             exit 0
           fi
+          name="ns-$VERSION-x86_64-unknown-linux-gnu"
+          dir="$RUNNER_TEMP/ns"
+          mkdir -p "$dir"
+          gh release download "$TAG" --dir "$dir" --pattern "$name.tar.gz" --pattern "$name.tar.gz.sha256"
+          (cd "$dir" && sha256sum -c "$name.tar.gz.sha256" && tar -xzf "$name.tar.gz")
+          "$dir/$name/ns" pin set "$VERSION"
           grep -qx "version = \"$VERSION\"" .nightshift/nightshift.toml
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
-          git commit -am "chore(repo): pin the repository to ns $VERSION"
+          git add .nightshift/nightshift.toml .claude/settings.json
+          git commit -m "chore(repo): pin the repository to ns $VERSION"
           git push --force origin "$branch"
           gh pr create --base main --head "$branch" \
             --title "chore(repo): pin the repository to ns $VERSION" \
-            --body "Pins the repository to ns $VERSION, the release this workflow just made. Install it with \`ns self install $VERSION\`."
+            --body "Pins the repository to ns $VERSION, the release this workflow just made. Install it with \`ns release install $VERSION\`."
           gh pr merge "$branch" --auto --squash

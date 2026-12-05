@@ -82,7 +82,7 @@ pub fn usage_limit_wait<T>(
             return Err(error);
         };
         if until.is_some_and(|deadline| at > deadline) {
-            return Err(error.context("that is after the time `ns auto` stops"));
+            return Err(error.context("that is after the time `ns runner start` stops"));
         }
         eprintln!(
             "ns: usage limit reached; waiting until {}",
@@ -102,6 +102,11 @@ pub trait Harness {
     /// Makes the harness run `command` whenever a session starts in the repository at `root`, by
     /// a file meant to be committed. Does nothing when it already does. Returns whether it wrote.
     fn session_start_hook_install(&self, root: &Path, command: &str) -> Result<bool>;
+
+    /// Replaces, where it stands, each hook of the repository at `root` that runs `old` when a
+    /// session starts with one that runs `new`, in the file
+    /// [`Harness::session_start_hook_install`] writes. Returns whether it wrote.
+    fn session_start_hook_replace(&self, root: &Path, old: &str, new: &str) -> Result<bool>;
 
     /// Makes the hooks of the repository at `root` whose command contains `owned` be `hooks`
     /// exactly, by the file meant to be committed that [`Harness::session_start_hook_install`]
@@ -424,7 +429,7 @@ mod tests {
         let (result, calls, slept) = waited(Some(at(12)), Some(at(13)), 1);
         let error = result.unwrap_err();
         assert!(usage_limit_of(&error).is_some());
-        assert!(format!("{error:#}").contains("after the time `ns auto` stops"));
+        assert!(format!("{error:#}").contains("after the time `ns runner start` stops"));
         assert_eq!(calls, 1);
         assert!(slept.is_empty());
         assert!(waited(Some(at(13)), Some(at(13)), 1).0.is_ok());

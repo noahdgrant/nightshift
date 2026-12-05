@@ -47,7 +47,7 @@ pub struct Args {
 
 /// Triages every unit nobody has triaged, then runs the ready units one at a time, each
 /// unattended, until none is left or `--max-units` have been run. A unit that is stuck or goes
-/// wrong is marked stuck by `ns run`, and the next unit goes on, unless too many in a row went
+/// wrong is marked stuck by `ns unit run`, and the next unit goes on, unless too many in a row went
 /// wrong.
 pub fn run(args: Args) -> Result<()> {
     // Read first so a bad value stops `ns` before it runs anything.
@@ -163,7 +163,7 @@ fn stopped_find(
     ran.as_ref().err().map(|e| format!("{e:#}"))
 }
 
-/// The line `ns auto` prints after a unit: how it ended and the night's running total, to which
+/// The line `ns runner start` prints after a unit: how it ended and the night's running total, to which
 /// `tokens`, the unit's own, is added first. A unit whose sessions are all unreadable adds nothing
 /// to the kinds.
 fn unit_line(
@@ -394,7 +394,7 @@ fn night_run(
 }
 
 /// The units whose run is done and whose change request a person merged since, while their
-/// workspace is still there to grade them from. Running one, as `ns run <unit>` would, grades it,
+/// workspace is still there to grade them from. Running one, as `ns unit run <unit>` would, grades it,
 /// unless it has grades, and cleans it up. A unit the forge or the disk cannot tell about is said
 /// on stderr and left for another night, and the next is looked at.
 fn merged_since_find(log: &RunLog, forge: &dyn Forge, root: &Path) -> Result<Vec<u64>> {
@@ -434,13 +434,13 @@ fn merged_since(forge: &dyn Forge, root: &Path, unit: &str) -> Result<bool> {
         .is_some_and(|cr| cr.state == ChangeState::Merged))
 }
 
-/// The lock that keeps two `ns auto` out of one repository. It fails at once, naming itself, when
+/// The lock that keeps two `ns runner start` out of one repository. It fails at once, naming itself, when
 /// another holds it; the operating system lets go of it when its holder dies.
 fn night_lock(state_dir: &Path) -> Result<lock::Lock> {
     lock::lock_take(
         state_dir,
         "auto.lock",
-        "another ns auto is running in this repository",
+        "another ns runner start is running in this repository",
     )
 }
 
@@ -913,7 +913,7 @@ mod tests {
         let err = night_lock(tmp.path()).err().unwrap();
         assert_eq!(
             err.to_string(),
-            "another ns auto is running in this repository"
+            "another ns runner start is running in this repository"
         );
         drop(first);
         night_lock(tmp.path()).unwrap();
@@ -979,7 +979,7 @@ mod tests {
     fn a_night_with_no_unit_still_writes_its_summary() {
         assert_eq!(
             night_text(&Ready::default(), Vec::new(), None),
-            "# ns auto, night of 2026-03-10\n\nNo unit was ready to run.\n"
+            "# ns runner, night of 2026-03-10\n\nNo unit was ready to run.\n"
         );
     }
 

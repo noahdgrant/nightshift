@@ -198,7 +198,7 @@ fn checks_note() -> Result<String> {
 }
 
 /// What `build` is given for a unit with this `title` and `body`, started on `base`, as a first
-/// attempt: no earlier findings. `ns eval replay` builds with it in a workspace of its own.
+/// attempt: no earlier findings. `ns replay run` builds with it in a workspace of its own.
 pub(crate) fn replay_prompt(dir: &Path, title: &str, body: &str, base: &str) -> Result<String> {
     let unit = Unit {
         number: 0,
@@ -213,7 +213,7 @@ pub(crate) fn replay_prompt(dir: &Path, title: &str, body: &str, base: &str) -> 
 }
 
 /// The skill text and the checks note every build prompt starts from, for `run` and for
-/// `replay_prompt` alike, so a replay sends what `ns run` sends. The skill ends in the coding
+/// `replay_prompt` alike, so a replay sends what `ns unit run` sends. The skill ends in the coding
 /// standards `root` holds, the text the review judges by.
 fn prompt_inputs(dir: &Path, root: &Path) -> Result<(String, Option<String>)> {
     // The build tells the harness to follow the test-driven loop, so the loop goes with it.

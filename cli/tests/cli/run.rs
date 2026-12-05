@@ -448,10 +448,18 @@ pub fn run(repo: &Repo, path: &str) -> assert_cmd::assert::Assert {
     run_with(repo, path, &[])
 }
 
-/// Runs `ns run 5` with `extra` arguments, two attempts a state unless `extra` says otherwise. It
+/// Runs `ns unit run 5` with `extra` arguments, two attempts a state unless `extra` says otherwise. It
 /// looks at the checks without waiting between looks.
 pub fn run_with(repo: &Repo, path: &str, extra: &[&str]) -> assert_cmd::assert::Assert {
-    let mut args = vec!["run", "5", "--gates", "auto", "--ci-poll-seconds", "0"];
+    let mut args = vec![
+        "unit",
+        "run",
+        "5",
+        "--gates",
+        "auto",
+        "--ci-poll-seconds",
+        "0",
+    ];
     if !extra.contains(&"--max-attempts") {
         args.extend(["--max-attempts", "2"]);
     }
@@ -459,16 +467,24 @@ pub fn run_with(repo: &Repo, path: &str, extra: &[&str]) -> assert_cmd::assert::
     run_args(repo, path, &args)
 }
 
-/// Runs `ns run 5` as it is by default, with no option for the attempts.
+/// Runs `ns unit run 5` as it is by default, with no option for the attempts.
 fn run_unset(repo: &Repo, path: &str) -> assert_cmd::assert::Assert {
     run_args(
         repo,
         path,
-        &["run", "5", "--gates", "auto", "--ci-poll-seconds", "0"],
+        &[
+            "unit",
+            "run",
+            "5",
+            "--gates",
+            "auto",
+            "--ci-poll-seconds",
+            "0",
+        ],
     )
 }
 
-/// How many times verify ran, as `ns run` left it in the log.
+/// How many times verify ran, as `ns unit run` left it in the log.
 fn verify_runs(repo: &Repo) -> usize {
     run_log(repo)
         .iter()
@@ -578,7 +594,7 @@ fn log_still_shows_a_transcript_that_a_run_kept() {
     run_unset(&repo, &tools(&repo, &Fakes::passing())).success();
     let out = Command::cargo_bin("ns")
         .unwrap()
-        .args(["log", "5", "--state", "build", "--last"])
+        .args(["unit", "log", "5", "--state", "build", "--last"])
         .current_dir(&repo.path)
         .assert()
         .success();
@@ -825,7 +841,15 @@ fn a_reader_that_goes_away_mid_session_does_not_stop_the_session_or_its_log() {
     let path = tools(&repo, &Fakes::passing());
     gate_on_heartbeat(&repo);
     let mut child = Std::new(assert_cmd::cargo::cargo_bin("ns"))
-        .args(["run", "5", "--gates", "auto", "--ci-poll-seconds", "0"])
+        .args([
+            "unit",
+            "run",
+            "5",
+            "--gates",
+            "auto",
+            "--ci-poll-seconds",
+            "0",
+        ])
         .args(["--max-attempts", "2", "--heartbeat-seconds", "1"])
         .env("PATH", path)
         .env("GIT_AUTHOR_NAME", "t")
@@ -1876,10 +1900,10 @@ fn a_review_that_fails_its_last_round_stops_the_unit_and_comments_the_open_findi
         ),
         "{gh}"
     );
-    assert!(comment.contains("`ns run 5 --decide accept`"), "{gh}");
+    assert!(comment.contains("`ns unit run 5 --decide accept`"), "{gh}");
 }
 
-/// The moves of `ns run` that stopped in a state, or went back, as `from>to reason`.
+/// The moves of `ns unit run` that stopped in a state, or went back, as `from>to reason`.
 fn stops(repo: &Repo) -> Vec<String> {
     run_log(repo)
         .iter()
@@ -3009,21 +3033,29 @@ fn run_log_all(repo: &Repo) -> Vec<serde_json::Value> {
 fn gates_stop_the_unit_before_each_state_and_running_again_goes_on() {
     let repo = Repo::new();
     let path = tools(&repo, &Fakes::passing());
-    let first = run_args(&repo, &path, &["run", "5", "--ci-poll-seconds", "0"])
-        .success()
-        .get_output()
-        .stdout
-        .clone();
+    let first = run_args(
+        &repo,
+        &path,
+        &["unit", "run", "5", "--ci-poll-seconds", "0"],
+    )
+    .success()
+    .get_output()
+    .stdout
+    .clone();
     let first = lines(&first);
     assert_eq!(first.last().unwrap()["waiting"], "build");
     assert!(!repo.workspace("5").join(".ns/5/build.md").exists());
     let mut runs = 1;
     loop {
-        let out = run_args(&repo, &path, &["run", "5", "--ci-poll-seconds", "0"])
-            .success()
-            .get_output()
-            .stdout
-            .clone();
+        let out = run_args(
+            &repo,
+            &path,
+            &["unit", "run", "5", "--ci-poll-seconds", "0"],
+        )
+        .success()
+        .get_output()
+        .stdout
+        .clone();
         runs += 1;
         let last = lines(&out).last().unwrap().clone();
         if last.get("waiting").is_none() {
@@ -3484,7 +3516,7 @@ fn cleaning_up_a_finished_unit_again_changes_nothing() {
 }
 
 fn retro(repo: &Repo, path: &str) -> assert_cmd::assert::Assert {
-    run_args(repo, path, &["retro", "5"])
+    run_args(repo, path, &["unit", "grade", "5"])
 }
 
 #[test]
@@ -3504,7 +3536,7 @@ fn retro_grades_a_finished_unit_whose_change_request_a_person_merged_once() {
         lines(&out),
         [serde_json::json!({"unit": 5, "retrospective": "already_graded"})]
     );
-    // `ns run` finds the grades there and only cleans up.
+    // `ns unit run` finds the grades there and only cleans up.
     run(&repo, &path).success();
     assert_eq!(bin_file(&repo, "claude.calls"), calls);
     assert_eq!(grades(&repo).len(), 4);
@@ -3530,7 +3562,7 @@ fn retro_model_option_beats_the_retrospective_setting() {
     let repo = Repo::new();
     let path = finished_then(&repo, "merged");
     manifest_append(&repo, "[retrospective]\nmodel = \"haiku\"\n");
-    run_args(&repo, &path, &["retro", "5", "--model", "opus"]).success();
+    run_args(&repo, &path, &["unit", "grade", "5", "--model", "opus"]).success();
     assert_eq!(grades(&repo).len(), 4);
     assert!(grades(&repo).iter().all(|g| g["model"] == "opus"));
     let calls = bin_file(&repo, "claude.calls");
@@ -3544,11 +3576,15 @@ fn retro_heartbeat_seconds_prints_heartbeats() {
     let repo = Repo::new();
     let path = finished_then(&repo, "merged");
     gate_on_heartbeat(&repo);
-    let out = run_args(&repo, &path, &["retro", "5", "--heartbeat-seconds", "1"])
-        .success()
-        .get_output()
-        .stdout
-        .clone();
+    let out = run_args(
+        &repo,
+        &path,
+        &["unit", "grade", "5", "--heartbeat-seconds", "1"],
+    )
+    .success()
+    .get_output()
+    .stdout
+    .clone();
     let beats = heartbeats_of(&out);
     assert!(!beats.is_empty(), "{:?}", lines(&out));
     assert_eq!(beats[0]["heartbeat"], "retrospective");
@@ -3566,7 +3602,7 @@ fn retro_harness_timeout_skips_a_session_that_hangs() {
     let out = run_args(
         &repo,
         &path,
-        &["retro", "5", "--harness-timeout-seconds", "1"],
+        &["unit", "grade", "5", "--harness-timeout-seconds", "1"],
     )
     .success()
     .get_output()
@@ -3587,9 +3623,9 @@ fn retro_harness_timeout_skips_a_session_that_hangs() {
     );
 }
 
-/// The `cycle` lines of `ns grades --json`, one for each week with a merged unit.
+/// The `cycle` lines of `ns grade list --json`, one for each week with a merged unit.
 fn merged_weeks(repo: &Repo, path: &str) -> Vec<serde_json::Value> {
-    let out = run_args(repo, path, &["grades", "--json", "--weeks", "520"])
+    let out = run_args(repo, path, &["grade", "list", "--json", "--weeks", "520"])
         .success()
         .get_output()
         .stdout
@@ -4273,7 +4309,12 @@ fn a_stuck_unit_is_left_for_a_human() {
 fn a_unit_waiting_at_a_gate_is_left_for_a_human() {
     let repo = Repo::new();
     let path = tools(&repo, &Fakes::passing());
-    run_args(&repo, &path, &["run", "5", "--ci-poll-seconds", "0"]).success();
+    run_args(
+        &repo,
+        &path,
+        &["unit", "run", "5", "--ci-poll-seconds", "0"],
+    )
+    .success();
     assert_eq!(last_label_edit(&repo), TO_WAITING);
 }
 
@@ -4299,7 +4340,7 @@ fn a_human_resuming_a_unit_marks_it_in_progress_again() {
     );
 }
 
-/// Holds the lock `ns run` takes for unit 5, as another `ns run` of it would.
+/// Holds the lock `ns unit run` takes for unit 5, as another `ns unit run` of it would.
 fn unit_lock_held(repo: &Repo, unit: &str) -> std::fs::File {
     let path = repo.path.join(format!(".git/ns/unit-{unit}.lock"));
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -4738,7 +4779,12 @@ fn ignoring_blockers_runs_a_blocked_unit() {
 fn a_unit_that_has_begun_is_not_refused_when_a_blocker_appears() {
     let repo = Repo::new();
     let path = tools(&repo, &Fakes::passing());
-    run_args(&repo, &path, &["run", "5", "--ci-poll-seconds", "0"]).success();
+    run_args(
+        &repo,
+        &path,
+        &["unit", "run", "5", "--ci-poll-seconds", "0"],
+    )
+    .success();
     assert!(!run_log(&repo).is_empty());
     let blocked = Fakes {
         blocked_by: Some(OPEN_BLOCKER),
@@ -4747,7 +4793,7 @@ fn a_unit_that_has_begun_is_not_refused_when_a_blocker_appears() {
     let out = run_args(
         &repo,
         &tools(&repo, &blocked),
-        &["run", "5", "--ci-poll-seconds", "0"],
+        &["unit", "run", "5", "--ci-poll-seconds", "0"],
     )
     .success();
     assert!(!String::from_utf8_lossy(&out.get_output().stdout).contains("blocked_by"));
@@ -4773,12 +4819,22 @@ fn a_unit_with_a_workspace_but_no_run_log_is_not_refused() {
 fn a_fresh_start_of_a_blocked_unit_is_refused() {
     let repo = Repo::new();
     let path = tools(&repo, &Fakes::passing());
-    run_args(&repo, &path, &["run", "5", "--ci-poll-seconds", "0"]).success();
+    run_args(
+        &repo,
+        &path,
+        &["unit", "run", "5", "--ci-poll-seconds", "0"],
+    )
+    .success();
     let blocked = Fakes {
         blocked_by: Some(OPEN_BLOCKER),
         ..Fakes::passing()
     };
-    let out = run_args(&repo, &tools(&repo, &blocked), &["run", "5", "--fresh"]).failure();
+    let out = run_args(
+        &repo,
+        &tools(&repo, &blocked),
+        &["unit", "run", "5", "--fresh"],
+    )
+    .failure();
     assert!(String::from_utf8_lossy(&out.get_output().stdout).contains(r#""blocked_by":[3]"#));
 }
 
@@ -5434,7 +5490,7 @@ fn log_shows_the_model_each_session_used() {
     run(&repo, &tools(&repo, &Fakes::passing())).success();
     let out = Command::cargo_bin("ns")
         .unwrap()
-        .args(["log", "5"])
+        .args(["unit", "log", "5"])
         .current_dir(&repo.path)
         .assert()
         .success();
@@ -6248,7 +6304,7 @@ fn a_done_unit_whose_open_change_request_has_lost_its_workspace_is_reported() {
     assert!(String::from_utf8_lossy(&err).contains("workspace of unit 5 is gone"));
 }
 
-/// Runs `ns run 5 --merge` for a unit whose change may merge.
+/// Runs `ns unit run 5 --merge` for a unit whose change may merge.
 fn run_merged(repo: &Repo, fakes: &Fakes, extra: &[&str]) -> assert_cmd::assert::Assert {
     manifest_append(repo, "[merge]\nhuman_review = [\".github/**\"]\n");
     let mut args = vec!["--merge"];
@@ -6682,14 +6738,14 @@ fn ns_log_shows_the_retrospectives_session() {
     let out = Command::cargo_bin("ns")
         .unwrap()
         .current_dir(&repo.path)
-        .args(["log", "5", "--state", "retrospective"])
+        .args(["unit", "log", "5", "--state", "retrospective"])
         .assert()
         .success();
     let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
     assert!(text.starts_with("== retrospective 1 ("), "{text}");
 }
 
-/// Every event `ns run` printed, parsed.
+/// Every event `ns unit run` printed, parsed.
 fn events(out: Vec<u8>) -> Vec<serde_json::Value> {
     String::from_utf8(out)
         .unwrap()
@@ -6798,13 +6854,27 @@ fn the_move_out_of_review_names_each_session_and_its_verdict() {
 fn the_waiting_event_at_a_gate_repeats_the_facts_of_the_move_before_it() {
     let repo = Repo::new();
     let path = tools(&repo, &Fakes::passing());
-    run_args(&repo, &path, &["run", "5", "--ci-poll-seconds", "0"]).success();
-    run_args(&repo, &path, &["run", "5", "--ci-poll-seconds", "0"]).success();
-    let out = run_args(&repo, &path, &["run", "5", "--ci-poll-seconds", "0"])
-        .success()
-        .get_output()
-        .stdout
-        .clone();
+    run_args(
+        &repo,
+        &path,
+        &["unit", "run", "5", "--ci-poll-seconds", "0"],
+    )
+    .success();
+    run_args(
+        &repo,
+        &path,
+        &["unit", "run", "5", "--ci-poll-seconds", "0"],
+    )
+    .success();
+    let out = run_args(
+        &repo,
+        &path,
+        &["unit", "run", "5", "--ci-poll-seconds", "0"],
+    )
+    .success()
+    .get_output()
+    .stdout
+    .clone();
     let events = events(out);
     let verify = move_out_of(&events, "verify");
     let waiting = events.iter().find(|e| e.get("waiting").is_some()).unwrap();

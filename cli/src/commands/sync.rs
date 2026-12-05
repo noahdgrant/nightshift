@@ -28,6 +28,7 @@ pub fn run(_args: Args) -> Result<()> {
     let installed = if in_session {
         Vec::new()
     } else {
+        sync::hook_respell(&top, &pin.harness, env!("CARGO_PKG_VERSION"))?;
         supervise::install(&top, &pin.harness)?
     };
     let completed = if in_session || !manifest::file_find(&top).is_file() {

@@ -35,7 +35,15 @@ fn run_with_config(
     config: &std::path::Path,
     extra: &[&str],
 ) -> assert_cmd::assert::Assert {
-    let mut args = vec!["run", "5", "--ci-poll-seconds", "0", "--max-attempts", "2"];
+    let mut args = vec![
+        "unit",
+        "run",
+        "5",
+        "--ci-poll-seconds",
+        "0",
+        "--max-attempts",
+        "2",
+    ];
     args.extend(extra);
     Command::cargo_bin("ns")
         .unwrap()

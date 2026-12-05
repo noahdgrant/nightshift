@@ -14,7 +14,9 @@ pub struct Args {
 
 /// Changes the version the repository is pinned to. The skills are written only for this `ns`'s
 /// own version, with the hooks for a session that supervises `ns`, so the pin's commit carries
-/// them; for another, the `ns` of that version writes them when it next runs `ns sync`. For this
+/// them; for another, the `ns` of that version writes them when it next runs `ns repository sync`,
+/// and the hooks already there are respelled the way that version runs them, so they still reach
+/// it, the sync hook among them. For this
 /// `ns`'s own version it also adds the settings the file lacks, removes those `ns` no longer reads,
 /// and lists each default that changed since the old pin with the file's value, which it leaves.
 pub fn run(args: Args) -> Result<()> {
@@ -27,10 +29,13 @@ pub fn run(args: Args) -> Result<()> {
     let synced = version == own;
     let mut completed = settings::Completed::default();
     let mut changed: Vec<settings::Changed> = Vec::new();
+    sync::hook_respell(&root, &pin.harness, &version)?;
     if synced {
         sync::run(&root, &pin.harness)?;
         supervise::install(&root, &pin.harness)?;
         (completed, changed) = report(&root, old.as_deref(), own, settings::DEFAULT_CHANGES)?;
+    } else {
+        supervise::respell(&root, &pin.harness, &version)?;
     }
     println!(
         "{}",

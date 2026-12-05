@@ -93,7 +93,7 @@ fn improve(repo: &Repo, extra: &[&str]) -> Assert {
     let bin = bin(repo);
     Command::cargo_bin("ns")
         .unwrap()
-        .arg("improve")
+        .args(["grade", "improve"])
         .args(extra)
         .env(
             "PATH",

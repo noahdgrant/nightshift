@@ -32,22 +32,56 @@ enum ReviewHold {
 }
 
 #[derive(ClapArgs)]
-pub struct Args {
-    /// The unit to describe in full. Without one, every open unit is listed.
-    pub unit: Option<u64>,
-    /// With a unit, also give the text of its findings.
-    #[arg(long, requires = "unit")]
-    pub findings: bool,
+pub struct ListArgs {
     /// List only the units a person must act on, each with what to do and where: a change
     /// request to merge, a stuck unit to read, a gate to pass, or a decision on the unit.
-    #[arg(long, conflicts_with = "unit")]
-    pub attention: bool,
+    #[arg(long)]
+    attention: bool,
     /// With `--attention`, print one JSON line for each unit instead of text.
-    #[arg(long, requires = "attention", conflicts_with = "unit")]
-    pub json: bool,
+    #[arg(long, requires = "attention")]
+    json: bool,
 }
 
-/// Prints every open unit, in the order `ns auto` takes them, with its status, where the run log
+#[derive(ClapArgs)]
+pub struct ShowArgs {
+    /// The unit to describe in full: its number on the forge.
+    unit: u64,
+    /// Also give the text of its findings.
+    #[arg(long)]
+    findings: bool,
+}
+
+/// What `ns unit list` and `ns unit show` ask for: one unit in full, or the list.
+pub struct Args {
+    unit: Option<u64>,
+    findings: bool,
+    attention: bool,
+    json: bool,
+}
+
+impl From<ListArgs> for Args {
+    fn from(list: ListArgs) -> Args {
+        Args {
+            unit: None,
+            findings: false,
+            attention: list.attention,
+            json: list.json,
+        }
+    }
+}
+
+impl From<ShowArgs> for Args {
+    fn from(show: ShowArgs) -> Args {
+        Args {
+            unit: Some(show.unit),
+            findings: show.findings,
+            attention: false,
+            json: false,
+        }
+    }
+}
+
+/// Prints every open unit, in the order `ns runner start` takes them, with its status, where the run log
 /// says it stands, and its change request, and for an open one whether it is `current` with the
 /// base branch or `behind` it, which only the unit's workspace can say. Given a unit, prints that
 /// one in full instead: see `unit_detail`. Changes nothing.
@@ -106,7 +140,7 @@ pub fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
-/// Every open unit of the repository at `root`, in the order `ns auto` takes them, as `ns status`
+/// Every open unit of the repository at `root`, in the order `ns runner start` takes them, as `ns unit list`
 /// lists it.
 pub(crate) fn units_list(root: &std::path::Path) -> Result<Vec<Value>> {
     let vcs = vcs::get();
@@ -238,7 +272,7 @@ fn attention_find(
         return Ok(Some(item(
             "decide",
             "define what to build with the agent",
-            &format!("ns define {n}"),
+            &format!("ns unit define {n}"),
         )));
     }
     if has(status::STUCK) {
@@ -246,7 +280,7 @@ fn attention_find(
             return Ok(Some(item(
                 "stuck",
                 "read why it got stuck",
-                &format!("ns status {n}"),
+                &format!("ns unit show {n}"),
             )));
         };
         let reason = stopped.reason.map(|r| r.name());
@@ -260,7 +294,7 @@ fn attention_find(
         let mut found = item(
             "stuck",
             &format!("read why it got stuck{why}"),
-            &format!("ns status {n}"),
+            &format!("ns unit show {n}"),
         );
         found["stopped"] = json!({ "reason": reason, "state": state });
         return Ok(Some(found));
@@ -307,7 +341,7 @@ fn attention_find(
             let mut found = item(
                 "gate",
                 &format!("read the artifacts, then run {next}"),
-                &format!("ns run {n}"),
+                &format!("ns unit run {n}"),
             );
             found["waiting"] = next.to_string().into();
             found

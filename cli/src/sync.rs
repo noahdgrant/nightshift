@@ -92,7 +92,38 @@ fn pair_create(agents: &Path, claude: &Path) -> Result<()> {
 }
 
 /// What a harness runs when a session starts. A machine without `ns` goes on without it.
-pub const HOOK: &str = "command -v ns >/dev/null 2>&1 && ns sync >/dev/null || true";
+pub const HOOK: &str = "command -v ns >/dev/null 2>&1 && ns repository sync >/dev/null || true";
+
+/// [`HOOK`] as the versions before `ns <noun> <verb>` wrote it.
+const HOOK_OLD: &str = "command -v ns >/dev/null 2>&1 && ns sync >/dev/null || true";
+
+/// Makes each of `kinds` at `root` run [`HOOK`] when a session starts, in place of a [`HOOK_OLD`]
+/// an earlier `ns` wrote. Returns, for each, whether it wrote.
+pub fn hook_install(root: &Path, kinds: &[Kind]) -> Result<Vec<bool>> {
+    kinds
+        .iter()
+        .map(|kind| {
+            let harness = harness::of(*kind);
+            let respelled = harness.session_start_hook_replace(root, HOOK_OLD, HOOK)?;
+            Ok(harness.session_start_hook_install(root, HOOK)? || respelled)
+        })
+        .collect()
+}
+
+/// Rewrites the hook for each of `kinds` at `root`, where it stands, to the spelling the `ns` of
+/// `version` runs: [`HOOK_OLD`] for a version before `ns <noun> <verb>`, [`HOOK`] for any other.
+/// Settings that hold no such hook are left as they are.
+pub fn hook_respell(root: &Path, kinds: &[Kind], version: &str) -> Result<()> {
+    let (from, to) = if crate::dispatch::spelled_old(version) {
+        (HOOK, HOOK_OLD)
+    } else {
+        (HOOK_OLD, HOOK)
+    };
+    for kind in kinds {
+        harness::of(*kind).session_start_hook_replace(root, from, to)?;
+    }
+    Ok(())
+}
 
 fn one(root: &Path, kind: Kind) -> Result<Synced> {
     let dir = harness::of(kind).skills_dir();

@@ -230,7 +230,7 @@ fn comment(triaged: &Triaged, native: Option<&str>, labels: &[String]) -> String
             .join(", "),
     );
     format!(
-        "`ns triage` {} routed this unit to **{}** and set {}.\n\n{}\n",
+        "`ns unit triage` {} routed this unit to **{}** and set {}.\n\n{}\n",
         env!("CARGO_PKG_VERSION"),
         triaged.route.name(),
         set.join(" and "),

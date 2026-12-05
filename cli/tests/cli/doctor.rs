@@ -210,7 +210,7 @@ impl Setup {
     fn doctor_in(&self, dir: &std::path::Path) -> (bool, Value) {
         let out = Command::cargo_bin("ns")
             .unwrap()
-            .arg("doctor")
+            .args(["repository", "check"])
             .env(
                 "PATH",
                 format!(
@@ -306,7 +306,7 @@ fn a_settings_file_missing_a_key_or_holding_one_no_longer_read_fails_the_setting
     only_fails(
         &setup,
         "settings",
-        "missing: run.max_attempts; no longer read: ship.old_knob; run `ns sync`, then commit .nightshift/nightshift.toml",
+        "missing: run.max_attempts; no longer read: ship.old_knob; run `ns repository sync`, then commit .nightshift/nightshift.toml",
     );
 }
 
@@ -346,7 +346,7 @@ fn a_notify_command_whose_program_is_missing_fails_and_names_it() {
 fn missing_supervise_hooks_fail_and_say_to_sync() {
     let setup = Setup::new();
     std::fs::remove_file(setup.repo.path.join(".claude/settings.json")).unwrap();
-    only_fails(&setup, "hooks", "run `ns sync`, then commit");
+    only_fails(&setup, "hooks", "run `ns repository sync`, then commit");
 }
 
 #[test]
@@ -396,14 +396,14 @@ fn supervise_hooks_turned_off_and_absent_pass() {
 fn supervise_hooks_turned_off_but_still_installed_fail() {
     let setup = Setup::new();
     hooks_off(&setup);
-    only_fails(&setup, "hooks", "run `ns sync`, then commit");
+    only_fails(&setup, "hooks", "run `ns repository sync`, then commit");
 }
 
 #[test]
 fn a_pin_to_another_version_fails_and_says_to_upgrade() {
     let setup = Setup::new();
     setup.pin("9.9.9");
-    only_fails(&setup, "pin", "ns upgrade");
+    only_fails(&setup, "pin", "ns pin set");
 }
 
 #[test]
@@ -413,7 +413,7 @@ fn a_repository_that_is_not_pinned_fails_the_pin_and_says_to_init() {
         &format!("version = \"{}\"\n", env!("CARGO_PKG_VERSION")),
         "",
     );
-    only_fails(&setup, "pin", "ns init");
+    only_fails(&setup, "pin", "ns repository init");
 }
 
 #[test]
@@ -441,7 +441,7 @@ fn a_forge_that_does_not_answer_fails_and_says_how_to_name_the_account() {
     assert!(forge["detail"]
         .as_str()
         .unwrap()
-        .contains("ns config forge github --account"));
+        .contains("ns forge set github"));
 }
 
 #[test]
@@ -449,7 +449,7 @@ fn the_forge_login_must_be_the_account_the_config_names() {
     let setup = Setup::new();
     setup.account("someone-else");
     // `gh auth token` is answered by the fake as an api call that is not `api user`.
-    only_fails(&setup, "forge", "ns config forge github --account");
+    only_fails(&setup, "forge", "ns forge set github");
 }
 
 #[test]
@@ -477,7 +477,7 @@ fn a_missing_label_fails_and_says_to_init() {
     assert!(check(&report, "labels")["detail"]
         .as_str()
         .unwrap()
-        .contains("ns init"));
+        .contains("ns repository init"));
 }
 
 #[test]
@@ -553,7 +553,7 @@ fn an_unreadable_manifest_fails_the_pin_and_the_harness_and_says_to_init() {
         let c = check(&report, name);
         assert_eq!(c["ok"], false, "{report}");
         assert!(
-            c["detail"].as_str().unwrap().contains("ns init"),
+            c["detail"].as_str().unwrap().contains("ns repository init"),
             "{report}"
         );
     }
@@ -570,10 +570,13 @@ fn an_unreadable_config_fails_the_forge_and_the_labels_and_says_how_to_fix_it() 
     assert!(forge["detail"]
         .as_str()
         .unwrap()
-        .contains("ns config forge github --account"));
+        .contains("ns forge set github"));
     let labels = check(&report, "labels");
     assert_eq!(labels["ok"], false, "{report}");
-    assert!(labels["detail"].as_str().unwrap().contains("ns init"));
+    assert!(labels["detail"]
+        .as_str()
+        .unwrap()
+        .contains("ns repository init"));
 }
 
 #[test]
@@ -595,10 +598,7 @@ fn a_forge_that_names_no_login_fails_and_says_how_to_name_the_account() {
     assert_eq!(forge["ok"], false);
     let detail = forge["detail"].as_str().unwrap();
     assert!(detail.contains("did not name the login"), "{detail}");
-    assert!(
-        detail.contains("ns config forge github --account"),
-        "{detail}"
-    );
+    assert!(detail.contains("ns forge set github"), "{detail}");
 }
 
 #[test]
@@ -622,7 +622,7 @@ fn labels_that_cannot_be_listed_fail_and_say_to_fix_the_forge_first() {
     only_fails(
         &setup,
         "labels",
-        "fix the forge check first, then run `ns init`",
+        "fix the forge check first, then run `ns repository init`",
     );
 }
 
@@ -786,7 +786,7 @@ fn a_repository_without_the_closes_unit_workflow_fails_and_says_to_init() {
     assert!(check(&report, "workflow")["detail"]
         .as_str()
         .unwrap()
-        .contains("ns init"));
+        .contains("ns repository init"));
 }
 
 #[test]
@@ -816,14 +816,14 @@ fn a_workflow_that_still_cancels_or_runs_on_labels_fails_and_says_what_to_remove
 fn standards_that_differ_from_the_pinned_versions_fail_and_say_to_sync() {
     let setup = Setup::new();
     setup.standards(false);
-    only_fails(&setup, "standards", "ns sync");
+    only_fails(&setup, "standards", "ns repository sync");
 }
 
 #[test]
 fn missing_standards_fail_and_say_to_sync() {
     let setup = Setup::new();
     std::fs::remove_file(setup.repo.path.join(".nightshift/coding-standards.md")).unwrap();
-    only_fails(&setup, "standards", "ns sync");
+    only_fails(&setup, "standards", "ns repository sync");
 }
 
 #[test]
@@ -837,7 +837,7 @@ fn the_old_ready_for_human_label_fails_and_says_to_init() {
     assert!(check(&report, "labels")["detail"]
         .as_str()
         .unwrap()
-        .contains("ns init"));
+        .contains("ns repository init"));
 }
 
 #[test]
@@ -865,7 +865,7 @@ fn a_label_with_another_description_fails_naming_it_and_says_to_init() {
     let (_, report) = setup.doctor();
     let detail = check(&report, "labels")["detail"].as_str().unwrap();
     assert!(detail.contains("description"), "{detail}");
-    assert!(detail.contains("ns init"), "{detail}");
+    assert!(detail.contains("ns repository init"), "{detail}");
     assert!(!detail.contains("status:wontfix"), "{detail}");
 }
 

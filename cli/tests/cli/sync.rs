@@ -5,7 +5,7 @@ use assert_cmd::Command;
 fn sync_in(dir: &std::path::Path) -> serde_json::Value {
     let out = Command::cargo_bin("ns")
         .unwrap()
-        .arg("sync")
+        .args(["repository", "sync"])
         .env_remove("NS_DEV")
         .current_dir(dir)
         .assert()
@@ -68,8 +68,8 @@ fn settings(repo: &Repo) -> serde_json::Value {
         .unwrap()
 }
 
-const SESSION_START: &str = "command -v ns >/dev/null 2>&1 && ns hook session-start || true";
-const PRE_TOOL: &str = "command -v ns >/dev/null 2>&1 && ns hook pre-tool || true";
+const SESSION_START: &str = "command -v ns >/dev/null 2>&1 && ns hook run session-start || true";
+const PRE_TOOL: &str = "command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true";
 
 #[test]
 fn sync_installs_the_hooks_that_hold_a_supervising_session_to_the_rules() {
@@ -123,6 +123,41 @@ fn sync_replaces_the_hooks_an_older_ns_wrote_and_leaves_the_rest() {
     );
 }
 
+/// The session-start hook `ns repository init` writes, as a version before noun verb wrote it.
+const SYNC_HOOK_OLD: &str = "command -v ns >/dev/null 2>&1 && ns sync >/dev/null || true";
+const SYNC_HOOK: &str = "command -v ns >/dev/null 2>&1 && ns repository sync >/dev/null || true";
+
+#[test]
+fn sync_rewrites_the_old_sync_hook_to_the_new_spelling_where_it_stood() {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.path.join(".claude")).unwrap();
+    std::fs::write(
+        repo.path.join(".claude/settings.json"),
+        format!(
+            r#"{{"hooks":{{"SessionStart":[{{"hooks":[{{"type":"command","command":"{SYNC_HOOK_OLD}"}}]}},{{"hooks":[{{"type":"command","command":"echo hi"}}]}}]}}}}"#
+        ),
+    )
+    .unwrap();
+    sync_in(&repo.path);
+    let start = &settings(&repo)["hooks"]["SessionStart"];
+    assert_eq!(
+        start[0],
+        serde_json::json!({ "hooks": [{ "type": "command", "command": SYNC_HOOK }] })
+    );
+    assert_eq!(
+        start[1],
+        serde_json::json!({ "hooks": [{ "type": "command", "command": "echo hi" }] })
+    );
+}
+
+#[test]
+fn sync_adds_no_sync_hook_to_settings_that_had_none() {
+    let repo = Repo::new();
+    sync_in(&repo.path);
+    let text = std::fs::read_to_string(repo.path.join(".claude/settings.json")).unwrap();
+    assert!(!text.contains("sync"), "{text}");
+}
+
 #[test]
 fn with_the_hooks_turned_off_sync_removes_them_and_leaves_the_rest() {
     let repo = Repo::new();
@@ -168,7 +203,7 @@ fn a_hooks_setting_that_is_not_true_or_false_fails_sync() {
     .unwrap();
     let out = Command::cargo_bin("ns")
         .unwrap()
-        .arg("sync")
+        .args(["repository", "sync"])
         .current_dir(&repo.path)
         .assert()
         .failure();
@@ -242,7 +277,7 @@ fn sync_in_a_units_session_leaves_the_supervise_hooks_alone() {
     );
     let out = Command::cargo_bin("ns")
         .unwrap()
-        .arg("sync")
+        .args(["repository", "sync"])
         .env_remove("NS_DEV")
         .env("NS_SESSION", "1")
         .current_dir(&workspace)
@@ -257,7 +292,7 @@ fn sync_in_a_units_session_leaves_the_supervise_hooks_alone() {
 fn sync_dev(repo: &Repo) {
     Command::cargo_bin("ns")
         .unwrap()
-        .arg("sync")
+        .args(["repository", "sync"])
         .env("NS_DEV", "1")
         .current_dir(&repo.path)
         .assert()
@@ -424,7 +459,7 @@ fn exclude(repo: &Repo) -> String {
 fn sync_fails(repo: &Repo) -> String {
     let out = Command::cargo_bin("ns")
         .unwrap()
-        .arg("sync")
+        .args(["repository", "sync"])
         .env_remove("NS_DEV")
         .current_dir(&repo.path)
         .assert()
@@ -529,7 +564,7 @@ fn sync_in_a_units_session_leaves_the_settings_file_as_committed() {
     manifest_write(&repo, "[run]\nold_knob = 1\n");
     let out = Command::cargo_bin("ns")
         .unwrap()
-        .arg("sync")
+        .args(["repository", "sync"])
         .env_remove("NS_DEV")
         .env("NS_SESSION", "1")
         .current_dir(&repo.path)

@@ -148,7 +148,7 @@ fn glob_hold(file: &str, glob: &str) -> String {
 /// Every reason a person must merge the change in `dir`, which `hold_find` gives the first of: each
 /// changed file that matches a path of `merge.human_review`, then each that touches a
 /// human-review region, in the sentences `hold_find` gives. It asks only questions of the
-/// workspace and moves nothing, so `ns status` may call it.
+/// workspace and moves nothing, so `ns unit list` may call it.
 pub fn holds_list(vcs: &dyn Vcs, root: &Path, dir: &Path) -> Result<Vec<String>> {
     let base = vcs.workspace_base_find(dir)?;
     let files = vcs.workspace_files_changed(dir, &base)?;

@@ -1,4 +1,4 @@
-//! A systemd user service and timer that start `ns auto` for one repository. The unit files live
+//! A systemd user service and timer that start `ns runner start` for one repository. The unit files live
 //! in the user's own directory, so nothing here needs root.
 
 use std::path::{Path, PathBuf};
@@ -72,14 +72,14 @@ pub fn service_text(runner: &Runner) -> String {
     let ns = quote(&runner.ns.to_string_lossy());
     format!(
         "[Unit]\n\
-         Description=ns auto in {root}\n\
+         Description=ns runner in {root}\n\
          \n\
          [Service]\n\
          Type=oneshot\n\
          WorkingDirectory={root}\n\
          Environment={path}\n\
-         ExecStart=-{ns} auto --until {until}\n\
-         ExecStart={ns} improve\n\
+         ExecStart=-{ns} runner start --until {until}\n\
+         ExecStart={ns} grade improve\n\
          StandardOutput=journal\n\
          StandardError=journal\n",
         root = escape(&runner.root.to_string_lossy()),
@@ -91,7 +91,7 @@ pub fn service_text(runner: &Runner) -> String {
 pub fn timer_text(runner: &Runner) -> String {
     format!(
         "[Unit]\n\
-         Description=Start ns auto in {root} each night\n\
+         Description=Start the ns runner in {root} each night\n\
          \n\
          [Timer]\n\
          OnCalendar=*-*-* {start}:00\n\
@@ -210,25 +210,25 @@ mod tests {
     }
 
     #[test]
-    fn the_service_is_a_oneshot_with_no_restart_that_runs_ns_auto_until_the_given_time() {
+    fn the_service_is_a_oneshot_with_no_restart_that_runs_ns_runner_start_until_the_given_time() {
         let text = service_text(&runner("/work/repo", "22:00", "06:00"));
         assert_eq!(
             text,
             "[Unit]\n\
-             Description=ns auto in /work/repo\n\
+             Description=ns runner in /work/repo\n\
              \n\
              [Service]\n\
              Type=oneshot\n\
              WorkingDirectory=/work/repo\n\
              Environment=\"PATH=/usr/bin:/home/me/.local/bin\"\n\
-             ExecStart=-\"/opt/ns bin/ns\" auto --until 06:00\n\
-             ExecStart=\"/opt/ns bin/ns\" improve\n\
+             ExecStart=-\"/opt/ns bin/ns\" runner start --until 06:00\n\
+             ExecStart=\"/opt/ns bin/ns\" grade improve\n\
              StandardOutput=journal\n\
              StandardError=journal\n"
         );
         assert!(!text.contains("Restart="));
         let other = service_text(&runner("/work/repo", "22:00", "05:45"));
-        assert!(other.contains("auto --until 05:45\n"));
+        assert!(other.contains("runner start --until 05:45\n"));
     }
 
     #[test]
@@ -248,7 +248,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("ExecStart=-\"/a\\\"b\\\\c$$d/ns\" auto"),
+            text.contains("ExecStart=-\"/a\\\"b\\\\c$$d/ns\" runner start"),
             "{text}"
         );
     }

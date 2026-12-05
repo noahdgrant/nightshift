@@ -85,7 +85,7 @@ pub enum Late {
 }
 
 /// Grades a unit whose change request a person merged after `ship` left it for them, once. The
-/// merge is logged with its `merged_at` first, so `ns grades` counts the unit as merged, and then
+/// merge is logged with its `merged_at` first, so `ns grade list` counts the unit as merged, and then
 /// the retrospective runs from the unit's workspace as if the unit had come from `ship`.
 pub fn merged_grade(ctx: &mut Context) -> Result<Late> {
     let root = ctx.vcs.root_find(&ctx.from)?;

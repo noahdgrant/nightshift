@@ -16,7 +16,7 @@ pub const NEEDS_DEFINE: &str = "status:needs-define";
 pub const NEEDS_INFO: &str = "status:needs-info";
 /// The unit will not be done.
 pub const WONTFIX: &str = "status:wontfix";
-/// `ns run` has the unit.
+/// `ns unit run` has the unit.
 pub const IN_PROGRESS: &str = "status:in-progress";
 /// The unit ended `stuck`: a state failed every attempt, or verification could not prove it twice
 /// or found a requirement only a merge can show.

@@ -33,7 +33,7 @@ fn a_diagnosed_unit_gets_the_diagnosis_in_its_description_and_goes_on() {
     let repo = Repo::new();
     forge(&repo, "It crashes.", &["status:needs-repro"]);
     claude(&repo, &format!("{BRIEF}\n\nROUTE: build"), 0);
-    ns(&repo, &["troubleshoot", "4"]).success();
+    ns(&repo, &["unit", "troubleshoot", "4"]).success();
     let log = gh_log(&repo);
     assert!(
         log.contains("issue edit 4 --body 🤖 *Posted by nightshift, an AI agent.*\n\nIt crashes.\n\n## Diagnosis\n\n### Repro\nrun it"),
@@ -50,7 +50,7 @@ fn the_session_works_in_a_scratch_workspace_that_is_gone_afterwards() {
     let repo = Repo::new();
     forge(&repo, "It crashes.", &["status:needs-repro"]);
     claude(&repo, &format!("{BRIEF}\n\nROUTE: build"), 0);
-    ns(&repo, &["troubleshoot", "4"]).success();
+    ns(&repo, &["unit", "troubleshoot", "4"]).success();
     let bin = repo.path.parent().unwrap().join("bin");
     let cwd = std::fs::read_to_string(bin.join("session.cwd")).unwrap();
     assert!(
@@ -75,7 +75,7 @@ fn each_route_sets_its_own_label() {
         let repo = Repo::new();
         forge(&repo, "It crashes.", &["status:needs-repro"]);
         claude(&repo, &format!("{BRIEF}\n\nROUTE: {route}"), 0);
-        ns(&repo, &["troubleshoot", "4"]).success();
+        ns(&repo, &["unit", "troubleshoot", "4"]).success();
         let log = gh_log(&repo);
         assert!(
             log.contains(&format!(
@@ -96,7 +96,7 @@ fn an_answer_ns_cannot_use_leaves_the_unit_as_it_was_and_the_scratch_workspace_g
         let repo = Repo::new();
         forge(&repo, "It crashes.", &["status:needs-repro"]);
         claude(&repo, &reply, exit);
-        ns(&repo, &["troubleshoot", "4"]).failure();
+        ns(&repo, &["unit", "troubleshoot", "4"]).failure();
         assert!(!gh_log(&repo).contains("issue edit"), "{reply}");
         assert!(!scratch(&repo).exists());
     }
@@ -111,7 +111,7 @@ fn a_unit_with_a_diagnosis_is_not_troubleshot_again() {
         &["status:needs-repro"],
     );
     claude(&repo, &format!("{BRIEF}\n\nROUTE: build"), 0);
-    ns(&repo, &["troubleshoot", "4"]).failure();
+    ns(&repo, &["unit", "troubleshoot", "4"]).failure();
     assert!(!gh_log(&repo).contains("issue edit"));
 }
 
@@ -124,7 +124,7 @@ fn troubleshoot_with(manifest: &str, extra: &[&str]) -> String {
     forge(&repo, "It crashes.", &["status:needs-repro"]);
     claude(&repo, &format!("{BRIEF}\n\nROUTE: build"), 0);
     crate::run::set_manifest(&repo, manifest);
-    let mut all = vec!["troubleshoot", "4"];
+    let mut all = vec!["unit", "troubleshoot", "4"];
     all.extend(extra);
     ns(&repo, &all).success();
     args(&repo)
@@ -145,7 +145,7 @@ fn troubleshoot_with_a_bad_model_table_names_the_key_and_runs_nothing() {
     forge(&repo, "It crashes.", &["status:needs-repro"]);
     claude(&repo, &format!("{BRIEF}\n\nROUTE: build"), 0);
     crate::run::set_manifest(&repo, "[model]\nbogus = \"x\"\n");
-    let out = ns(&repo, &["troubleshoot", "4"]).failure();
+    let out = ns(&repo, &["unit", "troubleshoot", "4"]).failure();
     let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
     assert!(
         err.contains("model.bogus") && err.contains("nightshift.toml"),

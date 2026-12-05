@@ -9,7 +9,7 @@ One piece of work, tracked on the forge and named by its number there. A unit ow
 _Avoid_: Job, task, run
 
 **State**:
-A step of a unit's lifecycle: `setup`, `build`, `verify`, `review`, `ship`, `retrospective`, `clean_up`, then `done` or `stuck`. `ns run` moves a unit from one state to the next.
+A step of a unit's lifecycle: `setup`, `build`, `verify`, `review`, `ship`, `retrospective`, `clean_up`, then `done` or `stuck`. `ns unit run` moves a unit from one state to the next.
 _Avoid_: Phase, stage
 
 **Retrospective**:
@@ -69,9 +69,28 @@ What a repository says about the version of `ns` it uses, and its harnesses. It 
 **Sync**:
 Writing the skills of the running `ns` where a harness finds them, for a session the user takes part in. It runs when a repository is set up, when a session starts, and in each workspace `ns` creates. See `docs/VERSIONING.md`.
 
+**Repository**:
+The code a unit changes, with its main checkout and its `.nightshift/` settings. `ns repository` sets it up, checks it and syncs it.
+
+**Release**:
+A published version of `ns` that a machine can install and a repository can be pinned to.
+
+**Eval**:
+A measure of a skill on cases whose right answer is known.
+
+**Replay**:
+Running a past unit again on each of some models, to compare how many pass against the tokens they cost.
+
+**Hook**:
+A command a harness runs on an event of a session, such as a session start or a tool call. `ns` owns the hooks whose command starts with `ns hook` or is the sync hook.
+
 **Whiteboard defence**:
 Explaining a change as a whole, and standing behind its decisions, when asked. The `## Defend this` section of the build summary is its written start.
 _Avoid_: Walkthrough
+
+## Commands
+
+Every command has the shape `ns <noun> <verb> [object] [flags]`. The nouns are terms of this glossary. The verbs are `new`, `list`, `show`, `remove`, `check`, `start`, `install`, `set`, `init`, `sync`, `add`, `run`, `log`, `wait`, `grade`, `triage`, `define`, `plan`, `troubleshoot`, `improve` and `suggest`, and each has one meaning under every noun.
 
 ## Tools behind a seam
 
@@ -98,5 +117,5 @@ The lint rules and checks for one programming language. Rust is the first.
 _Avoid_: Plugin, ruleset
 
 **Runner**:
-What starts `ns auto` unattended on a schedule and leaves a summary of the night. The first is a systemd user unit, installed by `ns runner install`; Linux only.
+What works through the repository's units unattended: `ns runner start` runs it now, and `ns runner install` starts it each night with a systemd user unit and leaves a summary of the night; Linux only for the schedule.
 _Avoid_: Scheduler, daemon

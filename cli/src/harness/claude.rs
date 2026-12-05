@@ -252,6 +252,27 @@ impl Harness for Claude {
         Ok(true)
     }
 
+    fn session_start_hook_replace(&self, root: &Path, old: &str, new: &str) -> Result<bool> {
+        let file = settings_file(root);
+        let mut settings = settings_read(&file)?;
+        let Some(groups) = settings["hooks"]["SessionStart"].as_array_mut() else {
+            return Ok(false);
+        };
+        let mut replaced = false;
+        for group in groups {
+            for hook in group["hooks"].as_array_mut().into_iter().flatten() {
+                if hook["command"] == old {
+                    hook["command"] = new.into();
+                    replaced = true;
+                }
+            }
+        }
+        if replaced {
+            settings_write(&file, &settings)?;
+        }
+        Ok(replaced)
+    }
+
     fn hooks_set(&self, root: &Path, hooks: &[Hook], owned: &str) -> Result<bool> {
         let file = settings_file(root);
         let settings = settings_read(&file)?;

@@ -1,4 +1,4 @@
-//! The time of day `ns auto` stops starting units.
+//! The time of day `ns runner start` stops starting units.
 
 use chrono::{DateTime, Duration, Local, NaiveTime, TimeZone};
 

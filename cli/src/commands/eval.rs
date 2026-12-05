@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context as _, Result};
-use clap::{Args as ClapArgs, Subcommand};
+use clap::{Args as ClapArgs, ValueEnum};
 use serde_json::{json, Value};
 
 use crate::harness::{Harness, Sessions, Task};
@@ -16,32 +16,19 @@ use crate::states::standards;
 use crate::states::verdict::{self, Verdict};
 use crate::{harness, manifest, vcs};
 
-/// Each run is a real harness call, so it uses subscription time. The tests use a fake `claude`.
-#[derive(ClapArgs)]
-pub struct Args {
-    #[command(subcommand)]
-    skill: Skill,
-}
+pub use replay::{AddReplayArgs, ReplayArgs};
 
-#[derive(Subcommand)]
+/// The skill `ns eval run` measures.
+#[derive(Clone, Copy, ValueEnum)]
 enum Skill {
-    /// Run the review skill on the cases in evals/review and report whether it gives the right
-    /// verdict each time. Every run is a real harness call and costs subscription time.
-    Review(ReviewArgs),
-    /// Run the verify skill on the cases in evals/verify and report whether it reaches the right
-    /// verdict each time. Every run is a real harness call and costs subscription time.
-    Verify(ReviewArgs),
-    /// Replay the cases in evals/replay on each model and show how many pass, against the tokens
-    /// they cost. Every replay is a build and a grading session and costs subscription time.
-    Replay(replay::ReplayArgs),
-    /// Add a case to the cases a skill is scored on.
-    Add(AddArgs),
-    /// List merged units worth keeping as review cases. Changes nothing and starts no session.
-    Suggest(SuggestArgs),
+    /// The review skill, on the cases in evals/review.
+    Review,
+    /// The verify skill, on the cases in evals/verify.
+    Verify,
 }
 
 #[derive(ClapArgs)]
-struct SuggestArgs {
+pub struct SuggestArgs {
     /// How many ISO weeks back to look for merged units, the current one included.
     #[arg(long, default_value_t = 8)]
     weeks: u32,
@@ -54,38 +41,23 @@ struct SuggestArgs {
 }
 
 #[derive(ClapArgs)]
-struct AddArgs {
-    #[command(subcommand)]
-    skill: AddSkill,
-}
-
-#[derive(Subcommand)]
-enum AddSkill {
-    /// Write the change a commit made, and the unit it was for, as a case in evals/review. Use
-    /// it after a defect got past review, so the change that carried it is a case.
-    Review(AddReviewArgs),
-    /// Keep a past unit as a case in evals/replay: its text and the commit its change request was
-    /// made on.
-    Replay(replay::AddReplayArgs),
-}
-
-#[derive(ClapArgs)]
-struct AddReviewArgs {
+pub struct AddArgs {
     /// The commit that carried the defect.
     commit: String,
     /// The unit the commit was made for, read from the forge.
-    #[arg(long)]
     unit: u64,
     /// The case's name: lowercase letters, digits and hyphens.
-    #[arg(long = "as")]
     case: String,
     /// The verdict the review should reach.
     #[arg(long, value_parser = review_expect_parse, default_value = "FAIL")]
     expect: Verdict,
 }
 
+/// Each run is a real harness call, so it uses subscription time. The tests use a fake `claude`.
 #[derive(ClapArgs)]
-struct ReviewArgs {
+pub struct RunArgs {
+    /// The skill to measure.
+    skill: Skill,
     /// How many times to run each case.
     #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
     runs: u32,
@@ -96,8 +68,8 @@ struct ReviewArgs {
     #[arg(long, default_value_t = 1800)]
     harness_timeout_seconds: u64,
     /// The model to run the cases with, instead of the one `[model]` in
-    /// `.nightshift/nightshift.toml` names for the skill: its `review` key for `ns eval review`,
-    /// its `verify` key for `ns eval verify`. Run again with another to compare models.
+    /// `.nightshift/nightshift.toml` names for the skill: its `review` key for `ns eval run review`,
+    /// its `verify` key for `ns eval run verify`. Run again with another to compare models.
     #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
     model: Option<String>,
 }
@@ -112,19 +84,18 @@ struct Case {
     expect: Verdict,
 }
 
-pub fn run(args: Args) -> Result<()> {
-    let args = match args.skill {
-        Skill::Review(args) => args,
-        Skill::Verify(args) => return verify_run(args),
-        Skill::Suggest(args) => return suggest_run(args),
-        Skill::Replay(args) => return replay::run(args),
-        Skill::Add(add) => {
-            return match add.skill {
-                AddSkill::Review(add) => case_add(add),
-                AddSkill::Replay(add) => replay::add(add),
-            }
-        }
-    };
+pub fn replay_run(args: ReplayArgs) -> Result<()> {
+    replay::run(args)
+}
+
+pub fn replay_add(args: AddReplayArgs) -> Result<()> {
+    replay::add(args)
+}
+
+pub fn run(args: RunArgs) -> Result<()> {
+    if let Skill::Verify = args.skill {
+        return verify_run(args);
+    }
     let root = vcs::get().workspace_find(&std::env::current_dir()?)?;
     let cases = cases_load(&root.join("evals/review"), args.case.as_deref())?;
     let skill = standards::instructions(&skill::load(skill::REVIEW)?, &standards::read(&root));
@@ -150,7 +121,7 @@ pub fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
-fn verify_run(args: ReviewArgs) -> Result<()> {
+fn verify_run(args: RunArgs) -> Result<()> {
     let root = vcs::get().workspace_find(&std::env::current_dir()?)?;
     let cases = verify_cases_load(&root.join("evals/verify"), args.case.as_deref())?;
     let skill = skill::load(skill::VERIFY)?;
@@ -174,8 +145,8 @@ fn verify_run(args: ReviewArgs) -> Result<()> {
 }
 
 /// Lists the merged units that have a signal worth a review case, from the run log, the grades
-/// and the forge (for titles). Writes nothing: `ns eval add review` writes a case.
-fn suggest_run(args: SuggestArgs) -> Result<()> {
+/// and the forge (for titles). Writes nothing: `ns eval add` writes a case.
+pub fn suggest(args: SuggestArgs) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.workspace_find(&std::env::current_dir()?)?;
     let runs = RunLog::open(&*vcs, &root)?.events()?;
@@ -293,7 +264,7 @@ fn case_name_check(case: &str) -> Result<()> {
     Ok(())
 }
 
-fn case_add(args: AddReviewArgs) -> Result<()> {
+pub fn add(args: AddArgs) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.workspace_find(&std::env::current_dir()?)?;
     let case = &args.case;
@@ -334,7 +305,7 @@ enum Expect {
     Verify,
 }
 
-/// What `ns eval add review` accepts: the two verdicts a review ends with.
+/// What `ns eval add` accepts: the two verdicts a review ends with.
 fn review_expect_parse(text: &str) -> Result<Verdict, String> {
     expect_parse(text, Expect::Review)
 }

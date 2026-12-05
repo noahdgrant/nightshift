@@ -33,7 +33,7 @@ fn keep(repo: &Repo, rubric: &str, pass: bool, days: u64, version: &str) {
 fn grades(repo: &Repo, args: &[&str]) -> String {
     let out = Command::cargo_bin("ns")
         .unwrap()
-        .arg("grades")
+        .args(["grade", "list"])
         .args(args)
         .current_dir(&repo.path)
         .assert()
@@ -196,7 +196,7 @@ fn a_retrospective_share_outside_0_to_100_is_an_error() {
     .unwrap();
     let out = Command::cargo_bin("ns")
         .unwrap()
-        .arg("grades")
+        .args(["grade", "list"])
         .current_dir(&repo.path)
         .assert()
         .failure();

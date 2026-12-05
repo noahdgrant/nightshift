@@ -37,7 +37,7 @@ fn a_defined_unit_has_the_spec_then_the_slices_and_is_ready() {
     let repo = Repo::new();
     forge(&repo, "Vague idea.", &["status:needs-define"]);
     claude(&repo, "Goal: do the thing.", SLICES);
-    let out = ns(&repo, &["define", "4"]).success();
+    let out = ns(&repo, &["unit", "define", "4"]).success();
     let stdout = String::from_utf8(out.get_output().stdout.clone()).unwrap();
     assert!(
         stdout.contains("https://github.com/o/r/issues/4"),
@@ -62,7 +62,7 @@ fn the_session_is_given_the_grilling_the_requirements_and_the_unit() {
     let repo = Repo::new();
     forge(&repo, "Vague idea.", &["status:needs-define"]);
     claude(&repo, "Spec.", SLICES);
-    ns(&repo, &["define", "4"]).success();
+    ns(&repo, &["unit", "define", "4"]).success();
     let prompt =
         std::fs::read_to_string(repo.path.parent().unwrap().join("bin/session.prompt")).unwrap();
     assert!(prompt.contains("Interview the user relentlessly"));
@@ -77,7 +77,7 @@ fn a_session_that_writes_no_spec_leaves_the_unit_as_it_was() {
     let repo = Repo::new();
     forge(&repo, "Vague idea.", &["status:needs-define"]);
     claude(&repo, "", SLICES);
-    let out = ns(&repo, &["define", "4"]).failure();
+    let out = ns(&repo, &["unit", "define", "4"]).failure();
     let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
     assert!(err.contains("without writing a spec"), "{err}");
     assert!(!gh_log(&repo).contains("issue edit"));
@@ -88,9 +88,9 @@ fn a_plan_that_fails_keeps_the_spec_and_says_how_to_plan_it_again() {
     let repo = Repo::new();
     forge(&repo, "Vague idea.", &["status:needs-define"]);
     claude(&repo, "Goal: do the thing.", "");
-    let out = ns(&repo, &["define", "4"]).failure();
+    let out = ns(&repo, &["unit", "define", "4"]).failure();
     let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
-    assert!(err.contains("run `ns plan 4`"), "{err}");
+    assert!(err.contains("run `ns unit plan 4`"), "{err}");
     let log = gh_log(&repo);
     assert!(log.contains("issue edit 4 --body"), "{log}");
     assert!(!log.contains("status:ready-for-agent"), "{log}");
@@ -110,6 +110,6 @@ fn a_spec_left_by_an_earlier_session_is_not_used() {
         "claude",
         "[ \"$1\" = \"-p\" ] && { cat >/dev/null; exit 1; }\nexit 0",
     );
-    ns(&repo, &["define", "4"]).failure();
+    ns(&repo, &["unit", "define", "4"]).failure();
     assert!(!gh_log(&repo).contains("Stale spec."));
 }

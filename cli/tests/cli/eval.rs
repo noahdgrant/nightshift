@@ -15,7 +15,7 @@ fn case(repo: &Repo, name: &str, expect: Option<&str>) {
     }
 }
 
-/// Runs `ns eval review` with `extra` arguments. The fake `claude` replies with the next of
+/// Runs `ns eval run review` with `extra` arguments. The fake `claude` replies with the next of
 /// `replies`, one for each call, and counts its calls in `claude.count`.
 fn eval(repo: &Repo, replies: &[&str], extra: &[&str]) -> assert_cmd::assert::Assert {
     eval_in(repo, &repo.path, replies, extra)
@@ -51,7 +51,7 @@ esac"#,
     );
     Command::cargo_bin("ns")
         .unwrap()
-        .args(["eval", "review"])
+        .args(["eval", "run", "review"])
         .args(extra)
         .env(
             "PATH",
@@ -158,7 +158,7 @@ fn a_harness_that_fails_is_a_miss() {
     );
     let out = Command::cargo_bin("ns")
         .unwrap()
-        .args(["eval", "review", "--runs", "1"])
+        .args(["eval", "run", "review", "--runs", "1"])
         .env(
             "PATH",
             format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
@@ -236,7 +236,7 @@ fn the_review_prompt_carries_the_case() {
     );
     Command::cargo_bin("ns")
         .unwrap()
-        .args(["eval", "review", "--runs", "1"])
+        .args(["eval", "run", "review", "--runs", "1"])
         .env(
             "PATH",
             format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
@@ -268,7 +268,7 @@ fn the_eval_review_prompt_carries_the_shipped_standards() {
     );
     Command::cargo_bin("ns")
         .unwrap()
-        .args(["eval", "review", "--runs", "1"])
+        .args(["eval", "run", "review", "--runs", "1"])
         .env(
             "PATH",
             format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
@@ -296,6 +296,7 @@ fn a_harness_that_errors_is_a_miss_and_is_reported() {
         .unwrap()
         .args([
             "eval",
+            "run",
             "review",
             "--runs",
             "1",
@@ -516,7 +517,7 @@ fn defect_commit(repo: &Repo) -> String {
     git(&repo.path, &["rev-parse", "HEAD"]).trim().to_string()
 }
 
-/// Runs `ns eval add review` with `extra` arguments. The fake `gh` knows unit 4 only.
+/// Runs `ns eval add` with `extra` arguments. The fake `gh` knows unit 4 only.
 fn add(repo: &Repo, extra: &[&str]) -> assert_cmd::assert::Assert {
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -530,7 +531,7 @@ esac"#,
     );
     Command::cargo_bin("ns")
         .unwrap()
-        .args(["eval", "add", "review"])
+        .args(["eval", "add"])
         .args(extra)
         .env(
             "PATH",
@@ -560,7 +561,7 @@ fn case_read(repo: &Repo, name: &str, file: &str) -> String {
 fn add_writes_the_four_files_and_expects_fail_by_default() {
     let repo = Repo::new();
     let commit = defect_commit(&repo);
-    let out = add(&repo, &[&commit, "--unit", "4", "--as", "lost-f"]).success();
+    let out = add(&repo, &[&commit, "4", "lost-f"]).success();
     let line = String::from_utf8(out.get_output().stdout.clone()).unwrap();
     assert_eq!(line.lines().count(), 1);
     let dir = repo.path.join("evals/review/lost-f");
@@ -590,11 +591,7 @@ fn add_writes_the_four_files_and_expects_fail_by_default() {
 fn add_with_expect_pass_writes_pass() {
     let repo = Repo::new();
     let commit = defect_commit(&repo);
-    add(
-        &repo,
-        &[&commit, "--unit", "4", "--as", "fine", "--expect", "PASS"],
-    )
-    .success();
+    add(&repo, &[&commit, "4", "fine", "--expect", "PASS"]).success();
     assert_eq!(case_read(&repo, "fine", "expect"), "PASS\n");
 }
 
@@ -602,22 +599,22 @@ fn add_with_expect_pass_writes_pass() {
 fn add_that_fails_writes_nothing() {
     let repo = Repo::new();
     let commit = defect_commit(&repo);
-    add(&repo, &[&commit, "--unit", "4", "--as", "taken"]).success();
+    add(&repo, &[&commit, "4", "taken"]).success();
     let before = case_read(&repo, "taken", "unit.md");
 
-    let again = add(&repo, &[&commit, "--unit", "4", "--as", "taken"]).failure();
+    let again = add(&repo, &[&commit, "4", "taken"]).failure();
     assert!(stderr(again).contains("already exists"));
     assert_eq!(case_read(&repo, "taken", "unit.md"), before);
 
-    let bad_name = add(&repo, &[&commit, "--unit", "4", "--as", "Bad Name"]).failure();
+    let bad_name = add(&repo, &[&commit, "4", "Bad Name"]).failure();
     assert!(stderr(bad_name).contains("lowercase letters, digits and hyphens"));
     assert!(case_files(&repo, "Bad Name").is_empty());
 
-    let no_commit = add(&repo, &["nosuchcommit", "--unit", "4", "--as", "ghost"]).failure();
+    let no_commit = add(&repo, &["nosuchcommit", "4", "ghost"]).failure();
     assert!(stderr(no_commit).contains("there is no commit nosuchcommit"));
     assert!(case_files(&repo, "ghost").is_empty());
 
-    let no_unit = add(&repo, &[&commit, "--unit", "9", "--as", "orphan"]).failure();
+    let no_unit = add(&repo, &[&commit, "9", "orphan"]).failure();
     assert!(stderr(no_unit).contains("cannot read unit 9"));
     assert!(case_files(&repo, "orphan").is_empty());
 }
@@ -627,11 +624,7 @@ fn add_refuses_an_expect_that_is_not_pass_or_fail() {
     let repo = Repo::new();
     let commit = defect_commit(&repo);
     for bad in ["INCONCLUSIVE", "pass"] {
-        let out = add(
-            &repo,
-            &[&commit, "--unit", "4", "--as", "odd", "--expect", bad],
-        )
-        .failure();
+        let out = add(&repo, &[&commit, "4", "odd", "--expect", bad]).failure();
         assert!(stderr(out).contains("expect must be PASS or FAIL"));
         assert!(case_files(&repo, "odd").is_empty());
     }
@@ -648,7 +641,7 @@ fn vcase(repo: &Repo, name: &str, expect: &str) {
     std::fs::write(dir.join("expect"), expect).unwrap();
 }
 
-/// Runs `ns eval verify` with `extra` arguments and a fake `claude` that runs `body` (it reads
+/// Runs `ns eval run verify` with `extra` arguments and a fake `claude` that runs `body` (it reads
 /// stdin to the file `prompt` first, and its working directory is the case's directory).
 fn verify_with(repo: &Repo, body: &str, extra: &[&str]) -> assert_cmd::assert::Assert {
     let bin = repo.path.parent().unwrap().join("bin");
@@ -660,7 +653,7 @@ fn verify_with(repo: &Repo, body: &str, extra: &[&str]) -> assert_cmd::assert::A
     );
     Command::cargo_bin("ns")
         .unwrap()
-        .args(["eval", "verify"])
+        .args(["eval", "run", "verify"])
         .args(extra)
         .env(
             "PATH",
@@ -978,23 +971,21 @@ fn suggest_says_on_stderr_when_it_cannot_read_a_units_title() {
 }
 
 #[test]
-fn the_model_flag_help_of_review_and_verify_names_both_model_keys() {
+fn the_model_flag_help_of_eval_run_names_both_model_keys() {
     // Outside this repository: its pin is the last release, which is not this build once the
     // version has been bumped, and `ns` refuses to run from a repository pinned to another one.
     let elsewhere = tempfile::tempdir().unwrap();
-    for skill in ["review", "verify"] {
-        let out = Command::cargo_bin("ns")
-            .unwrap()
-            .current_dir(elsewhere.path())
-            .args(["eval", skill, "--help"])
-            .assert()
-            .success();
-        let help = String::from_utf8_lossy(&out.get_output().stdout).replace('\n', " ");
-        assert!(
-            help.contains(
-                "its `review` key for `ns eval review`, its `verify` key for `ns eval verify`"
-            ),
-            "{skill}: {help}"
-        );
-    }
+    let out = Command::cargo_bin("ns")
+        .unwrap()
+        .current_dir(elsewhere.path())
+        .args(["eval", "run", "--help"])
+        .assert()
+        .success();
+    let help = String::from_utf8_lossy(&out.get_output().stdout).replace('\n', " ");
+    assert!(
+        help.contains(
+            "its `review` key for `ns eval run review`, its `verify` key for `ns eval run verify`"
+        ),
+        "{help}"
+    );
 }
