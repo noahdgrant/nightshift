@@ -4952,6 +4952,37 @@ fn a_conflict_sends_the_unit_back_to_build_naming_the_files_and_leaves_the_works
 }
 
 #[test]
+fn a_conflict_another_merge_caused_sends_the_unit_back_to_build_without_spending_an_attempt() {
+    let repo = Repo::new();
+    main_published(&repo);
+    let path = tools(&repo, &Fakes::passing());
+    base_advanced(&repo, "thing.txt", "theirs");
+    let bin = repo.path.parent().unwrap().join("bin");
+    script(
+        &bin,
+        "on-rebuild",
+        r#"git fetch -q origin main
+git rebase origin/main >/dev/null 2>&1
+echo resolved > thing.txt
+git add -A
+GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/null"#,
+    );
+    // One attempt a state: a conflict that spent one would leave the unit stuck.
+    let out = run_with(&repo, &path, &["--max-attempts", "1"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let back = lines(&out)
+        .into_iter()
+        .find(|e| e["from"] == "ship" && e["to"] == "build")
+        .unwrap();
+    assert_eq!(back["reason"], "conflict");
+    assert_eq!(back["to_attempt"], 1);
+    assert_eq!(moves(out).last().unwrap(), "clean_up>done");
+}
+
+#[test]
 fn with_the_queue_off_nothing_is_rebased_no_lock_is_taken_and_the_merge_names_the_head() {
     let repo = Repo::new();
     counted_check(&repo, false);
@@ -5168,8 +5199,12 @@ fn a_unit_sent_back_to_build_by_a_conflict_lets_go_of_the_lock() {
     let path = tools(&repo, &Fakes::passing());
     base_advanced(&repo, "thing.txt", "theirs");
     run_with(&repo, &path, &["--merge"]).failure();
-    // The conflict is found under the lock; the build it sends the unit back to has let go.
-    assert_eq!(lock_log(&repo), ["check-free", "rebuild-free"]);
+    // The conflict is found under the lock; the build it sends the unit back to has let go. The
+    // conflict spent no attempt, so that build, which never resolves it, has both of its own.
+    assert_eq!(
+        lock_log(&repo),
+        ["check-free", "rebuild-free", "rebuild-free"]
+    );
 }
 
 #[test]
