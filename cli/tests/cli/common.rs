@@ -117,6 +117,45 @@ impl Repo {
         git(&self.path, &["commit", "-q", "-m", "commit the standards"]);
     }
 
+    /// Commits the settings holding the hooks `ns sync` installs for a session that supervises
+    /// `ns`, as a pinned repository has them, so that a sync leaves the working tree as it was.
+    #[allow(dead_code)]
+    pub fn hooks_commit(&self) {
+        std::fs::create_dir_all(self.path.join(".claude")).unwrap();
+        std::fs::write(
+            self.path.join(".claude/settings.json"),
+            r#"{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "command": "command -v ns >/dev/null 2>&1 && ns hook session-start || true",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "command -v ns >/dev/null 2>&1 && ns hook pre-tool || true",
+            "type": "command"
+          }
+        ],
+        "matcher": "Bash"
+      }
+    ]
+  }
+}
+"#,
+        )
+        .unwrap();
+        git(&self.path, &["add", ".claude/settings.json"]);
+        git(&self.path, &["commit", "-q", "-m", "commit the hooks"]);
+    }
+
     pub fn branches(&self) -> Vec<String> {
         git(&self.path, &["branch", "--format=%(refname:short)"])
             .lines()

@@ -7,6 +7,8 @@ description: How a session drives `ns` for a user without the mistakes made by h
 
 Reference only. You drive `ns`; the units' own sessions do the work.
 
+The hooks `ns init` installs enforce some of these rules: they refuse a push to an `ns/<unit>` branch and closing a unit's change request, and ask before merging one labeled `needs-human-merge`. Do what the refusal says instead of working around it.
+
 ## Which ns
 
 Run `ns` from the repository's main checkout, so the pinned version runs. A development build differs from an installed one: set `NS_DEV=1`, which skips the pin, and put the directory of the build first on `PATH`. `NS_DEV` alone is not enough, because the `ns sync` hook runs the `ns` on `PATH`.

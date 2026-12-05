@@ -7,7 +7,7 @@ use anyhow::{bail, Context, Result};
 use crate::vcs::Vcs;
 use crate::{manifest, sync};
 
-const BRANCH_PREFIX: &str = "ns/";
+pub(crate) const BRANCH_PREFIX: &str = "ns/";
 
 pub struct Workspace {
     pub path: PathBuf,

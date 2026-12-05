@@ -250,6 +250,29 @@ impl Vcs for Git {
         Ok(status.lines().map(|l| l.trim().to_string()).collect())
     }
 
+    fn push_branches_find(&self, dir: &Path, words: &[String]) -> Result<Option<Vec<String>>> {
+        let Some(push) = push_read(words) else {
+            return Ok(None);
+        };
+        let dir = dir.join(&push.dir);
+        let current = || -> Result<String> { run(&dir, &["branch", "--show-current"]) };
+        if push.refspecs.is_empty() {
+            return Ok(Some(vec![current()?]));
+        }
+        let mut branches = Vec::new();
+        for refspec in &push.refspecs {
+            let refspec = refspec.trim_start_matches('+');
+            let to = refspec.rsplit_once(':').map_or(refspec, |(_, to)| to);
+            let to = to.strip_prefix("refs/heads/").unwrap_or(to);
+            branches.push(if to == "HEAD" {
+                current()?
+            } else {
+                to.to_string()
+            });
+        }
+        Ok(Some(branches))
+    }
+
     fn branch_push(&self, path: &Path, branch: &str) -> Result<()> {
         // The branch may have been rewritten since it was last pushed: `build` squashes, and
         // `--fresh` starts over. The lease keeps a push from overwriting work it has not seen.
@@ -424,6 +447,54 @@ fn hunk_read(line: &str) -> Option<Hunk> {
 }
 
 /// Runs `git args` in `dir` and returns its trimmed stdout.
+/// A `git push` read from its words: the directory it runs in, relative to where the script
+/// runs, and the refspecs it names.
+struct Push {
+    dir: std::path::PathBuf,
+    refspecs: Vec<String>,
+}
+
+/// The options of `git` before its subcommand, and of `git push`, that take the next word as
+/// their value.
+const GIT_VALUED: [&str; 3] = ["-C", "-c", "--git-dir"];
+const PUSH_VALUED: [&str; 5] = ["-o", "--push-option", "--repo", "--receive-pack", "--exec"];
+
+fn push_read(words: &[String]) -> Option<Push> {
+    let mut rest = words.iter();
+    if rest.next()? != "git" {
+        return None;
+    }
+    let mut dir = std::path::PathBuf::new();
+    loop {
+        let word = rest.next()?;
+        if word == "push" {
+            break;
+        }
+        if !word.starts_with('-') {
+            return None;
+        }
+        if GIT_VALUED.contains(&word.as_str()) {
+            let value = rest.next()?;
+            if word == "-C" {
+                dir.push(value);
+            }
+        }
+    }
+    let mut positional = Vec::new();
+    while let Some(word) = rest.next() {
+        if word == "--" {
+            positional.extend(rest.by_ref().cloned());
+        } else if PUSH_VALUED.contains(&word.as_str()) {
+            rest.next();
+        } else if !word.starts_with('-') {
+            positional.push(word.clone());
+        }
+    }
+    // The first is the remote; the rest are refspecs.
+    let refspecs = positional.into_iter().skip(1).collect();
+    Some(Push { dir, refspecs })
+}
+
 fn run(dir: &Path, args: &[&str]) -> Result<String> {
     run_with_env(dir, args, None)
 }

@@ -88,6 +88,9 @@ mod tests {
     }
 
     impl Os for Recording {
+        fn script_commands(&self, _: &str) -> Vec<Vec<String>> {
+            unreachable!()
+        }
         fn process_stream(
             &self,
             _: Command,

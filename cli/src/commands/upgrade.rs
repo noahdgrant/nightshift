@@ -2,7 +2,7 @@ use anyhow::Result;
 use clap::Args as ClapArgs;
 use serde_json::json;
 
-use crate::{manifest, sync, vcs};
+use crate::{manifest, supervise, sync, vcs};
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -11,7 +11,8 @@ pub struct Args {
 }
 
 /// Changes the version the repository is pinned to. The skills are written only for this `ns`'s
-/// own version; for another, the `ns` of that version writes them when it next runs `ns sync`.
+/// own version, with the hooks for a session that supervises `ns`, so the pin's commit carries
+/// them; for another, the `ns` of that version writes them when it next runs `ns sync`.
 pub fn run(args: Args) -> Result<()> {
     let root = vcs::get().workspace_find(&std::env::current_dir()?)?;
     let own = env!("CARGO_PKG_VERSION");
@@ -22,6 +23,7 @@ pub fn run(args: Args) -> Result<()> {
     let synced = version == own;
     if synced {
         sync::run(&root, &pin.harness)?;
+        supervise::install(&root, &pin.harness)?;
     }
     println!(
         "{}",

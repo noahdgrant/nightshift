@@ -137,8 +137,57 @@ fn the_hook_is_added_once_and_the_rest_of_the_settings_stay() {
     assert_eq!(settings["permissions"]["allow"][0], "Bash(ls)");
     assert_eq!(
         settings["hooks"]["SessionStart"].as_array().unwrap().len(),
-        2
+        3
     );
+}
+
+#[test]
+fn init_installs_the_hooks_that_hold_a_supervising_session_to_the_rules() {
+    let repo = Repo::new();
+    init_in(&repo);
+    let command = |hook: &serde_json::Value| hook["hooks"][0]["command"].clone();
+    let settings = settings(&repo);
+    let starts: Vec<_> = settings["hooks"]["SessionStart"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(command)
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            "command -v ns >/dev/null 2>&1 && ns sync >/dev/null || true",
+            "command -v ns >/dev/null 2>&1 && ns hook session-start || true"
+        ]
+    );
+    assert_eq!(
+        settings["hooks"]["PreToolUse"],
+        serde_json::json!([{
+            "matcher": "Bash",
+            "hooks": [{
+                "type": "command",
+                "command": "command -v ns >/dev/null 2>&1 && ns hook pre-tool || true"
+            }]
+        }])
+    );
+}
+
+#[test]
+fn init_installs_no_supervise_hook_when_the_repository_turned_them_off() {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
+    std::fs::write(
+        repo.path.join(".nightshift/nightshift.toml"),
+        "[supervise]\nhooks = false\n",
+    )
+    .unwrap();
+    init_in(&repo);
+    let settings = settings(&repo);
+    assert_eq!(
+        settings["hooks"]["SessionStart"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(settings["hooks"].get("PreToolUse"), None);
 }
 
 #[test]

@@ -56,6 +56,10 @@ impl Os for Linux {
         cmd
     }
 
+    fn script_commands(&self, script: &str) -> Vec<Vec<String>> {
+        commands_split(script)
+    }
+
     fn time_now(&self) -> DateTime<Local> {
         clock_read(std::env::var("NS_CLOCK_TICK_SECONDS").ok().as_deref())
     }
@@ -75,6 +79,116 @@ impl Os for Linux {
     fn runner_check(&self, runner: &Runner) -> Result<RunnerState> {
         systemd::check(&systemd::dir_find()?, runner)
     }
+}
+
+/// Splits a POSIX shell script into its simple commands: a new command starts after an unquoted
+/// `;`, `&`, `|`, newline, `(` or `)`. Within one, words part at unquoted blanks, and single
+/// quotes, double quotes and backslashes are read as `sh` reads them. A leading `VAR=value` is an
+/// assignment, not a word, and a redirection (`>`, `>>`, `>|`, `<`, `<>`, `<<`, `>&`, `<&`, `&>`
+/// or `&>>`, with an optional descriptor number before it) and its target are not words either.
+fn commands_split(script: &str) -> Vec<Vec<String>> {
+    let mut commands = Vec::new();
+    let mut words: Vec<String> = Vec::new();
+    let mut word: Option<String> = None;
+    // The next word is a redirection's target.
+    let mut target = false;
+    let mut chars = script.chars().peekable();
+    let end_word = |word: &mut Option<String>, words: &mut Vec<String>, target: &mut bool| {
+        if let Some(w) = word.take() {
+            let assignment = words.is_empty()
+                && w.split_once('=').is_some_and(|(name, _)| {
+                    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                });
+            if std::mem::take(target) {
+                return;
+            }
+            if !assignment {
+                words.push(w);
+            }
+        }
+    };
+    let end_command =
+        |words: &mut Vec<String>, commands: &mut Vec<Vec<String>>, target: &mut bool| {
+            *target = false;
+            if !words.is_empty() {
+                commands.push(std::mem::take(words));
+            }
+        };
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\t' => end_word(&mut word, &mut words, &mut target),
+            '>' | '<' => {
+                // Digits right before the operator name the descriptor, not a word.
+                if word
+                    .as_ref()
+                    .is_some_and(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_digit()))
+                {
+                    word = None;
+                }
+                end_word(&mut word, &mut words, &mut target);
+                let follows: &[char] = if c == '>' {
+                    &['>', '&', '|']
+                } else {
+                    &['<', '&', '>']
+                };
+                if chars.next_if(|n| follows.contains(n)) == Some('<') && c == '<' {
+                    chars.next_if_eq(&'-');
+                }
+                target = true;
+            }
+            '&' if chars.peek() == Some(&'>') => {
+                end_word(&mut word, &mut words, &mut target);
+                chars.next();
+                chars.next_if_eq(&'>');
+                target = true;
+            }
+            ';' | '&' | '|' | '\n' | '(' | ')' => {
+                end_word(&mut word, &mut words, &mut target);
+                end_command(&mut words, &mut commands, &mut target);
+            }
+            '\'' => {
+                let w = word.get_or_insert_with(String::new);
+                for c in chars.by_ref() {
+                    if c == '\'' {
+                        break;
+                    }
+                    w.push(c);
+                }
+            }
+            '"' => {
+                let w = word.get_or_insert_with(String::new);
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' if matches!(chars.peek(), Some('"' | '\\' | '$' | '`')) => {
+                            w.extend(chars.next());
+                        }
+                        c => w.push(c),
+                    }
+                }
+            }
+            '\\' => {
+                if let Some(next) = chars.next() {
+                    if next != '\n' {
+                        word.get_or_insert_with(String::new).push(next);
+                    }
+                }
+            }
+            '#' if word.is_none() => {
+                for c in chars.by_ref() {
+                    if c == '\n' {
+                        break;
+                    }
+                }
+                end_word(&mut word, &mut words, &mut target);
+                end_command(&mut words, &mut commands, &mut target);
+            }
+            c => word.get_or_insert_with(String::new).push(c),
+        }
+    }
+    end_word(&mut word, &mut words, &mut target);
+    end_command(&mut words, &mut commands, &mut target);
+    commands
 }
 
 fn run(
@@ -179,6 +293,74 @@ fn kill_group(pid: u32) {
 
 #[cfg(test)]
 mod tests {
+    fn split(script: &str) -> Vec<Vec<String>> {
+        commands_split(script)
+    }
+
+    #[test]
+    fn a_script_splits_into_its_commands_at_each_operator() {
+        assert_eq!(
+            split("cd /tmp && git push origin ns/1; ls | wc -l\necho a & (pwd)"),
+            vec![
+                vec!["cd", "/tmp"],
+                vec!["git", "push", "origin", "ns/1"],
+                vec!["ls"],
+                vec!["wc", "-l"],
+                vec!["echo", "a"],
+                vec!["pwd"],
+            ]
+        );
+        assert_eq!(
+            split("git push origin 2>&1 | tail"),
+            vec![vec!["git", "push", "origin"], vec!["tail"]]
+        );
+        assert_eq!(split("git push >/dev/null 2>&1"), vec![vec!["git", "push"]]);
+    }
+
+    #[test]
+    fn a_redirection_and_its_target_are_not_words() {
+        assert_eq!(
+            split("git push origin > out.log 2>> err <in &>all >| x 3<&0 <>rw 2>& 1"),
+            vec![vec!["git", "push", "origin"]]
+        );
+        assert_eq!(split("echo a>b c"), vec![vec!["echo", "a", "c"]]);
+        assert_eq!(
+            split("echo ns/1>f; ls"),
+            vec![vec!["echo", "ns/1"], vec!["ls"]]
+        );
+        assert_eq!(split("cat <<-EOF a <&- b"), vec![vec!["cat", "a", "b"]]);
+        assert_eq!(
+            split(r"echo '2>&1' x\>y"),
+            vec![vec!["echo", "2>&1", "x>y"]]
+        );
+    }
+
+    #[test]
+    fn quoted_text_is_one_word_and_never_a_command() {
+        assert_eq!(
+            split(r#"git commit -m 'a; git push origin ns/1' -m "say \"hi\" && go" it\ is"#),
+            vec![vec![
+                "git",
+                "commit",
+                "-m",
+                "a; git push origin ns/1",
+                "-m",
+                "say \"hi\" && go",
+                "it is",
+            ]]
+        );
+    }
+
+    #[test]
+    fn an_assignment_before_a_command_and_a_comment_are_not_words() {
+        assert_eq!(
+            split("GIT_TRACE=1 git push # git push origin ns/1\nls"),
+            vec![vec!["git", "push"], vec!["ls"]]
+        );
+        assert_eq!(split("a=''"), Vec::<Vec<String>>::new());
+        assert_eq!(split("echo a=b"), vec![vec!["echo", "a=b"]]);
+    }
+
     #[test]
     fn the_clock_ticks_only_when_a_tick_is_set() {
         let hours = |tick| (clock_read(tick) - Local::now()).num_hours();

@@ -1272,6 +1272,28 @@ mod tests {
         fn session_start_hook_install(&self, _: &std::path::Path, _: &str) -> anyhow::Result<bool> {
             unreachable!()
         }
+        fn hooks_set(
+            &self,
+            _: &std::path::Path,
+            _: &[crate::harness::Hook],
+            _: &str,
+        ) -> anyhow::Result<bool> {
+            unreachable!()
+        }
+        fn hooks_current(
+            &self,
+            _: &std::path::Path,
+            _: &[crate::harness::Hook],
+            _: &str,
+        ) -> anyhow::Result<bool> {
+            unreachable!()
+        }
+        fn hook_shell_command_read(&self, _: &str) -> Option<crate::harness::ShellCommand> {
+            unreachable!()
+        }
+        fn hook_decision_write(&self, _: &crate::harness::Decision) -> String {
+            unreachable!()
+        }
         fn task_run(&self, _: &crate::harness::Task) -> anyhow::Result<crate::harness::Reply> {
             unreachable!()
         }

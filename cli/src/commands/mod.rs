@@ -7,6 +7,7 @@ mod define;
 mod doctor;
 mod eval;
 mod grades;
+mod hook;
 mod improve;
 mod init;
 mod log;
@@ -38,6 +39,8 @@ pub enum Command {
     Define(define::Args),
     /// Check that the repository and this machine are set up for ns.
     Doctor(doctor::Args),
+    /// What the hooks that hold a supervising session to ns-supervise run.
+    Hook(hook::Args),
     /// Show each rubric's pass rate per week, per ns version and per model of a unit's build state.
     Grades(grades::Args),
     /// File a unit for each cause that three graded units failed on.
@@ -84,6 +87,7 @@ pub fn run(command: Command) -> Result<()> {
         Command::Doctor(args) => doctor::run(args),
         Command::Eval(args) => eval::run(args),
         Command::Grades(args) => grades::run(args),
+        Command::Hook(args) => hook::run(args),
         Command::Improve(args) => improve::run(args),
         Command::Init(args) => init::run(args),
         Command::Log(args) => log::run(args),

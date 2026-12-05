@@ -103,6 +103,22 @@ pub trait Harness {
     /// a file meant to be committed. Does nothing when it already does. Returns whether it wrote.
     fn session_start_hook_install(&self, root: &Path, command: &str) -> Result<bool>;
 
+    /// Makes the hooks of the repository at `root` whose command contains `owned` be `hooks`
+    /// exactly, by the file meant to be committed that [`Harness::session_start_hook_install`]
+    /// writes, and leaves every other hook and setting as it is. Returns whether it wrote.
+    fn hooks_set(&self, root: &Path, hooks: &[Hook], owned: &str) -> Result<bool>;
+
+    /// Whether the hooks of the repository at `root` whose command contains `owned` are `hooks`
+    /// exactly, so that [`Harness::hooks_set`] would write nothing.
+    fn hooks_current(&self, root: &Path, hooks: &[Hook], owned: &str) -> Result<bool>;
+
+    /// The shell command a session is about to run, read from what the harness gives a hook on
+    /// stdin before a tool runs; `None` when the tool is not the shell.
+    fn hook_shell_command_read(&self, input: &str) -> Option<ShellCommand>;
+
+    /// What a hook prints for the harness to act on `decision`.
+    fn hook_decision_write(&self, decision: &Decision) -> String;
+
     /// Runs one headless session and waits for it to finish.
     fn task_run(&self, task: &Task) -> Result<Reply>;
 
@@ -120,6 +136,43 @@ pub trait Harness {
     /// Starts a session the user takes part in, on their terminal, that begins with `prompt`.
     /// Returns when the user ends it, and whether it ended normally.
     fn session_interact(&self, dir: &Path, prompt: &str) -> Result<bool>;
+}
+
+/// Set in the environment of every harness session `ns` starts, so that a hook meant for a
+/// session a person drives can tell it is in one of the units' own sessions and stay out.
+pub const SESSION_ENV: &str = "NS_SESSION";
+
+/// When a hook runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookEvent {
+    /// A session starts, resumes, is cleared or has its context summarised.
+    SessionStart,
+    /// A session is about to run a shell command; the hook may refuse it or ask the person.
+    ShellCommand,
+}
+
+/// A command the harness runs on `event`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hook {
+    pub event: HookEvent,
+    pub command: &'static str,
+}
+
+/// A shell command a session is about to run, and the directory it runs in when the harness
+/// says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellCommand {
+    pub script: String,
+    pub dir: Option<PathBuf>,
+}
+
+/// What a hook says about a shell command, with the reason the session is shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decision {
+    /// The command does not run.
+    Refuse(String),
+    /// The person is asked whether it runs.
+    Ask(String),
 }
 
 /// One message of a session: what the agent said, a tool it called or what the tool returned.

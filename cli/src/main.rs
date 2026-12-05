@@ -29,6 +29,7 @@ mod states;
 mod status;
 mod suggest;
 mod summary;
+mod supervise;
 mod sync;
 mod token_totals;
 mod transcripts;

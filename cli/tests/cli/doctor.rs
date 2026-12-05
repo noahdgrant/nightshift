@@ -49,6 +49,7 @@ impl Setup {
         setup.protection(Some(&["Closes a unit"]));
         setup.workflow(true);
         setup.standards(true);
+        setup.repo.hooks_commit();
         setup.gh_login("octo");
         setup.claude("echo 2.0.0");
         setup
@@ -254,6 +255,7 @@ fn a_complete_setup_passes_every_check() {
             "protection",
             "workflow",
             "standards",
+            "hooks",
             "runner",
             "notify",
             "tools"
@@ -266,6 +268,7 @@ fn a_complete_setup_passes_every_check() {
         "`check.tools` in nightshift.toml is not set, so no tool is checked"
     );
     assert_eq!(check(&report, "pin")["detail"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(check(&report, "hooks")["detail"], "claude: installed");
 }
 
 fn notify_set(setup: &Setup, command: &str) {
@@ -298,6 +301,63 @@ fn a_notify_command_whose_program_is_missing_fails_and_names_it() {
     let setup = Setup::new();
     notify_set(&setup, "no-such-notifier --loud");
     only_fails(&setup, "notify", "no-such-notifier");
+}
+
+#[test]
+fn missing_supervise_hooks_fail_and_say_to_sync() {
+    let setup = Setup::new();
+    std::fs::remove_file(setup.repo.path.join(".claude/settings.json")).unwrap();
+    only_fails(&setup, "hooks", "run `ns sync`, then commit");
+}
+
+#[test]
+fn supervise_hooks_an_older_ns_wrote_fail_and_say_to_sync() {
+    let setup = Setup::new();
+    std::fs::write(
+        setup.repo.path.join(".claude/settings.json"),
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"ns hook orient"}]}]}}"#,
+    )
+    .unwrap();
+    only_fails(&setup, "hooks", "differ from this version's");
+}
+
+fn hooks_off(setup: &Setup) {
+    let file = setup.repo.path.join(".nightshift/nightshift.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(file, format!("{text}[supervise]\nhooks = false\n")).unwrap();
+}
+
+#[test]
+fn a_hooks_setting_that_is_not_true_or_false_fails_the_hooks() {
+    let setup = Setup::new();
+    let file = setup.repo.path.join(".nightshift/nightshift.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(file, format!("{text}[supervise]\nhooks = 1\n")).unwrap();
+    only_fails(&setup, "hooks", "`supervise.hooks`");
+}
+
+#[test]
+fn settings_that_are_not_json_fail_the_hooks() {
+    let setup = Setup::new();
+    std::fs::write(setup.repo.path.join(".claude/settings.json"), "{").unwrap();
+    only_fails(&setup, "hooks", "is not valid JSON");
+}
+
+#[test]
+fn supervise_hooks_turned_off_and_absent_pass() {
+    let setup = Setup::new();
+    hooks_off(&setup);
+    std::fs::remove_file(setup.repo.path.join(".claude/settings.json")).unwrap();
+    let (ok, report) = setup.doctor();
+    assert!(ok, "{report}");
+    assert_eq!(check(&report, "hooks")["detail"], "turned off");
+}
+
+#[test]
+fn supervise_hooks_turned_off_but_still_installed_fail() {
+    let setup = Setup::new();
+    hooks_off(&setup);
+    only_fails(&setup, "hooks", "run `ns sync`, then commit");
 }
 
 #[test]

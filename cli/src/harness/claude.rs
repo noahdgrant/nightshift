@@ -7,7 +7,10 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use chrono::{Local, TimeZone};
 
-use super::{Harness, Message, Reply, Task, TimedOut, Usage, UsageLimit};
+use super::{
+    Decision, Harness, Hook, HookEvent, Message, Reply, ShellCommand, Task, TimedOut, Usage,
+    UsageLimit, SESSION_ENV,
+};
 use crate::os::{Os, Streamed};
 use crate::retry;
 
@@ -104,6 +107,7 @@ impl Claude {
     /// dispatcher already hands over to the pinned version.
     fn command(&self) -> Result<Command> {
         let mut cmd = Command::new(&self.program);
+        cmd.env(SESSION_ENV, "1");
         if self.dev {
             let exe = std::env::current_exe().context("cannot find the running ns")?;
             let dir = exe.parent().context("the running ns has no directory")?;
@@ -222,13 +226,8 @@ impl Harness for Claude {
     }
 
     fn session_start_hook_install(&self, root: &Path, command: &str) -> Result<bool> {
-        let file = root.join(".claude").join("settings.json");
-        let mut settings: serde_json::Value = match std::fs::read_to_string(&file) {
-            Ok(text) => serde_json::from_str(&text)
-                .with_context(|| format!("{} is not valid JSON", file.display()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
-            Err(e) => return Err(e).with_context(|| format!("cannot read {}", file.display())),
-        };
+        let file = settings_file(root);
+        let mut settings = settings_read(&file)?;
         let hooks = settings
             .as_object_mut()
             .context("settings.json is not an object")?
@@ -249,10 +248,50 @@ impl Harness for Claude {
             return Ok(false);
         }
         hooks.push(serde_json::json!({ "hooks": [{ "type": "command", "command": command }] }));
-        std::fs::create_dir_all(file.parent().context("settings.json has no directory")?)?;
-        std::fs::write(&file, serde_json::to_string_pretty(&settings)? + "\n")
-            .with_context(|| format!("cannot write {}", file.display()))?;
+        settings_write(&file, &settings)?;
         Ok(true)
+    }
+
+    fn hooks_set(&self, root: &Path, hooks: &[Hook], owned: &str) -> Result<bool> {
+        let file = settings_file(root);
+        let settings = settings_read(&file)?;
+        let wanted = hooks_merged(&settings, hooks, owned)?;
+        if wanted == settings {
+            return Ok(false);
+        }
+        settings_write(&file, &wanted)?;
+        Ok(true)
+    }
+
+    fn hooks_current(&self, root: &Path, hooks: &[Hook], owned: &str) -> Result<bool> {
+        let settings = settings_read(&settings_file(root))?;
+        Ok(hooks_merged(&settings, hooks, owned)? == settings)
+    }
+
+    fn hook_shell_command_read(&self, input: &str) -> Option<ShellCommand> {
+        let v: serde_json::Value = serde_json::from_str(input).ok()?;
+        if v["tool_name"] != "Bash" {
+            return None;
+        }
+        Some(ShellCommand {
+            script: v["tool_input"]["command"].as_str()?.to_string(),
+            dir: v["cwd"].as_str().map(std::path::PathBuf::from),
+        })
+    }
+
+    fn hook_decision_write(&self, decision: &Decision) -> String {
+        let (decision, reason) = match decision {
+            Decision::Refuse(reason) => ("deny", reason),
+            Decision::Ask(reason) => ("ask", reason),
+        };
+        serde_json::json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": decision,
+                "permissionDecisionReason": reason,
+            }
+        })
+        .to_string()
     }
 
     fn transcript_render(&self, raw: &str) -> String {
@@ -318,6 +357,97 @@ impl Harness for Claude {
     }
 }
 
+fn settings_file(root: &Path) -> std::path::PathBuf {
+    root.join(".claude").join("settings.json")
+}
+
+/// The settings in `file`, or none when it does not exist.
+fn settings_read(file: &Path) -> Result<serde_json::Value> {
+    match std::fs::read_to_string(file) {
+        Ok(text) => serde_json::from_str(&text)
+            .with_context(|| format!("{} is not valid JSON", file.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::json!({})),
+        Err(e) => Err(e).with_context(|| format!("cannot read {}", file.display())),
+    }
+}
+
+fn settings_write(file: &Path, settings: &serde_json::Value) -> Result<()> {
+    std::fs::create_dir_all(file.parent().context("settings.json has no directory")?)?;
+    std::fs::write(file, serde_json::to_string_pretty(settings)? + "\n")
+        .with_context(|| format!("cannot write {}", file.display()))
+}
+
+/// The event of the settings a hook goes under, and the matcher of its group.
+fn hook_place(event: HookEvent) -> (&'static str, Option<&'static str>) {
+    match event {
+        HookEvent::SessionStart => ("SessionStart", None),
+        HookEvent::ShellCommand => ("PreToolUse", Some("Bash")),
+    }
+}
+
+/// `settings` with each hook whose command contains `owned` taken out and `hooks` put at the end
+/// of their events. A group or event left empty by taking ours out goes too, so settings that
+/// never had ours come back unchanged.
+fn hooks_merged(
+    settings: &serde_json::Value,
+    hooks: &[Hook],
+    owned: &str,
+) -> Result<serde_json::Value> {
+    let mut settings = settings.clone();
+    let root = settings
+        .as_object_mut()
+        .context("settings.json is not an object")?;
+    if let Some(events) = root.get_mut("hooks") {
+        let events = events
+            .as_object_mut()
+            .context("`hooks` in settings.json is not an object")?;
+        let mut emptied = Vec::new();
+        for (name, groups) in events.iter_mut() {
+            let groups = groups
+                .as_array_mut()
+                .with_context(|| format!("`{name}` in settings.json is not a list"))?;
+            let before = groups.len();
+            groups.retain_mut(|group| {
+                let Some(list) = group.get_mut("hooks").and_then(|l| l.as_array_mut()) else {
+                    return true;
+                };
+                let had = list.len();
+                list.retain(|hook| {
+                    !hook["command"]
+                        .as_str()
+                        .is_some_and(|command| command.contains(owned))
+                });
+                list.len() == had || !list.is_empty()
+            });
+            if groups.is_empty() && before > 0 {
+                emptied.push(name.clone());
+            }
+        }
+        for name in emptied {
+            events.remove(&name);
+        }
+    }
+    for hook in hooks {
+        let (event, matcher) = hook_place(hook.event);
+        let mut group = serde_json::json!({
+            "hooks": [{ "type": "command", "command": hook.command }]
+        });
+        if let Some(matcher) = matcher {
+            group["matcher"] = matcher.into();
+        }
+        root.entry("hooks")
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .context("`hooks` in settings.json is not an object")?
+            .entry(event)
+            .or_insert_with(|| serde_json::json!([]))
+            .as_array_mut()
+            .with_context(|| format!("`{event}` in settings.json is not a list"))?
+            .push(group);
+    }
+    Ok(settings)
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
@@ -363,6 +493,19 @@ mod tests {
             "-p --output-format stream-json --verbose --permission-mode bypassPermissions --model opus\ndo it"
         );
         assert!(write.success);
+    }
+
+    #[test]
+    fn every_session_is_marked_as_one_ns_started() {
+        let _spawn = crate::testutil::spawning();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("claude");
+        std::fs::write(&path, "#!/bin/sh\ncat >/dev/null\necho \"[$NS_SESSION]\"\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let reply = Claude::with_program(path, crate::os::get())
+            .task_run(&task(tmp.path(), false))
+            .unwrap();
+        assert_eq!(reply.text.trim(), "[1]");
     }
 
     /// A stand-in for `claude` that prints the `PATH` it was started with.
