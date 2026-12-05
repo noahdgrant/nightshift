@@ -44,8 +44,9 @@ pub struct Args {
 /// What a run of a unit is told, which `ns auto` passes on to each unit it runs.
 #[derive(ClapArgs, Clone)]
 pub struct Options {
-    /// How many times a state may run before the unit is stuck. Without it, `[run] max_attempts`
-    /// in `.nightshift/nightshift.toml`, or 3 when the repository does not set it.
+    /// How many attempts a state may spend before the unit is stuck; a rebase conflict in `ship`
+    /// spends none. Without it, `[run] max_attempts` in `.nightshift/nightshift.toml`, or 3 when
+    /// the repository does not set it.
     #[arg(long)]
     pub max_attempts: Option<u32>,
     /// Merge the change request once its checks pass. Without it, `ship` stops at ready to merge.
@@ -489,7 +490,7 @@ fn finished(mut ctx: Context, log: &RunLog, from_auto: bool) -> Result<()> {
                 Refresh::Current => line["refresh"] = "current".into(),
                 Refresh::Refreshed => line["refresh"] = "refreshed".into(),
                 Refresh::Rechecked => line["refresh"] = "rechecked".into(),
-                Refresh::Failed => return sent_back(&ctx, log, &unit),
+                Refresh::Failed | Refresh::Conflicted => return sent_back(&ctx, log, &unit),
             }
         }
     }
@@ -619,8 +620,9 @@ fn finished_status_set(told: &Told, unit: &str) -> Result<()> {
     set
 }
 
-/// Moves the unit from `start` to `done`, or to `stuck` when a state would run more than
-/// `max_attempts` times in all. With `Gates::Stop` it also stops, ready to go on, before every
+/// Moves the unit from `start` to `done`, or to `stuck` when a state would spend more than
+/// `max_attempts` attempts in all. A rebase conflict in `ship` gives back the attempts of `build`,
+/// `verify`, `review` and `ship`, so it spends none. With `Gates::Stop` it also stops, ready to go on, before every
 /// state after the first. `phase` runs a state given its attempt number (from 1). Every move is
 /// passed to `sink` as one JSON event.
 fn walk<D: Into<Done>>(
@@ -649,6 +651,16 @@ fn walk<D: Into<Done>>(
             Outcome::Unchanged => State::Ship,
             Outcome::Halt => unreachable!("a halted run returns before it moves"),
             Outcome::Unprovable | Outcome::BaseMoved | Outcome::Unresumable => State::Stuck,
+            Outcome::Conflict => {
+                // Another merge caused the conflict, so the run of `ship` that met it and the
+                // runs it causes of the states before it are given back.
+                for s in [State::Build, State::Verify, State::Review, State::Ship] {
+                    if let Some(n) = runs.get_mut(&s) {
+                        *n = n.saturating_sub(1);
+                    }
+                }
+                State::Build
+            }
             Outcome::Fail | Outcome::Redo | Outcome::Inconclusive | Outcome::ChecksInfra => {
                 let back = match outcome {
                     Outcome::Fail => state.on_fail(),
@@ -681,6 +693,7 @@ fn walk<D: Into<Done>>(
                 Outcome::Inconclusive | Outcome::Unprovable => "inconclusive",
                 Outcome::BaseMoved => "base_moved",
                 Outcome::ChecksInfra => "checks_infra",
+                Outcome::Conflict => "conflict",
             }
             .into();
         }
@@ -1231,6 +1244,106 @@ mod tests {
             ["inconclusive", "inconclusive"]
         );
         assert_eq!(reasons(|| Outcome::Unprovable), ["inconclusive"]);
+    }
+
+    #[test]
+    fn a_rebase_conflict_in_ship_goes_back_to_build_and_spends_no_attempt() {
+        // With one attempt each, any attempt spent on the conflict would leave the unit stuck.
+        let mut ships = 0;
+        let (moves, finished) = moves_with(1, |s, _| {
+            if s == State::Ship {
+                ships += 1;
+                if ships == 1 {
+                    return Outcome::Conflict;
+                }
+            }
+            Outcome::Pass
+        });
+        assert!(finished);
+        assert_eq!(
+            moves,
+            [
+                "setup>build",
+                "build>verify",
+                "verify>review",
+                "review>ship",
+                "ship>build",
+                "build>verify",
+                "verify>review",
+                "review>ship",
+                "ship>retrospective",
+                "retrospective>clean_up",
+                "clean_up>done",
+            ]
+        );
+        let (mut events, mut ships) = (Vec::new(), 0);
+        let _ = walk(
+            "u1",
+            State::START,
+            Gates::Auto,
+            1,
+            |s, _| {
+                if s == State::Ship {
+                    ships += 1;
+                    if ships == 1 {
+                        return Outcome::Conflict;
+                    }
+                }
+                Outcome::Pass
+            },
+            &mut |e| {
+                events.push(e);
+                Ok(())
+            },
+        );
+        assert_eq!(
+            events[5],
+            json!({
+                "unit": "u1", "from": "ship", "to": "build", "to_attempt": 1,
+                "attempt": 1, "reason": "conflict",
+            })
+        );
+    }
+
+    #[test]
+    fn a_failure_after_a_rebase_conflict_has_every_attempt_it_had_before() {
+        // The conflict gives back the runs it caused, so a failed verify after it still has
+        // its second build.
+        let (mut ships, mut verifies) = (0, 0);
+        let (moves, finished) = moves_with(2, |s, _| match s {
+            State::Ship => {
+                ships += 1;
+                if ships == 1 {
+                    Outcome::Conflict
+                } else {
+                    Outcome::Pass
+                }
+            }
+            State::Verify => {
+                verifies += 1;
+                if verifies == 2 {
+                    Outcome::Fail
+                } else {
+                    Outcome::Pass
+                }
+            }
+            _ => Outcome::Pass,
+        });
+        assert!(finished, "{moves:?}");
+        assert_eq!(
+            &moves[4..],
+            [
+                "ship>build",
+                "build>verify",
+                "verify>build",
+                "build>verify",
+                "verify>review",
+                "review>ship",
+                "ship>retrospective",
+                "retrospective>clean_up",
+                "clean_up>done",
+            ]
+        );
     }
 
     #[test]

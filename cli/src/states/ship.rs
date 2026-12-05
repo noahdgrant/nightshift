@@ -75,8 +75,10 @@ pub fn run(ctx: &mut Context) -> Result<Outcome> {
     loop {
         if ctx.ship.queue {
             if let Some(tip) = ctx.vcs.base_fetch(&root)? {
-                if refresh(ctx, &root, &dir, &id, &tip)? == Refresh::Failed {
-                    return Ok(Outcome::Fail);
+                match refresh(ctx, &root, &dir, &id, &tip)? {
+                    Refresh::Failed => return Ok(Outcome::Fail),
+                    Refresh::Conflicted => return Ok(Outcome::Conflict),
+                    _ => {}
                 }
             }
         }
@@ -198,9 +200,14 @@ pub enum Refresh {
     /// The branch already held the base branch's newest commit, and the change request's checks,
     /// which CI itself had failed, passed when run again.
     Rechecked,
-    /// The rebase conflicted or the checks failed, and the evidence says so: the unit must go
-    /// back to `build`.
+    /// The checks failed on the rebased branch, and the evidence says so: the unit must go back
+    /// to `build`.
     Failed,
+    /// The rebase conflicted with what another merge brought into the base branch, and the
+    /// evidence names the files: the unit must go back to `build` to resolve them. The build
+    /// always leaves the branch on the base it was given, so a conflict is always with a commit
+    /// merged since.
+    Conflicted,
 }
 
 /// Brings the branch up to date with the base branch, whose newest commit is `tip`, when the
@@ -223,7 +230,7 @@ fn refresh(ctx: &Context, root: &Path, dir: &Path, id: &str, tip: &str) -> Resul
             super::verdict::FAIL_LINE
         );
         artifact::write(dir, id, "evidence.md", &evidence)?;
-        return Ok(Refresh::Failed);
+        return Ok(Refresh::Conflicted);
     }
     ctx.vcs.workspace_base_set(dir, tip)?;
     let report = checks::run(

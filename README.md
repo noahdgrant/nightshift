@@ -134,7 +134,7 @@ queue = true
 max_base_moves = 3
 ```
 
-How many times a state may run before its unit is stuck is `[run] max_attempts` in `.nightshift/nightshift.toml`. `--max-attempts` on `ns run` or `ns auto` wins over it, and a repository that sets neither gets the built-in default, which `ns run --help` states. It must be a whole number of at least 1, or `ns` stops before it runs anything.
+How many attempts a state may spend before its unit is stuck is `[run] max_attempts` in `.nightshift/nightshift.toml`. A rebase conflict in `ship` caused by another unit's merge spends none. `--max-attempts` on `ns run` or `ns auto` wins over it, and a repository that sets neither gets the built-in default, which `ns run --help` states. It must be a whole number of at least 1, or `ns` stops before it runs anything.
 
 ```toml
 [run]

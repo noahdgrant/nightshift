@@ -113,7 +113,7 @@ pub fn check_tools_read(root: &Path) -> Result<Option<Vec<String>>> {
         .map(Some)
 }
 
-/// How many times a state may run before the unit is stuck, when the person gives no number.
+/// How many attempts a state may spend before the unit is stuck, when the person gives no number.
 const MAX_ATTEMPTS_DEFAULT: u32 = 3;
 
 /// The attempts a state gets: `[run] max_attempts`, or the built-in default when the key is
