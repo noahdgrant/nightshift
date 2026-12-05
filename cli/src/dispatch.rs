@@ -11,12 +11,12 @@ use crate::{manifest, os, vcs, versions};
 /// The commands that set the pin, install a version or check the setup. They run under whichever
 /// `ns` was started. `--version` is not one of them: inside a pinned repository it names the
 /// version that will run there, and anywhere else the version of this `ns`.
-const UNPINNED: [[&str; 2]; 5] = [
-    ["repository", "init"],
-    ["repository", "check"],
-    ["pin", "set"],
-    ["release", "install"],
-    ["forge", "set"],
+const UNPINNED: [&[&str]; 5] = [
+    &["repository", "init"],
+    &["doctor"],
+    &["pin", "set"],
+    &["self", "install"],
+    &["forge", "set"],
 ];
 
 /// The first version whose commands are `ns <noun> <verb>`.
@@ -85,7 +85,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
     if !binary.is_file() {
         bail!(
             "this repository is pinned to ns {pinned}, which is not installed (this is ns {own}). \
-             Run `ns release install {pinned}`, or `ns pin set` to pin this version."
+             Run `ns self install {pinned}`, or `ns pin set` to pin this version."
         );
     }
     if spelled_old(&pinned) {

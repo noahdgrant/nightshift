@@ -59,7 +59,7 @@ fn a_pinned_version_that_is_not_installed_says_how_to_install_it() {
     let assert = ns(&repo, home.path(), &["unit", "triage", "--help"]).failure();
     let err = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
     assert!(
-        err.contains("pinned to ns 9.9.9") && err.contains("ns release install 9.9.9"),
+        err.contains("pinned to ns 9.9.9") && err.contains("ns self install 9.9.9"),
         "{err}"
     );
 }
@@ -84,6 +84,39 @@ fn the_commands_that_set_the_pin_run_under_any_version() {
             .unwrap()
             .contains(OWN)
     );
+}
+
+#[test]
+fn doctor_and_self_install_run_under_any_version() {
+    let repo = Repo::new();
+    let home = tempfile::tempdir().unwrap();
+    pin(&repo, "9.9.9");
+    installed(home.path(), "9.9.9");
+    let out = stdout(ns(&repo, home.path(), &["doctor", "--help"]).success());
+    assert!(
+        out.starts_with("Check that the repository and this machine are set up for ns\n"),
+        "{out}"
+    );
+    let out = stdout(ns(&repo, home.path(), &["self", "install", "--help"]).success());
+    assert!(
+        out.starts_with("Download a version of ns from its release"),
+        "{out}"
+    );
+}
+
+#[test]
+fn the_spellings_check_doctor_and_self_install_replaced_are_gone() {
+    let repo = Repo::new();
+    let home = tempfile::tempdir().unwrap();
+    for words in [
+        &["workspace", "check"][..],
+        &["repository", "check"],
+        &["release", "install", "9.9.9"],
+    ] {
+        let assert = ns(&repo, home.path(), words).failure();
+        let err = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+        assert!(err.contains("unrecognized subcommand"), "{words:?}: {err}");
+    }
 }
 
 #[test]
@@ -117,6 +150,8 @@ fn an_old_spelling_for_a_version_from_before_noun_verb_runs_under_that_version()
     assert_eq!(out, "ns 1 0.10.0 triage 4\n");
     let out = stdout(ns(&repo, home.path(), &["workspace", "new", "4"]).success());
     assert_eq!(out, "ns 1 0.10.0 workspace new 4\n");
+    let out = stdout(ns(&repo, home.path(), &["check"]).success());
+    assert_eq!(out, "ns 1 0.10.0 check\n");
 }
 
 #[test]
@@ -136,7 +171,7 @@ fn version_in_a_repository_pinned_to_a_version_not_installed_says_how_to_install
     pin(&repo, "9.9.9");
     let assert = ns(&repo, home.path(), &["--version"]).failure();
     let err = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
-    assert!(err.contains("ns release install 9.9.9"), "{err}");
+    assert!(err.contains("ns self install 9.9.9"), "{err}");
 }
 
 #[test]
@@ -227,7 +262,7 @@ fn self_install(repo: &Repo, home: &Path, bin: &Path) -> assert_cmd::assert::Ass
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     Command::cargo_bin("ns")
         .unwrap()
-        .args(["release", "install", "9.9.9"])
+        .args(["self", "install", "9.9.9"])
         .env("NS_HOME", home)
         .env("PATH", path)
         .current_dir(&repo.path)
@@ -285,7 +320,7 @@ fn a_version_that_is_a_path_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     Command::cargo_bin("ns")
         .unwrap()
-        .args(["release", "install", "../evil"])
+        .args(["self", "install", "../evil"])
         .env("NS_HOME", tmp.path())
         .current_dir(&repo.path)
         .assert()

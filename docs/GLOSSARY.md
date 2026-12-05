@@ -70,7 +70,7 @@ What a repository says about the version of `ns` it uses, and its harnesses. It 
 Writing the skills of the running `ns` where a harness finds them, for a session the user takes part in. It runs when a repository is set up, when a session starts, and in each workspace `ns` creates. See `docs/VERSIONING.md`.
 
 **Repository**:
-The code a unit changes, with its main checkout and its `.nightshift/` settings. `ns repository` sets it up, checks it and syncs it.
+The code a unit changes, with its main checkout and its `.nightshift/` settings. `ns repository` sets it up and syncs it, and `ns doctor` checks it.
 
 **Release**:
 A published version of `ns` that a machine can install and a repository can be pinned to.
@@ -90,7 +90,7 @@ _Avoid_: Walkthrough
 
 ## Commands
 
-Every command has the shape `ns <noun> <verb> [object] [flags]`. The nouns are terms of this glossary. The verbs are `new`, `list`, `show`, `remove`, `check`, `start`, `install`, `set`, `init`, `sync`, `add`, `run`, `log`, `wait`, `grade`, `triage`, `define`, `plan`, `troubleshoot`, `improve` and `suggest`, and each has one meaning under every noun.
+Every command has the shape `ns <noun> <verb> [object] [flags]`, and the nouns are terms of this glossary, with the exceptions in `ns-cli-design`'s "Shape: noun verb": the bare `ns check` and `ns doctor`, and the `self` noun of `ns self install`. The verbs are `new`, `list`, `show`, `remove`, `check`, `start`, `install`, `set`, `init`, `sync`, `add`, `run`, `log`, `wait`, `grade`, `triage`, `define`, `plan`, `troubleshoot`, `improve` and `suggest`, and each has one meaning under every noun.
 
 ## Tools behind a seam
 

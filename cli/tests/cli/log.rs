@@ -48,7 +48,7 @@ pub fn kept() -> Repo {
         &repo,
         "verify-1.jsonl",
         2,
-        &session("Checking.", "ns workspace check", "failed"),
+        &session("Checking.", "ns check", "failed"),
     );
     keep(
         &repo,
@@ -83,7 +83,7 @@ fn log_prints_each_session_in_order_with_its_calls_and_results() {
     assert_eq!(
         out,
         "== build 1 (opus) ==\nBuilding.\n> Bash: make\n  = made\n\n\
-         == verify 1 (harness default model) ==\nChecking.\n> Bash: ns workspace check\n  = failed\n\n\
+         == verify 1 (harness default model) ==\nChecking.\n> Bash: ns check\n  = failed\n\n\
          == build 2 (harness default model) ==\nFixing.\n> Bash: make fix\n  = fixed\n\n"
     );
 }

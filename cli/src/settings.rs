@@ -1,6 +1,6 @@
 //! Every setting `ns` reads from `.nightshift/nightshift.toml`, with its default and what it does.
 //! `ns repository init`, `ns repository sync` and `ns pin set` keep the file holding all of them, so a person sees the
-//! whole configuration in one place; `ns repository check` reports the file when it does not.
+//! whole configuration in one place; `ns doctor` reports the file when it does not.
 
 use std::path::Path;
 
@@ -91,8 +91,8 @@ pub const SETTINGS: &[Setting] = &[
     set("merge", "max_base_moves", "3", "Times the base branch may move while one change request is merged before the unit is stuck: a whole number of at least 1."),
     set("merge", "human_review", "[\"**\"]", "Globs of the files whose change a person must merge: a list of globs; [] lets every change merge."),
     set("ship", "ci_timeout_seconds", "1800", "Seconds ship waits for the change request's checks: a whole number above 0. `--ci-timeout-seconds` wins over it."),
-    unset("check", "tools", "[\"cargo\"]", "no tool is checked", "Commands the checks need, which `ns repository check` runs with `--version`: a list of command names."),
-    set("check", "tools_timeout_seconds", "30", "Seconds `ns repository check` waits for each tool's `--version`: a whole number above 0."),
+    unset("check", "tools", "[\"cargo\"]", "no tool is checked", "Commands the checks need, which `ns doctor` runs with `--version`: a list of command names."),
+    set("check", "tools_timeout_seconds", "30", "Seconds `ns doctor` waits for each tool's `--version`: a whole number above 0."),
     set("grades", "retrospective_share", "25.0", "Share of a week's tokens spent in retrospectives above which `ns grade list` marks the week: a percentage from 0 to 100."),
     unset("model", "default", "\"<model>\"", "the harness's default model", "The model of every session without a key of its own: the harness's model name or alias."),
     unset("model", "triage", "\"<model>\"", "`default`, else the harness's default model", "The model of triage sessions: the harness's model name or alias."),
@@ -496,7 +496,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("[check]\n# Commands the checks need, which `ns repository check` runs with `--version`: a list of command names.\n# tools = [\"cargo\"]  # unset: no tool is checked\n"),
+            text.contains("[check]\n# Commands the checks need, which `ns doctor` runs with `--version`: a list of command names.\n# tools = [\"cargo\"]  # unset: no tool is checked\n"),
             "{text}"
         );
         let document: DocumentMut = text.parse().unwrap();
