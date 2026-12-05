@@ -42,19 +42,35 @@ pub const FAIL_LINE: &str = "VERDICT: FAIL";
 pub const INCONCLUSIVE_LINE: &str = "VERDICT: INCONCLUSIVE";
 pub const ERROR_LINE: &str = "VERDICT: ERROR";
 
-/// The verdict on the last non-empty line of `evidence`, if that line is one.
+/// The verdict on the last non-empty line of `evidence`, if that line is one. The line may be
+/// wrapped in `**` or `__` emphasis or backticks and end with one full stop, but its words must be
+/// exact.
 pub fn parse(evidence: &str) -> Option<Verdict> {
-    match evidence
-        .lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())?
-        .trim()
-    {
+    match unmarked(evidence.lines().rev().find(|l| !l.trim().is_empty())?) {
         PASS_LINE => Some(Verdict::Pass),
         FAIL_LINE => Some(Verdict::Fail),
         INCONCLUSIVE_LINE => Some(Verdict::Inconclusive),
         ERROR_LINE => Some(Verdict::Error),
         _ => None,
+    }
+}
+
+/// `line`, trimmed, without the emphasis or code marks that wrap it or one full stop at its end.
+fn unmarked(line: &str) -> &str {
+    let mut line = line.trim();
+    let mut stopped = false;
+    loop {
+        if let Some(rest) = line.strip_suffix('.').filter(|_| !stopped) {
+            line = rest;
+            stopped = true;
+        } else if let Some(rest) = ["**", "__", "`"]
+            .iter()
+            .find_map(|mark| line.strip_prefix(mark)?.strip_suffix(mark))
+        {
+            line = rest;
+        } else {
+            return line;
+        }
     }
 }
 
@@ -282,6 +298,32 @@ mod tests {
         for (v, word) in all {
             assert_eq!(v.word(), word);
             assert_eq!(parse(&format!("VERDICT: {word}")), Some(v));
+        }
+    }
+
+    #[test]
+    fn a_verdict_reads_through_light_markdown_but_its_words_stay_exact() {
+        let read = [
+            ("**VERDICT: FAIL**", Some(Verdict::Fail)),
+            ("__VERDICT: PASS__", Some(Verdict::Pass)),
+            ("`VERDICT: INCONCLUSIVE`", Some(Verdict::Inconclusive)),
+            ("VERDICT: ERROR.", Some(Verdict::Error)),
+            ("**VERDICT: FAIL**.", Some(Verdict::Fail)),
+            ("**VERDICT: FAIL.**", Some(Verdict::Fail)),
+            ("**`VERDICT: PASS`**", Some(Verdict::Pass)),
+            ("  **VERDICT: PASS**  ", Some(Verdict::Pass)),
+            ("**VERDICT: FAIL", None),
+            ("VERDICT: FAIL**", None),
+            ("**VERDICT: FAIL__", None),
+            ("**VERDICT:** FAIL", None),
+            ("**verdict: fail**", None),
+            ("**VERDICT: FAILED**", None),
+            ("VERDICT: PASS..", None),
+            ("****", None),
+            ("**.**", None),
+        ];
+        for (line, expected) in read {
+            assert_eq!(parse(&format!("findings\n{line}\n")), expected, "{line}");
         }
     }
 

@@ -76,6 +76,12 @@ pub struct Fakes {
     /// How the retrospective session ends: `""` grades well, `"fail"` exits non-zero, `"bad"`
     /// answers with no grade line, `"limit"` ends on a usage limit with no reset, `"hang"` never finishes, `"line:<text>"` answers `<text>`.
     pub retro: &'static str,
+    /// When not empty, every verification ends with no verdict in a session that can be resumed,
+    /// and this is what the resumed session answers when told to end with a verdict line, except
+    /// that `"dies"` answers `VERDICT: PASS` and exits non-zero, and `"first dies"` makes the
+    /// verification itself exit non-zero after giving its session id, and the resumed session
+    /// answer `VERDICT: PASS`.
+    pub told: &'static str,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -172,6 +178,7 @@ impl Fakes {
             blocked_by: Some("[[]]"),
             comments: "[[]]",
             retro: "",
+            told: "",
         }
     }
 }
@@ -338,6 +345,7 @@ kind=build
 case "$p" in *"Rewrite the build summary"*) kind=summary;; *"Check the rewritten build summary"*) kind=recheck;; *"Check one review finding"*) kind=verifier;; *"You diagnose one bug"*) kind=troubleshoot;; *"decide what happens to one unit"*) kind=triage;; *"Find what must be fixed before this change merges"*) kind=review;; *"Run the real thing and record what you saw"*) kind=verify;; *"You grade how one unit went"*) kind=retrospective;; esac
 echo "$kind $*" >> "{bin}/claude.calls"
 case "$p" in
+*"did not end with a verdict line"*) case '{told}' in dies) echo 'VERDICT: PASS'; exit 3;; 'first dies') echo 'VERDICT: PASS';; *) echo '{told}';; esac;;
 *"Rewrite the build summary"*)
   n=$(ls "{bin}"/summary.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/summary.prompt.$((n+1))"
   case "{summary_fix}" in edit) touch stray.txt;; empty) exit 0;; exit) exit 4;; esac
@@ -369,7 +377,8 @@ case "$p" in
   esac;;
 *"Run the real thing and record what you saw"*)
   n=$(ls "{bin}"/verify.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/verify.prompt.$((n+1))"
-  {crash}{edit}echo checked it
+  {crash}{edit}if [ -n '{told}' ]; then printf '%s\n' '{{"type":"result","result":"checked it\nall fine\n","session_id":"sess-v"}}'; if [ '{told}' = 'first dies' ]; then exit 9; fi; exit 0; fi
+  echo checked it
   if [ -e "$seen" ]; then echo '{verdict}'; else touch "$seen"; echo '{first}'; fi;;
 *"VERDICT: FAIL"*) printf %s "$p" > "{bin}/rebuild.prompt"; [ -x "{bin}/on-rebuild" ] && "{bin}/on-rebuild"; echo rebuilt with the evidence;;
 *"The checks failed:"*) touch "{bin}/fixed"; echo fixed it;;
@@ -384,6 +393,7 @@ exit {exit}"#,
             review = fakes.review,
             first_review = fakes.first_review,
             retro = fakes.retro,
+            told = fakes.told,
             review_fails_in = fakes.review_fails_in,
             review_fails_rounds = fakes.review_fails_rounds,
             review_dies_in = fakes.review_dies_in,
@@ -3938,6 +3948,107 @@ fn evidence_with_no_verdict_is_a_broken_check_that_is_run_again_not_a_failed_bui
         "{evidence}"
     );
     assert!(evidence.ends_with("VERDICT: ERROR\n"), "{evidence}");
+}
+
+#[test]
+fn a_check_with_no_verdict_is_resumed_once_and_told_to_end_with_the_plain_line() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        told: "VERDICT: PASS",
+        ..Fakes::passing()
+    };
+    let out = run(&repo, &tools(&repo, &fakes))
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let moves = moves(out);
+    assert!(!moves.contains(&"verify>verify".to_string()), "{moves:?}");
+    assert_eq!(moves.last().unwrap(), "clean_up>done");
+    assert!(
+        read(&repo, "verify-1.md").ends_with("\n\nchecked it\nall fine\nVERDICT: PASS\n"),
+        "{}",
+        read(&repo, "verify-1.md")
+    );
+    let calls =
+        std::fs::read_to_string(repo.path.parent().unwrap().join("bin/claude.calls")).unwrap();
+    assert_eq!(calls.matches("--resume sess-v").count(), 1, "{calls}");
+}
+
+#[test]
+fn a_check_whose_resumed_session_does_not_finish_goes_wrong_whatever_it_said() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        told: "dies",
+        ..Fakes::passing()
+    };
+    let out = run(&repo, &tools(&repo, &fakes))
+        .failure()
+        .get_output()
+        .stdout
+        .clone();
+    let moves = moves(out);
+    assert_eq!(&moves[moves.len() - 2..], ["verify>verify", "verify>stuck"]);
+    let evidence = read(&repo, "evidence.md");
+    assert!(
+        evidence.contains("the harness did not finish the check"),
+        "{evidence}"
+    );
+    assert!(evidence.ends_with("VERDICT: ERROR\n"), "{evidence}");
+}
+
+#[test]
+fn a_check_whose_first_session_failed_is_not_resumed_even_with_a_session_id() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        told: "first dies",
+        ..Fakes::passing()
+    };
+    let out = run(&repo, &tools(&repo, &fakes))
+        .failure()
+        .get_output()
+        .stdout
+        .clone();
+    let moves = moves(out);
+    assert_eq!(&moves[moves.len() - 2..], ["verify>verify", "verify>stuck"]);
+    let evidence = read(&repo, "evidence.md");
+    assert!(
+        evidence.contains("the harness did not finish the check"),
+        "{evidence}"
+    );
+    assert!(evidence.ends_with("VERDICT: ERROR\n"), "{evidence}");
+    let calls =
+        std::fs::read_to_string(repo.path.parent().unwrap().join("bin/claude.calls")).unwrap();
+    assert!(!calls.contains("--resume sess-v"), "{calls}");
+}
+
+#[test]
+fn a_check_still_with_no_verdict_after_being_told_goes_wrong() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        told: "still all fine",
+        ..Fakes::passing()
+    };
+    let out = run(&repo, &tools(&repo, &fakes))
+        .failure()
+        .get_output()
+        .stdout
+        .clone();
+    let moves = moves(out);
+    assert_eq!(&moves[moves.len() - 2..], ["verify>verify", "verify>stuck"]);
+    let evidence = read(&repo, "evidence.md");
+    assert!(
+        evidence.starts_with("checked it\nall fine\nstill all fine\n"),
+        "{evidence}"
+    );
+    assert!(
+        evidence.contains("does not end with a verdict"),
+        "{evidence}"
+    );
+    assert!(evidence.ends_with("VERDICT: ERROR\n"), "{evidence}");
+    let calls =
+        std::fs::read_to_string(repo.path.parent().unwrap().join("bin/claude.calls")).unwrap();
+    assert_eq!(calls.matches("--resume sess-v").count(), 2, "{calls}");
 }
 
 #[test]

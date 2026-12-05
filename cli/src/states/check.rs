@@ -13,6 +13,8 @@ use crate::state::{Outcome, State};
 /// says is kept as `evidence.md`. A check must leave the workspace as the build left it.
 ///
 /// - The build passes, fails or is inconclusive by the last line of the evidence.
+/// - A reply that does not end with a verdict line is followed, once, by its own session resumed
+///   and told to end with one; that costs no attempt, and the evidence is both replies.
 /// - A check that goes wrong (the harness did not finish, the workspace changed, no verdict) says
 ///   nothing about the build: the evidence ends in an error verdict, the state goes wrong, and the
 ///   state's next run is told what happened and must put it right.
@@ -34,7 +36,21 @@ pub fn run(
              (undo any change you made to files), then check again.\n\n{error}\n"
         ));
     }
-    let reply = session_look(ctx, state, place, write, prompt)?;
+    let mut reply = look(ctx, state, place, write, prompt, None)?;
+    if reply.success && verdict::parse(&reply.text).is_none() {
+        if let Some(session) = reply.session.clone() {
+            let told = look(
+                ctx,
+                state,
+                place,
+                write,
+                TELL_VERDICT.to_string(),
+                Some(session),
+            )?;
+            reply.success = told.success;
+            reply.text = format!("{}\n{}", reply.text.trim_end(), told.text.trim_start());
+        }
+    }
     let problem = if !reply.success {
         "the harness did not finish the check"
     } else if verdict::parse(&reply.text).is_none() {
@@ -50,6 +66,11 @@ pub fn run(
     Err(went_wrong(&dir, &id, &reply.text, problem)?)
 }
 
+/// What a check's own session, resumed, is told when its reply did not end with a verdict line.
+const TELL_VERDICT: &str = "Your reply did not end with a verdict line. Answer with only the \
+     verdict you reached, as one plain line with no other marks: `VERDICT: PASS`, \
+     `VERDICT: FAIL`, `VERDICT: INCONCLUSIVE` or `VERDICT: ERROR`. Change no file.";
+
 /// Runs a session that must leave the workspace as the build left it, and returns its reply. When
 /// the workspace changed, the check went wrong: the evidence is the reply ending in an error
 /// verdict, and the error says so. `write` is whether the harness may change files while it runs.
@@ -59,6 +80,18 @@ pub fn session_look(
     place: Place,
     write: bool,
     prompt: String,
+) -> Result<Reply> {
+    look(ctx, state, place, write, prompt, None)
+}
+
+/// [`session_look`], in the session `resume` names when there is one.
+fn look(
+    ctx: &mut Context,
+    state: State,
+    place: Place,
+    write: bool,
+    prompt: String,
+    resume: Option<String>,
 ) -> Result<Reply> {
     let dir = workspace(ctx)?;
     let id = ctx.unit.to_string();
@@ -72,7 +105,7 @@ pub fn session_look(
             write,
             model: ctx.model_find(place)?,
             timeout: ctx.harness_timeout,
-            resume: None,
+            resume,
             events: None,
         },
     )?;
