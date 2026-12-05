@@ -32,7 +32,7 @@ use crate::forge::Forge;
 use crate::harness::{self, Events, Harness, Reply, Task, TimedOut};
 use crate::manifest::{self, Place};
 use crate::os::Os;
-use crate::runlog::RunLog;
+use crate::runlog::{self, RunLog};
 use crate::state::{Outcome, State};
 use crate::transcripts::Transcripts;
 use crate::vcs::Vcs;
@@ -218,7 +218,7 @@ pub(crate) fn session_run(ctx: &Context, state: State, task: &Task) -> Result<Re
         heartbeat: ctx.heartbeat,
         emit: Rc::new(move |event| {
             // A reader that went away must not stop the session, so a failed write is ignored.
-            let _ = writeln!(std::io::stdout(), "{event}");
+            let _ = writeln!(std::io::stdout(), "{}", runlog::event_printed(&event));
             if let Err(e) = log.append(&event) {
                 eprintln!("ns: cannot log an event: {e:#}");
             }

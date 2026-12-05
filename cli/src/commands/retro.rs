@@ -53,6 +53,6 @@ pub fn run(args: Args) -> Result<()> {
             bail!("the workspace of unit {unit} is gone, so there is nothing to grade it from")
         }
     };
-    println!("{}", json!({ "unit": unit, "retrospective": said }));
+    println!("{}", json!({ "unit": args.unit, "retrospective": said }));
     Ok(())
 }

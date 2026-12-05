@@ -13,7 +13,7 @@ use crate::labels;
 use crate::lock;
 use crate::manifest;
 use crate::merge::{self, Verdict};
-use crate::runlog::{Decision, RunLog};
+use crate::runlog::{self, Decision, RunLog};
 use crate::state::Outcome;
 use crate::vcs::{Rebase, Vcs};
 
@@ -103,21 +103,19 @@ pub fn run(ctx: &mut Context) -> Result<Outcome> {
                 "state": "ship",
                 "not_merged": why,
             });
-            println!("{event}");
+            println!("{}", runlog::event_printed(&event));
             RunLog::open(ctx.vcs.as_ref(), &root)?.append(&event)?;
             return Ok(Outcome::Unmerged);
         }
         if ctx.ship.queue && base_moved(ctx, &root, &dir)? {
             moves += 1;
             if moves > ctx.ship.max_base_moves {
-                println!(
-                    "{}",
-                    json!({
-                        "unit": id,
-                        "state": "ship",
-                        "not_merged": format!("the base branch kept moving: it moved {moves} times while the change request was being merged"),
-                    })
-                );
+                let event = json!({
+                    "unit": id,
+                    "state": "ship",
+                    "not_merged": format!("the base branch kept moving: it moved {moves} times while the change request was being merged"),
+                });
+                println!("{}", runlog::event_printed(&event));
                 return Ok(Outcome::BaseMoved);
             }
             continue;
@@ -428,7 +426,7 @@ fn checks_wait(ctx: &Context, dir: &Path, number: u64, id: &str) -> Result<Optio
         |mut note| {
             note["unit"] = id.into();
             note["state"] = "ship".into();
-            println!("{note}");
+            println!("{}", runlog::event_printed(&note));
             log.append(&note)
         },
     )?;
