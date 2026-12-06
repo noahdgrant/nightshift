@@ -3,6 +3,7 @@ use clap::Args as ClapArgs;
 use serde_json::{json, Value};
 
 use crate::forge::{ChangeState, Checks, Forge, Unit};
+use crate::offers::{self, Offers};
 use crate::runlog::{Resume, RunLog};
 use crate::state::State;
 use crate::states::{self, findings, ship};
@@ -232,6 +233,12 @@ fn unit_describe(
     // In progress with no process running it: a run that died without a trace.
     if running.is_none() && label.is_some_and(|s| s == status::IN_PROGRESS) {
         described["stale"] = true.into();
+    }
+    // A supervised run waits on it: claimed, a supervisor works on it; open, none has yet.
+    let offers = Offers::of(&vcs.state_dir_find(root)?).list()?;
+    if let Some(offer) = offers.iter().find(|o| o.unit == unit.number) {
+        described["offer"] =
+            json!({ "id": offer.id, "claimed": offer.status == offers::Status::Claimed });
     }
     Ok(described)
 }

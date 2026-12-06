@@ -419,6 +419,13 @@ mod tests {
                 model: crate::harness::KeptModel::Asked,
             })
         }
+        fn transcript_find(
+            &self,
+            _: &str,
+            _: std::time::SystemTime,
+        ) -> anyhow::Result<crate::harness::Found> {
+            unreachable!()
+        }
         fn transcript_render(&self, _: &str) -> String {
             unreachable!()
         }

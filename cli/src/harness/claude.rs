@@ -1,15 +1,16 @@
 use std::cell::RefCell;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::SystemTime;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use chrono::{Local, TimeZone};
 
 use super::{
-    Decision, Harness, Hook, HookEvent, KeptModel, Message, Reply, ShellCommand, Task, TimedOut,
-    Usage, UsageLimit, SESSION_ENV,
+    Decision, Found, Harness, Hook, HookEvent, KeptModel, Message, Reply, ShellCommand, Task,
+    TimedOut, Usage, UsageLimit, SESSION_ENV,
 };
 use crate::os::{Os, Streamed};
 use crate::retry;
@@ -85,6 +86,9 @@ pub struct Claude {
     /// Whether `NS_DEV` is set: `ns` is then the build being worked on, and a session must find
     /// that build and not an installed release.
     dev: bool,
+    /// Where Claude Code saves the sessions a person or a supervisor runs, one `.jsonl` each;
+    /// `None` when it cannot be told.
+    projects: Option<PathBuf>,
 }
 
 impl Claude {
@@ -98,7 +102,18 @@ impl Claude {
             os,
             retry_delay: retry::DELAY,
             dev: std::env::var_os("NS_DEV").is_some(),
+            projects: std::env::var_os("CLAUDE_CONFIG_DIR")
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".claude")))
+                .map(|config| config.join("projects")),
         }
+    }
+
+    /// The same harness, looking for saved sessions in `projects`.
+    #[cfg(test)]
+    fn with_projects(mut self, projects: PathBuf) -> Claude {
+        self.projects = Some(projects);
+        self
     }
 
     /// The command that starts the harness, with the environment every session gets. Under
@@ -177,10 +192,12 @@ impl Claude {
                 .as_ref()
                 .map(|d| d.stdout.as_slice())
                 .unwrap_or_default();
+            let stdout = String::from_utf8_lossy(stdout);
             ev.session_end(
                 n,
                 started.elapsed(),
-                &transcript::kinds(&String::from_utf8_lossy(stdout)),
+                &transcript::kinds(&stdout),
+                transcript::usage(&stdout).model.as_deref(),
             );
         }
         let done = done.context("cannot run claude")?;
@@ -328,6 +345,38 @@ impl Harness for Claude {
         transcript::usage(raw)
     }
 
+    /// A subagent's session is saved in its own file, named `agent-<id>.jsonl`, and its parent's
+    /// may come to hold the token too, in what the subagent returned: the subagent's is taken
+    /// first, then the one written last.
+    fn transcript_find(&self, token: &str, since: SystemTime) -> Result<Found> {
+        let Some(projects) = &self.projects else {
+            return Ok(Found::Missing);
+        };
+        let mut best: Option<((bool, SystemTime), PathBuf, Vec<u8>)> = None;
+        for (path, written) in saved_sessions(projects, since) {
+            let Ok(raw) = std::fs::read(&path) else {
+                continue;
+            };
+            if !raw.windows(token.len()).any(|w| w == token.as_bytes()) {
+                continue;
+            }
+            let subagent = path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("agent-"));
+            let rank = (subagent, written);
+            if best.as_ref().is_none_or(|(r, _, _)| rank > *r) {
+                best = Some((rank, path, raw));
+            }
+        }
+        Ok(match best {
+            None => Found::Missing,
+            Some((_, path, raw)) if !transcript::readable(&String::from_utf8_lossy(&raw)) => {
+                Found::Unreadable(path)
+            }
+            Some((_, _, raw)) => Found::Transcript(raw),
+        })
+    }
+
     fn session_interact(&self, dir: &Path, prompt: &str) -> Result<bool> {
         let mut cmd = self.command()?;
         cmd.arg(prompt).current_dir(dir);
@@ -377,6 +426,34 @@ impl Harness for Claude {
         }
         result
     }
+}
+
+/// Each `.jsonl` file under `dir`, at any depth, last written at `since` or later, with when it
+/// was. What cannot be read is skipped, and a link is not followed.
+fn saved_sessions(dir: &Path, since: SystemTime) -> Vec<(PathBuf, SystemTime)> {
+    let mut found = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if kind.is_dir() {
+                dirs.push(path);
+            } else if kind.is_file() && path.extension().is_some_and(|e| e == "jsonl") {
+                if let Ok(written) = entry.metadata().and_then(|m| m.modified()) {
+                    if written >= since {
+                        found.push((path, written));
+                    }
+                }
+            }
+        }
+    }
+    found
 }
 
 fn settings_file(root: &Path) -> std::path::PathBuf {
@@ -866,6 +943,7 @@ mod tests {
             seen[1]["tokens"],
             serde_json::json!({"input":4,"output":2,"cache_read":1,"cache_write":5})
         );
+        assert_eq!(seen[1]["model"], "m");
     }
 
     #[test]
@@ -878,6 +956,7 @@ mod tests {
         streaming(tmp.path(), STREAM, "").task_run(&t).unwrap();
         let seen = seen.borrow();
         assert!(seen[0]["model"].is_null());
+        assert!(seen[1]["model"].is_null());
         assert_eq!(
             seen[1]["tokens"],
             serde_json::json!({"input":null,"output":null,"cache_read":null,"cache_write":null})
@@ -1006,5 +1085,112 @@ mod tests {
         assert_eq!(tools.last().unwrap(), "Bash");
         assert_eq!(seen[0]["session"], "start");
         assert_eq!(seen.last().unwrap()["session"], "end");
+    }
+
+    const TOKEN: &str = "ns-session-0123";
+
+    /// A saved session that ran `ns session start`, whose output held `token`.
+    fn saved(token: &str) -> String {
+        format!(
+            "{}\n{}\n",
+            r#"{"type":"assistant","message":{"id":"a","model":"claude-sonnet-5-5","content":[{"type":"tool_use","name":"Bash","input":{"command":"ns session start 5-build-1"}}],"usage":{"input_tokens":3,"output_tokens":4}}}"#,
+            format_args!(
+                r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","content":"token: {token}"}}]}}}}"#
+            )
+        )
+    }
+
+    fn write(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn finder(projects: &Path) -> Claude {
+        Claude::new(crate::os::get()).with_projects(projects.to_path_buf())
+    }
+
+    #[test]
+    fn the_subagent_session_that_holds_the_token_is_found_before_its_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path();
+        let sub = p.join("-repo/abc/subagents/agent-1.jsonl");
+        write(&sub, &saved(TOKEN));
+        write(
+            &p.join("-repo/abc.jsonl"),
+            &format!("{}{}", saved(TOKEN), "{\"type\":\"user\"}\n"),
+        );
+        write(&p.join("-repo/other.jsonl"), &saved("ns-session-9999"));
+        let found = finder(p)
+            .transcript_find(TOKEN, SystemTime::UNIX_EPOCH)
+            .unwrap();
+        assert_eq!(found, Found::Transcript(saved(TOKEN).into_bytes()));
+    }
+
+    #[test]
+    fn of_two_sessions_that_hold_the_token_the_one_written_last_is_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path();
+        let old = p.join("-a/one.jsonl");
+        write(&old, &saved(TOKEN));
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000))
+            .unwrap();
+        let new = format!("{}{}", saved(TOKEN), "{\"type\":\"user\"}\n");
+        write(&p.join("-b/two.jsonl"), &new);
+        let found = finder(p)
+            .transcript_find(TOKEN, SystemTime::UNIX_EPOCH)
+            .unwrap();
+        assert_eq!(found, Found::Transcript(new.into_bytes()));
+    }
+
+    #[test]
+    fn a_session_written_before_the_claim_is_not_looked_at() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("-a/one.jsonl");
+        write(&path, &saved(TOKEN));
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000))
+            .unwrap();
+        let since = SystemTime::UNIX_EPOCH + Duration::from_secs(2_000);
+        assert_eq!(
+            finder(tmp.path()).transcript_find(TOKEN, since).unwrap(),
+            Found::Missing
+        );
+    }
+
+    #[test]
+    fn no_session_with_the_token_or_no_folder_is_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(&tmp.path().join("-a/one.jsonl"), &saved("ns-session-9999"));
+        write(&tmp.path().join("-a/notes.txt"), TOKEN);
+        let at = SystemTime::UNIX_EPOCH;
+        assert_eq!(
+            finder(tmp.path()).transcript_find(TOKEN, at).unwrap(),
+            Found::Missing
+        );
+        let gone = tmp.path().join("gone");
+        assert_eq!(
+            finder(&gone).transcript_find(TOKEN, at).unwrap(),
+            Found::Missing
+        );
+    }
+
+    #[test]
+    fn a_session_with_the_token_that_is_not_json_events_is_unreadable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("-a/agent-1.jsonl");
+        write(&path, &format!("garbled {TOKEN} text\n"));
+        assert_eq!(
+            finder(tmp.path())
+                .transcript_find(TOKEN, SystemTime::UNIX_EPOCH)
+                .unwrap(),
+            Found::Unreadable(path)
+        );
     }
 }

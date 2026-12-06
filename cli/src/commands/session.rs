@@ -1,11 +1,14 @@
 use std::io::Read;
 
-use anyhow::{Context, Result};
+use std::time::{Duration, SystemTime};
+
+use anyhow::{bail, Context, Result};
 use clap::Args as ClapArgs;
 
 use chrono::{DateTime, Local};
 
-use crate::offers::{Offer, Offers, Stop};
+use crate::harness::{self, Found};
+use crate::offers::{Offer, Offers, Status, Stop};
 use crate::vcs;
 
 #[derive(ClapArgs)]
@@ -31,7 +34,8 @@ pub struct ShowArgs {
 #[derive(ClapArgs)]
 #[command(after_help = "\
 Prints, as text, the workspace to work in, whether the session may change files, the rules of the
-session and how to finish it, then the state's prompt. Exits 0 once claimed, and 1, changing
+session, how to finish it and a token new to this claim, then the state's prompt. Run it in the
+session that does the work, so its transcript holds the token. Exits 0 once claimed, and 1, changing
 nothing, when the offer is already claimed, has ended or does not exist.
 
 Example: ns session start 5-build-1")]
@@ -42,9 +46,13 @@ pub struct StartArgs {
 
 #[derive(ClapArgs)]
 #[command(after_help = "\
-Reads the session's final reply on stdin, and the run that made the offer goes on with it. Exits
-0 once the offer has ended, and 1, changing nothing, when it is not claimed, has already ended, ran
-out of time or does not exist.
+Reads the session's final reply on stdin, and the run that made the offer goes on with it. The
+session's transcript is the one the harness saved that holds the token ns session start printed
+(Claude Code saves them under $CLAUDE_CONFIG_DIR/projects, or else ~/.claude/projects). It is kept
+with the model it records, and --model stands in when it records none; a session with no such
+transcript is kept without one. Exits 0 once the offer has ended, and 1, changing nothing, when it
+is not claimed, has already ended, ran out of time or does not exist, or when its transcript is in
+a format ns cannot read.
 
 Also exits 1 when the reply is not taken. A reply that lacks what the state needs, such as a check's
 verdict line, is turned down: the offer stays claimed for a better one, and the third turned down
@@ -56,7 +64,8 @@ Example: ns session end 5-build-1 --model claude-sonnet-5-5 < reply.md")]
 pub struct EndArgs {
     /// The offer to end.
     id: String,
-    /// The model the session ran on, kept in the unit's record. Without it the model is unknown.
+    /// The model the session ran on, kept in the unit's record when its transcript names none.
+    /// Without either the model is unknown.
     #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
     model: Option<String>,
 }
@@ -136,18 +145,60 @@ pub fn start(args: StartArgs) -> Result<()> {
     Ok(())
 }
 
-/// Ends a claimed offer with the reply read on stdin.
+/// Ends a claimed offer with the reply read on stdin, and the transcript of its session that the
+/// harness saved, found by the token `ns session start` printed.
 pub fn end(args: EndArgs) -> Result<()> {
     let mut reply = String::new();
     std::io::stdin()
         .read_to_string(&mut reply)
         .context("cannot read the reply on stdin")?;
     let vcs = vcs::get();
-    offers()?
-        .end(&args.id, &reply, args.model.as_deref(), |offer| {
-            offer.workspace_put_back(&*vcs)
-        })
+    let offers = offers()?;
+    let transcript = transcript_find(&offers, &args.id)
+        .with_context(|| format!("cannot end the offer {}", args.id))?;
+    let harness = harness::get();
+    // The model the transcript records is the one the session ran on; `--model` only stands in.
+    let ran_on = transcript
+        .as_deref()
+        .and_then(|t| harness.transcript_usage(t).model)
+        .or(args.model);
+    offers
+        .end(
+            &args.id,
+            &reply,
+            transcript.as_deref(),
+            ran_on.as_deref(),
+            |offer| offer.workspace_put_back(&*vcs),
+        )
         .with_context(|| format!("cannot end the offer {}", args.id))
+}
+
+/// The transcript of the claimed offer `id`'s session, `None` when the harness saved none that
+/// holds its token. One in a format `ns` cannot read is an error, and the offer is left as it
+/// was. An offer that is not claimed has none, and its end is refused for that.
+fn transcript_find(offers: &Offers, id: &str) -> Result<Option<String>> {
+    let Some(Offer {
+        status: Status::Claimed,
+        token: Some(token),
+        claimed_at,
+        ..
+    }) = offers.get(id)?
+    else {
+        return Ok(None);
+    };
+    // A file system may keep a coarse time of writing, a second or two behind the claim.
+    let since = claimed_at.map_or(SystemTime::UNIX_EPOCH, |at| {
+        SystemTime::from(at) - Duration::from_secs(2)
+    });
+    match harness::get().transcript_find(&token, since)? {
+        Found::Missing => Ok(None),
+        Found::Unreadable(path) => bail!(
+            "the session's transcript, {}, is in a format ns cannot read; give the session up \
+             with `ns session stop {id} --give-up`",
+            path.display()
+        ),
+        Found::Transcript(raw) => Ok(Some(String::from_utf8_lossy(&raw).into_owned())),
+    }
 }
 
 /// Stops a claimed offer whose session will not finish.
@@ -189,9 +240,12 @@ fn brief(offer: &Offer) -> String {
          session again with one that has it.\n\n\
          When you cannot finish, run `ns session stop {id} --give-up`. At a usage limit, run \
          `ns session stop {id} --usage-limit --resets <when it resets, in RFC 3339>`.\n\n\
+         `ns session end` keeps this session's transcript, which it finds by this session's \
+         token: {token}\n\n\
          ## Your prompt\n\n\
          {prompt}\n",
         id = offer.id,
+        token = offer.token.as_deref().unwrap_or_default(),
         prompt = offer.prompt,
     )
 }

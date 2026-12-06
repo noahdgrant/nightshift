@@ -68,6 +68,27 @@ pub enum Stop {
 /// How many replies a state cannot use an offer turns down before its session fails.
 pub const TURN_DOWNS: u32 = 3;
 
+/// A token no other claim has: what `ns session end` looks for in the harness's saved sessions.
+/// It needs only to be unique, not secret.
+fn token_new(id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    use std::hash::{BuildHasher, Hasher};
+    let mut seed = std::collections::hash_map::RandomState::new().build_hasher();
+    seed.write(id.as_bytes());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let digest = Sha256::new()
+        .chain_update(id)
+        .chain_update(nanos.to_le_bytes())
+        .chain_update(std::process::id().to_le_bytes())
+        .chain_update(seed.finish().to_le_bytes())
+        .finalize();
+    let hex: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+    format!("ns-session-{hex}")
+}
+
 /// One session a run waits for.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Offer {
@@ -97,6 +118,13 @@ pub struct Offer {
     pub turned_down: u32,
     /// The workspace as it was when a session that must keep it claimed it, to put it back to.
     pub held: Option<String>,
+    /// The one-off token `ns session start` printed, by which `ns session end` finds the
+    /// session's transcript; set at the claim.
+    pub token: Option<String>,
+    /// When it was claimed.
+    pub claimed_at: Option<DateTime<Local>>,
+    /// The session's transcript, once it ended and one was found.
+    pub transcript: Option<String>,
 }
 
 impl Offer {
@@ -152,6 +180,9 @@ impl Offer {
             "needs": self.needs.name(),
             "turned_down": self.turned_down,
             "held": self.held,
+            "token": self.token,
+            "claimed_at": self.claimed_at.map(|at| at.to_rfc3339()),
+            "transcript": self.transcript,
         })
     }
 
@@ -182,6 +213,12 @@ impl Offer {
             needs: Needs::parse(v["needs"].as_str()?)?,
             turned_down: u32::try_from(v["turned_down"].as_u64()?).ok()?,
             held: v["held"].as_str().map(String::from),
+            token: v["token"].as_str().map(String::from),
+            claimed_at: match v["claimed_at"].as_str() {
+                Some(at) => Some(DateTime::parse_from_rfc3339(at).ok()?.with_timezone(&Local)),
+                None => None,
+            },
+            transcript: v["transcript"].as_str().map(String::from),
         })
     }
 }
@@ -323,8 +360,8 @@ impl Offers {
         Ok(offers)
     }
 
-    /// Claims the open offer `id` and returns it, holding in it what `hold` returns of it. A
-    /// [`Refused`] error, and nothing changed, when it is not open.
+    /// Claims the open offer `id` and returns it, holding in it what `hold` returns of it, with a
+    /// new token and the time. A [`Refused`] error, and nothing changed, when it is not open.
     pub fn claim(
         &self,
         id: &str,
@@ -333,6 +370,8 @@ impl Offers {
         let _lock = lock::lock_wait(&self.dir, LOCK)?;
         let mut offer = self.claimable(id, Status::Open)?;
         offer.held = hold(&offer)?;
+        offer.token = Some(token_new(id));
+        offer.claimed_at = Some(Local::now());
         offer.status = Status::Claimed;
         self.write(&offer)?;
         Ok(offer)
@@ -353,7 +392,8 @@ impl Offers {
         .into())
     }
 
-    /// Ends the claimed offer `id` with the session's `reply` and the model it `ran_on`. A
+    /// Ends the claimed offer `id` with the session's `reply`, its `transcript` when one was found,
+    /// and the model it `ran_on`. A
     /// [`Refused`] error, and nothing changed, when it is not claimed. First `put_back` is asked
     /// whether the session changed what it must not, putting it back: then the session fails.
     /// A reply that lacks what the offer needs is turned down, and the [`TURN_DOWNS`]th fails the
@@ -362,12 +402,14 @@ impl Offers {
         &self,
         id: &str,
         reply: &str,
+        transcript: Option<&str>,
         ran_on: Option<&str>,
         put_back: impl FnOnce(&Offer) -> Result<bool>,
     ) -> Result<()> {
         let _lock = lock::lock_wait(&self.dir, LOCK)?;
         let mut offer = self.claimable(id, Status::Claimed)?;
         offer.reply = Some(reply.to_string());
+        offer.transcript = transcript.map(String::from);
         offer.ran_on = ran_on.map(String::from);
         let not_taken = if put_back(&offer)? {
             let why = "it must leave the workspace as it found it, but changed it; the \
@@ -383,6 +425,7 @@ impl Offers {
                 Some(NotTaken::Failed(why))
             } else {
                 offer.reply = None;
+                offer.transcript = None;
                 offer.ran_on = None;
                 Some(NotTaken::TurnedDown {
                     missing,
@@ -497,6 +540,9 @@ mod tests {
             needs: Needs::Anything,
             turned_down: 0,
             held: None,
+            token: None,
+            claimed_at: None,
+            transcript: None,
         }
     }
 
@@ -535,7 +581,7 @@ mod tests {
         offers.make(&offer(5, "build", 1)).unwrap();
         offers.claim("5-build-1", |_| Ok(None)).unwrap();
         offers
-            .end("5-build-1", "done", Some("sonnet"), |_| Ok(false))
+            .end("5-build-1", "done", None, Some("sonnet"), |_| Ok(false))
             .unwrap();
         let ended = offers.get("5-build-1").unwrap().unwrap();
         assert_eq!(ended.status, Status::Ended);
@@ -543,7 +589,7 @@ mod tests {
         assert_eq!(ended.ran_on.as_deref(), Some("sonnet"));
         for id in ["5-build-1", "9-build-1", "../x", ""] {
             let claim = offers.claim(id, |_| Ok(None)).unwrap_err();
-            let end = offers.end(id, "x", None, |_| Ok(false)).unwrap_err();
+            let end = offers.end(id, "x", None, None, |_| Ok(false)).unwrap_err();
             let want = if id == "5-build-1" {
                 Refused::Ended
             } else {
@@ -560,7 +606,7 @@ mod tests {
         let (_tmp, offers) = store();
         offers.make(&offer(5, "build", 1)).unwrap();
         let end = offers
-            .end("5-build-1", "x", None, |_| Ok(false))
+            .end("5-build-1", "x", None, None, |_| Ok(false))
             .unwrap_err();
         assert_eq!(refused_of(&end), Some(&Refused::Unclaimed));
         assert_eq!(offers.get("5-build-1").unwrap(), Some(offer(5, "build", 1)));
@@ -573,7 +619,9 @@ mod tests {
         offers.make(&offer(5, "build", 1)).unwrap();
         offers.make(&offer(6, "build", 1)).unwrap();
         offers.claim("6-build-1", |_| Ok(None)).unwrap();
-        offers.end("6-build-1", "x", None, |_| Ok(false)).unwrap();
+        offers
+            .end("6-build-1", "x", None, None, |_| Ok(false))
+            .unwrap();
         std::fs::write(offers.dir.join("junk.json"), "{").unwrap();
         let ids: Vec<_> = offers.list().unwrap().into_iter().map(|o| o.id).collect();
         assert_eq!(ids, ["5-build-1", "5-verify-1"]);
@@ -608,7 +656,9 @@ mod tests {
     fn a_reply_without_what_it_needs_is_turned_down_and_the_offer_stays_claimed() {
         let (_tmp, offers) = store();
         let id = claimed_check(&offers);
-        let error = offers.end(id, "looked", None, |_| Ok(false)).unwrap_err();
+        let error = offers
+            .end(id, "looked", None, None, |_| Ok(false))
+            .unwrap_err();
         let missing = "the reply does not end with a verdict line: `VERDICT: PASS`, \
                        `VERDICT: FAIL`, `VERDICT: INCONCLUSIVE` or `VERDICT: ERROR`";
         assert_eq!(
@@ -620,7 +670,9 @@ mod tests {
         assert_eq!(offer.turned_down, 1);
         assert_eq!(offer.reply, None);
         offers
-            .end(id, "looked\nVERDICT: PASS\n", Some("m"), |_| Ok(false))
+            .end(id, "looked\nVERDICT: PASS\n", None, Some("m"), |_| {
+                Ok(false)
+            })
             .unwrap();
         let ended = offers.get(id).unwrap().unwrap();
         assert_eq!(ended.status, Status::Ended);
@@ -632,12 +684,12 @@ mod tests {
         let (_tmp, offers) = store();
         let id = claimed_check(&offers);
         for left in [2, 1] {
-            let error = offers.end(id, "no", None, |_| Ok(false)).unwrap_err();
+            let error = offers.end(id, "no", None, None, |_| Ok(false)).unwrap_err();
             assert!(
                 matches!(not_taken_of(&error), Some(NotTaken::TurnedDown { left: l, .. }) if *l == left)
             );
         }
-        let error = offers.end(id, "no", None, |_| Ok(false)).unwrap_err();
+        let error = offers.end(id, "no", None, None, |_| Ok(false)).unwrap_err();
         let why = "its reply was turned down 3 times: the reply does not end with a verdict \
                    line: `VERDICT: PASS`, `VERDICT: FAIL`, `VERDICT: INCONCLUSIVE` or \
                    `VERDICT: ERROR`";
@@ -654,7 +706,7 @@ mod tests {
         let (_tmp, offers) = store();
         let id = claimed_check(&offers);
         let error = offers
-            .end(id, "VERDICT: PASS", None, |_| Ok(true))
+            .end(id, "VERDICT: PASS", None, None, |_| Ok(true))
             .unwrap_err();
         let why = "it must leave the workspace as it found it, but changed it; the workspace \
                    is put back as it was when the session was claimed";
@@ -675,12 +727,53 @@ mod tests {
         assert_eq!(claimed.held.as_deref(), Some("saved"));
         let mut asked = None;
         offers
-            .end("5-build-1", "done", None, |o| {
+            .end("5-build-1", "done", None, None, |o| {
                 asked = o.held.clone();
                 Ok(false)
             })
             .unwrap();
         assert_eq!(asked.as_deref(), Some("saved"));
+    }
+
+    #[test]
+    fn each_claim_has_a_token_of_its_own() {
+        let (_tmp, offers) = store();
+        offers.make(&offer(5, "build", 1)).unwrap();
+        offers.make(&offer(5, "build", 2)).unwrap();
+        let a = offers.claim("5-build-1", |_| Ok(None)).unwrap();
+        let b = offers.claim("5-build-2", |_| Ok(None)).unwrap();
+        let (a, b) = (a.token.unwrap(), b.token.unwrap());
+        assert!(
+            a.starts_with("ns-session-") && a.len() == "ns-session-".len() + 32,
+            "{a}"
+        );
+        assert_ne!(a, b);
+        let kept = offers.get("5-build-1").unwrap().unwrap();
+        assert_eq!(kept.token.as_deref(), Some(a.as_str()));
+        assert!(kept.claimed_at.is_some());
+    }
+
+    #[test]
+    fn an_end_keeps_the_transcript_and_a_reply_turned_down_does_not() {
+        let (_tmp, offers) = store();
+        let id = claimed_check(&offers);
+        offers
+            .end(id, "looked", Some("{}"), None, |_| Ok(false))
+            .unwrap_err();
+        assert_eq!(offers.get(id).unwrap().unwrap().transcript, None);
+        offers
+            .end(
+                id,
+                "VERDICT: PASS",
+                Some("{\"type\":\"user\"}"),
+                None,
+                |_| Ok(false),
+            )
+            .unwrap();
+        assert_eq!(
+            offers.get(id).unwrap().unwrap().transcript.as_deref(),
+            Some("{\"type\":\"user\"}")
+        );
     }
 
     #[test]
@@ -756,7 +849,7 @@ mod tests {
         offers.claim("5-build-1", |_| Ok(None)).unwrap();
         assert!(offers.time_out("5-build-1", |_| Ok(false)).unwrap());
         let late = offers
-            .end("5-build-1", "x", None, |_| Ok(false))
+            .end("5-build-1", "x", None, None, |_| Ok(false))
             .unwrap_err();
         assert_eq!(refused_of(&late), Some(&Refused::TimedOut));
         assert!(format!("{late}").contains("its time ran out"));

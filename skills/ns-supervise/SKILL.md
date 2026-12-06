@@ -5,9 +5,7 @@ description: How a session drives `ns` for a user without the mistakes made by h
 
 # Supervising ns
 
-Reference only. You drive `ns`; the units' own sessions do the work.
-
-The hooks `ns repository init` installs enforce some of these rules: they refuse a push to an `ns/<unit>` branch and closing a unit's change request, and ask before merging one labeled `needs-human-merge`. Do what the refusal says instead of working around it.
+Reference only. You drive `ns`; the units' own sessions do the work. The hooks `ns repository init` installs enforce some of these rules: they refuse a push to an `ns/<unit>` branch and closing a unit's change request, and ask before merging one labeled `needs-human-merge`. Do what the refusal says instead of working around it.
 
 ## Which ns
 
@@ -33,6 +31,10 @@ This needs Linux with systemd. Run `loginctl enable-linger` once, or the user se
 Follow it with `ns unit wait` and `ns unit list` below, and every unit's events with `ns event list --follow`, whoever started the unit; `ns event list --follow --unit <n>` follows one. Read the run log only through `ns event list`, not its `runs.jsonl`. `ns runner stop` ends the night once the unit it runs has ended, and `ns runner stop --now` at once, leaving that unit as it was for the next night; `systemctl --user stop ns-runner` does the same as `ns runner stop --now`. A run that is killed leaves its unit labeled `status:in-progress`, and `ns unit list` marks it `"stale": true`; `ns runner start` skips it, so resume it with `ns unit run <unit>`. To end a unit that is running, as the user decides, run `ns unit stop <unit>`, not a kill: the run ends the unit's session at once, labels it `status:waiting-for-human`, spends no attempt, and `ns unit run <unit>` resumes it in that state.
 
 Run units one at a time: one `ns runner start`, or one `ns unit run`, never several side by side or an `ns unit run` beside `ns runner start`. Two units run at once can change the same files, such as each writing the next version of the same design file, and then one must start over with `--fresh`. `ns runner start` takes its units one at a time.
+
+## Supervised runs
+
+`ns unit run <unit> --supervised` starts no session: each one a state needs is an offer, `<unit>-<state>-<n>`, that you have run, while `ns` still decides every move. Start the run as a user service, as above, and keep one `ns unit wait --unit <unit>` running in the background, started again as soon as it exits: it exits with a line holding `offer` when a session is offered. Run each offer in a fresh subagent named after the offer, such as `42-build-1`, and give it only the offer's id and its workspace (from `ns session show <id>`); it runs `ns session start <id>` in the workspace and does what that prints, which ends with `ns session end`. That keeps its transcript, found by the token `ns session start` printed in it. Never run an offer in your own session, run `ns session start` yourself or read an offer's prompt. When a subagent stops at a usage limit, run `ns session stop <id> --usage-limit --resets <when it resets, in RFC 3339>`: no attempt is spent, and the same id is offered again after the reset. `ns unit list` shows the offer a unit waits on as `offer`, with `claimed` false while no subagent has started it; an offer nobody claims is waited for for ever.
 
 ## What a run prints
 

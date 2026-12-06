@@ -140,6 +140,10 @@ pub trait Harness {
     /// The model and the tokens a saved session transcript records.
     fn transcript_usage(&self, transcript: &str) -> Usage;
 
+    /// The transcript of a session the user's harness saved, not one `ns` started: the one that
+    /// holds `token` and was written since `since`.
+    fn transcript_find(&self, token: &str, since: std::time::SystemTime) -> Result<Found>;
+
     /// Starts a session the user takes part in, on their terminal, that begins with `prompt`.
     /// Returns when the user ends it, and whether it ended normally.
     fn session_interact(&self, dir: &Path, prompt: &str) -> Result<bool>;
@@ -319,10 +323,12 @@ impl Events {
         }));
     }
 
-    pub fn session_end(&self, n: usize, ran: Duration, tokens: &Kinds) {
+    /// Says session `n` ended after `ran`, with the `tokens` and the `model` its transcript
+    /// records.
+    pub fn session_end(&self, n: usize, ran: Duration, tokens: &Kinds, model: Option<&str>) {
         (self.emit)(serde_json::json!({
             "unit": self.unit, "session": "end", "state": self.state, "n": n,
-            "seconds": ran.as_secs(),
+            "seconds": ran.as_secs(), "model": model,
             "tokens": {
                 "input": tokens.input, "output": tokens.output,
                 "cache_read": tokens.cache_read, "cache_write": tokens.cache_write
@@ -360,6 +366,17 @@ pub struct Reply {
     pub earlier: Vec<Vec<u8>>,
     /// The model to keep beside the session's transcript.
     pub model: KeptModel,
+}
+
+/// What [`Harness::transcript_find`] found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Found {
+    /// No saved session holds the token, such as one a harness `ns` cannot read ran.
+    Missing,
+    /// The session at this path holds the token, but is not in a format `ns` can read.
+    Unreadable(PathBuf),
+    /// The session's transcript.
+    Transcript(Vec<u8>),
 }
 
 /// The model kept beside a session's transcript.

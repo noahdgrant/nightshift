@@ -29,7 +29,7 @@ Printed when a run begins at a state, when it resumes there, and when it finishe
 
 ### `ns unit run: offer`
 
-Printed under `--supervised` when a state needs a session: `ns` starts none, and the run waits until a supervisor claims the offer with `ns session start` and ends it with `ns session end`. An offer no one claims is waited for for ever; a claimed one that does not end within `--harness-timeout-seconds` is a session that timed out, as a headless one is. After `ns session stop --usage-limit` the same offer is printed again once the limit resets. No `session start`, `session end` or `heartbeat` is printed for it. Also written to the run log.
+Printed under `--supervised` when a state needs a session: `ns` starts none, and the run waits until a supervisor claims the offer with `ns session start` and ends it with `ns session end`. An offer no one claims is waited for for ever; a claimed one that does not end within `--harness-timeout-seconds` is a session that timed out, as a headless one is. After `ns session stop --usage-limit` the same offer is printed again once the limit resets. Its `session start` is printed once the run sees it claimed, and its `session end` once it ends, with the tokens and model of the transcript `ns session end` found; no `heartbeat` is printed for it. Also written to the run log.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -71,6 +71,7 @@ Printed when a session ends, however it ends: finished, timed out, a usage limit
 | `state` | `string` | The state the session ran for. |
 | `n` | `number` | The number the session's transcript is kept under. |
 | `seconds` | `number` | The seconds the session ran. |
+| `model` | `string or null` | The model the session's transcript records; `null` when it records none. |
 | `tokens` | `object` | `input`, `output`, `cache_read` and `cache_write`, each a number or `null` when the harness's stream does not report that kind. Never summed across kinds. |
 
 ### `ns unit run: move`
