@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.14.0](https://github.com/noahdgrant/nightshift/compare/v0.13.0...v0.14.0) (2026-12-06)
+
+
+### Features
+
+* **cli:** a supervised review offers its sessions and verifiers at once ([#1173](https://github.com/noahdgrant/nightshift/issues/1173)) ([bd5a2f2](https://github.com/noahdgrant/nightshift/commit/bd5a2f2767f3b2dd1ac3ac92815eb2b0fd4fcbde))
+* **cli:** a supervised session keeps its transcript, and ns-supervise says how to supervise ([#1169](https://github.com/noahdgrant/nightshift/issues/1169)) ([6f24dca](https://github.com/noahdgrant/nightshift/commit/6f24dcaf72ea9f30229ae95fd6d0a3fe232702e2))
+* **cli:** a supervised session that goes wrong costs what a headless one does ([#1168](https://github.com/noahdgrant/nightshift/issues/1168)) ([b00a8d6](https://github.com/noahdgrant/nightshift/commit/b00a8d649ea25af5fa6cdf9ef74c1110067d4b78))
+* **cli:** let a person approve needs-human-merge merges ahead of time, so the supervisor hook allows them ([#1174](https://github.com/noahdgrant/nightshift/issues/1174)) ([b2d9196](https://github.com/noahdgrant/nightshift/commit/b2d91966b58801e409d042ff84ace06853781f73))
+* **cli:** ns runner start --supervised works through the night with a supervisor running the sessions ([#1171](https://github.com/noahdgrant/nightshift/issues/1171)) ([7001774](https://github.com/noahdgrant/nightshift/commit/70017744e9ddd4661ee155e6ffb65def36e3d87e))
+* **cli:** ns unit run --supervised runs each session as an offer a supervisor runs ([#1166](https://github.com/noahdgrant/nightshift/issues/1166)) ([f2ad1cd](https://github.com/noahdgrant/nightshift/commit/f2ad1cd3f7115069c9b5fc8512e47482dad3cd89))
+* **cli:** ship merges an approved unit itself, so a night with approvals keeps moving ([#1175](https://github.com/noahdgrant/nightshift/issues/1175)) ([1f81a20](https://github.com/noahdgrant/nightshift/commit/1f81a204a547a6552e04e5512ff51afa0a28e9b7))
+
 ## [0.13.0](https://github.com/noahdgrant/nightshift/compare/v0.12.0...v0.13.0) (2026-12-06)
 
 
