@@ -1,5 +1,6 @@
 //! One file per command. A command's file holds its arguments and its `run`.
 
+mod approve;
 mod auto;
 mod check;
 mod config;
@@ -103,6 +104,8 @@ pub enum Unit {
     Wait(wait::Args),
     /// Grade a unit whose change request a person merged, once.
     Grade(retro::Args),
+    /// Approve ahead of time the merge of change requests that wait for a person, or revoke it.
+    Approve(approve::Args),
 }
 
 #[derive(Subcommand)]
@@ -225,6 +228,7 @@ pub fn run(command: Command) -> Result<()> {
             Unit::Log(args) => log::run(args),
             Unit::Wait(args) => wait::run(args),
             Unit::Grade(args) => retro::run(args),
+            Unit::Approve(args) => approve::run(args),
         },
         Command::Session(verb) => match verb {
             Session::List(args) => session::list(args),

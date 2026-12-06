@@ -745,12 +745,50 @@ const PR_VALUED: [&str; 13] = [
     "--repo",
 ];
 
-/// `gh pr close` or `gh pr merge` read from its words, with the change request it names.
+/// `gh pr close` or `gh pr merge` read from its words, with the change request it names, or a
+/// merge through the API: `gh api` with `-X PUT` or `--method PUT` on `pulls/<n>/merge`.
 fn action_read(words: &[String]) -> Option<ChangeRequestAction> {
     let mut rest = words.iter();
-    if rest.next()? != "gh" || rest.next()? != "pr" {
+    if rest.next()? != "gh" {
         return None;
     }
+    match rest.next()?.as_str() {
+        "pr" => pr_action_read(rest),
+        "api" => api_merge_read(rest),
+        _ => None,
+    }
+}
+
+/// The change request an API call names when it is a PUT of its `pulls/<n>/merge`.
+fn api_merge_read<'a>(words: impl Iterator<Item = &'a String>) -> Option<ChangeRequestAction> {
+    let words: Vec<&str> = words.map(String::as_str).collect();
+    let put = words.iter().enumerate().any(|(i, word)| match *word {
+        "-X" | "--method" => words
+            .get(i + 1)
+            .is_some_and(|m| m.eq_ignore_ascii_case("PUT")),
+        _ => {
+            let method = word
+                .strip_prefix("--method=")
+                .or_else(|| word.strip_prefix("-X"));
+            method.is_some_and(|m| m.eq_ignore_ascii_case("PUT"))
+        }
+    });
+    if !put {
+        return None;
+    }
+    let number = words.iter().find_map(|word| {
+        let path = word.split('?').next()?;
+        let number = path.strip_suffix("/merge")?.rsplit_once("pulls/")?.1;
+        (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some(number)
+    })?;
+    Some(ChangeRequestAction {
+        verb: ChangeRequestVerb::Merge,
+        name: ChangeRequestName::Given(number.to_string()),
+    })
+}
+
+/// `gh pr close` or `gh pr merge`, after `gh pr`.
+fn pr_action_read<'a>(mut rest: impl Iterator<Item = &'a String>) -> Option<ChangeRequestAction> {
     let verb = match rest.next()?.as_str() {
         "close" => ChangeRequestVerb::Close,
         "merge" => ChangeRequestVerb::Merge,
@@ -834,6 +872,34 @@ mod tests {
         }
         for script in ["gh pr view 34", "gh issue close 34", "git merge 34", "gh"] {
             assert_eq!(action_read(&words(script)), None, "{script}");
+        }
+    }
+
+    #[test]
+    fn a_put_of_the_merge_api_is_a_merge_of_the_change_request_it_names() {
+        let merge = |name: &str| {
+            Some(ChangeRequestAction {
+                verb: ChangeRequestVerb::Merge,
+                name: ChangeRequestName::Given(name.into()),
+            })
+        };
+        for (script, expected) in [
+            ("gh api -X PUT repos/o/r/pulls/34/merge", merge("34")),
+            (
+                "gh api --method PUT repos/o/r/pulls/34/merge -f merge_method=squash",
+                merge("34"),
+            ),
+            ("gh api repos/o/r/pulls/34/merge --method=PUT", merge("34")),
+            ("gh api -XPUT /repos/o/r/pulls/7/merge", merge("7")),
+            ("gh api -X put repos/o/r/pulls/34/merge", merge("34")),
+            ("gh api repos/o/r/pulls/34/merge", None),
+            ("gh api -X GET repos/o/r/pulls/34/merge", None),
+            ("gh api -X PUT repos/o/r/pulls/34", None),
+            ("gh api -X PUT repos/o/r/pulls/34/merge/x", None),
+            ("gh api -X PUT repos/o/r/pulls/abc/merge", None),
+            ("gh api -X PUT repos/o/r/issues/34/labels", None),
+        ] {
+            assert_eq!(action_read(&words(script)), expected, "{script}");
         }
     }
 

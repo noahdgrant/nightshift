@@ -3,6 +3,8 @@ use std::io::Read;
 use anyhow::Result;
 use clap::{Args as ClapArgs, ValueEnum};
 
+use crate::approvals::{Approvals, FileApprovals, NoApprovals};
+use crate::runlog::RunLog;
 use crate::{forge, harness, os, supervise, vcs};
 
 #[derive(ClapArgs)]
@@ -44,10 +46,24 @@ pub fn run(args: Args) -> Result<()> {
                 Some(dir) => dir,
                 None => std::env::current_dir()?,
             };
+            let vcs = vcs::get();
+            // Outside a repository there is nothing to approve or log: no merge is allowed.
+            let state = vcs.root_find(&dir).and_then(|root| {
+                Ok((
+                    FileApprovals::open(vcs.as_ref(), &root)?,
+                    RunLog::open(vcs.as_ref(), &root)?,
+                ))
+            });
+            let (approvals, log): (&dyn Approvals, Option<&RunLog>) = match &state {
+                Ok((approvals, log)) => (approvals, Some(log)),
+                Err(_) => (&NoApprovals, None),
+            };
             let decision = supervise::shell_command_decide(
                 os::get().as_ref(),
-                vcs::get().as_ref(),
+                vcs.as_ref(),
                 forge::get().as_ref(),
+                approvals,
+                log,
                 &call.script,
                 &dir,
             );

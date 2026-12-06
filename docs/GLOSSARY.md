@@ -24,6 +24,10 @@ _Avoid_: Host, orchestrator
 A session a supervised run waits for a supervisor to run, named `<unit>-<state>-<n>`. `ns session start` claims it and `ns session end` ends it with the session's reply; one no one claims waits for ever, or in a night until its `--until`, when it is removed.
 _Avoid_: Request, ticket
 
+**Approval**:
+A person's word, recorded ahead of time, that `ns` may merge a unit's change request that waits for a person. `ns unit approve` records it for named units or, until a time, for every unit; the supervisor hook then lets the merge run. It is not a review on the forge.
+_Avoid_: Grant, allow
+
 **Retrospective**:
 The state after `ship`, run once the change has merged: one read-only session looks back at how the unit went and grades it by each rubric.
 _Avoid_: Postmortem
@@ -106,7 +110,7 @@ _Avoid_: Walkthrough
 
 ## Commands
 
-Every command has the shape `ns <noun> <verb> [object] [flags]`, and the nouns are terms of this glossary, with the exceptions in `ns-cli-design`'s "Shape: noun verb": the bare `ns check` and `ns doctor`, and the `self` noun of `ns self install`. The verbs are `new`, `list`, `show`, `remove`, `check`, `start`, `stop`, `install`, `set`, `init`, `sync`, `add`, `run`, `log`, `wait`, `end`, `grade`, `triage`, `define`, `plan`, `troubleshoot`, `improve`, `suggest` and `prune`, and each has one meaning under every noun.
+Every command has the shape `ns <noun> <verb> [object] [flags]`, and the nouns are terms of this glossary, with the exceptions in `ns-cli-design`'s "Shape: noun verb": the bare `ns check` and `ns doctor`, and the `self` noun of `ns self install`. The verbs are `new`, `list`, `show`, `remove`, `check`, `start`, `stop`, `install`, `set`, `init`, `sync`, `add`, `run`, `log`, `wait`, `end`, `approve`, `grade`, `triage`, `define`, `plan`, `troubleshoot`, `improve`, `suggest` and `prune`, and each has one meaning under every noun.
 
 ## Tools behind a seam
 

@@ -179,6 +179,147 @@ fn merging_a_change_request_held_for_a_person_asks_first() {
     assert!(gh_log(&repo).contains("pr view 34 --json headRefName,labels"));
 }
 
+/// Runs `ns unit approve` with `args` in `repo`.
+fn approve(repo: &Repo, args: &[&str]) -> assert_cmd::assert::Assert {
+    Command::cargo_bin("ns")
+        .unwrap()
+        .args(["unit", "approve"])
+        .args(args)
+        .env("NS_CONFIG", repo.path.parent().unwrap().join("config.toml"))
+        .current_dir(&repo.path)
+        .assert()
+}
+
+/// The run log's entries that say a merge was allowed.
+fn merges_logged(repo: &Repo) -> Vec<Value> {
+    std::fs::read_to_string(repo.path.join(".git/ns/runs.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|e| e["attention"] == "merge_approved")
+        .collect()
+}
+
+#[test]
+fn an_approved_unit_merge_is_allowed_and_logged_with_the_note() {
+    let repo = Repo::new();
+    change_request(&repo, "ns/12", &["needs-human-merge"]);
+    approve(&repo, &["12", "--note", "12 is good to merge"]).success();
+    let (decision, _) = decide(&repo, "gh pr merge --squash 34").unwrap();
+    assert_eq!(decision, "allow");
+    let logged = merges_logged(&repo);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(logged[0]["unit"], "12");
+    assert_eq!(logged[0]["change_request"], "34");
+    assert_eq!(logged[0]["approval"], "unit");
+    assert_eq!(logged[0]["note"], "12 is good to merge");
+}
+
+#[test]
+fn an_approved_merge_chained_with_another_command_is_left_to_the_harness() {
+    let repo = Repo::new();
+    change_request(&repo, "ns/12", &["needs-human-merge"]);
+    approve(&repo, &["12"]).success();
+    assert_eq!(verdict(&repo, "gh pr merge 34 && echo done"), None);
+    assert_eq!(merges_logged(&repo), Vec::<Value>::new());
+}
+
+#[test]
+fn an_approved_merge_with_hidden_code_or_no_command_is_left_to_the_harness() {
+    let repo = Repo::new();
+    change_request(&repo, "ns/12", &["needs-human-merge"]);
+    approve(&repo, &["12"]).success();
+    for script in [
+        "gh pr merge 34 \"$(echo x)\"",
+        "gh pr merge 34 `echo x`",
+        "gh pr merge 34 > f",
+        "X=1 gh pr merge 34",
+        "> f",
+        "FOO=1",
+    ] {
+        assert_eq!(verdict(&repo, script), None, "{script}");
+    }
+    assert_eq!(merges_logged(&repo), Vec::<Value>::new());
+}
+
+#[test]
+fn a_merge_of_a_unit_nobody_approved_still_asks_and_logs_nothing() {
+    let repo = Repo::new();
+    change_request(&repo, "ns/12", &["needs-human-merge"]);
+    approve(&repo, &["13"]).success();
+    assert_eq!(verdict(&repo, "gh pr merge 34").as_deref(), Some("ask"));
+    assert_eq!(merges_logged(&repo), Vec::<Value>::new());
+}
+
+#[test]
+fn an_approval_lifts_neither_a_push_nor_a_close() {
+    let repo = Repo::new();
+    change_request(&repo, "ns/12", &["needs-human-merge"]);
+    approve(&repo, &["12"]).success();
+    approve(&repo, &["--all", "--until", "06:30"]).success();
+    assert_eq!(
+        verdict(&repo, "git push origin ns/12").as_deref(),
+        Some("deny")
+    );
+    assert_eq!(verdict(&repo, "gh pr close 34").as_deref(), Some("deny"));
+    assert_eq!(
+        verdict(&repo, "gh pr merge 34; git push origin ns/12").as_deref(),
+        Some("deny")
+    );
+}
+
+#[test]
+fn all_without_until_is_an_error_and_writes_nothing() {
+    let repo = Repo::new();
+    approve(&repo, &["--all"]).failure();
+    assert!(!repo.path.join(".git/ns/approvals.json").exists());
+}
+
+#[test]
+fn an_all_approval_allows_until_its_time_and_asks_after() {
+    let repo = Repo::new();
+    change_request(&repo, "ns/12", &["needs-human-merge"]);
+    approve(&repo, &["--all", "--until", "06:30", "--note", "away"]).success();
+    assert_eq!(verdict(&repo, "gh pr merge 34").as_deref(), Some("allow"));
+    assert_eq!(merges_logged(&repo)[0]["approval"], "all");
+    std::fs::write(
+        repo.path.join(".git/ns/approvals.json"),
+        json!({ "all": { "until": "2000-01-01T00:00:00+00:00", "note": null } }).to_string(),
+    )
+    .unwrap();
+    assert_eq!(verdict(&repo, "gh pr merge 34").as_deref(), Some("ask"));
+}
+
+#[test]
+fn a_revoked_approval_asks_again() {
+    let repo = Repo::new();
+    change_request(&repo, "ns/12", &["needs-human-merge"]);
+    approve(&repo, &["12"]).success();
+    approve(&repo, &["--revoke", "12"]).success();
+    assert_eq!(verdict(&repo, "gh pr merge 34").as_deref(), Some("ask"));
+}
+
+#[test]
+fn revoking_all_clears_unit_and_all_approvals() {
+    let repo = Repo::new();
+    change_request(&repo, "ns/12", &["needs-human-merge"]);
+    approve(&repo, &["12"]).success();
+    approve(&repo, &["--all", "--until", "06:30"]).success();
+    approve(&repo, &["--revoke", "--all"]).success();
+    assert_eq!(verdict(&repo, "gh pr merge 34").as_deref(), Some("ask"));
+}
+
+#[test]
+fn a_merge_through_the_api_asks_unapproved_and_is_allowed_approved() {
+    let repo = Repo::new();
+    change_request(&repo, "ns/12", &["needs-human-merge"]);
+    let api = "gh api -X PUT repos/o/r/pulls/34/merge -f merge_method=squash";
+    assert_eq!(verdict(&repo, api).as_deref(), Some("ask"));
+    approve(&repo, &["12"]).success();
+    assert_eq!(verdict(&repo, api).as_deref(), Some("allow"));
+    assert_eq!(merges_logged(&repo)[0]["change_request"], "34");
+}
+
 #[test]
 fn merging_a_change_request_not_held_runs() {
     let repo = Repo::new();
@@ -270,4 +411,18 @@ fn a_session_still_hears_of_the_skill_when_the_units_cannot_be_read() {
     let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
     assert!(text.contains("`ns unit list` failed"), "{text}");
     assert!(text.contains("load the ns-supervise skill"), "{text}");
+}
+
+#[test]
+fn ns_supervise_tells_a_session_to_record_an_approval_and_not_to_work_round_the_hook() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let skill = std::fs::read_to_string(root.join("skills/ns-supervise/SKILL.md")).unwrap();
+    assert!(
+        skill.contains("`ns unit approve <unit>... --note"),
+        "{skill}"
+    );
+    assert!(skill.contains("Never work round the hook"), "{skill}");
+    let glossary = std::fs::read_to_string(root.join("docs/GLOSSARY.md")).unwrap();
+    assert!(glossary.contains("**Approval**"));
+    assert!(glossary.contains("`approve`"));
 }
