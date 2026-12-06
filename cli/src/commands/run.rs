@@ -66,7 +66,7 @@ pub struct Options {
     pub max_attempts: Option<u32>,
     /// Merge the change request once its checks pass. Without it, `ship` stops at ready to merge.
     #[arg(long)]
-    merge: bool,
+    pub merge: bool,
     /// How often to look at the change request's checks.
     #[arg(long, default_value_t = 30)]
     ci_poll_seconds: u64,
@@ -235,6 +235,12 @@ pub fn run(args: Args) -> Result<()> {
                         let approvals = FileApprovals::open(ctx.vcs.as_ref(), &root)?;
                         retrospective::merged_note(&log, &approvals, &unit, &cr)?;
                         State::Retrospective
+                    }
+                    // A person's approval since the run left it waiting lets `--merge` finish it.
+                    ChangeState::Open
+                        if ctx.ship.merge && ship::approval_find(&ctx, &root)?.is_some() =>
+                    {
+                        State::Ship
                     }
                     ChangeState::Open => {
                         let finish = Finish::WaitingForMerge(cr.url);

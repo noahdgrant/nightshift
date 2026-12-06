@@ -9,6 +9,7 @@ use clap::Args as ClapArgs;
 use serde_json::json;
 
 use super::{run as unit_run, triage, troubleshoot};
+use crate::approvals::{Approvals, FileApprovals};
 use crate::auto::Streak;
 use crate::forge::ChangeState;
 use crate::forge::Forge;
@@ -81,6 +82,10 @@ pub fn run(args: Args) -> Result<()> {
     let _lock = night_lock(&state_dir)?;
     let night = os.time_now().date_naive();
     let log = RunLog::open(vcs.as_ref(), &root)?;
+    // The run log stamps its entries with the real clock, which `os` may fake.
+    let started = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
     let forge = forge::get();
     let mut streak = Streak::new(args.max_failures_in_a_row);
     let ended = RefCell::new(Vec::new());
@@ -99,6 +104,7 @@ pub fn run(args: Args) -> Result<()> {
     os::runner_stop_disarm();
     let runner_stop = os::runner_stop_requested();
     let went_wrong = went_wrong_text(streak.units().len());
+    let approved = summary::approved_merges(&log.events().unwrap_or_default(), started);
     // Written even when the night went wrong, which is when a person most needs it.
     let stopped = stopped_find(
         streak.usage_limit(),
@@ -113,7 +119,10 @@ pub fn run(args: Args) -> Result<()> {
         &state_dir,
         night,
         ended.into_inner(),
-        stopped.as_deref(),
+        &Ending {
+            stopped: stopped.as_deref(),
+            approved: &approved,
+        },
         &|unit| log.last_move(&unit.to_string()).ok().flatten(),
     )?;
     notify::notify(
@@ -261,6 +270,14 @@ enum Mode<'a> {
     },
 }
 
+/// Why a night ended and what it did that its units' labels do not say.
+struct Ending<'a> {
+    /// Why the night ended before the units ran out, if it did.
+    stopped: Option<&'a str>,
+    /// The merges an approval allowed during the night.
+    approved: &'a [summary::ApprovedMerge],
+}
+
 /// Writes the night's summary file into `state_dir`: each unit of `ended` with where it ended up on
 /// the forge, or as stuck when the forge cannot say. `last_move` gives a unit's last move in the
 /// run log.
@@ -270,7 +287,7 @@ fn night_write(
     state_dir: &Path,
     night: chrono::NaiveDate,
     ended: Vec<summary::Ended>,
-    stopped: Option<&str>,
+    ending: &Ending,
     last_move: &dyn Fn(u64) -> Option<Move>,
 ) -> Result<()> {
     let entries: Vec<_> = ended
@@ -290,8 +307,11 @@ fn night_write(
         })
         .collect();
     let file = state_dir.join(summary::file_name(night));
-    std::fs::write(&file, summary::render(night, &entries, stopped))
-        .with_context(|| format!("cannot write {}", file.display()))
+    std::fs::write(
+        &file,
+        summary::render(night, &entries, ending.stopped, ending.approved),
+    )
+    .with_context(|| format!("cannot write {}", file.display()))
 }
 
 /// Everything of a night up to the summary: triage, troubleshooting and the units. Returns how
@@ -349,7 +369,13 @@ fn night_run(
     let deadline = args
         .until
         .map(|time| until::deadline_find(os.time_now(), time));
-    let merged = merged_since_find(log, forge.as_ref(), root)?;
+    let mut merged = merged_since_find(log, forge.as_ref(), root)?;
+    if args.options.merge {
+        // Before the others, so what they block runs the same night.
+        let mut approved = approved_waiting_find(log, forge.as_ref(), vcs, root, os)?;
+        approved.append(&mut merged);
+        merged = approved;
+    }
     let harness = harness::get();
     let triage_model = manifest::model_read(root, Place::Triage, args.options.model.as_deref())?;
     let troubleshoot_model =
@@ -454,16 +480,8 @@ fn offers_remove(vcs: &dyn vcs::Vcs, root: &Path) -> Result<()> {
 /// unless it has grades, and cleans it up. A unit the forge or the disk cannot tell about is said
 /// on stderr and left for another night, and the next is looked at.
 fn merged_since_find(log: &RunLog, forge: &dyn Forge, root: &Path) -> Result<Vec<u64>> {
-    let mut units: Vec<String> = Vec::new();
-    for event in log.events()? {
-        if let Some(unit) = event["unit"].as_str() {
-            if !units.iter().any(|u| u == unit) {
-                units.push(unit.to_string());
-            }
-        }
-    }
     let mut merged = Vec::new();
-    for unit in units {
+    for unit in logged_units(log)? {
         let Ok(number) = unit.parse::<u64>() else {
             continue;
         };
@@ -480,6 +498,56 @@ fn merged_since_find(log: &RunLog, forge: &dyn Forge, root: &Path) -> Result<Vec
         }
     }
     Ok(merged)
+}
+
+/// The units the run log names, once each, in the order it first names them.
+fn logged_units(log: &RunLog) -> Result<Vec<String>> {
+    let mut units: Vec<String> = Vec::new();
+    for event in log.events()? {
+        if let Some(unit) = event["unit"].as_str() {
+            if !units.iter().any(|u| u == unit) {
+                units.push(unit.to_string());
+            }
+        }
+    }
+    Ok(units)
+}
+
+/// The units that wait for a person to merge their open change request, while their workspace is
+/// still there, and that an approval covers now: a night with `--merge` runs them, and `ship`
+/// merges them. A unit the forge or the disk cannot tell about is said on stderr and left.
+fn approved_waiting_find(
+    log: &RunLog,
+    forge: &dyn Forge,
+    vcs: &dyn vcs::Vcs,
+    root: &Path,
+    os: &dyn Os,
+) -> Result<Vec<u64>> {
+    let approvals = FileApprovals::open(vcs, root)?;
+    let mut approved = Vec::new();
+    for unit in logged_units(log)? {
+        let Ok(number) = unit.parse::<u64>() else {
+            continue;
+        };
+        if !matches!(log.resume(&unit), Ok(Resume::WaitingForMerge)) {
+            continue;
+        }
+        let found = workspace::locate(root, &unit).and_then(|wanted| {
+            if !wanted.path.exists() {
+                return Ok(false);
+            }
+            let open = forge
+                .change_request_get(root, &wanted.branch)?
+                .is_some_and(|cr| cr.state == ChangeState::Open);
+            Ok(open && approvals.approval_find(number, os.time_now())?.is_some())
+        });
+        match found {
+            Ok(true) => approved.push(number),
+            Ok(false) => {}
+            Err(e) => eprintln!("ns: unit {unit}: {e:#}"),
+        }
+    }
+    Ok(approved)
 }
 
 /// Whether the finished `unit` still has its workspace and its change request has merged.
@@ -1033,7 +1101,10 @@ mod tests {
             tmp.path(),
             date,
             ended,
-            stopped,
+            &Ending {
+                stopped,
+                approved: &[],
+            },
             &|_| None,
         )
         .unwrap();
