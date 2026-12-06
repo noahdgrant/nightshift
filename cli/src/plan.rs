@@ -50,6 +50,8 @@ pub fn unit_plan(
         model: None,
         timeout,
         resume: None,
+        needs: crate::harness::Needs::Anything,
+        keeps_workspace: false,
         events: None,
     })?;
     if !reply.success {

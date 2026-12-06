@@ -193,6 +193,8 @@ fn grade(
             model: model.clone(),
             timeout: ctx.harness_timeout,
             resume: None,
+            needs: crate::harness::Needs::Anything,
+            keeps_workspace: false,
             events: None,
         },
     )?;

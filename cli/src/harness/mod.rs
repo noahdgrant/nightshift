@@ -241,6 +241,47 @@ pub struct Task {
     pub resume: Option<String>,
     /// Where the session says it started, ended and is still working. `None` says nothing.
     pub events: Option<Events>,
+    /// What the session's reply must hold for the state to use it.
+    pub needs: Needs,
+    /// Whether the session must leave the workspace as it found it, as a check must, even when it
+    /// may change files while it runs. A session that only reads must always.
+    pub keeps_workspace: bool,
+}
+
+/// What a session's reply must hold for its state to use it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Needs {
+    /// Any reply will do.
+    Anything,
+    /// A check's reply: it ends with a verdict line.
+    Verdict,
+}
+
+impl Needs {
+    /// What `reply` lacks that it needs, `None` when it has it.
+    pub fn missing(self, reply: &str) -> Option<&'static str> {
+        match self {
+            Needs::Anything => None,
+            Needs::Verdict => crate::states::verdict::parse(reply).is_none().then_some(
+                "the reply does not end with a verdict line: `VERDICT: PASS`, `VERDICT: FAIL`, \
+                 `VERDICT: INCONCLUSIVE` or `VERDICT: ERROR`",
+            ),
+        }
+    }
+
+    /// The word an offer keeps it under.
+    pub fn name(self) -> &'static str {
+        match self {
+            Needs::Anything => "anything",
+            Needs::Verdict => "verdict",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Needs> {
+        [Needs::Anything, Needs::Verdict]
+            .into_iter()
+            .find(|n| n.name() == name)
+    }
 }
 
 /// Each kind of token a session used, kept apart and never summed. `None` for a kind that could
@@ -381,7 +422,12 @@ pub fn get() -> Box<dyn Harness> {
 
 /// The harness of a supervised run: each session is an offer in `offers` that a supervisor runs.
 pub fn supervised(offers: crate::offers::Offers) -> Box<dyn Harness> {
-    Box::new(supervised::Supervised::new(get(), offers, crate::os::get()))
+    Box::new(supervised::Supervised::new(
+        get(),
+        offers,
+        crate::os::get(),
+        crate::vcs::get(),
+    ))
 }
 
 /// The harness of `kind`.

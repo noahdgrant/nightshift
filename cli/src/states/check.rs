@@ -5,7 +5,7 @@ use anyhow::{anyhow, Context as _, Result};
 use super::verdict::{self, Verdict, ERROR_LINE};
 use super::{session_run, Context, BUILT_SNAPSHOT};
 use crate::artifact;
-use crate::harness::{Reply, Task};
+use crate::harness::{Needs, Reply, Task};
 use crate::manifest::Place;
 use crate::state::{Outcome, State};
 
@@ -36,7 +36,7 @@ pub fn run(
              (undo any change you made to files), then check again.\n\n{error}\n"
         ));
     }
-    let mut reply = look(ctx, state, place, write, prompt, None)?;
+    let mut reply = look(ctx, state, place, write, prompt, None, Needs::Verdict)?;
     if reply.success && verdict::parse(&reply.text).is_none() {
         if let Some(session) = reply.session.clone() {
             let told = look(
@@ -46,6 +46,7 @@ pub fn run(
                 write,
                 TELL_VERDICT.to_string(),
                 Some(session),
+                Needs::Verdict,
             )?;
             reply.success = told.success;
             reply.text = format!("{}\n{}", reply.text.trim_end(), told.text.trim_start());
@@ -81,10 +82,10 @@ pub fn session_look(
     write: bool,
     prompt: String,
 ) -> Result<Reply> {
-    look(ctx, state, place, write, prompt, None)
+    look(ctx, state, place, write, prompt, None, Needs::Anything)
 }
 
-/// [`session_look`], in the session `resume` names when there is one.
+/// [`session_look`], in the session `resume` names when there is one, for a reply that `needs`.
 fn look(
     ctx: &mut Context,
     state: State,
@@ -92,6 +93,7 @@ fn look(
     write: bool,
     prompt: String,
     resume: Option<String>,
+    needs: Needs,
 ) -> Result<Reply> {
     let dir = workspace(ctx)?;
     let id = ctx.unit.to_string();
@@ -106,6 +108,8 @@ fn look(
             model: ctx.model_find(place)?,
             timeout: ctx.harness_timeout,
             resume,
+            needs,
+            keeps_workspace: true,
             events: None,
         },
     )?;

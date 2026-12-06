@@ -496,6 +496,8 @@ mod tests {
             model: Some("opus".into()),
             timeout: Duration::from_secs(30),
             resume: None,
+            needs: crate::harness::Needs::Anything,
+            keeps_workspace: false,
             events: None,
         }
     }

@@ -3,13 +3,13 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 
 use assert_cmd::cargo::cargo_bin;
 use serde_json::{json, Value};
 
 use crate::common::Repo;
-use crate::run::{grades, lines, manifest_set, run_args, tools, Fakes};
+use crate::run::{grades, lines, manifest_set, run_args, tools, BuildCommits, Fakes};
 
 /// `ns` with `args`, run in the repository with `path`, its stdout and stderr piped.
 fn ns(repo: &Repo, path: &str, args: &[&str]) -> Command {
@@ -349,11 +349,15 @@ fn start_prints_the_workspace_the_rules_and_then_the_prompt() {
          This session may change files in the workspace.\n\n\
          ## Rules\n\n\
          - Work only in {workspace}.\n\
-         - Run no `ns` command but the `ns session end` below.\n\
+         - Run no `ns` command but the `ns session end` or `ns session stop` below.\n\
          - Push nothing, and change no branch.\n\n\
          ## How to finish\n\n\
          Write your final reply to a file and run, from {workspace}:\n\n    \
          ns session end 5-build-1 --model <the model you ran on> < <that file>\n\n\
+         A reply the state cannot use is turned down, and you are told what it lacks: end the \
+         session again with one that has it.\n\n\
+         When you cannot finish, run `ns session stop 5-build-1 --give-up`. At a usage limit, run \
+         `ns session stop 5-build-1 --usage-limit --resets <when it resets, in RFC 3339>`.\n\n\
          ## Your prompt\n\n"
     );
     assert!(brief.starts_with(&head), "{brief}");
@@ -464,22 +468,374 @@ pub fn offered() -> Offered {
     let path = tools(&repo, &Fakes::passing());
     let mut run = supervised_spawn(&repo, &path, &["--gates", "auto"]);
     let (seen, id) = first_offer(&mut run);
-    run.kill().unwrap();
-    run.wait().unwrap();
+    // The run prints the offer before it logs it, so it is killed only once the wait has read it
+    // from the log. The timeout is only a hang guard.
     let args = [
         "unit",
         "wait",
         "--since",
         "0",
         "--timeout",
-        "0",
+        "120",
         "--on",
         "offer",
     ];
+    let wait = ns_out(&repo, &path, &args).stdout;
+    run.kill().unwrap();
+    run.wait().unwrap();
     Offered {
         run: seen,
-        wait: ns_out(&repo, &path, &args).stdout,
+        wait,
         list: ns_out(&repo, &path, &["session", "list"]).stdout,
         show: ns_out(&repo, &path, &["session", "show", &id]).stdout,
     }
+}
+
+/// A supervised run whose lines a test reads one offer at a time.
+struct Watched {
+    run: Child,
+    out: BufReader<ChildStdout>,
+    seen: Vec<Value>,
+}
+
+impl Watched {
+    fn new(mut run: Child) -> Watched {
+        let out = BufReader::new(run.stdout.take().unwrap());
+        Watched {
+            run,
+            out,
+            seen: Vec::new(),
+        }
+    }
+
+    /// Reads the run's lines until one `found` takes, and returns it.
+    fn until(&mut self, found: impl Fn(&Value) -> bool) -> Value {
+        loop {
+            let mut line = String::new();
+            assert!(
+                self.out.read_line(&mut line).unwrap() > 0,
+                "ended: {:?}",
+                self.seen
+            );
+            let line: Value = serde_json::from_str(&line).unwrap();
+            self.seen.push(line.clone());
+            if found(&line) {
+                return line;
+            }
+        }
+    }
+
+    /// Reads the run's lines until it makes an offer, and returns its id.
+    fn offer(&mut self) -> String {
+        let line = self.until(|l| l.get("offer").is_some());
+        line["offer"].as_str().unwrap().to_string()
+    }
+
+    /// Runs every offer left, as `supervise` does, and returns every line and whether the run
+    /// succeeded.
+    fn rest(mut self, repo: &Repo, path: &str) -> (Vec<Value>, bool) {
+        for line in self.out.lines() {
+            let line: Value = serde_json::from_str(&line.unwrap()).unwrap();
+            if let Some(id) = line["offer"].as_str() {
+                offer_run(repo, path, id, Some("sub-model"));
+            }
+            self.seen.push(line);
+        }
+        (self.seen, self.run.wait().unwrap().success())
+    }
+
+    fn kill(mut self) {
+        self.run.kill().unwrap();
+        self.run.wait().unwrap();
+    }
+}
+
+/// Starts a supervised run that may merge, with `fakes` and `extra` arguments, and runs its build
+/// offer. Returns the run, waiting on its verify offer, whose id is `5-verify-1`.
+fn at_verify(fakes: &Fakes, extra: &[&str]) -> (Repo, String, Watched) {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = []\n");
+    let path = tools(&repo, fakes);
+    let mut args = vec!["--gates", "auto", "--merge"];
+    args.extend(extra);
+    let mut run = Watched::new(supervised_spawn(&repo, &path, &args));
+    assert_eq!(run.offer(), "5-build-1");
+    offer_run(&repo, &path, "5-build-1", Some("sub-model"));
+    assert_eq!(run.offer(), "5-verify-1");
+    (repo, path, run)
+}
+
+/// The move of a verify that went wrong in its first attempt.
+fn verify_went_wrong(line: &Value) -> bool {
+    line.get("from") == Some(&json!("verify")) && line.get("reason") == Some(&json!("went_wrong"))
+}
+
+/// Checks that verify went wrong, and that the run offered verify again as session 2.
+fn verify_went_wrong_check(run: &mut Watched) {
+    let moved = run.until(verify_went_wrong);
+    assert_eq!(moved["to"], "verify", "{moved}");
+    assert_eq!(moved["to_attempt"], 2, "{moved}");
+    assert_eq!(run.offer(), "5-verify-2");
+}
+
+const TURNED_DOWN: &str = "the reply does not end with a verdict line";
+
+#[test]
+fn a_check_reply_with_no_verdict_is_turned_down_and_one_with_a_verdict_goes_on() {
+    let (repo, path, run) = at_verify(&Fakes::passing(), &[]);
+    let id = "5-verify-1";
+    assert!(ns_out(&repo, &path, &["session", "start", id])
+        .status
+        .success());
+    let first = ns_with_input(&repo, &path, &["session", "end", id], b"checked it\n");
+    assert_eq!(first.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&first.stderr);
+    assert!(err.contains(TURNED_DOWN), "{err}");
+    assert!(err.contains("2 more turned down"), "{err}");
+    let show = ns_out(&repo, &path, &["session", "show", id]);
+    assert_eq!(lines(&show.stdout)[0]["claimed"], true);
+    let second = ns_with_input(
+        &repo,
+        &path,
+        &["session", "end", id],
+        b"checked it\nVERDICT: PASS\n",
+    );
+    assert!(second.status.success(), "{second:?}");
+    let (seen, ok) = run.rest(&repo, &path);
+    assert!(ok, "{seen:?}");
+    assert!(!seen.iter().any(verify_went_wrong), "{seen:?}");
+    assert_eq!(
+        seen.last().unwrap(),
+        &json!({"unit": 5, "from": "clean_up", "to": "done", "to_attempt": 1})
+    );
+}
+
+#[test]
+fn a_check_reply_turned_down_three_times_fails_the_session_and_verify_goes_wrong() {
+    let (repo, path, mut run) = at_verify(&Fakes::passing(), &[]);
+    let id = "5-verify-1";
+    assert!(ns_out(&repo, &path, &["session", "start", id])
+        .status
+        .success());
+    for _ in 0..2 {
+        let out = ns_with_input(&repo, &path, &["session", "end", id], b"checked it\n");
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stderr).contains(TURNED_DOWN));
+    }
+    let third = ns_with_input(&repo, &path, &["session", "end", id], b"checked it\n");
+    assert_eq!(third.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&third.stderr);
+    assert!(
+        err.contains("the session failed: its reply was turned down 3 times"),
+        "{err}"
+    );
+    verify_went_wrong_check(&mut run);
+    run.kill();
+}
+
+#[test]
+fn a_build_that_left_two_commits_gets_a_squash_offer_and_passes() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = []\n");
+    let fakes = Fakes {
+        build_commits: BuildCommits::TwoUntilTold,
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    let run = supervised_spawn(&repo, &path, &["--gates", "auto", "--merge"]);
+    let (seen, ok) = supervise(&repo, &path, run);
+    assert!(ok, "{seen:?}");
+    let offers: Vec<_> = seen.iter().filter_map(|l| l["offer"].as_str()).collect();
+    assert_eq!(offers[..3], ["5-build-1", "5-build-2", "5-verify-1"]);
+    let log = std::fs::read_to_string(repo.path.join(".git/ns/runs.jsonl")).unwrap_or_default();
+    let squashed = seen
+        .iter()
+        .chain(lines(log.as_bytes()).iter())
+        .any(|l| l["squash"] == "squashed");
+    assert!(squashed, "{seen:?}");
+    assert_eq!(
+        seen.last().unwrap(),
+        &json!({"unit": 5, "from": "clean_up", "to": "done", "to_attempt": 1})
+    );
+}
+
+#[test]
+fn a_claimed_offer_that_does_not_end_in_time_is_a_timed_out_session_and_a_late_end_is_refused() {
+    // Long enough for the fake build to end in time on a slow machine.
+    let (repo, path, mut run) = at_verify(&Fakes::passing(), &["--harness-timeout-seconds", "5"]);
+    assert!(ns_out(&repo, &path, &["session", "start", "5-verify-1"])
+        .status
+        .success());
+    verify_went_wrong_check(&mut run);
+    let late = ns_with_input(
+        &repo,
+        &path,
+        &["session", "end", "5-verify-1"],
+        b"VERDICT: PASS\n",
+    );
+    assert_eq!(late.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&late.stderr);
+    assert!(err.contains("its time ran out"), "{err}");
+    run.kill();
+}
+
+#[test]
+fn a_read_only_session_that_changed_files_fails_and_the_workspace_is_put_back() {
+    let (repo, path, mut run) = at_verify(&Fakes::passing(), &[]);
+    let id = "5-verify-1";
+    assert!(ns_out(&repo, &path, &["session", "start", id])
+        .status
+        .success());
+    let ws = repo.workspace("5");
+    std::fs::write(ws.join("thing.txt"), "changed\n").unwrap();
+    std::fs::write(ws.join("stray.txt"), "stray\n").unwrap();
+    let out = ns_with_input(&repo, &path, &["session", "end", id], b"VERDICT: PASS\n");
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("the session failed: it must leave the workspace as it found it"),
+        "{err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("thing.txt")).unwrap(),
+        "thing\n"
+    );
+    assert!(!ws.join("stray.txt").exists());
+    assert!(ws.join(".ns/5/build.md").exists());
+    verify_went_wrong_check(&mut run);
+    run.kill();
+}
+
+#[test]
+fn a_session_given_up_fails_and_verify_goes_wrong() {
+    let (repo, path, mut run) = at_verify(&Fakes::passing(), &[]);
+    let id = "5-verify-1";
+    assert!(ns_out(&repo, &path, &["session", "start", id])
+        .status
+        .success());
+    let out = ns_out(&repo, &path, &["session", "stop", id, "--give-up"]);
+    assert!(out.status.success(), "{out:?}");
+    verify_went_wrong_check(&mut run);
+    run.kill();
+}
+
+#[test]
+fn stop_needs_one_way_to_stop_and_a_reset_it_can_read() {
+    let repo = Repo::new();
+    let path = tools(&repo, &Fakes::passing());
+    for (args, why) in [
+        (&["session", "stop", "5-build-1"][..], "--give-up"),
+        (
+            &["session", "stop", "5-build-1", "--give-up", "--usage-limit"],
+            "cannot be used with",
+        ),
+        (
+            &[
+                "session",
+                "stop",
+                "5-build-1",
+                "--resets",
+                "2026-12-06T03:00:00-05:00",
+            ],
+            "--usage-limit",
+        ),
+        (
+            &[
+                "session",
+                "stop",
+                "5-build-1",
+                "--usage-limit",
+                "--resets",
+                "3pm",
+            ],
+            "give a time such as 2026-12-06T03:00:00-05:00",
+        ),
+    ] {
+        let out = ns_out(&repo, &path, args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(why), "{args:?}: {err}");
+    }
+    let unknown = ns_out(
+        &repo,
+        &path,
+        &["session", "stop", "5-build-1", "--usage-limit"],
+    );
+    assert_eq!(unknown.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("there is no such offer"));
+}
+
+/// Changes a tracked file and adds one during the claimed verify offer of a run at `extra`, then
+/// has `stop` end the session, and checks the workspace is put back and the run reaches `done`.
+fn changed_then_stopped_check(extra: &[&str], stop: &dyn Fn(&Repo, &str, &mut Watched)) {
+    let (repo, path, mut run) = at_verify(&Fakes::passing(), extra);
+    let id = "5-verify-1";
+    assert!(ns_out(&repo, &path, &["session", "start", id])
+        .status
+        .success());
+    let ws = repo.workspace("5");
+    std::fs::write(ws.join("thing.txt"), "changed\n").unwrap();
+    std::fs::write(ws.join("stray.txt"), "stray\n").unwrap();
+    stop(&repo, &path, &mut run);
+    assert_eq!(
+        std::fs::read_to_string(ws.join("thing.txt")).unwrap(),
+        "thing\n"
+    );
+    assert!(!ws.join("stray.txt").exists());
+    assert!(ws.join(".ns/5/build.md").exists());
+    let (seen, ok) = run.rest(&repo, &path);
+    assert!(ok, "{seen:?}");
+    assert_eq!(
+        seen.last().unwrap(),
+        &json!({"unit": 5, "from": "clean_up", "to": "done", "to_attempt": 1})
+    );
+}
+
+#[test]
+fn a_check_given_up_after_changing_files_is_put_back_and_the_next_attempt_can_pass() {
+    changed_then_stopped_check(&[], &|repo, path, run| {
+        let out = ns_out(repo, path, &["session", "stop", "5-verify-1", "--give-up"]);
+        assert!(out.status.success(), "{out:?}");
+        verify_went_wrong_check(run);
+        offer_run(repo, path, "5-verify-2", Some("sub-model"));
+    });
+}
+
+#[test]
+fn a_check_timed_out_after_changing_files_is_put_back_and_the_next_attempt_can_pass() {
+    // Long enough for the fake build to end in time on a slow machine.
+    changed_then_stopped_check(&["--harness-timeout-seconds", "5"], &|repo, path, run| {
+        verify_went_wrong_check(run);
+        offer_run(repo, path, "5-verify-2", Some("sub-model"));
+    });
+}
+
+#[test]
+fn a_check_at_a_usage_limit_after_changing_files_is_put_back_and_offered_again() {
+    changed_then_stopped_check(&[], &|repo, path, run| {
+        let args = [
+            "session",
+            "stop",
+            "5-verify-1",
+            "--usage-limit",
+            "--resets",
+            "2000-01-01T00:00:00Z",
+        ];
+        let out = ns_out(repo, path, &args);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(run.offer(), "5-verify-1");
+        offer_run(repo, path, "5-verify-1", Some("sub-model"));
+    });
+}
+
+#[test]
+fn start_of_a_check_says_it_must_leave_the_workspace_as_it_found_it() {
+    let (repo, path, run) = at_verify(&Fakes::passing(), &[]);
+    let out = ns_out(&repo, &path, &["session", "start", "5-verify-1"]);
+    assert!(out.status.success());
+    let brief = String::from_utf8(out.stdout).unwrap();
+    let line = "This session may run what changes files, but must leave the workspace as it \
+                found it: a change is put back, and the session fails.\n";
+    assert!(brief.contains(line), "{brief}");
+    run.kill();
 }

@@ -454,6 +454,8 @@ fn verify_measure(
                         model: limits.model.map(str::to_string),
                         timeout: limits.timeout,
                         resume: None,
+                        needs: crate::harness::Needs::Anything,
+                        keeps_workspace: false,
                         events: None,
                     });
                     // `tmp` is deleted here, whatever the reply was.
@@ -515,6 +517,8 @@ fn review_measure(
                         model: limits.model.map(str::to_string),
                         timeout: limits.timeout,
                         resume: None,
+                        needs: crate::harness::Needs::Anything,
+                        keeps_workspace: false,
                         events: None,
                     });
                     match reply {

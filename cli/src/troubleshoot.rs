@@ -74,6 +74,8 @@ pub fn run(
         model: model.map(str::to_string),
         timeout,
         resume: None,
+        needs: crate::harness::Needs::Anything,
+        keeps_workspace: false,
         events: None,
     });
     // Nothing in it is kept, whether or not the session got anywhere.

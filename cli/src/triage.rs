@@ -153,6 +153,8 @@ pub fn run(
             model: model.map(str::to_string),
             timeout,
             resume: None,
+            needs: crate::harness::Needs::Anything,
+            keeps_workspace: false,
             events: None,
         })
         .map_err(harness::session_failed)?;

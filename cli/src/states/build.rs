@@ -53,6 +53,8 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             model: ctx.model_find(Place::Build)?,
             timeout: ctx.harness_timeout,
             resume: None,
+            needs: crate::harness::Needs::Anything,
+            keeps_workspace: false,
             events: None,
         },
     )?;
@@ -144,6 +146,8 @@ fn squash(
             model: ctx.model_find(Place::Build)?,
             timeout: ctx.harness_timeout,
             resume: Some(session),
+            needs: crate::harness::Needs::Anything,
+            keeps_workspace: false,
             events: None,
         },
     );
