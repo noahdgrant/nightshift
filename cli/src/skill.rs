@@ -493,6 +493,9 @@ mod tests {
             "fresh subagent named after the offer",
             "Never run an offer in your own session",
             "`ns session stop <id> --usage-limit",
+            "`ns runner start --supervised` as a user service",
+            "schedule no wake-up of your own",
+            "`night_ended`",
         ] {
             assert!(text.contains(needed), "{needed}");
         }

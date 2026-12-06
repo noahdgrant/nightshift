@@ -1,0 +1,417 @@
+//! `ns runner start --supervised`, driven by a fake supervisor that runs each offer with the fake
+//! `claude` of `run.rs`.
+
+use std::io::{BufRead, BufReader};
+use std::process::Child;
+
+use serde_json::{json, Value};
+
+use crate::common::Repo;
+use crate::run::{lines, manifest_set, tools, Fakes};
+use crate::session::{ns, ns_out, offer_run};
+
+/// The fakes of a night of units 5 and 6, which stay ready however `ns` labels them.
+pub fn two_units() -> Fakes {
+    Fakes {
+        labels_follow_edits: false,
+        units: &[5, 6],
+        ..Fakes::passing()
+    }
+}
+
+/// Starts `ns runner start --supervised` with `extra` arguments in the background.
+fn night_spawn(repo: &Repo, path: &str, extra: &[&str]) -> Child {
+    let mut args = vec![
+        "runner",
+        "start",
+        "--supervised",
+        "--ci-poll-seconds",
+        "0",
+        "--max-attempts",
+        "2",
+    ];
+    args.extend(extra);
+    ns(repo, path, &args).spawn().unwrap()
+}
+
+/// A time of day `minutes` from now, for `--until`.
+fn in_minutes(minutes: i64) -> String {
+    (chrono::Local::now() + chrono::Duration::minutes(minutes))
+        .format("%H:%M")
+        .to_string()
+}
+
+/// What the night wrote for a person to read in the morning.
+fn night_summary(repo: &Repo) -> String {
+    let file = std::fs::read_dir(repo.path.join(".git/ns"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("night-")
+        })
+        .unwrap();
+    std::fs::read_to_string(file).unwrap()
+}
+
+/// The ids of the offers that a supervisor could still claim or end.
+fn offers_left(repo: &Repo, path: &str) -> Vec<Value> {
+    lines(&ns_out(repo, path, &["session", "list"]).stdout)
+}
+
+/// Reads the night's lines until one `found` takes, and returns it with every line read.
+fn night_until(
+    out: &mut BufReader<std::process::ChildStdout>,
+    seen: &mut Vec<Value>,
+    found: impl Fn(&Value) -> bool,
+) -> Value {
+    loop {
+        let mut line = String::new();
+        assert!(out.read_line(&mut line).unwrap() > 0, "ended: {seen:?}");
+        let line: Value = serde_json::from_str(&line).unwrap();
+        seen.push(line.clone());
+        if found(&line) {
+            return line;
+        }
+    }
+}
+
+/// Reads the night's lines until it ends, running each offer it makes, running each offer it makes, and returns every line and
+/// whether the night succeeded.
+fn night_supervise(repo: &Repo, path: &str, mut night: Child) -> (Vec<Value>, bool) {
+    let mut seen = Vec::new();
+    for line in BufReader::new(night.stdout.take().unwrap()).lines() {
+        let line: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        if let Some(id) = line["offer"].as_str() {
+            offer_run(repo, path, id, Some("sub-model"));
+        }
+        seen.push(line);
+    }
+    (seen, night.wait().unwrap().success())
+}
+
+#[test]
+fn a_supervised_night_runs_two_units_through_offers_and_starts_no_harness() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = []\n");
+    let path = tools(&repo, &two_units());
+    let night = night_spawn(&repo, &path, &["--merge"]);
+    let (seen, ok) = night_supervise(&repo, &path, night);
+    assert!(ok, "{seen:?}");
+    let ended: Vec<_> = seen.iter().filter(|l| l.get("ok").is_some()).collect();
+    assert_eq!(ended.len(), 2, "{seen:?}");
+    assert_eq!(
+        (ended[0]["unit"].as_u64(), ended[0]["ok"].as_bool()),
+        (Some(5), Some(true))
+    );
+    assert_eq!(
+        (ended[1]["unit"].as_u64(), ended[1]["ok"].as_bool()),
+        (Some(6), Some(true))
+    );
+    let offers: Vec<&str> = seen.iter().filter_map(|l| l["offer"].as_str()).collect();
+    assert_eq!(offers.first(), Some(&"5-build-1"));
+    assert!(offers.contains(&"6-build-1"), "{offers:?}");
+    // Every session ran in the fake supervisor, none under `ns`: `claude` was never given `-p`.
+    let calls =
+        std::fs::read_to_string(repo.path.parent().unwrap().join("bin/claude.calls")).unwrap();
+    assert!(!calls.contains("-p"), "{calls}");
+}
+
+#[test]
+fn a_usage_limit_that_resets_after_until_ends_the_night_and_removes_the_offer() {
+    let repo = Repo::new();
+    let path = tools(&repo, &two_units());
+    let mut night = night_spawn(&repo, &path, &["--until", &in_minutes(120)]);
+    let mut out = BufReader::new(night.stdout.take().unwrap());
+    let mut seen = Vec::new();
+    let offer = night_until(&mut out, &mut seen, |l| l.get("offer").is_some());
+    let id = offer["offer"].as_str().unwrap();
+    assert!(ns_out(&repo, &path, &["session", "start", id])
+        .status
+        .success());
+    // The reset is a day away, which is after any time `--until` can name.
+    let resets = (chrono::Local::now() + chrono::Duration::hours(30)).to_rfc3339();
+    let stopped = ns_out(
+        &repo,
+        &path,
+        &["session", "stop", id, "--usage-limit", "--resets", &resets],
+    );
+    assert!(stopped.status.success(), "{stopped:?}");
+    let stop = night_until(&mut out, &mut seen, |l| {
+        l["stopped"] == "usage_limit" && l.get("unit").is_none()
+    });
+    assert!(
+        stop["reason"].as_str().unwrap().contains("resets at"),
+        "{stop}"
+    );
+    assert!(night.wait().unwrap().success());
+    // The unit keeps its state and no attempt was spent; unit 6 was not started.
+    assert!(
+        seen.iter()
+            .all(|l| l.get("attempt").is_none() && l["unit"] != 6),
+        "{seen:?}"
+    );
+    assert!(offers_left(&repo, &path).is_empty());
+    let summary = night_summary(&repo);
+    assert!(
+        summary.contains(
+            "Stopped early: stopped: unit 5 is left as it was; run it again after the limit resets"
+        ),
+        "{summary}"
+    );
+}
+
+/// Runs a night under `--supervised` that no supervisor serves, until its time to stop comes.
+pub fn unclaimed_night(repo: &Repo, path: &str) -> std::process::Output {
+    // Each read of the clock by `ns` is an hour later than the last, so a time 14 hours and a half
+    // away passes while the first offer waits, and not before the night starts its first unit.
+    let mut night = ns(
+        repo,
+        path,
+        &[
+            "runner",
+            "start",
+            "--supervised",
+            "--ci-poll-seconds",
+            "0",
+            "--max-attempts",
+            "2",
+            "--until",
+            &in_minutes(870),
+        ],
+    );
+    night
+        .env("NS_CLOCK_TICK_SECONDS", "3600")
+        .spawn()
+        .unwrap()
+        .wait_with_output()
+        .unwrap()
+}
+
+#[test]
+fn an_offer_no_one_claims_by_until_is_removed_and_the_night_names_it() {
+    let repo = Repo::new();
+    let path = tools(&repo, &two_units());
+    let out = unclaimed_night(&repo, &path);
+    assert!(out.status.success(), "{out:?}");
+    let seen = lines(&out.stdout);
+    assert!(
+        seen.contains(&json!({"unit": 5, "offer": "5-build-1", "state": "build"})),
+        "{seen:?}"
+    );
+    assert!(
+        seen.contains(&json!({"unit": 5, "stopped": "until", "offer": "5-build-1"})),
+        "{seen:?}"
+    );
+    assert_eq!(
+        seen.last().unwrap(),
+        &json!({"stopped": "until", "offer": "5-build-1"})
+    );
+    // The unit was not run to the end, nor was the next one started, nor was the streak touched.
+    assert!(
+        seen.iter()
+            .all(|l| l["unit"] != 6 && l["stopped"] != "went_wrong"),
+        "{seen:?}"
+    );
+    assert!(offers_left(&repo, &path).is_empty());
+    let summary = night_summary(&repo);
+    assert!(
+        summary.contains("its offer 5-build-1 was never claimed before `--until`"),
+        "{summary}"
+    );
+}
+
+/// Stops a night whose first offer `before` was done to, with `stop`, and checks that the night
+/// ended on the runner's stop, no offer is left and the first offer can be neither started nor
+/// ended. Returns what the night printed.
+fn stopped_while_offered(
+    stop: &[&str],
+    before: &dyn Fn(&Repo, &str, &str),
+    first_runs: bool,
+) -> Vec<Value> {
+    let repo = Repo::new();
+    let path = tools(&repo, &two_units());
+    let mut night = night_spawn(&repo, &path, &["--harness-timeout-seconds", "600"]);
+    let mut out = BufReader::new(night.stdout.take().unwrap());
+    let mut seen = Vec::new();
+    let offer = night_until(&mut out, &mut seen, |l| l.get("offer").is_some());
+    let first = offer["offer"].as_str().unwrap().to_string();
+    before(&repo, &path, &first);
+    let mut args = vec!["runner", "stop"];
+    args.extend(stop);
+    let asked = ns_out(&repo, &path, &args);
+    assert!(asked.status.success(), "{asked:?}");
+    // A stop that waits for the unit leaves the offer for the supervisor to run.
+    if first_runs {
+        offer_run(&repo, &path, &first, Some("sub-model"));
+    }
+    // What a supervisor does on: run every offer the night still makes, as it does until it ends.
+    for line in out.lines() {
+        let line: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        if let Some(id) = line["offer"].as_str() {
+            offer_run(&repo, &path, id, Some("sub-model"));
+        }
+        seen.push(line);
+    }
+    assert!(night.wait().unwrap().success());
+    assert!(offers_left(&repo, &path).is_empty());
+    for verb in ["start", "end"] {
+        let out = ns_out(&repo, &path, &["session", verb, &first]);
+        assert_eq!(out.status.code(), Some(1), "{verb}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("there is no such offer"));
+    }
+    assert!(seen.iter().all(|l| l["unit"] != 6), "{seen:?}");
+    seen
+}
+
+#[test]
+fn a_stop_now_ends_a_night_with_a_claimed_offer_and_removes_it() {
+    let claim = |repo: &Repo, path: &str, id: &str| {
+        assert!(ns_out(repo, path, &["session", "start", id])
+            .status
+            .success());
+    };
+    let seen = stopped_while_offered(&["--now"], &claim, false);
+    assert!(
+        seen.iter()
+            .any(|l| l["unit"] == 5 && l["stopped"] == "runner_stop" && l["state"] == "build"),
+        "{seen:?}"
+    );
+    assert_eq!(seen.last().unwrap()["stopped"], "runner_stop");
+}
+
+#[test]
+fn a_stop_ends_a_night_once_the_unit_it_runs_has_ended_and_leaves_no_offer() {
+    let seen = stopped_while_offered(&[], &|_, _, _| {}, true);
+    // Unit 5 went on to its end, and no other unit was started.
+    assert!(
+        seen.iter().any(|l| l["unit"] == 5 && l["ok"] == true),
+        "{seen:?}"
+    );
+    assert_eq!(seen.last().unwrap()["stopped"], "runner_stop");
+}
+
+#[test]
+fn one_background_wait_after_another_reports_every_offer_and_then_the_night_ending() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = []\n");
+    let path = tools(&repo, &two_units());
+    // Each started before the offer it learns of is run, so no offer is made while none waits. The
+    // timeout is only a hang guard.
+    let wait = || {
+        let args = [
+            "unit",
+            "wait",
+            "--on",
+            "offer,night_ended",
+            "--timeout",
+            "120",
+        ];
+        ns(&repo, &path, &args).spawn().unwrap()
+    };
+    let mut waiting = wait();
+    let night = night_spawn(&repo, &path, &["--merge", "--max-units", "1"]);
+    let mut reported = Vec::new();
+    loop {
+        let out = waiting.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let found = lines(&out.stdout).remove(0);
+        if found["move"] == "night_ended" {
+            break;
+        }
+        waiting = wait();
+        let id = found["offer"].as_str().unwrap().to_string();
+        offer_run(&repo, &path, &id, Some("sub-model"));
+        reported.push(id);
+    }
+    assert_eq!(
+        reported,
+        [
+            "5-build-1",
+            "5-verify-1",
+            "5-review-1",
+            "5-review-2",
+            "5-review-3",
+            "5-retrospective-1"
+        ]
+    );
+    assert!(night.wait_with_output().unwrap().status.success());
+}
+
+#[test]
+fn a_night_of_two_units_waits_out_a_usage_limit_and_ends_on_an_offer_no_one_claims() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = []\n");
+    let path = tools(&repo, &two_units());
+    // Each read of the clock by `ns` is half an hour later than the last, so a time 23 hours and a
+    // half away is reached after about fifty reads: more than unit 5 makes, and a matter of
+    // seconds of polling for the offer of unit 6, whatever the speed of the machine.
+    let mut night = ns(
+        &repo,
+        &path,
+        &[
+            "runner",
+            "start",
+            "--supervised",
+            "--ci-poll-seconds",
+            "0",
+            "--max-attempts",
+            "2",
+            "--merge",
+            "--until",
+            &in_minutes(1410),
+        ],
+    );
+    let mut night = night.env("NS_CLOCK_TICK_SECONDS", "1800").spawn().unwrap();
+    let mut out = BufReader::new(night.stdout.take().unwrap());
+    let mut seen = Vec::new();
+    // The first build meets a usage limit that has reset by the next read of the clock, and is
+    // offered again.
+    let first = night_until(&mut out, &mut seen, |l| l.get("offer").is_some());
+    assert_eq!(first["offer"], "5-build-1");
+    assert!(ns_out(&repo, &path, &["session", "start", "5-build-1"])
+        .status
+        .success());
+    let resets = (chrono::Local::now() + chrono::Duration::seconds(1)).to_rfc3339();
+    let args = [
+        "session",
+        "stop",
+        "5-build-1",
+        "--usage-limit",
+        "--resets",
+        &resets,
+    ];
+    assert!(ns_out(&repo, &path, &args).status.success());
+    let again = night_until(&mut out, &mut seen, |l| l.get("offer").is_some());
+    assert_eq!(again["offer"], "5-build-1");
+    offer_run(&repo, &path, "5-build-1", Some("sub-model"));
+    // Every other offer of unit 5 is run; those of unit 6 are left alone.
+    for line in out.lines() {
+        let line: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        match line["offer"].as_str() {
+            Some(id) if id.starts_with("5-") => offer_run(&repo, &path, id, Some("sub-model")),
+            _ => {}
+        }
+        seen.push(line);
+    }
+    assert!(night.wait().unwrap().success(), "{seen:?}");
+    // No attempt was spent on the limit, and unit 5 merged.
+    assert!(seen.iter().all(|l| l.get("attempt").is_none()), "{seen:?}");
+    assert!(
+        seen.iter().any(|l| l["unit"] == 5 && l["ok"] == true),
+        "{seen:?}"
+    );
+    assert_eq!(
+        seen.last().unwrap(),
+        &json!({"stopped": "until", "offer": "6-build-1"})
+    );
+    assert!(offers_left(&repo, &path).is_empty());
+    let summary = night_summary(&repo);
+    assert!(summary.contains("#5"), "{summary}");
+    assert!(
+        summary.contains("#6: its offer 6-build-1 was never claimed"),
+        "{summary}"
+    );
+}

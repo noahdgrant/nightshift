@@ -93,9 +93,23 @@ pub struct Options {
     pub heartbeat_seconds: u64,
 }
 
+/// Who runs the sessions of a unit's run.
+#[derive(Clone, Copy)]
+pub enum Sessions {
+    /// `ns` starts the harness itself.
+    Headless,
+    /// A supervisor runs each session from an offer.
+    Supervised,
+}
+
 impl Args {
     /// A fresh or resumed run of `unit` that goes on between states without a human.
-    pub fn unattended(unit: u64, options: Options, until: Option<DateTime<Local>>) -> Args {
+    pub fn unattended(
+        unit: u64,
+        options: Options,
+        until: Option<DateTime<Local>>,
+        sessions: Sessions,
+    ) -> Args {
         Args {
             unit,
             fresh: false,
@@ -103,7 +117,10 @@ impl Args {
             gates: Gates::Auto,
             decide: None,
             note: None,
-            supervised: false,
+            supervised: match sessions {
+                Sessions::Headless => false,
+                Sessions::Supervised => true,
+            },
             options,
             from_auto: true,
             until,
@@ -202,7 +219,7 @@ pub fn run(args: Args) -> Result<()> {
         ..Context::new(vcs, from, args.unit)
     };
     if args.supervised {
-        ctx.harness = harness::supervised(Offers::of(&ctx.vcs.state_dir_find(&root)?));
+        ctx.harness = harness::supervised(Offers::of(&ctx.vcs.state_dir_find(&root)?), args.until);
     }
     let planned = match resume {
         Resume::Fresh => State::START,
@@ -325,7 +342,9 @@ pub fn run(args: Args) -> Result<()> {
             Ok(done) => done,
             // A usage limit is not the state going wrong: the run stops and the state is not
             // counted.
-            Err(e) if harness::usage_limit_of(&e).is_some() => {
+            Err(e)
+                if harness::usage_limit_of(&e).is_some() || harness::unclaimed_of(&e).is_some() =>
+            {
                 *halted.borrow_mut() = Some(e);
                 Outcome::Halt.into()
             }
@@ -397,15 +416,22 @@ pub fn run(args: Args) -> Result<()> {
         if let Err(r) = restored {
             eprintln!("ns: cannot give unit {unit} its status back: {r:#}");
         }
-        let event = json!({ "unit": unit, "stopped": "usage_limit", "reason": format!("{e:#}") });
+        let (event, again) = match harness::unclaimed_of(&e) {
+            Some(unclaimed) => (
+                json!({ "unit": unit, "stopped": "until", "offer": unclaimed.offer }),
+                "the next `ns runner start` offers it again",
+            ),
+            None => (
+                json!({ "unit": unit, "stopped": "usage_limit", "reason": format!("{e:#}") }),
+                "run it again after the limit resets",
+            ),
+        };
         println!("{}", runlog::event_printed(&event));
-        // The limit is what the caller must hear, so a log that cannot be written is only said.
+        // The stop is what the caller must hear, so a log that cannot be written is only said.
         if let Err(l) = log.append(&event) {
             eprintln!("ns: cannot log an event: {l:#}");
         }
-        return Err(e.context(format!(
-            "stopped: unit {unit} is left as it was; run it again after the limit resets"
-        )));
+        return Err(e.context(format!("stopped: unit {unit} is left as it was; {again}")));
     }
     if ended.is_err() {
         if let Err(e) = stuck_comment_add(&ctx, &log, &root, &unit) {

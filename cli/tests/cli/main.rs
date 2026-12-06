@@ -13,6 +13,7 @@ mod hook;
 mod improve;
 mod init;
 pub mod log;
+pub mod night;
 mod notify;
 pub mod plan;
 pub mod run;

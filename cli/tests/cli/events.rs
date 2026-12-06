@@ -13,6 +13,7 @@ use crate::auto::{
 };
 use crate::common::Repo;
 use crate::log::{kept, log};
+use crate::night::{two_units, unclaimed_night};
 use crate::run::{
     finished_then, forge_mark, gate_on_heartbeat, lines, manifest_set, open_behind, out_of_rounds,
     run, run_args, run_with, stuck_unproven_then_answered, stuck_with_person_opened_change_request,
@@ -345,6 +346,16 @@ fn auto_scenarios() -> Vec<Vec<Seen>> {
         .success(),
     ));
     all.push(until_stop());
+    // A supervised night whose first offer no one claims before its time to stop.
+    let repo = Repo::new();
+    let path = tools(&repo, &two_units());
+    let out = unclaimed_night(&repo, &path);
+    all.push(
+        lines(&out.stdout)
+            .into_iter()
+            .map(|l| ("auto", l))
+            .collect(),
+    );
     all
 }
 

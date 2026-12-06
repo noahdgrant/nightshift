@@ -29,7 +29,7 @@ Printed when a run begins at a state, when it resumes there, and when it finishe
 
 ### `ns unit run: offer`
 
-Printed under `--supervised` when a state needs a session: `ns` starts none, and the run waits until a supervisor claims the offer with `ns session start` and ends it with `ns session end`. An offer no one claims is waited for for ever; a claimed one that does not end within `--harness-timeout-seconds` is a session that timed out, as a headless one is. After `ns session stop --usage-limit` the same offer is printed again once the limit resets. Its `session start` is printed once the run sees it claimed, and its `session end` once it ends, with the tokens and model of the transcript `ns session end` found; no `heartbeat` is printed for it. Also written to the run log.
+Printed under `--supervised` when a state needs a session: `ns` starts none, and the run waits until a supervisor claims the offer with `ns session start` and ends it with `ns session end`. An offer no one claims is waited for for ever, or under `ns runner start --supervised --until` until that time, when it is removed; a claimed one that does not end within `--harness-timeout-seconds` is a session that timed out, as a headless one is. After `ns session stop --usage-limit` the same offer is printed again once the limit resets. Its `session start` is printed once the run sees it claimed, and its `session end` once it ends, with the tokens and model of the transcript `ns session end` found; no `heartbeat` is printed for it. Also written to the run log.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -184,13 +184,14 @@ Printed when `ship` finds checks on the change request failed and the forge star
 
 ### `ns unit run: stopped`
 
-Printed when the harness has reached its usage limit, when `ns unit stop` stopped the unit, or when `ns runner stop --now`, an interrupt or a request to terminate stopped the `ns runner start` running it. With a usage limit or the runner's stop the unit is left as it was, with its status as before; stopped by request it is labeled `status:waiting-for-human`. Either way nothing is logged for the state it was in, so the unit resumes there: with `usage_limit` or `by_request`, `ns unit run <unit>` resumes it and the exit status is not zero; with `runner_stop`, the next `ns runner start` resumes it and the exit status is that of `ns runner start: stopped`. Also written to the run log.
+Printed when the harness has reached its usage limit, when `ns unit stop` stopped the unit, or when `ns runner stop --now`, an interrupt or a request to terminate stopped the `ns runner start` running it, or when a supervised night ended with its offer unclaimed. With a usage limit, the runner's stop or an unclaimed offer the unit is left as it was, with its status as before; stopped by request it is labeled `status:waiting-for-human`. Either way nothing is logged for the state it was in, so the unit resumes there: with `usage_limit` or `by_request`, `ns unit run <unit>` resumes it and the exit status is not zero; with `until`, the next `ns runner start` offers it again and the exit status is not zero; with `runner_stop`, the next `ns runner start` resumes it and the exit status is that of `ns runner start: stopped`. Also written to the run log.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `unit` | `number` | The unit's number. |
-| `stopped` | `string` | `usage_limit`, `by_request` when `ns unit stop` stopped it, or `runner_stop` when the runner's stop did. |
+| `stopped` | `string` | `usage_limit`, `by_request` when `ns unit stop` stopped it, `runner_stop` when the runner's stop did, or `until` when, under `--supervised` in `ns runner start`, no one claimed its offer before the time `--until` gives. |
 | `reason` | `string` | Only with `usage_limit`: the limit, in a sentence, with when it resets when the harness says. |
+| `offer` | `string` | Only with `until`: the offer no one claimed, which is removed; the unit is left as it was and `ns runner start` offers it again the next night. |
 | `state` | `string` | Only with `by_request` and `runner_stop`: the state the unit was stopped in, where it resumes. |
 
 ## `ns runner start`
@@ -216,6 +217,7 @@ Printed when the night ends before the units run out. `usage_limit` and `until` 
 |---|---|---|
 | `stopped` | `string` | Why: `usage_limit` when the harness's limit resets after the time `--until` gives or is not known, `went_wrong` when units in a row went wrong in the harness, `until` when the time given to `--until` has come, `runner_stop` when `ns runner stop`, an interrupt or a request to terminate stopped it. |
 | `reason` | `string` | Only with `usage_limit`, `went_wrong` and `runner_stop`: the cause, in a sentence. |
+| `offer` | `string` | Only with `until` under `--supervised`: the offer no one claimed before the time `--until` gives, which is removed. The unit keeps its state for the next night. |
 | `units` | `array` | Only with `went_wrong`: the numbers of the units that went wrong, in order. |
 
 ### `ns runner start: unit`
