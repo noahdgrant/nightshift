@@ -17,6 +17,7 @@ mod retro;
 mod run;
 mod runner;
 mod self_;
+mod session;
 mod status;
 mod stop;
 mod sync;
@@ -36,6 +37,9 @@ pub enum Command {
     /// Take a unit from the forge to a merged change, and see where each unit stands.
     #[command(subcommand, arg_required_else_help = true)]
     Unit(Unit),
+    /// Run the sessions a supervised run of a unit offers, one at a time.
+    #[command(subcommand, arg_required_else_help = true)]
+    Session(Session),
     /// Create and remove a unit's workspace, and prune those of merged units.
     #[command(subcommand, arg_required_else_help = true)]
     Workspace(Workspace),
@@ -99,6 +103,18 @@ pub enum Unit {
     Wait(wait::Args),
     /// Grade a unit whose change request a person merged, once.
     Grade(retro::Args),
+}
+
+#[derive(Subcommand)]
+pub enum Session {
+    /// List the offers that have not ended. Changes nothing.
+    List(session::ListArgs),
+    /// Show one offer. Changes nothing.
+    Show(session::ShowArgs),
+    /// Claim an open offer and print the workspace, the rules and the prompt of its session.
+    Start(session::StartArgs),
+    /// End a claimed offer with the session's final reply, read on stdin.
+    End(session::EndArgs),
 }
 
 #[derive(Subcommand)]
@@ -207,6 +223,12 @@ pub fn run(command: Command) -> Result<()> {
             Unit::Log(args) => log::run(args),
             Unit::Wait(args) => wait::run(args),
             Unit::Grade(args) => retro::run(args),
+        },
+        Command::Session(verb) => match verb {
+            Session::List(args) => session::list(args),
+            Session::Show(args) => session::show(args),
+            Session::Start(args) => session::start(args),
+            Session::End(args) => session::end(args),
         },
         Command::Workspace(verb) => match verb {
             Workspace::New(args) => workspace::new(args),

@@ -16,6 +16,7 @@ pub mod log;
 mod notify;
 pub mod plan;
 pub mod run;
+pub mod session;
 mod status;
 pub mod stop;
 mod sync;

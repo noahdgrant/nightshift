@@ -92,7 +92,7 @@ fn notify_parse(document: &DocumentMut) -> Result<Option<Settings>> {
         .context("`notify.command` in the config is not a command line")?
         .to_string();
     let on = match table.get("on") {
-        None => Move::ALL.to_vec(),
+        None => Move::NOTIFIED.to_vec(),
         Some(on) => on
             .as_array()
             .context("`notify.on` in the config is not a list")?
@@ -101,12 +101,14 @@ fn notify_parse(document: &DocumentMut) -> Result<Option<Settings>> {
                 let name = name
                     .as_str()
                     .context("`notify.on` in the config holds something that is not a word")?;
-                Move::parse(name).with_context(|| {
-                    format!(
-                        "`notify.on` in the config holds {name:?}, which is none of {}",
-                        Move::ALL.map(Move::name).join(", ")
-                    )
-                })
+                Move::parse(name)
+                    .filter(|mv| Move::NOTIFIED.contains(mv))
+                    .with_context(|| {
+                        format!(
+                            "`notify.on` in the config holds {name:?}, which is none of {}",
+                            Move::NOTIFIED.map(Move::name).join(", ")
+                        )
+                    })
             })
             .collect::<Result<_>>()?,
     };
@@ -172,6 +174,18 @@ mod tests {
         assert!(
             err.contains("\"asleep\"") && err.contains("night_ended"),
             "{err}"
+        );
+    }
+
+    #[test]
+    fn an_offer_is_no_move_a_command_is_run_for() {
+        let err = parsed("[notify]\ncommand = \"c\"\non = [\"offer\"]\n")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "`notify.on` in the config holds \"offer\", which is none of stuck, \
+             waiting_for_human, merged, night_ended"
         );
     }
 }

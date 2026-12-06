@@ -18,6 +18,7 @@ mod manifest;
 mod markers;
 mod merge;
 mod notify;
+mod offers;
 mod os;
 mod plan;
 mod retry;

@@ -36,7 +36,7 @@ stateDiagram
 
 `ns unit run` runs the command of `[notify]` in the machine's config on three moves of a unit: `stuck` where it sets `status:stuck`, `waiting_for_human` where it sets `status:waiting-for-human` (a gate, or a change request `ship` left for a person to merge), and `merged` for a `done` unit whose change request merged. A unit that is resumed does not notify again for a move the run log already holds as `{"unit":..,"notified":<move>}`. The table, the variables and the limits are in the README's "Notify" section.
 
-Each of those moves, and `ns runner start`'s `night_ended`, is also written to the run log as an `attention` entry, whether or not `[notify]` is set and every time it happens. `ns unit wait` reads only those entries, from where the log ended when it started (or from `--since`), and prints the first one that matches; what it prints is in `docs/EVENTS.md`. It reads whole lines only, so a line still being written is never half-read.
+Each of those moves, and `ns runner start`'s `night_ended`, is also written to the run log as an `attention` entry, whether or not `[notify]` is set and every time it happens. `ns unit wait` reads only those entries and the `offer` events of supervised runs, from where the log ended when it started (or from `--since`), and prints the first one that matches; what it prints is in `docs/EVENTS.md`. It reads whole lines only, so a line still being written is never half-read.
 
 ## `ns unit list`
 

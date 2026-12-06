@@ -25,10 +25,21 @@ pub enum Move {
     WaitingForHuman,
     Merged,
     NightEnded,
+    /// A supervised run offered a session. `ns unit wait` reports it; no command is run for it.
+    Offer,
 }
 
 impl Move {
-    pub const ALL: [Move; 4] = [
+    pub const ALL: [Move; 5] = [
+        Move::Stuck,
+        Move::WaitingForHuman,
+        Move::Merged,
+        Move::NightEnded,
+        Move::Offer,
+    ];
+
+    /// The moves a `[notify]` command can be run for.
+    pub const NOTIFIED: [Move; 4] = [
         Move::Stuck,
         Move::WaitingForHuman,
         Move::Merged,
@@ -42,6 +53,7 @@ impl Move {
             Move::WaitingForHuman => "waiting_for_human",
             Move::Merged => "merged",
             Move::NightEnded => "night_ended",
+            Move::Offer => "offer",
         }
     }
 
@@ -218,14 +230,19 @@ impl<'a> Watch<'a> {
         }
     }
 
-    /// `event` as `ns unit wait` prints it, when it is a move this watch looks for.
+    /// `event` as `ns unit wait` prints it, when it is a move this watch looks for. An offer is
+    /// the line the run printed of it, under the move's name.
     fn matched(&self, mut event: Value) -> Option<Value> {
-        let mv = Move::parse(event.get("attention")?.as_str()?)?;
+        let mv = match (event.get("attention"), event.get("offer")) {
+            (Some(attention), _) => Move::parse(attention.as_str()?)?,
+            (None, Some(_)) => Move::Offer,
+            (None, None) => return None,
+        };
         if !self.on.contains(&mv) || event["at"].as_u64().unwrap_or(0) < self.since {
             return None;
         }
         let of_a_unit = match mv {
-            Move::Stuck | Move::WaitingForHuman | Move::Merged => true,
+            Move::Stuck | Move::WaitingForHuman | Move::Merged | Move::Offer => true,
             Move::NightEnded => false,
         };
         if let (Units::One(unit), true) = (self.units, of_a_unit) {

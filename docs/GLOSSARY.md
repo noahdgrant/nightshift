@@ -12,6 +12,18 @@ _Avoid_: Job, task, run
 A step of a unit's lifecycle: `setup`, `build`, `verify`, `review`, `ship`, `retrospective`, `clean_up`, then `done` or `stuck`. `ns unit run` moves a unit from one state to the next.
 _Avoid_: Phase, stage
 
+**Session**:
+One run of a harness on a state's work, from a prompt to a final reply. `ns` starts it headless, or, in a supervised run, a supervisor runs it from an offer. Its transcript is kept under the state's name and its number.
+_Avoid_: Conversation, job
+
+**Supervisor**:
+A session a person drives that drives `ns` for them. In a supervised run (`ns unit run --supervised`) it runs each offer as a subagent of its own, which the person can watch.
+_Avoid_: Host, orchestrator
+
+**Offer**:
+A session a supervised run waits for a supervisor to run, named `<unit>-<state>-<n>`. `ns session start` claims it and `ns session end` ends it with the session's reply; one no one claims waits for ever.
+_Avoid_: Request, ticket
+
 **Retrospective**:
 The state after `ship`, run once the change has merged: one read-only session looks back at how the unit went and grades it by each rubric.
 _Avoid_: Postmortem
@@ -94,7 +106,7 @@ _Avoid_: Walkthrough
 
 ## Commands
 
-Every command has the shape `ns <noun> <verb> [object] [flags]`, and the nouns are terms of this glossary, with the exceptions in `ns-cli-design`'s "Shape: noun verb": the bare `ns check` and `ns doctor`, and the `self` noun of `ns self install`. The verbs are `new`, `list`, `show`, `remove`, `check`, `start`, `stop`, `install`, `set`, `init`, `sync`, `add`, `run`, `log`, `wait`, `grade`, `triage`, `define`, `plan`, `troubleshoot`, `improve`, `suggest` and `prune`, and each has one meaning under every noun.
+Every command has the shape `ns <noun> <verb> [object] [flags]`, and the nouns are terms of this glossary, with the exceptions in `ns-cli-design`'s "Shape: noun verb": the bare `ns check` and `ns doctor`, and the `self` noun of `ns self install`. The verbs are `new`, `list`, `show`, `remove`, `check`, `start`, `stop`, `install`, `set`, `init`, `sync`, `add`, `run`, `log`, `wait`, `end`, `grade`, `triage`, `define`, `plan`, `troubleshoot`, `improve`, `suggest` and `prune`, and each has one meaning under every noun.
 
 ## Tools behind a seam
 

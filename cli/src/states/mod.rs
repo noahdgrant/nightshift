@@ -29,7 +29,7 @@ use anyhow::Result;
 use chrono::{DateTime, Local};
 
 use crate::forge::Forge;
-use crate::harness::{self, Events, Harness, Reply, Task, TimedOut};
+use crate::harness::{self, Events, Harness, KeptModel, Reply, Task, TimedOut};
 use crate::manifest::{self, Place};
 use crate::os::Os;
 use crate::runlog::{self, RunLog};
@@ -240,8 +240,12 @@ pub(crate) fn session_run(ctx: &Context, state: State, task: &Task) -> Result<Re
     );
     match ran {
         Ok(reply) => {
+            let model = match &reply.model {
+                KeptModel::Asked => task.model.as_deref(),
+                KeptModel::Named(model) => model.as_deref(),
+            };
             for raw in reply.earlier.iter().chain([&reply.transcript]) {
-                kept.keep(&unit, state, raw, task.model.as_deref())?;
+                kept.keep(&unit, state, raw, model)?;
             }
             Ok(reply)
         }
@@ -412,6 +416,7 @@ mod tests {
                 session: None,
                 transcript: b"{}".to_vec(),
                 earlier: Vec::new(),
+                model: crate::harness::KeptModel::Asked,
             })
         }
         fn transcript_render(&self, _: &str) -> String {
