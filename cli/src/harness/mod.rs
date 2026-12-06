@@ -129,6 +129,40 @@ pub trait Harness {
     /// Runs one headless session and waits for it to finish.
     fn task_run(&self, task: &Task) -> Result<Reply>;
 
+    /// Whether [`Harness::tasks_run`] runs its tasks side by side. A caller that must look at the
+    /// workspace between sessions runs them one batch each when it does not.
+    fn runs_side_by_side(&self) -> bool {
+        false
+    }
+
+    /// Runs `tasks` and returns each one's result, in the order given. The default runs them one
+    /// after another and stops at the first that fails, or that a check session did not finish,
+    /// the rest being [`NotRun`]; a harness that
+    /// can run them side by side overrides it. Each task's session number is its
+    /// `events.first`, moved on by the sessions started again before it, which are kept too.
+    fn tasks_run(&self, tasks: &[Task]) -> Vec<Result<Reply>> {
+        let mut results = Vec::new();
+        let mut extra = 0;
+        for (i, task) in tasks.iter().enumerate() {
+            let stopped = |r: &Result<Reply>| match r {
+                Err(_) => true,
+                Ok(reply) => tasks[i - 1].needs == Needs::Verdict && !reply.success,
+            };
+            if results.last().is_some_and(stopped) {
+                results.push(Err(NotRun.into()));
+                continue;
+            }
+            let mut task = task.clone();
+            if let Some(events) = task.events.as_mut() {
+                events.first += extra;
+            }
+            let result = self.task_run(&task);
+            extra += earlier_count(&result);
+            results.push(result);
+        }
+        results
+    }
+
     /// A saved session transcript as plain text: what the agent said, each tool call and the
     /// start of each tool result, in order.
     fn transcript_render(&self, transcript: &str) -> String;
@@ -410,6 +444,26 @@ impl std::fmt::Display for TimedOut {
 
 impl std::error::Error for TimedOut {}
 
+/// The result of a task [`Harness::tasks_run`] did not start because an earlier one failed.
+#[derive(Debug)]
+pub struct NotRun;
+
+impl std::fmt::Display for NotRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the session was not started because an earlier one failed")
+    }
+}
+
+impl std::error::Error for NotRun {}
+
+/// How many sessions started again before the one `result` is of were kept besides it.
+pub fn earlier_count(result: &Result<Reply>) -> usize {
+    match result {
+        Ok(reply) => reply.earlier.len(),
+        Err(e) => e.downcast_ref::<TimedOut>().map_or(0, |t| t.earlier.len()),
+    }
+}
+
 /// The error of a supervised offer that no one claimed before the night ended. The offer is
 /// removed and its unit is left as it was, for the next night.
 #[derive(Debug)]
@@ -591,5 +645,171 @@ mod tests {
     #[test]
     fn an_unmarked_error_is_not_a_session_failure() {
         assert!(!is_session_failure(&anyhow::anyhow!("no ROUTE line")));
+    }
+
+    /// A harness that answers each task with the next of `results`, and notes the prompt of each
+    /// task it was given and the session number it was to keep it under.
+    struct Scripted {
+        results: std::cell::RefCell<std::collections::VecDeque<Result<Reply>>>,
+        seen: std::cell::RefCell<Vec<(String, Option<usize>)>>,
+    }
+
+    impl Harness for Scripted {
+        fn version_get(&self) -> Result<String> {
+            unreachable!()
+        }
+        fn skills_dir(&self) -> &'static str {
+            unreachable!()
+        }
+        fn session_start_hook_install(&self, _: &std::path::Path, _: &str) -> Result<bool> {
+            unreachable!()
+        }
+        fn session_start_hook_replace(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+            _: &str,
+        ) -> Result<bool> {
+            unimplemented!()
+        }
+        fn hooks_set(&self, _: &std::path::Path, _: &[Hook], _: &str) -> anyhow::Result<bool> {
+            unreachable!()
+        }
+        fn hooks_current(&self, _: &std::path::Path, _: &[Hook], _: &str) -> anyhow::Result<bool> {
+            unreachable!()
+        }
+        fn hook_shell_command_read(&self, _: &str) -> Option<ShellCommand> {
+            unreachable!()
+        }
+        fn hook_decision_write(&self, _: &Decision) -> String {
+            unreachable!()
+        }
+        fn task_run(&self, task: &Task) -> Result<Reply> {
+            let first = task.events.as_ref().map(|e| e.first);
+            self.seen.borrow_mut().push((task.prompt.clone(), first));
+            self.results
+                .borrow_mut()
+                .pop_front()
+                .expect("a scripted result")
+        }
+        fn transcript_find(&self, _: &str, _: std::time::SystemTime) -> anyhow::Result<Found> {
+            unreachable!()
+        }
+        fn transcript_render(&self, _: &str) -> String {
+            unreachable!()
+        }
+        fn transcript_messages(&self, _: &str) -> Vec<Message> {
+            unreachable!()
+        }
+        fn transcript_usage(&self, _: &str) -> Usage {
+            unreachable!()
+        }
+        fn session_interact(&self, _: &std::path::Path, _: &str) -> Result<bool> {
+            unreachable!()
+        }
+    }
+
+    fn reply(success: bool, earlier: usize) -> Reply {
+        Reply {
+            text: String::new(),
+            success,
+            session: None,
+            transcript: Vec::new(),
+            earlier: vec![Vec::new(); earlier],
+            model: KeptModel::Asked,
+        }
+    }
+
+    fn task(prompt: &str, needs: Needs) -> Task {
+        Task {
+            dir: PathBuf::new(),
+            prompt: prompt.into(),
+            write: false,
+            model: None,
+            timeout: Duration::ZERO,
+            resume: None,
+            needs,
+            keeps_workspace: false,
+            events: Some(Events {
+                unit: "7".into(),
+                state: "review".into(),
+                first: 1,
+                heartbeat: Duration::ZERO,
+                emit: std::rc::Rc::new(|_| {}),
+            }),
+        }
+    }
+
+    fn scripted(results: Vec<Result<Reply>>) -> Scripted {
+        Scripted {
+            results: std::collections::VecDeque::from(results).into(),
+            seen: Default::default(),
+        }
+    }
+
+    fn texts(results: &[Result<Reply>]) -> Vec<String> {
+        results
+            .iter()
+            .map(|r| match r {
+                Ok(reply) => format!("ok {}", reply.success),
+                Err(e) if e.downcast_ref::<NotRun>().is_some() => "not run".into(),
+                Err(e) => format!("err {e}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_default_tasks_run_runs_tasks_one_after_another_each_after_the_sessions_started_again() {
+        let harness = scripted(vec![
+            Ok(reply(true, 2)),
+            Ok(reply(true, 0)),
+            Ok(reply(true, 0)),
+        ]);
+        let mut tasks = [
+            task("a", Needs::Verdict),
+            task("b", Needs::Verdict),
+            task("c", Needs::Verdict),
+        ];
+        // The numbers `sessions_run` reserved.
+        for (i, task) in tasks.iter_mut().enumerate() {
+            task.events.as_mut().unwrap().first = 1 + i;
+        }
+        let results = harness.tasks_run(&tasks);
+        assert_eq!(texts(&results), ["ok true", "ok true", "ok true"]);
+        // The first kept two sessions besides its own, so the others move on by two.
+        assert_eq!(
+            *harness.seen.borrow(),
+            [
+                ("a".to_string(), Some(1)),
+                ("b".to_string(), Some(4)),
+                ("c".to_string(), Some(5)),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_default_tasks_run_does_not_start_the_tasks_after_one_that_failed() {
+        let harness = scripted(vec![Ok(reply(true, 0)), Err(anyhow::anyhow!("boom"))]);
+        let tasks = [
+            task("a", Needs::Verdict),
+            task("b", Needs::Verdict),
+            task("c", Needs::Verdict),
+        ];
+        let results = harness.tasks_run(&tasks);
+        assert_eq!(texts(&results), ["ok true", "err boom", "not run"]);
+        assert_eq!(harness.seen.borrow().len(), 2);
+    }
+
+    #[test]
+    fn the_default_tasks_run_stops_after_a_check_that_did_not_finish_but_not_after_another_session()
+    {
+        let harness = scripted(vec![Ok(reply(false, 0))]);
+        let tasks = [task("a", Needs::Verdict), task("b", Needs::Verdict)];
+        assert_eq!(texts(&harness.tasks_run(&tasks)), ["ok false", "not run"]);
+        assert_eq!(harness.seen.borrow().len(), 1);
+
+        let harness = scripted(vec![Ok(reply(false, 0)), Ok(reply(true, 0))]);
+        let tasks = [task("a", Needs::Anything), task("b", Needs::Anything)];
+        assert_eq!(texts(&harness.tasks_run(&tasks)), ["ok false", "ok true"]);
     }
 }

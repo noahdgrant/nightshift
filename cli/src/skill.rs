@@ -512,6 +512,16 @@ mod tests {
     }
 
     #[test]
+    fn the_supervise_skill_says_any_number_of_offers_may_run_at_once() {
+        let text = embedded()
+            .iter()
+            .find(|(n, _)| *n == "ns-supervise")
+            .unwrap()
+            .1;
+        assert!(text.contains("you may run any number of offers at once, each in its own subagent"));
+    }
+
+    #[test]
     fn the_checker_finds_a_made_up_command_and_a_made_up_flag() {
         assert_eq!(unknown_ns_names("`ns frobnicate`"), ["ns frobnicate"]);
         assert_eq!(unknown_ns_names("`ns run 3`"), ["ns run"]);

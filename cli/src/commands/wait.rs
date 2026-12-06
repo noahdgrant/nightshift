@@ -4,6 +4,7 @@ use anyhow::Result;
 use clap::Args as ClapArgs;
 
 use crate::notify::{Move, Start, Timeout, Units, Watch};
+use crate::offers::{Offers, Status};
 use crate::runlog::{self, RunLog};
 use crate::vcs;
 
@@ -63,9 +64,65 @@ pub fn run(args: Args) -> Result<()> {
         .timeout
         .map_or(Timeout::Never, |s| Timeout::After(Duration::from_secs(s)));
     let mut watch = Watch::start(&log, units, on, start)?;
-    match watch.next(timeout, POLL)? {
-        Some(found) => println!("{}", runlog::event_printed(&found)),
+    // The offers a supervisor was told of; `ns unit wait` is started again after each, and a batch
+    // is logged at once.
+    let state_dir = vcs.state_dir_find(&root)?;
+    let told = Told::at(state_dir.join("waited-offers"));
+    let offers = Offers::of(&state_dir);
+    let backlog = match start {
+        Start::Now => watch.offer_find(|id, times| {
+            !told.has(id, times)
+                && offers
+                    .get(id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|o| o.status == Status::Open)
+        })?,
+        Start::Since(_) => None,
+    };
+    let found = match backlog {
+        Some(found) => Some(found),
+        None => watch.next(timeout, POLL)?,
+    };
+    match found {
+        Some(found) => {
+            if found["move"] == "offer" {
+                if let Some(id) = found["offer"].as_str() {
+                    told.add(id, watch.offer_count(id)?)?;
+                }
+            }
+            println!("{}", runlog::event_printed(&found));
+        }
         None => std::process::exit(1),
     }
     Ok(())
+}
+
+/// The offers `ns unit wait` has printed, one a line: an id and how many times the run log held an
+/// offer under it then. An id is made again, so the id alone would hide the new offer.
+struct Told(std::path::PathBuf);
+
+impl Told {
+    fn at(path: std::path::PathBuf) -> Told {
+        Told(path)
+    }
+
+    /// Whether the `times`th offer under `id` was printed, or a later one was.
+    fn has(&self, id: &str, times: usize) -> bool {
+        std::fs::read_to_string(&self.0).is_ok_and(|text| {
+            text.lines()
+                .filter_map(|l| l.split_once(' '))
+                .any(|(told, n)| told == id && n.parse::<usize>().is_ok_and(|n| n >= times))
+        })
+    }
+
+    fn add(&self, id: &str, times: usize) -> Result<()> {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.0)?;
+        writeln!(file, "{id} {times}")?;
+        Ok(())
+    }
 }

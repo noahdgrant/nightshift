@@ -9,7 +9,7 @@ use assert_cmd::cargo::cargo_bin;
 use serde_json::{json, Value};
 
 use crate::common::Repo;
-use crate::run::{grades, lines, manifest_set, run_args, tools, BuildCommits, Fakes};
+use crate::run::{grades, lines, manifest_set, run_args, run_with, tools, BuildCommits, Fakes};
 
 /// `ns` with `args`, run in the repository with `path`, its stdout and stderr piped.
 pub fn ns(repo: &Repo, path: &str, args: &[&str]) -> Command {
@@ -681,8 +681,13 @@ impl Watched {
 /// Starts a supervised run that may merge, with `fakes` and `extra` arguments, and runs its build
 /// offer. Returns the run, waiting on its verify offer, whose id is `5-verify-1`.
 fn at_verify(fakes: &Fakes, extra: &[&str]) -> (Repo, String, Watched) {
+    at_verify_with(fakes, extra, "")
+}
+
+/// [`at_verify`] in a repository whose `nightshift.toml` also holds `manifest`.
+fn at_verify_with(fakes: &Fakes, extra: &[&str], manifest: &str) -> (Repo, String, Watched) {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = []\n");
+    manifest_set(&repo, &format!("[merge]\nhuman_review = []\n{manifest}"));
     let path = tools(&repo, fakes);
     let mut args = vec!["--gates", "auto", "--merge"];
     args.extend(extra);
@@ -1070,4 +1075,307 @@ fn unit_list_names_the_offer_a_unit_waits_on_and_whether_it_is_claimed() {
         unit_of(&repo)["offer"],
         json!({"id": "5-build-1", "claimed": true})
     );
+}
+
+/// The ids of the offers `ns session list` shows, in the order it prints them.
+fn listed(repo: &Repo, path: &str) -> Vec<String> {
+    let out = ns_out(repo, path, &["session", "list"]);
+    assert!(out.status.success(), "{out:?}");
+    lines(&out.stdout)
+        .iter()
+        .map(|l| l["offer"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// A supervised run, its build and verify offers run, waiting on its first review offer.
+fn at_review(fakes: &Fakes, extra: &[&str]) -> (Repo, String, Watched) {
+    let (repo, path, run) = at_verify(fakes, extra);
+    offer_run(&repo, &path, "5-verify-1", Some("sub-model"));
+    (repo, path, run)
+}
+
+/// Reads the three offers a batch of three sessions makes, and checks `ns session list` shows
+/// them all, open together.
+fn batch_of_three(repo: &Repo, path: &str, run: &mut Watched, first: usize) -> Vec<String> {
+    let ids: Vec<String> = (first..first + 3)
+        .map(|n| format!("5-review-{n}"))
+        .collect();
+    let offered: Vec<String> = (0..3).map(|_| run.offer()).collect();
+    assert_eq!(offered, ids);
+    assert_eq!(listed(repo, path), ids);
+    ids
+}
+
+fn review_move(seen: &[Value]) -> Value {
+    seen.iter()
+        .find(|l| l["from"] == "review")
+        .unwrap_or_else(|| panic!("no move out of review: {seen:?}"))
+        .clone()
+}
+
+#[test]
+fn a_supervised_review_offers_its_three_sessions_at_once_and_passes_whatever_order_they_end_in() {
+    let (repo, path, mut run) = at_review(&Fakes::passing(), &[]);
+    let ids = batch_of_three(&repo, &path, &mut run, 1);
+    for id in ids.iter().rev() {
+        offer_run(&repo, &path, id, Some("sub-model"));
+    }
+    let (seen, ok) = run.rest(&repo, &path);
+    assert!(ok, "{seen:?}");
+    let moved = review_move(&seen);
+    assert_eq!(
+        (&moved["to"], &moved["verdict"]),
+        (&json!("ship"), &json!("PASS"))
+    );
+    assert_eq!(
+        moved["sessions"],
+        json!([
+            {"name": "Behavior", "verdict": "PASS"},
+            {"name": "Requirements and tests", "verdict": "PASS"},
+            {"name": "Maintainability", "verdict": "PASS"},
+        ])
+    );
+    // Each transcript is kept under the number of its offer.
+    transcripts_kept_check(&repo, &path, &seen, 6, 0);
+}
+
+/// The review of a finding that three verifiers judge, with the three review sessions and then the
+/// three verifiers ended in `order` (indexes into each batch), and every move the run made.
+fn review_with_verifiers(order: [usize; 3]) -> Vec<Value> {
+    let fakes = Fakes {
+        review_fails_in: "Maintainability",
+        finding: true,
+        verifiers: "nnc",
+        ..Fakes::passing()
+    };
+    let (repo, path, mut run) = at_review(&fakes, &[]);
+    let ids = batch_of_three(&repo, &path, &mut run, 1);
+    for (done, &i) in order.iter().enumerate() {
+        offer_run(&repo, &path, &ids[i], Some("sub-model"));
+        // No verifier is offered while a review session is open.
+        if done < 2 {
+            assert_eq!(listed(&repo, &path).len(), 2 - done);
+        }
+    }
+    let ids = batch_of_three(&repo, &path, &mut run, 4);
+    for &i in &order {
+        offer_run(&repo, &path, &ids[i], Some("sub-model"));
+    }
+    let (seen, ok) = run.rest(&repo, &path);
+    assert!(ok, "{seen:?}");
+    seen.into_iter()
+        .filter(|l| l.get("from").is_some())
+        .map(|mut l| {
+            // What differs between two runs by the clock and the temporary directory alone.
+            for field in ["at", "seconds", "tokens", "artifact"] {
+                l.as_object_mut().unwrap().remove(field);
+            }
+            l
+        })
+        .collect()
+}
+
+#[test]
+fn the_verifiers_of_a_supervised_review_are_offered_together_and_judged_whatever_order_they_end_in()
+{
+    let in_order = review_with_verifiers([0, 1, 2]);
+    let shuffled = review_with_verifiers([2, 0, 1]);
+    let moved = in_order.iter().find(|l| l["from"] == "review").unwrap();
+    assert_eq!(
+        (&moved["to"], &moved["findings"], &moved["not_confirmed"]),
+        (&json!("ship"), &json!(0), &json!(1))
+    );
+    assert_eq!(in_order, shuffled);
+}
+
+#[test]
+fn one_review_offer_given_up_does_not_cancel_the_others_and_the_review_goes_wrong() {
+    let (repo, path, mut run) = at_review(&Fakes::passing(), &[]);
+    let ids = batch_of_three(&repo, &path, &mut run, 1);
+    assert!(ns_out(&repo, &path, &["session", "start", &ids[1]])
+        .status
+        .success());
+    let out = ns_out(&repo, &path, &["session", "stop", &ids[1], "--give-up"]);
+    assert!(out.status.success(), "{out:?}");
+    // The other two are still there to end, and the run waits for them.
+    assert_eq!(listed(&repo, &path), [ids[0].clone(), ids[2].clone()]);
+    offer_run(&repo, &path, &ids[2], Some("sub-model"));
+    offer_run(&repo, &path, &ids[0], Some("sub-model"));
+    let moved = run.until(|l| l["from"] == "review");
+    assert_eq!(moved["reason"], "went_wrong", "{moved}");
+    run.kill();
+}
+
+#[test]
+fn a_verifier_whose_time_runs_out_goes_wrong_as_it_would_alone_and_the_others_end() {
+    let fakes = Fakes {
+        review_fails_in: "Maintainability",
+        finding: true,
+        verifiers: "nnc",
+        ..Fakes::passing()
+    };
+    let (repo, path, mut run) = at_review(&fakes, &["--harness-timeout-seconds", "5"]);
+    let ids = batch_of_three(&repo, &path, &mut run, 1);
+    for id in &ids {
+        offer_run(&repo, &path, id, Some("sub-model"));
+    }
+    let ids = batch_of_three(&repo, &path, &mut run, 4);
+    // Claimed, and never ended.
+    assert!(ns_out(&repo, &path, &["session", "start", &ids[0]])
+        .status
+        .success());
+    offer_run(&repo, &path, &ids[1], Some("sub-model"));
+    offer_run(&repo, &path, &ids[2], Some("sub-model"));
+    let moved = run.until(|l| l["from"] == "review");
+    assert_eq!(moved["reason"], "went_wrong", "{moved}");
+    run.kill();
+}
+
+#[test]
+fn a_usage_limit_on_one_offer_of_a_batch_offers_only_that_one_again_after_the_reset() {
+    let (repo, path, mut run) = at_review(&Fakes::passing(), &[]);
+    let ids = batch_of_three(&repo, &path, &mut run, 1);
+    assert!(ns_out(&repo, &path, &["session", "start", &ids[1]])
+        .status
+        .success());
+    let args = [
+        "session",
+        "stop",
+        ids[1].as_str(),
+        "--usage-limit",
+        "--resets",
+        "2000-01-01T00:00:00Z",
+    ];
+    assert!(ns_out(&repo, &path, &args).status.success());
+    // Offers already claimed or open may still end; nothing new is offered meanwhile.
+    offer_run(&repo, &path, &ids[0], Some("sub-model"));
+    offer_run(&repo, &path, &ids[2], Some("sub-model"));
+    assert_eq!(run.offer(), ids[1]);
+    assert_eq!(listed(&repo, &path), [ids[1].clone()]);
+    offer_run(&repo, &path, &ids[1], Some("sub-model"));
+    let (seen, ok) = run.rest(&repo, &path);
+    assert!(ok, "{seen:?}");
+    // No attempt was spent: the review moves on at its first one.
+    let moved = review_move(&seen);
+    assert_eq!(moved["to"], "ship", "{moved}");
+    assert!(moved.get("attempt").is_none(), "{moved}");
+}
+
+#[test]
+fn unit_wait_called_again_after_each_exit_reports_each_offer_of_a_batch_once() {
+    let (repo, path, mut run) = at_review(&Fakes::passing(), &[]);
+    let ids = batch_of_three(&repo, &path, &mut run, 1);
+    // The timeout is only a hang guard for the calls that find an offer; the last one has none.
+    let wait = |timeout: &str| {
+        ns_out(
+            &repo,
+            &path,
+            &["unit", "wait", "--on", "offer", "--timeout", timeout],
+        )
+    };
+    let told: Vec<String> = (0..3)
+        .map(|_| {
+            let out = wait("120");
+            assert_eq!(out.status.code(), Some(0), "{out:?}");
+            lines(&out.stdout)[0]["offer"].as_str().unwrap().to_string()
+        })
+        .collect();
+    assert_eq!(told, ids);
+    let out = wait("1");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(out.stdout.is_empty());
+    run.kill();
+}
+
+#[test]
+fn unit_wait_started_after_an_offer_was_made_again_reports_it() {
+    let (repo, path, mut run) = at_review(&Fakes::passing(), &[]);
+    let ids = batch_of_three(&repo, &path, &mut run, 1);
+    let wait = || {
+        ns_out(
+            &repo,
+            &path,
+            &["unit", "wait", "--on", "offer", "--timeout", "120"],
+        )
+    };
+    for _ in 0..3 {
+        assert_eq!(wait().status.code(), Some(0));
+    }
+    assert!(ns_out(&repo, &path, &["session", "start", &ids[1]])
+        .status
+        .success());
+    let args = [
+        "session",
+        "stop",
+        ids[1].as_str(),
+        "--usage-limit",
+        "--resets",
+        "2000-01-01T00:00:00Z",
+    ];
+    assert!(ns_out(&repo, &path, &args).status.success());
+    offer_run(&repo, &path, &ids[0], Some("sub-model"));
+    offer_run(&repo, &path, &ids[2], Some("sub-model"));
+    // The same id is offered again, and logged before this wait starts.
+    assert_eq!(run.offer(), ids[1]);
+    let out = wait();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(lines(&out.stdout)[0]["offer"], ids[1].as_str());
+    run.kill();
+}
+
+/// Two review sessions that each raise a finding, which two verifiers each confirm.
+fn two_failing_sessions() -> Fakes {
+    Fakes {
+        review_fails_in: "\\(Behavior\\|Maintainability\\)",
+        finding: true,
+        ..Fakes::passing()
+    }
+}
+
+#[test]
+fn the_verifiers_of_two_failing_sessions_are_offered_together_and_the_review_is_as_a_headless_one()
+{
+    let (repo, path, mut run) =
+        at_verify_with(&two_failing_sessions(), &[], "[review]\nverifiers = 2\n");
+    offer_run(&repo, &path, "5-verify-1", Some("sub-model"));
+    let ids = batch_of_three(&repo, &path, &mut run, 1);
+    for (done, i) in [1, 2, 0].into_iter().enumerate() {
+        offer_run(&repo, &path, &ids[i], Some("sub-model"));
+        // No verifier is offered while a review session is open.
+        if done < 2 {
+            assert_eq!(listed(&repo, &path).len(), 2 - done);
+        }
+    }
+    // Two verifiers for each of the two findings.
+    let ids: Vec<String> = (4..8).map(|n| format!("5-review-{n}")).collect();
+    let offered: Vec<String> = (0..4).map(|_| run.offer()).collect();
+    assert_eq!(offered, ids);
+    assert_eq!(listed(&repo, &path), ids);
+    for i in [3, 0, 2, 1] {
+        offer_run(&repo, &path, &ids[i], Some("sub-model"));
+    }
+    let supervised = run.until(|l| l["from"] == "review");
+    run.kill();
+
+    let headless_repo = Repo::new();
+    manifest_set(
+        &headless_repo,
+        "[merge]\nhuman_review = []\n[review]\nverifiers = 2\n",
+    );
+    let tools = tools(&headless_repo, &two_failing_sessions());
+    let out = run_with(&headless_repo, &tools, &["--merge"])
+        .get_output()
+        .stdout
+        .clone();
+    let headless = lines(&out)
+        .into_iter()
+        .find(|l| l["from"] == "review")
+        .unwrap();
+    assert_eq!(
+        (&supervised["findings"], &supervised["not_confirmed"]),
+        (&json!(2), &json!(0))
+    );
+    for field in ["to", "verdict", "findings", "not_confirmed", "sessions"] {
+        assert_eq!(supervised[field], headless[field], "{field}");
+    }
 }

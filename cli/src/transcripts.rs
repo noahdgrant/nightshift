@@ -50,12 +50,25 @@ impl Transcripts {
             + 1)
     }
 
+    #[cfg(test)]
     /// Keeps `raw` as the next session of `state` for `unit`, with the `model` it ran with.
     pub fn keep(&self, unit: &str, state: State, raw: &[u8], model: Option<&str>) -> Result<()> {
+        self.keep_as(unit, state, self.next(unit, state)?, raw, model)
+    }
+
+    /// Keeps `raw` as session `n` of `state` for `unit`, with the `model` it ran with, as an offer
+    /// of a batch is, whose number was reserved before any of them ended.
+    pub fn keep_as(
+        &self,
+        unit: &str,
+        state: State,
+        n: usize,
+        raw: &[u8],
+        model: Option<&str>,
+    ) -> Result<()> {
         let dir = self.dir.join(unit);
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("cannot create {}", dir.display()))?;
-        let n = self.next(unit, state)?;
         let path = dir.join(format!("{state}-{n}.jsonl"));
         std::fs::write(&path, raw).with_context(|| format!("cannot write {}", path.display()))?;
         if let Some(model) = model {
