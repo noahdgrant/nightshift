@@ -410,6 +410,30 @@ impl std::fmt::Display for TimedOut {
 
 impl std::error::Error for TimedOut {}
 
+/// The error of a supervised offer that no one claimed before the night ended. The offer is
+/// removed and its unit is left as it was, for the next night.
+#[derive(Debug)]
+pub struct Unclaimed {
+    pub offer: String,
+}
+
+impl std::fmt::Display for Unclaimed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the offer {} was not claimed before the time `ns runner start` stops",
+            self.offer
+        )
+    }
+}
+
+impl std::error::Error for Unclaimed {}
+
+/// The unclaimed offer `error` is, however much context is on top of it.
+pub fn unclaimed_of(error: &anyhow::Error) -> Option<&Unclaimed> {
+    error.downcast_ref::<Unclaimed>()
+}
+
 /// The harnesses a repository can name in its manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -438,12 +462,17 @@ pub fn get() -> Box<dyn Harness> {
 }
 
 /// The harness of a supervised run: each session is an offer in `offers` that a supervisor runs.
-pub fn supervised(offers: crate::offers::Offers) -> Box<dyn Harness> {
+/// An offer no one has claimed by `until` is removed.
+pub fn supervised(
+    offers: crate::offers::Offers,
+    until: Option<DateTime<Local>>,
+) -> Box<dyn Harness> {
     Box::new(supervised::Supervised::new(
         get(),
         offers,
         crate::os::get(),
         crate::vcs::get(),
+        until,
     ))
 }
 

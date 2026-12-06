@@ -12,7 +12,7 @@ use crate::common::Repo;
 use crate::run::{grades, lines, manifest_set, run_args, tools, BuildCommits, Fakes};
 
 /// `ns` with `args`, run in the repository with `path`, its stdout and stderr piped.
-fn ns(repo: &Repo, path: &str, args: &[&str]) -> Command {
+pub fn ns(repo: &Repo, path: &str, args: &[&str]) -> Command {
     let mut cmd = Command::new(cargo_bin("ns"));
     cmd.args(args)
         .env("PATH", path)
@@ -102,7 +102,7 @@ fn unit_supervised_spawn(repo: &Repo, path: &str, unit: &str, extra: &[&str]) ->
 }
 
 /// Runs `ns` with `args`, `input` on its stdin, and returns what it did.
-fn ns_with_input(repo: &Repo, path: &str, args: &[&str], input: &[u8]) -> std::process::Output {
+pub fn ns_with_input(repo: &Repo, path: &str, args: &[&str], input: &[u8]) -> std::process::Output {
     let mut child = ns(repo, path, args).stdin(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(input).unwrap();
     child.wait_with_output().unwrap()
@@ -111,7 +111,7 @@ fn ns_with_input(repo: &Repo, path: &str, args: &[&str], input: &[u8]) -> std::p
 /// What a supervisor's subagent does with the offer `id`: it starts the offer, hands what that
 /// printed to the fake `claude` in the workspace, saves its transcript, and ends the offer with
 /// its reply, naming `model` when there is one.
-fn offer_run(repo: &Repo, path: &str, id: &str, model: Option<&str>) {
+pub fn offer_run(repo: &Repo, path: &str, id: &str, model: Option<&str>) {
     offer_run_saving(repo, path, id, model, Saves::Transcript);
 }
 
@@ -417,7 +417,7 @@ fn offer_left(repo: &Repo, path: &str, unit: &str) -> String {
     id
 }
 
-fn ns_out(repo: &Repo, path: &str, args: &[&str]) -> std::process::Output {
+pub fn ns_out(repo: &Repo, path: &str, args: &[&str]) -> std::process::Output {
     ns_with_input(repo, path, args, b"")
 }
 

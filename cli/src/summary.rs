@@ -23,6 +23,8 @@ pub enum Run {
     Done,
     /// Stopped with `ns unit stop`, or with the runner.
     Stopped(Stop),
+    /// Ended by an offer no one claimed before the night's `--until`: its id.
+    Unclaimed(String),
     Failed(String),
 }
 
@@ -65,7 +67,7 @@ pub fn entry_find(
 ) -> Entry {
     let error = match run {
         Run::Failed(e) => Some(e.as_str()),
-        Run::Done | Run::Stopped(_) => None,
+        Run::Done | Run::Stopped(_) | Run::Unclaimed(_) => None,
     };
     let labels = match labels {
         Ok(labels) => labels,
@@ -87,6 +89,10 @@ pub fn entry_find(
         Outcome::Stopped(
             "the runner was stopped while it ran; the next `ns runner start` resumes it where it stopped".into(),
         )
+    } else if let Run::Unclaimed(offer) = run {
+        Outcome::Stopped(format!(
+            "its offer {offer} was never claimed before `--until`; the next `ns runner start` offers it again"
+        ))
     } else if has(status::STUCK) {
         let reason = last_move
             .filter(|m| m.to == State::Stuck)
@@ -288,6 +294,20 @@ mod tests {
             find(&["status:ready-for-agent"], None, &Run::Stopped(Stop::RunnerStop)),
             Outcome::Stopped(
                 "the runner was stopped while it ran; the next `ns runner start` resumes it where it stopped".into()
+            )
+        );
+    }
+
+    #[test]
+    fn a_unit_whose_offer_no_one_claimed_names_the_offer_and_is_not_called_stuck() {
+        assert_eq!(
+            find(
+                &["status:ready-for-agent"],
+                None,
+                &Run::Unclaimed("5-build-1".into())
+            ),
+            Outcome::Stopped(
+                "its offer 5-build-1 was never claimed before `--until`; the next `ns runner start` offers it again".into()
             )
         );
     }

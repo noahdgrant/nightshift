@@ -10,7 +10,7 @@ use chrono::{DateTime, Local};
 
 use super::{
     Decision, Events, Found, Harness, Hook, KeptModel, Kinds, Message, Reply, ShellCommand, Task,
-    TimedOut, Tokens, Usage, UsageLimit,
+    TimedOut, Tokens, Unclaimed, Usage, UsageLimit,
 };
 use crate::offers::{Offer, Offers, Status};
 use crate::os::Os;
@@ -29,6 +29,9 @@ pub struct Supervised {
     os: Box<dyn Os>,
     /// Puts back the workspace of a session that timed out after changing what it must not.
     vcs: Box<dyn Vcs>,
+    /// The moment the night ends, when it was told one: an offer no one has claimed by then is
+    /// removed.
+    until: Option<DateTime<Local>>,
 }
 
 impl Supervised {
@@ -37,19 +40,22 @@ impl Supervised {
         offers: Offers,
         os: Box<dyn Os>,
         vcs: Box<dyn Vcs>,
+        until: Option<DateTime<Local>>,
     ) -> Supervised {
         Supervised {
             inner,
             offers,
             os,
             vcs,
+            until,
         }
     }
 
     /// Waits until the offer `id` ends and returns its session's reply, with the transcript
     /// `ns session end` found. A session that failed is a reply that did not succeed, as one `ns`
     /// started that failed. A session claimed for longer than `task.timeout` is counted as timed
-    /// out, as one `ns` started would be; one no one claims is waited for for ever. The offer is
+    /// out, as one `ns` started would be; one no one claims is waited for for ever, or until the night
+    /// ends, when it is removed and is the `Unclaimed` error. The offer is
     /// removed once read, and also when the wait is stopped, but one that timed out is kept, so a
     /// late end is told why. Its session is said to start once the claim is seen, and to end
     /// however it ends.
@@ -88,7 +94,16 @@ impl Supervised {
                 start(&mut started);
             }
             match offer.status {
-                Status::Open => claimed_at = None,
+                Status::Open => {
+                    claimed_at = None;
+                    if self.until.is_some_and(|at| self.os.time_now() >= at) {
+                        self.offers.remove(id)?;
+                        return Err(Unclaimed {
+                            offer: id.to_string(),
+                        }
+                        .into());
+                    }
+                }
                 Status::Claimed => {
                     let now = self.os.time_now();
                     let since = *claimed_at.get_or_insert(now);
@@ -376,6 +391,7 @@ mod tests {
         _tmp: tempfile::TempDir,
         harness: Supervised,
         os: Fake,
+        until: Option<DateTime<Local>>,
         task: Task,
         offered: Rc<RefCell<Vec<String>>>,
         /// Every line the run printed but its offers.
@@ -383,6 +399,11 @@ mod tests {
     }
 
     fn run(timeout: Duration, steps: Vec<Step>) -> Run {
+        run_until(timeout, steps, None)
+    }
+
+    /// As `run`, in a night that stops at `until`.
+    fn run_until(timeout: Duration, steps: Vec<Step>, until: Option<DateTime<Local>>) -> Run {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("sessions");
         std::fs::create_dir_all(&dir).unwrap();
@@ -422,8 +443,10 @@ mod tests {
                 Offers::at(dir),
                 Box::new(os.clone()),
                 crate::vcs::get(),
+                until,
             ),
             os,
+            until,
             task,
             offered,
             said,
@@ -438,9 +461,12 @@ mod tests {
 
         /// Runs the session as a state does, waiting out a usage limit.
         fn session(&self) -> Result<Reply> {
-            usage_limit_wait(None, &|| self.os.time_now(), &|d| self.os.sleep(d), || {
-                self.harness.task_run(&self.task)
-            })
+            usage_limit_wait(
+                self.until,
+                &|| self.os.time_now(),
+                &|d| self.os.sleep(d),
+                || self.harness.task_run(&self.task),
+            )
         }
     }
 
@@ -574,5 +600,54 @@ mod tests {
     #[test]
     fn a_usage_limit_with_no_reset_is_waited_out_for_an_hour() {
         usage_limit_check(None, Duration::from_secs(3600));
+    }
+
+    #[test]
+    fn a_usage_limit_that_resets_before_the_night_ends_is_waited_out() {
+        let steps = vec![
+            claim(),
+            stop(Stop::UsageLimit(Some(at(13)))),
+            wait(),
+            claim(),
+            end(),
+        ];
+        let run = run_until(Duration::from_secs(60), steps, Some(at(14)));
+        assert_eq!(run.session().unwrap().text, "VERDICT: PASS");
+        assert_eq!(*run.offered.borrow(), [ID, ID]);
+    }
+
+    #[test]
+    fn a_usage_limit_that_resets_after_the_night_ends_is_the_error_and_is_not_waited_for() {
+        let steps = vec![claim(), stop(Stop::UsageLimit(Some(at(13))))];
+        let run = run_until(Duration::from_secs(60), steps, Some(at(11)));
+        let error = run.session().unwrap_err();
+        assert_eq!(
+            crate::harness::usage_limit_of(&error).unwrap().resets,
+            Some(at(13))
+        );
+        assert_eq!(*run.offered.borrow(), [ID]);
+        assert_eq!(run.slept(), [SECOND; 2]);
+        assert_eq!(run.harness.offers.get(ID).unwrap(), None);
+    }
+
+    #[test]
+    fn an_offer_no_one_claims_by_the_end_of_the_night_is_removed_and_named() {
+        let until = at(10) + chrono::TimeDelta::seconds(3);
+        let steps: Vec<Step> = (0..10).map(|_| wait()).collect();
+        let run = run_until(Duration::from_secs(60), steps, Some(until));
+        let error = run.session().unwrap_err();
+        assert_eq!(error.downcast_ref::<Unclaimed>().unwrap().offer, ID);
+        assert_eq!(run.slept(), [SECOND; 3]);
+        assert_eq!(run.harness.offers.get(ID).unwrap(), None);
+        assert!(run.said.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_offer_claimed_by_the_end_of_the_night_runs_on() {
+        let until = at(10) + chrono::TimeDelta::seconds(2);
+        let steps = vec![claim(), wait(), wait(), wait(), end()];
+        let run = run_until(Duration::from_secs(60), steps, Some(until));
+        assert_eq!(run.session().unwrap().text, "VERDICT: PASS");
+        assert_eq!(run.slept(), [SECOND; 5]);
     }
 }

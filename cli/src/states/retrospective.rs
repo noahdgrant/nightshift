@@ -7,7 +7,7 @@ use super::{session_run, Context, BUILT_SNAPSHOT};
 use crate::artifact::{self, DIR};
 use crate::forge::{ChangeRequest, ChangeState};
 use crate::grades;
-use crate::harness::{usage_limit_of, Task};
+use crate::harness::{unclaimed_of, usage_limit_of, Task};
 use crate::manifest::{self, Retrospective};
 use crate::os;
 use crate::rubric::{self, Rubric};
@@ -49,8 +49,9 @@ pub fn run(ctx: &mut Context) -> Result<Outcome> {
         skips.push("disabled".to_string());
     } else if let Err(e) = grade(ctx, &root, &setting, &mut skips) {
         // A usage limit is not the retrospective's failure: the run stops and the grading runs
-        // again once the limit has reset, for the grades cannot be had later.
-        if usage_limit_of(&e).is_some() {
+        // again once the limit has reset, for the grades cannot be had later. An offer no one
+        // claimed is the same: the night ended, and the grading runs again the next one.
+        if usage_limit_of(&e).is_some() || unclaimed_of(&e).is_some() {
             return Err(e);
         }
         skips.push(format!("{e:#}"));

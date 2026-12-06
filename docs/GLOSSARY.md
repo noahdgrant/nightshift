@@ -21,7 +21,7 @@ A session a person drives that drives `ns` for them. In a supervised run (`ns un
 _Avoid_: Host, orchestrator
 
 **Offer**:
-A session a supervised run waits for a supervisor to run, named `<unit>-<state>-<n>`. `ns session start` claims it and `ns session end` ends it with the session's reply; one no one claims waits for ever.
+A session a supervised run waits for a supervisor to run, named `<unit>-<state>-<n>`. `ns session start` claims it and `ns session end` ends it with the session's reply; one no one claims waits for ever, or in a night until its `--until`, when it is removed.
 _Avoid_: Request, ticket
 
 **Retrospective**:

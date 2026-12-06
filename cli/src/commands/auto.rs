@@ -15,6 +15,7 @@ use crate::forge::Forge;
 use crate::harness::Sessions;
 use crate::manifest::Place;
 use crate::notify::{self, Facts, Move as Notice};
+use crate::offers::Offers;
 use crate::os::Os;
 use crate::runlog::{Move, Reason, Resume, RunLog};
 use crate::state::State;
@@ -41,6 +42,11 @@ pub struct Args {
     /// finishes or fails its checks, or a session that ends, ends the streak. 0 turns it off.
     #[arg(long, default_value_t = 2)]
     max_failures_in_a_row: usize,
+    /// Start no harness session for the units: offer each for a supervisor to run with `ns
+    /// session start` and `ns session end`, as `ns unit run --supervised` does. The night's
+    /// triage and troubleshoot sessions stay headless.
+    #[arg(long)]
+    supervised: bool,
     #[command(flatten)]
     options: unit_run::Options,
 }
@@ -385,7 +391,7 @@ fn night_run(
     // The unit's last move before it ran, to tell a move this run wrote from an older one.
     let before = RefCell::new(None);
     let transcripts = Transcripts::open(vcs, root)?;
-    failed += units_run(
+    let ran = units_run(
         forge.as_ref(),
         os,
         root,
@@ -398,13 +404,19 @@ fn night_run(
                     unit,
                     options.clone(),
                     limits.deadline,
+                    if args.supervised {
+                        unit_run::Sessions::Supervised
+                    } else {
+                        unit_run::Sessions::Headless
+                    },
                 ))
             });
             let run = match &result {
                 Ok(()) => summary::Run::Done,
-                Err(e) => match os::stopped_of(e) {
-                    Some(by) => summary::Run::Stopped(by),
-                    None => summary::Run::Failed(format!("{e:#}")),
+                Err(e) => match (os::stopped_of(e), harness::unclaimed_of(e)) {
+                    (Some(by), _) => summary::Run::Stopped(by),
+                    (None, Some(unclaimed)) => summary::Run::Unclaimed(unclaimed.offer.clone()),
+                    (None, None) => summary::Run::Failed(format!("{e:#}")),
                 },
             };
             ended
@@ -418,8 +430,23 @@ fn night_run(
                 log.last_move(&unit.to_string()).ok().flatten(),
             )
         },
-    )?;
-    Ok(failed)
+    );
+    if args.supervised {
+        if let Err(e) = offers_remove(vcs, root) {
+            eprintln!("ns: cannot remove the night's open offers: {e:#}");
+        }
+    }
+    Ok(failed + ran?)
+}
+
+/// Removes every offer still open or claimed when the night's units are done, which no run waits
+/// on any more, so a supervisor's `ns session start` or `ns session end` of one is turned down.
+fn offers_remove(vcs: &dyn vcs::Vcs, root: &Path) -> Result<()> {
+    let offers = Offers::of(&vcs.state_dir_find(root)?);
+    for offer in offers.list()? {
+        offers.remove(&offer.id)?;
+    }
+    Ok(())
 }
 
 /// The units whose run is done, or waits for a merge, and whose change request a person merged since, while their
@@ -531,6 +558,7 @@ fn units_run(
 ) -> Result<usize> {
     let mut failed = 0;
     let mut night = Sum::default();
+    let mut unclaimed = None;
     // A unit is run once, even when it is still ready afterwards.
     let mut run_already = HashSet::new();
     while limits.max_units.is_none_or(|max| run_already.len() < max)
@@ -570,6 +598,12 @@ fn units_run(
                 eprintln!("ns: unit {unit}: {e:#}");
                 streak.record(unit, false);
             }
+            // The night ended with its offer unclaimed: the unit keeps its state and the streak is
+            // not touched.
+            Err(e) if harness::unclaimed_of(e).is_some() => {
+                eprintln!("ns: unit {unit}: {e:#}");
+                unclaimed = harness::unclaimed_of(e).map(|u| u.offer.clone());
+            }
             Err(e) => {
                 eprintln!("ns: unit {unit}: {e:#}");
                 failed += 1;
@@ -600,6 +634,10 @@ fn units_run(
                 change_request.as_deref(),
             )
         );
+        if let Some(offer) = unclaimed {
+            println!("{}", json!({ "stopped": "until", "offer": offer }));
+            break;
+        }
     }
     Ok(failed)
 }
