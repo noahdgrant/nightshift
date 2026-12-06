@@ -1,10 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
+use clap::Args as ClapArgs;
 use serde_json::{json, Value};
 
-use crate::os::{Os, Runner};
-use crate::{manifest, os, summary, vcs};
+use crate::os::{Os, Runner, RunnerStop};
+use crate::{lock, manifest, os, summary, vcs};
 
 /// What `ns runner` does to the schedule.
 pub enum Action {
@@ -27,6 +28,45 @@ pub fn run(action: Action) -> Result<()> {
         Action::Remove => remove(os.as_ref(), &root)?,
     };
     println!("{out}");
+    Ok(())
+}
+
+#[derive(ClapArgs)]
+#[command(after_help = "\
+Asks the ns runner start that runs in this repository to end its night once the unit it runs has
+ended: it starts no other unit, triage or troubleshoot session, writes the night's summary and
+prints {\"stopped\":\"runner_stop\",\"reason\":..}. With --now it also stops the unit it runs at
+once, as an interrupt (SIGINT) or a request to terminate (SIGTERM) does: that unit gets back the
+status label it had before, prints {\"unit\":..,\"stopped\":\"runner_stop\",\"state\":..}, and the
+next ns runner start resumes it in that state.
+Prints {\"pid\":..,\"stop\":\"after_unit\"|\"now\"}, the process asked to stop, as one JSON line.
+
+Exits 0 once the stop is asked, 1 when no ns runner start runs in this repository, and 2 on a flag
+or value it does not know.
+
+Example: ns runner stop --now")]
+pub struct StopArgs {
+    /// Also stop the unit that runs at once, and leave it as it was for the next night.
+    #[arg(long)]
+    now: bool,
+}
+
+/// Asks the process that holds the night's lock to end its night. Changes nothing when none does.
+pub fn stop(args: StopArgs) -> Result<()> {
+    let vcs = vcs::get();
+    let root = vcs.root_find(&std::env::current_dir()?)?;
+    let (stop, name) = if args.now {
+        (RunnerStop::Now, "now")
+    } else {
+        (RunnerStop::AfterUnit, "after_unit")
+    };
+    // The lock, not a pid left in its file, says whether a night runs.
+    let Some(holder) = lock::lock_holder(&vcs.state_dir_find(&root)?, super::auto::NIGHT_LOCK)
+    else {
+        bail!("no ns runner start is running in this repository, so nothing was stopped");
+    };
+    os::get().runner_stop(holder.pid, stop)?;
+    println!("{}", json!({ "pid": holder.pid, "stop": name }));
     Ok(())
 }
 
@@ -90,6 +130,12 @@ mod tests {
         fn process_kill(&self, _: u32) -> Result<()> {
             unreachable!()
         }
+        fn runner_stop_catch(&self) -> Result<()> {
+            unreachable!()
+        }
+        fn runner_stop(&self, _: u32, _: crate::os::RunnerStop) -> Result<()> {
+            unreachable!()
+        }
         fn process_stream(
             &self,
             _: Command,
@@ -112,7 +158,7 @@ mod tests {
         fn time_now(&self) -> DateTime<Local> {
             unreachable!()
         }
-        fn sleep(&self, _: Duration) {
+        fn sleep(&self, _: Duration) -> Result<()> {
             unreachable!()
         }
         fn runner_install(&self, r: &Runner) -> Result<Installed> {

@@ -106,14 +106,18 @@ pub fn merged_grade(ctx: &mut Context) -> Result<Late> {
     merged_note(&log, &id, &cr)?;
     ctx.workspace = Some(wanted);
     run(ctx)?;
-    if os::stop_requested() {
+    if let Some(stop) = os::stop_requested() {
         // The retrospective made a skip of its killed session. Failing here, and not in each
         // caller, means none of them cleans up the workspace the grading still needs.
-        let event = json!({ "unit": id, "stopped": "by_request", "state": State::Retrospective.to_string() });
+        let event = json!({ "unit": id, "stopped": stop.name(), "state": State::Retrospective.to_string() });
         println!("{}", runlog::event_printed(&event));
         log.append(&event)?;
-        return Err(anyhow::Error::new(os::Stopped).context(format!(
-            "stopped: grading unit {id} was stopped by request; `ns unit grade {id}` grades it again"
+        let by = match stop {
+            os::Stop::ByRequest => "by request",
+            os::Stop::RunnerStop => "with the runner",
+        };
+        return Err(anyhow::Error::new(os::Stopped(stop)).context(format!(
+            "stopped: grading unit {id} was stopped {by}; `ns unit grade {id}` grades it again"
         )));
     }
     Ok(if graded(ctx, &root, &id)? {

@@ -3,6 +3,7 @@
 
 use chrono::NaiveDate;
 
+use crate::os::Stop;
 use crate::runlog::Move;
 use crate::state::State;
 use crate::status;
@@ -20,8 +21,8 @@ pub fn file_name(date: NaiveDate) -> String {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Run {
     Done,
-    /// A person stopped it with `ns unit stop`.
-    Stopped,
+    /// Stopped with `ns unit stop`, or with the runner.
+    Stopped(Stop),
     Failed(String),
 }
 
@@ -40,6 +41,8 @@ pub enum Outcome {
     Merged,
     Waiting(String),
     Stuck(String),
+    /// Stopped with the runner and left as it was, for the next night.
+    Stopped(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -62,7 +65,7 @@ pub fn entry_find(
 ) -> Entry {
     let error = match run {
         Run::Failed(e) => Some(e.as_str()),
-        Run::Done | Run::Stopped => None,
+        Run::Done | Run::Stopped(_) => None,
     };
     let labels = match labels {
         Ok(labels) => labels,
@@ -76,10 +79,14 @@ pub fn entry_find(
         }
     };
     let has = |label: &str| labels.iter().any(|l| l == label);
-    let outcome = if *run == Run::Stopped {
+    let outcome = if *run == Run::Stopped(Stop::ByRequest) {
         Outcome::Waiting(format!(
             "a person stopped it; `ns unit run {unit}` resumes it where it stopped"
         ))
+    } else if *run == Run::Stopped(Stop::RunnerStop) {
+        Outcome::Stopped(
+            "the runner was stopped while it ran; the next `ns runner start` resumes it where it stopped".into(),
+        )
     } else if has(status::STUCK) {
         let reason = last_move
             .filter(|m| m.to == State::Stuck)
@@ -127,6 +134,7 @@ pub fn render(date: NaiveDate, entries: &[Entry], stopped: Option<&str>) -> Stri
     let mut merged = Vec::new();
     let mut waiting = Vec::new();
     let mut stuck = Vec::new();
+    let mut stopped_units = Vec::new();
     for e in entries {
         let tokens = e.tokens.text();
         match &e.outcome {
@@ -135,13 +143,20 @@ pub fn render(date: NaiveDate, entries: &[Entry], stopped: Option<&str>) -> Stri
                 waiting.push(format!("- #{}: {r}\n  Tokens: {tokens}\n", e.unit))
             }
             Outcome::Stuck(r) => stuck.push(format!("- #{}: {r}\n  Tokens: {tokens}\n", e.unit)),
+            Outcome::Stopped(r) => {
+                stopped_units.push(format!("- #{}: {r}\n  Tokens: {tokens}\n", e.unit))
+            }
         }
     }
-    let sections = [
+    let mut sections = vec![
         ("Merged", merged),
         ("Waiting for a human", waiting),
         ("Stuck", stuck),
     ];
+    // Only a night that was stopped has one, so the other nights' files read as before.
+    if !stopped_units.is_empty() {
+        sections.push(("Stopped", stopped_units));
+    }
     for (title, lines) in sections {
         text.push_str(&format!("\n## {title}\n\n"));
         if lines.is_empty() {
@@ -256,10 +271,42 @@ mod tests {
     #[test]
     fn a_unit_a_person_stopped_waits_for_them_and_says_how_to_resume_it() {
         assert_eq!(
-            find(&[status::WAITING_FOR_HUMAN], None, &Run::Stopped),
+            find(
+                &[status::WAITING_FOR_HUMAN],
+                None,
+                &Run::Stopped(Stop::ByRequest)
+            ),
             Outcome::Waiting(
                 "a person stopped it; `ns unit run 1` resumes it where it stopped".into()
             )
+        );
+    }
+
+    #[test]
+    fn a_unit_the_runner_stopped_is_left_for_the_next_night_and_not_called_stuck() {
+        assert_eq!(
+            find(&["status:ready-for-agent"], None, &Run::Stopped(Stop::RunnerStop)),
+            Outcome::Stopped(
+                "the runner was stopped while it ran; the next `ns runner start` resumes it where it stopped".into()
+            )
+        );
+    }
+
+    #[test]
+    fn a_stopped_night_lists_its_stopped_unit_last_in_a_section_of_its_own() {
+        let entries = [Entry {
+            unit: 5,
+            outcome: Outcome::Stopped("left as it was".into()),
+            tokens: Sum::default(),
+        }];
+        let text = render(date(), &entries, Some("the runner was stopped"));
+        assert!(
+            text.ends_with("## Stuck\n\nNone\n\n## Stopped\n\n- #5: left as it was\n  Tokens: no tokens known\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\nStopped early: the runner was stopped\n"),
+            "{text}"
         );
     }
 

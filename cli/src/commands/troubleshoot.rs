@@ -10,7 +10,7 @@ use crate::forge::Forge;
 use crate::harness::{Harness, Sessions};
 use crate::manifest::{self, Place};
 use crate::vcs::Vcs;
-use crate::{forge, harness, troubleshoot, vcs};
+use crate::{forge, harness, os, troubleshoot, vcs};
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -63,7 +63,7 @@ pub fn units_troubleshoot(
 ) -> usize {
     let mut failed = 0;
     for unit in units {
-        if streak.reached() {
+        if streak.reached() || os::runner_stop_requested().is_some() {
             break;
         }
         match troubleshoot::run(
@@ -81,6 +81,11 @@ pub fn units_troubleshoot(
                     "{}",
                     json!({ "unit": unit, "route": diagnosis.route.name() })
                 )
+            }
+            // The runner was stopped at once: the session did not go wrong, and the night ends.
+            Err(e) if os::stopped_of(&e).is_some() => {
+                eprintln!("ns: unit {unit} was not troubleshot: {e:#}");
+                break;
             }
             Err(e) => {
                 eprintln!("ns: unit {unit} was not troubleshot: {e:#}");

@@ -305,6 +305,12 @@ mod tests {
         fn process_kill(&self, _: u32) -> Result<()> {
             unreachable!()
         }
+        fn runner_stop_catch(&self) -> Result<()> {
+            unreachable!()
+        }
+        fn runner_stop(&self, _: u32, _: crate::os::RunnerStop) -> Result<()> {
+            unreachable!()
+        }
         fn process_stream(
             &self,
             _: Command,
@@ -327,8 +333,9 @@ mod tests {
         fn time_now(&self) -> DateTime<Local> {
             at(10)
         }
-        fn sleep(&self, d: Duration) {
+        fn sleep(&self, d: Duration) -> Result<()> {
             self.0.borrow_mut().push(d);
+            Ok(())
         }
         fn runner_install(&self, _: &crate::os::Runner) -> Result<crate::os::Installed> {
             unreachable!()

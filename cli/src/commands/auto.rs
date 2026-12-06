@@ -67,11 +67,12 @@ pub fn run(args: Args) -> Result<()> {
         return Ok(());
     }
     let state_dir = vcs.state_dir_find(&root)?;
+    let os = os::get();
+    os::runner_stop_arm(os.as_ref())?;
     // Two at once would run the same units twice. Taken before anything else can fail, so that
     // every night that gets this far leaves a summary; a refused one leaves none, because the
     // run that holds the lock owns the night's file.
     let _lock = night_lock(&state_dir)?;
-    let os = os::get();
     let night = os.time_now().date_naive();
     let log = RunLog::open(vcs.as_ref(), &root)?;
     let forge = forge::get();
@@ -88,12 +89,16 @@ pub fn run(args: Args) -> Result<()> {
         },
         &mut streak,
     );
+    // What follows only tells the night's end, and the notify command is not killed by a stop.
+    os::runner_stop_disarm();
+    let runner_stop = os::runner_stop_requested();
     let went_wrong = went_wrong_text(streak.units().len());
     // Written even when the night went wrong, which is when a person most needs it.
     let stopped = stopped_find(
         streak.usage_limit(),
         streak.reached(),
         streak.units().len(),
+        runner_stop,
         &ran,
     );
     night_write(
@@ -136,6 +141,11 @@ pub fn run(args: Args) -> Result<()> {
             streak.units().iter().map(u64::to_string).collect::<Vec<_>>().join(", ")
         );
     }
+    if let Some(stop) = runner_stop {
+        let reason = runner_stop_text(stop);
+        println!("{}", json!({ "stopped": "runner_stop", "reason": reason }));
+        eprintln!("ns: stopped: {reason}");
+    }
     if failed > 0 {
         bail!("{failed} units were not triaged or did not finish");
     }
@@ -146,12 +156,25 @@ fn went_wrong_text(units: usize) -> String {
     format!("{units} units in a row got stuck because a state kept going wrong")
 }
 
+fn runner_stop_text(stop: os::RunnerStop) -> &'static str {
+    match stop {
+        os::RunnerStop::AfterUnit => {
+            "the runner was stopped with `ns runner stop`, once the unit it ran had ended"
+        }
+        os::RunnerStop::Now => {
+            "the runner was stopped at once, with `ns runner stop --now`, an interrupt or a request to terminate"
+        }
+    }
+}
+
 /// Why the night ended before the units ran out, if it did, for the summary. A usage limit comes
-/// first, then too many units in a row going wrong, then an error that cut the night short.
+/// first, then too many units in a row going wrong, then a stop asked of the runner, then an error
+/// that cut the night short.
 fn stopped_find(
     usage_limit: Option<&str>,
     streak_reached: bool,
     streak_units: usize,
+    runner_stop: Option<os::RunnerStop>,
     ran: &Result<usize>,
 ) -> Option<String> {
     if let Some(limit) = usage_limit {
@@ -159,6 +182,9 @@ fn stopped_find(
     }
     if streak_reached {
         return Some(went_wrong_text(streak_units));
+    }
+    if let Some(stop) = runner_stop {
+        return Some(runner_stop_text(stop).to_string());
     }
     ran.as_ref().err().map(|e| format!("{e:#}"))
 }
@@ -376,8 +402,10 @@ fn night_run(
             });
             let run = match &result {
                 Ok(()) => summary::Run::Done,
-                Err(e) if os::stopped_of(e) => summary::Run::Stopped,
-                Err(e) => summary::Run::Failed(format!("{e:#}")),
+                Err(e) => match os::stopped_of(e) {
+                    Some(by) => summary::Run::Stopped(by),
+                    None => summary::Run::Failed(format!("{e:#}")),
+                },
             };
             ended
                 .borrow_mut()
@@ -438,12 +466,15 @@ fn merged_since(forge: &dyn Forge, root: &Path, unit: &str) -> Result<bool> {
         .is_some_and(|cr| cr.state == ChangeState::Merged))
 }
 
+/// The name of the lock [`night_lock`] takes, which names the process that runs the night.
+pub const NIGHT_LOCK: &str = "auto.lock";
+
 /// The lock that keeps two `ns runner start` out of one repository. It fails at once, naming itself, when
 /// another holds it; the operating system lets go of it when its holder dies.
 fn night_lock(state_dir: &Path) -> Result<lock::Lock> {
     lock::lock_take(
         state_dir,
-        "auto.lock",
+        NIGHT_LOCK,
         "another ns runner start is running in this repository",
     )
 }
@@ -502,7 +533,10 @@ fn units_run(
     let mut night = Sum::default();
     // A unit is run once, even when it is still ready afterwards.
     let mut run_already = HashSet::new();
-    while limits.max_units.is_none_or(|max| run_already.len() < max) && !streak.reached() {
+    while limits.max_units.is_none_or(|max| run_already.len() < max)
+        && !streak.reached()
+        && os::runner_stop_requested().is_none()
+    {
         if limits.deadline.is_some_and(|at| os.time_now() >= at) {
             println!("{}", json!({ "stopped": "until" }));
             break;
@@ -531,8 +565,8 @@ fn units_run(
         run_already.insert(unit);
         let (ended, unit_tokens) = run_unit(unit);
         match &ended {
-            // A person stopped it: the unit did not go wrong, and the night goes on.
-            Err(e) if os::stopped_of(e) => {
+            // A person or the runner's stop stopped it: the unit did not go wrong.
+            Err(e) if os::stopped_of(e).is_some() => {
                 eprintln!("ns: unit {unit}: {e:#}");
                 streak.record(unit, false);
             }
@@ -740,6 +774,12 @@ mod tests {
         fn process_kill(&self, _: u32) -> Result<()> {
             unreachable!()
         }
+        fn runner_stop_catch(&self) -> Result<()> {
+            unreachable!()
+        }
+        fn runner_stop(&self, _: u32, _: crate::os::RunnerStop) -> Result<()> {
+            unreachable!()
+        }
         fn process_stream(
             &self,
             _: Command,
@@ -762,7 +802,7 @@ mod tests {
         fn time_now(&self) -> DateTime<Local> {
             self.0.get()
         }
-        fn sleep(&self, _: Duration) {
+        fn sleep(&self, _: Duration) -> Result<()> {
             unreachable!()
         }
         fn runner_install(&self, _: &crate::os::Runner) -> Result<crate::os::Installed> {
@@ -966,7 +1006,7 @@ mod tests {
     fn a_usage_limit_is_named_before_a_streak_or_an_error() {
         let ran: Result<usize> = Err(anyhow::anyhow!("boom"));
         assert_eq!(
-            stopped_find(Some("limit hit"), true, 3, &ran).as_deref(),
+            stopped_find(Some("limit hit"), true, 3, Some(os::RunnerStop::Now), &ran).as_deref(),
             Some("limit hit")
         );
     }
@@ -975,8 +1015,21 @@ mod tests {
     fn a_streak_is_named_before_an_error() {
         let ran: Result<usize> = Err(anyhow::anyhow!("boom"));
         assert_eq!(
-            stopped_find(None, true, 3, &ran).as_deref(),
+            stopped_find(None, true, 3, Some(os::RunnerStop::Now), &ran).as_deref(),
             Some("3 units in a row got stuck because a state kept going wrong")
+        );
+    }
+
+    #[test]
+    fn a_stop_of_the_runner_is_named_before_an_error() {
+        let ran: Result<usize> = Err(anyhow::anyhow!("boom"));
+        assert_eq!(
+            stopped_find(None, false, 0, Some(os::RunnerStop::AfterUnit), &ran).as_deref(),
+            Some("the runner was stopped with `ns runner stop`, once the unit it ran had ended")
+        );
+        assert_eq!(
+            stopped_find(None, false, 0, Some(os::RunnerStop::Now), &ran).as_deref(),
+            Some("the runner was stopped at once, with `ns runner stop --now`, an interrupt or a request to terminate")
         );
     }
 
@@ -984,14 +1037,14 @@ mod tests {
     fn an_error_alone_is_the_reason_the_night_stopped() {
         let ran: Result<usize> = Err(anyhow::anyhow!("forge down").context("cannot list"));
         assert_eq!(
-            stopped_find(None, false, 0, &ran).as_deref(),
+            stopped_find(None, false, 0, None, &ran).as_deref(),
             Some("cannot list: forge down")
         );
     }
 
     #[test]
     fn a_night_that_ran_out_of_units_did_not_stop_early() {
-        assert_eq!(stopped_find(None, false, 0, &Ok(2)), None);
+        assert_eq!(stopped_find(None, false, 0, None, &Ok(2)), None);
     }
 
     #[test]
@@ -1188,7 +1241,9 @@ mod tests {
                 let ended = match end_of(unit) {
                     End::Finishes => Ok(()),
                     End::ChecksFail | End::WentWrong => Err(anyhow::anyhow!("stuck")),
-                    End::Stopped => Err(anyhow::Error::new(os::Stopped).context("stopped")),
+                    End::Stopped => {
+                        Err(anyhow::Error::new(os::Stopped(os::Stop::ByRequest)).context("stopped"))
+                    }
                 };
                 (ended, Sum::default())
             },

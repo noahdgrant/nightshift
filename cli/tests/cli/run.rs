@@ -66,7 +66,8 @@ pub struct Fakes {
     pub content: &'static str,
     /// How each triage or troubleshoot session ends, one letter per session in the order they run:
     /// `s` answers, `f` fails as a harness that is down, `b` exits cleanly with an answer `ns`
-    /// cannot use. Sessions past its end answer.
+    /// cannot use, `w` writes its pid to `session.pid` and answers once `go` exists. Sessions past
+    /// its end answer.
     pub sessions: &'static str,
     /// What the forge answers when asked which units block a unit, as the pages of its list.
     /// `None` is a forge that cannot say.
@@ -435,7 +436,7 @@ exit {exit}"#,
             builds = fakes.builds,
             content = fakes.content,
             session = format!(
-                r#"n=$(cat "{bin}/sessions" 2>/dev/null || echo 0); echo $((n+1)) > "{bin}/sessions"; case "$(printf %s '{pattern}' | cut -c$((n+1)))" in f) exit 1;; b) echo 'Not an answer.';; "#,
+                r#"n=$(cat "{bin}/sessions" 2>/dev/null || echo 0); echo $((n+1)) > "{bin}/sessions"; c=$(printf %s '{pattern}' | cut -c$((n+1))); if [ "$c" = w ]; then echo $$ > "{bin}/session.pid.new"; mv "{bin}/session.pid.new" "{bin}/session.pid"; while [ ! -e "{bin}/go" ]; do sleep 0.05; done; fi; case "$c" in f) exit 1;; b) echo 'Not an answer.';; "#,
                 bin = bin.display(),
                 pattern = fakes.sessions
             ),

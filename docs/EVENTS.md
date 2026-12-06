@@ -1,6 +1,6 @@
 # Events
 
-What `ns unit run`, `ns runner start`, `ns unit grade`, `ns unit stop`, `ns unit wait`, `ns unit log --json` and `ns event list` print on stdout, for a session or a script that reads it. Each event is one JSON object on one line. What `ns` writes to stderr is not described here and is not a contract.
+What `ns unit run`, `ns runner start`, `ns runner stop`, `ns unit grade`, `ns unit stop`, `ns unit wait`, `ns unit log --json` and `ns event list` print on stdout, for a session or a script that reads it. Each event is one JSON object on one line. What `ns` writes to stderr is not described here and is not a contract.
 
 A test (`cli/tests/cli/events.rs`) runs the commands through the fakes and compares what they print with the tables below. It fails when `ns` prints an event or a field that is not listed, when a listed one is never printed, and when a field has a type that is not listed.
 
@@ -173,14 +173,14 @@ Printed when `ship` finds checks on the change request failed and the forge star
 
 ### `ns unit run: stopped`
 
-Printed when the harness has reached its usage limit, or when `ns unit stop` stopped the unit. With a usage limit the unit is left as it was, with its status as before; stopped by request it is labeled `status:waiting-for-human`. Either way nothing is logged for the state it was in, so `ns unit run <unit>` resumes there, and the exit status is not zero. Also written to the run log.
+Printed when the harness has reached its usage limit, when `ns unit stop` stopped the unit, or when `ns runner stop --now`, an interrupt or a request to terminate stopped the `ns runner start` running it. With a usage limit or the runner's stop the unit is left as it was, with its status as before; stopped by request it is labeled `status:waiting-for-human`. Either way nothing is logged for the state it was in, so the unit resumes there: with `usage_limit` or `by_request`, `ns unit run <unit>` resumes it and the exit status is not zero; with `runner_stop`, the next `ns runner start` resumes it and the exit status is that of `ns runner start: stopped`. Also written to the run log.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `unit` | `number` | The unit's number. |
-| `stopped` | `string` | `usage_limit`, or `by_request` when `ns unit stop` stopped it. |
+| `stopped` | `string` | `usage_limit`, `by_request` when `ns unit stop` stopped it, or `runner_stop` when the runner's stop did. |
 | `reason` | `string` | Only with `usage_limit`: the limit, in a sentence, with when it resets when the harness says. |
-| `state` | `string` | Only with `by_request`: the state the unit was stopped in, where it resumes. |
+| `state` | `string` | Only with `by_request` and `runner_stop`: the state the unit was stopped in, where it resumes. |
 
 ## `ns runner start`
 
@@ -199,12 +199,12 @@ Printed by `ns runner start --dry-run` instead of running anything: what a night
 
 ### `ns runner start: stopped`
 
-Printed when the night ends before the units run out. `usage_limit` and `until` end it with a zero exit status; `went_wrong` with a non-zero one.
+Printed when the night ends before the units run out. `usage_limit` and `until` end it with a zero exit status; `went_wrong` with a non-zero one; `runner_stop` with a zero one unless a unit of the night did not finish.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `stopped` | `string` | Why: `usage_limit` when the harness's limit resets after the time `--until` gives or is not known, `went_wrong` when units in a row went wrong in the harness, `until` when the time given to `--until` has come. |
-| `reason` | `string` | Only with `usage_limit` and `went_wrong`: the cause, in a sentence. |
+| `stopped` | `string` | Why: `usage_limit` when the harness's limit resets after the time `--until` gives or is not known, `went_wrong` when units in a row went wrong in the harness, `until` when the time given to `--until` has come, `runner_stop` when `ns runner stop`, an interrupt or a request to terminate stopped it. |
+| `reason` | `string` | Only with `usage_limit`, `went_wrong` and `runner_stop`: the cause, in a sentence. |
 | `units` | `array` | Only with `went_wrong`: the numbers of the units that went wrong, in order. |
 
 ### `ns runner start: unit`
@@ -219,6 +219,17 @@ Printed after each unit `ns runner start` ran, whether it finished or not.
 | `change_request` | `string or null` | The URL of the unit's change request; `null` when it has none. |
 | `tokens` | `object` | The night's running total after this unit: `input`, `output`, `cache_read` and `cache_write`, kept apart and never summed, over the sessions kept so far in the night, `known` and `unknown` (sessions whose tokens cannot be read, left out of the totals). With no known session the four totals are absent. |
 | `error` | `string or null` | What went wrong; `null` when `ok`. |
+
+## `ns runner stop`
+
+`ns runner stop` prints one line once it has asked the `ns runner start` of the repository to end its night, and nothing when none runs. What that process prints then is under `ns runner start: stopped`, and with `--now` also `ns unit run: stopped` with `runner_stop`.
+
+### `ns runner stop: stop`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `pid` | `number` | The `ns runner start` asked to stop. |
+| `stop` | `string` | `after_unit` when the unit it runs finishes first, `now` with `--now`. |
 
 ## `ns unit grade`
 

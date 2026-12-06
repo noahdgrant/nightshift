@@ -120,6 +120,8 @@ pub enum Runner {
     Install,
     /// Stop starting `ns runner start` for this repository and delete what `install` wrote.
     Remove,
+    /// End the night of the `ns runner start` that runs, once its unit ends or, with --now, at once.
+    Stop(runner::StopArgs),
 }
 
 #[derive(Subcommand)]
@@ -217,6 +219,7 @@ pub fn run(command: Command) -> Result<()> {
             Runner::Start(args) => auto::run(args),
             Runner::Install => runner::run(runner::Action::Install),
             Runner::Remove => runner::run(runner::Action::Remove),
+            Runner::Stop(args) => runner::stop(args),
         },
         Command::Repository(verb) => match verb {
             Repository::Init(args) => init::run(args),
