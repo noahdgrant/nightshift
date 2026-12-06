@@ -230,6 +230,37 @@ impl<'a> Watch<'a> {
         }
     }
 
+    /// The first offer the run log holds that this watch looks for and `wanted` takes, as
+    /// [`Watch::next`] would print it. `wanted` is given the offer's id and how many times that id
+    /// has been logged up to it, since an id is made again after a usage limit and on a later
+    /// night. A batch of offers is logged at once, so a wait started again after it reported one
+    /// finds the rest here and not in what is logged after it starts.
+    pub fn offer_find(&self, wanted: impl Fn(&str, usize) -> bool) -> Result<Option<Value>> {
+        let (events, _) = self.log.events_from(0)?;
+        let mut seen: std::collections::HashMap<String, usize> = Default::default();
+        Ok(events.into_iter().find_map(|e| {
+            let id = e.get("offer")?.as_str()?.to_string();
+            if e.get("attention").is_some() {
+                return None;
+            }
+            let times = seen.entry(id.clone()).or_default();
+            *times += 1;
+            if !wanted(&id, *times) {
+                return None;
+            }
+            self.matched(e)
+        }))
+    }
+
+    /// How many times the run log holds an offer made under `id`.
+    pub fn offer_count(&self, id: &str) -> Result<usize> {
+        let (events, _) = self.log.events_from(0)?;
+        Ok(events
+            .iter()
+            .filter(|e| e.get("attention").is_none() && e["offer"].as_str() == Some(id))
+            .count())
+    }
+
     /// `event` as `ns unit wait` prints it, when it is a move this watch looks for. An offer is
     /// the line the run printed of it, under the move's name.
     fn matched(&self, mut event: Value) -> Option<Value> {

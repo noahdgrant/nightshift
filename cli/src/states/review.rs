@@ -177,55 +177,72 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         "read": if since.is_some() { "since_last" } else { "whole" },
         "ran": names(false), "kept": names(true),
     }))?;
-    let mut kept = Vec::new();
-    let mut passed = true;
-    for (focus, held) in plan {
-        if let Some(section) = held {
-            kept.push(Section {
-                focus,
-                text: section.to_string(),
-            });
+    // Every session of the round runs in one batch, which a supervised run offers at once.
+    let mut prompts = Vec::new();
+    for (focus, held) in &plan {
+        if held.is_some() {
             continue;
         }
         let earlier = previous
             .as_deref()
             .and_then(|text| earlier_findings(text, focus));
-        let earlier = earlier.as_deref();
-        check::run(
-            ctx,
-            State::Review,
-            Place::Review,
-            false,
-            prompt(
-                &skill,
-                focus,
-                &unit.title,
-                &unit.body,
-                &build,
-                &diff,
-                Earlier {
-                    findings: earlier,
-                    since: since.as_deref().filter(|_| judged(last.as_deref(), focus)),
-                },
-            ),
-        )?;
-        let mut found = artifact::read(&dir, &id, "evidence.md")?;
-        // Only a FAIL is checked: an ERROR or any other verdict stays as it is.
-        if verdict::parse(&found) == Some(Verdict::Fail) && verifiers > 0 {
-            let checked = Checked {
-                focus,
-                title: &unit.title,
-                body: &unit.body,
-                build: &build,
-                diff: &diff,
-                standards: &standards,
-            };
-            found = findings_verify(ctx, verifiers, &checked, &found)?;
-        }
-        // A review asks for only PASS and FAIL; any other verdict does not let the unit ship.
-        passed &= verdict::parse(&found) == Some(Verdict::Pass);
-        kept.push(Section { focus, text: found });
+        prompts.push(prompt(
+            &skill,
+            focus,
+            &unit.title,
+            &unit.body,
+            &build,
+            &diff,
+            Earlier {
+                findings: earlier.as_deref(),
+                since: since.as_deref().filter(|_| judged(last.as_deref(), focus)),
+            },
+        ));
     }
+    let held: Vec<bool> = plan.iter().map(|(_, held)| held.is_some()).collect();
+    let mut said = check::batch(ctx, State::Review, Place::Review, false, prompts)?.into_iter();
+    let mut kept: Vec<Section> = plan
+        .into_iter()
+        .map(|(focus, held)| Section {
+            focus,
+            text: match held {
+                Some(section) => section.to_string(),
+                None => said.next().unwrap_or_default(),
+            },
+        })
+        .collect();
+    let ran: Vec<usize> = (0..kept.len()).filter(|&i| !held[i]).collect();
+    // Only a FAIL is checked: an ERROR or any other verdict stays as it is.
+    if verifiers > 0 {
+        let checked_with = |focus| Checked {
+            focus,
+            title: &unit.title,
+            body: &unit.body,
+            build: &build,
+            diff: &diff,
+            standards: &standards,
+        };
+        let failed: Vec<usize> = ran
+            .iter()
+            .copied()
+            .filter(|&i| verdict::parse(&kept[i].text) == Some(Verdict::Fail))
+            .collect();
+        let texts = findings_verify(
+            ctx,
+            verifiers,
+            &failed
+                .iter()
+                .map(|&i| (checked_with(kept[i].focus), kept[i].text.clone()))
+                .collect::<Vec<_>>(),
+        )?;
+        for (i, text) in failed.into_iter().zip(texts) {
+            kept[i].text = text;
+        }
+    }
+    // A review asks for only PASS and FAIL; any other verdict does not let the unit ship.
+    let passed = kept
+        .iter()
+        .all(|s| verdict::parse(&s.text) == Some(Verdict::Pass));
     let done = conclude(&dir, &id, &reviews, &head, &kept, passed, max_rounds)?;
     let Some(raised) = summary_fixable(&kept).filter(|_| !passed) else {
         return Ok(done);
@@ -238,15 +255,12 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         "summary_fix": "rewritten",
         "rechecked": raised.iter().map(|r| r.focus.name).collect::<Vec<_>>(),
     }))?;
-    for raised in &raised {
-        check::run(
-            ctx,
-            State::Review,
-            Place::Review,
-            false,
-            recheck_prompt(raised, &summary, &diff),
-        )?;
-        let again = artifact::read(&dir, &id, "evidence.md")?;
+    let prompts = raised
+        .iter()
+        .map(|r| recheck_prompt(r, &summary, &diff))
+        .collect();
+    let again = check::batch(ctx, State::Review, Place::Review, false, prompts)?;
+    for (raised, again) in raised.iter().zip(again) {
         if let Some(section) = kept.iter_mut().find(|s| s.focus.name == raised.focus.name) {
             section.text = again;
         }
@@ -432,29 +446,44 @@ struct Checked<'a> {
     standards: &'a str,
 }
 
-/// Has `verifiers` sessions, none of them the one that raised it, check each finding in `found`,
-/// what one review session said, and returns it with each finding marked. See [`verified`].
+/// Has `verifiers` sessions, none of them the one that raised it, check each finding of each of
+/// `failed`, what a review session said with the `Checked` it raised it under, all in one batch,
+/// and returns each marked. See [`verified`].
 fn findings_verify(
     ctx: &mut Context,
     verifiers: u32,
-    checked: &Checked,
-    found: &str,
-) -> Result<String> {
-    let mut votes = Vec::new();
-    for finding in findings::split(found) {
-        let mut each = Vec::new();
-        for _ in 0..verifiers {
-            let prompt = verifier_prompt(checked, &finding);
-            let reply = check::session_look(ctx, State::Review, Place::Review, false, prompt)?;
-            each.push(if reply.success {
+    failed: &[(Checked, String)],
+) -> Result<Vec<String>> {
+    let mut prompts = Vec::new();
+    let mut each_finding = Vec::new();
+    for (checked, found) in failed {
+        let findings = findings::split(found);
+        for finding in &findings {
+            for _ in 0..verifiers {
+                prompts.push(verifier_prompt(checked, finding));
+            }
+        }
+        each_finding.push(findings.len());
+    }
+    let mut replies = check::sessions_look(ctx, State::Review, Place::Review, false, prompts)?
+        .into_iter()
+        .map(|reply| {
+            if reply.success {
                 vote_parse(&reply.text)
             } else {
                 Vote::unanswered()
-            });
-        }
-        votes.push(each);
-    }
-    Ok(verified(found, &votes))
+            }
+        });
+    Ok(failed
+        .iter()
+        .zip(each_finding)
+        .map(|((_, found), count)| {
+            let votes: Vec<Vec<Vote>> = (0..count)
+                .map(|_| replies.by_ref().take(verifiers as usize).collect())
+                .collect();
+            verified(found, &votes)
+        })
+        .collect())
 }
 
 /// What a verifier is told: what to judge and how to answer, then the finding and what it needs to

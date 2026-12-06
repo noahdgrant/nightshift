@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, Context as _, Result};
 
 use super::verdict::{self, Verdict, ERROR_LINE};
-use super::{session_run, Context, BUILT_SNAPSHOT};
+use super::{sessions_run, Context, BUILT_SNAPSHOT};
 use crate::artifact;
 use crate::harness::{Needs, Reply, Task};
 use crate::manifest::Place;
@@ -29,42 +29,67 @@ pub fn run(
 ) -> Result<Outcome> {
     let dir = workspace(ctx)?;
     let id = ctx.unit.to_string();
-    let mut prompt = prompt;
-    if let Some(error) = verdict::evidence_ending_in(&dir, &id, Verdict::Error) {
-        prompt.push_str(&format!(
+    let text = batch(ctx, state, place, write, vec![prompt])?.remove(0);
+    artifact::write(&dir, &id, "evidence.md", &text)?;
+    Ok(match verdict::parse(&text) {
+        Some(Verdict::Pass) => Outcome::Pass,
+        Some(Verdict::Inconclusive) => Outcome::Inconclusive,
+        _ => Outcome::Fail,
+    })
+}
+
+/// [`run`] for several checks at once, which the harness may run side by side: the evidence of
+/// each, in the order of `prompts`, whatever order they ended in. Each is judged on its own reply
+/// as it would be alone; the first that went wrong, in that order, is the error and its evidence
+/// is kept. The workspace is compared with the build once all of them have ended.
+pub fn batch(
+    ctx: &mut Context,
+    state: State,
+    place: Place,
+    write: bool,
+    prompts: Vec<String>,
+) -> Result<Vec<String>> {
+    let dir = workspace(ctx)?;
+    let id = ctx.unit.to_string();
+    let amend = verdict::evidence_ending_in(&dir, &id, Verdict::Error).map(|error| {
+        format!(
             "\n# Your last check went wrong\n\nPut the workspace back as the build left it \
              (undo any change you made to files), then check again.\n\n{error}\n"
-        ));
-    }
-    let mut reply = look(ctx, state, place, write, prompt, None, Needs::Verdict)?;
-    if reply.success && verdict::parse(&reply.text).is_none() {
-        if let Some(session) = reply.session.clone() {
-            let told = look(
-                ctx,
-                state,
-                place,
-                write,
-                TELL_VERDICT.to_string(),
-                Some(session),
-                Needs::Verdict,
-            )?;
-            reply.success = told.success;
-            reply.text = format!("{}\n{}", reply.text.trim_end(), told.text.trim_start());
+        )
+    });
+    let prompts: Vec<String> = prompts
+        .into_iter()
+        .map(|p| p + amend.as_deref().unwrap_or(""))
+        .collect();
+    let replies = looks(ctx, state, place, write, prompts, Needs::Verdict)?;
+    let mut evidence = Vec::new();
+    for mut reply in replies {
+        if reply.success && verdict::parse(&reply.text).is_none() {
+            if let Some(session) = reply.session.clone() {
+                let told = look(
+                    ctx,
+                    state,
+                    place,
+                    write,
+                    TELL_VERDICT.to_string(),
+                    Some(session),
+                    Needs::Verdict,
+                )?;
+                reply.success = told.success;
+                reply.text = format!("{}\n{}", reply.text.trim_end(), told.text.trim_start());
+            }
         }
+        let problem = if !reply.success {
+            "the harness did not finish the check"
+        } else if verdict::parse(&reply.text).is_none() {
+            "the evidence does not end with a verdict"
+        } else {
+            evidence.push(reply.text);
+            continue;
+        };
+        return Err(went_wrong(&dir, &id, &reply.text, problem)?);
     }
-    let problem = if !reply.success {
-        "the harness did not finish the check"
-    } else if verdict::parse(&reply.text).is_none() {
-        "the evidence does not end with a verdict"
-    } else {
-        artifact::write(&dir, &id, "evidence.md", &reply.text)?;
-        return Ok(match verdict::parse(&reply.text) {
-            Some(Verdict::Pass) => Outcome::Pass,
-            Some(Verdict::Inconclusive) => Outcome::Inconclusive,
-            _ => Outcome::Fail,
-        });
-    };
-    Err(went_wrong(&dir, &id, &reply.text, problem)?)
+    Ok(evidence)
 }
 
 /// What a check's own session, resumed, is told when its reply did not end with a verdict line.
@@ -85,6 +110,17 @@ pub fn session_look(
     look(ctx, state, place, write, prompt, None, Needs::Anything)
 }
 
+/// [`session_look`] for several sessions at once, in the order of `prompts`.
+pub fn sessions_look(
+    ctx: &mut Context,
+    state: State,
+    place: Place,
+    write: bool,
+    prompts: Vec<String>,
+) -> Result<Vec<Reply>> {
+    looks(ctx, state, place, write, prompts, Needs::Anything)
+}
+
 /// [`session_look`], in the session `resume` names when there is one, for a reply that `needs`.
 fn look(
     ctx: &mut Context,
@@ -95,29 +131,80 @@ fn look(
     resume: Option<String>,
     needs: Needs,
 ) -> Result<Reply> {
+    let task = task_of(ctx, place, write, prompt, resume, needs)?;
+    let mut replies = looks_run(ctx, state, vec![task])?;
+    Ok(replies.remove(0))
+}
+
+fn looks(
+    ctx: &mut Context,
+    state: State,
+    place: Place,
+    write: bool,
+    prompts: Vec<String>,
+    needs: Needs,
+) -> Result<Vec<Reply>> {
+    let tasks = prompts
+        .into_iter()
+        .map(|prompt| task_of(ctx, place, write, prompt, None, needs))
+        .collect::<Result<Vec<_>>>()?;
+    looks_run(ctx, state, tasks)
+}
+
+fn task_of(
+    ctx: &Context,
+    place: Place,
+    write: bool,
+    prompt: String,
+    resume: Option<String>,
+    needs: Needs,
+) -> Result<Task> {
+    Ok(Task {
+        dir: workspace(ctx)?,
+        prompt,
+        write,
+        model: ctx.model_find(place)?,
+        timeout: ctx.harness_timeout,
+        resume,
+        needs,
+        keeps_workspace: true,
+        events: None,
+    })
+}
+
+/// Runs `tasks` and returns the replies in order. A harness that runs them side by side gets them
+/// as one batch, and a workspace that is not as the build left it is noticed once all have ended;
+/// any other runs them one at a time and notices it after each, before the next starts. Either
+/// way, such a workspace makes the check go wrong, with the reply that ended just before as its
+/// evidence. A session that did not end is the error, and a check session that did not finish is
+/// the last reply, for the caller to judge.
+fn looks_run(ctx: &mut Context, state: State, tasks: Vec<Task>) -> Result<Vec<Reply>> {
     let dir = workspace(ctx)?;
     let id = ctx.unit.to_string();
     let built = artifact::read(&dir, &id, BUILT_SNAPSHOT)?;
-    let reply = session_run(
-        ctx,
-        state,
-        &Task {
-            dir: dir.clone(),
-            prompt,
-            write,
-            model: ctx.model_find(place)?,
-            timeout: ctx.harness_timeout,
-            resume,
-            needs,
-            keeps_workspace: true,
-            events: None,
-        },
-    )?;
-    if ctx.vcs.workspace_snapshot(&dir)? != built {
-        let problem = "the workspace is not as the build left it; a check must only look";
-        return Err(went_wrong(&dir, &id, &reply.text, problem)?);
+    let batches: Vec<&[Task]> = if ctx.harness.runs_side_by_side() {
+        vec![&tasks]
+    } else {
+        tasks.chunks(1).collect()
+    };
+    let mut replies = Vec::new();
+    for batch in batches {
+        let mut unfinished = false;
+        for (task, result) in batch.iter().zip(sessions_run(ctx, state, batch)?) {
+            let reply = result?;
+            unfinished |= task.needs == Needs::Verdict && !reply.success;
+            replies.push(reply);
+        }
+        if ctx.vcs.workspace_snapshot(&dir)? != built {
+            let problem = "the workspace is not as the build left it; a check must only look";
+            let said = replies.last().map_or("", |r| r.text.as_str());
+            return Err(went_wrong(&dir, &id, said, problem)?);
+        }
+        if unfinished {
+            break;
+        }
     }
-    Ok(reply)
+    Ok(replies)
 }
 
 /// Keeps `text` as the evidence of a check that went wrong for `problem`, ending in an error

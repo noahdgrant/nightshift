@@ -29,7 +29,7 @@ Printed when a run begins at a state, when it resumes there, and when it finishe
 
 ### `ns unit run: offer`
 
-Printed under `--supervised` when a state needs a session: `ns` starts none, and the run waits until a supervisor claims the offer with `ns session start` and ends it with `ns session end`. An offer no one claims is waited for for ever, or under `ns runner start --supervised --until` until that time, when it is removed; a claimed one that does not end within `--harness-timeout-seconds` is a session that timed out, as a headless one is. After `ns session stop --usage-limit` the same offer is printed again once the limit resets. Its `session start` is printed once the run sees it claimed, and its `session end` once it ends, with the tokens and model of the transcript `ns session end` found; no `heartbeat` is printed for it. Also written to the run log.
+Printed under `--supervised` when a state needs a session: `ns` starts none, and the run waits until a supervisor claims the offer with `ns session start` and ends it with `ns session end`. An offer no one claims is waited for for ever, or under `ns runner start --supervised --until` until that time, when it is removed; a claimed one that does not end within `--harness-timeout-seconds` is a session that timed out, as a headless one is. A state that needs several sessions at once, such as a review with its sessions and then its verifiers, prints one line for each offer, all before any ends, and waits for every one; a supervisor may run them side by side. After `ns session stop --usage-limit` the same offer is printed again once the limit resets. Its `session start` is printed once the run sees it claimed, and its `session end` once it ends, with the tokens and model of the transcript `ns session end` found; no `heartbeat` is printed for it. Also written to the run log.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -270,7 +270,7 @@ The last line: what became of grading the unit.
 
 ## `ns unit wait`
 
-`ns unit wait` prints one line, the first move that matches `--unit` and `--on`, then exits 0. It prints nothing when `--timeout` passes first. A reader tells the three events apart by `move`: `night_ended`, `offer`, or else a unit's move. `offer` is the run's `offer` event with `move` added; each other is the run log's `attention` entry with `attention` renamed `move`. `unit` is a number on each.
+`ns unit wait` prints one line, the first move that matches `--unit` and `--on`, then exits 0. Of the offers a batch logged at once it prints one for each call, in order: a call started again also reports an offer still open that an earlier call did not print. It prints nothing when `--timeout` passes first. A reader tells the three events apart by `move`: `night_ended`, `offer`, or else a unit's move. `offer` is the run's `offer` event with `move` added; each other is the run log's `attention` entry with `attention` renamed `move`. `unit` is a number on each.
 
 ### `ns unit wait: unit`
 

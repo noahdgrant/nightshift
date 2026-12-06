@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use chrono::{DateTime, Local};
 
 use crate::forge::Forge;
@@ -207,57 +207,128 @@ pub fn run(ctx: &mut Context, state: State) -> Result<Done> {
     }
 }
 
-/// Runs a headless session of `state` and keeps its transcript, also when the session ran out of
-/// time, which is when it is most wanted.
+/// Runs a session of `state` and keeps its transcript, also when the session ran out of time,
+/// which is when it is most wanted.
 pub(crate) fn session_run(ctx: &Context, state: State, task: &Task) -> Result<Reply> {
+    sessions_run(ctx, state, std::slice::from_ref(task))?
+        .pop()
+        .context("the harness returned no result for a session")?
+}
+
+/// [`session_run`] for a batch of `tasks`, which the harness may run side by side: the result of
+/// each, in order, and the transcript of each kept. The numbers `n..n+k` of the sessions are
+/// reserved before any starts, so each is named and kept under its own whatever order they end in.
+/// A usage limit on some of them is waited out once every other has ended, and only those are run
+/// again, under the same numbers. An `Err` is for what stopped the batch as a whole.
+pub(crate) fn sessions_run(
+    ctx: &Context,
+    state: State,
+    tasks: &[Task],
+) -> Result<Vec<Result<Reply>>> {
     let root = ctx.vcs.root_find(&ctx.from)?;
     let kept = Transcripts::open(ctx.vcs.as_ref(), &root)?;
     let unit = ctx.unit.to_string();
     // What a session says is printed as it happens and kept in the run log like a move.
     let log = RunLog::open(ctx.vcs.as_ref(), &root)?;
     let first = kept.next(&unit, state)?;
-    let mut task = task.clone();
-    task.events = Some(Events {
-        unit: unit.clone(),
-        state: state.to_string(),
-        first,
-        heartbeat: ctx.heartbeat,
-        emit: Rc::new(move |event| {
-            // A reader that went away must not stop the session, so a failed write is ignored.
-            let _ = writeln!(std::io::stdout(), "{}", runlog::event_printed(&event));
-            if let Err(e) = log.append(&event) {
-                eprintln!("ns: cannot log an event: {e:#}");
-            }
-        }),
+    let emit: Rc<dyn Fn(serde_json::Value)> = Rc::new(move |event| {
+        // A reader that went away must not stop the session, so a failed write is ignored.
+        let _ = writeln!(std::io::stdout(), "{}", runlog::event_printed(&event));
+        if let Err(e) = log.append(&event) {
+            eprintln!("ns: cannot log an event: {e:#}");
+        }
     });
-    let task = &task;
+    let tasks: Vec<Task> = tasks
+        .iter()
+        .enumerate()
+        .map(|(i, task)| {
+            let mut task = task.clone();
+            task.events = Some(Events {
+                unit: unit.clone(),
+                state: state.to_string(),
+                first: first + i,
+                heartbeat: ctx.heartbeat,
+                emit: emit.clone(),
+            });
+            task
+        })
+        .collect();
+    let mut results: Vec<Option<Result<Reply>>> = tasks.iter().map(|_| None).collect();
+    let mut pending: Vec<usize> = (0..tasks.len()).collect();
     // A usage limit that says when it resets is waited out here, so the state goes on in place.
     let ran = harness::usage_limit_wait(
         ctx.until,
         &|| ctx.os.time_now(),
         &|d| ctx.os.sleep(d),
-        || ctx.harness.task_run(task),
-    );
-    match ran {
-        Ok(reply) => {
-            let model = match &reply.model {
-                KeptModel::Asked => task.model.as_deref(),
-                KeptModel::Named(model) => model.as_deref(),
-            };
-            for raw in reply.earlier.iter().chain([&reply.transcript]) {
-                kept.keep(&unit, state, raw, model)?;
-            }
-            Ok(reply)
-        }
-        Err(e) => {
-            if let Some(timed_out) = e.downcast_ref::<TimedOut>() {
-                for raw in timed_out.earlier.iter().chain([&timed_out.transcript]) {
-                    kept.keep(&unit, state, raw, task.model.as_deref())?;
+        || {
+            let batch: Vec<Task> = pending.iter().map(|&i| tasks[i].clone()).collect();
+            let mut again = Vec::new();
+            let mut limited = Vec::new();
+            for (&i, result) in pending.iter().zip(ctx.harness.tasks_run(&batch)) {
+                match &result {
+                    Err(e) if e.downcast_ref::<harness::NotRun>().is_some() => again.push(i),
+                    Err(e) => {
+                        if let Some(limit) = harness::usage_limit_of(e) {
+                            limited.push(limit.resets);
+                            again.push(i);
+                        }
+                    }
+                    Ok(_) => {}
                 }
+                results[i] = Some(result);
             }
-            Err(e)
+            pending = again;
+            if limited.is_empty() {
+                return Ok(());
+            }
+            // One that does not say when it resets is the one the run cannot wait for.
+            let resets = limited.iter().copied().collect::<Option<Vec<_>>>();
+            Err(harness::UsageLimit {
+                resets: resets.and_then(|all| all.into_iter().max()),
+            }
+            .into())
+        },
+    );
+    if let Err(e) = ran {
+        if harness::usage_limit_of(&e).is_none() {
+            // The run was stopped while it waited.
+            for (k, &i) in pending.iter().enumerate() {
+                results[i] = Some(Err(if k == 0 {
+                    anyhow::anyhow!("{e:#}")
+                } else {
+                    anyhow::anyhow!("the run was stopped")
+                }));
+            }
         }
     }
+    let results: Vec<Result<Reply>> = results
+        .into_iter()
+        .map(|r| r.unwrap_or_else(|| Err(harness::NotRun.into())))
+        .collect();
+    let mut extra = 0;
+    for (i, (task, result)) in tasks.iter().zip(&results).enumerate() {
+        let (raws, model): (Vec<&Vec<u8>>, Option<&str>) = match result {
+            Ok(reply) => (
+                reply.earlier.iter().chain([&reply.transcript]).collect(),
+                match &reply.model {
+                    KeptModel::Asked => task.model.as_deref(),
+                    KeptModel::Named(model) => model.as_deref(),
+                },
+            ),
+            Err(e) => match e.downcast_ref::<TimedOut>() {
+                Some(t) => (
+                    t.earlier.iter().chain([&t.transcript]).collect(),
+                    task.model.as_deref(),
+                ),
+                None => (Vec::new(), None),
+            },
+        };
+        for (j, raw) in raws.into_iter().enumerate() {
+            kept.keep_as(&unit, state, first + i + extra + j, raw, model)?;
+        }
+        extra += harness::earlier_count(result);
+    }
+    Ok(results)
 }
 
 #[cfg(test)]
@@ -490,5 +561,56 @@ mod tests {
         assert_eq!(events[0]["state"], "build");
         assert_eq!(events[0]["unit"], "7");
         assert_eq!(events[0]["n"], 3);
+    }
+
+    #[test]
+    fn sessions_run_runs_a_headless_batch_one_at_a_time_and_waits_out_a_limit_once() {
+        let repo = tempfile::tempdir().unwrap();
+        let out = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let slept = Rc::new(RefCell::new(Vec::new()));
+        let calls = Rc::new(Cell::new(0));
+        let ctx = Context {
+            harness: Box::new(Limited(calls.clone(), Rc::new(RefCell::new(Vec::new())))),
+            os: Box::new(Clock(slept.clone())),
+            ..Context::new(crate::vcs::get(), repo.path().to_path_buf(), 7)
+        };
+        let task = |prompt: &str| Task {
+            dir: repo.path().to_path_buf(),
+            prompt: prompt.to_string(),
+            write: false,
+            model: None,
+            timeout: Duration::from_secs(1),
+            resume: None,
+            needs: crate::harness::Needs::Anything,
+            keeps_workspace: false,
+            events: None,
+        };
+        let results =
+            sessions_run(&ctx, State::Review, &[task("a"), task("b"), task("c")]).unwrap();
+        assert_eq!(results.len(), 3);
+        assert!(results
+            .iter()
+            .all(|r| r.as_ref().is_ok_and(|r| r.text == "done")));
+        // The first session hit the limit, so the others were not started until the reset; then
+        // all three ran, one after another.
+        assert_eq!(calls.get(), 4);
+        assert_eq!(*slept.borrow(), [Duration::from_secs(3 * 3600)]);
+        let log = RunLog::open(ctx.vcs.as_ref(), repo.path()).unwrap();
+        let started: Vec<_> = log
+            .events()
+            .unwrap()
+            .iter()
+            .map(|e| e["n"].as_u64().unwrap())
+            .collect();
+        assert_eq!(started, [1, 1, 2, 3]);
+        // Each transcript is kept under its own number.
+        let kept = Transcripts::open(ctx.vcs.as_ref(), repo.path()).unwrap();
+        let numbers: Vec<_> = kept.sessions("7").unwrap().iter().map(|s| s.n).collect();
+        assert_eq!(numbers, [1, 2, 3]);
     }
 }
