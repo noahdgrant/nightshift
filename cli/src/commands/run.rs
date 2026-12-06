@@ -7,6 +7,7 @@ use chrono::{DateTime, Local};
 use clap::{Args as ClapArgs, ValueEnum};
 use serde_json::{json, Value};
 
+use crate::approvals::FileApprovals;
 use crate::artifact;
 use crate::forge::{ChangeRequest, ChangeState};
 use crate::manifest::Place;
@@ -231,7 +232,8 @@ pub fn run(args: Args) -> Result<()> {
             match ctx.forge.change_request_get(&root, &branch)? {
                 Some(cr) => match cr.state {
                     ChangeState::Merged => {
-                        retrospective::merged_note(&log, &unit, &cr)?;
+                        let approvals = FileApprovals::open(ctx.vcs.as_ref(), &root)?;
+                        retrospective::merged_note(&log, &approvals, &unit, &cr)?;
                         State::Retrospective
                     }
                     ChangeState::Open => {

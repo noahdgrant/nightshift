@@ -322,6 +322,7 @@ impl Harness for Claude {
         let (decision, reason) = match decision {
             Decision::Refuse(reason) => ("deny", reason),
             Decision::Ask(reason) => ("ask", reason),
+            Decision::Allow(reason) => ("allow", reason),
         };
         serde_json::json!({
             "hookSpecificOutput": {

@@ -102,7 +102,8 @@ fn a_unit_that_never_ran_has_no_state_and_no_change_request() {
         out,
         json!({"units": [{
             "unit": 3, "title": "unit 3", "status": "status:ready-for-agent",
-            "state": null, "moved_at": null, "change_request": null, "running": null,
+            "state": null, "moved_at": null, "change_request": null, "approved": null,
+            "running": null,
         }]})
     );
 }
@@ -134,6 +135,7 @@ fn a_done_unit_shows_its_last_move_and_its_open_change_request() {
             "unit": 7, "title": "unit 7", "status": "status:waiting-for-human",
             "state": "done", "moved_at": 200,
             "change_request": {"url": "https://forge.example/7", "state": "open"},
+            "approved": null,
             "running": null,
         })
     );
@@ -368,7 +370,7 @@ fn an_in_progress_unit_nobody_runs_is_stale() {
         out["units"][0],
         json!({
             "unit": 3, "title": "unit 3", "status": "status:in-progress",
-            "state": null, "moved_at": null, "change_request": null,
+            "state": null, "moved_at": null, "change_request": null, "approved": null,
             "running": null, "stale": true,
         })
     );
@@ -1143,4 +1145,72 @@ fn the_old_waiting_label_also_needs_a_person_and_pending_checks_are_named() {
     );
     assert_eq!(out[0]["what"], "merge the change request; checks pending");
     assert_eq!(out[0]["checks"], json!({"state": "pending"}));
+}
+
+/// What `ns unit list` gives as `approved` for unit 7, with an open change request unless
+/// `state` says otherwise, when the approvals file holds `approvals`.
+fn approved_of(approvals: Option<Value>, state: &str) -> Value {
+    let repo = Repo::new();
+    if let Some(approvals) = approvals {
+        std::fs::create_dir_all(repo.path.join(".git/ns")).unwrap();
+        std::fs::write(
+            repo.path.join(".git/ns/approvals.json"),
+            approvals.to_string(),
+        )
+        .unwrap();
+    }
+    let out = run_status_in(&repo, &[unit(7, &[])], &[(7, state)], "").success();
+    let json: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    json["units"][0]["approved"].clone()
+}
+
+#[test]
+fn approved_says_what_approves_an_open_change_request() {
+    assert_eq!(approved_of(None, "OPEN"), Value::Null);
+    assert_eq!(
+        approved_of(Some(json!({"units": {"7": {"note": "go"}}})), "OPEN"),
+        json!({"covers": "unit", "until": null, "note": "go"})
+    );
+    let all = json!({"all": {"until": "2999-01-01T00:00:00+00:00", "note": "away"}});
+    let found = approved_of(Some(all.clone()), "OPEN");
+    assert_eq!(found["covers"], "all");
+    assert_eq!(found["note"], "away");
+    // Printed in the machine's time zone, so the day can differ by one.
+    assert!(
+        found["until"].as_str().unwrap().starts_with("2999-01-01")
+            || found["until"].as_str().unwrap().starts_with("2998-12-31")
+    );
+    let both = json!({"units": {"7": {"note": "mine"}}, "all": all["all"]});
+    assert_eq!(approved_of(Some(both), "OPEN")["covers"], "unit");
+}
+
+#[test]
+fn approved_is_null_for_a_unit_with_no_open_change_request() {
+    let approvals = json!({"units": {"7": {"note": "go"}}});
+    assert_eq!(approved_of(Some(approvals), "MERGED"), Value::Null);
+}
+
+#[test]
+fn unit_show_gives_approved_next_to_the_change_request() {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.path.join(".git/ns")).unwrap();
+    std::fs::write(
+        repo.path.join(".git/ns/approvals.json"),
+        json!({"units": {"7": {"note": "go"}}}).to_string(),
+    )
+    .unwrap();
+    let out = run_ns(
+        &repo,
+        &[unit(7, &[])],
+        &[(7, "OPEN")],
+        "",
+        "[]",
+        &["unit", "show", "7"],
+    )
+    .success();
+    let json: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(
+        json["approved"],
+        json!({"covers": "unit", "until": null, "note": "go"})
+    );
 }

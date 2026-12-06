@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use clap::Args as ClapArgs;
 use serde_json::{json, Value};
 
+use crate::approvals::{Approvals, FileApprovals};
 use crate::forge::{ChangeState, Checks, Forge, Unit};
 use crate::offers::{self, Offers};
 use crate::runlog::{Resume, RunLog};
@@ -221,6 +222,16 @@ fn unit_describe(
         .labels
         .iter()
         .find(|l| l.starts_with(auto::STATE_PREFIX));
+    let open = change_request
+        .as_ref()
+        .is_some_and(|cr| cr["state"] == "open");
+    let approved = if open {
+        FileApprovals::open(vcs, root)?
+            .approval_find(unit.number, chrono::Local::now())?
+            .map(|a| a.json())
+    } else {
+        None
+    };
     let mut described = json!({
         "unit": unit.number,
         "title": unit.title,
@@ -228,6 +239,7 @@ fn unit_describe(
         "state": last.as_ref().map(|m| m.to.to_string()),
         "moved_at": last.and_then(|m| m.at),
         "change_request": change_request,
+        "approved": approved,
         "running": running.as_ref().map(|h| json!({ "pid": h.pid, "since": h.since })),
     });
     // In progress with no process running it: a run that died without a trace.

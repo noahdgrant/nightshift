@@ -4,6 +4,7 @@ use anyhow::{bail, Context as _, Result};
 use serde_json::json;
 
 use super::{session_run, Context, BUILT_SNAPSHOT};
+use crate::approvals::{Approvals, FileApprovals};
 use crate::artifact::{self, DIR};
 use crate::forge::{ChangeRequest, ChangeState};
 use crate::grades;
@@ -104,7 +105,8 @@ pub fn merged_grade(ctx: &mut Context) -> Result<Late> {
         return Ok(Late::NoWorkspace);
     }
     let log = RunLog::open(ctx.vcs.as_ref(), &root)?;
-    merged_note(&log, &id, &cr)?;
+    let approvals = FileApprovals::open(ctx.vcs.as_ref(), &root)?;
+    merged_note(&log, &approvals, &id, &cr)?;
     ctx.workspace = Some(wanted);
     run(ctx)?;
     if let Some(stop) = os::stop_requested() {
@@ -129,8 +131,16 @@ pub fn merged_grade(ctx: &mut Context) -> Result<Late> {
 }
 
 /// Prints and logs that a person merged `cr`, the change request of `unit`, with its `merged_at`,
-/// so `ns grade list` counts the unit as merged.
-pub fn merged_note(log: &RunLog, unit: &str, cr: &ChangeRequest) -> Result<()> {
+/// so `ns grade list` counts the unit as merged. The merge ends the unit's approval.
+pub fn merged_note(
+    log: &RunLog,
+    approvals: &dyn Approvals,
+    unit: &str,
+    cr: &ChangeRequest,
+) -> Result<()> {
+    if let Ok(number) = unit.parse() {
+        approvals.approval_unit_revoke(number)?;
+    }
     let mut event = json!({ "unit": unit, "merged": cr.number });
     if let Some(merged_at) = cr.merged_at {
         event["merged_at"] = merged_at.into();
@@ -311,6 +321,27 @@ pub(crate) fn prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::approvals::tests::{at, store};
+
+    #[test]
+    fn a_merge_ends_the_approval_of_its_unit_and_no_other() {
+        let tmp = tempfile::tempdir().unwrap();
+        let approvals = store(tmp.path());
+        approvals.approval_unit_add(7, Some("ok")).unwrap();
+        approvals.approval_unit_add(8, None).unwrap();
+        let log = RunLog::at(tmp.path().join("runs.jsonl"));
+        let cr = ChangeRequest {
+            number: 9,
+            url: "https://forge.example/9".into(),
+            title: "t".into(),
+            state: ChangeState::Merged,
+            head: "abc".into(),
+            merged_at: Some(100),
+        };
+        merged_note(&log, &approvals, "7", &cr).unwrap();
+        assert_eq!(approvals.approval_find(7, at(1, 9)).unwrap(), None);
+        assert!(approvals.approval_find(8, at(1, 9)).unwrap().is_some());
+    }
 
     #[test]
     fn a_short_text_is_not_cut() {

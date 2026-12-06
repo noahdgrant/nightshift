@@ -5,12 +5,15 @@
 use std::path::Path;
 
 use anyhow::Result;
-use serde_json::Value;
+use chrono::{DateTime, Local};
+use serde_json::{json, Value};
 
-use crate::forge::{ChangeRequestVerb, Forge};
+use crate::approvals::{Approval, Approvals};
+use crate::forge::{ChangeRequestName, ChangeRequestVerb, Forge};
 use crate::harness::{self, Decision, Hook, HookEvent, Kind};
 use crate::manifest::{self, SuperviseHooks};
 use crate::os::Os;
+use crate::runlog::RunLog;
 use crate::vcs::Vcs;
 use crate::{labels, workspace};
 
@@ -91,28 +94,37 @@ pub fn respell(root: &Path, kinds: &[Kind], version: &str) -> Result<()> {
 
 const PUSH: &str = "This pushes to an ns/<unit> branch by hand. ns then finds the unit's change request at a commit its workspace does not hold, and stops. Bring a unit's change request up to date, or resume the unit, with `ns unit run <unit>`.";
 
+/// The run log's `attention` for a merge an approval allowed.
+pub const MERGE_APPROVED: &str = "merge_approved";
+
 const MERGE: &str = "This change request is labeled needs-human-merge: merge it only when the person has said to, in this conversation.";
 
 /// What the rules say about a session running `script` in `dir`: a push to a unit's branch and
 /// closing a unit's change request are refused, and merging a change request held for a person
-/// is asked first. Only a command's own words are read, so text that mentions a unit's branch is
-/// not refused. A refusal wins over a question. What the VCS or forge cannot say is let through.
+/// is asked first, unless an approval covers its unit at the time `os` gives: then, when the
+/// script is only such merges, it is allowed and written to `log` when there is one. Only a command's own words are read, so text that mentions a unit's
+/// branch is not refused. A refusal wins over a question, and a question over an allowance. What
+/// the VCS or forge cannot say is let through.
 pub fn shell_command_decide(
     os: &dyn Os,
     vcs: &dyn Vcs,
     forge: &dyn Forge,
+    approvals: &dyn Approvals,
+    log: Option<&RunLog>,
     script: &str,
     dir: &Path,
 ) -> Option<Decision> {
     let unit_branch = |branch: &str| branch.starts_with(workspace::BRANCH_PREFIX);
     let mut ask = None;
-    for words in os.script_commands(script) {
-        if let Ok(Some(branches)) = vcs.push_branches_find(dir, &words) {
+    let mut allowed = Vec::new();
+    let commands = os.script_commands(script);
+    for words in &commands {
+        if let Ok(Some(branches)) = vcs.push_branches_find(dir, words) {
             if branches.iter().any(|b| unit_branch(b)) {
                 return Some(Decision::Refuse(PUSH.to_string()));
             }
         }
-        let Some(action) = forge.change_request_action_read(&words) else {
+        let Some(action) = forge.change_request_action_read(words) else {
             continue;
         };
         let Ok(found) = forge.change_request_find(dir, &action.name) else {
@@ -128,12 +140,83 @@ pub fn shell_command_decide(
             ChangeRequestVerb::Merge
                 if found.labels.iter().any(|l| l == labels::NEEDS_HUMAN_MERGE) =>
             {
-                ask = Some(Decision::Ask(MERGE.to_string()));
+                match approval_find(approvals, os.time_now(), &found.branch) {
+                    Some((unit, approval)) => {
+                        let change_request = match &action.name {
+                            ChangeRequestName::Given(name) => name.clone(),
+                            ChangeRequestName::CurrentBranch => found.branch.clone(),
+                        };
+                        allowed.push(json!({
+                            "attention": MERGE_APPROVED,
+                            "unit": unit.to_string(),
+                            "change_request": change_request,
+                            "approval": approval.covers.name(),
+                            "note": approval.note,
+                        }));
+                    }
+                    None => ask = Some(Decision::Ask(MERGE.to_string())),
+                }
             }
             ChangeRequestVerb::Close | ChangeRequestVerb::Merge => {}
         }
     }
-    ask
+    // Allowing skips the harness's own permission check for the whole script, so only a script
+    // that is nothing but approved merges is allowed; any other command is left to that check.
+    // The splitter does not report code a substitution, a redirection or an assignment hides in
+    // a command, so a script with any of them is not plain and is left to the check too.
+    if ask.is_some()
+        || allowed.is_empty()
+        || allowed.len() != commands.len()
+        || !script_is_plain(script)
+    {
+        return ask;
+    }
+    for entry in &allowed {
+        let Some(log) = log else { break };
+        if let Err(e) = log.append(entry) {
+            eprintln!("ns: cannot log the merge an approval allowed: {e:#}");
+        }
+    }
+    Some(Decision::Allow(
+        "A person approved this merge ahead of time with `ns unit approve`.".to_string(),
+    ))
+}
+
+/// Whether `script` has no command substitution, redirection or variable assignment: text that
+/// can run or change something the split commands do not show. Conservative: a quoted `$` or `>`
+/// also makes it not plain.
+fn script_is_plain(script: &str) -> bool {
+    let assignment = |token: &str| {
+        token.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty()
+                && !name.starts_with(|c: char| c.is_ascii_digit())
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+    };
+    !script.contains(['`', '$', '>', '<'])
+        && !script
+            .split(['&', ';', '|', '\n', '(', '{'])
+            .any(|command| command.split_whitespace().next().is_some_and(assignment))
+}
+
+/// The unit of a `ns/<unit>` branch and the approval that covers it now. `None` when the branch
+/// is not a unit's or the approvals cannot be read: then the merge is asked, as without one.
+fn approval_find(
+    approvals: &dyn Approvals,
+    now: DateTime<Local>,
+    branch: &str,
+) -> Option<(u64, Approval)> {
+    let unit: u64 = branch
+        .strip_prefix(workspace::BRANCH_PREFIX)?
+        .parse()
+        .ok()?;
+    match approvals.approval_find(unit, now) {
+        Ok(found) => found.map(|approval| (unit, approval)),
+        Err(e) => {
+            eprintln!("ns: cannot read the approvals, so the merge is asked: {e:#}");
+            None
+        }
+    }
 }
 
 /// What a session is told when it starts: the open units that have a status, as `ns unit list`
@@ -210,5 +293,563 @@ mod tests {
         let bare = serde_json::json!({ "unit": 9, "title": "T", "status": null });
         assert_eq!(unit_line(&bare), None);
         assert!(orientation(Ok(vec![bare])).starts_with("No unit of this repository has a status"));
+    }
+
+    use crate::approvals::Covers;
+    use crate::forge::*;
+    use crate::vcs::{CommitChange, Hunk, Rebase};
+    use chrono::TimeZone;
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::time::Duration;
+
+    fn at(day: u32, hour: u32) -> DateTime<Local> {
+        Local
+            .with_ymd_and_hms(2026, 3, day, hour, 0, 0)
+            .earliest()
+            .unwrap()
+    }
+
+    /// An operating system at a fixed time that reads a script as words split on `&&`.
+    struct Clock(DateTime<Local>);
+
+    impl Os for Clock {
+        fn script_commands(&self, script: &str) -> Vec<Vec<String>> {
+            script
+                .split("&&")
+                .map(|c| c.split_whitespace().map(String::from).collect())
+                .collect()
+        }
+        fn interrupt_catch(&self) -> Result<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+            unreachable!()
+        }
+        fn stop_catch(&self) -> Result<()> {
+            unreachable!()
+        }
+        fn process_kill(&self, _: u32) -> Result<()> {
+            unreachable!()
+        }
+        fn runner_stop_catch(&self) -> Result<()> {
+            unreachable!()
+        }
+        fn runner_stop(&self, _: u32, _: crate::os::RunnerStop) -> Result<()> {
+            unreachable!()
+        }
+        fn process_stream(
+            &self,
+            _: Command,
+            _: &[u8],
+            _: Duration,
+            _: Duration,
+            _: &mut dyn FnMut(crate::os::Streamed),
+        ) -> Result<crate::os::Finished> {
+            unreachable!()
+        }
+        fn process_interact(&self, _: Command) -> Result<bool> {
+            unreachable!()
+        }
+        fn process_replace(&self, _: Command) -> anyhow::Error {
+            unreachable!()
+        }
+        fn shell_command(&self, _: &str) -> Command {
+            unreachable!()
+        }
+        fn time_now(&self) -> DateTime<Local> {
+            self.0
+        }
+        fn sleep(&self, _: Duration) -> Result<()> {
+            unreachable!()
+        }
+        fn runner_install(&self, _: &crate::os::Runner) -> Result<crate::os::Installed> {
+            unreachable!()
+        }
+        fn runner_remove(&self, _: &Path) -> Result<bool> {
+            unreachable!()
+        }
+        fn runner_check(&self, _: &crate::os::Runner) -> Result<crate::os::RunnerState> {
+            unreachable!()
+        }
+    }
+
+    /// A VCS where `git push <branch>` pushes that branch.
+    struct Pushes;
+
+    impl Vcs for Pushes {
+        fn push_branches_find(&self, _: &Path, words: &[String]) -> Result<Option<Vec<String>>> {
+            Ok((words.first().map(String::as_str) == Some("push")).then(|| words[1..].to_vec()))
+        }
+        fn state_dir_find(&self, _: &Path) -> Result<PathBuf> {
+            unreachable!()
+        }
+        fn root_find(&self, _: &Path) -> Result<PathBuf> {
+            unreachable!()
+        }
+        fn workspace_find(&self, _: &Path) -> Result<PathBuf> {
+            unreachable!()
+        }
+        fn workspace_create(&self, _: &Path, _: &Path, _: &str, _: Option<&str>) -> Result<()> {
+            unreachable!()
+        }
+        fn workspace_init(&self, _: &Path) -> Result<()> {
+            unreachable!()
+        }
+        fn workspace_snapshot(&self, _: &Path) -> Result<String> {
+            unreachable!()
+        }
+        fn workspace_save(&self, _: &Path) -> Result<String> {
+            unreachable!()
+        }
+        fn workspace_restore(&self, _: &Path, _: &str) -> Result<bool> {
+            unreachable!()
+        }
+        fn ignore_add(&self, _: &Path, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn workspace_base_find(&self, _: &Path) -> Result<String> {
+            unreachable!()
+        }
+        fn workspace_diff(&self, _: &Path, _: &str) -> Result<String> {
+            unreachable!()
+        }
+        fn workspace_files_changed(&self, _: &Path, _: &str) -> Result<Vec<String>> {
+            unreachable!()
+        }
+        fn workspace_hunks(&self, _: &Path, _: &str, _: &str) -> Result<Vec<Hunk>> {
+            unreachable!()
+        }
+        fn workspace_file_read(&self, _: &Path, _: &str, _: &str) -> Result<Option<String>> {
+            unreachable!()
+        }
+        fn commit_find(&self, _: &Path, _: &str) -> Result<String> {
+            unreachable!()
+        }
+        fn commit_show(&self, _: &Path, _: &str) -> Result<CommitChange> {
+            unreachable!()
+        }
+        fn workspace_commits_count(&self, _: &Path, _: &str) -> Result<usize> {
+            unreachable!()
+        }
+        fn workspace_files_list(&self, _: &Path) -> Result<Vec<String>> {
+            unreachable!()
+        }
+        fn workspace_changes_list(&self, _: &Path) -> Result<Vec<String>> {
+            unreachable!()
+        }
+        fn branch_push(&self, _: &Path, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn workspace_head_find(&self, _: &Path) -> Result<String> {
+            unreachable!()
+        }
+        fn base_fetch(&self, _: &Path) -> Result<Option<String>> {
+            unreachable!()
+        }
+        fn commit_contains(&self, _: &Path, _: &str, _: &str) -> Result<bool> {
+            unreachable!()
+        }
+        fn workspace_contains(&self, _: &Path, _: &str) -> Result<bool> {
+            unreachable!()
+        }
+        fn workspace_rebase(&self, _: &Path, _: &str) -> Result<Rebase> {
+            unreachable!()
+        }
+        fn workspace_base_set(&self, _: &Path, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn workspace_base_anchor(&self, _: &Path, _: &Path) -> Result<()> {
+            unreachable!()
+        }
+        fn branch_delete(&self, _: &Path, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn root_update(&self, _: &Path) -> Result<()> {
+            unreachable!()
+        }
+        fn workspace_discard(&self, _: &Path, _: &Path) -> Result<()> {
+            unreachable!()
+        }
+        fn workspace_remove(&self, _: &Path, _: &Path) -> Result<()> {
+            unreachable!()
+        }
+        fn workspaces_prune(&self, _: &Path) -> Result<()> {
+            unreachable!()
+        }
+    }
+
+    /// A forge where `merge <name>` and `close <name>` act on change request `<name>`, whose head
+    /// is `ns/<name>` and which waits for a person. `merge` alone acts on the current branch,
+    /// `ns/12`. A `plain` change request has no label.
+    struct Named;
+
+    impl Forge for Named {
+        fn change_request_action_read(&self, words: &[String]) -> Option<ChangeRequestAction> {
+            let verb = match words.first()?.as_str() {
+                "merge" => ChangeRequestVerb::Merge,
+                "close" => ChangeRequestVerb::Close,
+                _ => return None,
+            };
+            let name = match words.get(1) {
+                Some(n) => ChangeRequestName::Given(n.clone()),
+                None => ChangeRequestName::CurrentBranch,
+            };
+            Some(ChangeRequestAction { verb, name })
+        }
+        fn change_request_find(&self, _: &Path, name: &ChangeRequestName) -> Result<HeadAndLabels> {
+            let (branch, labels) = match name {
+                ChangeRequestName::CurrentBranch => ("ns/12".to_string(), true),
+                ChangeRequestName::Given(n) if n == "plain" => ("ns/14".to_string(), false),
+                ChangeRequestName::Given(n) => (format!("ns/{n}"), true),
+            };
+            Ok(HeadAndLabels {
+                branch,
+                labels: labels
+                    .then(|| labels::NEEDS_HUMAN_MERGE.to_string())
+                    .into_iter()
+                    .collect(),
+            })
+        }
+        fn login_get(&self, _: &Path) -> Result<String> {
+            unreachable!()
+        }
+        fn branch_protection_get(&self, _: &Path) -> Result<BranchProtection> {
+            unreachable!()
+        }
+        fn branch_rules_get(&self, _: &Path, _: &str) -> Result<BranchRules> {
+            unreachable!()
+        }
+        fn unit_get(&self, _: &Path, _: u64) -> Result<Unit> {
+            unreachable!()
+        }
+        fn labels_list(&self, _: &Path) -> Result<Vec<Label>> {
+            unreachable!()
+        }
+        fn label_create(&self, _: &Path, _: &str, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn label_rename(&self, _: &Path, _: &str, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn label_describe(&self, _: &Path, _: &str, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn unit_types_list(&self, _: &Path) -> Result<Vec<String>> {
+            unreachable!()
+        }
+        fn unit_type_set(&self, _: &Path, _: u64, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn unit_labels_set(&self, _: &Path, _: u64, _: &[String], _: &[String]) -> Result<()> {
+            unreachable!()
+        }
+        fn unit_body_set(&self, _: &Path, _: u64, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn unit_comments_list(&self, _: &Path, _: u64) -> Result<Vec<Comment>> {
+            unreachable!()
+        }
+        fn unit_comment_add(&self, _: &Path, _: u64, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn unit_assignee_add(&self, _: &Path, _: u64) -> Result<()> {
+            unreachable!()
+        }
+        fn unit_close(&self, _: &Path, _: u64) -> Result<()> {
+            unreachable!()
+        }
+        fn unit_create(&self, _: &Path, _: &str, _: &str, _: &[String]) -> Result<u64> {
+            unreachable!()
+        }
+        fn unit_list(&self, _: &Path) -> Result<Vec<Unit>> {
+            unreachable!()
+        }
+        fn unit_blockers_list(&self, _: &Path, _: u64) -> Result<Vec<u64>> {
+            unreachable!()
+        }
+        fn unit_blocker_add(&self, _: &Path, _: u64, _: u64) -> Result<()> {
+            unreachable!()
+        }
+        fn change_request_get(&self, _: &Path, _: &str) -> Result<Option<ChangeRequest>> {
+            unreachable!()
+        }
+        fn change_request_create(
+            &self,
+            _: &Path,
+            _: &str,
+            _: u64,
+            _: &str,
+            _: &str,
+            _: &[String],
+        ) -> Result<ChangeRequest> {
+            unreachable!()
+        }
+        fn change_request_assignee_add(&self, _: &Path, _: u64) -> Result<()> {
+            unreachable!()
+        }
+        fn change_request_title_set(&self, _: &Path, _: u64, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn change_request_label_add(&self, _: &Path, _: u64, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn change_request_checks_get(&self, _: &Path, _: u64) -> Result<Checks> {
+            unreachable!()
+        }
+        fn change_request_checks_rerun(&self, _: &Path, _: u64) -> Result<Rerun> {
+            unreachable!()
+        }
+        fn release_download(&self, _: &str, _: &str, _: &[&str], _: &Path) -> Result<()> {
+            unreachable!()
+        }
+        fn change_request_merge(&self, _: &Path, _: u64, _: &str) -> Result<()> {
+            unreachable!()
+        }
+    }
+
+    /// Approvals held in memory; `broken` fails every read.
+    #[derive(Default)]
+    struct Held {
+        units: Vec<(u64, Option<String>)>,
+        all: Option<DateTime<Local>>,
+        broken: bool,
+    }
+
+    impl Approvals for Held {
+        fn approval_unit_add(&self, _: u64, _: Option<&str>) -> Result<()> {
+            unreachable!()
+        }
+        fn approval_all_add(&self, _: DateTime<Local>, _: Option<&str>) -> Result<()> {
+            unreachable!()
+        }
+        fn approval_unit_revoke(&self, _: u64) -> Result<()> {
+            unreachable!()
+        }
+        fn approval_revoke_all(&self) -> Result<()> {
+            unreachable!()
+        }
+        fn approval_find(&self, unit: u64, now: DateTime<Local>) -> Result<Option<Approval>> {
+            anyhow::ensure!(!self.broken, "the file is not valid JSON");
+            if let Some((_, note)) = self.units.iter().find(|(u, _)| *u == unit) {
+                return Ok(Some(Approval {
+                    covers: Covers::Unit,
+                    until: None,
+                    note: note.clone(),
+                }));
+            }
+            Ok(self.all.filter(|until| *until > now).map(|until| Approval {
+                covers: Covers::All,
+                until: Some(until),
+                note: Some("away".into()),
+            }))
+        }
+    }
+
+    fn unit_12() -> Held {
+        Held {
+            units: vec![(12, Some("12 is good".into()))],
+            ..Held::default()
+        }
+    }
+
+    fn decide(
+        now: DateTime<Local>,
+        held: &Held,
+        log: Option<&RunLog>,
+        script: &str,
+    ) -> Option<String> {
+        let decision = shell_command_decide(
+            &Clock(now),
+            &Pushes,
+            &Named,
+            held,
+            log,
+            script,
+            Path::new("."),
+        );
+        decision.map(|d| match d {
+            Decision::Allow(_) => "allow".to_string(),
+            Decision::Ask(_) => "ask".to_string(),
+            Decision::Refuse(_) => "refuse".to_string(),
+        })
+    }
+
+    fn log_in(dir: &tempfile::TempDir) -> RunLog {
+        RunLog::at(dir.path().join("runs.jsonl"))
+    }
+
+    fn lines(dir: &tempfile::TempDir) -> Vec<Value> {
+        std::fs::read_to_string(dir.path().join("runs.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn an_approved_merge_is_allowed_and_logged_and_an_unapproved_one_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = log_in(&dir);
+        assert_eq!(
+            decide(at(10, 9), &unit_12(), Some(&log), "merge 12").as_deref(),
+            Some("allow")
+        );
+        let entries = lines(&dir);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["attention"], "merge_approved");
+        assert_eq!(entries[0]["unit"], "12");
+        assert_eq!(entries[0]["change_request"], "12");
+        assert_eq!(entries[0]["approval"], "unit");
+        assert_eq!(entries[0]["note"], "12 is good");
+        assert_eq!(
+            decide(at(10, 9), &unit_12(), Some(&log), "merge 13").as_deref(),
+            Some("ask")
+        );
+        assert_eq!(lines(&dir).len(), 1);
+    }
+
+    #[test]
+    fn a_merge_that_names_no_change_request_logs_the_current_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = log_in(&dir);
+        assert_eq!(
+            decide(at(10, 9), &unit_12(), Some(&log), "merge").as_deref(),
+            Some("allow")
+        );
+        assert_eq!(lines(&dir)[0]["change_request"], "ns/12");
+    }
+
+    #[test]
+    fn an_all_units_approval_allows_before_its_deadline_and_asks_after() {
+        let held = Held {
+            all: Some(at(10, 12)),
+            ..Held::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let log = log_in(&dir);
+        assert_eq!(
+            decide(at(10, 11), &held, Some(&log), "merge 15").as_deref(),
+            Some("allow")
+        );
+        assert_eq!(lines(&dir)[0]["approval"], "all");
+        assert_eq!(
+            decide(at(10, 13), &held, Some(&log), "merge 15").as_deref(),
+            Some("ask")
+        );
+        assert_eq!(lines(&dir).len(), 1);
+    }
+
+    #[test]
+    fn a_change_request_without_the_label_is_not_asked_about() {
+        assert_eq!(
+            decide(at(10, 9), &Held::default(), None, "merge plain"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_push_or_a_close_is_refused_even_with_an_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = log_in(&dir);
+        let held = Held {
+            all: Some(at(10, 12)),
+            ..unit_12()
+        };
+        assert_eq!(
+            decide(at(10, 9), &held, Some(&log), "push ns/12").as_deref(),
+            Some("refuse")
+        );
+        assert_eq!(
+            decide(at(10, 9), &held, Some(&log), "close 12").as_deref(),
+            Some("refuse")
+        );
+        assert_eq!(
+            decide(at(10, 9), &held, Some(&log), "merge 12 && push ns/12").as_deref(),
+            Some("refuse")
+        );
+        assert!(lines(&dir).is_empty());
+    }
+
+    #[test]
+    fn an_approved_merge_with_another_command_is_left_to_the_harness() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = log_in(&dir);
+        assert_eq!(
+            decide(at(10, 9), &unit_12(), Some(&log), "merge 12 && curl x"),
+            None
+        );
+        assert_eq!(
+            decide(at(10, 9), &unit_12(), Some(&log), "curl x && merge 12"),
+            None
+        );
+        assert_eq!(
+            decide(at(10, 9), &unit_12(), Some(&log), "merge 12 && merge 12").as_deref(),
+            Some("allow")
+        );
+        assert_eq!(lines(&dir).len(), 2);
+    }
+
+    #[test]
+    fn an_approved_merge_with_hidden_code_or_no_command_is_left_to_the_harness() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = log_in(&dir);
+        for script in [
+            "merge 12 \"$(echo x)\"",
+            "merge 12 `echo x`",
+            "merge 12 > f",
+            "merge 12 < f",
+            "X=1 merge 12",
+            "",
+            "> f",
+            "FOO=1",
+        ] {
+            assert_eq!(
+                decide(at(10, 9), &unit_12(), Some(&log), script),
+                None,
+                "{script}"
+            );
+        }
+        assert!(lines(&dir).is_empty());
+    }
+
+    #[test]
+    fn one_approved_merge_and_one_unapproved_ask_and_log_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = log_in(&dir);
+        assert_eq!(
+            decide(at(10, 9), &unit_12(), Some(&log), "merge 12 && merge 13").as_deref(),
+            Some("ask")
+        );
+        assert_eq!(
+            decide(at(10, 9), &unit_12(), Some(&log), "merge 13 && merge 12").as_deref(),
+            Some("ask")
+        );
+        assert!(lines(&dir).is_empty());
+    }
+
+    #[test]
+    fn approvals_that_cannot_be_read_ask() {
+        let held = Held {
+            broken: true,
+            ..unit_12()
+        };
+        assert_eq!(
+            decide(at(10, 9), &held, None, "merge 12").as_deref(),
+            Some("ask")
+        );
+    }
+
+    #[test]
+    fn a_merge_is_allowed_without_a_log_and_when_the_log_cannot_be_written() {
+        assert_eq!(
+            decide(at(10, 9), &unit_12(), None, "merge 12").as_deref(),
+            Some("allow")
+        );
+        let dir = tempfile::tempdir().unwrap();
+        // A directory where the log file should be makes every append fail.
+        std::fs::create_dir(dir.path().join("runs.jsonl")).unwrap();
+        let log = log_in(&dir);
+        assert_eq!(
+            decide(at(10, 9), &unit_12(), Some(&log), "merge 12").as_deref(),
+            Some("allow")
+        );
     }
 }

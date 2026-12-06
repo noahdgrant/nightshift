@@ -218,6 +218,8 @@ pub enum Decision {
     Refuse(String),
     /// The person is asked whether it runs.
     Ask(String),
+    /// The command runs without asking: a person said so ahead of time.
+    Allow(String),
 }
 
 /// One message of a session: what the agent said, a tool it called or what the tool returned.
