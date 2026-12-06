@@ -122,8 +122,40 @@ pub fn entry_find(
     }
 }
 
+/// A merge of a change request that waits for a person, which an approval allowed.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ApprovedMerge {
+    pub unit: u64,
+    /// What the approval covered: `unit` or `all`.
+    pub approval: String,
+    /// The person's words, when they gave any.
+    pub note: Option<String>,
+}
+
+/// The merges an approval allowed that `events`, the run log's, hold from second `since` on.
+pub fn approved_merges(events: &[serde_json::Value], since: u64) -> Vec<ApprovedMerge> {
+    events
+        .iter()
+        .filter(|e| e["attention"] == crate::supervise::MERGE_APPROVED)
+        .filter(|e| e["at"].as_u64().is_some_and(|at| at >= since))
+        .filter_map(|e| {
+            Some(ApprovedMerge {
+                unit: e["unit"].as_str()?.parse().ok()?,
+                approval: e["approval"].as_str()?.to_string(),
+                note: e["note"].as_str().map(String::from),
+            })
+        })
+        .collect()
+}
+
 /// The file's text. `stopped` is why the night ended before the units ran out, if it did.
-pub fn render(date: NaiveDate, entries: &[Entry], stopped: Option<&str>) -> String {
+/// `approved` are the merges an approval allowed during the night.
+pub fn render(
+    date: NaiveDate,
+    entries: &[Entry],
+    stopped: Option<&str>,
+    approved: &[ApprovedMerge],
+) -> String {
     let mut text = format!("# ns runner, night of {date}\n");
     if let Some(why) = stopped {
         text.push_str(&format!("\nStopped early: {why}\n"));
@@ -163,6 +195,19 @@ pub fn render(date: NaiveDate, entries: &[Entry], stopped: Option<&str>) -> Stri
     if !stopped_units.is_empty() {
         sections.push(("Stopped", stopped_units));
     }
+    if !approved.is_empty() {
+        let lines = approved
+            .iter()
+            .map(|a| {
+                let note = a.note.as_ref().map_or(String::new(), |n| format!(": {n}"));
+                format!(
+                    "- #{}: a person's approval ({}) allowed the merge{note}\n",
+                    a.unit, a.approval
+                )
+            })
+            .collect();
+        sections.push(("Merged with an approval", lines));
+    }
     for (title, lines) in sections {
         text.push_str(&format!("\n## {title}\n\n"));
         if lines.is_empty() {
@@ -179,6 +224,7 @@ pub fn render(date: NaiveDate, entries: &[Entry], stopped: Option<&str>) -> Stri
 mod tests {
     use super::*;
     use crate::runlog::Reason;
+    use serde_json::json;
 
     fn date() -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 3, 10).unwrap()
@@ -192,7 +238,7 @@ mod tests {
     #[test]
     fn a_night_with_no_unit_says_so() {
         assert_eq!(
-            render(date(), &[], None),
+            render(date(), &[], None, &[]),
             "# ns runner, night of 2026-03-10\n\nNo unit was ready to run.\n"
         );
     }
@@ -236,7 +282,7 @@ mod tests {
             },
         ];
         assert_eq!(
-            render(date(), &entries, Some("2 units in a row went wrong")),
+            render(date(), &entries, Some("2 units in a row went wrong"), &[]),
             "# ns runner, night of 2026-03-10\n\
              \n\
              Stopped early: 2 units in a row went wrong\n\
@@ -265,7 +311,7 @@ mod tests {
             outcome: Outcome::Merged,
             tokens: Sum::default(),
         }];
-        let text = render(date(), &entries, None);
+        let text = render(date(), &entries, None, &[]);
         assert!(text.contains("## Waiting for a human\n\nNone\n"), "{text}");
         assert!(text.contains("## Stuck\n\nNone\n"), "{text}");
     }
@@ -319,7 +365,7 @@ mod tests {
             outcome: Outcome::Stopped("left as it was".into()),
             tokens: Sum::default(),
         }];
-        let text = render(date(), &entries, Some("the runner was stopped"));
+        let text = render(date(), &entries, Some("the runner was stopped"), &[]);
         assert!(
             text.ends_with("## Stuck\n\nNone\n\n## Stopped\n\n- #5: left as it was\n  Tokens: no tokens known\n"),
             "{text}"
@@ -379,5 +425,41 @@ mod tests {
             e.outcome,
             Outcome::Stuck("its labels could not be read from the forge: rate limited".into())
         );
+    }
+
+    #[test]
+    fn a_merge_an_approval_allowed_is_listed_with_its_note() {
+        let events = [
+            json!({"attention": "merge_approved", "unit": "4", "approval": "all", "note": null, "at": 99}),
+            json!({"attention": "merge_approved", "unit": "5", "approval": "unit", "note": "5 is good", "at": 100}),
+            json!({"unit": "6", "merged": 9, "at": 101}),
+        ];
+        let approved = approved_merges(&events, 100);
+        assert_eq!(
+            approved,
+            [ApprovedMerge {
+                unit: 5,
+                approval: "unit".into(),
+                note: Some("5 is good".into())
+            }]
+        );
+        let text = render(date(), &[], None, &approved);
+        assert!(
+            !text.contains("Merged with an approval"),
+            "a night with no unit says only that: {text}"
+        );
+        let entries = [Entry {
+            unit: 5,
+            outcome: Outcome::Merged,
+            tokens: Sum::default(),
+        }];
+        let text = render(date(), &entries, None, &approved);
+        assert!(
+            text.contains(
+                "## Merged with an approval\n\n- #5: a person's approval (unit) allowed the merge: 5 is good\n"
+            ),
+            "{text}"
+        );
+        assert!(!render(date(), &entries, None, &[]).contains("approval"));
     }
 }

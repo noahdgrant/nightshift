@@ -56,6 +56,8 @@ pub struct Fakes {
     /// The units the forge lists, all with `labels`. With more than one, `labels_follow_edits`
     /// should be off, for the fake cannot tell whose labels an edit changed.
     pub units: &'static [u64],
+    /// Whether unit 6 is blocked by unit 5 until a change request is merged.
+    pub chain: bool,
     /// Whether the forge refuses to assign anyone.
     pub refuses_assignee: bool,
     /// Whether the forge refuses to add a comment to a unit.
@@ -171,6 +173,7 @@ impl Fakes {
             labels: r#"[{"name":"status:ready-for-agent"}]"#,
             labels_follow_edits: true,
             units: &[5],
+            chain: false,
             refuses_assignee: false,
             refuses_comment: false,
             builds: "thing.txt",
@@ -233,7 +236,7 @@ pub fn tools(repo: &Repo, fakes: &Fakes) -> String {
             r#"echo "$@" >> "{bin}/gh.log"
 labels() {{
   l='{initial}'
-  [ "{follow}" = yes ] && case "$(grep 'issue edit' "{bin}/gh.log" | grep -v assignee | tail -1)" in
+  [ "{follow}" = yes ] && case "$(grep "issue edit $1 " "{bin}/gh.log" | grep -v assignee | tail -1)" in
   *"--add-label status:in-progress"*) l='{progress}';;
   *"--add-label status:waiting-for-human"*) l='{human}';;
   *"--add-label status:stuck"*) l='{stuck}';;
@@ -244,12 +247,13 @@ labels() {{
 [ -x "{bin}/on-$1-$2" ] && "{bin}/on-$1-$2"
 [ -e "{bin}/fails-$1-$2" ] && {{ echo "the forge is down" >&2; exit 1; }}
 case "$1 $2" in "pr create"|"pr edit") prev=; for a in "$@"; do [ "$prev" = --title ] && printf %s "$a" > "{bin}/pr-title"; prev=$a; done;; esac
+case "$*" in *issues/6/dependencies/blocked_by*) [ "{chain}" = yes ] && {{ if [ -e "{bin}/merged" ]; then echo '[[]]'; else echo '[[{{"number":5,"state":"open"}}]]'; fi; exit 0; }};; esac
 case "$*" in *dependencies/blocked_by*) {blocked_by};; */comments*) echo '{comments}'; exit 0;; esac
 case "$1 $2" in
 "issue comment") [ "{refuses_comment}" = yes ] && {{ echo "cannot comment" >&2; exit 1; }};;
 "issue edit"|"pr edit") case "$*" in *--add-assignee*) [ "{refuses}" = yes ] && {{ echo "cannot assign" >&2; exit 1; }};; esac;;
-"api repos/{{owner}}/{{repo}}/issues/"*) labels; echo '{{"number":'"${{2##*/}}"',"title":"Add a thing","body":"Make the thing.","labels":'"$l"',"author_association":"OWNER"}}';;
-"api --paginate") labels; echo '[[{listed}]]';;
+"api repos/{{owner}}/{{repo}}/issues/"*) labels "${{2##*/}}"; echo '{{"number":'"${{2##*/}}"',"title":"Add a thing","body":"Make the thing.","labels":'"$l"',"author_association":"OWNER"}}';;
+"api --paginate") {label_calls} echo '[[{listed}]]';;
 "pr list") merged_at=null; if [ -e "{bin}/merged" ]; then state=MERGED; merged_at='"2026-11-06T12:00:00Z"'; elif [ -e "{bin}/closed" ]; then state=CLOSED; else state=OPEN; fi
   branch=ns/5; prev=; for a in "$@"; do [ "$prev" = --head ] && branch=$a; prev=$a; done
   head=$(cat "{bin}/pr-head" 2>/dev/null || git rev-parse "refs/heads/$branch" 2>/dev/null)
@@ -272,10 +276,17 @@ esac"#,
                 .units
                 .iter()
                 .map(|n| format!(
-                    r#"{{"number":{n},"title":"Add a thing","body":"Make the thing.","labels":'"$l"',"author_association":"OWNER"}}"#
+                    r#"{{"number":{n},"title":"Add a thing","body":"Make the thing.","labels":'"$l{n}"',"author_association":"OWNER"}}"#
                 ))
                 .collect::<Vec<_>>()
                 .join(","),
+            label_calls = fakes
+                .units
+                .iter()
+                .map(|n| format!("labels {n}; l{n}=$l;"))
+                .collect::<Vec<_>>()
+                .join(" "),
+            chain = if fakes.chain { "yes" } else { "no" },
             refuses_comment = if fakes.refuses_comment { "yes" } else { "no" },
             refuses = if fakes.refuses_assignee { "yes" } else { "no" },
             follow = if fakes.labels_follow_edits {
@@ -386,7 +397,7 @@ case "$p" in
 *"The checks failed:"*) touch "{bin}/fixed"; echo fixed it;;
 *"left uncommitted changes"*) {when_told}echo committed when told;;
 *"commits on the branch"*|*"Squash them into one commit"*) {squash}echo squashed when told;;
-*) if [ -e "{bin}/gate" ]; then log="$(cat "{bin}/gate")"; i=0; while [ $i -lt 600 ] && ! grep -q '"heartbeat"' "$log" 2>/dev/null; do i=$((i+1)); sleep 0.05; done; fi; [ -x "{bin}/on-build" ] && "{bin}/on-build"; {limited}{drop}printf %s "$p" > "{bin}/build.prompt"; mkdir -p "$(dirname '{builds}')"; printf %s '{content}' > '{builds}'; {run_checks}{commit}{built};;
+*) if [ -e "{bin}/gate" ]; then log="$(cat "{bin}/gate")"; i=0; while [ $i -lt 600 ] && ! grep -q '"heartbeat"' "$log" 2>/dev/null; do i=$((i+1)); sleep 0.05; done; fi; [ -x "{bin}/on-build" ] && "{bin}/on-build"; {limited}{drop}printf %s "$p" > "{bin}/build.prompt"; b=$(printf %s '{builds}' | sed "s/UNIT/$(basename "$PWD")/"); mkdir -p "$(dirname "$b")"; printf %s '{content}' > "$b"; {run_checks}{commit}{built};;
 esac
 exit {exit}"#,
             bin = bin.display(),
@@ -7375,4 +7386,127 @@ fn a_finding_fixed_in_the_repository_goes_back_to_build_with_no_summary_fix() {
     let review = move_out_of(&events(out), "review");
     assert_eq!(review["to"], "build", "{review}");
     assert_eq!(prompts_of(&repo, "summary"), 0);
+}
+
+/// Runs `ns unit approve` with `args` in `repo`.
+pub fn approve(repo: &Repo, args: &[&str]) {
+    let mut all = vec!["unit", "approve"];
+    all.extend(args);
+    run_args(repo, "/usr/bin:/bin", &all).success();
+}
+
+/// The merges an approval allowed, as the run log keeps them.
+pub fn approved_merges(repo: &Repo) -> Vec<serde_json::Value> {
+    run_log_all(repo)
+        .into_iter()
+        .filter(|e| e["attention"] == "merge_approved")
+        .collect()
+}
+
+#[test]
+fn an_approved_change_request_that_needs_a_person_is_merged_with_merge_and_logged() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    approve(&repo, &["5", "--note", "5 is good"]);
+    run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"]).success();
+    let log = gh_log(&repo);
+    assert!(log.contains("pr merge"), "{log}");
+    assert!(!log.contains("needs-human-merge"), "{log}");
+    let merges = approved_merges(&repo);
+    assert_eq!(merges.len(), 1, "{merges:?}");
+    assert_eq!(merges[0]["unit"], "5");
+    assert_eq!(merges[0]["approval"], "unit");
+    assert_eq!(merges[0]["note"], "5 is good");
+    assert_eq!(run_log_moves(&repo).last().unwrap()["to"], "done");
+}
+
+#[test]
+fn a_change_request_that_needs_a_person_without_an_approval_waits_with_merge() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"]).success();
+    let log = gh_log(&repo);
+    assert!(!log.contains("pr merge"), "{log}");
+    assert!(log.contains("needs-human-merge"), "{log}");
+    assert!(approved_merges(&repo).is_empty());
+}
+
+#[test]
+fn an_approval_changes_nothing_without_merge() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    approve(&repo, &["5"]);
+    let out = run_with(&repo, &tools(&repo, &Fakes::passing()), &[])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert!(!gh_log(&repo).contains("pr merge"));
+    assert_eq!(moves(out).last().unwrap(), "waiting merge");
+    assert!(approved_merges(&repo).is_empty());
+}
+
+#[test]
+fn a_change_request_failing_its_checks_is_not_merged_whatever_the_approval() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    approve(&repo, &["--all", "--until", "23:59"]);
+    let fakes = Fakes {
+        ci: Ci::Cancelled,
+        ..Fakes::passing()
+    };
+    run_with(&repo, &tools(&repo, &fakes), &["--merge"]).failure();
+    assert!(!gh_log(&repo).contains("pr merge"));
+    assert!(approved_merges(&repo).is_empty());
+}
+
+#[test]
+fn a_unit_approval_is_used_up_by_its_merge() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    approve(&repo, &["5"]);
+    run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"]).success();
+    let approvals = std::fs::read_to_string(repo.path.join(".git/ns/approvals.json")).unwrap();
+    assert!(!approvals.contains("\"5\""), "{approvals}");
+}
+
+#[test]
+fn an_all_units_approval_stays_after_a_merge_it_allowed() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    approve(&repo, &["--all", "--until", "23:59"]);
+    run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"]).success();
+    let merges = approved_merges(&repo);
+    assert_eq!(merges.len(), 1, "{merges:?}");
+    assert_eq!(merges[0]["approval"], "all");
+    let approvals = std::fs::read_to_string(repo.path.join(".git/ns/approvals.json")).unwrap();
+    assert!(approvals.contains("\"all\""), "{approvals}");
+}
+
+#[test]
+fn a_waiting_unit_whose_change_request_is_approved_later_merges_on_its_next_run_with_merge() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    let path = tools(&repo, &Fakes::passing());
+    run_with(&repo, &path, &["--merge"]).success();
+    let again = run_with(&repo, &path, &["--merge"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(moves(again).last().unwrap(), "waiting merge");
+    assert!(!gh_log(&repo).contains("pr merge"));
+    approve(&repo, &["5"]);
+    // Without `--merge` the approval still changes nothing.
+    let without = run_with(&repo, &path, &[])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(moves(without).last().unwrap(), "waiting merge");
+    assert!(!gh_log(&repo).contains("pr merge"));
+    run_with(&repo, &path, &["--merge"]).success();
+    assert!(gh_log(&repo).contains("pr merge"));
+    assert_eq!(approved_merges(&repo).len(), 1);
+    assert_eq!(run_log_moves(&repo).last().unwrap()["to"], "done");
 }

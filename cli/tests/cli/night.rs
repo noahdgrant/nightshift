@@ -6,8 +6,9 @@ use std::process::Child;
 
 use serde_json::{json, Value};
 
+use crate::auto::{auto, events};
 use crate::common::Repo;
-use crate::run::{lines, manifest_set, tools, Fakes};
+use crate::run::{approve, approved_merges, gh_log, lines, manifest_set, tools, Fakes};
 use crate::session::{ns, ns_out, offer_run};
 
 /// The fakes of a night of units 5 and 6, which stay ready however `ns` labels them.
@@ -414,4 +415,102 @@ fn a_night_of_two_units_waits_out_a_usage_limit_and_ends_on_an_offer_no_one_clai
         summary.contains("#6: its offer 6-build-1 was never claimed"),
         "{summary}"
     );
+}
+
+/// A night of units 5 and 6, which 6 waits for, where only 5's change request needs a person.
+fn chained_units() -> Fakes {
+    Fakes {
+        units: &[5, 6],
+        chain: true,
+        builds: "thing-UNIT.txt",
+        ..Fakes::passing()
+    }
+}
+
+#[test]
+fn a_night_with_merge_merges_an_approved_change_request_and_runs_the_unit_it_blocked() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = [\"thing-5.txt\"]\n");
+    approve(&repo, &["5", "--note", "5 is good"]);
+    let out = auto(&repo, &chained_units(), &["--merge"]).success();
+    let ended: Vec<_> = events(&out)
+        .into_iter()
+        .filter(|l| l.get("ok").is_some())
+        .map(|l| (l["unit"].as_u64().unwrap(), l["ok"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(ended, [(5, true), (6, true)]);
+    let merges = approved_merges(&repo);
+    assert_eq!(merges.len(), 1, "{merges:?}");
+    assert_eq!(
+        (merges[0]["unit"].as_str(), merges[0]["note"].as_str()),
+        (Some("5"), Some("5 is good"))
+    );
+    let summary = night_summary(&repo);
+    assert!(
+        summary.contains(
+            "## Merged with an approval\n\n- #5: a person's approval (unit) allowed the merge: 5 is good\n"
+        ),
+        "{summary}"
+    );
+}
+
+#[test]
+fn a_unit_approval_is_used_up_so_a_second_held_change_request_waits() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = [\"thing-*.txt\"]\n");
+    approve(&repo, &["5"]);
+    let out = auto(&repo, &chained_units(), &["--merge"]).success();
+    let ran: Vec<u64> = events(&out)
+        .into_iter()
+        .filter(|l| l.get("ok").is_some())
+        .map(|l| l["unit"].as_u64().unwrap())
+        .collect();
+    assert_eq!(ran, [5, 6]);
+    assert_eq!(gh_log(&repo).matches("pr merge").count(), 1);
+    assert_eq!(approved_merges(&repo).len(), 1);
+    let summary = night_summary(&repo);
+    assert!(
+        summary.contains("## Waiting for a human\n\n- #6: a person merges it"),
+        "{summary}"
+    );
+}
+
+#[test]
+fn a_night_without_the_approval_leaves_the_change_request_waiting_and_never_starts_the_next_unit() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = [\"thing-5.txt\"]\n");
+    let out = auto(&repo, &chained_units(), &["--merge"]).success();
+    let ran: Vec<u64> = events(&out)
+        .into_iter()
+        .filter(|l| l.get("ok").is_some())
+        .map(|l| l["unit"].as_u64().unwrap())
+        .collect();
+    assert_eq!(ran, [5]);
+    assert!(!gh_log(&repo).contains("pr merge"));
+    let summary = night_summary(&repo);
+    assert!(
+        summary.contains("## Waiting for a human\n\n- #5: a person merges it"),
+        "{summary}"
+    );
+    assert!(!summary.contains("Merged with an approval"), "{summary}");
+}
+
+#[test]
+fn the_next_night_with_merge_merges_a_waiting_unit_approved_since_and_runs_what_it_blocked() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = [\"thing-5.txt\"]\n");
+    auto(&repo, &chained_units(), &["--merge"]).success();
+    assert!(!gh_log(&repo).contains("pr merge"));
+    approve(&repo, &["5"]);
+    // Without `--merge` the night leaves it be.
+    auto(&repo, &chained_units(), &[]).success();
+    assert!(!gh_log(&repo).contains("pr merge"));
+    let out = auto(&repo, &chained_units(), &["--merge"]).success();
+    let ran: Vec<u64> = events(&out)
+        .into_iter()
+        .filter(|l| l.get("ok").is_some())
+        .map(|l| l["unit"].as_u64().unwrap())
+        .collect();
+    assert_eq!(ran, [5, 6]);
+    assert_eq!(approved_merges(&repo).len(), 1);
 }

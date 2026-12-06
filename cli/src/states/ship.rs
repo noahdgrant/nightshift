@@ -6,6 +6,7 @@ use serde_json::json;
 
 use super::rounds::Rounds;
 use super::{Context, Done, Facts};
+use crate::approvals::{Approval, Approvals, FileApprovals};
 use crate::artifact;
 use crate::checks;
 use crate::forge::{ChangeRequest, ChangeState, Checks, Rerun, DISCLOSURE};
@@ -63,8 +64,12 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let root = ctx.vcs.root_find(&ctx.from)?;
     // Whether a person must merge the unit, as far as the branch before any rebase says.
     let mut human = hold_find(ctx, &root, &dir)?;
-    // Held from before the rebase until this function returns, whichever way it does.
-    let _lock = if ctx.ship.queue && ctx.ship.merge && human.is_none() {
+    // A person's approval of a merge that waits for a person, looked up once so the lock below and
+    // the merge agree on it.
+    let mut approval = approval_for(ctx, &root, &human);
+    // Held from before the rebase until this function returns, whichever way it does. An approved
+    // merge is one `ns` makes, so it goes in line too.
+    let _lock = if ctx.ship.queue && ctx.ship.merge && (human.is_none() || approval.is_some()) {
         Some(lock::lock_wait(
             &ctx.vcs.state_dir_find(&root)?,
             MERGE_LOCK,
@@ -94,8 +99,9 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         // now be inside one: decide again on the tree that is to be merged.
         if human.is_none() {
             human = hold_find(ctx, &root, &dir)?;
+            approval = approval_for(ctx, &root, &human);
         }
-        if let Some(why) = &human {
+        if let (Some(why), None) = (&human, &approval) {
             ctx.forge
                 .change_request_label_add(&dir, number, labels::NEEDS_HUMAN_MERGE)?;
             let event = json!({
@@ -122,8 +128,51 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         }
         let head = ctx.vcs.workspace_head_find(&dir)?;
         ctx.forge.change_request_merge(&dir, number, &head)?;
+        if let Some(approval) = &approval {
+            approved_merge_note(ctx, &root, &id, &branch, approval)?;
+        }
         return Ok(Outcome::Pass.into());
     }
+}
+
+/// The approval that covers the unit when its change request waits for a person (`human`) and the
+/// run merges. One that cannot be read is said on stderr and is none: the change request waits.
+fn approval_for(ctx: &Context, root: &Path, human: &Option<String>) -> Option<Approval> {
+    if human.is_none() {
+        return None;
+    }
+    approval_find(ctx, root).unwrap_or_else(|e| {
+        eprintln!("ns: cannot read the approvals, so the change request waits for a person: {e:#}");
+        None
+    })
+}
+
+/// The approval that covers the unit now, whether or not its change request waits for a person.
+pub fn approval_find(ctx: &Context, root: &Path) -> Result<Option<Approval>> {
+    FileApprovals::open(ctx.vcs.as_ref(), root)?.approval_find(ctx.unit, ctx.os.time_now())
+}
+
+/// Writes the merge `approval` allowed to the run log as the `attention` entry the supervisor hook
+/// writes, and uses the approval up. A failure to log is said and not raised: the change request
+/// is already merged, and running `ship` again would only look at it.
+fn approved_merge_note(
+    ctx: &Context,
+    root: &Path,
+    id: &str,
+    branch: &str,
+    approval: &Approval,
+) -> Result<()> {
+    let event = json!({
+        "attention": crate::supervise::MERGE_APPROVED,
+        "unit": id,
+        "change_request": branch,
+        "approval": approval.covers.name(),
+        "note": approval.note,
+    });
+    if let Err(e) = RunLog::open(ctx.vcs.as_ref(), root).and_then(|log| log.append(&event)) {
+        eprintln!("ns: cannot log the merge an approval allowed: {e:#}");
+    }
+    FileApprovals::open(ctx.vcs.as_ref(), root)?.approval_use(ctx.unit, approval)
 }
 
 /// `ship`'s end when the change request at `url` is left for a person to merge.

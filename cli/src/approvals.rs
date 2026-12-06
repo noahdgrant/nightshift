@@ -66,6 +66,15 @@ pub trait Approvals {
 
     /// The approval that covers `unit` at `now`: its own, else the all-units one while it holds.
     fn approval_find(&self, unit: u64, now: DateTime<Local>) -> Result<Option<Approval>>;
+
+    /// Uses `approval`, which covered a merge of `unit`'s change request: a unit's own is used up,
+    /// and an all-units one stays until its time.
+    fn approval_use(&self, unit: u64, approval: &Approval) -> Result<()> {
+        match approval.covers {
+            Covers::Unit => self.approval_unit_revoke(unit),
+            Covers::All => Ok(()),
+        }
+    }
 }
 
 /// No approvals: for a session outside a repository, which has none to read.
@@ -223,6 +232,25 @@ pub mod tests {
         s.approval_unit_add(7, Some("mine")).unwrap();
         let found = s.approval_find(7, at(1, 23)).unwrap().unwrap();
         assert_eq!(found.covers, Covers::Unit);
+    }
+
+    #[test]
+    fn a_unit_approval_covers_one_merge_and_an_all_approval_covers_every_merge_until_its_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = store(tmp.path());
+        s.approval_unit_add(7, None).unwrap();
+        s.approval_all_add(at(2, 6), None).unwrap();
+        let own = s.approval_find(7, at(1, 9)).unwrap().unwrap();
+        assert_eq!(own.covers, Covers::Unit);
+        s.approval_use(7, &own).unwrap();
+        // Used up, so unit 7 is left with the all-units approval, which two merges leave alone.
+        let all = s.approval_find(7, at(1, 9)).unwrap().unwrap();
+        assert_eq!(all.covers, Covers::All);
+        s.approval_use(7, &all).unwrap();
+        s.approval_use(8, &all).unwrap();
+        assert!(s.approval_find(7, at(1, 23)).unwrap().is_some());
+        assert!(s.approval_find(8, at(1, 23)).unwrap().is_some());
+        assert_eq!(s.approval_find(7, at(2, 6)).unwrap(), None);
     }
 
     #[test]
