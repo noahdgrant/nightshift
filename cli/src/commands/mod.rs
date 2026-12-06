@@ -115,6 +115,8 @@ pub enum Session {
     Start(session::StartArgs),
     /// End a claimed offer with the session's final reply, read on stdin.
     End(session::EndArgs),
+    /// Stop a claimed offer whose session will not finish: give it up, or report a usage limit.
+    Stop(session::StopArgs),
 }
 
 #[derive(Subcommand)]
@@ -229,6 +231,7 @@ pub fn run(command: Command) -> Result<()> {
             Session::Show(args) => session::show(args),
             Session::Start(args) => session::start(args),
             Session::End(args) => session::end(args),
+            Session::Stop(args) => session::stop(args),
         },
         Command::Workspace(verb) => match verb {
             Workspace::New(args) => workspace::new(args),

@@ -29,7 +29,7 @@ Printed when a run begins at a state, when it resumes there, and when it finishe
 
 ### `ns unit run: offer`
 
-Printed under `--supervised` when a state needs a session: `ns` starts none, and the run waits, for ever, until a supervisor claims the offer with `ns session start` and ends it with `ns session end`. No `session start`, `session end` or `heartbeat` is printed for it. Also written to the run log.
+Printed under `--supervised` when a state needs a session: `ns` starts none, and the run waits until a supervisor claims the offer with `ns session start` and ends it with `ns session end`. An offer no one claims is waited for for ever; a claimed one that does not end within `--harness-timeout-seconds` is a session that timed out, as a headless one is. After `ns session stop --usage-limit` the same offer is printed again once the limit resets. No `session start`, `session end` or `heartbeat` is printed for it. Also written to the run log.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -307,7 +307,7 @@ A supervised run offered a session. No `[notify]` command is run for it.
 
 ## `ns session list` and `ns session show`
 
-`ns session list` prints one line for each offer of the repository that has not ended, claimed or not, ordered by id, then exits 0. `ns session show <id>` prints the one line of that offer, and exits 1 with nothing printed when there is none. Neither changes anything.
+`ns session list` prints one line for each offer of the repository that a supervisor can still claim or end, claimed or not, ordered by id, then exits 0. `ns session show <id>` prints the one line of that offer, and exits 1 with nothing printed when there is none. Neither changes anything.
 
 ### `ns session list: offer`
 

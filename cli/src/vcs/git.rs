@@ -236,6 +236,42 @@ impl Vcs for Git {
         tree
     }
 
+    fn workspace_save(&self, path: &Path) -> Result<String> {
+        let head = run(path, &["rev-parse", "HEAD"])?;
+        Ok(format!("{head} {}", self.workspace_snapshot(path)?))
+    }
+
+    fn workspace_restore(&self, path: &Path, saved: &str) -> Result<bool> {
+        if self.workspace_save(path)? == saved {
+            return Ok(false);
+        }
+        let (head, tree) = saved
+            .split_once(' ')
+            .with_context(|| format!("{saved:?} is not a saved workspace"))?;
+        run(path, &["reset", "-q", head])?;
+        // A scratch index that holds the saved files, so the workspace's own is left on `head`.
+        let git_dir = run(path, &["rev-parse", "--absolute-git-dir"])?;
+        let index = Path::new(&git_dir).join("ns-restore-index");
+        let _ = std::fs::remove_file(&index);
+        let restored = (|| {
+            run_with(path, &["read-tree", tree], &index)?;
+            run_with(path, &["checkout-index", "--all", "--force"], &index)?;
+            let added = run_with(
+                path,
+                &["ls-files", "-z", "--others", "--exclude-standard"],
+                &index,
+            )?;
+            for name in added.split('\0').filter(|name| !name.is_empty()) {
+                let file = path.join(name);
+                std::fs::remove_file(&file)
+                    .with_context(|| format!("cannot remove {}", file.display()))?;
+            }
+            Ok(())
+        })();
+        let _ = std::fs::remove_file(&index);
+        restored.map(|()| true)
+    }
+
     fn workspace_files_list(&self, path: &Path) -> Result<Vec<String>> {
         let names = run(path, &["ls-files", "-z"])?;
         Ok(names
@@ -632,6 +668,42 @@ mod tests {
             .workspace_create(&root, &ws, "ns/1", None)
             .unwrap();
         (tmp, root, ws)
+    }
+
+    #[test]
+    fn a_restore_puts_back_files_commits_and_untracked_files_and_leaves_ignored_ones() {
+        let (_tmp, _root, ws) = repo_with_workspace();
+        let git_ = Git::new();
+        std::fs::write(ws.join("kept.txt"), "kept\n").unwrap();
+        std::fs::create_dir_all(ws.join(".ns/1")).unwrap();
+        let exclude = run(&ws, &["rev-parse", "--git-path", "info/exclude"]).unwrap();
+        let exclude = ws.join(exclude);
+        std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+        std::fs::write(&exclude, ".ns/\n").unwrap();
+        let saved = git_.workspace_save(&ws).unwrap();
+        assert!(!git_.workspace_restore(&ws, &saved).unwrap());
+
+        std::fs::write(ws.join("a.txt"), "changed\n").unwrap();
+        std::fs::remove_file(ws.join("kept.txt")).unwrap();
+        std::fs::create_dir(ws.join("new")).unwrap();
+        std::fs::write(ws.join("new/added.txt"), "added\n").unwrap();
+        std::fs::write(ws.join(".ns/1/evidence.md"), "evidence\n").unwrap();
+        commit_file(&ws, "b.txt", "b\n");
+
+        assert!(git_.workspace_restore(&ws, &saved).unwrap());
+        assert_eq!(git_.workspace_save(&ws).unwrap(), saved);
+        assert_eq!(std::fs::read_to_string(ws.join("a.txt")).unwrap(), "a\n");
+        assert_eq!(
+            std::fs::read_to_string(ws.join("kept.txt")).unwrap(),
+            "kept\n"
+        );
+        assert!(!ws.join("new/added.txt").exists());
+        assert!(!ws.join("b.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(ws.join(".ns/1/evidence.md")).unwrap(),
+            "evidence\n"
+        );
+        assert_eq!(run(&ws, &["status", "--porcelain"]).unwrap(), "?? kept.txt");
     }
 
     #[test]

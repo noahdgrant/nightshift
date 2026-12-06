@@ -42,6 +42,15 @@ pub trait Vcs {
     /// exactly when nothing changed between them.
     fn workspace_snapshot(&self, path: &Path) -> Result<String>;
 
+    /// Saves the workspace at `path` as it is: its commit, and the contents of its tracked files
+    /// and of its untracked files that are not ignored. [`Vcs::workspace_restore`] puts it back.
+    fn workspace_save(&self, path: &Path) -> Result<String>;
+
+    /// Puts the workspace at `path` back as [`Vcs::workspace_save`] saved it in `saved`, when it
+    /// changed since, and returns whether it had. Files added since that are not ignored are
+    /// removed, and ignored files are left as they are.
+    fn workspace_restore(&self, path: &Path, saved: &str) -> Result<bool>;
+
     /// A directory shared by all of the repository's workspaces where `ns` keeps what it
     /// remembers.
     fn state_dir_find(&self, root: &Path) -> Result<PathBuf>;

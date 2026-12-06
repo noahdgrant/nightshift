@@ -466,6 +466,8 @@ mod tests {
             model: None,
             timeout: Duration::from_secs(1),
             resume: None,
+            needs: crate::harness::Needs::Anything,
+            keeps_workspace: false,
             events: None,
         };
         let reply = session_run(&ctx, State::Build, &task).unwrap();
