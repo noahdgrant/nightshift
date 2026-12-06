@@ -129,6 +129,15 @@ pub fn usage(raw: &str) -> Usage {
     Usage { model, tokens }
 }
 
+/// Whether `raw` is a session `ns` can read: one JSON event a line, each with a `type`, as both
+/// the stream of a headless session and the file Claude Code saves a session in are.
+pub fn readable(raw: &str) -> bool {
+    let mut lines = raw.lines().filter(|l| !l.trim().is_empty()).peekable();
+    lines.peek().is_some()
+        && lines
+            .all(|l| serde_json::from_str::<Value>(l).is_ok_and(|event| event["type"].is_string()))
+}
+
 /// The name of the last tool the assistant calls in one line of the stream, `None` for a line
 /// that calls none or is not an event.
 pub fn tool_name(line: &[u8]) -> Option<String> {
@@ -408,6 +417,26 @@ mod tests {
     fn thinking_and_blank_text_leave_no_line() {
         let raw = r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"hm"},{"type":"text","text":"  "}]}}"#;
         assert_eq!(render(raw), "");
+    }
+
+    #[test]
+    fn a_session_of_json_events_is_readable_and_anything_else_is_not() {
+        assert!(readable(SESSION));
+        let saved = r#"{"type":"user","isSidechain":true,"message":{"role":"user","content":"Run it."}}
+
+{"type":"assistant","message":{"id":"a","model":"m","content":[]}}
+"#;
+        assert!(readable(saved));
+        for unreadable in [
+            "",
+            "\n\n",
+            "plain text\n",
+            "{\"type\":\"user\"}\nnot json\n",
+            "{\"message\":{}}\n",
+            "[1,2]\n",
+        ] {
+            assert!(!readable(unreadable), "{unreadable:?}");
+        }
     }
 
     #[test]

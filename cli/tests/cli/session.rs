@@ -20,10 +20,64 @@ fn ns(repo: &Repo, path: &str, args: &[&str]) -> Command {
         .env("GIT_AUTHOR_EMAIL", "t@example.com")
         .env("GIT_COMMITTER_NAME", "t")
         .env("GIT_COMMITTER_EMAIL", "t@example.com")
+        // Where the fake supervisor saves its sessions, and never the person's own.
+        .env("CLAUDE_CONFIG_DIR", claude_config(repo))
         .current_dir(&repo.path)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     cmd
+}
+
+fn claude_config(repo: &Repo) -> PathBuf {
+    repo.path.parent().unwrap().join("claude")
+}
+
+/// What the fake supervisor saves of a session it runs.
+#[derive(Clone, Copy)]
+enum Saves {
+    /// A Claude Code subagent's transcript, holding the token `ns session start` printed.
+    Transcript,
+    /// Nothing, as a harness `ns` cannot read.
+    Nothing,
+}
+
+/// The tokens each saved session records, and the model.
+const SAVED_MODEL: &str = "claude-sub-5-5";
+const SAVED_TOKENS: [u64; 4] = [11, 22, 33, 44];
+
+/// Saves, as Claude Code saves a subagent's session, a transcript of the offer `id` holding
+/// `token`, at `name` under the parent session's folder, and returns its path.
+fn transcript_save(repo: &Repo, id: &str, token: &str, name: &str) -> PathBuf {
+    let [i, o, r, w] = SAVED_TOKENS;
+    let lines = [
+        json!({"type": "user", "isSidechain": true, "message": {"role": "user", "content": format!("Run the offer {id}.")}}),
+        json!({"type": "assistant", "isSidechain": true, "message": {
+            "id": "m1", "model": SAVED_MODEL, "role": "assistant",
+            "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": format!("ns session start {id}")}}],
+            "usage": {"input_tokens": i - 1, "output_tokens": o - 2, "cache_read_input_tokens": r - 3, "cache_creation_input_tokens": w - 4}}}),
+        json!({"type": "user", "isSidechain": true, "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": format!("# Session {id}\n\ntoken: {token}")}]}}),
+        json!({"type": "assistant", "isSidechain": true, "message": {
+            "id": "m2", "model": SAVED_MODEL, "role": "assistant",
+            "content": [{"type": "text", "text": format!("Ran {id}.")}],
+            "usage": {"input_tokens": 1, "output_tokens": 2, "cache_read_input_tokens": 3, "cache_creation_input_tokens": 4}}}),
+    ];
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let path = claude_config(repo)
+        .join("projects/-repo/supervisor/subagents")
+        .join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+/// The token `ns session start` printed in `brief`.
+fn token_of(brief: &str) -> String {
+    let at = brief.find("ns-session-").expect(brief);
+    brief[at..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect()
 }
 
 /// Starts `ns unit run 5 --supervised` with `extra` arguments in the background.
@@ -55,9 +109,14 @@ fn ns_with_input(repo: &Repo, path: &str, args: &[&str], input: &[u8]) -> std::p
 }
 
 /// What a supervisor's subagent does with the offer `id`: it starts the offer, hands what that
-/// printed to the fake `claude` in the workspace, and ends the offer with its reply, naming
-/// `model` when there is one.
+/// printed to the fake `claude` in the workspace, saves its transcript, and ends the offer with
+/// its reply, naming `model` when there is one.
 fn offer_run(repo: &Repo, path: &str, id: &str, model: Option<&str>) {
+    offer_run_saving(repo, path, id, model, Saves::Transcript);
+}
+
+/// As `offer_run`, saving what `saves` says.
+fn offer_run_saving(repo: &Repo, path: &str, id: &str, model: Option<&str>, saves: Saves) {
     let started = ns_with_input(repo, path, &["session", "start", id], b"");
     assert!(started.status.success(), "{started:?}");
     let brief = String::from_utf8(started.stdout).unwrap();
@@ -84,6 +143,9 @@ fn offer_run(repo: &Repo, path: &str, id: &str, model: Option<&str>) {
         .write_all(brief.as_bytes())
         .unwrap();
     let reply = claude.wait_with_output().unwrap().stdout;
+    if let Saves::Transcript = saves {
+        transcript_save(repo, id, &token_of(&brief), &format!("agent-{id}.jsonl"));
+    }
     let mut args = vec!["session", "end", id];
     if let Some(model) = model {
         args.extend(["--model", model]);
@@ -95,21 +157,22 @@ fn offer_run(repo: &Repo, path: &str, id: &str, model: Option<&str>) {
 /// Reads the run's lines until it exits, running each offer it makes and ending it with the
 /// model `sub-model`, and returns every line and whether it succeeded.
 pub fn supervise(repo: &Repo, path: &str, run: Child) -> (Vec<Value>, bool) {
-    supervise_ending(repo, path, run, Some("sub-model"))
+    supervise_ending(repo, path, run, Some("sub-model"), Saves::Transcript)
 }
 
-/// As `supervise`, ending each offer with `model`.
+/// As `supervise`, ending each offer with `model` and saving what `saves` says.
 fn supervise_ending(
     repo: &Repo,
     path: &str,
     mut run: Child,
     model: Option<&str>,
+    saves: Saves,
 ) -> (Vec<Value>, bool) {
     let mut seen = Vec::new();
     for line in BufReader::new(run.stdout.take().unwrap()).lines() {
         let line: Value = serde_json::from_str(&line.unwrap()).unwrap();
         if let Some(id) = line["offer"].as_str() {
-            offer_run(repo, path, id, model);
+            offer_run_saving(repo, path, id, model, saves);
         }
         seen.push(line);
     }
@@ -177,6 +240,68 @@ fn a_supervised_unit_runs_to_done_through_offers_and_starts_no_harness() {
             .all(|e| !e.file_name().to_string_lossy().ends_with(".json")),
         "{left:?}"
     );
+    transcripts_kept_check(&repo, &path, &seen, 6, 0);
+}
+
+/// Checks that `known` sessions of unit 5 kept the transcript the fake supervisor saved, and
+/// `unknown` were kept without one: `ns unit log` shows the first build's, the `session end` line
+/// and the grade of each carry its tokens and model, and `ns unit show` totals the tokens.
+fn transcripts_kept_check(repo: &Repo, path: &str, seen: &[Value], known: u64, unknown: u64) {
+    let log = run_args(
+        repo,
+        path,
+        &["unit", "log", "5", "--state", "build", "--last"],
+    )
+    .success();
+    let shown = String::from_utf8_lossy(&log.get_output().stdout).into_owned();
+    assert!(
+        shown.starts_with(&format!(
+            "== build 1 ({SAVED_MODEL}) ==\n> Bash: ns session start 5-build-1\n"
+        )),
+        "{shown}"
+    );
+    assert!(shown.ends_with("Ran 5-build-1.\n\n"), "{shown}");
+    let [input, output, cache_read, cache_write] = SAVED_TOKENS;
+    let tokens = json!({"input": input, "output": output, "cache_read": cache_read, "cache_write": cache_write});
+    let ends: Vec<_> = seen
+        .iter()
+        .filter(|l| l["session"] == "end" && l["model"] == SAVED_MODEL)
+        .collect();
+    assert_eq!(ends.len() as u64, known, "{seen:?}");
+    for end in ends {
+        assert_eq!(end["tokens"], tokens, "{end}");
+    }
+    let graded = grades(repo)[0]["sessions"].as_array().unwrap().clone();
+    assert_eq!(graded.len() as u64, known + unknown, "{graded:?}");
+    let (with, without): (Vec<_>, Vec<_>) = graded.iter().partition(|s| !s["tokens"].is_null());
+    assert_eq!(with.len() as u64, known, "{graded:?}");
+    for session in with {
+        assert_eq!(session["model"], SAVED_MODEL, "{session}");
+        assert_eq!(session["tokens"], tokens, "{session}");
+    }
+    assert_eq!(without.len() as u64, unknown, "{graded:?}");
+    let show = run_args(repo, path, &["unit", "show", "5"]).success();
+    let shown: Value = serde_json::from_slice(&show.get_output().stdout).unwrap();
+    let mut total = shown["tokens"].clone();
+    total.as_object_mut().unwrap().remove("by_state");
+    assert_eq!(
+        total,
+        json!({
+            "known": known, "unknown": unknown,
+            "input": input * known, "output": output * known,
+            "cache_read": cache_read * known, "cache_write": cache_write * known,
+        })
+    );
+}
+
+#[test]
+fn a_session_whose_transcript_is_not_found_still_counts_with_the_model_it_was_ended_with() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = []\n");
+    let path = tools(&repo, &Fakes::passing());
+    let run = supervised_spawn(&repo, &path, &["--gates", "auto", "--merge"]);
+    let (seen, ok) = supervise_ending(&repo, &path, run, Some("sub-model"), Saves::Nothing);
+    assert!(ok, "{seen:?}");
     let log = run_args(&repo, &path, &["unit", "log", "5", "--state", "build"]).success();
     assert_eq!(
         String::from_utf8_lossy(&log.get_output().stdout),
@@ -215,7 +340,7 @@ fn a_session_ended_without_a_model_is_kept_with_none() {
         &path,
         &["--gates", "auto", "--merge", "--model", "fable"],
     );
-    let (seen, ok) = supervise_ending(&repo, &path, run, None);
+    let (seen, ok) = supervise_ending(&repo, &path, run, None, Saves::Nothing);
     assert!(ok, "{seen:?}");
     let log = run_args(&repo, &path, &["unit", "log", "5", "--state", "build"]).success();
     assert_eq!(
@@ -358,7 +483,10 @@ fn start_prints_the_workspace_the_rules_and_then_the_prompt() {
          session again with one that has it.\n\n\
          When you cannot finish, run `ns session stop 5-build-1 --give-up`. At a usage limit, run \
          `ns session stop 5-build-1 --usage-limit --resets <when it resets, in RFC 3339>`.\n\n\
-         ## Your prompt\n\n"
+         `ns session end` keeps this session's transcript, which it finds by this session's \
+         token: {token}\n\n\
+         ## Your prompt\n\n",
+        token = token_of(&brief),
     );
     assert!(brief.starts_with(&head), "{brief}");
     assert!(brief.contains("Add a thing"), "{brief}");
@@ -838,4 +966,108 @@ fn start_of_a_check_says_it_must_leave_the_workspace_as_it_found_it() {
                 found it: a change is put back, and the session fails.\n";
     assert!(brief.contains(line), "{brief}");
     run.kill();
+}
+
+#[test]
+fn an_end_whose_transcript_ns_cannot_read_is_refused_and_changes_nothing() {
+    let (repo, path, run) = at_verify(&Fakes::passing(), &[]);
+    let id = "5-verify-1";
+    let started = ns_out(&repo, &path, &["session", "start", id]);
+    assert!(started.status.success());
+    let token = token_of(&String::from_utf8(started.stdout).unwrap());
+    let garbled = claude_config(&repo).join("projects/-repo/supervisor/subagents/agent-x.jsonl");
+    std::fs::create_dir_all(garbled.parent().unwrap()).unwrap();
+    std::fs::write(&garbled, format!("garbled {token}\n")).unwrap();
+    let file = offers_dir(&repo).join(format!("{id}.json"));
+    let before = std::fs::read(&file).unwrap();
+    let out = ns_with_input(&repo, &path, &["session", "end", id], b"VERDICT: PASS\n");
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains(&format!(
+            "the session's transcript, {}, is in a format ns cannot read",
+            garbled.display()
+        )),
+        "{err}"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    std::fs::remove_file(&garbled).unwrap();
+    transcript_save(&repo, id, &token, "agent-y.jsonl");
+    let ended = ns_with_input(&repo, &path, &["session", "end", id], b"VERDICT: PASS\n");
+    assert!(ended.status.success(), "{ended:?}");
+    let (seen, ok) = run.rest(&repo, &path);
+    assert!(ok, "{seen:?}");
+    transcripts_kept_check(&repo, &path, &seen, 6, 0);
+}
+
+#[test]
+fn a_whole_unit_reaches_done_through_a_reply_turned_down_a_lease_run_out_and_a_usage_limit() {
+    // Long enough for the fake build to end in time on a slow machine.
+    let (repo, path, mut run) = at_verify(&Fakes::passing(), &["--harness-timeout-seconds", "5"]);
+    // The first verify has its reply turned down, then holds its lease until it runs out.
+    let id = "5-verify-1";
+    assert!(ns_out(&repo, &path, &["session", "start", id])
+        .status
+        .success());
+    let turned = ns_with_input(&repo, &path, &["session", "end", id], b"checked it\n");
+    assert_eq!(turned.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&turned.stderr).contains(TURNED_DOWN));
+    verify_went_wrong_check(&mut run);
+    // The second meets a usage limit, and is offered again under its own id once it resets.
+    let id = "5-verify-2";
+    assert!(ns_out(&repo, &path, &["session", "start", id])
+        .status
+        .success());
+    let args = [
+        "session",
+        "stop",
+        id,
+        "--usage-limit",
+        "--resets",
+        "2000-01-01T00:00:00Z",
+    ];
+    let limited = ns_out(&repo, &path, &args);
+    assert!(limited.status.success(), "{limited:?}");
+    assert_eq!(run.offer(), id);
+    offer_run(&repo, &path, id, Some("sub-model"));
+    let (seen, ok) = run.rest(&repo, &path);
+    assert!(ok, "{seen:?}");
+    assert_eq!(
+        seen.last().unwrap(),
+        &json!({"unit": 5, "from": "clean_up", "to": "done", "to_attempt": 1})
+    );
+    // Build, the second verify, three reviews and the retrospective kept what they saved; the
+    // verify that ran out of time is kept with nothing, and the one at the usage limit not at all.
+    transcripts_kept_check(&repo, &path, &seen, 6, 1);
+}
+
+#[test]
+fn unit_list_names_the_offer_a_unit_waits_on_and_whether_it_is_claimed() {
+    let repo = Repo::new();
+    let path = tools(&repo, &Fakes::passing());
+    let unit_of = |repo: &Repo| {
+        let out = ns_out(repo, &path, &["unit", "list"]);
+        assert!(out.status.success(), "{out:?}");
+        let listed: Value = serde_json::from_slice(&out.stdout).unwrap();
+        listed["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|u| u["unit"] == 5)
+            .cloned()
+            .unwrap()
+    };
+    assert!(unit_of(&repo).get("offer").is_none());
+    let id = offer_left(&repo, &path, "5");
+    assert_eq!(
+        unit_of(&repo)["offer"],
+        json!({"id": "5-build-1", "claimed": false})
+    );
+    assert!(ns_out(&repo, &path, &["session", "start", &id])
+        .status
+        .success());
+    assert_eq!(
+        unit_of(&repo)["offer"],
+        json!({"id": "5-build-1", "claimed": true})
+    );
 }

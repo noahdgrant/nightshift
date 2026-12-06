@@ -489,6 +489,10 @@ mod tests {
             "`refresh`",
             "Never push to an `ns/<unit>` branch",
             "Run units one at a time",
+            "--supervised",
+            "fresh subagent named after the offer",
+            "Never run an offer in your own session",
+            "`ns session stop <id> --usage-limit",
         ] {
             assert!(text.contains(needed), "{needed}");
         }

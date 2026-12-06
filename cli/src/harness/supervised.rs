@@ -6,10 +6,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
+use chrono::{DateTime, Local};
 
 use super::{
-    Decision, Harness, Hook, KeptModel, Message, Reply, ShellCommand, Task, TimedOut, Usage,
-    UsageLimit,
+    Decision, Events, Found, Harness, Hook, KeptModel, Kinds, Message, Reply, ShellCommand, Task,
+    TimedOut, Tokens, Usage, UsageLimit,
 };
 use crate::offers::{Offer, Offers, Status};
 use crate::os::Os;
@@ -45,38 +46,60 @@ impl Supervised {
         }
     }
 
-    /// Waits until the offer `id` ends and returns its session's reply. A session that failed is
-    /// a reply that did not succeed, as one `ns` started that failed. A session claimed for longer
-    /// than `timeout` is counted as timed out, as one `ns` started would be; one no one claims is
-    /// waited for for ever. The offer is removed once read, and also when the wait is stopped, but
-    /// one that timed out is kept, so a late end is told why.
-    fn offer_wait(&self, id: &str, timeout: Duration) -> Result<Reply> {
-        let reply = |text: String, success, ran_on| Reply {
+    /// Waits until the offer `id` ends and returns its session's reply, with the transcript
+    /// `ns session end` found. A session that failed is a reply that did not succeed, as one `ns`
+    /// started that failed. A session claimed for longer than `task.timeout` is counted as timed
+    /// out, as one `ns` started would be; one no one claims is waited for for ever. The offer is
+    /// removed once read, and also when the wait is stopped, but one that timed out is kept, so a
+    /// late end is told why. Its session is said to start once the claim is seen, and to end
+    /// however it ends.
+    fn offer_wait(&self, id: &str, task: &Task, events: &Events) -> Result<Reply> {
+        let n = events.first;
+        let reply = |text: String, success, offer: Offer| Reply {
             text,
             success,
             session: Some(id.to_string()),
-            transcript: Vec::new(),
+            transcript: offer.transcript.unwrap_or_default().into_bytes(),
             earlier: Vec::new(),
-            model: KeptModel::Named(ran_on),
+            model: KeptModel::Named(offer.ran_on),
         };
         let mut claimed_at = None;
+        let mut started = false;
+        let start = |started: &mut bool| {
+            if !*started {
+                events.session_start(n, task.model.as_deref());
+                *started = true;
+            }
+        };
+        let end = |since: Option<DateTime<Local>>, transcript: Option<&str>| {
+            let now = self.os.time_now();
+            let ran = (now - since.unwrap_or(now)).to_std().unwrap_or_default();
+            let used = transcript
+                .map(|t| self.inner.transcript_usage(t))
+                .unwrap_or_default();
+            events.session_end(n, ran, &kinds_of(used.tokens), used.model.as_deref());
+        };
         loop {
             let offer = self
                 .offers
                 .get(id)?
                 .with_context(|| format!("the offer {id} was removed before it ended"))?;
+            if offer.status != Status::Open {
+                start(&mut started);
+            }
             match offer.status {
                 Status::Open => claimed_at = None,
                 Status::Claimed => {
                     let now = self.os.time_now();
                     let since = *claimed_at.get_or_insert(now);
-                    if (now - since).to_std().unwrap_or_default() >= timeout
+                    if (now - since).to_std().unwrap_or_default() >= task.timeout
                         && self
                             .offers
                             .time_out(id, |offer| offer.workspace_put_back(&*self.vcs))?
                     {
+                        end(claimed_at, None);
                         return Err(TimedOut {
-                            seconds: timeout.as_secs(),
+                            seconds: task.timeout.as_secs(),
                             transcript: Vec::new(),
                             earlier: Vec::new(),
                         }
@@ -85,17 +108,21 @@ impl Supervised {
                 }
                 Status::Ended => {
                     self.offers.remove(id)?;
-                    return Ok(reply(offer.reply.unwrap_or_default(), true, offer.ran_on));
+                    end(claimed_at, offer.transcript.as_deref());
+                    let text = offer.reply.clone().unwrap_or_default();
+                    return Ok(reply(text, true, offer));
                 }
-                Status::Failed(why) => {
+                Status::Failed(ref why) => {
                     self.offers.remove(id)?;
+                    end(claimed_at, offer.transcript.as_deref());
                     eprintln!("ns: the session {id} failed: {why}");
-                    let said = offer.reply.unwrap_or_default();
+                    let said = offer.reply.clone().unwrap_or_default();
                     let text = format!("{}\n\nThe session failed: {why}.\n", said.trim_end());
-                    return Ok(reply(text.trim_start().to_string(), false, offer.ran_on));
+                    return Ok(reply(text.trim_start().to_string(), false, offer));
                 }
                 Status::UsageLimit(resets) => {
                     self.offers.remove(id)?;
+                    end(claimed_at, None);
                     let resets = resets.unwrap_or_else(|| self.os.time_now() + USAGE_LIMIT_HOLD);
                     return Err(UsageLimit {
                         resets: Some(resets),
@@ -110,9 +137,25 @@ impl Supervised {
                 if let Err(r) = self.offers.remove(id) {
                     eprintln!("ns: cannot remove the offer {id}: {r:#}");
                 }
+                if started {
+                    end(claimed_at, None);
+                }
                 return Err(e);
             }
         }
+    }
+}
+
+/// Each kind of `tokens`, all `None` when they are not known.
+fn kinds_of(tokens: Option<Tokens>) -> Kinds {
+    match tokens {
+        Some(t) => Kinds {
+            input: Some(t.input),
+            output: Some(t.output),
+            cache_read: Some(t.cache_read),
+            cache_write: Some(t.cache_write),
+        },
+        None => Kinds::default(),
     }
 }
 
@@ -151,7 +194,8 @@ impl Harness for Supervised {
 
     /// Makes the offer `<unit>-<state>-<n>`, says so, and waits until it ends. A turn that resumes
     /// a session is offered as a new session with its prompt, and the reply names its offer as
-    /// the session to resume. Its transcript is not kept yet: what is kept is empty.
+    /// the session to resume. Its transcript is the one `ns session end` found, and empty when it
+    /// found none.
     fn task_run(&self, task: &Task) -> Result<Reply> {
         let events = task
             .events
@@ -177,11 +221,14 @@ impl Harness for Supervised {
             needs: task.needs,
             turned_down: 0,
             held: None,
+            token: None,
+            claimed_at: None,
+            transcript: None,
         })?;
         (events.emit)(serde_json::json!({
             "unit": events.unit, "offer": id, "state": events.state
         }));
-        self.offer_wait(&id, task.timeout)
+        self.offer_wait(&id, task, events)
     }
 
     fn transcript_render(&self, transcript: &str) -> String {
@@ -194,6 +241,10 @@ impl Harness for Supervised {
 
     fn transcript_usage(&self, transcript: &str) -> Usage {
         self.inner.transcript_usage(transcript)
+    }
+
+    fn transcript_find(&self, token: &str, since: std::time::SystemTime) -> Result<Found> {
+        self.inner.transcript_find(token, since)
     }
 
     fn session_interact(&self, dir: &Path, prompt: &str) -> Result<bool> {
@@ -209,10 +260,10 @@ mod tests {
     use std::process::Command;
     use std::rc::Rc;
 
-    use chrono::{DateTime, Local, TimeZone};
+    use chrono::TimeZone;
 
     use super::*;
-    use crate::harness::{usage_limit_wait, Events, Needs};
+    use crate::harness::{usage_limit_wait, Needs};
     use crate::offers::Stop;
     use crate::os::Finished;
 
@@ -310,7 +361,7 @@ mod tests {
 
     fn end() -> Step {
         Box::new(|o| {
-            o.end(ID, "VERDICT: PASS", Some("m"), |_| Ok(false))
+            o.end(ID, "VERDICT: PASS", None, Some("m"), |_| Ok(false))
                 .unwrap()
         })
     }
@@ -327,6 +378,8 @@ mod tests {
         os: Fake,
         task: Task,
         offered: Rc<RefCell<Vec<String>>>,
+        /// Every line the run printed but its offers.
+        said: Rc<RefCell<Vec<serde_json::Value>>>,
     }
 
     fn run(timeout: Duration, steps: Vec<Step>) -> Run {
@@ -340,7 +393,9 @@ mod tests {
             offers: dir.clone(),
         }));
         let offered = Rc::new(RefCell::new(Vec::new()));
+        let said = Rc::new(RefCell::new(Vec::new()));
         let seen = offered.clone();
+        let heard = said.clone();
         let task = Task {
             dir: tmp.path().to_path_buf(),
             prompt: "Check it.".into(),
@@ -353,9 +408,9 @@ mod tests {
                 state: "verify".into(),
                 first: 1,
                 heartbeat: Duration::ZERO,
-                emit: Rc::new(move |event| {
-                    seen.borrow_mut()
-                        .push(event["offer"].as_str().unwrap().to_string())
+                emit: Rc::new(move |event| match event["offer"].as_str() {
+                    Some(offer) => seen.borrow_mut().push(offer.to_string()),
+                    None => heard.borrow_mut().push(event),
                 }),
             }),
             needs: Needs::Verdict,
@@ -371,6 +426,7 @@ mod tests {
             os,
             task,
             offered,
+            said,
             _tmp: tmp,
         }
     }
@@ -399,6 +455,46 @@ mod tests {
         assert_eq!(reply.text, "VERDICT: PASS");
         assert_eq!(reply.session.as_deref(), Some(ID));
         assert_eq!(run.slept(), [SECOND; 7]);
+    }
+
+    #[test]
+    fn a_session_ended_with_a_transcript_says_its_start_and_its_end_with_what_it_records() {
+        let transcript = r#"{"type":"assistant","message":{"id":"a","model":"claude-sub","usage":{"input_tokens":1,"output_tokens":2,"cache_read_input_tokens":3,"cache_creation_input_tokens":4},"content":[]}}"#;
+        let ended: Step = Box::new(move |o| {
+            o.end(ID, "VERDICT: PASS", Some(transcript), Some("m"), |_| {
+                Ok(false)
+            })
+            .unwrap()
+        });
+        let run = run(Duration::from_secs(60), vec![claim(), wait(), ended]);
+        let reply = run.session().unwrap();
+        assert_eq!(reply.transcript, transcript.as_bytes());
+        assert_eq!(reply.model, KeptModel::Named(Some("m".into())));
+        assert_eq!(
+            *run.said.borrow(),
+            [
+                serde_json::json!({"unit": "5", "session": "start", "state": "verify", "n": 1, "model": null}),
+                serde_json::json!({
+                    "unit": "5", "session": "end", "state": "verify", "n": 1, "seconds": 2,
+                    "model": "claude-sub",
+                    "tokens": {"input": 1, "output": 2, "cache_read": 3, "cache_write": 4}
+                }),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_session_ended_with_no_transcript_ends_with_no_tokens_and_no_model() {
+        let run = run(Duration::from_secs(60), vec![claim(), end()]);
+        let reply = run.session().unwrap();
+        assert!(reply.transcript.is_empty());
+        let said = run.said.borrow();
+        assert_eq!(said.len(), 2);
+        assert_eq!(said[1]["model"], serde_json::Value::Null);
+        assert_eq!(
+            said[1]["tokens"],
+            serde_json::json!({"input": null, "output": null, "cache_read": null, "cache_write": null})
+        );
     }
 
     #[test]

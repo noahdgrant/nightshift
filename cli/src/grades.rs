@@ -1326,6 +1326,13 @@ mod tests {
         fn task_run(&self, _: &crate::harness::Task) -> anyhow::Result<crate::harness::Reply> {
             unreachable!()
         }
+        fn transcript_find(
+            &self,
+            _: &str,
+            _: std::time::SystemTime,
+        ) -> anyhow::Result<crate::harness::Found> {
+            unreachable!()
+        }
         fn transcript_render(&self, _: &str) -> String {
             unreachable!()
         }
