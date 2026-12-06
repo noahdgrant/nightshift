@@ -1,6 +1,6 @@
 # Events
 
-What `ns unit run`, `ns runner start`, `ns runner stop`, `ns unit grade`, `ns unit stop`, `ns unit wait`, `ns unit log --json` and `ns event list` print on stdout, for a session or a script that reads it. Each event is one JSON object on one line. What `ns` writes to stderr is not described here and is not a contract.
+What `ns unit run`, `ns runner start`, `ns runner stop`, `ns unit grade`, `ns unit stop`, `ns unit wait`, `ns unit log --json`, `ns session list`, `ns session show` and `ns event list` print on stdout, for a session or a script that reads it. Each event is one JSON object on one line. What `ns` writes to stderr is not described here and is not a contract.
 
 A test (`cli/tests/cli/events.rs`) runs the commands through the fakes and compares what they print with the tables below. It fails when `ns` prints an event or a field that is not listed, when a listed one is never printed, and when a field has a type that is not listed.
 
@@ -16,7 +16,7 @@ The `squash`, `read`, `skipped`, `notified`, `notify` and `attention` entries th
 
 ## `ns unit run`
 
-`ns unit run <unit>` prints one event for each thing it does, in order, as it does it. A reader tells the events apart by the field they have: `blocked_by`, `took_over`, `merged`, `comments_since_stuck`, `decided`, `waiting`, `not_merged`, `rerun`, `stopped`, `session`, `heartbeat`, `from`, or else `state`. `ns runner start` prints the events of the units it runs in the same way, among its own.
+`ns unit run <unit>` prints one event for each thing it does, in order, as it does it. A reader tells the events apart by the field they have: `blocked_by`, `took_over`, `merged`, `comments_since_stuck`, `decided`, `waiting`, `not_merged`, `rerun`, `stopped`, `offer`, `session`, `heartbeat`, `from`, or else `state`. `ns runner start` prints the events of the units it runs in the same way, among its own.
 
 ### `ns unit run: state`
 
@@ -26,6 +26,16 @@ Printed when a run begins at a state, when it resumes there, and when it finishe
 |---|---|---|
 | `unit` | `number` | The unit's number. |
 | `state` | `string` | The state the run is in: `setup`, `build`, `verify`, `review`, `ship`, `retrospective`, `clean_up` or `done`. |
+
+### `ns unit run: offer`
+
+Printed under `--supervised` when a state needs a session: `ns` starts none, and the run waits, for ever, until a supervisor claims the offer with `ns session start` and ends it with `ns session end`. No `session start`, `session end` or `heartbeat` is printed for it. Also written to the run log.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | The unit's number. |
+| `offer` | `string` | The offer's id, `<unit>-<state>-<n>`, `n` being the number its transcript is kept under. |
+| `state` | `string` | The state the session runs for. |
 
 ### `ns unit run: session start`
 
@@ -246,7 +256,7 @@ The last line: what became of grading the unit.
 
 ## `ns unit stop`
 
-`ns unit stop <unit>` prints one line once it has asked the process that runs the unit to stop it, and nothing when no process runs it. What that process prints then is under `ns unit run: stopped`. When it is `ns unit grade` or `ns workspace prune`, the state is `retrospective`, the labels are left as they are, the workspace and branch are kept, and `ns unit grade <unit>` grades the unit again.
+`ns unit stop <unit>` prints one line once it has asked the process that runs the unit to stop it, and nothing when no process runs it. What that process prints then is under `ns unit run: stopped`. It also removes the unit's offer of a supervised run, claimed or not, so a later `ns session start` or `ns session end` of it is turned down. When it is `ns unit grade` or `ns workspace prune`, the state is `retrospective`, the labels are left as they are, the workspace and branch are kept, and `ns unit grade <unit>` grades the unit again.
 
 ### `ns unit stop: stop`
 
@@ -257,7 +267,7 @@ The last line: what became of grading the unit.
 
 ## `ns unit wait`
 
-`ns unit wait` prints one line, the first move that matches `--unit` and `--on`, then exits 0. It prints nothing when `--timeout` passes first. A reader tells the two events apart by `move`: `night_ended`, or else a unit's move. Each is the run log's `attention` entry with `attention` renamed `move` and `unit` a number.
+`ns unit wait` prints one line, the first move that matches `--unit` and `--on`, then exits 0. It prints nothing when `--timeout` passes first. A reader tells the three events apart by `move`: `night_ended`, `offer`, or else a unit's move. `offer` is the run's `offer` event with `move` added; each other is the run log's `attention` entry with `attention` renamed `move`. `unit` is a number on each.
 
 ### `ns unit wait: unit`
 
@@ -283,6 +293,48 @@ A night of `ns runner start` ended.
 | `summary` | `string` | The path of the night's summary. |
 | `at` | `number` | When the night ended, in seconds since the epoch. |
 
+### `ns unit wait: offer`
+
+A supervised run offered a session. No `[notify]` command is run for it.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `move` | `string` | Always `offer`. |
+| `unit` | `number` | The unit's number. |
+| `offer` | `string` | The offer's id, which `ns session start` takes. |
+| `state` | `string` | The state the session runs for. |
+| `at` | `number` | When the offer was logged, in seconds since the epoch. |
+
+## `ns session list` and `ns session show`
+
+`ns session list` prints one line for each offer of the repository that has not ended, claimed or not, ordered by id, then exits 0. `ns session show <id>` prints the one line of that offer, and exits 1 with nothing printed when there is none. Neither changes anything.
+
+### `ns session list: offer`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `offer` | `string` | The offer's id, `<unit>-<state>-<n>`. |
+| `unit` | `number` | The unit's number. |
+| `state` | `string` | The state the session runs for. |
+| `workspace` | `string` | The path of the workspace the session works in. |
+| `write` | `boolean` | Whether the session may change files. |
+| `model` | `string or null` | The model `ns` would choose for it; `null` is the harness's own. |
+| `claimed` | `boolean` | Whether `ns session start` has claimed it. |
+
+### `ns session show: offer`
+
+The fields of `ns session list: offer`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `offer` | `string` | The offer's id. |
+| `unit` | `number` | The unit's number. |
+| `state` | `string` | The state the session runs for. |
+| `workspace` | `string` | The path of the workspace the session works in. |
+| `write` | `boolean` | Whether the session may change files. |
+| `model` | `string or null` | The model `ns` would choose for it; `null` is the harness's own. |
+| `claimed` | `boolean` | Whether `ns session start` has claimed it. |
+
 ## `ns event list`
 
 `ns event list` prints the events of the repository's run log, oldest first, one line each, from the main checkout or any workspace, then exits 0. Each line is the event as it was written to the run log, with `unit` a number and `at`, when it was written, in seconds since the epoch. The events of `ns unit run` (and so of the units `ns runner start` runs) that say "Also written to the run log" are there with the fields they were printed with, except the `not_merged` of a base branch that kept moving, which is not written. The entries listed above as not printed are printed too, and a reader skips what it does not know.
@@ -299,7 +351,7 @@ A night of `ns runner start` ended.
 |---|---|---|
 | `state` | `string` | The state the session ran for. |
 | `n` | `number` | Which session of that state, from 1. |
-| `kind` | `string` | `text` for what the agent said, `tool_call` for a tool it called, `tool_result` for what the tool returned. |
+| `kind` | `string` | `text` for what the agent said, `tool_call` for a tool it called, `tool_result` for what the tool returned, or `missing`, the one line of a session whose transcript was not kept, such as one a supervisor ran. |
 | `text` | `string` | Only on `text` and `tool_result`: the whole text. |
 | `tool` | `string` | Only on `tool_call`: the name of the tool. |
 | `input` | `object` | Only on `tool_call`: the tool's input as the harness gave it. |

@@ -18,6 +18,7 @@ use crate::run::{
     run, run_args, run_with, stuck_unproven_then_answered, stuck_with_person_opened_change_request,
     tools, BuildCommits, Ci, Fakes, FAIL, OPEN_BLOCKER,
 };
+use crate::session::offered;
 use crate::stop::{runner_stopped_now, stopped_in_build};
 use crate::wait::{stuck, wait};
 
@@ -80,6 +81,7 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
             _ if has("not_merged") => "not_merged",
             _ if has("rerun") => "rerun",
             _ if has("stopped") => return Some("ns unit run: stopped".to_string()),
+            _ if has("offer") => "offer",
             _ if line["session"] == "start" => "session start",
             _ if line["session"] == "end" => "session end",
             _ if has("heartbeat") => "heartbeat",
@@ -89,6 +91,8 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
         },
         "log" if has("kind") => "message",
         "wait" if line["move"] == "night_ended" => "night_ended",
+        "wait" if line["move"] == "offer" => "offer",
+        "session_list" | "session_show" if has("offer") => "offer",
         "wait" if has("move") => "unit",
         "stop" | "runner_stop" if has("pid") => "stop",
         _ => return None,
@@ -100,6 +104,8 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
         ("wait", _) => "ns unit wait",
         ("stop", _) => "ns unit stop",
         ("runner_stop", _) => "ns runner stop",
+        ("session_list", _) => "ns session list",
+        ("session_show", _) => "ns session show",
         _ => "ns unit run",
     };
     Some(format!("{owner}: {name}"))
@@ -405,6 +411,17 @@ fn runner_stop_scenario() -> Vec<Seen> {
     seen
 }
 
+/// A supervised run up to its first offer, with what `ns unit wait`, `ns session list` and
+/// `ns session show` print of the offer.
+fn supervised_scenario() -> Vec<Seen> {
+    let offered = offered();
+    let mut seen: Vec<Seen> = offered.run.into_iter().map(|l| ("run", l)).collect();
+    seen.extend(tagged("wait", &offered.wait));
+    seen.extend(tagged("session_list", &offered.list));
+    seen.extend(tagged("session_show", &offered.show));
+    seen
+}
+
 /// `ns unit log --json` on a unit with three sessions.
 fn log_scenario() -> Vec<Seen> {
     let out = log(&kept(), &["5", "--json"]).success();
@@ -422,6 +439,7 @@ fn everything_printed() -> Vec<Seen> {
         all.extend(wait_scenario());
         all.extend(stop_scenario());
         all.extend(runner_stop_scenario());
+        all.extend(supervised_scenario());
         all
     })
 }

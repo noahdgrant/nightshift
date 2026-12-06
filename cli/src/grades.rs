@@ -54,15 +54,21 @@ impl SessionUse {
 
 /// What each of `sessions` used. A transcript that cannot be read has no data, as one with no
 /// usage does: the grading session has already run by now, and a grade is worth more than the
-/// tokens beside it.
+/// tokens beside it. A session kept with an empty transcript, as a supervised session is, has the
+/// model kept beside it and no tokens.
 pub fn sessions_use(sessions: &[Session], harness: &dyn Harness) -> Vec<SessionUse> {
     sessions
         .iter()
         .map(|session| SessionUse {
             state: session.state.to_string(),
-            usage: std::fs::read(&session.path)
-                .map(|raw| harness.transcript_usage(&String::from_utf8_lossy(&raw)))
-                .unwrap_or_default(),
+            usage: match std::fs::read(&session.path) {
+                Ok(raw) if raw.is_empty() => Usage {
+                    model: session.model.clone(),
+                    tokens: None,
+                },
+                Ok(raw) => harness.transcript_usage(&String::from_utf8_lossy(&raw)),
+                Err(_) => Usage::default(),
+            },
         })
         .collect()
 }
@@ -1229,6 +1235,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let kept = tmp.path().join("build-1.jsonl");
         std::fs::write(&kept, "1 2 3 4").unwrap();
+        let empty = tmp.path().join("verify-1.jsonl");
+        std::fs::write(&empty, "").unwrap();
         let sessions = [
             crate::transcripts::Session {
                 state: crate::state::State::Build,
@@ -1240,11 +1248,17 @@ mod tests {
                 state: crate::state::State::Review,
                 n: 1,
                 path: tmp.path().join("review-1.jsonl"),
-                model: None,
+                model: Some("unread".into()),
+            },
+            crate::transcripts::Session {
+                state: crate::state::State::Verify,
+                n: 1,
+                path: empty,
+                model: Some("named".into()),
             },
         ];
         let got = sessions_use(&sessions, &Fake);
-        assert_eq!(got.len(), 2);
+        assert_eq!(got.len(), 3);
         assert_eq!(got[0].state, "build");
         assert_eq!(
             got[0].usage.tokens,
@@ -1257,6 +1271,13 @@ mod tests {
         );
         assert_eq!(got[1].state, "review");
         assert_eq!(got[1].usage, Usage::default());
+        assert_eq!(
+            got[2].usage,
+            Usage {
+                model: Some("named".into()),
+                tokens: None
+            }
+        );
     }
 
     /// Reads a transcript that is "<input> <output> <cache_read> <cache_write>", or "none".

@@ -8,8 +8,8 @@ use anyhow::{bail, Context, Result};
 use chrono::{Local, TimeZone};
 
 use super::{
-    Decision, Harness, Hook, HookEvent, Message, Reply, ShellCommand, Task, TimedOut, Usage,
-    UsageLimit, SESSION_ENV,
+    Decision, Harness, Hook, HookEvent, KeptModel, Message, Reply, ShellCommand, Task, TimedOut,
+    Usage, UsageLimit, SESSION_ENV,
 };
 use crate::os::{Os, Streamed};
 use crate::retry;
@@ -202,6 +202,7 @@ impl Claude {
             session,
             transcript: done.stdout,
             earlier: Vec::new(),
+            model: KeptModel::Asked,
         })
     }
 }

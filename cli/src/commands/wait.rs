@@ -23,8 +23,8 @@ pub struct Args {
     /// Report only this unit's moves, and the night ending.
     #[arg(long, value_name = "N")]
     unit: Option<u64>,
-    /// Report only these moves: stuck, waiting_for_human, merged, night_ended. All of them by
-    /// default.
+    /// Report only these moves: stuck, waiting_for_human, merged, night_ended, offer. All of
+    /// them by default.
     #[arg(long, value_delimiter = ',', value_parser = move_parse, value_name = "MOVES")]
     on: Vec<Move>,
     /// Give up after this many seconds. Waits for ever by default.

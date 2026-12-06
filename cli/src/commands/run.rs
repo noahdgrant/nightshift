@@ -11,6 +11,7 @@ use crate::artifact;
 use crate::forge::{ChangeRequest, ChangeState};
 use crate::manifest::Place;
 use crate::notify::{self, Facts, Move as Notice, Settings};
+use crate::offers::Offers;
 use crate::runlog::{self, Decision, Move, Reason, Resume, RunLog};
 use crate::state::{Outcome, State};
 use crate::states::clean_up::{self, CleanUp};
@@ -40,6 +41,10 @@ pub struct Args {
     /// What `build` is told, with the open findings, when `--decide build` sends the unit to it.
     #[arg(long, requires = "decide", value_parser = clap::builder::NonEmptyStringValueParser::new())]
     note: Option<String>,
+    /// Start no harness session: offer each session for a supervisor to run with `ns session
+    /// start` and `ns session end`, and wait for it.
+    #[arg(long)]
+    supervised: bool,
     #[command(flatten)]
     options: Options,
     /// Whether `ns runner start` started the run, which never refreshes an open change request.
@@ -98,6 +103,7 @@ impl Args {
             gates: Gates::Auto,
             decide: None,
             note: None,
+            supervised: false,
             options,
             from_auto: true,
             until,
@@ -195,6 +201,9 @@ pub fn run(args: Args) -> Result<()> {
         heartbeat: Duration::from_secs(args.options.heartbeat_seconds),
         ..Context::new(vcs, from, args.unit)
     };
+    if args.supervised {
+        ctx.harness = harness::supervised(Offers::of(&ctx.vcs.state_dir_find(&root)?));
+    }
     let planned = match resume {
         Resume::Fresh => State::START,
         Resume::At(state) | Resume::Stuck(state) => state,

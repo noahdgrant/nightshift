@@ -1,6 +1,7 @@
 //! Coding-agent harnesses behind one trait. Everything specific to one lives in its own file.
 
 mod claude;
+mod supervised;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -316,6 +317,17 @@ pub struct Reply {
     pub transcript: Vec<u8>,
     /// The transcripts of the sessions started again before this one, oldest first.
     pub earlier: Vec<Vec<u8>>,
+    /// The model to keep beside the session's transcript.
+    pub model: KeptModel,
+}
+
+/// The model kept beside a session's transcript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeptModel {
+    /// The one the task asked for, as a session `ns` started runs on.
+    Asked,
+    /// The one named by whoever ran the session; `None` when they named none.
+    Named(Option<String>),
 }
 
 /// The error of a session that ran out of time and was killed. It keeps what the session
@@ -365,6 +377,11 @@ impl Kind {
 /// The harness `ns` uses. The only place one is chosen.
 pub fn get() -> Box<dyn Harness> {
     of(Kind::Claude)
+}
+
+/// The harness of a supervised run: each session is an offer in `offers` that a supervisor runs.
+pub fn supervised(offers: crate::offers::Offers) -> Box<dyn Harness> {
+    Box::new(supervised::Supervised::new(get(), offers, crate::os::get()))
 }
 
 /// The harness of `kind`.

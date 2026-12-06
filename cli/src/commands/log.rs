@@ -39,7 +39,13 @@ pub fn run(args: Args) -> Result<()> {
     let harness = harness::get();
     for session in sessions {
         let raw = std::fs::read(&session.path)?;
+        // A supervised session's transcript is not kept yet, and is kept empty.
+        let missing = raw.is_empty();
         if args.json {
+            if missing {
+                let line = json!({ "state": session.state.to_string(), "n": session.n, "kind": "missing" });
+                println!("{line}");
+            }
             for message in harness.transcript_messages(&String::from_utf8_lossy(&raw)) {
                 let mut line = json!({ "state": session.state.to_string(), "n": session.n });
                 match message {
@@ -61,12 +67,17 @@ pub fn run(args: Args) -> Result<()> {
             }
             continue;
         }
+        let text = if missing {
+            "The transcript is missing: the session ran under a supervisor and was not kept.\n"
+                .to_string()
+        } else {
+            harness.transcript_render(&String::from_utf8_lossy(&raw))
+        };
         println!(
-            "== {} {} ({}) ==\n{}",
+            "== {} {} ({}) ==\n{text}",
             session.state,
             session.n,
             session.model.as_deref().unwrap_or("harness default model"),
-            harness.transcript_render(&String::from_utf8_lossy(&raw))
         );
     }
     Ok(())
