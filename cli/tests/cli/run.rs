@@ -124,6 +124,8 @@ pub enum BuildCommits {
     TwoAlways,
     /// The first build leaves two commits and its session prints no id to resume it by.
     TwoWithoutSession,
+    /// Every build leaves one commit, and its session prints an id to resume it by.
+    OneWithSession,
     /// The first build leaves two commits, and resuming its session fails.
     TwoResumeFails,
     /// The first build leaves two commits, and resuming its session ends on a usage limit.
@@ -309,12 +311,14 @@ esac"#,
         CheckEdits::AfterFirst => r#"if [ -e "$seen" ]; then echo x >> touched.txt; fi; "#,
     };
     let run_checks = if fakes.agent_runs_checks {
-        r#"ns=$(echo "$p" | sed -n 's/.*run `\(.*\) check` in your workspace.*/\1/p'); [ -n "$ns" ] && "$ns" check 2>/dev/null; "#
+        r#"ns=$(echo "$p" | sed -n 's/.*with `\(.*\) check` after you finish.*/\1/p'); [ -n "$ns" ] && "$ns" check 2>/dev/null; "#
     } else {
         ""
     };
     let commit = match fakes.build_commits {
-        BuildCommits::Always => r#"git add -A; git commit -q -m "feat: add a thing"; "#,
+        BuildCommits::Always | BuildCommits::OneWithSession => {
+            r#"git add -A; git commit -q -m "feat: add a thing"; "#
+        }
         BuildCommits::TwoUntilTold
         | BuildCommits::TwoAlways
         | BuildCommits::TwoWithoutSession
@@ -436,6 +440,7 @@ exit {exit}"#,
                 fakes.build_commits,
                 BuildCommits::TwoUntilTold
                     | BuildCommits::TwoAlways
+                    | BuildCommits::OneWithSession
                     | BuildCommits::TwoResumeFails
                     | BuildCommits::TwoResumeLimited
             ) {
@@ -2340,7 +2345,47 @@ fn checks_the_agent_did_not_run_are_run_after_the_build() {
 }
 
 #[test]
-fn failing_checks_send_the_build_around_again_told_what_failed() {
+fn failing_checks_are_handed_back_to_the_build_session_without_an_attempt() {
+    let repo = Repo::new();
+    set_checks(&repo, true);
+    let fakes = Fakes {
+        build_commits: BuildCommits::OneWithSession,
+        ..Fakes::passing()
+    };
+    let out = run(&repo, &tools(&repo, &fakes))
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let moves = moves(out);
+    assert!(!moves.contains(&"build>build".to_string()), "{moves:?}");
+    assert_eq!(moves.last().unwrap(), "waiting merge");
+    assert_eq!(read(&repo, "build.md"), "built the thing\n");
+    let calls =
+        std::fs::read_to_string(repo.path.parent().unwrap().join("bin/claude.calls")).unwrap();
+    let resumed: Vec<&str> = calls
+        .lines()
+        .filter(|c| c.starts_with("build ") && c.contains("--resume sess-1"))
+        .collect();
+    assert_eq!(resumed.len(), 1, "{calls}");
+    let log = std::fs::read_to_string(repo.path.join(".git/ns/runs.jsonl")).unwrap();
+    assert_eq!(log.matches(r#""checks_fix":"resumed""#).count(), 1, "{log}");
+}
+
+#[test]
+fn the_build_is_told_ns_runs_the_checks_after_it() {
+    let repo = Repo::new();
+    set_checks(&repo, false);
+    run(&repo, &tools(&repo, &Fakes::passing())).success();
+    let prompt = build_prompt(&repo);
+    assert!(
+        prompt.contains(" check` after you finish and hands back to you what fails, so do not run them yourself"),
+        "{prompt}"
+    );
+}
+
+#[test]
+fn failing_checks_a_build_session_cannot_be_resumed_for_send_the_build_around_again() {
     let repo = Repo::new();
     set_checks(&repo, true);
     let out = run(&repo, &tools(&repo, &Fakes::passing()))
@@ -2352,13 +2397,19 @@ fn failing_checks_send_the_build_around_again_told_what_failed() {
     assert!(moves.contains(&"build>build".to_string()), "{moves:?}");
     assert_eq!(moves.last().unwrap(), "waiting merge");
     assert_eq!(read(&repo, "build.md"), "fixed it\n");
+    let log = std::fs::read_to_string(repo.path.join(".git/ns/runs.jsonl")).unwrap();
+    assert!(log.contains(r#""checks_fix":"unresumable""#), "{log}");
 }
 
 #[test]
 fn checks_that_never_pass_stick_the_unit_before_verify() {
     let repo = Repo::new();
     repo.set_check("echo boom; exit 1");
-    let out = run(&repo, &tools(&repo, &Fakes::passing()))
+    let fakes = Fakes {
+        build_commits: BuildCommits::OneWithSession,
+        ..Fakes::passing()
+    };
+    let out = run(&repo, &tools(&repo, &fakes))
         .failure()
         .get_output()
         .stdout
@@ -2367,6 +2418,8 @@ fn checks_that_never_pass_stick_the_unit_before_verify() {
     assert_eq!(&moves[moves.len() - 2..], ["build>build", "build>stuck"]);
     assert!(!moves.iter().any(|m| m.starts_with("verify")), "{moves:?}");
     assert!(read(&repo, "build.problem").contains("boom"));
+    let log = std::fs::read_to_string(repo.path.join(".git/ns/runs.jsonl")).unwrap();
+    assert!(log.contains(r#""checks_fix":"limit""#), "{log}");
 }
 
 /// A repository with no checks command whose files hold an end marker with no start (`a.rs`) and a
