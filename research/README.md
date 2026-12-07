@@ -25,3 +25,15 @@ Saved 2026-11-09. For the code nightshift builds when the repository is a networ
 Saved 2026-11-09.
 
 - [Solving code review at Anthropic](https://claude.dev/blog/solving-code-review-at-anthropic/), Addy Osmani, Morgan Westlee Lunt and Qing Wang, published 2026-10-15, read 2026-11-09. The Claude Code team writes about 90% of its code with Claude and moved most review to machines and earlier in the work, keeping people for risky decisions. The steps it describes: verify before the change request exists, with a fresh-context reviewer; an automated review of every change by several bug-hunting sessions, with a separate group of verifier sessions voting on each finding and style-only findings dropped; a blocking security pass; blocking CI; human approval tiered by risk, where sensitive paths always need a person, an automated approval never counts as a person's, and an approval covers one commit; a merge queue that retests on the newest main; feature flags and a staged release with a one-step rollback. To make review settle, it caps the rounds, re-reviews only the diff after the first rounds, flags the whole class of a bug and not one instance, and reports no repeated findings. Every incident or revert becomes a test case for the reviewer, which is scored on that set daily, so a change to its prompts is kept only if the score holds. Noise is measured by how authors answer comments. The numbers it reports, taken from a summary of the page and not checked against the page itself: changes landing in the monorepo rose from about 2,500 a day to over 30,000, the revert share fell by over 40%, a change passing after one round of review and fixes rose from 65% to 78%, and one needing five or more rounds fell from 8.9% to 1.5%.
+
+## api-first
+
+Saved 2026-12-07. Led to the "Driven by an API" rules of `ns-architecture-design`.
+
+- `hashimoto-standup-rex-transcript.md`: Mitchell Hashimoto on [The Standup #80](https://www.youtube.com/watch?v=PEuGhjZnScI), speech-to-text. At about 37:36: every UI element and interaction has to be defined by an API, so that agents and a person's own programs can drive it; today a GUI is made programmable by hooking its accessibility features, which is bolted on. A button cannot ship without an API, nor a table view without its data source being queryable. Their own channel's [CLI demo](https://www.youtube.com/watch?v=9fcfDF8SBnc) says the same of the multiplexer: anything the graphical client does, the command line can do.
+
+## moonshot
+
+Saved 2026-12-07. Led to the `ns-moonshot` skill.
+
+- `poteto-delusional-prompts.jpg`: a post by lauren (@poteto), 2026-11-28: "your prompts should feel a little delusional". The examples: make this 100x faster; delete half the codebase without breaking anything; turn every bug we've ever fixed into a property test; find all implicit invariants, formally prove them or find counterexamples.
