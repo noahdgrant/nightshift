@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 
-use super::{CommitChange, Hunk, Rebase, Vcs};
+use super::{CommitChange, Conflict, Hunk, Rebase, Vcs};
 use crate::retry;
 
 /// What git says when a call to the remote failed for a reason that can pass.
@@ -385,7 +385,19 @@ impl Vcs for Git {
         if files.is_empty() {
             return Err(failed);
         }
-        Ok(Rebase::Conflict(files))
+        // Read once the rebase is aborted, so HEAD is the branch again and not `onto`.
+        let since = format!("{}..{onto}", run(path, &["merge-base", "HEAD", onto])?);
+        let conflicts = files
+            .into_iter()
+            .map(|file| {
+                let commit = run(path, &["log", "-1", "--format=%H", &since, "--", &file])?;
+                Ok(Conflict {
+                    file,
+                    commit: Some(commit).filter(|c| !c.is_empty()),
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(Rebase::Conflict(conflicts))
     }
 
     fn workspace_base_set(&self, path: &Path, base: &str) -> Result<()> {
@@ -851,12 +863,17 @@ mod tests {
     fn a_conflicting_rebase_is_aborted_and_names_the_files() {
         let (_tmp, root, ws) = repo_with_workspace();
         let vcs = Git::new();
-        let mine = commit_file(&ws, "a.txt", "mine\n");
-        let newer = commit_file(&root, "a.txt", "theirs\n");
+        commit_file(&ws, "a.txt", "mine\n");
+        let mine = commit_file(&ws, "b.txt", "mine\n");
+        let theirs = commit_file(&root, "a.txt", "theirs\n");
+        let newer = commit_file(&root, "c.txt", "c\n");
 
         assert_eq!(
             vcs.workspace_rebase(&ws, &newer).unwrap(),
-            Rebase::Conflict(vec!["a.txt".into()])
+            Rebase::Conflict(vec![Conflict {
+                file: "a.txt".into(),
+                commit: Some(theirs),
+            }])
         );
         assert_eq!(vcs.workspace_head_find(&ws).unwrap(), mine);
         assert!(vcs.workspace_changes_list(&ws).unwrap().is_empty());

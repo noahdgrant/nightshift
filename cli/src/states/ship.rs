@@ -16,7 +16,7 @@ use crate::manifest;
 use crate::merge::{self, Verdict};
 use crate::runlog::{self, Decision, RunLog};
 use crate::state::Outcome;
-use crate::vcs::{Rebase, Vcs};
+use crate::vcs::{Conflict, Rebase, Vcs};
 
 /// The lock that lets one unit at a time merge into the base branch.
 const MERGE_LOCK: &str = "merge.lock";
@@ -83,7 +83,15 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             if let Some(tip) = ctx.vcs.base_fetch(&root)? {
                 match refresh(ctx, &root, &dir, &id, &tip)? {
                     Refresh::Failed => return Ok(Outcome::Fail.into()),
-                    Refresh::Conflicted => return Ok(Outcome::Conflict.into()),
+                    Refresh::Conflicted(conflicts) => {
+                        return Ok(Done {
+                            outcome: Outcome::Conflict,
+                            facts: Facts {
+                                conflicts: Some(conflicts),
+                                ..Facts::default()
+                            },
+                        })
+                    }
                     _ => {}
                 }
             }
@@ -262,11 +270,24 @@ pub enum Refresh {
     /// The checks failed on the rebased branch, and the evidence says so: the unit must go back
     /// to `build`.
     Failed,
-    /// The rebase conflicted with what another merge brought into the base branch, and the
-    /// evidence names the files: the unit must go back to `build` to resolve them. The build
-    /// always leaves the branch on the base it was given, so a conflict is always with a commit
-    /// merged since.
-    Conflicted,
+    /// The rebase conflicted with what another merge brought into the base branch in these
+    /// files, and the evidence names them: the unit must go back to `build` to resolve them. The
+    /// build always leaves the branch on the base it was given, so a conflict is always with a
+    /// commit merged since.
+    Conflicted(Vec<Conflict>),
+}
+
+/// The files of `conflicts`, each with the commit on the base it conflicts with, as the build
+/// that resolves them reads them: `a.txt (changed by abc123), b.txt`.
+fn conflicts_named(conflicts: &[Conflict]) -> String {
+    conflicts
+        .iter()
+        .map(|c| match &c.commit {
+            Some(commit) => format!("{} (changed by {commit})", c.file),
+            None => c.file.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Brings the branch up to date with the base branch, whose newest commit is `tip`, when the
@@ -279,17 +300,17 @@ fn refresh(ctx: &Context, root: &Path, dir: &Path, id: &str, tip: &str) -> Resul
         ctx.vcs.workspace_base_set(dir, tip)?;
         return Ok(Refresh::Current);
     }
-    if let Rebase::Conflict(files) = ctx.vcs.workspace_rebase(dir, tip)? {
+    if let Rebase::Conflict(conflicts) = ctx.vcs.workspace_rebase(dir, tip)? {
         // The build resolves the conflict by rebasing onto `tip`, so it is judged against it.
         ctx.vcs.workspace_base_set(dir, tip)?;
         let evidence = format!(
             "The base branch moved and the unit's commit conflicts with it in: {}. Rebase onto \
              the base branch and resolve them.\n{}\n",
-            files.join(", "),
+            conflicts_named(&conflicts),
             super::verdict::FAIL_LINE
         );
         artifact::write(dir, id, "evidence.md", &evidence)?;
-        return Ok(Refresh::Conflicted);
+        return Ok(Refresh::Conflicted(conflicts));
     }
     ctx.vcs.workspace_base_set(dir, tip)?;
     let report = checks::run(

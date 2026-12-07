@@ -38,6 +38,9 @@ A version moves only in a change request someone reviews, whether a person or an
 
 A check's logic is in a script the repository owns, which a person can run in a workspace; the workflow sets up and calls it. CI and local run the same command, so a pass in the workspace is a pass in CI. A script has a `--fast` mode for the hook on commit, and the hook on push runs it all. A step only the workflow's YAML can run is behaviour nobody can test before pushing.
 
+- **Check parts are found, not listed.** Each part of the check (a language's lint, a platform's tests, an example's build) lives in a directory of its own holding its command, the paths it reads, its description and its order. The check script, the paths that decide what a change runs, and a CI matrix all read those directories, so adding a part touches no file another unit adding one would, as `ns-architecture-design` says under "Features register themselves".
+- **The script lists its parts**: `check --list` prints each part with its paths and description, and `AGENTS.md` points at it rather than describing every part. A CI matrix over the parts reports through one required job that needs them all, so a new part adds no required check to the branch protection.
+
 ## Safe
 
 - **Least privilege**: `permissions: contents: read` at the top, and a job widens it only by what it needs.

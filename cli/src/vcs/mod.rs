@@ -155,7 +155,18 @@ pub enum Rebase {
     Done,
     /// The branch could not be moved. The rebase was aborted, so the workspace is as it was.
     /// These are the files that conflicted.
-    Conflict(Vec<String>),
+    Conflict(Vec<Conflict>),
+}
+
+/// One file a rebase conflicted in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conflict {
+    /// The file's path in the repository.
+    pub file: String,
+    /// The newest commit on the new base, since the branch left it, that changed the file: the
+    /// change the branch's own conflicts with. `None` when no commit there changed it by this name,
+    /// as when the branch's own commit renamed it and the base changed it under the old name.
+    pub commit: Option<String>,
 }
 
 /// The version control `ns` uses. The only place a tool is chosen.

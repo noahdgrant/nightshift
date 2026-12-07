@@ -790,8 +790,9 @@ fn finished(mut ctx: Context, log: &RunLog, from_auto: bool, finish: Finish) -> 
                 Refresh::Current => line["refresh"] = "current".into(),
                 Refresh::Refreshed => line["refresh"] = "refreshed".into(),
                 Refresh::Rechecked => line["refresh"] = "rechecked".into(),
-                Refresh::Failed | Refresh::Conflicted => {
-                    return sent_back(&ctx, log, &unit, finish.state())
+                Refresh::Failed => return sent_back(&ctx, log, &unit, finish.state(), None),
+                Refresh::Conflicted(conflicts) => {
+                    return sent_back(&ctx, log, &unit, finish.state(), Some(conflicts))
                 }
             }
         }
@@ -844,21 +845,32 @@ fn open_refresh(
 }
 
 /// Moves a finished unit back to `build` from `from`, the state it ended in, because refreshing its
-/// change request failed, and prints the move with the evidence, so a person sees why before
-/// merging.
-fn sent_back(ctx: &Context, log: &RunLog, unit: &str, from: State) -> Result<()> {
+/// change request failed, and prints the move with the evidence and any files the rebase
+/// conflicted in, so a person sees why before merging.
+fn sent_back(
+    ctx: &Context,
+    log: &RunLog,
+    unit: &str,
+    from: State,
+    conflicts: Option<Vec<vcs::Conflict>>,
+) -> Result<()> {
     let dir = &ctx
         .workspace
         .as_ref()
         .context("a refresh ran before there was a workspace")?
         .path;
-    let event = json!({
+    let mut event = json!({
         "unit": unit,
         "from": from.to_string(),
         "to": State::Build.to_string(),
         "reason": "failed",
         "evidence": artifact::read(dir, unit, "evidence.md")?,
     });
+    states::Facts {
+        conflicts,
+        ..states::Facts::default()
+    }
+    .onto(&mut event);
     log.append(&event)?;
     println!("{}", runlog::event_printed(&event));
     Ok(())

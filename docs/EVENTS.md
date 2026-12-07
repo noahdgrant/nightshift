@@ -93,6 +93,7 @@ Printed when a unit moves from one state to another, and also written to the run
 | `artifact` | `string` | The path in the workspace of the notes the state kept: `verify-<n>.md`, `review-<n>.md` or `build.md`. Only on a move out of `build`, `verify` or `review`. |
 | `sessions` | `array` | One `{"name":..,"verdict":..}` for each review session; a session's `verdict` is left out when its evidence has none of the three, for example `ERROR`. Only on a move out of `review`. |
 | `change_request` | `string` | The address of the change request `ship` left for a person to merge. Only on the move out of `ship` with the reason `waiting_for_human`. |
+| `conflicts` | `array` | One `{"file":..,"commit":..}` for each file the rebase onto the base branch conflicted in: its path, and the newest commit on the base branch since the unit's branch left it that changed it. `commit` is left out when no commit there changed the file by that name, as when the unit's own commit renamed it. Only on the move out of `ship` with the reason `conflict`, and on the move back to `build` that a refresh's conflict causes. |
 | `evidence` | `string` | The text of `evidence.md`, why the refresh failed. Only on the move from `clean_up` back to `build` that a failed refresh causes. |
 
 ### `ns unit run: waiting`
