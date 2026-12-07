@@ -279,6 +279,8 @@ mod tests {
             "## Trodden path",
             "## Industry-standard tools",
             "## Testable seams",
+            "## Driven by an API",
+            "Every action has an API",
             "## Harness-friendly layout",
             "One way per need",
             "**Assumptions**",
@@ -355,6 +357,25 @@ mod tests {
             "`recorded`",
             "`inferred`",
             "the record does not say",
+        ] {
+            assert!(text.contains(needed), "{needed}");
+        }
+    }
+
+    #[test]
+    fn the_moonshot_skill_is_short_and_never_claims_what_it_did_not_measure() {
+        let text = embedded()
+            .iter()
+            .find(|(n, _)| *n == "ns-moonshot")
+            .unwrap()
+            .1;
+        assert!(text.lines().count() <= 60);
+        assert!(text.contains("Use only when the user"));
+        for needed in [
+            "## 1. Build the meter",
+            "Never call a goal met that the meter does not show",
+            "When the user approves",
+            "`status:needs-triage`",
         ] {
             assert!(text.contains(needed), "{needed}");
         }

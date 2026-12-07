@@ -31,7 +31,7 @@ When the unit builds or changes a network service, apply `ns-service-design`.
 
 When the unit adds or changes a CI pipeline, apply `ns-ci-design`.
 
-When the unit adds a module, a dependency, a boundary to a tool or service, or a pattern the repository has no example of, apply `ns-architecture-design`.
+When the unit adds a module, a dependency, a boundary to a tool or service, something a person can do or see through an interface, or a pattern the repository has no example of, apply `ns-architecture-design`.
 
 When the unit adds or changes a command, a flag, an output format, an exit code or help text of a command-line tool, apply `ns-cli-design`.
 

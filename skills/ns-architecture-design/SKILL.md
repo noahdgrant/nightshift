@@ -1,6 +1,6 @@
 ---
 name: ns-architecture-design
-description: How code is structured so a harness can build in it safely: the trodden path first, industry-standard tools, a testable seam at every boundary, and a layout a harness can read. Use when a unit adds a module, a dependency, a boundary to a tool or service, or a second way to do something the repository already does.
+description: How code is structured so a harness can build in it safely: the trodden path first, industry-standard tools, a testable seam at every boundary, an API behind every action, and a layout a harness can read. Use when a unit adds a module, a dependency, a boundary to a tool or service, something a person can do or see through an interface, or a second way to do something the repository already does.
 ---
 
 # Architecture design
@@ -30,6 +30,16 @@ A **seam** is a place where behaviour changes without editing the code that uses
 - **Pure logic, I/O at the edge.** Logic takes what it needs as arguments, so a test of it needs no fake.
 - **Tests go through the public interface** and swap a fake at the seam, never one inside the unit's own module.
 - **Deep, not wide.** A small interface with much behaviour behind it. A seam with one implementation that no test swaps is indirection, so leave it out.
+
+## Driven by an API
+
+A person, a script and a harness can each do everything the software does.
+
+- **Every action has an API**: an HTTP endpoint, a command or a library function, whichever the software's callers can reach. A button, form or prompt is one caller of it and holds no logic of its own.
+- **Every view has a query**: what a person can read there, a program can read as structured data.
+- **Anything waited for can be waited on**, by an event or a call that blocks, so no script watches a screen.
+- **In the same change.** An action never ships ahead of its API: one added later drifts from what the interface does.
+- **Proven without the interface.** A test drives each new action through its API, so a harness can check the change with no screen.
 
 ## Harness-friendly layout
 
