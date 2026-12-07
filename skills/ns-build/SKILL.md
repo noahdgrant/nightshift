@@ -63,6 +63,8 @@ End with a short summary:
   - **How to undo it**: what a person does to back the change out, and what it leaves behind, such as a migration to reverse, a flag to turn off or data the change wrote. When reverting the commit is the whole answer, say so in one line.
 - **Workarounds**: the section `## Workarounds`, always present. See below.
 
+When you are given the summary of an earlier build of this unit, yours replaces it, so it still describes the unit's whole change, not only this session's work, such as resolving a rebase conflict or fixing a finding. Keep what still holds, change what your work made untrue, and add what you changed.
+
 ### Workarounds
 
 List each instruction, doc, skill step or command that was wrong, out of date or missing, and what you did instead, so someone can fix it. A person reads this section in the change request, so keep each workaround to one line. When there was none, write the single word `None`.

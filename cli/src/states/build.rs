@@ -17,6 +17,15 @@ use crate::state::{Outcome, State};
 /// What the last build run did wrong, kept for the next one.
 const PROBLEM: &str = "build.problem";
 
+/// What a build is told before the summary an earlier build of the unit left. A later build, such
+/// as one that resolves a rebase conflict, otherwise writes a summary of its own work alone, and
+/// review judges the whole change by it.
+const EARLIER_SUMMARY: &str = "# The summary of the earlier build\n\n\
+    An earlier build of this unit left the summary below. Yours replaces it, so it must still \
+    describe the unit's whole change: keep what still holds, among it the **Assumptions**, \
+    `## Defend this` and **How to undo it**, change what your work made untrue, and add what you \
+    changed.";
+
 /// Has the harness implement the unit in the unit's workspace and commit its work as one commit,
 /// and keeps what the harness says as `build.md` and a snapshot of the result, for `verify` to
 /// hold the workspace to. The harness owns the commit and its message. `build` only makes sure
@@ -33,6 +42,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let unit = crate::forge::unit_described_get(ctx.forge.as_ref(), &dir, ctx.unit)?;
     let evidence = verdict::evidence_ending_in(&dir, &id, Verdict::Fail);
     let problem = artifact::read(&dir, &id, PROBLEM).ok();
+    let earlier = artifact::read(&dir, &id, "build.md").ok();
     let base = ctx.vcs.workspace_base_find(&dir)?;
     let root = ctx.vcs.root_find(&ctx.from)?;
     let (skill, checks_note) = prompt_inputs(&dir, &root)?;
@@ -46,6 +56,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
                 &unit,
                 &base,
                 checks_note.as_deref(),
+                earlier.as_deref(),
                 evidence.as_deref(),
                 problem.as_deref(),
             ),
@@ -219,7 +230,15 @@ pub(crate) fn replay_prompt(dir: &Path, title: &str, body: &str, base: &str) -> 
         url: String::new(),
     };
     let (skill, note) = prompt_inputs(dir, dir)?;
-    Ok(prompt(&skill, &unit, base, note.as_deref(), None, None))
+    Ok(prompt(
+        &skill,
+        &unit,
+        base,
+        note.as_deref(),
+        None,
+        None,
+        None,
+    ))
 }
 
 /// The skill text and the checks note every build prompt starts from, for `run` and for
@@ -245,6 +264,7 @@ fn prompt(
     unit: &Unit,
     base: &str,
     checks_note: Option<&str>,
+    earlier: Option<&str>,
     evidence: Option<&str>,
     problem: Option<&str>,
 ) -> String {
@@ -254,6 +274,9 @@ fn prompt(
     );
     if let Some(note) = checks_note {
         prompt.push_str(&format!("\n{note}\n"));
+    }
+    if let Some(earlier) = earlier {
+        prompt.push_str(&format!("\n{EARLIER_SUMMARY}\n\n{earlier}\n"));
     }
     if let Some(evidence) = evidence {
         prompt.push_str(&format!(

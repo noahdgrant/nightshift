@@ -5908,6 +5908,50 @@ GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/nul
     assert_eq!(moves(out).last().unwrap(), "waiting merge");
 }
 
+fn rebuild_prompt(repo: &Repo) -> String {
+    std::fs::read_to_string(repo.path.parent().unwrap().join("bin/rebuild.prompt")).unwrap()
+}
+
+const EARLIER: &str = "# The summary of the earlier build";
+
+#[test]
+fn a_build_that_resolves_a_conflict_is_given_the_summary_the_earlier_build_left() {
+    let repo = Repo::new();
+    main_published(&repo);
+    let path = tools(&repo, &Fakes::passing());
+    base_advanced(&repo, "thing.txt", "theirs");
+    let bin = repo.path.parent().unwrap().join("bin");
+    script(
+        &bin,
+        "on-rebuild",
+        r#"git fetch -q origin main
+git rebase origin/main >/dev/null 2>&1
+echo resolved > thing.txt
+git add -A
+GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/null"#,
+    );
+    run(&repo, &path).success();
+    let prompt = rebuild_prompt(&repo);
+    assert!(prompt.contains(&format!("{EARLIER}\n\n")), "{prompt}");
+    assert!(prompt.contains("`## Defend this`"), "{prompt}");
+    let after = &prompt[prompt.find(EARLIER).unwrap()..];
+    assert!(after.contains("\n\nbuilt the thing\n"), "{prompt}");
+    assert!(!build_prompt(&repo).contains(EARLIER));
+}
+
+#[test]
+fn a_build_that_fixes_a_finding_is_given_the_summary_the_earlier_build_left() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        first_review: FAIL,
+        ..Fakes::passing()
+    };
+    run(&repo, &tools(&repo, &fakes)).success();
+    let prompt = rebuild_prompt(&repo);
+    let after = &prompt[prompt.find(EARLIER).expect(&prompt)..];
+    assert!(after.contains("\n\nbuilt the thing\n"), "{prompt}");
+}
+
 #[test]
 fn with_the_queue_off_nothing_is_rebased_no_lock_is_taken_and_the_merge_names_the_head() {
     let repo = Repo::new();
