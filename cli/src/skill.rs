@@ -250,6 +250,8 @@ mod tests {
             "--locked",
             "`timeout-minutes`",
             "`pull_request_target`",
+            "Check parts are found, not listed",
+            "`check --list`",
         ] {
             assert!(text.contains(needed), "{needed}");
         }
@@ -288,6 +290,9 @@ mod tests {
             "A **seam**",
             "`.nightshift/check`",
             "Fix at the highest layer",
+            "## Features register themselves",
+            "one entry per line, sorted",
+            "`check --list`",
         ] {
             assert!(text.contains(needed), "{needed}");
         }

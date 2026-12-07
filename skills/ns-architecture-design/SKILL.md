@@ -1,6 +1,6 @@
 ---
 name: ns-architecture-design
-description: How code is structured so a harness can build in it safely: the trodden path first, industry-standard tools, a testable seam at every boundary, an API behind every action, and a layout a harness can read. Use when a unit adds a module, a dependency, a boundary to a tool or service, something a person can do or see through an interface, or a second way to do something the repository already does.
+description: How code is structured so a harness can build in it safely: the trodden path first, industry-standard tools, a testable seam at every boundary, an API behind every action, a layout a harness can read, and features that register themselves so parallel units do not conflict. Use when a unit adds a module, a dependency, a boundary to a tool or service, something a person can do or see through an interface, a feature, platform, example or check part that other code must find, or a second way to do something the repository already does.
 ---
 
 # Architecture design
@@ -48,6 +48,12 @@ A person, a script and a harness can each do everything the software does.
 - **Tight feedback.** One command runs the checks (`.nightshift/check`), a fast mode runs in seconds, and a failure names what is wrong and where the rule is written.
 - **Fix at the highest layer.** When a harness makes a mistake twice, fix the cause as high as it goes: the codebase (a type that admits only valid values, a boundary), then static analysis (a lint rule, a test, CI), then prose (a comment, a doc, a skill), and last review, the layer that scales worst.
 - **Built for the unit.** A layer, option or abstraction is added when the unit needs it, not for a later need nobody has shown.
+
+## Features register themselves
+
+- **Files of its own.** Units build at once, and most of their rebase conflicts are in files each adds itself to (a list of check parts, a README's platforms, a top-level build file), each one costing a rebuild, the checks, verify, review and CI again. So a new feature, platform, example or check part registers itself in files it owns, which the tools that use it find, such as a directory per check part holding its command, paths, description and order. It adds no line to a central list, so two units adding one touch no file in common.
+- **A list that must stay shared** holds one entry per line, sorted, with no prose wrapped around the entries, so two additions in different places merge cleanly. Not a single line of names, and not a sentence that names them.
+- **Docs point at the command.** `AGENTS.md` and other docs an agent reads do not list what a command can print, such as each check part or platform. They name the command that lists them, such as `check --list`, which reads the same files the tools do.
 
 ## In the unit
 

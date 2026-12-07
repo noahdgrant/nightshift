@@ -5908,13 +5908,24 @@ fn a_conflict_sends_the_unit_back_to_build_naming_the_files_and_leaves_the_works
     let repo = Repo::new();
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
-    base_advanced(&repo, "thing.txt", "theirs");
+    let tip = base_advanced(&repo, "thing.txt", "theirs");
     let before = git(&repo.path, &["rev-parse", "main"]).trim().to_string();
     let out = run(&repo, &path).failure().get_output().stdout.clone();
+    let back = lines(&out)
+        .into_iter()
+        .find(|e| e["from"] == "ship" && e["to"] == "build")
+        .unwrap();
+    assert_eq!(
+        back["conflicts"],
+        serde_json::json!([{ "file": "thing.txt", "commit": tip }])
+    );
     let moves = moves(out);
     assert!(moves.contains(&"ship>build".to_string()), "{moves:?}");
     let evidence = read(&repo, "evidence.md");
-    assert!(evidence.contains("thing.txt"), "{evidence}");
+    assert!(
+        evidence.contains(&format!("thing.txt (changed by {tip})")),
+        "{evidence}"
+    );
     assert!(
         evidence.contains("Rebase onto the base branch and resolve them"),
         "{evidence}"
@@ -6420,12 +6431,16 @@ fn a_base_tip_the_run_log_says_was_tested_is_not_refreshed_again() {
 #[test]
 fn a_refresh_that_conflicts_puts_the_unit_back_at_build_with_the_evidence_in_the_line() {
     let repo = Repo::new();
-    let (path, _) = open_behind(&repo, "thing.txt");
+    let (path, tip) = open_behind(&repo, "thing.txt");
     let out = run_stdout(&repo, &path);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0]["from"], "clean_up");
     assert_eq!(out[0]["to"], "build");
     assert_eq!(out[0]["reason"], "failed");
+    assert_eq!(
+        out[0]["conflicts"],
+        serde_json::json!([{ "file": "thing.txt", "commit": tip }])
+    );
     let evidence = out[0]["evidence"].as_str().unwrap();
     assert!(evidence.contains("thing.txt"), "{evidence}");
     assert_eq!(evidence, read(&repo, "evidence.md"));

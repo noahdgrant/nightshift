@@ -111,6 +111,8 @@ pub struct Facts {
     pub not_confirmed: Option<usize>,
     /// The address of the change request `ship` left for a person to merge.
     pub change_request: Option<String>,
+    /// The files `ship` could not rebase the unit's commit onto the base branch in.
+    pub conflicts: Option<Vec<crate::vcs::Conflict>>,
 }
 
 /// How one review session ended.
@@ -141,6 +143,7 @@ impl Facts {
             sessions: None,
             not_confirmed: None,
             change_request: None,
+            conflicts: None,
         }
     }
 
@@ -158,6 +161,19 @@ impl Facts {
         }
         if let Some(url) = &self.change_request {
             event["change_request"] = url.as_str().into();
+        }
+        if let Some(conflicts) = &self.conflicts {
+            event["conflicts"] = conflicts
+                .iter()
+                .map(|c| {
+                    let mut entry = serde_json::json!({ "file": c.file });
+                    if let Some(commit) = &c.commit {
+                        entry["commit"] = commit.as_str().into();
+                    }
+                    entry
+                })
+                .collect::<Vec<_>>()
+                .into();
         }
         if let Some(path) = &self.artifact {
             event["artifact"] = path.display().to_string().into();
