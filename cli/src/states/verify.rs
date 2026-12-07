@@ -98,7 +98,9 @@ fn pass_refused(text: &str) -> Option<String> {
         .collect();
     Some(format!(
         "{}\n\nThe verification passed, but ns cannot read the verdict of these requirements. \
-         A requirement left to a check names it in backticks: {}.\n\n{}\n{}\n",
+         A requirement left to a check has the line {} alone, after a PASS line or none. Reword \
+         any other line that has the word CHECK, a PASS line included, and drop a CHECK line that \
+         follows a FAIL, INCONCLUSIVE or AFTER MERGE line.\n\n{}\n{}\n",
         kept.join("\n").trim_end(),
         verdict::CHECK_FORMAT,
         unreadable.join("\n\n"),
@@ -271,13 +273,26 @@ mod tests {
             pass_refused(should).unwrap(),
             "### R1\nPASS: ran it\n\n## Not proven (Should, Could)\n\n### R2\nCHECK: forge\n\n## Workarounds\nNone\n\n\
              The verification passed, but ns cannot read the verdict of these requirements. \
-             A requirement left to a check names it in backticks: CHECK `<name>`: <why>.\n\n\
+             A requirement left to a check has the line CHECK `<name>`: <why> alone, after a \
+             PASS line or none. Reword any other line that has the word CHECK, a PASS line \
+             included, and drop a CHECK line that follows a FAIL, INCONCLUSIVE or AFTER MERGE \
+             line.\n\n\
              ### R2\nCHECK: forge\nVERDICT: FAIL\n"
         );
         let must =
             "### R1\nPASS: ran it\n\n### R2\nCHECK: forge\n\n## Workarounds\nNone\nVERDICT: PASS\n";
         assert!(pass_refused(must).is_some());
         assert_eq!(pass_refused("### R1\nPASS: ran it\nVERDICT: PASS\n"), None);
+    }
+
+    #[test]
+    fn a_pass_with_a_check_line_and_a_name_holding_check_in_its_proof_is_not_refused() {
+        let text = "### R3\nPASS: `env -u IOF_CHECK_SKIP scripts/check.sh zephyr` exited 0, with \
+                    `PASS build_sample_freertos_serial`.\nCHECK `Zephyr`: only the change \
+                    request's own run shows that CI builds the sample.\n\n### R4\nPASS: ran it\n\n\
+                    ## Workarounds\nNone\nVERDICT: PASS\n";
+        assert_eq!(pass_refused(text), None);
+        assert_eq!(deferred(text)[0].check, "Zephyr");
     }
 
     #[test]

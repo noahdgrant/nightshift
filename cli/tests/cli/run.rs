@@ -1231,7 +1231,9 @@ fn a_check_line_ns_cannot_read_does_not_merge() {
         read(&repo, "evidence.md"),
         "checked it\n### R1\nCHECK ci: only the forge runs the workflow\n\n## Workarounds\nNone\n\n\
          The verification passed, but ns cannot read the verdict of these requirements. \
-         A requirement left to a check names it in backticks: CHECK `<name>`: <why>.\n\n\
+         A requirement left to a check has the line CHECK `<name>`: <why> alone, after a PASS \
+         line or none. Reword any other line that has the word CHECK, a PASS line included, and \
+         drop a CHECK line that follows a FAIL, INCONCLUSIVE or AFTER MERGE line.\n\n\
          ### R1\nCHECK ci: only the forge runs the workflow\n\
          VERDICT: FAIL\n"
     );
@@ -1262,7 +1264,9 @@ fn a_check_in_a_numbered_line_does_not_merge() {
         read(&repo, "evidence.md"),
         "checked it\n### R1\n1. CHECK `ci`: only the forge runs the workflow\n\n## Workarounds\nNone\n\n\
          The verification passed, but ns cannot read the verdict of these requirements. \
-         A requirement left to a check names it in backticks: CHECK `<name>`: <why>.\n\n\
+         A requirement left to a check has the line CHECK `<name>`: <why> alone, after a PASS \
+         line or none. Reword any other line that has the word CHECK, a PASS line included, and \
+         drop a CHECK line that follows a FAIL, INCONCLUSIVE or AFTER MERGE line.\n\n\
          ### R1\n1. CHECK `ci`: only the forge runs the workflow\n\
          VERDICT: FAIL\n"
     );
