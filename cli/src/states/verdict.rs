@@ -228,10 +228,19 @@ fn section_verdict(lines: &[&str]) -> Option<RequirementVerdict> {
     }
 }
 
-/// Whether `line` has the word `CHECK` anywhere in it, as a whole word.
+/// Whether `line` has the word `CHECK` anywhere in it, as a whole word. `_` joins a word only
+/// inside it, so a name such as `IOF_CHECK_SKIP` on a PASS line is not a mention of a check,
+/// while `__CHECK__`, the word in underscore emphasis, still is.
 fn mentions_check(line: &str) -> bool {
-    line.split(|c: char| !c.is_alphanumeric())
-        .any(|word| word == CHECK_WORD)
+    line.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .any(|word| word.trim_matches('_') == CHECK_WORD)
+}
+
+/// Whether `rest`, what follows the word `CHECK`, carries on the same word, as `_ALL` does in
+/// `CHECK_ALL`.
+fn word_goes_on(rest: &str) -> bool {
+    let joined = rest.strip_prefix('_').unwrap_or(rest);
+    joined.starts_with(|c: char| c.is_alphanumeric())
 }
 
 /// The verdict a line of a requirement section gives, however it is bulleted or bolded.
@@ -239,7 +248,7 @@ fn requirement_verdict(line: &str) -> Option<RequirementVerdict> {
     let unbulleted = line.trim_start_matches(|c: char| c.is_whitespace() || "-*+".contains(c));
     if let Some(rest) = unbulleted
         .strip_prefix(CHECK_WORD)
-        .filter(|r| !r.starts_with(|c: char| c.is_alphanumeric()))
+        .filter(|r| !word_goes_on(r))
     {
         return Some(
             check_line(rest).map_or(RequirementVerdict::Unreadable, |name| {
@@ -395,6 +404,17 @@ mod tests {
                 "### R1\n- PASS locally\n- CHECK `lint`: a\n- CHECK `e2e`: b\n- CHECK `lint`: again",
                 check(&["lint", "e2e"]),
             ),
+            // A name that only contains the word, joined by `_`, is not a mention of it.
+            (
+                "### R1\nPASS: `env -u IOF_CHECK_SKIP scripts/check.sh zephyr` exited 0\n\
+                 CHECK `Zephyr`: only the change request's own run shows it",
+                check(&["Zephyr"]),
+            ),
+            ("### R1\nPASS: `CHECK_ALL=1 make` exited 0", Some(RequirementVerdict::Pass)),
+            ("### R1\nCHECK_ALL=1 make\nPASS: exited 0", Some(RequirementVerdict::Pass)),
+            // The word in underscore emphasis is still a mention, so it is refused, not dropped.
+            ("### R1\nPASS: ran it\n__CHECK__ `ci`: why", unreadable.clone()),
+            ("### R1\nPASS: ran it\n_CHECK_ `ci`: why", unreadable.clone()),
             // No name, or not exactly one name in backticks.
             ("### R1\nCHECK: the forge", unreadable.clone()),
             ("### R1\nCHECK ci: forge only", unreadable.clone()),
