@@ -26,6 +26,9 @@ const EARLIER_SUMMARY: &str = "# The summary of the earlier build\n\n\
     `## Defend this` and **How to undo it**, change what your work made untrue, and add what you \
     changed.";
 
+/// How many times a build hands failed checks back to its own session before it goes wrong.
+const CHECKS_FIXES: usize = 2;
+
 /// Has the harness implement the unit in the unit's workspace and commit its work as one commit,
 /// and keeps what the harness says as `build.md` and a snapshot of the result, for `verify` to
 /// hold the workspace to. The harness owns the commit and its message. `build` only makes sure
@@ -78,38 +81,52 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     if !reply.success {
         bail!("the harness did not finish the build");
     }
-    // The build may have rebased onto a base branch that moved, so the commits are counted
-    // from where the branch now sits on it.
-    ctx.vcs.workspace_base_anchor(&root, &dir)?;
-    let base = ctx.vcs.workspace_base_find(&dir)?;
-    if ctx.vcs.workspace_contains(&dir, &base)? {
-        let n = ctx.vcs.workspace_commits_count(&dir, &base)?;
-        if n > 1 {
-            if let Some(outcome) = squash(ctx, &root, &dir, &id, &reply, n)? {
-                return Ok(done(outcome));
+    let log = RunLog::open(ctx.vcs.as_ref(), &root)?;
+    let mut session = reply.session.clone();
+    let mut fixes = 0;
+    loop {
+        // The build may have rebased onto a base branch that moved, so the commits are counted
+        // from where the branch now sits on it.
+        ctx.vcs.workspace_base_anchor(&root, &dir)?;
+        let base = ctx.vcs.workspace_base_find(&dir)?;
+        if ctx.vcs.workspace_contains(&dir, &base)? {
+            let n = ctx.vcs.workspace_commits_count(&dir, &base)?;
+            if n > 1 {
+                if let Some(outcome) = squash(ctx, &log, &dir, &id, session.clone(), n)? {
+                    return Ok(done(outcome));
+                }
             }
         }
-    }
-    if let Some(problem) = what_is_left(ctx, &dir, &base)? {
-        artifact::write(&dir, &id, PROBLEM, &problem)?;
-        bail!("{problem}");
-    }
-    if let Some(report) = checks::run(
-        ctx.vcs.as_ref(),
-        ctx.os.as_ref(),
-        &root,
-        &dir,
-        false,
-        ctx.checks_timeout,
-    )? {
-        if !report.passed {
-            let problem = format!(
-                "The checks failed:\n{}\nFix them.",
-                checks::tail(&report.output, 40)
-            );
+        if let Some(problem) = what_is_left(ctx, &dir, &base)? {
             artifact::write(&dir, &id, PROBLEM, &problem)?;
-            bail!("the checks failed");
+            bail!("{problem}");
         }
+        let Some(report) = checks::run(
+            ctx.vcs.as_ref(),
+            ctx.os.as_ref(),
+            &root,
+            &dir,
+            false,
+            ctx.checks_timeout,
+        )?
+        else {
+            break;
+        };
+        if report.passed {
+            break;
+        }
+        let problem = format!(
+            "The checks failed:\n{}\nFix them.",
+            checks::tail(&report.output, 40)
+        );
+        if fixes == CHECKS_FIXES {
+            log.checks_fix_append(&id, "limit")?;
+        } else if checks_fix(ctx, &log, &dir, &id, &mut session, &problem)? {
+            fixes += 1;
+            continue;
+        }
+        artifact::write(&dir, &id, PROBLEM, &problem)?;
+        bail!("the checks failed");
     }
     artifact::remove(&dir, &id, PROBLEM)?;
     let snapshot = ctx.vcs.workspace_snapshot(&dir)?;
@@ -131,28 +148,74 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
 /// when the session cannot be resumed.
 fn squash(
     ctx: &Context,
-    root: &Path,
+    log: &RunLog,
     dir: &Path,
     id: &str,
-    reply: &Reply,
+    session: Option<String>,
     n: usize,
 ) -> Result<Option<Outcome>> {
-    let log = RunLog::open(ctx.vcs.as_ref(), root)?;
-    let note = |result: &str| log.squash_append(id, result, n);
-    let Some(session) = reply.session.clone() else {
-        note("unresumable")?;
-        return Ok(Some(Outcome::Unresumable));
+    let prompt = format!(
+        "The branch holds {n} commits on top of the base. Squash them into one commit whose \
+         message summarises all of them, in the repository's commit style. Leave nothing \
+         uncommitted."
+    );
+    let squashed = resume(ctx, dir, session, prompt)?.is_some();
+    log.squash_append(id, if squashed { "squashed" } else { "unresumable" }, n)?;
+    Ok((!squashed).then_some(Outcome::Unresumable))
+}
+
+/// Hands the checks that failed after the build, as `problem` says, back to the build's own
+/// session to fix, and keeps in `session` the id to resume it by next. That is not an attempt: the
+/// build checks its work again as usual. `false` when the session cannot be resumed, and the build
+/// goes wrong as it would with no session to hand the checks back to.
+fn checks_fix(
+    ctx: &Context,
+    log: &RunLog,
+    dir: &Path,
+    id: &str,
+    session: &mut Option<String>,
+    problem: &str,
+) -> Result<bool> {
+    let prompt = format!(
+        "{problem} Keep your work as one commit on the branch, amending it, and leave nothing \
+         uncommitted."
+    );
+    let fixed = resume(ctx, dir, session.clone(), prompt)?;
+    log.checks_fix_append(
+        id,
+        if fixed.is_some() {
+            "resumed"
+        } else {
+            "unresumable"
+        },
+    )?;
+    let Some(reply) = fixed else {
+        return Ok(false);
+    };
+    if reply.session.is_some() {
+        *session = reply.session;
+    }
+    Ok(true)
+}
+
+/// Resumes the build's `session` with `prompt`. `None` when there is no session to resume, or it
+/// did not finish. A time limit, a usage limit or an unclaimed offer is an error, as for any
+/// session, for the run to handle.
+fn resume(
+    ctx: &Context,
+    dir: &Path,
+    session: Option<String>,
+    prompt: String,
+) -> Result<Option<Reply>> {
+    let Some(session) = session else {
+        return Ok(None);
     };
     let resumed = session_run(
         ctx,
         State::Build,
         &Task {
             dir: dir.to_path_buf(),
-            prompt: format!(
-                "The branch holds {n} commits on top of the base. Squash them into one commit \
-                 whose message summarises all of them, in the repository's commit style. Leave \
-                 nothing uncommitted."
-            ),
+            prompt,
             write: true,
             model: ctx.model_find(Place::Build)?,
             timeout: ctx.harness_timeout,
@@ -163,14 +226,8 @@ fn squash(
         },
     );
     match resumed {
-        Ok(r) if r.success => {
-            note("squashed")?;
-            Ok(None)
-        }
-        Ok(_) => {
-            note("unresumable")?;
-            Ok(Some(Outcome::Unresumable))
-        }
+        Ok(r) if r.success => Ok(Some(r)),
+        Ok(_) => Ok(None),
         Err(e)
             if e.downcast_ref::<TimedOut>().is_some()
                 || usage_limit_of(&e).is_some()
@@ -178,10 +235,7 @@ fn squash(
         {
             Err(e)
         }
-        Err(_) => {
-            note("unresumable")?;
-            Ok(Some(Outcome::Unresumable))
-        }
+        Err(_) => Ok(None),
     }
 }
 
@@ -209,11 +263,13 @@ fn what_is_left(ctx: &Context, dir: &Path, base: &str) -> Result<Option<String>>
     })
 }
 
-/// Tells the harness how to run the repository's checks, as the pre-commit hook would.
+/// Tells the harness that ns runs the repository's checks after it, and with what, so it does not
+/// spend its own time limit on them.
 fn checks_note() -> Result<String> {
     let ns = std::env::current_exe().context("cannot find the ns program")?;
     Ok(format!(
-        "To run the repository's checks, run `{} check` in your workspace.",
+        "ns runs the repository's checks with `{} check` after you finish and hands back to you \
+         what fails, so do not run them yourself: run only the tests and tools your change touches.",
         ns.display()
     ))
 }

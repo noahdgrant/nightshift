@@ -201,6 +201,11 @@ impl RunLog {
         }))
     }
 
+    /// Notes what came of handing the checks that failed after a build back to its session.
+    pub fn checks_fix_append(&self, unit: &str, result: &str) -> Result<()> {
+        self.append(&serde_json::json!({ "unit": unit, "state": "build", "checks_fix": result }))
+    }
+
     /// Notes that the person was told `mv` about the unit.
     pub fn notified_append(&self, unit: &str, mv: &str) -> Result<()> {
         self.append(&serde_json::json!({ "unit": unit, "notified": mv }))

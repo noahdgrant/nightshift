@@ -37,11 +37,11 @@ When the unit adds or changes a command, a flag, an output format, an exit code 
 
 Done when every requirement has a passing test.
 
-## 3. Run the checks
+## 3. Run what your change touches
 
-Run the repository's checks the way you were told, and fix what they report until they pass. The same checks run again after you finish, so a pass here is a pass there.
+Run the tests you wrote and the tools that cover the files you changed, such as the build, the linter and the formatter, and fix what they report. Do not run the repository's full checks: ns runs them after you finish and hands back to you what fails, and on a repository whose checks are slow a full run can outlast your session.
 
-Done when the checks pass on the tree you will commit.
+Done when the tests and tools your change touches pass on the tree you will commit.
 
 ## 4. Leave one commit
 
@@ -73,4 +73,4 @@ It counts when you tried what an instruction said and it did not work (a command
 
 ## When told something went wrong
 
-A later message names what was left wrong: uncommitted changes, extra commits (the resumed session is asked to squash them, and that costs no attempt), failed checks, or findings from a check of your work. Fix exactly that, then run steps 3 and 4 again. When a finding carries a `Fix level:` and a `Durable fix:`, fix it at that level when you can: the type, rule or test the finding names, not a comment or a doc in its place.
+A later message names what was left wrong: uncommitted changes, extra commits (the resumed session is asked to squash them, and that costs no attempt), failed checks (handed back to the resumed session to fix, which costs no attempt either), or findings from a check of your work. Fix exactly that, then run steps 3 and 4 again. When a finding carries a `Fix level:` and a `Durable fix:`, fix it at that level when you can: the type, rule or test the finding names, not a comment or a doc in its place.
