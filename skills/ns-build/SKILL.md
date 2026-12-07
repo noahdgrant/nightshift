@@ -35,6 +35,8 @@ When the unit adds a module, a dependency, a boundary to a tool or service, some
 
 When the unit adds or changes a command, a flag, an output format, an exit code or help text of a command-line tool, apply `ns-cli-design`.
 
+When the unit adds or changes who may do what, apply `ns-permission-design`.
+
 Done when every requirement has a passing test.
 
 ## 3. Run what your change touches

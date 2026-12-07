@@ -400,6 +400,15 @@ mod tests {
     }
 
     #[test]
+    fn design_build_and_review_name_the_permission_design_skill() {
+        for name in [DESIGN_DOC, BUILD, REVIEW] {
+            let file = format!("{}/../skills/{name}/SKILL.md", env!("CARGO_MANIFEST_DIR"));
+            let skill = std::fs::read_to_string(file).unwrap();
+            assert!(skill.contains("`ns-permission-design`"), "{name}");
+        }
+    }
+
+    #[test]
     fn the_triage_skill_names_every_route_and_asks_for_the_lines_the_cli_reads() {
         let file = format!("{}/../skills/{TRIAGE}/SKILL.md", env!("CARGO_MANIFEST_DIR"));
         let skill = std::fs::read_to_string(file).unwrap();
