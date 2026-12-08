@@ -17,10 +17,10 @@ Three checks, each with a name that never changes and each required by the branc
 
 ## Fast
 
-- **Parallel**: each independent check is its own job with no `needs`. Use `needs` only where a job consumes another's output, such as a release build that attaches a binary. Checks that share an expensive build (lint and tests on one compile) stay together or share a cache: measure before splitting.
-- **Only what the change needs**: a change that touches nothing a check reads skips that check. A markdown-only change runs the title and closes checks and skips the build and the tests. Decide inside the workflow, from the changed files, and skip with a step's `if`, so the required check still reports. Skip by what a check reads, not by extension: a markdown file the build embeds or a test reads still runs them. A changed file nobody listed runs everything.
-- **Sharded**: a test suite that grows slow is split across machines, not left to lengthen the check.
-- **Cached, never relied on**: a check passes the same with an empty cache, and the key includes the lockfile's hash.
+- **Parallel**: each independent check is its own job, with no `needs` on another check. Use `needs` only where a job consumes another's output, such as the list of changed parts below, or a release build that attaches a binary. Checks that share an expensive build (lint and tests on one compile) stay together or share a cache: measure before splitting.
+- **Only what the change needs**: a change that touches nothing a check reads skips that check. A markdown-only change runs the title and closes checks and skips the build and the tests. A first job works out what changed and outputs it. Each job that depends on the files `needs` it and starts only when its own parts changed (a job-level `if`), so a job with nothing to do never takes a runner or pulls an image. Skip by what a check reads, not by extension: a markdown file the build embeds or a test reads still runs them. A changed file nobody listed runs everything.
+- **Side by side, then sharded**: before splitting a slow suite across machines, run its independent cases side by side on one runner. Each case is isolated (its own ports, temporary directories and processes) and has its own log, printed when it fails, and a variable sets how many run at once, so a laptop can use fewer. Then shard by scenario with a matrix that reports through one required job.
+- **Cached, never relied on**: a check passes the same with an empty cache. Only a push to main saves a cache, keyed on the hash of what defines it (lockfiles, toolchain files, the scripts that build it). Change requests only restore, so they start warm and cannot evict main's caches.
 - **Cancelled only when superseded**: a code check on a change request cancels its older runs, and on main never. GitHub counts a cancelled run of a required check as a failure, so a stateless check that takes seconds (title, closes) is never cancelled, and does not trigger on `labeled`.
 - **Timed**: every job sets `timeout-minutes`, a few times its normal length. A hung check costs more than a failed one.
 
@@ -29,8 +29,9 @@ Three checks, each with a name that never changes and each required by the branc
 A version moves only in a change request someone reviews, whether a person or an update bot opened it. Updating is a choice, never a side effect of a run.
 
 - **Actions**: a full commit SHA with the version in a comment. A tag can be moved to other code, and `@main`, `@stable` and `@latest` are not versions.
-- **Toolchains**: from one file in the repository that local and CI both read (`rust-toolchain.toml`, `.nvmrc`, `.tool-versions`), never `stable` or `latest` in the workflow.
+- **Toolchains**: from one file in the repository that local and CI both read (`rust-toolchain.toml`, `.nvmrc`, `.tool-versions`), never `stable` or `latest` in the workflow. A pinned toolchain comes from its upstream release, checked against the published checksum and cached, not from a distribution's mirror.
 - **Packages**: installed from the lockfile, failing when it is out of date (`cargo --locked`, `npm ci`, `uv sync --locked`).
+- **Distribution packages**: a mirror can crawl without failing. One shared script installs them, with short network timeouts and retries, and the step that calls it has a `timeout-minutes` shorter than its job's.
 - **Runners and images**: `ubuntu-24.04`, not `ubuntu-latest`; a container by digest.
 - **Downloaded tools**: an exact version, checked against a checksum. Never `curl | sh` of the newest.
 
@@ -39,7 +40,7 @@ A version moves only in a change request someone reviews, whether a person or an
 A check's logic is in a script the repository owns, which a person can run in a workspace; the workflow sets up and calls it. CI and local run the same command, so a pass in the workspace is a pass in CI. A script has a `--fast` mode for the hook on commit, and the hook on push runs it all. A step only the workflow's YAML can run is behaviour nobody can test before pushing.
 
 - **Check parts are found, not listed.** Each part of the check (a language's lint, a platform's tests, an example's build) lives in a directory of its own holding its command, the paths it reads, its description and its order. The check script, the paths that decide what a change runs, and a CI matrix all read those directories, so adding a part touches no file another unit adding one would, as `ns-architecture-design` says under "Features register themselves".
-- **The script lists its parts**: `check --list` prints each part with its paths and description, and `AGENTS.md` points at it rather than describing every part. A CI matrix over the parts reports through one required job that needs them all, so a new part adds no required check to the branch protection.
+- **The script lists its parts**: `check --list` prints each part with its paths and description, and `AGENTS.md` points at it rather than describing every part. A CI matrix over the parts reports through one required job, so a new part adds no required check to the branch protection.
 
 ## Safe
 
@@ -49,7 +50,8 @@ A check's logic is in a script the repository owns, which a person can run in a 
 
 ## Reports
 
-- **A required check always reports**: a workflow skipped by `paths:` or a branch filter never reports, so the merge waits forever. Skip inside it: a job's `if` (a skipped job counts as passing), or a step's `if` when the check must still run, as for a release change request that changes only versions.
+- **A required check always reports**: a workflow skipped by `paths:` or a branch filter never reports, so the merge waits forever. Skip inside it, with a job's `if`: a skipped job counts as passing. A step's `if` is only for a required check that must run and report on every change request, such as one on a release change request that changes only versions, and only when no expensive setup comes before the skip.
+- **A skip never hides a failure**: a job is also skipped when a job it `needs` fails, and that counts as passing too. A job that needs the first job also runs when that one failed (`!cancelled()` with a test of its result). The one required job over a matrix needs every job it reports for, runs with `if: always()`, and fails if any of them failed or was cancelled.
 - **A job's name is the contract**: protection requires it by name, and a rename quietly drops the requirement. The protection is a setting on the forge, not a file, so the change request says it must change.
 - **Retry what can pass**: a check that reads the forge's state may retry a few times, as the closes check does for the forge's lag. A test is never rerun to turn it green: a flaky test gets its own unit.
 - **Fail with the rule**: the message names what is wrong and where the rule is written.

@@ -252,6 +252,12 @@ mod tests {
             "`pull_request_target`",
             "Check parts are found, not listed",
             "`check --list`",
+            "(a job-level `if`)",
+            "Only a push to main saves a cache",
+            "side by side on one runner",
+            "**Distribution packages**",
+            "from its upstream release",
+            "A skip never hides a failure",
         ] {
             assert!(text.contains(needed), "{needed}");
         }
