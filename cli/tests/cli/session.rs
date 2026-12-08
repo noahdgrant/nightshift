@@ -9,7 +9,9 @@ use assert_cmd::cargo::cargo_bin;
 use serde_json::{json, Value};
 
 use crate::common::Repo;
-use crate::run::{grades, lines, manifest_set, run_args, run_with, tools, BuildCommits, Fakes};
+use crate::run::{
+    grades, lines, manifest_set, run_args, run_with, tools, BuildCommits, Fakes, Summary,
+};
 
 /// `ns` with `args`, run in the repository with `path`, its stdout and stderr piped.
 pub fn ns(repo: &Repo, path: &str, args: &[&str]) -> Command {
@@ -142,7 +144,13 @@ fn offer_run_saving(repo: &Repo, path: &str, id: &str, model: Option<&str>, save
         .unwrap()
         .write_all(brief.as_bytes())
         .unwrap();
-    let reply = claude.wait_with_output().unwrap().stdout;
+    let mut reply = claude.wait_with_output().unwrap().stdout;
+    // A subagent replies with its words, not with the stream a headless session prints.
+    if let Ok(event) = serde_json::from_slice::<Value>(&reply) {
+        if let Some(said) = event["result"].as_str() {
+            reply = said.as_bytes().to_vec();
+        }
+    }
     if let Saves::Transcript = saves {
         transcript_save(repo, id, &token_of(&brief), &format!("agent-{id}.jsonl"));
     }
@@ -1377,5 +1385,32 @@ fn the_verifiers_of_two_failing_sessions_are_offered_together_and_the_review_is_
     );
     for field in ["to", "verdict", "findings", "not_confirmed", "sessions"] {
         assert_eq!(supervised[field], headless[field], "{field}");
+    }
+}
+
+#[test]
+fn a_supervised_ask_for_a_missing_summary_offers_a_new_agent_all_it_needs() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        summary: Summary::WhenAsked,
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    let mut run = supervised_spawn(&repo, &path, &["--gates", "auto"]);
+    let (_, build) = first_offer(&mut run);
+    offer_run(&repo, &path, &build, None);
+    let (_, ask) = first_offer(&mut run);
+    let brief = ns_with_input(&repo, &path, &["session", "start", &ask], b"");
+    run.kill().unwrap();
+    run.wait().unwrap();
+    let brief = String::from_utf8(brief.stdout).unwrap();
+    assert_eq!(ask, "5-build-2");
+    for needed in [
+        "# Write the missing build summary",
+        "# The unit\n\n## ",
+        "The branch started at commit ",
+        "# The change\n\ndiff --git",
+    ] {
+        assert!(brief.contains(needed), "{needed}: {brief}");
     }
 }

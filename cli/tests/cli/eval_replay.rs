@@ -95,6 +95,7 @@ echo x >> "{b}/claude.count"
 usage() {{ printf '%s\n' '{{"type":"assistant","message":{{"id":"a","model":"m","usage":{{"input_tokens":'$1',"output_tokens":'$2'}}}}}}'; }}
 case "$prompt" in
 *"You grade how one unit went"*)
+  printf %s "$prompt" > "{b}/grade.prompt.$model"
   usage 20 10
   if [ "$model" = picky ]; then
     printf '%s\n' '{{"type":"result","result":"{picky}"}}'
@@ -113,6 +114,9 @@ case "$prompt" in
     echo built > built.txt
     git add built.txt
     git -c user.name=t -c user.email=t@x commit -q -m "feat: built"
+  fi
+  if [ "$model" = chatty ]; then
+    printf '%s\n' '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"<!-- ns:summary -->\nadded built.txt"}}]}}}}'
   fi
   printf '%s\n' '{{"type":"result","result":"Built it."}}';;
 esac"#,
@@ -424,4 +428,20 @@ fn add_that_cannot_write_a_case_writes_nothing() {
         assert_eq!(names(), ["taken"], "{said}");
     }
     assert_eq!(read(&repo, "taken", "unit.md"), before);
+}
+
+#[test]
+fn a_replay_grades_the_marked_summary_and_never_a_last_message() {
+    for (model, summary) in [
+        ("chatty", "added built.txt\n"),
+        ("quiet", "(the unit has no build summary)"),
+    ] {
+        let (repo, _) = fixture();
+        fake(&repo);
+        replay(&repo, &[model, "--runs", "1", "--yes"]).success();
+        let prompt =
+            std::fs::read_to_string(bin(&repo).join(format!("grade.prompt.{model}"))).unwrap();
+        let expected = format!("# The build summary\n\n{summary}\n\n# The change");
+        assert!(prompt.contains(&expected), "{prompt}");
+    }
 }

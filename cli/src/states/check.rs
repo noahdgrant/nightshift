@@ -110,6 +110,26 @@ pub fn session_look(
     look(ctx, state, place, write, prompt, None, Needs::Anything)
 }
 
+/// [`session_look`] in the session `resume` names.
+pub fn session_resume_look(
+    ctx: &mut Context,
+    state: State,
+    place: Place,
+    write: bool,
+    prompt: String,
+    resume: String,
+) -> Result<Reply> {
+    look(
+        ctx,
+        state,
+        place,
+        write,
+        prompt,
+        Some(resume),
+        Needs::Anything,
+    )
+}
+
 /// [`session_look`] for several sessions at once, in the order of `prompts`.
 pub fn sessions_look(
     ctx: &mut Context,

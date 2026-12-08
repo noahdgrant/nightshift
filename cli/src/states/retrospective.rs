@@ -3,6 +3,7 @@ use std::path::Path;
 use anyhow::{bail, Context as _, Result};
 use serde_json::json;
 
+use super::build_summary::BuildSummary;
 use super::{after_merge, session_run, Context, BUILT_SNAPSHOT};
 use crate::approvals::{Approvals, FileApprovals};
 use crate::artifact::{self, DIR};
@@ -180,8 +181,7 @@ fn grade(
     let (rubrics, invalid) = rubric::in_force(&dir)?;
     skips.extend(invalid);
     let unit = ctx.forge.unit_get(&dir, ctx.unit)?;
-    let build = artifact::read(&dir, &id, "build.md")
-        .unwrap_or_else(|_| "(the unit has no build summary)".to_string());
+    let build = BuildSummary::read(&dir, &id).ok();
     let base = ctx.vcs.workspace_base_find(&dir)?;
     let diff = ctx.vcs.workspace_diff(&dir, &base)?;
     let kept = Transcripts::open(ctx.vcs.as_ref(), root)?;
@@ -200,7 +200,7 @@ fn grade(
         &rubrics,
         &unit.title,
         &unit.body,
-        &build,
+        build.as_ref(),
         &diff,
         &notes_read(&dir, &id),
         &sessions,
@@ -306,11 +306,12 @@ pub(crate) fn prompt(
     rubrics: &[Rubric],
     title: &str,
     body: &str,
-    build: &str,
+    build: Option<&BuildSummary>,
     diff: &str,
     notes: &[(String, String)],
     sessions: &[(String, String)],
 ) -> String {
+    let build = build.map_or("(the unit has no build summary)", BuildSummary::as_str);
     let mut text = format!("{INSTRUCTIONS}\n\n# The rubrics\n\n");
     for rubric in rubrics {
         text.push_str(&format!(
@@ -385,11 +386,14 @@ mod tests {
             pass: 0.6,
             body: "Judge.".into(),
         }];
+        let tmp = tempfile::tempdir().unwrap();
+        artifact::write(tmp.path(), "1", "build.md", "built").unwrap();
+        let build = BuildSummary::read(tmp.path(), "1").unwrap();
         let got = prompt(
             &rubrics,
             "T",
             "B",
-            "built",
+            Some(&build),
             "diff",
             &[("evidence.md".into(), "ok".into())],
             &[("build 1".into(), "said".into())],

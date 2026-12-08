@@ -206,6 +206,12 @@ impl RunLog {
         self.append(&serde_json::json!({ "unit": unit, "state": "build", "checks_fix": result }))
     }
 
+    /// Notes that a build marked no summary, and whether asking its session for one got it:
+    /// `answered` or `unanswered`.
+    pub fn summary_ask_append(&self, unit: &str, result: &str) -> Result<()> {
+        self.append(&serde_json::json!({ "unit": unit, "state": "build", "summary_ask": result }))
+    }
+
     /// Notes that the person was told `mv` about the unit.
     pub fn notified_append(&self, unit: &str, mv: &str) -> Result<()> {
         self.append(&serde_json::json!({ "unit": unit, "notified": mv }))

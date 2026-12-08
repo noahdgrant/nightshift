@@ -1,7 +1,8 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context as _, Result};
 
+use super::build_summary::{self, BuildSummary, Missing};
 use super::verdict::{self, Verdict};
 use super::{review, standards};
 use super::{session_run, Context, Done, BUILT_SNAPSHOT};
@@ -30,7 +31,7 @@ const EARLIER_SUMMARY: &str = "# The summary of the earlier build\n\n\
 const CHECKS_FIXES: usize = 2;
 
 /// Has the harness implement the unit in the unit's workspace and commit its work as one commit,
-/// and keeps what the harness says as `build.md` and a snapshot of the result, for `verify` to
+/// and keeps the summary the harness marked as `build.md` and a snapshot of the result, for `verify` to
 /// hold the workspace to. The harness owns the commit and its message. `build` only makes sure
 /// nothing is left uncommitted and the branch holds one commit; a build that did not goes wrong,
 /// and its next run is told what.
@@ -45,24 +46,25 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let unit = crate::forge::unit_described_get(ctx.forge.as_ref(), &dir, ctx.unit)?;
     let evidence = verdict::evidence_ending_in(&dir, &id, Verdict::Fail);
     let problem = artifact::read(&dir, &id, PROBLEM).ok();
-    let earlier = artifact::read(&dir, &id, "build.md").ok();
+    let earlier = BuildSummary::read(&dir, &id).ok();
     let base = ctx.vcs.workspace_base_find(&dir)?;
     let root = ctx.vcs.root_find(&ctx.from)?;
     let (skill, checks_note) = prompt_inputs(&dir, &root)?;
+    let told = prompt(
+        &skill,
+        &unit,
+        &base,
+        checks_note.as_deref(),
+        earlier.as_ref().map(BuildSummary::as_str),
+        evidence.as_deref(),
+        problem.as_deref(),
+    );
     let reply = session_run(
         ctx,
         State::Build,
         &Task {
             dir: dir.clone(),
-            prompt: prompt(
-                &skill,
-                &unit,
-                &base,
-                checks_note.as_deref(),
-                earlier.as_deref(),
-                evidence.as_deref(),
-                problem.as_deref(),
-            ),
+            prompt: told.clone(),
             write: true,
             model: ctx.model_find(Place::Build)?,
             timeout: ctx.harness_timeout,
@@ -72,17 +74,36 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             events: None,
         },
     )?;
-    let summary = artifact::write(&dir, &id, "build.md", &reply.text)?;
-    let done = |outcome| {
-        let mut done = Done::from(outcome);
-        done.facts.artifact = Some(summary.clone());
-        done
-    };
     if !reply.success {
+        // A summary it marked before it failed is still the latest. Its transcript has the rest.
+        summary_keep(ctx, &dir, &id, &reply)?;
         bail!("the harness did not finish the build");
     }
+    let mut summary = summary_keep(ctx, &dir, &id, &reply)?;
     let log = RunLog::open(ctx.vcs.as_ref(), &root)?;
     let mut session = reply.session.clone();
+    // Asked before the checks, so whatever the asking changes is checked too.
+    if summary.is_none() {
+        ctx.vcs.workspace_base_anchor(&root, &dir)?;
+        let base = ctx.vcs.workspace_base_find(&dir)?;
+        let diff = ctx.vcs.workspace_diff(&dir, &base)?;
+        let missing = Missing::Build {
+            told: &told,
+            diff: &diff,
+        };
+        let ask = build_summary::ask(missing, &reply.text);
+        let asked = resume(ctx, &dir, session.clone(), ask)?;
+        if let Some(asked) = asked {
+            summary = summary_keep(ctx, &dir, &id, &asked)?;
+            session = asked.session.or(session);
+        }
+        let result = if summary.is_some() {
+            "answered"
+        } else {
+            "unanswered"
+        };
+        log.summary_ask_append(&id, result)?;
+    }
     let mut fixes = 0;
     loop {
         // The build may have rebased onto a base branch that moved, so the commits are counted
@@ -92,9 +113,10 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         if ctx.vcs.workspace_contains(&dir, &base)? {
             let n = ctx.vcs.workspace_commits_count(&dir, &base)?;
             if n > 1 {
-                if let Some(outcome) = squash(ctx, &log, &dir, &id, session.clone(), n)? {
-                    return Ok(done(outcome));
-                }
+                let Some(squashed) = squash(ctx, &log, &dir, &id, session.clone(), n)? else {
+                    return Ok(done(Outcome::Unresumable, summary));
+                };
+                summary = summary_keep(ctx, &dir, &id, &squashed)?.or(summary);
             }
         }
         if let Some(problem) = what_is_left(ctx, &dir, &base)? {
@@ -121,12 +143,21 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         );
         if fixes == CHECKS_FIXES {
             log.checks_fix_append(&id, "limit")?;
-        } else if checks_fix(ctx, &log, &dir, &id, &mut session, &problem)? {
+        } else if let Some(fixed) = checks_fix(ctx, &log, &dir, &id, &mut session, &problem)? {
+            summary = summary_keep(ctx, &dir, &id, &fixed)?.or(summary);
             fixes += 1;
             continue;
         }
         artifact::write(&dir, &id, PROBLEM, &problem)?;
         bail!("the checks failed");
+    }
+    if summary.is_none() {
+        let problem = format!(
+            "The last build wrote no build summary. End with one, with the line `{}` first.",
+            build_summary::MARKER
+        );
+        artifact::write(&dir, &id, PROBLEM, &problem)?;
+        bail!("the build wrote no build summary");
     }
     artifact::remove(&dir, &id, PROBLEM)?;
     let snapshot = ctx.vcs.workspace_snapshot(&dir)?;
@@ -138,14 +169,28 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             "unit": id, "state": "build", "skipped": ["verify", "review"],
             "why": format!("the code is the code the last review passed, at {seen}"),
         }))?;
-        return Ok(done(Outcome::Unchanged));
+        return Ok(done(Outcome::Unchanged, summary));
     }
-    Ok(done(Outcome::Pass))
+    Ok(done(Outcome::Pass, summary))
+}
+
+/// Keeps the summary the session of `reply` marked, if any, as `build.md` and returns its path. A
+/// `build.md` of an earlier session stays as it is when this one marked none.
+fn summary_keep(ctx: &Context, dir: &Path, id: &str, reply: &Reply) -> Result<Option<PathBuf>> {
+    BuildSummary::find(ctx.harness.as_ref(), reply)
+        .map(|summary| summary.write(dir, id))
+        .transpose()
+}
+
+fn done(outcome: Outcome, summary: Option<PathBuf>) -> Done {
+    let mut done = Done::from(outcome);
+    done.facts.artifact = summary;
+    done
 }
 
 /// Has the build's own session, resumed, squash the `n` commits it left into one. That is not an
-/// attempt: the build goes on to count the commits as usual. `Some` is how the build ends instead,
-/// when the session cannot be resumed.
+/// attempt: the build goes on to count the commits as usual. `None` when the session cannot be
+/// resumed.
 fn squash(
     ctx: &Context,
     log: &RunLog,
@@ -153,20 +198,25 @@ fn squash(
     id: &str,
     session: Option<String>,
     n: usize,
-) -> Result<Option<Outcome>> {
+) -> Result<Option<Reply>> {
     let prompt = format!(
         "The branch holds {n} commits on top of the base. Squash them into one commit whose \
          message summarises all of them, in the repository's commit style. Leave nothing \
          uncommitted."
     );
-    let squashed = resume(ctx, dir, session, prompt)?.is_some();
-    log.squash_append(id, if squashed { "squashed" } else { "unresumable" }, n)?;
-    Ok((!squashed).then_some(Outcome::Unresumable))
+    let squashed = resume(ctx, dir, session, prompt)?;
+    let result = if squashed.is_some() {
+        "squashed"
+    } else {
+        "unresumable"
+    };
+    log.squash_append(id, result, n)?;
+    Ok(squashed)
 }
 
 /// Hands the checks that failed after the build, as `problem` says, back to the build's own
 /// session to fix, and keeps in `session` the id to resume it by next. That is not an attempt: the
-/// build checks its work again as usual. `false` when the session cannot be resumed, and the build
+/// build checks its work again as usual. The reply that fixed them, or `None` when the session cannot be resumed, and the build
 /// goes wrong as it would with no session to hand the checks back to.
 fn checks_fix(
     ctx: &Context,
@@ -175,7 +225,7 @@ fn checks_fix(
     id: &str,
     session: &mut Option<String>,
     problem: &str,
-) -> Result<bool> {
+) -> Result<Option<Reply>> {
     let prompt = format!(
         "{problem} Keep your work as one commit on the branch, amending it, and leave nothing \
          uncommitted."
@@ -189,13 +239,10 @@ fn checks_fix(
             "unresumable"
         },
     )?;
-    let Some(reply) = fixed else {
-        return Ok(false);
-    };
-    if reply.session.is_some() {
-        *session = reply.session;
+    if let Some(id) = fixed.as_ref().and_then(|reply| reply.session.clone()) {
+        *session = Some(id);
     }
-    Ok(true)
+    Ok(fixed)
 }
 
 /// Resumes the build's `session` with `prompt`. `None` when there is no session to resume, or it

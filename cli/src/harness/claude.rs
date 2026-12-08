@@ -338,6 +338,10 @@ impl Harness for Claude {
         transcript::render(raw)
     }
 
+    fn transcript_said_list(&self, raw: &str) -> Vec<String> {
+        transcript::said_list(raw)
+    }
+
     fn transcript_messages(&self, raw: &str) -> Vec<Message> {
         transcript::messages(raw)
     }
