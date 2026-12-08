@@ -862,6 +862,9 @@ mod tests {
         fn change_request_checks_rerun(&self, _: &Path, _: u64) -> Result<crate::forge::Rerun> {
             unreachable!()
         }
+        fn change_request_checks_output(&self, _: &Path, _: u64) -> Result<String> {
+            unreachable!()
+        }
         fn change_request_merge(&self, _: &Path, _: u64, _: &str) -> Result<()> {
             unreachable!()
         }

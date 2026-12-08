@@ -406,6 +406,26 @@ pub fn ci_timeout_read(root: &Path) -> Result<u64> {
     )
 }
 
+/// Whether `ship` runs the repository's checks itself on a branch it rebased, when the person
+/// says nothing.
+const RECHECK_LOCALLY_DEFAULT: bool = true;
+
+/// Whether `ship` runs the repository's checks on a branch it rebased before it pushes:
+/// `[ship] recheck_locally`, or true when the key is missing. False leaves the rebased branch to
+/// the change request's checks. A value that is not a boolean is an error.
+pub fn recheck_locally_read(root: &Path) -> Result<bool> {
+    let document = document_read(root)?;
+    let Some(item) = document.get("ship").and_then(|s| s.get("recheck_locally")) else {
+        return Ok(RECHECK_LOCALLY_DEFAULT);
+    };
+    item.as_bool().with_context(|| {
+        format!(
+            "`ship.recheck_locally` in {} is not true or false",
+            file_find(root).display()
+        )
+    })
+}
+
 /// How long `ns doctor` waits for `<tool> --version`, when the person gives no number.
 const TOOLS_TIMEOUT_SECONDS_DEFAULT: u64 = 30;
 
@@ -1248,6 +1268,38 @@ mod tests {
             let err = ci_timeout_read(tmp.path()).unwrap_err().to_string();
             assert!(
                 err.contains("ship.ci_timeout_seconds") && err.contains("nightshift.toml"),
+                "{text}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn recheck_locally_is_the_setting_or_true() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(recheck_locally_read(tmp.path()).unwrap());
+        std::fs::create_dir_all(tmp.path().join(".nightshift")).unwrap();
+        for (text, recheck) in [
+            ("[ship]\nrecheck_locally = false\n", false),
+            ("[ship]\nrecheck_locally = true\n", true),
+            ("[ship]\nci_timeout_seconds = 60\n", true),
+        ] {
+            std::fs::write(file_find(tmp.path()), text).unwrap();
+            assert_eq!(recheck_locally_read(tmp.path()).unwrap(), recheck, "{text}");
+        }
+    }
+
+    #[test]
+    fn recheck_locally_that_is_not_a_boolean_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join(".nightshift")).unwrap();
+        for text in [
+            "[ship]\nrecheck_locally = \"false\"\n",
+            "[ship]\nrecheck_locally = 0\n",
+        ] {
+            std::fs::write(file_find(tmp.path()), text).unwrap();
+            let err = recheck_locally_read(tmp.path()).unwrap_err().to_string();
+            assert!(
+                err.contains("ship.recheck_locally") && err.contains("nightshift.toml"),
                 "{text}: {err}"
             );
         }

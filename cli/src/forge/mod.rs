@@ -125,6 +125,10 @@ pub trait Forge {
     /// Runs again the failed checks on change request `number` that the forge can run again.
     fn change_request_checks_rerun(&self, repo: &Path, number: u64) -> Result<Rerun>;
 
+    /// The output of the failed checks on change request `number` that the forge keeps it for,
+    /// empty when it keeps none.
+    fn change_request_checks_output(&self, repo: &Path, number: u64) -> Result<String>;
+
     /// Downloads the files of release `tag` of the repository `source` ("owner/name") whose names
     /// match one of `patterns` into `dir`.
     fn release_download(
@@ -563,6 +567,9 @@ mod tests {
         fn change_request_checks_rerun(&self, _: &Path, _: u64) -> Result<Rerun> {
             unreachable!()
         }
+        fn change_request_checks_output(&self, _: &Path, _: u64) -> Result<String> {
+            unreachable!()
+        }
         fn release_download(&self, _: &str, _: &str, _: &[&str], _: &Path) -> Result<()> {
             unreachable!()
         }
@@ -678,6 +685,9 @@ mod tests {
             unreachable!()
         }
         fn change_request_checks_rerun(&self, _: &Path, _: u64) -> Result<Rerun> {
+            unreachable!()
+        }
+        fn change_request_checks_output(&self, _: &Path, _: u64) -> Result<String> {
             unreachable!()
         }
         fn release_download(&self, _: &str, _: &str, _: &[&str], _: &Path) -> Result<()> {

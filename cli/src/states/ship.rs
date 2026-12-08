@@ -40,11 +40,14 @@ pub struct Options {
     /// How many times the base branch may move while one change request is merged before the
     /// unit is stuck.
     pub max_base_moves: u32,
+    /// Run the repository's checks on a branch rebased onto the base branch before it is pushed.
+    /// Without it the change request's checks are the only ones the rebased branch gets.
+    pub recheck_locally: bool,
 }
 
 /// Publishes the unit's branch, opens a change request for it, waits for its checks and, when
 /// asked, merges it. With `queue`, the branch is first rebased onto the base branch when that has
-/// moved and the repository's checks run on the result. A unit that is to be merged takes the
+/// moved and, with `recheck_locally`, the repository's checks run on the result. A unit that is to be merged takes the
 /// merge lock before that and holds it until it is merged or leaves `ship`, so the units that
 /// merge go one at a time, each onto a base branch that holds the one before. The lock does not
 /// keep out a merge from outside `ns`: the base branch is fetched again before the merge, and
@@ -271,10 +274,11 @@ fn region_hold_find(
 pub enum Refresh {
     /// The branch already held the base branch's newest commit, so nothing ran.
     Current,
-    /// The branch was rebased onto the base branch and the repository's checks passed on it.
+    /// The branch was rebased onto the base branch and the repository's checks passed on it, or,
+    /// without `recheck_locally`, were left to the change request's.
     Refreshed,
     /// The branch already held the base branch's newest commit, and the change request's checks,
-    /// which CI itself had failed, passed when run again.
+    /// which `open_recheck` found had not passed, now have.
     Rechecked,
     /// The checks failed on the rebased branch, and the evidence says so: the unit must go back
     /// to `build`.
@@ -300,7 +304,8 @@ fn conflicts_named(conflicts: &[Conflict]) -> String {
 }
 
 /// Brings the branch up to date with the base branch, whose newest commit is `tip`, when the
-/// branch lacks it, and runs the repository's checks on the result. Neither `verify` nor `review`
+/// branch lacks it, and runs the repository's checks on the result unless `recheck_locally` is
+/// off: then the change request's checks are left to judge it. Neither `verify` nor `review`
 /// runs again after a clean rebase, for the unit's own change is as it was, and the commit the
 /// last review saw moves to the rebased head.
 fn refresh(ctx: &Context, root: &Path, dir: &Path, id: &str, tip: &str) -> Result<Refresh> {
@@ -322,6 +327,10 @@ fn refresh(ctx: &Context, root: &Path, dir: &Path, id: &str, tip: &str) -> Resul
         return Ok(Refresh::Conflicted(conflicts));
     }
     ctx.vcs.workspace_base_set(dir, tip)?;
+    if !ctx.ship.recheck_locally {
+        super::review::seen_rebased(ctx.vcs.as_ref(), dir, id)?;
+        return Ok(Refresh::Refreshed);
+    }
     let report = checks::run(
         ctx.vcs.as_ref(),
         ctx.os.as_ref(),
@@ -384,20 +393,22 @@ pub fn open_refresh(ctx: &Context, tip: &str) -> Result<Refresh> {
     open_checks_wait(ctx, &dir, number, &id, Refresh::Refreshed)
 }
 
-/// Runs again the checks on change request `number` of a unit that is done, already holds the
-/// base branch's newest commit, and whose checks CI itself failed, as a refresh it ran did:
-/// `Current` when they did not end so.
+/// Looks again at the checks on change request `number` of a unit that is done and already holds
+/// the base branch's newest commit, for a refresh that did not see them pass: waits for them, and
+/// runs failed ones again, when CI itself failed them or, without `recheck_locally`, when they
+/// failed or still run, for then nothing else has judged the rebased branch. `Current` otherwise.
 pub fn open_recheck(ctx: &Context, number: u64) -> Result<Refresh> {
     let dir = &ctx
         .workspace
         .as_ref()
         .context("a recheck ran before there was a workspace")?
         .path;
-    if !matches!(
-        ctx.forge.change_request_checks_get(dir, number)?,
-        Checks::Infra(_)
-    ) {
-        return Ok(Refresh::Current);
+    match ctx.forge.change_request_checks_get(dir, number)? {
+        Checks::Infra(_) => {}
+        Checks::Pending | Checks::Failed(_) if !ctx.ship.recheck_locally => {}
+        Checks::Pending | Checks::Failed(_) | Checks::NoneReported | Checks::Passed(_) => {
+            return Ok(Refresh::Current)
+        }
     }
     open_checks_wait(ctx, dir, number, &ctx.unit.to_string(), Refresh::Rechecked)
 }
@@ -603,7 +614,10 @@ fn publish(ctx: &Context, dir: &Path, branch: &str, id: &str) -> Result<ChangeRe
 /// failed: `Fail` when the code failed them, or when, once the others have finished (or none is
 /// reported) after the first check had time to start, one that a requirement was left to has not
 /// passed, and the unit must go back to `build`; and `ChecksInfra` when CI itself failed them and
-/// `ship` is to be tried again. Each rerun and how it ended is kept in the run log.
+/// `ship` is to be tried again. Each rerun and how it ended is kept in the run log. Without
+/// `recheck_locally` these are the only checks a rebased branch gets, so the evidence of a failure
+/// holds their output, as a failing local check's would. That goes by the setting and not by
+/// whether this call rebased: an earlier `ship` may have, before CI itself failed.
 fn checks_wait(ctx: &Context, dir: &Path, number: u64, id: &str) -> Result<Option<Outcome>> {
     let deferred = super::verify::deferred_list(dir, id)?;
     let required: Vec<String> = deferred.iter().map(|d| d.check.clone()).collect();
@@ -655,6 +669,13 @@ fn checks_wait(ctx: &Context, dir: &Path, number: u64, id: &str) -> Result<Optio
                  Fix them.\n",
                 names.join(", ")
             );
+            if !ctx.ship.recheck_locally {
+                evidence.push_str(
+                    "`ship` does not run the checks itself after a rebase, so the failure may \
+                     come from what the base branch gained.\n",
+                );
+                evidence.push_str(&checks_output(ctx, dir, number));
+            }
             let left: Vec<&str> = deferred
                 .iter()
                 .filter(|d| names.contains(&d.check))
@@ -676,6 +697,20 @@ fn checks_wait(ctx: &Context, dir: &Path, number: u64, id: &str) -> Result<Optio
                 names.join(", ")
             );
             Ok(Some(Outcome::ChecksInfra))
+        }
+    }
+}
+
+/// The end of the output of the failed checks on change request `number`, as evidence takes it,
+/// or nothing when the forge keeps none or cannot give it, which is said on stderr: the names of
+/// the checks are evidence enough to go on.
+fn checks_output(ctx: &Context, dir: &Path, number: u64) -> String {
+    match ctx.forge.change_request_checks_output(dir, number) {
+        Ok(output) if output.trim().is_empty() => String::new(),
+        Ok(output) => format!("{}\n", checks::tail(&output, 40)),
+        Err(e) => {
+            eprintln!("ns: cannot read the output of the failed checks: {e:#}");
+            String::new()
         }
     }
 }
@@ -803,6 +838,7 @@ mod tests {
             start: Duration::from_secs(start),
             queue: false,
             max_base_moves: 0,
+            recheck_locally: true,
         }
     }
 

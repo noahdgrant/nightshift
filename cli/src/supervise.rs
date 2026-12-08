@@ -606,6 +606,9 @@ mod tests {
         fn change_request_checks_rerun(&self, _: &Path, _: u64) -> Result<Rerun> {
             unreachable!()
         }
+        fn change_request_checks_output(&self, _: &Path, _: u64) -> Result<String> {
+            unreachable!()
+        }
         fn release_download(&self, _: &str, _: &str, _: &[&str], _: &Path) -> Result<()> {
             unreachable!()
         }

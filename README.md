@@ -133,6 +133,8 @@ human_review = ["**"]
 [ship]
 # Seconds ship waits for the change request's checks: a whole number above 0. `--ci-timeout-seconds` wins over it.
 ci_timeout_seconds = 1800
+# Whether ship runs the checks itself on a branch it rebased before it pushes: true or false; false leaves it to the change request's checks. false can spend CI time on a change that fails; true holds the merge lock for two runs.
+recheck_locally = true
 
 [check]
 # Commands the checks need, which `ns doctor` runs with `--version`: a list of command names.
@@ -242,7 +244,7 @@ A file that matches `human_review` is held whole. Besides that, before it merges
 human_review = [".github/**", ".nightshift/**", "skills/**"]
 ```
 
-Before it pushes, `ns` rebases the unit's branch onto the base branch when that has moved, and runs the checks on the result (the human-review markers first, then `.nightshift/check`). A conflict or a failing check sends the unit back to `build`; `verify` and `review` do not run again for a clean rebase. A unit that is going to merge (`--merge`, and no file in the change matches `human_review` or changes a human-review region) takes a lock on the repository before it fetches the base branch and holds it until it is merged or leaves `ship`, so units merge one at a time, each rebased onto a base branch that holds the one before. It waits for the lock without a limit; the wait for the change request's checks under it is bounded by the timeout for checks. It fetches the base branch again before the merge, and if a merge from outside `ns` moved it, the unit goes round again; the merge names the head commit the checks passed. `[merge] queue` turns all of this off (default `true`), for a repository with GitHub's own merge queue or one that does not care, and `[merge] max_base_moves` is how many times the base branch may move, by merges from outside `ns`, while one change request is merged before the unit is stuck (default 3, a whole number of at least 1). A value of the wrong type or range is an error, and `ns` stops before it runs anything.
+Before it pushes, `ns` rebases the unit's branch onto the base branch when that has moved, and, unless `[ship] recheck_locally` is `false` (below), runs the checks on the result (the human-review markers first, then `.nightshift/check`). A conflict or a failing check sends the unit back to `build`; `verify` and `review` do not run again for a clean rebase. A unit that is going to merge (`--merge`, and no file in the change matches `human_review` or changes a human-review region) takes a lock on the repository before it fetches the base branch and holds it until it is merged or leaves `ship`, so units merge one at a time, each rebased onto a base branch that holds the one before. It waits for the lock without a limit; the wait for the change request's checks under it is bounded by the timeout for checks. It fetches the base branch again before the merge, and if a merge from outside `ns` moved it, the unit goes round again; the merge names the head commit the checks passed. `[merge] queue` turns all of this off (default `true`), for a repository with GitHub's own merge queue or one that does not care, and `[merge] max_base_moves` is how many times the base branch may move, by merges from outside `ns`, while one change request is merged before the unit is stuck (default 3, a whole number of at least 1). A value of the wrong type or range is an error, and `ns` stops before it runs anything.
 
 ```toml
 [merge]
@@ -262,6 +264,13 @@ How long `ship` waits for the change request's checks to finish is `[ship] ci_ti
 ```toml
 [ship]
 ci_timeout_seconds = 2400
+```
+
+`[ship] recheck_locally` decides who tests a branch `ship` rebased onto a base branch that moved. With `true`, the default, `ship` runs the checks on the rebased branch itself before it pushes, and the change request's checks then run them again. With `false` it rebases, pushes and lets the change request's checks decide: a check of the change request that fails, after a rebase or not, sends the unit back to `build` with the names of the failed checks and the end of their output (for checks of GitHub Actions, the failed jobs' log), as a failing local check does; one CI itself failed and a rebase that conflicts are handled as with `true`. A unit waiting for a merge whose refresh stopped before its checks finished has them waited for on its next `ns unit run`. The trade-off: `false` spends CI time on a change request that would have failed locally, and `true` holds the merge lock for two runs of the checks, so every unit waiting for it waits for both. A repository with no CI checks has nothing to test the rebased branch with `false`. A value that is not `true` or `false` is an error, and `ns` stops before it runs anything.
+
+```toml
+[ship]
+recheck_locally = false
 ```
 
 A review looks at the change in six review areas: correctness, security, spec (every requirement implemented in full, nothing beyond it), tests, architecture, and docs and comments (the change's comments and docs are true, say why and not what, and the docs it makes stale are updated). `[review] sessions` in `.nightshift/nightshift.toml` sets how many harness sessions share them, one after another. With `3`, the default, the groups are behavior (correctness and security), requirements and tests (spec and tests) and maintainability (architecture, and docs and comments). With `6` each area has its own session, and with `1` one session reviews all six. Each session is shown only its own earlier findings that were not met. The review fails when any session ends `VERDICT: FAIL`, and passes only when all pass. More sessions find more and show which area missed what, and cost more subscription time. Any value but 1, 3 or 6 is an error, and `ns` stops before it runs anything.

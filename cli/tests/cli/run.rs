@@ -93,8 +93,16 @@ pub enum Ci {
     /// The checks fail for the code, and again when `ship` runs them again; once the unit is
     /// built again they pass.
     FailsOnce,
+    /// As `FailsOnce`, and the look `ship` makes to read the output of the failed checks finds
+    /// them failed too.
+    FailsOnceWithOutput,
+    /// The checks fail for the code every time.
+    Fails,
     /// The checks fail for the code once and pass when `ship` runs them again.
     FlakyOnce,
+    /// CI itself fails the checks, so `ship` is tried again; then the code fails them, with the
+    /// look that reads their output; once the unit is built again they pass.
+    CancelledThenFailsWithOutput,
     /// CI itself fails the checks every time: they are cancelled.
     Cancelled,
     /// CI itself fails the checks for three looks, the first of a recheck and both of its rerun's
@@ -216,9 +224,18 @@ pub fn tools(repo: &Repo, fakes: &Fakes) -> String {
     let checks = match fakes.ci {
         Ci::Passes => pass.to_string(),
         Ci::FailsOnce => fails_for(3, lint_fails),
+        Ci::FailsOnceWithOutput => fails_for(4, lint_fails),
+        Ci::Fails => lint_fails.to_string(),
         Ci::FlakyOnce => fails_for(2, lint_fails),
         Ci::Cancelled => cancelled.to_string(),
         Ci::CancelledOnce => fails_for(3, cancelled),
+        Ci::CancelledThenFailsWithOutput => fails_for(
+            7,
+            &format!(
+                r#"if [ $(wc -l < "{bin}/ci-looks") -le 3 ]; then {cancelled}; else {lint_fails}; fi"#,
+                bin = bin.display()
+            ),
+        ),
         Ci::PendingOnce => first_then_pass(r#"echo '[{"name":"ci","bucket":"pending"}]'; exit 8"#),
         Ci::NeverFinishes => r#"echo '[{"name":"ci","bucket":"pending"}]'; exit 8"#.to_string(),
         Ci::NoneReported => "echo 'no checks reported' >&2; exit 1".to_string(),
@@ -267,6 +284,7 @@ case "$1 $2" in
 "pr create") touch "{bin}/opened"; rm -f "{bin}/closed"; echo https://forge.example/9;;
 "pr checks") {checks};;
 "pr merge") touch "{bin}/merged";;
+"run view") [ -e "{bin}/silent-run-view" ] || echo "lint	run lint	error: the lint of run $3 failed";;
 esac"#,
             bin = bin.display(),
             checks = checks,
@@ -5911,6 +5929,163 @@ fn a_failing_check_on_the_rebased_result_sends_the_unit_back_to_build_with_its_o
 }
 
 #[test]
+fn without_a_local_recheck_a_base_that_moved_is_rebased_onto_pushed_and_left_to_ci() {
+    let repo = Repo::new();
+    set_manifest(&repo, "[ship]\nrecheck_locally = false\n");
+    counted_check(&repo, false);
+    main_published(&repo);
+    let path = tools(&repo, &Fakes::passing());
+    let tip = base_advanced(&repo, "other.txt", "other");
+    let looks = pr_checks_looks(&repo);
+    run(&repo, &path).success();
+    assert_eq!(branch_parent(&repo), tip);
+    assert_eq!(check_runs(&repo), 1, "only the build's check ran");
+    assert_eq!(git(&origin(&repo), &["rev-parse", "ns/5~1"]).trim(), tip);
+    assert!(
+        pr_checks_looks(&repo) > looks,
+        "the change request's checks decided"
+    );
+}
+
+#[test]
+fn without_a_local_recheck_failing_ci_on_the_rebased_result_sends_the_unit_back_to_build_with_its_output(
+) {
+    let repo = Repo::new();
+    set_manifest(&repo, "[ship]\nrecheck_locally = false\n");
+    counted_check(&repo, false);
+    main_published(&repo);
+    let fakes = Fakes {
+        ci: Ci::FailsOnceWithOutput,
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    base_advanced(&repo, "other.txt", "other");
+    let out = run(&repo, &path).success().get_output().stdout.clone();
+    assert!(moves(out).contains(&"ship>build".to_string()));
+    assert_eq!(
+        check_runs(&repo),
+        2,
+        "the two builds' checks, and none on the rebased result"
+    );
+    let evidence = read(&repo, "evidence.md");
+    assert!(
+        evidence.contains("The checks on the change request failed")
+            && evidence.contains("what the base branch gained"),
+        "{evidence}"
+    );
+    assert!(evidence.contains("lint"), "{evidence}");
+    assert!(
+        evidence.contains("error: the lint of run 7 failed"),
+        "{evidence}"
+    );
+    assert!(evidence.ends_with("VERDICT: FAIL\n"), "{evidence}");
+    assert!(gh_log(&repo).contains("run view 7 --log-failed"));
+}
+
+#[test]
+fn without_a_local_recheck_ci_failing_for_the_code_on_a_later_try_of_ship_still_gives_its_output() {
+    let repo = Repo::new();
+    set_manifest(&repo, "[ship]\nrecheck_locally = false\n");
+    main_published(&repo);
+    let fakes = Fakes {
+        ci: Ci::CancelledThenFailsWithOutput,
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    base_advanced(&repo, "other.txt", "other");
+    let out = run(&repo, &path).success().get_output().stdout.clone();
+    assert!(moves(out).contains(&"ship>build".to_string()));
+    let evidence = read(&repo, "evidence.md");
+    assert!(
+        evidence.contains("error: the lint of run 7 failed"),
+        "{evidence}"
+    );
+}
+
+#[test]
+fn with_a_local_recheck_failing_ci_after_a_rebase_reads_no_output() {
+    let repo = Repo::new();
+    main_published(&repo);
+    let fakes = Fakes {
+        ci: Ci::FailsOnce,
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    base_advanced(&repo, "other.txt", "other");
+    let out = run(&repo, &path).success().get_output().stdout.clone();
+    assert!(moves(out).contains(&"ship>build".to_string()));
+    assert!(!gh_log(&repo).contains("run view"));
+}
+
+#[test]
+fn without_a_local_recheck_a_rebase_moves_the_commit_the_review_saw() {
+    let repo = Repo::new();
+    set_manifest(&repo, "[ship]\nrecheck_locally = false\n");
+    main_published(&repo);
+    let path = tools(&repo, &Fakes::passing());
+    base_advanced(&repo, "other.txt", "other");
+    run(&repo, &path).success();
+    assert_eq!(
+        read(&repo, "review.head").trim(),
+        git(&origin(&repo), &["rev-parse", "ns/5"]).trim()
+    );
+}
+
+/// Ships a unit onto a base that moved, without a local recheck and with failing CI whose output
+/// `gh run view` does not give because of `file` in the fake tools' directory. Returns what `ns`
+/// printed on stderr and the evidence for `build`.
+fn ci_failure_without_output(file: &str) -> (String, String) {
+    let repo = Repo::new();
+    set_manifest(&repo, "[ship]\nrecheck_locally = false\n");
+    main_published(&repo);
+    let fakes = Fakes {
+        ci: Ci::FailsOnceWithOutput,
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    std::fs::write(repo.path.parent().unwrap().join("bin").join(file), "").unwrap();
+    base_advanced(&repo, "other.txt", "other");
+    let out = run(&repo, &path).success().get_output().clone();
+    assert!(moves(out.stdout).contains(&"ship>build".to_string()));
+    assert!(gh_log(&repo).contains("run view 7 --log-failed"));
+    (
+        String::from_utf8(out.stderr).unwrap(),
+        read(&repo, "evidence.md"),
+    )
+}
+
+#[test]
+fn without_a_local_recheck_an_unreadable_ci_log_still_sends_the_unit_back_to_build() {
+    let (err, evidence) = ci_failure_without_output("fails-run-view");
+    assert!(
+        err.contains("cannot read the output of the failed checks"),
+        "{err}"
+    );
+    assert!(evidence.contains("ran again: lint."), "{evidence}");
+    assert!(evidence.ends_with("VERDICT: FAIL\n"), "{evidence}");
+}
+
+#[test]
+fn without_a_local_recheck_an_empty_ci_log_adds_nothing_to_the_evidence() {
+    let (err, evidence) = ci_failure_without_output("silent-run-view");
+    assert!(!err.contains("cannot read the output"), "{err}");
+    assert!(
+        evidence.contains("what the base branch gained.\n\nVERDICT: FAIL\n"),
+        "{evidence}"
+    );
+}
+
+#[test]
+fn a_bad_recheck_locally_stops_ns_run_before_anything_runs() {
+    let repo = Repo::new();
+    set_manifest(&repo, "[ship]\nrecheck_locally = \"no\"\n");
+    let out = run(&repo, &tools(&repo, &Fakes::passing())).failure();
+    let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
+    assert!(err.contains("ship.recheck_locally"), "{err}");
+    assert!(!repo.workspace("5").exists());
+}
+
+#[test]
 fn a_conflict_sends_the_unit_back_to_build_naming_the_files_and_leaves_the_workspace_as_it_was() {
     let repo = Repo::new();
     main_published(&repo);
@@ -6570,6 +6745,43 @@ fn a_refresh_whose_change_request_checks_fail_puts_the_unit_back_at_build() {
 }
 
 #[test]
+fn without_a_local_recheck_a_unit_waiting_for_a_merge_is_rebased_and_left_to_ci() {
+    let repo = Repo::new();
+    let (path, tip) = open_behind(&repo, "other.txt-fails");
+    set_manifest(&repo, "[ship]\nrecheck_locally = false\n");
+    let looks = pr_checks_looks(&repo);
+    let out = run_stdout(&repo, &path);
+    assert_eq!(out[0]["refresh"], "refreshed", "{out:?}");
+    assert_eq!(check_runs(&repo), 1, "only the build's check ran");
+    assert_eq!(git(&origin(&repo), &["rev-parse", "ns/5~1"]).trim(), tip);
+    assert_eq!(pr_checks_looks(&repo), looks + 1);
+}
+
+#[test]
+fn without_a_local_recheck_a_refresh_whose_change_request_checks_fail_puts_the_unit_back_at_build_with_the_output(
+) {
+    let repo = Repo::new();
+    let (_, _) = open_behind(&repo, "other.txt");
+    set_manifest(&repo, "[ship]\nrecheck_locally = false\n");
+    let failing = Fakes {
+        ci: Ci::FailsOnceWithOutput,
+        ..Fakes::passing()
+    };
+    let out = run_stdout(&repo, &tools(&repo, &failing));
+    let back = out.iter().find(|e| e["to"] == "build").unwrap();
+    let evidence = back["evidence"].as_str().unwrap();
+    assert!(
+        evidence.contains("what the base branch gained"),
+        "{evidence}"
+    );
+    assert!(
+        evidence.contains("error: the lint of run 7 failed"),
+        "{evidence}"
+    );
+    assert_eq!(check_runs(&repo), 1, "only the build's check ran");
+}
+
+#[test]
 fn a_refresh_whose_change_request_checks_ci_fails_leaves_the_unit_waiting() {
     let repo = Repo::new();
     let (_, _) = open_behind(&repo, "other.txt");
@@ -6614,6 +6826,66 @@ fn a_refresh_whose_change_request_checks_never_finish_goes_wrong_and_leaves_the_
     assert!(err.contains("did not finish in time"), "{err}");
     let last = run_log(&repo).into_iter().rfind(|e| e.get("to").is_some());
     assert_eq!(last.unwrap()["to"], "clean_up");
+}
+
+/// Leaves a unit waiting for a merge whose refresh pushed the rebased branch and then gave up
+/// waiting for its checks, with `[ship] recheck_locally` as given.
+fn refresh_timed_out(repo: &Repo, recheck_locally: bool) {
+    open_behind(repo, "other.txt");
+    set_manifest(
+        repo,
+        &format!("[ship]\nrecheck_locally = {recheck_locally}\n"),
+    );
+    let pending = Fakes {
+        ci: Ci::NeverFinishes,
+        ..Fakes::passing()
+    };
+    run_with(repo, &tools(repo, &pending), &["--ci-timeout-seconds", "0"]).failure();
+}
+
+#[test]
+fn without_a_local_recheck_a_refresh_that_timed_out_sends_a_later_ci_failure_back_to_build() {
+    let repo = Repo::new();
+    refresh_timed_out(&repo, false);
+    let failing = Fakes {
+        ci: Ci::Fails,
+        ..Fakes::passing()
+    };
+    let out = run_stdout(&repo, &tools(&repo, &failing));
+    let back = out.iter().find(|e| e["to"] == "build").unwrap();
+    let evidence = back["evidence"].as_str().unwrap();
+    assert!(
+        evidence.contains("error: the lint of run 7 failed"),
+        "{evidence}"
+    );
+}
+
+#[test]
+fn without_a_local_recheck_a_refresh_that_timed_out_waits_for_the_checks_still_running() {
+    let repo = Repo::new();
+    refresh_timed_out(&repo, false);
+    let slow = Fakes {
+        ci: Ci::PendingOnce,
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &slow);
+    let _ = std::fs::remove_file(repo.path.parent().unwrap().join("bin/looked"));
+    let looks = pr_checks_looks(&repo);
+    let out = run_stdout(&repo, &path);
+    assert_eq!(out[0]["refresh"], "rechecked", "{out:?}");
+    assert_eq!(pr_checks_looks(&repo), looks + 2);
+}
+
+#[test]
+fn with_a_local_recheck_a_refresh_that_timed_out_leaves_later_failing_checks_alone() {
+    let repo = Repo::new();
+    refresh_timed_out(&repo, true);
+    let failing = Fakes {
+        ci: Ci::Fails,
+        ..Fakes::passing()
+    };
+    let out = run_stdout(&repo, &tools(&repo, &failing));
+    assert_eq!(out[0]["refresh"], "current", "{out:?}");
 }
 
 #[test]
