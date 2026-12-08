@@ -306,9 +306,9 @@ case "$1 $2" in
   body=$(cat "{bin}/pr-body" 2>/dev/null || echo '""')
   if [ -e "{bin}/opened" ]; then echo '[{{"number":9,"url":"https://forge.example/9","title":"'"$title"'","body":'"$body"',"state":"'$state'","headRefOid":"'$head'","mergedAt":'$merged_at'}}'$older']'; else echo '[]'; fi;;
 "pr create") touch "{bin}/opened"; rm -f "{bin}/closed"; echo https://forge.example/9;;
-"pr checks") {checks};;
+"pr checks") [ -x "{bin}/checks-answer" ] && "{bin}/checks-answer" && exit 0; {checks};;
 "issue create") echo https://github.com/o/r/issues/12;;
-"pr merge") touch "{bin}/merged";;
+"pr merge") [ -x "{bin}/merge-refusal" ] && {{ "{bin}/merge-refusal" || exit 1; }}; touch "{bin}/merged";;
 "run view") [ -e "{bin}/silent-run-view" ] || echo "lint	run lint	error: the lint of run $3 failed";;
 esac"#,
             bin = bin.display(),
@@ -6238,6 +6238,284 @@ fn with_the_queue_off_nothing_is_rebased_no_lock_is_taken_and_the_merge_names_th
         .trim()
         .to_string();
     assert!(gh_log(&repo).contains(&format!("pr merge 9 --squash --match-head-commit {head}")));
+}
+
+/// What the forge says when it refuses to merge a change request that conflicts with its base.
+const CONFLICTING: &str =
+    "X Pull request o/r#9 is not mergeable: the merge commit cannot be cleanly created.";
+
+/// Has the forge refuse the first `times` merges, saying `why`.
+fn merge_refused(repo: &Repo, times: u32, why: &str) {
+    let bin = repo.path.parent().unwrap().join("bin");
+    script(
+        &bin,
+        "merge-refusal",
+        &format!(
+            r#"echo x >> "{bin}/refusals"
+[ $(wc -l < "{bin}/refusals") -gt {times} ] && exit 0
+echo '{why}' >&2
+exit 1"#,
+            bin = bin.display()
+        ),
+    );
+}
+
+/// A repository with the merge queue off whose forge refuses the first merge, saying `why`, and
+/// the `PATH` to run it with.
+fn queue_off_refused(repo: &Repo, why: &str) -> String {
+    manifest_set(repo, "[merge]\nhuman_review = []\nqueue = false\n");
+    main_published(repo);
+    let path = tools(repo, &Fakes::passing());
+    merge_refused(repo, 1, why);
+    path
+}
+
+#[test]
+fn with_the_queue_off_a_change_request_that_conflicts_goes_back_to_build_naming_the_files() {
+    let repo = Repo::new();
+    let path = queue_off_refused(&repo, CONFLICTING);
+    let tip = base_advanced(&repo, "thing.txt", "theirs");
+    let out = run_with(&repo, &path, &["--merge"])
+        .failure()
+        .get_output()
+        .stdout
+        .clone();
+    let back = lines(&out)
+        .into_iter()
+        .find(|e| e["from"] == "ship")
+        .unwrap();
+    assert_eq!(back["to"], "build", "{back}");
+    assert_eq!(back["reason"], "conflict", "{back}");
+    assert_eq!(
+        back["conflicts"],
+        serde_json::json!([{ "file": "thing.txt", "commit": tip }])
+    );
+    let evidence = read(&repo, "evidence.md");
+    assert!(
+        evidence.contains(&format!("thing.txt (changed by {tip})")),
+        "{evidence}"
+    );
+}
+
+#[test]
+fn with_the_queue_off_a_change_request_that_rebases_cleanly_is_pushed_checked_and_merged() {
+    for (recheck_locally, local_runs) in [(true, 2), (false, 1)] {
+        let repo = Repo::new();
+        counted_check(&repo, false);
+        let path = queue_off_refused(&repo, CONFLICTING);
+        manifest_append(
+            &repo,
+            &format!("[ship]\nrecheck_locally = {recheck_locally}\n"),
+        );
+        let tip = base_advanced(&repo, "other.txt", "other");
+        run_with(&repo, &path, &["--merge"]).success();
+        assert_eq!(git(&origin(&repo), &["rev-parse", "ns/5~1"]).trim(), tip);
+        assert_eq!(check_runs(&repo), local_runs, "{recheck_locally}");
+        let head = git(&origin(&repo), &["rev-parse", "ns/5"]);
+        let log = gh_log(&repo);
+        let (_, after) = log.split_once("pr merge").unwrap();
+        let (between, again) = after.split_once("pr merge").unwrap();
+        assert!(between.contains("pr checks 9"), "{log}");
+        assert!(
+            again.starts_with(&format!(" 9 --squash --match-head-commit {}", head.trim())),
+            "{log}"
+        );
+    }
+}
+
+/// The first move out of `ship` of a run whose merge the forge refuses.
+fn refused_move(repo: &Repo, path: &str) -> serde_json::Value {
+    let out = run_with(repo, path, &["--merge"])
+        .get_output()
+        .stdout
+        .clone();
+    lines(&out)
+        .into_iter()
+        .find(|e| e["from"] == "ship")
+        .unwrap()
+}
+
+#[test]
+fn a_refused_merge_that_a_rebase_cannot_fix_goes_wrong() {
+    let policy =
+        "X Pull request o/r#9 is not mergeable: the base branch policy prohibits the merge.";
+    // Whether the base branch has moved, and what the forge says.
+    for (moved, why) in [(false, CONFLICTING), (true, policy)] {
+        let repo = Repo::new();
+        let path = queue_off_refused(&repo, why);
+        if moved {
+            base_advanced(&repo, "other.txt", "other");
+        }
+        let back = refused_move(&repo, &path);
+        assert_eq!(back["to"], "ship", "{why}: {back}");
+        assert_eq!(back["reason"], "went_wrong", "{why}: {back}");
+    }
+}
+
+/// A repository whose `verify` leaves a requirement to the check `e2e`, with the merge queue as
+/// `queue` says, and the `PATH` to run it with. The forge reports only `ci` until a test says more.
+fn left_to_e2e(repo: &Repo, queue: bool) -> String {
+    manifest_set(
+        repo,
+        &format!("[merge]\nhuman_review = []\nqueue = {queue}\n"),
+    );
+    main_published(repo);
+    let fakes = Fakes {
+        first_verdict: left_to("e2e"),
+        verdict: left_to("e2e"),
+        ..Fakes::passing()
+    };
+    tools(repo, &fakes)
+}
+
+/// The first move out of `ship` of a run that gives a check no time to start.
+fn unstarted_move(repo: &Repo, path: &str, args: &[&str]) -> serde_json::Value {
+    let args = [args, &["--ci-start-seconds", "0", "--max-attempts", "1"]].concat();
+    let out = run_with(repo, path, &args).get_output().stdout.clone();
+    lines(&out)
+        .into_iter()
+        .find(|e| e["from"] == "ship")
+        .unwrap()
+}
+
+#[test]
+fn with_the_queue_off_a_conflicting_change_request_missing_a_check_goes_back_to_build_naming_the_files(
+) {
+    // A conflict is found whether or not the run merges.
+    for args in [&["--merge"][..], &[]] {
+        let repo = Repo::new();
+        let path = left_to_e2e(&repo, false);
+        let tip = base_advanced(&repo, "thing.txt", "theirs");
+        let back = unstarted_move(&repo, &path, args);
+        assert_eq!(back["to"], "build", "{back}");
+        assert_eq!(back["reason"], "conflict", "{back}");
+        assert_eq!(
+            back["conflicts"],
+            serde_json::json!([{ "file": "thing.txt", "commit": tip }])
+        );
+    }
+}
+
+#[test]
+fn with_the_queue_off_a_check_that_runs_once_the_branch_is_rebased_lets_it_merge() {
+    let repo = Repo::new();
+    let path = left_to_e2e(&repo, false);
+    let tip = base_advanced(&repo, "other.txt", "other");
+    // The forge reports `e2e` only for a branch that holds the base's newest commit.
+    script(
+        &repo.path.parent().unwrap().join("bin"),
+        "checks-answer",
+        &format!(
+            r#"git -C "{origin}" merge-base --is-ancestor {tip} ns/5 || exit 1
+echo '[{{"name":"e2e","bucket":"pass"}}]'"#,
+            origin = origin(&repo).display()
+        ),
+    );
+    run_with(&repo, &path, &["--merge", "--ci-start-seconds", "0"]).success();
+    assert_eq!(git(&origin(&repo), &["rev-parse", "ns/5~1"]).trim(), tip);
+    assert_eq!(gh_log(&repo).matches("pr merge").count(), 1);
+}
+
+#[test]
+fn a_missing_check_that_a_rebase_cannot_bring_goes_back_to_build_saying_so() {
+    // Whether the queue is on, and whether the base branch moves while the checks are looked at.
+    for (queue, moves) in [(false, false), (true, true)] {
+        let repo = Repo::new();
+        let path = left_to_e2e(&repo, queue);
+        if moves {
+            base_moves_on_checks(&repo, 1);
+        }
+        let back = unstarted_move(&repo, &path, &["--merge"]);
+        assert_eq!(back["to"], "stuck", "{queue}: {back}");
+        assert_eq!(back["reason"], "failed", "{queue}: {back}");
+        let evidence = read(&repo, "evidence.md");
+        assert!(
+            evidence.starts_with("The check e2e that verify left requirements to did not run"),
+            "{evidence}"
+        );
+        assert!(!gh_log(&repo).contains("pr merge"));
+    }
+}
+
+#[test]
+fn with_the_queue_off_a_base_that_keeps_moving_under_a_missing_check_sticks_the_unit() {
+    let repo = Repo::new();
+    let path = left_to_e2e(&repo, false);
+    manifest_set(
+        &repo,
+        "[merge]\nhuman_review = []\nqueue = false\nmax_base_moves = 1\n",
+    );
+    base_moves_on_checks(&repo, 99);
+    let back = unstarted_move(&repo, &path, &["--merge"]);
+    assert_eq!(back["to"], "stuck", "{back}");
+    assert_eq!(back["reason"], "base_moved", "{back}");
+}
+
+#[test]
+fn a_refresh_whose_change_request_misses_a_check_puts_the_unit_back_at_build_naming_it() {
+    let repo = Repo::new();
+    let path = left_to_e2e(&repo, true);
+    let answer = repo.path.parent().unwrap().join("bin/checks-answer");
+    script(
+        answer.parent().unwrap(),
+        "checks-answer",
+        r#"echo '[{"name":"e2e","bucket":"pass"}]'"#,
+    );
+    run(&repo, &path).success();
+    // From here the forge reports only `ci`.
+    std::fs::remove_file(answer).unwrap();
+    base_advanced(&repo, "other.txt", "other");
+    let out = lines(
+        &run_with(&repo, &path, &["--ci-start-seconds", "0"])
+            .success()
+            .get_output()
+            .stdout,
+    );
+    let back = out.iter().find(|e| e["to"] == "build").unwrap();
+    let evidence = back["evidence"].as_str().unwrap();
+    assert!(
+        evidence.starts_with("The check e2e that verify left requirements to did not run"),
+        "{evidence}"
+    );
+}
+
+#[test]
+fn with_the_queue_on_a_merge_refused_as_conflicting_goes_wrong() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = []\n");
+    main_published(&repo);
+    let path = tools(&repo, &Fakes::passing());
+    merge_refused(&repo, 1, CONFLICTING);
+    // The base branch gains a commit as the forge is asked to merge.
+    script(
+        &repo.path.parent().unwrap().join("bin"),
+        "on-pr-merge",
+        &base_advance_script(&repo, "moved.txt", "$$"),
+    );
+    let back = refused_move(&repo, &path);
+    assert_eq!(back["to"], "ship", "{back}");
+    assert_eq!(back["reason"], "went_wrong", "{back}");
+}
+
+#[test]
+fn with_the_queue_off_a_base_that_keeps_conflicting_sticks_the_unit_saying_so() {
+    let repo = Repo::new();
+    manifest_set(
+        &repo,
+        "[merge]\nhuman_review = []\nqueue = false\nmax_base_moves = 1\n",
+    );
+    main_published(&repo);
+    let path = tools(&repo, &Fakes::passing());
+    merge_refused(&repo, 9, CONFLICTING);
+    // The base branch gains a commit as the forge is asked to merge.
+    script(
+        &repo.path.parent().unwrap().join("bin"),
+        "on-pr-merge",
+        &base_advance_script(&repo, "moved.txt", "$$"),
+    );
+    let back = refused_move(&repo, &path);
+    assert_eq!(back["to"], "stuck", "{back}");
+    assert_eq!(back["reason"], "base_moved", "{back}");
 }
 
 #[test]

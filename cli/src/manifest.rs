@@ -300,8 +300,9 @@ pub fn model_read(root: &Path, place: Place, option: Option<&str>) -> Result<Opt
 /// when the person says nothing.
 const MERGE_QUEUE_DEFAULT: bool = true;
 
-/// Whether `ship` brings the branch up to date and merges under a lock: `[merge] queue`, or the
-/// built-in default when the key is missing. A value that is not a boolean is an error.
+/// Whether `ship` serializes merges, bringing the branch up to date and merging under a lock:
+/// `[merge] queue`, or the built-in default when the key is missing. A value that is not a boolean
+/// is an error.
 pub fn merge_queue_read(root: &Path) -> Result<bool> {
     let document = document_read(root)?;
     let Some(item) = document.get("merge").and_then(|m| m.get("queue")) else {

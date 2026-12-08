@@ -865,7 +865,7 @@ mod tests {
         fn change_request_checks_output(&self, _: &Path, _: u64) -> Result<String> {
             unreachable!()
         }
-        fn change_request_merge(&self, _: &Path, _: u64, _: &str) -> Result<()> {
+        fn change_request_merge(&self, _: &Path, _: u64, _: &str) -> Result<crate::forge::Merge> {
             unreachable!()
         }
         fn release_download(&self, _: &str, _: &str, _: &[&str], _: &Path) -> Result<()> {

@@ -9,7 +9,7 @@ use super::{Context, Done, Facts};
 use crate::approvals::{Approval, Approvals, FileApprovals};
 use crate::artifact;
 use crate::checks;
-use crate::forge::{ChangeRequest, ChangeState, Checks, Rerun, DISCLOSURE};
+use crate::forge::{ChangeRequest, ChangeState, Checks, Merge, Rerun, DISCLOSURE};
 use crate::labels;
 use crate::lock;
 use crate::manifest;
@@ -34,8 +34,8 @@ pub struct Options {
     /// How long to wait for the first check to be reported. A repository with no checks has
     /// none to wait for after that.
     pub start: Duration,
-    /// Bring the branch up to date with the base branch before it is pushed, and merge under a
-    /// lock only a head that was tested on the base branch's newest commit.
+    /// Serialize merges: bring the branch up to date with the base branch before it is pushed, and
+    /// merge under a lock only a head that was tested on the base branch's newest commit.
     pub queue: bool,
     /// How many times the base branch may move while one change request is merged before the
     /// unit is stuck.
@@ -51,8 +51,11 @@ pub struct Options {
 /// merge lock before that and holds it until it is merged or leaves `ship`, so the units that
 /// merge go one at a time, each onto a base branch that holds the one before. The lock does not
 /// keep out a merge from outside `ns`: the base branch is fetched again before the merge, and
-/// the unit goes round again if it moved. The address of the change request is kept as `ship.md`.
-/// The work is already committed: `build` is the only state that commits.
+/// the unit goes round again if it moved. Without `queue` the branch is rebased in the same way
+/// only once the forge refuses the merge because the change request conflicts, or once a check a
+/// requirement was left to did not run and the base branch has moved: a forge may run no check on
+/// a change request that conflicts. The address of the change request is kept as `ship.md`. The
+/// work is already committed: `build` is the only state that commits.
 ///
 /// Failed checks run again once before `ship` decides. Checks that fail again find the build
 /// wrong: the evidence names them, ends in a failing verdict, and the unit goes back to `build`.
@@ -82,8 +85,19 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         None
     };
     let mut moves = 0;
+    // Without the queue, set when the change request may conflict with the base branch.
+    let mut rebase = false;
     loop {
-        if ctx.ship.queue {
+        if moves > ctx.ship.max_base_moves {
+            let event = json!({
+                "unit": id,
+                "state": "ship",
+                "not_merged": format!("the base branch kept moving: it moved {moves} times while the change request was being merged"),
+            });
+            println!("{}", runlog::event_printed(&event));
+            return Ok(Outcome::BaseMoved.into());
+        }
+        if ctx.ship.queue || std::mem::take(&mut rebase) {
             if let Some(tip) = ctx.vcs.base_fetch(&root)? {
                 match refresh(ctx, &root, &dir, &id, &tip)? {
                     Refresh::Failed => return Ok(Outcome::Fail.into()),
@@ -101,8 +115,19 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             }
         }
         let ChangeRequest { number, url, .. } = publish(ctx, &dir, &branch, &id)?;
-        if let Some(outcome) = checks_wait(ctx, &dir, number, &id)? {
-            return Ok(outcome.into());
+        match checks_wait(ctx, &dir, number, &id)? {
+            Waited::Passed => {}
+            Waited::Failed(outcome) => return Ok(outcome.into()),
+            Waited::NotRun(evidence) => {
+                // With the queue the branch was rebased before it was pushed.
+                if ctx.ship.queue || !base_moved(ctx, &root, &dir)? {
+                    evidence_fail_write(&dir, &id, &evidence)?;
+                    return Ok(Outcome::Fail.into());
+                }
+                rebase = true;
+                moves += 1;
+                continue;
+            }
         }
         if !ctx.ship.merge {
             return Ok(unmerged(url));
@@ -133,25 +158,27 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
                 MERGE_LOCK,
             )?);
         }
-        if ctx.ship.queue && base_moved(ctx, &root, &dir)? {
-            moves += 1;
-            if moves > ctx.ship.max_base_moves {
-                let event = json!({
-                    "unit": id,
-                    "state": "ship",
-                    "not_merged": format!("the base branch kept moving: it moved {moves} times while the change request was being merged"),
-                });
-                println!("{}", runlog::event_printed(&event));
-                return Ok(Outcome::BaseMoved.into());
+        // With the queue, a base branch that has moved is not merged onto: the unit goes round.
+        if !(ctx.ship.queue && base_moved(ctx, &root, &dir)?) {
+            let head = ctx.vcs.workspace_head_find(&dir)?;
+            match ctx.forge.change_request_merge(&dir, number, &head)? {
+                Merge::Merged => {
+                    if let Some(approval) = &approval {
+                        approved_merge_note(ctx, &root, &id, &branch, approval)?;
+                    }
+                    return Ok(Outcome::Pass.into());
+                }
+                Merge::Conflicting(refused) => {
+                    // A rebase changes nothing on a branch that holds the base's newest commit,
+                    // and with the queue the next attempt of `ship` rebases.
+                    if ctx.ship.queue || !base_moved(ctx, &root, &dir)? {
+                        return Err(refused);
+                    }
+                    rebase = true;
+                }
             }
-            continue;
         }
-        let head = ctx.vcs.workspace_head_find(&dir)?;
-        ctx.forge.change_request_merge(&dir, number, &head)?;
-        if let Some(approval) = &approval {
-            approved_merge_note(ctx, &root, &id, &branch, approval)?;
-        }
-        return Ok(Outcome::Pass.into());
+        moves += 1;
     }
 }
 
@@ -512,11 +539,15 @@ fn open_checks_wait(
 ) -> Result<Refresh> {
     Ok(match checks_wait(ctx, dir, number, id)? {
         // Not the code's failure, so the unit stays done, and the next run of it looks again.
-        Some(Outcome::ChecksInfra) => {
+        Waited::Failed(Outcome::ChecksInfra) => {
             bail!("CI itself failed the checks on the change request; run the unit again later")
         }
-        Some(_) => Refresh::Failed,
-        None => passed,
+        Waited::Failed(_) => Refresh::Failed,
+        Waited::NotRun(evidence) => {
+            evidence_fail_write(dir, id, &evidence)?;
+            Refresh::Failed
+        }
+        Waited::Passed => passed,
     })
 }
 
@@ -609,16 +640,36 @@ fn publish(ctx: &Context, dir: &Path, branch: &str, id: &str) -> Result<ChangeRe
     Ok(change_request)
 }
 
+/// How the wait for a change request's checks ended.
+enum Waited {
+    Passed,
+    /// `Fail` when the code failed them, and the evidence says so; `ChecksInfra` when CI itself
+    /// failed them and `ship` is to be tried again.
+    Failed(Outcome),
+    /// A check a requirement was left to did not run. This is the evidence for `build`, not yet
+    /// written, for `ship` may rebase and look again.
+    NotRun(String),
+}
+
+/// Writes `evidence`, ending in a failing verdict, for `build` to read.
+fn evidence_fail_write(dir: &Path, id: &str, evidence: &str) -> Result<()> {
+    artifact::write(
+        dir,
+        id,
+        "evidence.md",
+        &format!("{evidence}\n{}\n", super::verdict::FAIL_LINE),
+    )?;
+    Ok(())
+}
+
 /// Waits for the checks on change request `number`, running the failed ones again once, and for
-/// every check the last verification left a requirement to to have passed. `Some` when they
-/// failed: `Fail` when the code failed them, or when, once the others have finished (or none is
-/// reported) after the first check had time to start, one that a requirement was left to has not
-/// passed, and the unit must go back to `build`; and `ChecksInfra` when CI itself failed them and
-/// `ship` is to be tried again. Each rerun and how it ended is kept in the run log. Without
+/// every check the last verification left a requirement to to have passed. One that has not passed
+/// once the others have finished (or none is reported) after the first check had time to start did
+/// not run. Each rerun and how it ended is kept in the run log. Without
 /// `recheck_locally` these are the only checks a rebased branch gets, so the evidence of a failure
 /// holds their output, as a failing local check's would. That goes by the setting and not by
 /// whether this call rebased: an earlier `ship` may have, before CI itself failed.
-fn checks_wait(ctx: &Context, dir: &Path, number: u64, id: &str) -> Result<Option<Outcome>> {
+fn checks_wait(ctx: &Context, dir: &Path, number: u64, id: &str) -> Result<Waited> {
     let deferred = super::verify::deferred_list(dir, id)?;
     let required: Vec<String> = deferred.iter().map(|d| d.check.clone()).collect();
     let log = RunLog::open(ctx.vcs.as_ref(), &ctx.vcs.root_find(&ctx.from)?)?;
@@ -635,15 +686,6 @@ fn checks_wait(ctx: &Context, dir: &Path, number: u64, id: &str) -> Result<Optio
             log.append(&note)
         },
     )?;
-    let fail = |evidence: String| -> Result<Option<Outcome>> {
-        artifact::write(
-            dir,
-            id,
-            "evidence.md",
-            &format!("{evidence}\n{}\n", super::verdict::FAIL_LINE),
-        )?;
-        Ok(Some(Outcome::Fail))
-    };
     match ended {
         Ended::Passed(passed) => {
             let missing: Vec<&super::verify::Deferred> = deferred
@@ -651,17 +693,17 @@ fn checks_wait(ctx: &Context, dir: &Path, number: u64, id: &str) -> Result<Optio
                 .filter(|d| !passed.contains(&d.check))
                 .collect();
             if missing.is_empty() {
-                return Ok(None);
+                return Ok(Waited::Passed);
             }
             let mut names: Vec<&str> = missing.iter().map(|d| d.check.as_str()).collect();
             names.dedup();
             let sections: Vec<&str> = missing.iter().map(|d| d.section.as_str()).collect();
-            fail(format!(
+            Ok(Waited::NotRun(format!(
                 "The check {} that verify left requirements to did not run on the change \
                  request, or was skipped. Make it run, or prove the requirements another way.\n{}\n",
                 names.join(", "),
                 sections.join("\n\n")
-            ))
+            )))
         }
         Ended::Failed(names) => {
             let mut evidence = format!(
@@ -687,7 +729,8 @@ fn checks_wait(ctx: &Context, dir: &Path, number: u64, id: &str) -> Result<Optio
                     left.join("\n\n")
                 ));
             }
-            fail(evidence)
+            evidence_fail_write(dir, id, &evidence)?;
+            Ok(Waited::Failed(Outcome::Fail))
         }
         // The code is not to blame, so nothing is written for `build`.
         Ended::Infra(names) => {
@@ -696,7 +739,7 @@ fn checks_wait(ctx: &Context, dir: &Path, number: u64, id: &str) -> Result<Optio
                  again: {}",
                 names.join(", ")
             );
-            Ok(Some(Outcome::ChecksInfra))
+            Ok(Waited::Failed(Outcome::ChecksInfra))
         }
     }
 }

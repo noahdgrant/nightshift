@@ -87,7 +87,7 @@ pub const SETTINGS: &[Setting] = &[
     set("review", "sessions", "3", "Review sessions that share the six review areas: 1, 3 or 6."),
     set("review", "verifiers", "3", "Verifier sessions that check each finding of a review: a whole number; 0 turns the check off."),
     set("review", "max_rounds", "5", "Rounds a unit's review gets before its open findings go to a person: a whole number of at least 1."),
-    set("merge", "queue", "true", "Whether ship rebases and merges one unit at a time under a lock: true or false."),
+    set("merge", "queue", "true", "Whether ship serializes merges, one unit at a time under a lock; a conflicting change request is rebased either way: true or false."),
     set("merge", "max_base_moves", "3", "Times the base branch may move while one change request is merged before the unit is stuck: a whole number of at least 1."),
     set("merge", "human_review", "[\"**\"]", "Globs of the files whose change a person must merge: a list of globs; [] lets every change merge."),
     set("ship", "ci_timeout_seconds", "1800", "Seconds ship waits for the change request's checks: a whole number above 0. `--ci-timeout-seconds` wins over it."),
@@ -466,7 +466,7 @@ mod tests {
             "\n\n[run]\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 3\n# Days a session's transcript is kept: a whole number; 0 keeps them for ever.\ntranscript_days = 7\n\n[review]\n"
         ), "{text}");
         assert!(
-            text.contains("\n[merge]\n# Whether ship rebases and merges one unit at a time under a lock: true or false.\nqueue = true\n"),
+            text.contains("\n[merge]\n# Whether ship serializes merges, one unit at a time under a lock; a conflicting change request is rebased either way: true or false.\nqueue = true\n"),
             "{text}"
         );
         assert!(text.contains("\nhuman_review = [\"**\"]\n"), "{text}");

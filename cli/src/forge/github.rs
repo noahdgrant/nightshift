@@ -9,9 +9,17 @@ use serde_json::Value;
 
 use super::{
     BranchProtection, BranchRules, ChangeRequest, ChangeRequestAction, ChangeRequestName,
-    ChangeRequestVerb, ChangeState, Checks, Comment, Forge, HeadAndLabels, Label, Rerun, Unit,
+    ChangeRequestVerb, ChangeState, Checks, Comment, Forge, HeadAndLabels, Label, Merge, Rerun,
+    Unit,
 };
 use crate::{config, retry};
+
+/// What `gh`, or the forge through it, says when it will not merge a change request because it
+/// conflicts with its base branch.
+const CONFLICTING: [&str; 2] = [
+    "the merge commit cannot be cleanly created",
+    "Pull Request has merge conflicts",
+];
 
 /// What `gh` says when a call failed for a reason that can pass: the network, the forge having a
 /// bad moment, or a rate limit. Any other error is permanent, or unknown, and is not repeated.
@@ -663,9 +671,9 @@ impl Forge for GitHub {
         Ok(output)
     }
 
-    fn change_request_merge(&self, repo: &Path, number: u64, head: &str) -> Result<()> {
+    fn change_request_merge(&self, repo: &Path, number: u64, head: &str) -> Result<Merge> {
         // Not repeated: a second merge of a merged change request is an error.
-        self.gh_once(
+        let merged = self.gh_once(
             repo,
             &[
                 "pr",
@@ -675,8 +683,14 @@ impl Forge for GitHub {
                 "--match-head-commit",
                 head,
             ],
-        )?;
-        Ok(())
+        );
+        match merged {
+            Ok(_) => Ok(Merge::Merged),
+            Err(e) if CONFLICTING.iter().any(|said| e.to_string().contains(said)) => {
+                Ok(Merge::Conflicting(e))
+            }
+            Err(e) => Err(e),
+        }
     }
 }
 
@@ -960,6 +974,30 @@ mod tests {
         let path = dir.join("gh");
         crate::testutil::program_write(&path, format!("#!/bin/sh\ncat <<'EOF'\n{stdout}\nEOF\n"));
         GitHub::with_program(path)
+    }
+
+    #[test]
+    fn only_a_merge_refused_for_a_conflict_is_said_to_be_conflicting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("gh");
+        let merge = |said: &str| {
+            crate::testutil::program_write(
+                &path,
+                format!("#!/bin/sh\necho '{said}' >&2\nexit 1\n"),
+            );
+            GitHub::with_program(&path).change_request_merge(tmp.path(), 9, "abc")
+        };
+        for said in [
+            "X Pull request o/r#9 is not mergeable: the merge commit cannot be cleanly created.",
+            "GraphQL: Pull Request has merge conflicts (mergePullRequest)",
+        ] {
+            assert!(
+                matches!(merge(said), Ok(Merge::Conflicting(e)) if e.to_string().contains(said)),
+                "{said}"
+            );
+        }
+        let policy = "is not mergeable: the base branch policy prohibits the merge.";
+        assert!(merge(policy).unwrap_err().to_string().contains(policy));
     }
 
     #[test]
