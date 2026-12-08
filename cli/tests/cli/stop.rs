@@ -1,5 +1,7 @@
 use crate::common::{script, Repo};
-use crate::run::{gh_log, lines, run, run_args, tools, Ci, Fakes};
+use crate::run::{
+    after_merge_results, gh_log, lines, outstanding, run, run_args, tools, Ci, Fakes,
+};
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -323,6 +325,39 @@ fn a_stop_ends_the_grading_of_a_unit_and_its_session_with_it() {
         last,
         serde_json::json!({"unit": "5", "stopped": "by_request", "state": "retrospective"})
     );
+}
+
+#[test]
+fn a_stopped_after_merge_check_records_nothing_and_the_next_grading_checks() {
+    let repo = Repo::new();
+    let fakes = outstanding("OUTSTANDING: R2 CONFIRMED listed");
+    let path = tools(&repo, &fakes);
+    run(&repo, &path).success();
+    let bin = bin(&repo);
+    std::fs::write(bin.join("merged"), "").unwrap();
+    script(
+        &bin,
+        "on-after-merge",
+        &format!(
+            r#"echo log > run.log; echo $$ > "{bin}/after.pid.new"; mv "{bin}/after.pid.new" "{bin}/after.pid"; exec sleep 600"#,
+            bin = bin.display()
+        ),
+    );
+    let ns = spawn(&repo, &path, &["unit", "grade", "5"]);
+    let session = pid_written(&repo, "after.pid");
+    stop(&repo, &path).success();
+    let out = ns.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(gone(session), "the harness session outlived the stop");
+    assert!(after_merge_results(&repo).is_empty());
+    assert!(crate::run::grades(&repo).is_empty());
+    let calls = std::fs::read_to_string(bin.join("claude.calls")).unwrap();
+    assert!(!calls.contains("retrospective "), "{calls}");
+    assert!(!repo.workspace("5").join("run.log").exists());
+
+    std::fs::remove_file(bin.join("on-after-merge")).unwrap();
+    run_args(&repo, &path, &["unit", "grade", "5"]).success();
+    assert_eq!(after_merge_results(&repo)[0]["result"], "confirmed");
 }
 
 #[test]

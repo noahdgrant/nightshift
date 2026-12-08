@@ -92,6 +92,7 @@ Printed when a unit moves from one state to another, and also written to the run
 | `not_confirmed` | `number` | The findings of a review its verifiers did not confirm, summed over review sessions. Only on a move out of `review`. |
 | `artifact` | `string` | The path in the workspace of the notes the state kept: `verify-<n>.md`, `review-<n>.md` or `build.md`. Only on a move out of `build`, `verify` or `review`. |
 | `sessions` | `array` | One `{"name":..,"verdict":..}` for each review session; a session's `verdict` is left out when its evidence has none of the three, for example `ERROR`. Only on a move out of `review`. |
+| `outstanding` | `array` | The ids, such as `R2`, of the requirements the verification left to be checked once the change has merged. Only on a move out of `verify` that left any, and on the `waiting` event after it. |
 | `change_request` | `string` | The address of the change request `ship` left for a person to merge. Only on the move out of `ship` with the reason `waiting_for_human`. |
 | `conflicts` | `array` | One `{"file":..,"commit":..}` for each file the rebase onto the base branch conflicted in: its path, and the newest commit on the base branch since the unit's branch left it that changed it. `commit` is left out when no commit there changed the file by that name, as when the unit's own commit renamed it. Only on the move out of `ship` with the reason `conflict`, and on the move back to `build` that a refresh's conflict causes. |
 | `evidence` | `string` | The text of `evidence.md`, why the refresh failed. Only on the move from `clean_up` back to `build` that a failed refresh causes. |
@@ -111,6 +112,7 @@ Printed when the run stops before a state because gates ask it to (the default),
 | `not_confirmed` | `number` | Repeated from the move just before, when it had it. |
 | `artifact` | `string` | Repeated from the move just before, when it had it. |
 | `sessions` | `array` | Repeated from the move just before, when it had it. |
+| `outstanding` | `array` | Repeated from the move just before, when it had it. |
 
 ### `ns unit run: took_over`
 
@@ -131,6 +133,19 @@ Printed when `ns unit run`, `ns runner start` or `ns unit grade` finds that a pe
 | `unit` | `number` | The unit's number. |
 | `merged` | `number` | The number of the change request. |
 | `merged_at` | `number` | When it merged, in seconds since the epoch, when the forge says. |
+
+### `ns unit run: after_merge`
+
+Printed when `ns unit run`, `ns runner start` or `ns unit grade` has checked, after the merge, a requirement the verification left outstanding: one line for each. Also written to the run log.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | The unit's number. |
+| `after_merge` | `string` | The requirement's id, such as `R2`. |
+| `result` | `string` | `confirmed`, `failed` or `unchecked`. |
+| `item` | `string` | The requirement's `AFTER MERGE` line. |
+| `reason` | `string` | What the check saw, or why it could not look. |
+| `follow_up` | `number` | The number of the unit filed for it. Only on a `failed` one whose unit could be filed. |
 
 ### `ns unit run: comments_since_stuck`
 

@@ -85,6 +85,9 @@ pub struct Fakes {
     /// verification itself exit non-zero after giving its session id, and the resumed session
     /// answer `VERDICT: PASS`.
     pub told: &'static str,
+    /// What the session that checks what only a merge could show answers, one line of `printf %b`;
+    /// `"fail"` makes it exit non-zero and `"limit"` ends it on a usage limit with no reset.
+    pub after_merge: &'static str,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -193,6 +196,7 @@ impl Fakes {
             comments: "[[]]",
             retro: "",
             told: "",
+            after_merge: "",
         }
     }
 }
@@ -283,6 +287,7 @@ case "$1 $2" in
   if [ -e "{bin}/opened" ]; then echo '[{{"number":9,"url":"https://forge.example/9","title":"'"$title"'","body":'"$body"',"state":"'$state'","headRefOid":"'$head'","mergedAt":'$merged_at'}}'$older']'; else echo '[]'; fi;;
 "pr create") touch "{bin}/opened"; rm -f "{bin}/closed"; echo https://forge.example/9;;
 "pr checks") {checks};;
+"issue create") echo https://github.com/o/r/issues/12;;
 "pr merge") touch "{bin}/merged";;
 "run view") [ -e "{bin}/silent-run-view" ] || echo "lint	run lint	error: the lint of run $3 failed";;
 esac"#,
@@ -379,9 +384,10 @@ esac"#,
 reviewed="{bin}/reviewed"
 p="$(cat)"
 kind=build
-case "$p" in *"Rewrite the build summary"*) kind=summary;; *"Check the rewritten build summary"*) kind=recheck;; *"Check one review finding"*) kind=verifier;; *"You diagnose one bug"*) kind=troubleshoot;; *"decide what happens to one unit"*) kind=triage;; *"Find what must be fixed before this change merges"*) kind=review;; *"Run the real thing and record what you saw"*) kind=verify;; *"You grade how one unit went"*) kind=retrospective;; esac
+case "$p" in *"You check what only a merge could show"*) kind=after_merge;; *"Rewrite the build summary"*) kind=summary;; *"Check the rewritten build summary"*) kind=recheck;; *"Check one review finding"*) kind=verifier;; *"You diagnose one bug"*) kind=troubleshoot;; *"decide what happens to one unit"*) kind=triage;; *"Find what must be fixed before this change merges"*) kind=review;; *"Run the real thing and record what you saw"*) kind=verify;; *"You grade how one unit went"*) kind=retrospective;; esac
 echo "$kind $*" >> "{bin}/claude.calls"
 case "$p" in
+*"You check what only a merge could show"*) printf %s "$p" > "{bin}/after.prompt"; [ -x "{bin}/on-after-merge" ] && "{bin}/on-after-merge"; case '{after_merge}' in fail) exit 1;; limit) echo 'Claude AI usage limit reached'; exit 1;; *) printf '%b\n' '{after_merge}';; esac;;
 *"did not end with a verdict line"*) case '{told}' in dies) echo 'VERDICT: PASS'; exit 3;; 'first dies') echo 'VERDICT: PASS';; *) echo '{told}';; esac;;
 *"Rewrite the build summary"*)
   n=$(ls "{bin}"/summary.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/summary.prompt.$((n+1))"
@@ -432,6 +438,7 @@ exit {exit}"#,
             first_review = fakes.first_review,
             retro = fakes.retro,
             told = fakes.told,
+            after_merge = fakes.after_merge,
             review_fails_in = fakes.review_fails_in,
             review_fails_rounds = fakes.review_fails_rounds,
             review_dies_in = fakes.review_dies_in,
@@ -1254,7 +1261,7 @@ fn a_check_line_ns_cannot_read_does_not_merge() {
          The verification passed, but ns cannot read the verdict of these requirements. \
          A requirement left to a check has the line CHECK `<name>`: <why> alone, after a PASS \
          line or none. Reword any other line that has the word CHECK, a PASS line included, and \
-         drop a CHECK line that follows a FAIL, INCONCLUSIVE or AFTER MERGE line.\n\n\
+         drop a CHECK line that follows a FAIL or INCONCLUSIVE line.\n\n\
          ### R1\nCHECK ci: only the forge runs the workflow\n\
          VERDICT: FAIL\n"
     );
@@ -1287,7 +1294,7 @@ fn a_check_in_a_numbered_line_does_not_merge() {
          The verification passed, but ns cannot read the verdict of these requirements. \
          A requirement left to a check has the line CHECK `<name>`: <why> alone, after a PASS \
          line or none. Reword any other line that has the word CHECK, a PASS line included, and \
-         drop a CHECK line that follows a FAIL, INCONCLUSIVE or AFTER MERGE line.\n\n\
+         drop a CHECK line that follows a FAIL or INCONCLUSIVE line.\n\n\
          ### R1\n1. CHECK `ci`: only the forge runs the workflow\n\
          VERDICT: FAIL\n"
     );
@@ -4740,40 +4747,6 @@ fn an_inconclusive_verification_followed_by_a_fail_sends_the_unit_to_build() {
     );
 }
 
-const AFTER_MERGE: &str =
-    "### R1\nPASS: ran it\n\n### R2\nAFTER MERGE: only the first release shows it. \
-                           Follow-up: check the notes of the first release\nVERDICT: INCONCLUSIVE";
-
-#[test]
-fn a_must_only_a_merge_can_show_sticks_the_unit_at_once_with_its_follow_up() {
-    let repo = Repo::new();
-    let fakes = Fakes {
-        first_verdict: AFTER_MERGE,
-        verdict: AFTER_MERGE,
-        ..Fakes::passing()
-    };
-    let out = run_with(&repo, &tools(&repo, &fakes), &["--max-attempts", "3"])
-        .failure()
-        .get_output()
-        .stdout
-        .clone();
-    assert_eq!(&moves(out)[2..], ["build>verify", "verify>stuck"]);
-    assert_eq!(run_log(&repo).last().unwrap()["reason"], "inconclusive");
-    let gh = gh_log(&repo);
-    let comment = gh
-        .lines()
-        .skip_while(|l| !l.starts_with("issue comment 5"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        comment.contains(
-            "AFTER MERGE: only the first release shows it. Follow-up: check the notes of the first release"
-        ),
-        "{gh}"
-    );
-    assert!(!comment.contains("PASS: ran it"), "{gh}");
-}
-
 #[test]
 fn two_inconclusive_verifications_stick_the_unit_for_a_human_and_say_what_is_unproven() {
     let repo = Repo::new();
@@ -6932,7 +6905,7 @@ fn run_merged(repo: &Repo, fakes: &Fakes, extra: &[&str]) -> assert_cmd::assert:
 }
 
 /// Adds `text` to the repository's manifest.
-fn manifest_append(repo: &Repo, text: &str) {
+pub fn manifest_append(repo: &Repo, text: &str) {
     let file = repo.path.join(".nightshift/nightshift.toml");
     let old = std::fs::read_to_string(&file).unwrap_or_default();
     set_manifest(repo, &format!("{old}{text}"));
@@ -8195,4 +8168,266 @@ fn a_merged_change_request_keeps_the_screenshots_its_description_shows() {
     let origin = repo.path.parent().unwrap().join("origin.git");
     assert!(git(&origin, &["branch", "--list", "ns-screenshots/*"]).is_empty());
     assert!(!gh_log(&repo).contains("--body"), "{}", gh_log(&repo));
+}
+
+/// A verification that passes with `R2` left to be checked once the change has merged.
+pub const OUTSTANDING: &str = "### R1\nPASS: ran it\n\n### R2\nPASS: the file is there\n\
+    AFTER MERGE: only the forge lists it\nVERDICT: PASS";
+
+/// Fakes of a unit with an outstanding requirement, whose after-merge check answers `reply`.
+pub fn outstanding(reply: &'static str) -> Fakes {
+    Fakes {
+        first_verdict: OUTSTANDING,
+        verdict: OUTSTANDING,
+        after_merge: reply,
+        ..Fakes::passing()
+    }
+}
+
+pub fn after_merge_results(repo: &Repo) -> Vec<serde_json::Value> {
+    run_log(repo)
+        .into_iter()
+        .filter(|e| e.get("after_merge").is_some())
+        .collect()
+}
+
+fn after_merge_sessions(repo: &Repo) -> usize {
+    bin_file(repo, "claude.calls")
+        .lines()
+        .filter(|l| l.starts_with("after_merge"))
+        .count()
+}
+
+fn merged_reason(repo: &Repo) -> serde_json::Value {
+    run_log_all(repo)
+        .into_iter()
+        .find(|e| e["attention"] == "merged")
+        .unwrap()["reason"]
+        .clone()
+}
+
+#[test]
+fn a_requirement_only_a_merge_can_show_passes_verify_and_is_listed_as_outstanding() {
+    let repo = Repo::new();
+    let out = run(&repo, &tools(&repo, &outstanding("")))
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let verify = lines(&out)
+        .into_iter()
+        .find(|e| e["from"] == "verify")
+        .unwrap();
+    assert_eq!(verify["to"], "review");
+    assert_eq!(verify["verdict"], "PASS");
+    assert_eq!(verify["findings"], 0);
+    assert_eq!(verify["outstanding"], serde_json::json!(["R2"]));
+    // The change request has not merged, so there is nothing to check yet.
+    assert_eq!(after_merge_sessions(&repo), 0);
+}
+
+#[test]
+fn after_the_merge_a_confirmed_requirement_is_reported_and_no_unit_is_filed() {
+    let repo = Repo::new();
+    let fakes = outstanding("OUTSTANDING: R2 CONFIRMED the forge lists it");
+    run_merged(&repo, &fakes, &[]).success();
+    assert_eq!(
+        after_merge_results(&repo),
+        [serde_json::json!({
+            "unit": "5", "after_merge": "R2", "result": "confirmed",
+            "item": "AFTER MERGE: only the forge lists it", "reason": "the forge lists it",
+            "at": after_merge_results(&repo)[0]["at"],
+        })]
+    );
+    let prompt = bin_file(&repo, "after.prompt");
+    assert!(prompt.contains("https://forge.example/9"), "{prompt}");
+    assert!(
+        prompt.contains("### R2\nPASS: the file is there"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("### R1"), "{prompt}");
+    let gh = gh_log(&repo);
+    assert!(
+        gh.contains("- **R2** confirmed: the forge lists it"),
+        "{gh}"
+    );
+    assert!(!gh.contains("issue create"), "{gh}");
+    assert_eq!(merged_reason(&repo), "");
+    assert_eq!(grades(&repo).len(), 4);
+}
+
+#[test]
+fn after_the_merge_a_requirement_that_does_not_hold_becomes_a_new_unit() {
+    let repo = Repo::new();
+    let fakes = outstanding("OUTSTANDING: R2 FAILED the forge lists nothing");
+    run_merged(&repo, &fakes, &[]).success();
+    let result = &after_merge_results(&repo)[0];
+    assert_eq!(result["result"], "failed");
+    assert_eq!(result["follow_up"], 12);
+    let gh = gh_log(&repo);
+    assert!(
+        gh.contains("issue create --title fix: R2 of unit 5 does not hold after merge --body"),
+        "{gh}"
+    );
+    assert!(gh.contains("--label status:needs-triage"), "{gh}");
+    assert!(gh.contains("Filed as #12."), "{gh}");
+    assert_eq!(
+        merged_reason(&repo),
+        "R2 failed after merge, filed as unit 12"
+    );
+}
+
+#[test]
+fn a_requirement_that_cannot_be_checked_is_named_in_the_notification() {
+    for (reply, reason) in [
+        (
+            "OUTSTANDING: R2 UNCHECKED only a release shows it",
+            "only a release shows it",
+        ),
+        ("I looked.", "the session gave no answer for it"),
+        ("fail", "the harness did not finish the check"),
+    ] {
+        let repo = Repo::new();
+        run_merged(&repo, &outstanding(reply), &[]).success();
+        let result = &after_merge_results(&repo)[0];
+        assert_eq!(result["result"], "unchecked", "{reply}");
+        assert_eq!(result["reason"], reason, "{reply}");
+        assert_eq!(
+            merged_reason(&repo),
+            "check R2 by hand: AFTER MERGE: only the forge lists it",
+            "{reply}"
+        );
+        assert!(!gh_log(&repo).contains("issue create"), "{reply}");
+        assert!(!repo.workspace("5").exists(), "{reply}");
+    }
+}
+
+#[test]
+fn a_follow_up_that_cannot_be_filed_is_left_to_a_person_and_the_unit_goes_on() {
+    let repo = Repo::new();
+    let path = tools(&repo, &outstanding("OUTSTANDING: R2 FAILED nothing listed"));
+    std::fs::write(
+        repo.path.parent().unwrap().join("bin/fails-issue-create"),
+        "",
+    )
+    .unwrap();
+    manifest_append(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    run_with(&repo, &path, &["--merge"]).success();
+    assert!(after_merge_results(&repo)[0].get("follow_up").is_none());
+    assert_eq!(
+        merged_reason(&repo),
+        "R2 failed after merge and no unit could be filed"
+    );
+}
+
+#[test]
+fn a_persons_merge_has_the_outstanding_requirement_checked_once() {
+    let repo = Repo::new();
+    manifest_append(&repo, "[retrospective]\nenabled = false\n");
+    let path = tools(&repo, &outstanding("OUTSTANDING: R2 CONFIRMED listed"));
+    run(&repo, &path).success();
+    std::fs::write(repo.path.parent().unwrap().join("bin/merged"), "").unwrap();
+    retro(&repo, &path).success();
+    retro(&repo, &path).success();
+    assert_eq!(after_merge_sessions(&repo), 1);
+    assert_eq!(after_merge_results(&repo).len(), 1);
+}
+
+#[test]
+fn a_usage_limit_on_the_after_merge_check_records_nothing_and_the_next_run_checks() {
+    let repo = Repo::new();
+    manifest_append(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    run_with(&repo, &tools(&repo, &outstanding("limit")), &["--merge"]).failure();
+    assert!(after_merge_results(&repo).is_empty());
+    let path = tools(&repo, &outstanding("OUTSTANDING: R2 CONFIRMED listed"));
+    run_with(&repo, &path, &["--merge"]).success();
+    assert_eq!(after_merge_results(&repo)[0]["result"], "confirmed");
+}
+
+#[test]
+fn a_unit_with_nothing_outstanding_gets_no_after_merge_check() {
+    let repo = Repo::new();
+    run_merged(&repo, &Fakes::passing(), &[]).success();
+    assert_eq!(after_merge_sessions(&repo), 0);
+    assert!(after_merge_results(&repo).is_empty());
+    assert!(!gh_log(&repo).contains("issue comment 5"));
+    assert_eq!(merged_reason(&repo), "");
+}
+
+#[test]
+fn a_check_that_changes_the_workspace_does_not_stick_the_merged_unit() {
+    let repo = Repo::new();
+    let path = tools(&repo, &outstanding("OUTSTANDING: R2 CONFIRMED listed"));
+    script(
+        &repo.path.parent().unwrap().join("bin"),
+        "on-after-merge",
+        "echo log > run.log; echo changed > README.md",
+    );
+    manifest_append(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    let out = run_with(&repo, &path, &["--merge"]).success();
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr);
+    assert!(
+        stderr.contains("ns: put the workspace of unit 5 back: the after-merge check changed it\n"),
+        "{stderr}"
+    );
+    assert_eq!(after_merge_results(&repo)[0]["result"], "confirmed");
+    assert!(!repo.workspace("5").exists());
+}
+
+#[test]
+fn a_workspace_that_cannot_be_put_back_is_said() {
+    let repo = Repo::new();
+    let path = tools(&repo, &outstanding("OUTSTANDING: R2 CONFIRMED listed"));
+    run(&repo, &path).success();
+    std::fs::write(repo.path.parent().unwrap().join("bin/merged"), "").unwrap();
+    // A file in a directory that cannot be written to cannot be removed.
+    script(
+        &repo.path.parent().unwrap().join("bin"),
+        "on-after-merge",
+        "mkdir kept && echo log > kept/run.log && chmod 500 kept",
+    );
+    let out = retro(&repo, &path).success();
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr);
+    assert!(
+        stderr.contains("ns: cannot put the workspace of unit 5 back: cannot remove "),
+        "{stderr}"
+    );
+    assert_eq!(after_merge_results(&repo)[0]["result"], "confirmed");
+    // So the test's directory can be removed.
+    let writable = std::process::Command::new("chmod")
+        .arg("700")
+        .arg(repo.workspace("5").join("kept"))
+        .status()
+        .unwrap();
+    assert!(writable.success());
+}
+
+#[test]
+fn a_timed_out_after_merge_check_is_left_to_a_person() {
+    let repo = Repo::new();
+    let path = tools(&repo, &outstanding(""));
+    run(&repo, &path).success();
+    std::fs::write(repo.path.parent().unwrap().join("bin/merged"), "").unwrap();
+    script(
+        &repo.path.parent().unwrap().join("bin"),
+        "on-after-merge",
+        "exec sleep 600",
+    );
+    run_args(
+        &repo,
+        &path,
+        &["unit", "grade", "5", "--harness-timeout-seconds", "1"],
+    )
+    .success();
+    let result = &after_merge_results(&repo)[0];
+    assert_eq!(result["result"], "unchecked");
+    assert_eq!(
+        result["reason"],
+        "the harness did not finish within 1 seconds"
+    );
+    let gh = gh_log(&repo);
+    assert!(
+        gh.contains("- **R2** unchecked: the harness did not finish within 1 seconds"),
+        "{gh}"
+    );
 }

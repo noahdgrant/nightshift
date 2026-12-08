@@ -284,7 +284,8 @@ pub struct Task {
     /// What the session's reply must hold for the state to use it.
     pub needs: Needs,
     /// Whether the session must leave the workspace as it found it, as a check must, even when it
-    /// may change files while it runs. A session that only reads must always.
+    /// may change files while it runs. A session that only reads must always. A supervised run puts
+    /// the workspace back itself; a headless harness does not, so the caller does.
     pub keeps_workspace: bool,
 }
 

@@ -53,7 +53,7 @@ One go at a state. A failed state is tried again until its attempts run out.
 _Avoid_: Retry, try
 
 **Stuck**:
-The end state of a unit whose state failed every attempt, whose verification could not prove it twice or found a Must only a merge can show, or whose review still failed after `[review] max_rounds` rounds. A person looks first. It carries `status:stuck`.
+The end state of a unit whose state failed every attempt, whose verification could not prove it twice, or whose review still failed after `[review] max_rounds` rounds. A person looks first. It carries `status:stuck`.
 _Avoid_: Failed, blocked
 
 **Waiting for a human**:

@@ -16,8 +16,8 @@ use crate::log::{kept, log};
 use crate::night::{two_units, unclaimed_night};
 use crate::run::{
     finished_then, forge_mark, gate_on_heartbeat, lines, manifest_set, open_behind, out_of_rounds,
-    run, run_args, run_with, stuck_unproven_then_answered, stuck_with_person_opened_change_request,
-    tools, BuildCommits, Ci, Fakes, FAIL, OPEN_BLOCKER,
+    outstanding, run, run_args, run_with, stuck_unproven_then_answered,
+    stuck_with_person_opened_change_request, tools, BuildCommits, Ci, Fakes, FAIL, OPEN_BLOCKER,
 };
 use crate::session::offered;
 use crate::stop::{runner_stopped_now, stopped_in_build};
@@ -76,6 +76,7 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
             _ if has("blocked_by") => "blocked_by",
             _ if has("took_over") => "took_over",
             _ if has("merged") => "merged",
+            _ if has("after_merge") => "after_merge",
             _ if has("comments_since_stuck") => "comments_since_stuck",
             _ if has("decided") => "decided",
             _ if has("waiting") => "waiting",
@@ -236,6 +237,27 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
             ),
         ));
     }
+    // A requirement only the merge can show: listed at the gate after `verify`, and checked once
+    // the change has merged, where it fails and a unit is filed.
+    let repo = Repo::new();
+    let fakes = outstanding("OUTSTANDING: R2 FAILED nothing listed");
+    let path = tools(&repo, &fakes);
+    for _ in 0..3 {
+        all.push(run_out(
+            "run",
+            run_args(
+                &repo,
+                &path,
+                &["unit", "run", "5", "--ci-poll-seconds", "0"],
+            ),
+        ));
+    }
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    all.push(run_out(
+        "run",
+        run_with(&repo, &tools(&repo, &fakes), &["--merge"]),
+    ));
     // Taken over once a person has opened the change request; and once it has merged.
     let repo = Repo::new();
     manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
