@@ -640,21 +640,7 @@ impl Forge for GitHub {
             Reported::None | Reported::Unreadable => return Ok(Rerun::Nothing),
             Reported::Checks(checks) => checks,
         };
-        let mut runs: Vec<&str> = Vec::new();
-        for check in &checks {
-            if !matches!(kind(check), Kind::Failed | Kind::Infra) {
-                continue;
-            }
-            // Only a check of GitHub Actions has a run that `gh` can run again.
-            let run = check["link"]
-                .as_str()
-                .and_then(|link| link.split_once("/actions/runs/"))
-                .and_then(|(_, rest)| rest.split('/').next())
-                .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
-            if let Some(run) = run.filter(|run| !runs.contains(run)) {
-                runs.push(run);
-            }
-        }
+        let runs = runs_failed(&checks, &[Kind::Failed, Kind::Infra]);
         if runs.is_empty() {
             return Ok(Rerun::Nothing);
         }
@@ -663,6 +649,18 @@ impl Forge for GitHub {
             self.gh_once(repo, &["run", "rerun", run, "--failed"])?;
         }
         Ok(Rerun::Started)
+    }
+
+    fn change_request_checks_output(&self, repo: &Path, number: u64) -> Result<String> {
+        let checks = match self.checks_read(repo, number)? {
+            Reported::None | Reported::Unreadable => return Ok(String::new()),
+            Reported::Checks(checks) => checks,
+        };
+        let mut output = String::new();
+        for run in runs_failed(&checks, &[Kind::Failed]) {
+            output.push_str(&self.gh(repo, &["run", "view", run, "--log-failed"])?);
+        }
+        Ok(output)
     }
 
     fn change_request_merge(&self, repo: &Path, number: u64, head: &str) -> Result<()> {
@@ -736,6 +734,26 @@ enum Kind {
     Infra,
     /// It passed or was skipped.
     Fine,
+}
+
+/// The GitHub Actions runs, each named once, of the `checks` of `gh pr checks` that stand as one
+/// of `kinds`. Only a check of GitHub Actions has a run that `gh` can read or run again.
+fn runs_failed<'a>(checks: &'a [Value], kinds: &[Kind]) -> Vec<&'a str> {
+    let mut runs: Vec<&str> = Vec::new();
+    for check in checks {
+        if !kinds.contains(&kind(check)) {
+            continue;
+        }
+        let run = check["link"]
+            .as_str()
+            .and_then(|link| link.split_once("/actions/runs/"))
+            .and_then(|(_, rest)| rest.split('/').next())
+            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+        if let Some(run) = run.filter(|run| !runs.contains(run)) {
+            runs.push(run);
+        }
+    }
+    runs
 }
 
 /// How the check `c` of `gh pr checks` stands. `gh` puts a check that never started among the
@@ -1369,6 +1387,36 @@ mod tests {
             std::fs::read_to_string(tmp.path().join("args")).unwrap(),
             "pr checks 9 --json name,bucket,state,link\nrun rerun 11 --failed\nrun rerun 22 --failed\n"
         );
+    }
+
+    #[test]
+    fn the_output_of_failed_checks_is_the_failed_log_of_each_run_the_code_failed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("gh");
+        let checks = r#"[{"name":"a","bucket":"fail","state":"FAILURE","link":"https://github.com/o/r/actions/runs/11/job/1"},
+{"name":"b","bucket":"fail","state":"FAILURE","link":"https://github.com/o/r/actions/runs/11/job/2"},
+{"name":"c","bucket":"cancel","state":"CANCELLED","link":"https://github.com/o/r/actions/runs/22/job/3"},
+{"name":"d","bucket":"fail","state":"ERROR","link":"https://ci.example.com/build/5"}]"#;
+        crate::testutil::program_write(&path, format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\ncase \"$1\" in\npr) cat <<'EOF'\n{checks}\nEOF\n;;\nrun) echo \"log of $3\";;\nesac\n",
+                tmp.path().join("args").display()
+            ));
+        let gh = GitHub::with_program(path);
+        assert_eq!(
+            gh.change_request_checks_output(tmp.path(), 9).unwrap(),
+            "log of 11\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("args")).unwrap(),
+            "pr checks 9 --json name,bucket,state,link\nrun view 11 --log-failed\n"
+        );
+    }
+
+    #[test]
+    fn checks_gh_cannot_read_have_no_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gh = fake(tmp.path(), "not json");
+        assert_eq!(gh.change_request_checks_output(tmp.path(), 9).unwrap(), "");
     }
 
     #[test]

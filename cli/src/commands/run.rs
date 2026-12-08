@@ -173,6 +173,7 @@ pub fn run(args: Args) -> Result<()> {
     manifest::retrospective_read(&root)?;
     let queue = manifest::merge_queue_read(&root)?;
     let max_base_moves = manifest::max_base_moves_read(&root)?;
+    let recheck_locally = manifest::recheck_locally_read(&root)?;
     // Held until the function ends. Taken before anything of the unit's is read or deleted, and
     // a stop is caught from here on.
     let _lock = lock::unit_lock_take(&vcs.state_dir_find(&root)?, &unit)?;
@@ -211,6 +212,7 @@ pub fn run(args: Args) -> Result<()> {
             start: Duration::from_secs(args.options.ci_start_seconds),
             queue,
             max_base_moves,
+            recheck_locally,
         },
         harness_timeout: Duration::from_secs(args.options.harness_timeout_seconds),
         checks_timeout: Duration::from_secs(args.options.checks_timeout_seconds),
@@ -834,7 +836,7 @@ fn open_refresh(
     let dir = wanted.path.clone();
     ctx.workspace = Some(wanted);
     let Some(tip) = ship::base_behind(ctx.vcs.as_ref(), log, root, &dir, unit)? else {
-        // A refresh whose checks CI itself failed left the branch current but the checks failed.
+        // A refresh that did not see the checks pass left the branch current.
         return ship::open_recheck(ctx, number).map(Some);
     };
     let refresh = ship::open_refresh(ctx, &tip)?;

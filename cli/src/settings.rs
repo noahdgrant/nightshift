@@ -91,6 +91,7 @@ pub const SETTINGS: &[Setting] = &[
     set("merge", "max_base_moves", "3", "Times the base branch may move while one change request is merged before the unit is stuck: a whole number of at least 1."),
     set("merge", "human_review", "[\"**\"]", "Globs of the files whose change a person must merge: a list of globs; [] lets every change merge."),
     set("ship", "ci_timeout_seconds", "1800", "Seconds ship waits for the change request's checks: a whole number above 0. `--ci-timeout-seconds` wins over it."),
+    set("ship", "recheck_locally", "true", "Whether ship runs the checks itself on a branch it rebased before it pushes: true or false; false leaves it to the change request's checks. false can spend CI time on a change that fails; true holds the merge lock for two runs."),
     unset("check", "tools", "[\"cargo\"]", "no tool is checked", "Commands the checks need, which `ns doctor` runs with `--version`: a list of command names."),
     set("check", "tools_timeout_seconds", "30", "Seconds `ns doctor` waits for each tool's `--version`: a whole number above 0."),
     unset("ui", "paths", "[\"web/**\"]", "no file is UI, and verify takes no screenshots", "Globs of the files of the repository's web UI, whose change verify shows in screenshots: a list of globs."),
@@ -696,6 +697,10 @@ mod tests {
         assert_eq!(
             manifest::ci_timeout_read(e).unwrap(),
             manifest::ci_timeout_read(f).unwrap()
+        );
+        assert_eq!(
+            manifest::recheck_locally_read(e).unwrap(),
+            manifest::recheck_locally_read(f).unwrap()
         );
         assert_eq!(
             manifest::check_tools_read(e).unwrap(),
