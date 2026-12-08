@@ -72,6 +72,18 @@ tools_timeout_seconds = 30
 
 `ns doctor` runs `<tool> --version` for each one in its own environment and from the repository's root, as the sessions it starts get them, so a tool such as `./gradlew` is named relative to the root. It fails naming each tool that is not found, whose `--version` fails (with the first line it printed) or does not finish within `tools_timeout_seconds` (30 when not set; a whole number above 0). It does not run `.nightshift/check`. Without the list it says none is set and checks no tool. Run `ns doctor` the way `ns` runs (from the same service, job or shell) to see what its sessions see.
 
+A repository with a web UI says which files are UI, and how to show their pages, so a change to them is looked at and not only read:
+
+```toml
+[ui]
+paths = ["web/**"]
+start = "npm start"
+url = "http://localhost:3000"
+setup = "npm run seed"
+```
+
+When a unit changes one of those files, `verify` starts the app and opens each page the change touches in a headless browser, going through the actions the unit names, and saves screenshots and the console's errors under `.ns/<unit>/screenshots/`. A repository whose own browser tests take screenshots sets `tests = "<command>"` instead, or as well, and `verify` runs those rather than driving the browser itself. The review sessions are shown the screenshots, and the change request's description shows them from the branch `ns-screenshots/<unit>`. `docs/STATES.md` says how each state uses them. `start` and `url` go together; `paths` needs them or `tests`.
+
 A Claude Code session that drives `ns` for you loads `ns-supervise` once and can lose its rules when its context is summarised, so `ns repository init` and `ns repository sync` also install two hooks in `.claude/settings.json` that call `ns`, and so change with the pinned version:
 
 - `ns hook run session-start` runs when a session starts, resumes, is cleared or is summarised. It lists the open units that have a status, from `ns unit list`, and says to load `ns-supervise` before driving `ns`.
@@ -127,6 +139,18 @@ ci_timeout_seconds = 1800
 # tools = ["cargo"]  # unset: no tool is checked
 # Seconds `ns doctor` waits for each tool's `--version`: a whole number above 0.
 tools_timeout_seconds = 30
+
+[ui]
+# Globs of the files of the repository's web UI, whose change verify shows in screenshots: a list of globs.
+# paths = ["web/**"]  # unset: no file is UI, and verify takes no screenshots
+# The command that starts the app for verify to look at: a command line, set with `url`.
+# start = "npm start"  # unset: the browser tests start the app
+# The address of the started app: a URL, set with `start`.
+# url = "http://localhost:3000"  # unset: the browser tests reach the app
+# The command that makes the started app ready to look at, such as seeding an account: a command line.
+# setup = "npm run seed"  # unset: nothing is run
+# The command that runs the repository's own browser tests, which take the screenshots: a command line.
+# tests = "npx playwright test"  # unset: verify drives a browser itself
 
 [grades]
 # Share of a week's tokens spent in retrospectives above which `ns grade list` marks the week: a percentage from 0 to 100.

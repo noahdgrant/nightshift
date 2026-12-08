@@ -47,6 +47,8 @@ The build summary ends with a `## Defend this` section, and it is true to the di
 
 Every path, command or file a committed file names exists in a fresh checkout, or is created by a step the file says to run. A pointer to a file that is generated or git-ignored is a finding: someone who has only cloned the repository does not have it.
 
+When the prompt has a section `# Screenshots`, the change touches a web UI and the verification saved what each page it changes shows. Open each image and read the console's errors, and judge what a person will see as well as the diff, in your own areas: a page that renders wrong, lacks what the unit asks for or shows an error is a finding, and its place is the image's path.
+
 Trace the call path before you accept a hypothetical. Leave out style and personal preference.
 
 When the prompt has a section `# Changed since the last review`, this is not the first review of the unit: review that diff, and read the whole change only as reference. Raise a new Important finding only for a defect the diff introduced: a defect that was already there when the last review read that code is not raised, even in code the diff touches. A Critical finding is raised wherever it is. Do not raise again a finding the previous review marked Fixed or Withdrawn, unless the diff undid the fix. When that diff is empty and you are given earlier findings, the change is the one the last review read: do not read it again, and only check those findings in step 2.

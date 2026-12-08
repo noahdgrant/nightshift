@@ -334,6 +334,7 @@ mod tests {
             number: 9,
             url: "https://forge.example/9".into(),
             title: "t".into(),
+            body: String::new(),
             state: ChangeState::Merged,
             head: "abc".into(),
             merged_at: Some(100),

@@ -38,6 +38,7 @@ Match the check to the change:
 - A service change sends the real request and reads the result back a second way.
 - A parser or migration replays a saved real input.
 - A bug fix reruns the original repro.
+- A change to a web UI opens each page it changes in a headless browser. When the prompt has a section `# The UI`, it names the files and says how to start the app and drive the pages, or which of the repository's own browser tests to run instead. Do what it says, and keep a screenshot of each page, and the console's errors, where it says. A requirement about a page is proven by the page as you saw it, never by reading its code. A page that does not load, answers with an error or throws in the console is FAIL, and its section names the page's address. When no page shows what the change does, such as a change to only a README or a test among the UI files, take no screenshot and write the line `NO PAGE: <why>`; a deleted page that another page linked to is still shown, by a screenshot of that other page.
 
 When the repository has `docs/agents/how-to-run.md`, read it and use it to run the unit the way a user would.
 

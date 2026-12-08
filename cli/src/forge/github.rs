@@ -510,7 +510,7 @@ impl Forge for GitHub {
                 "--limit",
                 "1",
                 "--json",
-                "number,url,title,state,headRefOid,mergedAt",
+                "number,url,title,body,state,headRefOid,mergedAt",
             ],
         )?;
         let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
@@ -529,6 +529,7 @@ impl Forge for GitHub {
                 .context("change request has no number")?,
             url: text(&pr["url"]),
             title: text(&pr["title"]),
+            body: text(&pr["body"]),
             state,
             head: text(&pr["headRefOid"]),
             merged_at: pr["mergedAt"]
@@ -571,6 +572,26 @@ impl Forge for GitHub {
     fn change_request_title_set(&self, repo: &Path, number: u64, title: &str) -> Result<()> {
         self.gh(repo, &["pr", "edit", &number.to_string(), "--title", title])?;
         Ok(())
+    }
+
+    fn change_request_body_set(&self, repo: &Path, number: u64, body: &str) -> Result<()> {
+        self.gh(repo, &["pr", "edit", &number.to_string(), "--body", body])?;
+        Ok(())
+    }
+
+    /// The blob's page with `?raw=true`, which GitHub answers with the file itself, and which a
+    /// description shows to whoever can read the repository, a private one included.
+    fn file_url_get(&self, repo: &Path, commit: &str, path: &str) -> Result<String> {
+        let json = self.gh(repo, &["api", "repos/{owner}/{repo}"])?;
+        let info: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
+        let home = info["html_url"]
+            .as_str()
+            .context("the forge did not give the repository's address")?;
+        Ok(format!(
+            "{}/blob/{commit}/{}?raw=true",
+            home.trim_end_matches('/'),
+            path_encode(path)
+        ))
     }
 
     fn change_request_label_add(&self, repo: &Path, number: u64, label: &str) -> Result<()> {
@@ -834,6 +855,19 @@ fn text(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
 }
 
+/// `path` with each byte outside the letters, digits, `-`, `.`, `_`, `~` and `/` written as `%XX`,
+/// so a file name with a space or a `#` still names the file in an address.
+fn path_encode(path: &str) -> String {
+    path.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -908,6 +942,18 @@ mod tests {
         let path = dir.join("gh");
         crate::testutil::program_write(&path, format!("#!/bin/sh\ncat <<'EOF'\n{stdout}\nEOF\n"));
         GitHub::with_program(path)
+    }
+
+    #[test]
+    fn a_files_address_is_its_blob_served_raw_at_the_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let forge = fake(tmp.path(), r#"{"html_url":"https://github.com/o/r"}"#);
+        assert_eq!(
+            forge
+                .file_url_get(tmp.path(), "abc123", "log in #2.png")
+                .unwrap(),
+            "https://github.com/o/r/blob/abc123/log%20in%20%232.png?raw=true"
+        );
     }
 
     #[test]

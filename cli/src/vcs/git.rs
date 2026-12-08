@@ -286,6 +286,65 @@ impl Vcs for Git {
         Ok(status.lines().map(|l| l.trim().to_string()).collect())
     }
 
+    fn files_publish(
+        &self,
+        path: &Path,
+        branch: &str,
+        files: &[&Path],
+        message: &str,
+    ) -> Result<String> {
+        // A scratch index, so the workspace's own index is left alone.
+        let git_dir = run(path, &["rev-parse", "--absolute-git-dir"])?;
+        let index = Path::new(&git_dir).join("ns-publish-index");
+        let _ = std::fs::remove_file(&index);
+        let commit = (|| {
+            for file in files {
+                let name = file
+                    .file_name()
+                    .with_context(|| format!("{} names no file", file.display()))?
+                    .to_string_lossy()
+                    .to_string();
+                // The bytes as they are: a filter, such as large file storage, would publish a
+                // pointer where an image is wanted.
+                let blob = run(
+                    path,
+                    &[
+                        "hash-object",
+                        "-w",
+                        "--no-filters",
+                        "--",
+                        &file.to_string_lossy(),
+                    ],
+                )?;
+                run_with(
+                    path,
+                    &[
+                        "update-index",
+                        "--add",
+                        "--cacheinfo",
+                        &format!("100644,{blob},{name}"),
+                    ],
+                    &index,
+                )?;
+            }
+            let tree = run_with(path, &["write-tree"], &index)?;
+            run(path, &["commit-tree", &tree, "-m", message])
+        })();
+        let _ = std::fs::remove_file(&index);
+        let commit = commit?;
+        // The branch holds only what `ns` last published there, so it is replaced, not merged.
+        self.remote_run(
+            path,
+            &[
+                "push",
+                "--force",
+                "origin",
+                &format!("{commit}:refs/heads/{branch}"),
+            ],
+        )?;
+        Ok(commit)
+    }
+
     fn push_branches_find(&self, dir: &Path, words: &[String]) -> Result<Option<Vec<String>>> {
         let Some(push) = push_read(words) else {
             return Ok(None);
@@ -680,6 +739,71 @@ mod tests {
             .workspace_create(&root, &ws, "ns/1", None)
             .unwrap();
         (tmp, root, ws)
+    }
+
+    #[test]
+    fn published_files_are_alone_on_their_branch_and_the_workspace_is_left_as_it_was() {
+        let (tmp, _root, ws) = repo_with_workspace();
+        let git_ = Git::new();
+        std::fs::create_dir_all(ws.join(".ns/1/shots")).unwrap();
+        std::fs::write(ws.join(".ns/1/shots/home.png"), "png\n").unwrap();
+        std::fs::write(ws.join(".ns/1/shots/console.txt"), "none\n").unwrap();
+        std::fs::write(ws.join("dirty.txt"), "dirty\n").unwrap();
+        let saved = git_.workspace_save(&ws).unwrap();
+        let files = [
+            Path::new(".ns/1/shots/home.png"),
+            Path::new(".ns/1/shots/console.txt"),
+        ];
+        let commit = git_
+            .files_publish(&ws, "ns-screenshots/1", &files, "screenshots")
+            .unwrap();
+        assert_eq!(git_.workspace_save(&ws).unwrap(), saved);
+        let origin = tmp.path().join("origin.git");
+        assert_eq!(
+            run(&origin, &["rev-parse", "refs/heads/ns-screenshots/1"]).unwrap(),
+            commit
+        );
+        assert_eq!(
+            run(&origin, &["ls-tree", "--name-only", &commit]).unwrap(),
+            "console.txt\nhome.png"
+        );
+        assert_eq!(
+            run(&origin, &["rev-list", "--count", &commit]).unwrap(),
+            "1"
+        );
+        // Published again, the branch is replaced by the new files alone.
+        std::fs::write(ws.join(".ns/1/shots/home.png"), "png 2\n").unwrap();
+        let again = git_
+            .files_publish(&ws, "ns-screenshots/1", &files[..1], "screenshots")
+            .unwrap();
+        assert_eq!(
+            run(
+                &origin,
+                &["ls-tree", "--name-only", "refs/heads/ns-screenshots/1"]
+            )
+            .unwrap(),
+            "home.png"
+        );
+        assert_eq!(
+            run(&origin, &["show", &format!("{again}:home.png")]).unwrap(),
+            "png 2"
+        );
+    }
+
+    #[test]
+    fn a_published_file_is_the_one_on_disk_whatever_filter_the_repository_gives_it() {
+        let (tmp, _root, ws) = repo_with_workspace();
+        run(&ws, &["config", "filter.pointer.clean", "echo pointer"]).unwrap();
+        std::fs::write(ws.join(".gitattributes"), "*.png filter=pointer\n").unwrap();
+        std::fs::write(ws.join("home.png"), "png\n").unwrap();
+        let commit = Git::new()
+            .files_publish(&ws, "shots", &[Path::new("home.png")], "screenshots")
+            .unwrap();
+        let origin = tmp.path().join("origin.git");
+        assert_eq!(
+            run(&origin, &["show", &format!("{commit}:home.png")]).unwrap(),
+            "png"
+        );
     }
 
     #[test]

@@ -8,6 +8,7 @@ use crate::manifest::{self, Place};
 use crate::runlog::RunLog;
 use crate::skill;
 use crate::state::{Outcome, State};
+use crate::ui::{self, Screenshots};
 
 /// One part of the change a review judges. The skill has a section for each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,6 +178,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         "read": if since.is_some() { "since_last" } else { "whole" },
         "ran": names(false), "kept": names(true),
     }))?;
+    let shown = screenshots_section(&ui::screenshots_list(&dir, &id)?);
     // Every session of the round runs in one batch, which a supervised run offers at once.
     let mut prompts = Vec::new();
     for (focus, held) in &plan {
@@ -186,18 +188,20 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         let earlier = previous
             .as_deref()
             .and_then(|text| earlier_findings(text, focus));
-        prompts.push(prompt(
-            &skill,
-            focus,
-            &unit.title,
-            &unit.body,
-            &build,
-            &diff,
-            Earlier {
-                findings: earlier.as_deref(),
-                since: since.as_deref().filter(|_| judged(last.as_deref(), focus)),
-            },
-        ));
+        prompts.push(
+            prompt(
+                &skill,
+                focus,
+                &unit.title,
+                &unit.body,
+                &build,
+                &diff,
+                Earlier {
+                    findings: earlier.as_deref(),
+                    since: since.as_deref().filter(|_| judged(last.as_deref(), focus)),
+                },
+            ) + &shown,
+        );
     }
     let held: Vec<bool> = plan.iter().map(|(_, held)| held.is_some()).collect();
     let mut said = check::batch(ctx, State::Review, Place::Review, false, prompts)?.into_iter();
@@ -269,6 +273,36 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         .iter()
         .all(|s| verdict::parse(&s.text) == Some(Verdict::Pass));
     conclude(&dir, &id, &reviews, &head, &kept, passed, max_rounds)
+}
+
+/// What every review session is told of the screenshots the last verification took of the pages
+/// the change touches, so a session judges what a person will see as well as the diff. Nothing
+/// when it took none.
+fn screenshots_section(shots: &Screenshots) -> String {
+    if shots.is_empty() {
+        return String::new();
+    }
+    let images: String = shots
+        .images
+        .iter()
+        .map(|p| format!("- `{}`\n", p.display()))
+        .collect();
+    let console = shots
+        .console
+        .as_ref()
+        .map(|p| {
+            format!(
+                "\nThe browser console's errors, page by page, are in `{}`.\n",
+                p.display()
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        "\n# Screenshots\n\nThe verification opened the pages this change touches and saved \
+         what a person sees. Open each image with your tool for reading files, and judge the \
+         pages as well as the diff: a page that renders wrong, lacks what the unit asks for or \
+         shows an error is a finding, with the image as its place.\n\n{images}{console}"
+    )
 }
 
 /// Keeps the review that merges `kept`, what each session said, as the next round, tells the
@@ -846,6 +880,38 @@ mod tests {
 
     fn names(sessions: u32) -> Vec<&'static str> {
         focuses(sessions).iter().map(|f| f.name).collect()
+    }
+
+    #[test]
+    fn the_review_skill_reads_the_screenshots_section_of_its_prompt() {
+        let file = format!(
+            "{}/../skills/ns-review/SKILL.md",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let skill = std::fs::read_to_string(file).unwrap();
+        assert!(skill.contains("a section `# Screenshots`"));
+    }
+
+    #[test]
+    fn the_sessions_are_shown_the_screenshots_and_the_console_errors_or_nothing() {
+        assert_eq!(screenshots_section(&Screenshots::default()), "");
+        let shots = Screenshots {
+            images: vec![
+                std::path::PathBuf::from(".ns/7/screenshots/home.png"),
+                std::path::PathBuf::from(".ns/7/screenshots/login.png"),
+            ],
+            console: Some(std::path::PathBuf::from(".ns/7/screenshots/console.txt")),
+        };
+        let text = screenshots_section(&shots);
+        assert!(text.starts_with("\n# Screenshots\n\n"), "{text}");
+        assert!(
+            text.ends_with(
+                "\n\n- `.ns/7/screenshots/home.png`\n- `.ns/7/screenshots/login.png`\n\n\
+                 The browser console's errors, page by page, are in \
+                 `.ns/7/screenshots/console.txt`.\n"
+            ),
+            "{text}"
+        );
     }
 
     #[test]

@@ -9,6 +9,7 @@ use toml_edit::{value, Array, DocumentMut, Item};
 
 use crate::harness::Kind;
 use crate::merge::HumanReview;
+use crate::ui::{App, Ui};
 
 pub(crate) fn file_find(root: &Path) -> PathBuf {
     root.join(".nightshift").join("nightshift.toml")
@@ -471,6 +472,77 @@ pub fn retrospective_read(root: &Path) -> Result<Retrospective> {
     Ok(Retrospective { enabled, model })
 }
 
+/// The repository's UI: `[ui]`, or `None` when it declares none, which is when the table is
+/// missing or empty or `paths` is an empty list. A table with keys but no `paths`, a value of the
+/// wrong type, `start` without `url` or the other way round, and paths with neither the app nor
+/// `tests` to show them by, are errors that name the key and the file.
+pub fn ui_read(root: &Path) -> Result<Option<Ui>> {
+    let document = document_read(root)?;
+    let file = file_find(root);
+    let Some(item) = document.get("ui") else {
+        return Ok(None);
+    };
+    let table = item
+        .as_table_like()
+        .with_context(|| format!("`ui` in {} is not a table", file.display()))?;
+    if table.is_empty() {
+        return Ok(None);
+    }
+    let text = |key: &str| -> Result<Option<String>> {
+        table
+            .get(key)
+            .map(|item| {
+                item.as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string)
+                    .with_context(|| {
+                        format!("`ui.{key}` in {} is not a non-empty string", file.display())
+                    })
+            })
+            .transpose()
+    };
+    let paths: Vec<String> = table
+        .get("paths")
+        .with_context(|| {
+            format!(
+                "`ui.paths` in {} is missing: the other `ui` keys need it",
+                file.display()
+            )
+        })?
+        .as_array()
+        .with_context(|| format!("`ui.paths` in {} is not a list", file.display()))?
+        .iter()
+        .map(|g| {
+            g.as_str()
+                .map(str::to_string)
+                .with_context(|| format!("a `ui.paths` glob in {} is not a string", file.display()))
+        })
+        .collect::<Result<_>>()?;
+    let (start, url, setup, tests) = (text("start")?, text("url")?, text("setup")?, text("tests")?);
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let app = match (start, url) {
+        (Some(start), Some(url)) => Some(App { start, url, setup }),
+        (None, None) if setup.is_none() => None,
+        (None, None) => anyhow::bail!(
+            "`ui.setup` in {} needs `ui.start` and `ui.url`",
+            file.display()
+        ),
+        (Some(_), None) | (None, Some(_)) => anyhow::bail!(
+            "`ui.start` and `ui.url` in {} go together: set both or neither",
+            file.display()
+        ),
+    };
+    if app.is_none() && tests.is_none() {
+        anyhow::bail!(
+            "`ui.paths` in {} needs `ui.start` and `ui.url`, or `ui.tests`, to show the pages by",
+            file.display()
+        );
+    }
+    Ok(Some(Ui { paths, app, tests }))
+}
+
 /// When the runner starts `ns runner start` and when `ns runner start` stops starting units.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct RunnerTimes {
@@ -759,6 +831,73 @@ mod tests {
             std::fs::write(file_find(tmp.path()), text).unwrap();
             let err = human_review_read(tmp.path()).unwrap_err();
             assert!(err.to_string().contains(message), "{err}");
+        }
+    }
+
+    fn ui_of(text: &str) -> Result<Option<Ui>> {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join(".nightshift")).unwrap();
+        std::fs::write(file_find(tmp.path()), text).unwrap();
+        ui_read(tmp.path())
+    }
+
+    #[test]
+    fn a_repository_that_declares_no_ui_has_none() {
+        for text in ["", "[ui]\n", "[ui]\npaths = []\ntests = \"npm test\"\n"] {
+            assert_eq!(ui_of(text).unwrap(), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_ui_is_its_paths_with_the_app_or_the_tests() {
+        assert_eq!(
+            ui_of("[ui]\npaths = [\"web/**\"]\nstart = \"npm start\"\nurl = \"http://localhost:3000\"\nsetup = \"npm run seed\"\n")
+                .unwrap(),
+            Some(Ui {
+                paths: vec!["web/**".into()],
+                app: Some(App {
+                    start: "npm start".into(),
+                    url: "http://localhost:3000".into(),
+                    setup: Some("npm run seed".into()),
+                }),
+                tests: None,
+            })
+        );
+        assert_eq!(
+            ui_of("[ui]\npaths = [\"web/**\"]\ntests = \"npx playwright test\"\n").unwrap(),
+            Some(Ui {
+                paths: vec!["web/**".into()],
+                app: None,
+                tests: Some("npx playwright test".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn a_ui_ns_cannot_use_is_an_error_naming_the_key() {
+        for (text, key) in [
+            ("ui = 1\n", "`ui`"),
+            ("[ui]\ntests = \"t\"\n", "`ui.paths`"),
+            ("[ui]\npaths = \"web/**\"\ntests = \"t\"\n", "`ui.paths`"),
+            ("[ui]\npaths = [1]\ntests = \"t\"\n", "`ui.paths`"),
+            ("[ui]\npaths = [\"w\"]\n", "`ui.paths`"),
+            (
+                "[ui]\npaths = [\"w\"]\nstart = \"s\"\n",
+                "`ui.start` and `ui.url`",
+            ),
+            (
+                "[ui]\npaths = [\"w\"]\nurl = \"u\"\n",
+                "`ui.start` and `ui.url`",
+            ),
+            (
+                "[ui]\npaths = [\"w\"]\nsetup = \"s\"\ntests = \"t\"\n",
+                "`ui.setup`",
+            ),
+            ("[ui]\npaths = [\"w\"]\ntests = 3\n", "`ui.tests`"),
+            ("[ui]\npaths = [\"w\"]\ntests = \" \"\n", "`ui.tests`"),
+        ] {
+            let err = ui_of(text).unwrap_err().to_string();
+            assert!(err.contains(key), "{text}: {err}");
         }
     }
 

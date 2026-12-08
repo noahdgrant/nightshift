@@ -96,6 +96,18 @@ pub trait Vcs {
     /// Publishes `branch` from the workspace at `path` to the remote.
     fn branch_push(&self, path: &Path, branch: &str) -> Result<()>;
 
+    /// Publishes `files`, paths relative to the workspace at `path`, as the only files of a new
+    /// commit with no parent, each at the top of its tree under its own file name, and points
+    /// `branch` on the remote at it, whatever it held. Returns the commit. The workspace's own
+    /// branch, index and files are left as they are.
+    fn files_publish(
+        &self,
+        path: &Path,
+        branch: &str,
+        files: &[&Path],
+        message: &str,
+    ) -> Result<String>;
+
     /// The branches of the remote that `words`, one command of a shell script run in `dir`, would
     /// write to when it is a push with the VCS's own command-line tool; `None` when it is not one.
     /// A push that names no branch, or names only the current one by an alias, writes to the
