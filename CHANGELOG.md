@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.15.0](https://github.com/noahdgrant/nightshift/compare/v0.14.0...v0.15.0) (2026-12-08)
+
+
+### Features
+
+* **cli:** a ship conflict names its files and the base commits, and skills tell features to register themselves ([#1189](https://github.com/noahdgrant/nightshift/issues/1189)) ([75b9b87](https://github.com/noahdgrant/nightshift/commit/75b9b87ddaa4dc7e9b1cb8223e47e2be98201248))
+* **cli:** done-when items only a merge can prove are checked after the merge ([#1200](https://github.com/noahdgrant/nightshift/issues/1200)) ([f9ac255](https://github.com/noahdgrant/nightshift/commit/f9ac2554178250ce34e7013352ca50f172e0f8d8))
+* **cli:** ship can skip re-running checks locally after a rebase and let CI decide ([#1198](https://github.com/noahdgrant/nightshift/issues/1198)) ([579adf6](https://github.com/noahdgrant/nightshift/commit/579adf658eadb662cf3323be8d451f8c09d554fa)), closes [#1195](https://github.com/noahdgrant/nightshift/issues/1195)
+* **cli:** UI changes carry screenshots through verify, review and the change request ([#1194](https://github.com/noahdgrant/nightshift/issues/1194)) ([c67bd7d](https://github.com/noahdgrant/nightshift/commit/c67bd7db8258cf8bd4d9444b664ec8864163683f))
+* **skills:** a permission-design skill ([#1185](https://github.com/noahdgrant/nightshift/issues/1185)) ([8ee1ef0](https://github.com/noahdgrant/nightshift/commit/8ee1ef0d946454afedc53cf91262e606231c9df2))
+* **skills:** an API behind every action, and an ns-moonshot skill ([76843b9](https://github.com/noahdgrant/nightshift/commit/76843b9424cae8e26db4af7fbd5a233dd4886888))
+* **skills:** an API behind every action, and an ns-moonshot skill for outsized goals ([#1180](https://github.com/noahdgrant/nightshift/issues/1180)) ([76843b9](https://github.com/noahdgrant/nightshift/commit/76843b9424cae8e26db4af7fbd5a233dd4886888))
+
+
+### Bug Fixes
+
+* **cli:** a later build is given the earlier build's summary, so a conflict build keeps the unit's whole summary ([#1182](https://github.com/noahdgrant/nightshift/issues/1182)) ([088393f](https://github.com/noahdgrant/nightshift/commit/088393f37f723d5b65178b930cf6b3b36f883a83)), closes [#1177](https://github.com/noahdgrant/nightshift/issues/1177)
+* **cli:** a name that holds CHECK, such as IOF_CHECK_SKIP, no longer makes a passing requirement unreadable ([#1190](https://github.com/noahdgrant/nightshift/issues/1190)) ([bb2489e](https://github.com/noahdgrant/nightshift/commit/bb2489e200ef0143abc76b83542bb2a5ec70ddab))
+* **cli:** ns runs the full checks after a build and hands failures back to its session ([#1183](https://github.com/noahdgrant/nightshift/issues/1183)) ([d96fe69](https://github.com/noahdgrant/nightshift/commit/d96fe69d41ba416eb0a4410faddabed4e4a17564)), closes [#1178](https://github.com/noahdgrant/nightshift/issues/1178)
+* **cli:** ship reads the approvals again once the checks pass, so one given while it waits lets the unit merge ([#1192](https://github.com/noahdgrant/nightshift/issues/1192)) ([7edfc87](https://github.com/noahdgrant/nightshift/commit/7edfc87e3e692e5583a718c208795baf491c51c7)), closes [#1191](https://github.com/noahdgrant/nightshift/issues/1191)
+
+
+### Documentation
+
+* **skills:** ns-ci-design skips whole jobs, caches from main, runs cases in parallel and bounds package installs ([#1199](https://github.com/noahdgrant/nightshift/issues/1199)) ([0a5275e](https://github.com/noahdgrant/nightshift/commit/0a5275e39fb6afca43ba1e1045b0916373d238d4))
+
 ## [0.14.0](https://github.com/noahdgrant/nightshift/compare/v0.13.0...v0.14.0) (2026-12-06)
 
 
