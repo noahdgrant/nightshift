@@ -17,7 +17,7 @@ verifiers = 3
 max_rounds = 5
 
 [merge]
-# Whether ship rebases and merges one unit at a time under a lock: true or false.
+# Whether ship serializes merges, one unit at a time under a lock; a conflicting change request is rebased either way: true or false.
 queue = true
 # Times the base branch may move while one change request is merged before the unit is stuck: a whole number of at least 1.
 max_base_moves = 3

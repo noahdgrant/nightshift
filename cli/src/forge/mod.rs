@@ -141,7 +141,7 @@ pub trait Forge {
 
     /// Merges change request `number` into its base as one commit, only when its head is the
     /// commit `head`. A change request that has moved on since is refused.
-    fn change_request_merge(&self, repo: &Path, number: u64, head: &str) -> Result<()>;
+    fn change_request_merge(&self, repo: &Path, number: u64, head: &str) -> Result<Merge>;
 }
 
 /// The open units the forge says block unit `number`. A forge that cannot say, because the call
@@ -346,6 +346,14 @@ pub enum Rerun {
     Started,
     /// No failed check is one the forge can run again, so none runs.
     Nothing,
+}
+
+/// What the forge did when asked to merge a change request. Any other refusal is an error.
+#[derive(Debug)]
+pub enum Merge {
+    Merged,
+    /// It conflicts with its base branch, so the forge did not merge it: its own words.
+    Conflicting(anyhow::Error),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -573,7 +581,7 @@ mod tests {
         fn release_download(&self, _: &str, _: &str, _: &[&str], _: &Path) -> Result<()> {
             unreachable!()
         }
-        fn change_request_merge(&self, _: &Path, _: u64, _: &str) -> Result<()> {
+        fn change_request_merge(&self, _: &Path, _: u64, _: &str) -> Result<Merge> {
             unreachable!()
         }
     }
@@ -693,7 +701,7 @@ mod tests {
         fn release_download(&self, _: &str, _: &str, _: &[&str], _: &Path) -> Result<()> {
             unreachable!()
         }
-        fn change_request_merge(&self, _: &Path, _: u64, _: &str) -> Result<()> {
+        fn change_request_merge(&self, _: &Path, _: u64, _: &str) -> Result<Merge> {
             unreachable!()
         }
     }
