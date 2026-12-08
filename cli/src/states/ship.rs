@@ -64,12 +64,12 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let root = ctx.vcs.root_find(&ctx.from)?;
     // Whether a person must merge the unit, as far as the branch before any rebase says.
     let mut human = hold_find(ctx, &root, &dir)?;
-    // A person's approval of a merge that waits for a person, looked up once so the lock below and
-    // the merge agree on it.
-    let mut approval = approval_for(ctx, &root, &human);
+    // A person's approval of a merge that waits for a person, as it stands now. It is read again
+    // once the checks pass, for a person may give one while `ship` waits on them.
+    let approval = approval_for(ctx, &root, &human);
     // Held from before the rebase until this function returns, whichever way it does. An approved
-    // merge is one `ns` makes, so it goes in line too.
-    let _lock = if ctx.ship.queue && ctx.ship.merge && (human.is_none() || approval.is_some()) {
+    // merge is one `ns` makes, so it goes in line too; one approved only later takes the lock then.
+    let mut lock = if ctx.ship.queue && ctx.ship.merge && (human.is_none() || approval.is_some()) {
         Some(lock::lock_wait(
             &ctx.vcs.state_dir_find(&root)?,
             MERGE_LOCK,
@@ -107,8 +107,8 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         // now be inside one: decide again on the tree that is to be merged.
         if human.is_none() {
             human = hold_find(ctx, &root, &dir)?;
-            approval = approval_for(ctx, &root, &human);
         }
+        let approval = approval_for(ctx, &root, &human);
         if let (Some(why), None) = (&human, &approval) {
             ctx.forge
                 .change_request_label_add(&dir, number, labels::NEEDS_HUMAN_MERGE)?;
@@ -120,6 +120,14 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             println!("{}", runlog::event_printed(&event));
             RunLog::open(ctx.vcs.as_ref(), &root)?.append(&event)?;
             return Ok(unmerged(url));
+        }
+        // An approval given while the checks ran: the merge goes in line, and the base branch is
+        // looked at below under the lock.
+        if ctx.ship.queue && lock.is_none() {
+            lock = Some(lock::lock_wait(
+                &ctx.vcs.state_dir_find(&root)?,
+                MERGE_LOCK,
+            )?);
         }
         if ctx.ship.queue && base_moved(ctx, &root, &dir)? {
             moves += 1;

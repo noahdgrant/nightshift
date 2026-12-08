@@ -7599,6 +7599,60 @@ fn an_all_units_approval_stays_after_a_merge_it_allowed() {
     assert!(approvals.contains("\"all\""), "{approvals}");
 }
 
+/// Makes the first look at the checks run `ns unit approve` with `args`, so the approval is
+/// recorded while `ship` waits on the checks.
+fn approve_while_checks_pending(repo: &Repo, args: &str) {
+    let bin = repo.path.parent().unwrap().join("bin");
+    script(
+        &bin,
+        "on-pr-checks",
+        &format!(
+            r#"[ -e "{bin}/approved" ] && exit 0; touch "{bin}/approved"; cd "{repo}" && "{ns}" unit approve {args} >/dev/null"#,
+            bin = bin.display(),
+            repo = repo.path.display(),
+            ns = assert_cmd::cargo::cargo_bin("ns").display(),
+        ),
+    );
+}
+
+#[test]
+fn a_unit_approved_while_its_checks_are_pending_merges_with_merge() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    let fakes = Fakes {
+        ci: Ci::PendingOnce,
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    approve_while_checks_pending(&repo, "5");
+    run_with(&repo, &path, &["--merge"]).success();
+    let log = gh_log(&repo);
+    assert!(log.contains("pr merge"), "{log}");
+    assert!(!log.contains("needs-human-merge"), "{log}");
+    let merges = approved_merges(&repo);
+    assert_eq!(merges.len(), 1, "{merges:?}");
+    assert_eq!(merges[0]["approval"], "unit");
+    assert_eq!(run_log_moves(&repo).last().unwrap()["to"], "done");
+}
+
+#[test]
+fn an_all_units_approval_given_while_the_checks_are_pending_merges_with_merge() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    let fakes = Fakes {
+        ci: Ci::PendingOnce,
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    approve_while_checks_pending(&repo, "--all --until 23:59");
+    run_with(&repo, &path, &["--merge"]).success();
+    let log = gh_log(&repo);
+    assert!(log.contains("pr merge"), "{log}");
+    let merges = approved_merges(&repo);
+    assert_eq!(merges.len(), 1, "{merges:?}");
+    assert_eq!(merges[0]["approval"], "all");
+}
+
 #[test]
 fn a_waiting_unit_whose_change_request_is_approved_later_merges_on_its_next_run_with_merge() {
     let repo = Repo::new();
