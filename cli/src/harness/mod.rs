@@ -171,6 +171,10 @@ pub trait Harness {
     /// and each tool result, whole.
     fn transcript_messages(&self, transcript: &str) -> Vec<Message>;
 
+    /// What the agent itself said in a saved session transcript, in order: not what it was told,
+    /// and not what a subagent of its own said.
+    fn transcript_said_list(&self, transcript: &str) -> Vec<String>;
+
     /// The model and the tokens a saved session transcript records.
     fn transcript_usage(&self, transcript: &str) -> Usage;
 
@@ -700,6 +704,9 @@ mod tests {
         }
         fn transcript_render(&self, _: &str) -> String {
             unreachable!()
+        }
+        fn transcript_said_list(&self, _: &str) -> Vec<String> {
+            Vec::new()
         }
         fn transcript_messages(&self, _: &str) -> Vec<Message> {
             unreachable!()

@@ -1336,6 +1336,9 @@ mod tests {
         fn transcript_render(&self, _: &str) -> String {
             unreachable!()
         }
+        fn transcript_said_list(&self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
         fn transcript_messages(&self, _: &str) -> Vec<crate::harness::Message> {
             unreachable!()
         }

@@ -88,6 +88,24 @@ pub struct Fakes {
     /// What the session that checks what only a merge could show answers, one line of `printf %b`;
     /// `"fail"` makes it exit non-zero and `"limit"` ends it on a usage limit with no reset.
     pub after_merge: &'static str,
+    pub summary: Summary,
+    /// Whether a resumed squash or checks fix marks its reply as the summary.
+    pub resume_marks: bool,
+}
+
+/// Where the first build session puts its build summary.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Summary {
+    /// In its final message.
+    Final,
+    /// In a message before the remark it ends on, as when a background task reports late.
+    ThenRemark,
+    /// Nowhere until the session is resumed and asked for it.
+    WhenAsked,
+    /// Nowhere, however it is asked.
+    Never,
+    /// Nowhere, in a session that prints no id to resume it by.
+    NeverWithoutSession,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -197,6 +215,8 @@ impl Fakes {
             retro: "",
             told: "",
             after_merge: "",
+            summary: Summary::Final,
+            resume_marks: false,
         }
     }
 }
@@ -371,6 +391,12 @@ esac"#,
         BuildCommits::OnlyWhenTold => r#"git add -A; git commit -q -m "feat: add a thing"; "#,
         _ => "",
     };
+    // A remark as a session that can be resumed ends on it, after `said` in the same session.
+    let remark = |said: &str| {
+        format!(
+            r#"printf '%s\n' '{said}{{"type":"result","result":"Noted, nothing to do.","session_id":"sess-1"}}'"#
+        )
+    };
     let crash = if fakes.crash_in_first_check {
         r#"if [ ! -e "$seen" ]; then touch "$seen"; exit 9; fi; "#
     } else {
@@ -384,15 +410,19 @@ esac"#,
 reviewed="{bin}/reviewed"
 p="$(cat)"
 kind=build
-case "$p" in *"You check what only a merge could show"*) kind=after_merge;; *"Rewrite the build summary"*) kind=summary;; *"Check the rewritten build summary"*) kind=recheck;; *"Check one review finding"*) kind=verifier;; *"You diagnose one bug"*) kind=troubleshoot;; *"decide what happens to one unit"*) kind=triage;; *"Find what must be fixed before this change merges"*) kind=review;; *"Run the real thing and record what you saw"*) kind=verify;; *"You grade how one unit went"*) kind=retrospective;; esac
+case "$p" in *"You check what only a merge could show"*) kind=after_merge;; *"ended with no build summary"*) kind=ask;; *"Rewrite the build summary"*) kind=summary;; *"Check the rewritten build summary"*) kind=recheck;; *"Check one review finding"*) kind=verifier;; *"You diagnose one bug"*) kind=troubleshoot;; *"decide what happens to one unit"*) kind=triage;; *"Find what must be fixed before this change merges"*) kind=review;; *"Run the real thing and record what you saw"*) kind=verify;; *"You grade how one unit went"*) kind=retrospective;; esac
 echo "$kind $*" >> "{bin}/claude.calls"
+# Marks what follows as the build summary, in a session that was not resumed unless it should.
+mark() {{ case "$args" in *--resume*) [ '{resume_marks}' = true ] || return 0;; esac; echo '<!-- ns:summary -->'; }}
+args="$*"
 case "$p" in
+*"ended with no build summary"*) printf %s "$p" > "{bin}/ask.prompt"; if [ '{answers}' = yes ]; then echo '<!-- ns:summary -->'; echo 'the summary, when asked'; else echo 'Still nothing to add.'; fi;;
 *"You check what only a merge could show"*) printf %s "$p" > "{bin}/after.prompt"; [ -x "{bin}/on-after-merge" ] && "{bin}/on-after-merge"; case '{after_merge}' in fail) exit 1;; limit) echo 'Claude AI usage limit reached'; exit 1;; *) printf '%b\n' '{after_merge}';; esac;;
 *"did not end with a verdict line"*) case '{told}' in dies) echo 'VERDICT: PASS'; exit 3;; 'first dies') echo 'VERDICT: PASS';; *) echo '{told}';; esac;;
 *"Rewrite the build summary"*)
   n=$(ls "{bin}"/summary.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/summary.prompt.$((n+1))"
-  case "{summary_fix}" in edit) touch stray.txt;; empty) exit 0;; exit) exit 4;; esac
-  echo 'the summary, rewritten';;
+  case "{summary_fix}" in edit) touch stray.txt;; empty) exit 0;; exit) exit 4;; unmarked) echo 'Done.'; exit 0;; asked|unanswered) printf '%s\n' '{{"type":"result","result":"Done.","session_id":"sess-r"}}'; exit 0;; esac
+  echo '<!-- ns:summary -->'; echo 'the summary, rewritten';;
 *"Check the rewritten build summary"*)
   n=$(ls "{bin}"/recheck.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/recheck.prompt.$((n+1))"
   echo '1. **Fixed**: the summary now says what the diff does.'; echo '{recheck}';;
@@ -424,14 +454,20 @@ case "$p" in
   {crash}{edit}if [ -n '{told}' ]; then printf '%s\n' '{{"type":"result","result":"checked it\nall fine\n","session_id":"sess-v"}}'; if [ '{told}' = 'first dies' ]; then exit 9; fi; exit 0; fi
   echo checked it
   if [ -e "$seen" ]; then echo '{verdict}'; else touch "$seen"; echo '{first}'; fi;;
-*"VERDICT: FAIL"*) printf %s "$p" > "{bin}/rebuild.prompt"; [ -x "{bin}/on-rebuild" ] && "{bin}/on-rebuild"; echo rebuilt with the evidence;;
-*"The checks failed:"*) touch "{bin}/fixed"; echo fixed it;;
-*"left uncommitted changes"*) {when_told}echo committed when told;;
-*"commits on the branch"*|*"Squash them into one commit"*) {squash}echo squashed when told;;
+*"VERDICT: FAIL"*) printf %s "$p" > "{bin}/rebuild.prompt"; [ -x "{bin}/on-rebuild" ] && "{bin}/on-rebuild"; mark; echo rebuilt with the evidence;;
+*"The checks failed:"*) touch "{bin}/fixed"; mark; echo fixed it;;
+*"left uncommitted changes"*) {when_told}mark; echo committed when told;;
+*"commits on the branch"*|*"Squash them into one commit"*) {squash}mark; echo squashed when told;;
 *) if [ -e "{bin}/gate" ]; then log="$(cat "{bin}/gate")"; i=0; while [ $i -lt 600 ] && ! grep -q '"heartbeat"' "$log" 2>/dev/null; do i=$((i+1)); sleep 0.05; done; fi; [ -x "{bin}/on-build" ] && "{bin}/on-build"; {limited}{drop}printf %s "$p" > "{bin}/build.prompt"; b=$(printf %s '{builds}' | sed "s/UNIT/$(basename "$PWD")/"); mkdir -p "$(dirname "$b")"; printf %s '{content}' > "$b"; {run_checks}{commit}{built};;
 esac
 exit {exit}"#,
             bin = bin.display(),
+            resume_marks = fakes.resume_marks,
+            answers = if fakes.summary == Summary::WhenAsked || fakes.summary_fix == "asked" {
+                "yes"
+            } else {
+                "no"
+            },
             verdict = fakes.verdict,
             first = fakes.first_verdict,
             review = fakes.review,
@@ -464,7 +500,18 @@ exit {exit}"#,
             } else {
                 String::new()
             },
-            built = if !matches!(
+            built = if fakes.summary == Summary::ThenRemark {
+                remark(concat!(
+                    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"<!-- ns:summary -->\nbuilt the thing"}]}}"#,
+                    "\n",
+                    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Noted, nothing to do."}]}}"#,
+                    "\n",
+                ))
+            } else if matches!(fakes.summary, Summary::WhenAsked | Summary::Never) {
+                remark("")
+            } else if fakes.summary == Summary::NeverWithoutSession {
+                "echo 'Noted, nothing to do.'".to_string()
+            } else if !matches!(
                 fakes.build_commits,
                 BuildCommits::TwoUntilTold
                     | BuildCommits::TwoAlways
@@ -472,9 +519,9 @@ exit {exit}"#,
                     | BuildCommits::TwoResumeFails
                     | BuildCommits::TwoResumeLimited
             ) {
-                "echo built the thing".to_string()
+                "mark; echo built the thing".to_string()
             } else {
-                r#"printf '%s\n' '{"type":"result","result":"built the thing\n","session_id":"sess-1"}'"#.to_string()
+                r#"printf '%s\n' '{"type":"result","result":"<!-- ns:summary -->\nbuilt the thing\n","session_id":"sess-1"}'"#.to_string()
             },
             limited = limited,
             exit = fakes.exit,
@@ -4506,11 +4553,11 @@ fn each_session_of_a_state_leaves_a_numbered_transcript_in_the_state_directory()
     // The fake prints plain text, which is all a session that never printed a result leaves.
     assert_eq!(
         std::fs::read_to_string(dir.join("build-1.jsonl")).unwrap(),
-        "built the thing\n"
+        "<!-- ns:summary -->\nbuilt the thing\n"
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("build-2.jsonl")).unwrap(),
-        "rebuilt with the evidence\n"
+        "<!-- ns:summary -->\nrebuilt with the evidence\n"
     );
     assert!(dir.join("verify-1.jsonl").is_file());
     assert!(dir.join("verify-2.jsonl").is_file());
@@ -4536,7 +4583,7 @@ fn a_session_started_again_after_a_dropped_service_leaves_both_transcripts() {
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("build-2.jsonl")).unwrap(),
-        "built the thing\n"
+        "<!-- ns:summary -->\nbuilt the thing\n"
     );
 }
 
@@ -7625,7 +7672,7 @@ fn a_summary_fix_that_changes_the_workspace_makes_the_review_go_wrong() {
 #[test]
 fn a_summary_fix_that_replies_nothing_or_does_not_finish_makes_the_review_go_wrong_and_keeps_build_md(
 ) {
-    for summary_fix in ["empty", "exit"] {
+    for summary_fix in ["empty", "exit", "unmarked", "unanswered"] {
         let repo = Repo::new();
         let fakes = Fakes {
             summary_fix,
@@ -8430,4 +8477,161 @@ fn a_timed_out_after_merge_check_is_left_to_a_person() {
         gh.contains("- **R2** unchecked: the harness did not finish within 1 seconds"),
         "{gh}"
     );
+}
+
+#[test]
+fn a_remark_after_the_build_summary_does_not_replace_it() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        summary: Summary::ThenRemark,
+        ..Fakes::passing()
+    };
+    run(&repo, &tools(&repo, &fakes)).success();
+    assert_eq!(read(&repo, "build.md"), "built the thing\n");
+    let review = prompt_of(&repo, "review", 1);
+    assert!(
+        review.contains("# The build summary\n\nbuilt the thing\n"),
+        "{review}"
+    );
+    assert_eq!(sessions_of(&repo, "ask"), 0);
+}
+
+#[test]
+fn a_build_with_no_summary_is_asked_for_one_before_review() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        summary: Summary::WhenAsked,
+        ..Fakes::passing()
+    };
+    let out = run(&repo, &tools(&repo, &fakes))
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert!(!moves(out).contains(&"build>build".to_string()));
+    assert_eq!(read(&repo, "build.md"), "the summary, when asked\n");
+    let calls =
+        std::fs::read_to_string(repo.path.parent().unwrap().join("bin/claude.calls")).unwrap();
+    assert!(
+        calls
+            .lines()
+            .any(|c| c.starts_with("ask ") && c.contains("--resume sess-1")),
+        "{calls}"
+    );
+    let log = std::fs::read_to_string(repo.path.join(".git/ns/runs.jsonl")).unwrap();
+    assert!(log.contains(r#""summary_ask":"answered""#), "{log}");
+    // The asked session may be a new one, so the prompt holds all it needs.
+    let ask = std::fs::read_to_string(repo.path.parent().unwrap().join("bin/ask.prompt")).unwrap();
+    for needed in [
+        "# What the session ended on\n\nNoted, nothing to do.",
+        "# The unit\n\n## ",
+        "The branch started at commit ",
+        "## Defend this",
+        "# The change\n\ndiff --git",
+    ] {
+        assert!(ask.contains(needed), "{needed}: {ask}");
+    }
+}
+
+#[test]
+fn a_build_that_never_writes_a_summary_is_never_reviewed() {
+    for (summary, asked) in [(Summary::Never, 2), (Summary::NeverWithoutSession, 0)] {
+        let repo = Repo::new();
+        // Each attempt starts from the base, so each leaves the one commit it must.
+        let fakes = Fakes {
+            summary,
+            ..Fakes::passing()
+        };
+        let path = tools(&repo, &fakes);
+        common::script(
+            &repo.path.parent().unwrap().join("bin"),
+            "on-build",
+            "git reset -q --hard main",
+        );
+        let out = run(&repo, &path).failure().get_output().clone();
+        assert_eq!(moves(out.stdout).last().unwrap(), "build>stuck");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("the build wrote no build summary"), "{err}");
+        assert_eq!(sessions_of(&repo, "ask"), asked);
+        assert_eq!(prompts_of(&repo, "review"), 0);
+        assert!(!repo.workspace("5").join(".ns/5/build.md").exists());
+        let problem = read(&repo, "build.problem");
+        assert!(
+            problem.starts_with("The last build wrote no build summary."),
+            "{problem}"
+        );
+        let log = std::fs::read_to_string(repo.path.join(".git/ns/runs.jsonl")).unwrap();
+        assert!(log.contains(r#""summary_ask":"unanswered""#), "{log}");
+    }
+}
+
+#[test]
+fn a_summary_rewrite_with_no_marked_summary_is_asked_for_one() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        summary_fix: "asked",
+        ..summary_finding()
+    };
+    run(&repo, &tools(&repo, &fakes)).success();
+    assert_eq!(read(&repo, "build.md"), "the summary, when asked\n");
+    let ask = std::fs::read_to_string(repo.path.parent().unwrap().join("bin/ask.prompt")).unwrap();
+    for needed in [
+        "# Rewrite the build summary",
+        "# The findings",
+        "# The build summary\n\nbuilt the thing",
+        "# The change",
+    ] {
+        assert!(ask.contains(needed), "{needed}: {ask}");
+    }
+}
+
+#[test]
+fn a_summary_a_resumed_squash_or_checks_fix_marks_replaces_the_earlier_one() {
+    for (build_commits, check, summary) in [
+        (BuildCommits::TwoUntilTold, None, "squashed when told\n"),
+        (BuildCommits::OneWithSession, Some("fixed"), "fixed it\n"),
+    ] {
+        let repo = Repo::new();
+        if let Some(marker) = check {
+            let fixed = repo.path.parent().unwrap().join("bin").join(marker);
+            repo.set_check(&format!("test -e {}", fixed.display()));
+        }
+        let fakes = Fakes {
+            build_commits,
+            resume_marks: true,
+            ..Fakes::passing()
+        };
+        run(&repo, &tools(&repo, &fakes)).success();
+        assert_eq!(read(&repo, "build.md"), summary);
+    }
+}
+
+#[test]
+fn a_failed_build_keeps_the_summary_it_marked_and_not_its_remark() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        summary: Summary::ThenRemark,
+        exit: 1,
+        ..Fakes::passing()
+    };
+    run(&repo, &tools(&repo, &fakes)).failure();
+    assert_eq!(read(&repo, "build.md"), "built the thing\n");
+}
+
+#[test]
+fn a_failed_build_that_marked_no_summary_leaves_the_earlier_one() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        summary: Summary::NeverWithoutSession,
+        exit: 1,
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    common::script(
+        &repo.path.parent().unwrap().join("bin"),
+        "on-build",
+        "mkdir -p .ns/5; echo 'the earlier summary' > .ns/5/build.md",
+    );
+    run(&repo, &path).failure();
+    assert_eq!(read(&repo, "build.md"), "the earlier summary\n");
 }

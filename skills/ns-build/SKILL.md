@@ -9,7 +9,7 @@ metadata:
 
 # Build
 
-Turn one unit into one commit. You are given the repository's coding standards, the unit's title and description, the commit the branch started from, and how to run the repository's checks. Your final message is the build summary.
+Turn one unit into one commit. You are given the repository's coding standards, the unit's title and description, the commit the branch started from, and how to run the repository's checks. You end with the build summary, in a message marked as it (step 5).
 
 ## 1. Read the unit
 
@@ -53,7 +53,7 @@ Done when the branch holds exactly one commit past its starting commit and nothi
 
 ## 5. Write the summary
 
-End with a short summary:
+End with a short summary. Start that message with a line that is exactly `<!-- ns:summary -->`: ns takes the summary from the last message that has this line, and never from an unmarked one, so a remark you make afterwards, such as on a background task that reported late, replaces nothing. When a later change makes the summary untrue, write the whole summary again, marked the same way. It holds:
 
 - **Changed**: what the commit does.
 - **Tests**: each requirement and the test that covers it.

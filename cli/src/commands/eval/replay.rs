@@ -13,6 +13,7 @@ use super::{case_name_check, case_names_list};
 use crate::grades::{self, Entry};
 use crate::harness::{usage_limit_of, Harness, Reply, Task, TimedOut};
 use crate::runlog::RunLog;
+use crate::states::build_summary::BuildSummary;
 use crate::states::{build, retrospective};
 use crate::vcs::Vcs;
 use crate::{harness, rubric, vcs};
@@ -260,12 +261,14 @@ fn replay_one(env: &Env, case: &Case, model: &str) -> Result<Replayed> {
         }
         _ => {}
     }
+    // A build that marked no summary is graded as a unit without one.
+    let summary = BuildSummary::find(env.harness, &built);
     let diff = env.vcs.workspace_diff(&path, &case.base)?;
     let prompt = retrospective::prompt(
         env.rubrics,
         &case.title,
         &case.body,
-        &built.text,
+        summary.as_ref(),
         &diff,
         &[],
         &[],

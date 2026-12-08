@@ -368,6 +368,10 @@ impl Harness for Supervised {
         self.inner.transcript_render(transcript)
     }
 
+    fn transcript_said_list(&self, transcript: &str) -> Vec<String> {
+        self.inner.transcript_said_list(transcript)
+    }
+
     fn transcript_messages(&self, transcript: &str) -> Vec<Message> {
         self.inner.transcript_messages(transcript)
     }

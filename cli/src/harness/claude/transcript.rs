@@ -185,6 +185,23 @@ pub fn messages(raw: &str) -> Vec<Message> {
     out
 }
 
+/// The texts of the session's own assistant messages, in order. A `user` event holds what the
+/// session was told, and an event with a parent tool call is a subagent's.
+pub fn said_list(raw: &str) -> Vec<String> {
+    raw.lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|e| e["type"] == "assistant" && e["parent_tool_use_id"].is_null())
+        .flat_map(|e| {
+            e["message"]["content"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter(|block| block["type"] == "text")
+        .filter_map(|block| block["text"].as_str().map(String::from))
+        .collect()
+}
+
 /// The stream as plain text, in order: what the agent said, one line per tool call and the start
 /// of each tool result.
 pub fn render(raw: &str) -> String {
@@ -251,6 +268,20 @@ mod tests {
 {"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}
 {"type":"result","subtype":"success","result":"Done."}
 "#;
+
+    #[test]
+    fn only_the_sessions_own_assistant_texts_are_what_it_said() {
+        let raw = concat!(
+            r#"{"type":"user","message":{"content":[{"type":"text","text":"told"}]}}"#,
+            "\n",
+            r#"{"type":"assistant","parent_tool_use_id":"t1","message":{"content":[{"type":"text","text":"a subagent"}]}}"#,
+            "\n",
+            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"first"},{"type":"tool_use","name":"Bash"}]}}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"second"}]}}"#,
+        );
+        assert_eq!(said_list(raw), ["first", "second"]);
+    }
 
     #[test]
     fn usage_sums_the_four_totals_of_each_message_once_and_names_the_first_model() {

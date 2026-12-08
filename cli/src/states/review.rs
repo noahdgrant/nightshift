@@ -1,5 +1,6 @@
 use anyhow::{Context as _, Result};
 
+use super::build_summary::{self, BuildSummary, Missing};
 use super::rounds::Rounds;
 use super::verdict::{self, Verdict, FAIL_LINE, PASS_LINE};
 use super::{check, findings, standards, Context, Done, Facts, SessionVerdict};
@@ -261,7 +262,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     }))?;
     let prompts = raised
         .iter()
-        .map(|r| recheck_prompt(r, &summary, &diff))
+        .map(|r| recheck_prompt(r, summary.as_str(), &diff))
         .collect();
     let again = check::batch(ctx, State::Review, Place::Review, false, prompts)?;
     for (raised, again) in raised.iter().zip(again) {
@@ -353,17 +354,19 @@ fn outcome(verdict: Verdict, round: usize, max_rounds: u32) -> Outcome {
 
 /// What the session that rewrites the build summary is told, before the findings, the summary and
 /// the change.
-const SUMMARY_RULES: &str = "# Rewrite the build summary\n\n\
+pub(super) const SUMMARY_RULES: &str = "# Rewrite the build summary\n\n\
     A review of this change found the build summary below wrong, and nothing else: the code, the \
     tests and the docs passed. Rewrite the summary so that each finding below is fixed and every \
     claim it makes is true to the change. Keep its sections, `## Defend this` and `## Workarounds` \
     among them, and change only what the findings need. Read the code in the workspace if you need \
     to, and change no file: a session that changes one makes the review go wrong.\n\n\
-    Your whole reply is the new build summary, in full, and nothing else.";
+    Your whole reply is the new build summary, in full, and nothing else, after a first line that \
+    is exactly `<!-- ns:summary -->`.";
 
 /// Has a session rewrite the build summary `build` to fix the findings of each session that
-/// `raised` them, keeps its reply as `build.md` and returns it. The session must leave the workspace
-/// as the build left it; when it does not, or it does not finish, the review goes wrong.
+/// `raised` them, keeps the summary it marks as `build.md` and returns it. A session that marks none
+/// is asked for it once. The session must leave the workspace as the build left it; when it does
+/// not, it does not finish or it writes no summary, the review goes wrong.
 fn summary_rewrite(
     ctx: &mut Context,
     dir: &std::path::Path,
@@ -371,7 +374,7 @@ fn summary_rewrite(
     raised: &[Raised],
     build: &str,
     diff: &str,
-) -> Result<String> {
+) -> Result<BuildSummary> {
     let found: String = raised
         .iter()
         .map(|r| {
@@ -386,12 +389,22 @@ fn summary_rewrite(
         "{SUMMARY_RULES}\n\n# The findings\n\n{found}# The build summary\n\n{build}\n\n\
          # The change\n\n{diff}\n"
     );
-    let reply = check::session_look(ctx, State::Review, Place::Review, false, prompt)?;
-    if !reply.success || reply.text.trim().is_empty() {
+    let reply = check::session_look(ctx, State::Review, Place::Review, false, prompt.clone())?;
+    if !reply.success {
         anyhow::bail!("the harness did not finish rewriting the build summary");
     }
-    artifact::write(dir, id, "build.md", &reply.text)?;
-    Ok(reply.text)
+    let mut summary = BuildSummary::find(ctx.harness.as_ref(), &reply);
+    if let (None, Some(session)) = (&summary, reply.session) {
+        let ask = build_summary::ask(Missing::Rewrite { told: &prompt }, &reply.text);
+        let asked =
+            check::session_resume_look(ctx, State::Review, Place::Review, false, ask, session)?;
+        if asked.success {
+            summary = BuildSummary::find(ctx.harness.as_ref(), &asked);
+        }
+    }
+    let summary = summary.context("the session wrote no rewritten build summary")?;
+    summary.write(dir, id)?;
+    Ok(summary)
 }
 
 /// What a session that raised findings against the build summary is told when it is asked again.
