@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context as _, Result};
@@ -16,6 +16,7 @@ use crate::manifest;
 use crate::merge::{self, Verdict};
 use crate::runlog::{self, Decision, RunLog};
 use crate::state::Outcome;
+use crate::ui;
 use crate::vcs::{Conflict, Rebase, Vcs};
 
 /// The lock that lets one unit at a time merge into the base branch.
@@ -401,6 +402,94 @@ pub fn open_recheck(ctx: &Context, number: u64) -> Result<Refresh> {
     open_checks_wait(ctx, dir, number, &ctx.unit.to_string(), Refresh::Rechecked)
 }
 
+/// The branch that holds the screenshots of a unit's change request.
+fn screenshots_branch(id: &str) -> String {
+    format!("ns-screenshots/{id}")
+}
+
+/// The lines around the section of a description that shows the screenshots, by which `ship` finds
+/// it again and leaves the rest of the description as it is.
+const SCREENSHOTS_START: &str = "<!-- ns-screenshots -->";
+const SCREENSHOTS_END: &str = "<!-- /ns-screenshots -->";
+
+/// `body`, the description of a change request already open, with its screenshots' section
+/// replaced by `shown`, or removed when there is none. A description with no such section is
+/// given `shown` ahead of the line that closes the unit.
+fn body_splice(body: &str, shown: Option<&str>) -> String {
+    // The last one: the build summary above the section may quote the line.
+    let section = body.rfind(SCREENSHOTS_START).and_then(|start| {
+        let end = body[start..].find(SCREENSHOTS_END)?;
+        Some((start, start + end + SCREENSHOTS_END.len()))
+    });
+    let (before, after) = match (section, shown) {
+        (Some((start, end)), _) => (&body[..start], &body[end..]),
+        (None, None) => return body.to_string(),
+        (None, Some(_)) => body.split_at(body.rfind("\nCloses #").unwrap_or(body.len())),
+    };
+    let after = after.trim_start();
+    let mut parts = vec![before.trim_end()];
+    parts.extend(shown);
+    parts.push(after);
+    parts.retain(|p| !p.is_empty());
+    let mut spliced = parts.join("\n\n");
+    if body.ends_with('\n') && !spliced.ends_with('\n') {
+        spliced.push('\n');
+    }
+    spliced
+}
+
+/// The description of a unit's change request: the disclosure, the build summary and, when the
+/// change touches the UI, the section that shows its screenshots.
+fn body_write(build: &str, shown: Option<&str>) -> String {
+    let shown = shown.map(|s| format!("\n\n{s}")).unwrap_or_default();
+    format!("{DISCLOSURE}\n\n{}{shown}", build.trim_end())
+}
+
+/// Publishes the screenshots the last verification took, and returns the section of the change
+/// request's description that shows them. `None` when it took none, as for a change that touches
+/// no UI.
+///
+/// The forge takes no image uploaded with a description, so the images go on a branch of their
+/// own, `ns-screenshots/<unit>`, and the description links to them there at the commit that holds
+/// them. A branch, not a CI artifact: a description can show an image from a branch where it
+/// stands, and a branch needs no workflow in the repository and does not expire. It is replaced
+/// each time `ship` publishes, and kept after the unit is done so the description goes on showing
+/// them.
+fn screenshots_publish(ctx: &Context, dir: &Path, id: &str) -> Result<Option<String>> {
+    let shots = ui::screenshots_list(dir, id)?;
+    if shots.images.is_empty() {
+        return Ok(None);
+    }
+    let branch = screenshots_branch(id);
+    let images: Vec<&Path> = shots.images.iter().map(PathBuf::as_path).collect();
+    let commit = ctx.vcs.files_publish(
+        dir,
+        &branch,
+        &images,
+        &format!("Screenshots of the pages unit {id} changes"),
+    )?;
+    let mut shown = Vec::new();
+    for image in &images {
+        let name = image
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let url = ctx.forge.file_url_get(dir, &commit, &name)?;
+        shown.push(format!("### {name}\n\n![{name}]({url})"));
+    }
+    Ok(Some(screenshots_section(&branch, &shown)))
+}
+
+/// The section of the description that shows the screenshots, each `### <name>` with its image.
+fn screenshots_section(branch: &str, shown: &[String]) -> String {
+    format!(
+        "{SCREENSHOTS_START}\n## Screenshots\n\nThe verification took these of the pages this change touches. They \
+         are kept on the branch `{branch}`, because the forge takes no image uploaded with a \
+         description.\n\n{}\n{SCREENSHOTS_END}",
+        shown.join("\n\n")
+    )
+}
+
 /// Waits for the checks on change request `number` of a unit that is done: `passed` when they
 /// pass.
 fn open_checks_wait(
@@ -452,13 +541,25 @@ fn publish(ctx: &Context, dir: &Path, branch: &str, id: &str) -> Result<ChangeRe
                 ctx.forge
                     .change_request_title_set(dir, existing.number, &subject)?;
             }
+            // The verification since the change request opened took its own screenshots, and any
+            // the description shows are of pages as an earlier build left them. A merged one's
+            // are not published again: that would drop the commit its description shows.
+            if open {
+                let shown = screenshots_publish(ctx, dir, id)?;
+                let body = body_splice(&existing.body, shown.as_deref());
+                if body != existing.body {
+                    ctx.forge
+                        .change_request_body_set(dir, existing.number, &body)?;
+                }
+            }
             existing
         }
         None => {
             // Read only here: a taken-over unit has a change request already and may have no `build.md`.
             let unit = ctx.forge.unit_get(dir, ctx.unit)?;
             let build = artifact::read(dir, id, "build.md")?;
-            let body = format!("{DISCLOSURE}\n\n{}", build.trim_end());
+            let shown = screenshots_publish(ctx, dir, id)?;
+            let body = body_write(&build, shown.as_deref());
             // `status:` labels say where the unit is, so only the unit carries them.
             let labels: Vec<String> = unit
                 .labels
@@ -755,6 +856,29 @@ mod tests {
 
     fn names(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn the_screenshots_are_put_in_a_description_and_the_rest_of_it_is_kept() {
+        let shown = "<!-- ns-screenshots -->\nnew\n<!-- /ns-screenshots -->";
+        for (body, shown, expected) in [
+            ("Words.", Some(shown), "Words.\n\n<!-- ns-screenshots -->\nnew\n<!-- /ns-screenshots -->"),
+            (
+                "Words.\n\nCloses #5\n",
+                Some(shown),
+                "Words.\n\n<!-- ns-screenshots -->\nnew\n<!-- /ns-screenshots -->\n\nCloses #5\n",
+            ),
+            (
+                "Quotes <!-- ns-screenshots --> here.\r\n\r\n<!-- ns-screenshots -->\r\nold\r\n<!-- /ns-screenshots -->\r\n\r\nMore.",
+                Some(shown),
+                "Quotes <!-- ns-screenshots --> here.\n\n<!-- ns-screenshots -->\nnew\n<!-- /ns-screenshots -->\n\nMore.",
+            ),
+            ("A.\n\n<!-- ns-screenshots -->\nold\n<!-- /ns-screenshots -->", None, "A."),
+            ("Words.\n", None, "Words.\n"),
+            ("", Some(shown), shown),
+        ] {
+            assert_eq!(body_splice(body, shown), expected, "{body:?}");
+        }
     }
 
     #[test]

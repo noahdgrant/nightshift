@@ -109,6 +109,13 @@ pub trait Forge {
     /// Gives change request `number` the title `title`.
     fn change_request_title_set(&self, repo: &Path, number: u64, title: &str) -> Result<()>;
 
+    /// Gives change request `number` the description `body`, in place of the one it has.
+    fn change_request_body_set(&self, repo: &Path, number: u64, body: &str) -> Result<()>;
+
+    /// The address that serves the file `path` of `commit` on the forge as it is, so an image in a
+    /// description can show it. `path` is relative to the top of the commit's tree.
+    fn file_url_get(&self, repo: &Path, commit: &str, path: &str) -> Result<String>;
+
     /// Adds `label` to change request `number`.
     fn change_request_label_add(&self, repo: &Path, number: u64, label: &str) -> Result<()>;
 
@@ -288,6 +295,8 @@ pub struct ChangeRequest {
     pub number: u64,
     pub url: String,
     pub title: String,
+    /// Its description.
+    pub body: String,
     pub state: ChangeState,
     /// The commit its head branch is at on the forge.
     pub head: String,
@@ -539,6 +548,12 @@ mod tests {
         fn change_request_title_set(&self, _: &Path, _: u64, _: &str) -> Result<()> {
             unreachable!()
         }
+        fn change_request_body_set(&self, _: &Path, _: u64, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn file_url_get(&self, _: &Path, _: &str, _: &str) -> Result<String> {
+            unreachable!()
+        }
         fn change_request_label_add(&self, _: &Path, _: u64, _: &str) -> Result<()> {
             unreachable!()
         }
@@ -648,6 +663,12 @@ mod tests {
             unreachable!()
         }
         fn change_request_title_set(&self, _: &Path, _: u64, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn change_request_body_set(&self, _: &Path, _: u64, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn file_url_get(&self, _: &Path, _: &str, _: &str) -> Result<String> {
             unreachable!()
         }
         fn change_request_label_add(&self, _: &Path, _: u64, _: &str) -> Result<()> {

@@ -38,6 +38,7 @@ mod token_totals;
 mod transcripts;
 mod triage;
 mod troubleshoot;
+mod ui;
 mod until;
 mod vcs;
 mod versions;

@@ -6,9 +6,10 @@ use super::rounds::Rounds;
 use super::verdict::{self, RequirementVerdict, Verdict};
 use super::{check, findings, Context, Done};
 use crate::artifact;
-use crate::manifest::Place;
+use crate::manifest::{self, Place};
 use crate::skill;
 use crate::state::{Outcome, State};
+use crate::ui::{self, Ui};
 
 /// Has the harness check the build against the unit's description by running it. See
 /// [`check::run`] for how it ends. Every verification is kept as `verify-<n>.md`, and each one after
@@ -35,12 +36,29 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         .last()
         .filter(|text| verdict::parse(text).is_some());
     let judged = ctx.vcs.workspace_head_find(&dir)?;
+    let root = ctx.vcs.root_find(&ctx.from)?;
+    let touched = match manifest::ui_read(&root)? {
+        Some(ui) => {
+            let base = ctx.vcs.workspace_base_find(&dir)?;
+            let files = ctx.vcs.workspace_files_changed(&dir, &base)?;
+            let touched = ui.touched(&files)?;
+            (!touched.is_empty()).then_some((ui, touched))
+        }
+        None => None,
+    };
+    // Whatever the change, the screenshots left are this verification's, so `review` and `ship`
+    // never show an earlier one's of a page the build has changed since, or of a UI it no longer touches.
+    ui::screenshots_clear(&dir, &id)?;
+    let shown = touched
+        .as_ref()
+        .map(|(ui, files)| ui_section(ui, files, &id))
+        .unwrap_or_default();
     let outcome = check::run(
         ctx,
         State::Verify,
         Place::Verify,
         true,
-        prompt(&skill, &unit.title, &unit.body, &build, earlier.as_deref()),
+        prompt(&skill, &unit.title, &unit.body, &build, earlier.as_deref()) + &shown,
     )?;
     let mut outcome = outcome;
     let mut text = artifact::read(&dir, &id, "evidence.md")?;
@@ -48,6 +66,26 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         text = failed;
         artifact::write(&dir, &id, "evidence.md", &text)?;
         outcome = Outcome::Fail;
+    }
+    if let (Outcome::Pass, Some((_, files))) = (&outcome, &touched) {
+        if ui::screenshots_list(&dir, &id)?.images.is_empty() && !verdict::declares_no_page(&text) {
+            // The build may be right: it is the verification that did not look at the pages.
+            let said: Vec<&str> = text
+                .lines()
+                .filter(|l| !verdict::is_verdict_line(l))
+                .collect();
+            return Err(check::went_wrong(
+                &dir,
+                &id,
+                &said.join("\n"),
+                &format!(
+                    "the change touches the UI in {}, but the verification passed with no screenshot in `{}/` and no `{}` line",
+                    files.join(", "),
+                    ui::screenshots_dir(&id).display(),
+                    verdict::NO_PAGE_FORMAT
+                ),
+            )?);
+        }
     }
     let kept = verifications.keep(&judged_named(&judged, &text))?;
     let stop = stops(previous.as_deref(), &text);
@@ -200,6 +238,64 @@ fn unproven_sections(text: &str) -> Vec<String> {
             | None => None,
         })
         .collect()
+}
+
+/// What a verification of a change that touches the UI in `files` is told: which files, how to
+/// show their pages, and where to keep what it saw.
+fn ui_section(ui: &Ui, files: &[String], unit: &str) -> String {
+    let dir = ui::screenshots_dir(unit).display().to_string();
+    let listed: String = files.iter().map(|f| format!("- `{f}`\n")).collect();
+    let app = ui.app.as_ref().map(|app| {
+        let setup = app
+            .setup
+            .as_ref()
+            .map(|setup| format!(", then make it ready with `{setup}`"))
+            .unwrap_or_default();
+        format!(
+            "Start the app in the background with `{}` and wait until `{}` answers{setup}. Stop it \
+             when you are done, and remove what it wrote into the workspace that git does not \
+             ignore.",
+            app.start, app.url
+        )
+    });
+    let drive = match (&ui.tests, app) {
+        (Some(tests), app) => format!(
+            "{}Run the repository's own browser tests with `{tests}`, and copy the screenshots \
+             they take of these pages into `{dir}/`. Do not drive a browser yourself: when the \
+             tests take no screenshot of a page the change touches, the requirement about it is \
+             INCONCLUSIVE, and says that a test that takes one would prove it.",
+            app.map(|a| format!("{a} ")).unwrap_or_default()
+        ),
+        (None, Some(app)) => format!(
+            "{app} Drive the pages with Playwright {pin}, installed in a temporary directory \
+             outside the workspace (`npm install --prefix \"$tmp\" playwright@{pin}`, then \
+             `\"$tmp/node_modules/.bin/playwright\" install chromium`), headless, from a script \
+             you write there too.",
+            pin = ui::PLAYWRIGHT
+        ),
+        // `manifest::ui_read` gives a UI one way or the other to show its pages.
+        (None, None) => String::new(),
+    };
+    format!(
+        "\n# The UI\n\nThis change touches the repository's UI in these files:\n\n{listed}\n\
+         Open each page these files change, as a person would, and go through the actions the \
+         requirements name. {drive}\n\n\
+         When a file changes no page of its own, such as a deleted page, take a screenshot of a \
+         page that shows the effect, such as the one that linked to it. Only when no page shows \
+         what any of these files change, such as a README or a test among them, take no screenshot \
+         and write the line `{no_page}` alone in your reply, saying why.\n\n\
+         Save a screenshot of each page, and of each step that changes what it shows, as a PNG in \
+         `{dir}/`, named for the page and the step, such as `login-submitted.png`. Write the \
+         browser console's errors, each with the page it came from, to `{dir}/{console}`, or the \
+         word `None` when there were none.\n\n\
+         A requirement about the UI is proven by the page as you saw it, not by reading the code. \
+         A page that does not load, answers with an error or throws in the console is a FAIL, \
+         and its section names the page's address. `ns` shows the screenshots to the review and \
+         in the change request; a verification that passes with no screenshot and no \
+         `{no_page}` line goes wrong and runs again.\n",
+        console = ui::CONSOLE,
+        no_page = verdict::NO_PAGE_FORMAT
+    )
 }
 
 pub(crate) fn prompt(
@@ -459,6 +555,95 @@ mod tests {
         assert!(skill.contains("say why the workspace cannot give the proof"));
         assert!(skill.contains("\"I could not run it here\" is not a reason"));
         assert!(skill.contains("counts as PASS for the verdict"));
+    }
+
+    #[test]
+    fn a_repository_with_browser_tests_has_them_take_the_screenshots() {
+        let ui = Ui {
+            paths: vec!["web/**".into()],
+            app: None,
+            tests: Some("npx playwright test".into()),
+        };
+        let text = ui_section(&ui, &["web/home.tsx".into()], "7");
+        assert!(text.contains("- `web/home.tsx`\n"), "{text}");
+        assert!(
+            text.contains(
+                "Run the repository's own browser tests with `npx playwright test`, and copy the \
+                 screenshots they take of these pages into `.ns/7/screenshots/`. Do not drive a \
+                 browser yourself"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("playwright@"), "{text}");
+        assert!(!text.contains("Start the app"), "{text}");
+        assert!(text.contains("`.ns/7/screenshots/console.txt`"), "{text}");
+    }
+
+    fn app(setup: Option<&str>) -> ui::App {
+        ui::App {
+            start: "npm start".into(),
+            url: "http://localhost:3000".into(),
+            setup: setup.map(String::from),
+        }
+    }
+
+    #[test]
+    fn a_repository_with_an_app_and_browser_tests_starts_the_app_then_runs_them() {
+        let ui = Ui {
+            paths: vec!["web/**".into()],
+            app: Some(app(Some("npm run seed"))),
+            tests: Some("npx playwright test".into()),
+        };
+        let text = ui_section(&ui, &["web/home.tsx".into()], "7");
+        assert!(
+            text.contains(
+                "Start the app in the background with `npm start` and wait until \
+                 `http://localhost:3000` answers, then make it ready with `npm run seed`. Stop it \
+                 when you are done, and remove what it wrote into the workspace that git does not \
+                 ignore. Run the repository's own browser tests with `npx playwright test`"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("playwright@"), "{text}");
+    }
+
+    #[test]
+    fn an_app_with_no_setup_is_only_started() {
+        let ui = Ui {
+            paths: vec!["web/**".into()],
+            app: Some(app(None)),
+            tests: None,
+        };
+        let text = ui_section(&ui, &["web/home.tsx".into()], "7");
+        assert!(
+            text.contains(
+                "Start the app in the background with `npm start` and wait until \
+                 `http://localhost:3000` answers. Stop it when you are done"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("make it ready"), "{text}");
+        assert!(text.contains("playwright@1.49.1"), "{text}");
+    }
+
+    #[test]
+    fn the_verify_skill_answers_the_ui_section_of_its_prompt() {
+        let file = format!(
+            "{}/../skills/ns-verify/SKILL.md",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let skill = std::fs::read_to_string(file).unwrap();
+        let ui = Ui {
+            paths: vec!["w".into()],
+            app: None,
+            tests: Some("t".into()),
+        };
+        assert!(ui_section(&ui, &["w".into()], "7").starts_with("\n# The UI\n"));
+        assert!(skill.contains("a section `# The UI`"));
+        assert!(skill.contains("its section names the page's address"));
+        assert!(skill.contains("`NO PAGE: <why>`"));
+        assert!(ui_section(&ui, &["w".into()], "7")
+            .contains("write the line `NO PAGE: <why>` alone in your reply"));
     }
 
     #[test]

@@ -254,6 +254,7 @@ case "$*" in *dependencies/blocked_by*) {blocked_by};; */comments*) echo '{comme
 case "$1 $2" in
 "issue comment") [ "{refuses_comment}" = yes ] && {{ echo "cannot comment" >&2; exit 1; }};;
 "issue edit"|"pr edit") case "$*" in *--add-assignee*) [ "{refuses}" = yes ] && {{ echo "cannot assign" >&2; exit 1; }};; esac;;
+"api repos/{{owner}}/{{repo}}") echo '{{"html_url":"https://github.com/o/r"}}';;
 "api repos/{{owner}}/{{repo}}/issues/"*) labels "${{2##*/}}"; echo '{{"number":'"${{2##*/}}"',"title":"Add a thing","body":"Make the thing.","labels":'"$l"',"author_association":"OWNER"}}';;
 "api --paginate") {label_calls} echo '[[{listed}]]';;
 "pr list") merged_at=null; if [ -e "{bin}/merged" ]; then state=MERGED; merged_at='"2026-11-06T12:00:00Z"'; elif [ -e "{bin}/closed" ]; then state=CLOSED; else state=OPEN; fi
@@ -261,7 +262,8 @@ case "$1 $2" in
   head=$(cat "{bin}/pr-head" 2>/dev/null || git rev-parse "refs/heads/$branch" 2>/dev/null)
   older=; [ -e "{bin}/older-closed" ] && older=',{{"number":3,"url":"https://forge.example/3","state":"CLOSED","headRefOid":"'$head'","mergedAt":null}}'
   title=$(cat "{bin}/pr-title" 2>/dev/null || echo 'Add a thing')
-  if [ -e "{bin}/opened" ]; then echo '[{{"number":9,"url":"https://forge.example/9","title":"'"$title"'","state":"'$state'","headRefOid":"'$head'","mergedAt":'$merged_at'}}'$older']'; else echo '[]'; fi;;
+  body=$(cat "{bin}/pr-body" 2>/dev/null || echo '""')
+  if [ -e "{bin}/opened" ]; then echo '[{{"number":9,"url":"https://forge.example/9","title":"'"$title"'","body":'"$body"',"state":"'$state'","headRefOid":"'$head'","mergedAt":'$merged_at'}}'$older']'; else echo '[]'; fi;;
 "pr create") touch "{bin}/opened"; rm -f "{bin}/closed"; echo https://forge.example/9;;
 "pr checks") {checks};;
 "pr merge") touch "{bin}/merged";;
@@ -394,6 +396,7 @@ case "$p" in
   esac;;
 *"Run the real thing and record what you saw"*)
   n=$(ls "{bin}"/verify.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/verify.prompt.$((n+1))"
+  [ -x "{bin}/on-verify" ] && "{bin}/on-verify"
   {crash}{edit}if [ -n '{told}' ]; then printf '%s\n' '{{"type":"result","result":"checked it\nall fine\n","session_id":"sess-v"}}'; if [ '{told}' = 'first dies' ]; then exit 9; fi; exit 0; fi
   echo checked it
   if [ -e "$seen" ]; then echo '{verdict}'; else touch "$seen"; echo '{first}'; fi;;
@@ -7679,4 +7682,245 @@ fn a_waiting_unit_whose_change_request_is_approved_later_merges_on_its_next_run_
     assert!(gh_log(&repo).contains("pr merge"));
     assert_eq!(approved_merges(&repo).len(), 1);
     assert_eq!(run_log_moves(&repo).last().unwrap()["to"], "done");
+}
+
+/// The settings of a repository whose UI is `paths`, which verify shows by starting the app.
+fn ui_set(repo: &Repo, paths: &str) {
+    manifest_set(
+        repo,
+        &format!(
+            "[ui]\npaths = {paths}\nstart = \"npm start\"\nurl = \"http://localhost:3000\"\nsetup = \"npm run seed\"\n"
+        ),
+    );
+}
+
+/// Makes every verification save a screenshot of the home page, as one that drives the UI does.
+fn verify_screenshots(repo: &Repo) {
+    script(
+        &repo.path.parent().unwrap().join("bin"),
+        "on-verify",
+        "mkdir -p .ns/5/screenshots && printf png > .ns/5/screenshots/home.png && echo None > .ns/5/screenshots/console.txt",
+    );
+}
+
+#[test]
+fn a_change_to_the_ui_carries_its_screenshots_through_verify_review_and_the_change_request() {
+    let repo = Repo::new();
+    ui_set(&repo, "[\"*.txt\"]");
+    let path = tools(&repo, &Fakes::passing());
+    verify_screenshots(&repo);
+    run(&repo, &path).success();
+    let verify = verify_prompt(&repo, 1);
+    assert!(
+        verify.contains("\n# The UI\n\nThis change touches the repository's UI in these files:\n\n- `thing.txt`\n"),
+        "{verify}"
+    );
+    assert!(
+        verify.contains("Start the app in the background with `npm start` and wait until `http://localhost:3000` answers, then make it ready with `npm run seed`."),
+        "{verify}"
+    );
+    assert!(verify.contains("playwright@1.49.1"), "{verify}");
+    assert!(verify.contains("`.ns/5/screenshots/`"), "{verify}");
+    assert!(
+        verify.contains("A page that does not load, answers with an error or throws in the console is a FAIL, and its section names the page's address."),
+        "{verify}"
+    );
+    for n in 1..=3 {
+        let review = review_prompt(&repo, n);
+        assert!(
+            review.contains("\n# Screenshots\n")
+                && review.contains("- `.ns/5/screenshots/home.png`\n"),
+            "{review}"
+        );
+        assert!(
+            review.contains("`.ns/5/screenshots/console.txt`"),
+            "{review}"
+        );
+    }
+    let origin = repo.path.parent().unwrap().join("origin.git");
+    let commit = git(&origin, &["rev-parse", "refs/heads/ns-screenshots/5"]);
+    let commit = commit.trim();
+    assert_eq!(
+        git(&origin, &["ls-tree", "--name-only", commit]).trim(),
+        "home.png"
+    );
+    let log = gh_log(&repo);
+    assert!(
+        log.contains(&format!(
+            "## Screenshots\n\nThe verification took these of the pages this change touches. They are kept on the branch `ns-screenshots/5`, because the forge takes no image uploaded with a description.\n\n### home.png\n\n![home.png](https://github.com/o/r/blob/{commit}/home.png?raw=true)"
+        )),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_change_that_touches_no_ui_path_takes_and_shows_no_screenshot() {
+    let repo = Repo::new();
+    ui_set(&repo, "[\"web/**\"]");
+    let path = tools(&repo, &Fakes::passing());
+    // A screenshot an earlier verification left is not shown.
+    let shots = repo.workspace("5").join(".ns/5/screenshots");
+    run_args(&repo, &path, &["unit", "run", "5"]).success();
+    std::fs::create_dir_all(&shots).unwrap();
+    std::fs::write(shots.join("old.png"), "png").unwrap();
+    run(&repo, &path).success();
+    assert!(!verify_prompt(&repo, 1).contains("\n# The UI\n"));
+    for n in 1..=3 {
+        assert!(!review_prompt(&repo, n).contains("\n# Screenshots\n"));
+    }
+    let origin = repo.path.parent().unwrap().join("origin.git");
+    assert!(git(&origin, &["branch", "--list", "ns-screenshots/*"]).is_empty());
+    let log = gh_log(&repo);
+    assert!(log.contains("pr create"), "{log}");
+    assert!(!log.contains("Screenshots"), "{log}");
+}
+
+#[test]
+fn a_ui_change_verified_with_no_screenshot_goes_wrong_and_is_verified_again() {
+    let repo = Repo::new();
+    ui_set(&repo, "[\"*.txt\"]");
+    let path = tools(&repo, &Fakes::passing());
+    run(&repo, &path).failure();
+    let log = run_log_moves(&repo);
+    assert_eq!(log[2]["from"], "verify");
+    assert_eq!(log[2]["reason"], "went_wrong");
+    assert!(verify_prompt(&repo, 2).contains("passed with no screenshot in `.ns/5/screenshots/`"));
+    let evidence = read(&repo, "evidence.md");
+    assert!(
+        evidence.contains("the change touches the UI in thing.txt, but the verification passed with no screenshot")
+            && evidence.trim_end().ends_with("VERDICT: ERROR")
+            && !evidence.contains("VERDICT: PASS"),
+        "{evidence}"
+    );
+    assert!(!gh_log(&repo).contains("pr create"));
+}
+
+#[test]
+fn a_ui_change_with_no_page_to_show_passes_verify_by_saying_why() {
+    let repo = Repo::new();
+    std::fs::write(repo.path.join("old.html"), "old").unwrap();
+    git(&repo.path, &["add", "old.html"]);
+    git(&repo.path, &["commit", "-q", "-m", "feat: an old page"]);
+    git(&repo.path, &["push", "-q", "origin", "HEAD"]);
+    ui_set(&repo, "[\"*.html\"]");
+    let said = "NO PAGE: the change removes old.html, and no page linked to it\nVERDICT: PASS";
+    let path = tools(
+        &repo,
+        &Fakes {
+            first_verdict: said,
+            ..Fakes::passing()
+        },
+    );
+    script(
+        &repo.path.parent().unwrap().join("bin"),
+        "on-build",
+        "rm old.html",
+    );
+    run(&repo, &path).success();
+    assert!(
+        verify_prompt(&repo, 1).contains("- `old.html`\n"),
+        "{}",
+        verify_prompt(&repo, 1)
+    );
+    assert_eq!(verify_prompts(&repo), 1);
+    let evidence = read(&repo, "verify-1.md");
+    assert!(
+        evidence.contains("NO PAGE: the change removes old.html, and no page linked to it"),
+        "{evidence}"
+    );
+    let log = gh_log(&repo);
+    assert!(log.contains("pr create"), "{log}");
+    assert!(!log.contains("## Screenshots"), "{log}");
+}
+
+#[test]
+fn a_page_that_does_not_load_goes_back_to_build_though_it_has_no_screenshot() {
+    let repo = Repo::new();
+    ui_set(&repo, "[\"*.txt\"]");
+    let path = tools(
+        &repo,
+        &Fakes {
+            first_verdict: "### R1\nFAIL: http://localhost:3000/thing does not load\nVERDICT: FAIL",
+            ..Fakes::passing()
+        },
+    );
+    // Only the verification after the rebuild sees a page it can take a screenshot of.
+    let bin = repo.path.parent().unwrap().join("bin");
+    script(
+        &bin,
+        "on-verify",
+        &format!(
+            "if [ -e '{}/checked' ]; then mkdir -p .ns/5/screenshots && printf png > .ns/5/screenshots/home.png; fi",
+            bin.display()
+        ),
+    );
+    run(&repo, &path).success();
+    let log = run_log_moves(&repo);
+    assert_eq!(log[2]["from"], "verify");
+    assert_eq!(log[2]["to"], "build");
+    assert_ne!(log[2]["reason"], "went_wrong");
+    let rebuild = std::fs::read_to_string(bin.join("rebuild.prompt")).unwrap();
+    assert!(
+        rebuild.contains("FAIL: http://localhost:3000/thing does not load"),
+        "{rebuild}"
+    );
+}
+
+#[test]
+fn an_open_change_request_is_given_the_screenshots_and_keeps_the_rest_of_its_description() {
+    let repo = Repo::new();
+    ui_set(&repo, "[\"*.txt\"]");
+    let path = tools(&repo, &Fakes::passing());
+    verify_screenshots(&repo);
+    forge_mark(&repo, "opened", "");
+    forge_mark(&repo, "pr-title", "feat: add a thing");
+    // Doubled: the fake forge's `echo` reads one backslash away.
+    forge_mark(&repo, "pr-body", r#""A person's words.\\n\\nCloses #5\\n""#);
+    run(&repo, &path).success();
+    let log = gh_log(&repo);
+    assert!(!log.contains("pr create"), "{log}");
+    assert!(
+        log.contains(
+            "pr edit 9 --body A person's words.\n\n<!-- ns-screenshots -->\n## Screenshots\n"
+        ),
+        "{log}"
+    );
+    assert!(
+        log.contains("?raw=true)\n<!-- /ns-screenshots -->\n\nCloses #5\n"),
+        "{log}"
+    );
+}
+
+#[test]
+fn an_open_change_request_loses_the_screenshots_of_a_ui_it_no_longer_touches() {
+    let repo = Repo::new();
+    ui_set(&repo, "[\"web/**\"]");
+    let path = tools(&repo, &Fakes::passing());
+    forge_mark(&repo, "opened", "");
+    forge_mark(&repo, "pr-title", "feat: add a thing");
+    forge_mark(
+        &repo,
+        "pr-body",
+        r#""Summary.\\n\\n<!-- ns-screenshots -->\\nold\\n<!-- /ns-screenshots -->\\n\\nCloses #5\\n""#,
+    );
+    run(&repo, &path).success();
+    let log = gh_log(&repo);
+    assert!(
+        log.contains("pr edit 9 --body Summary.\n\nCloses #5\n"),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_merged_change_request_keeps_the_screenshots_its_description_shows() {
+    let repo = Repo::new();
+    ui_set(&repo, "[\"*.txt\"]");
+    let path = tools(&repo, &Fakes::passing());
+    verify_screenshots(&repo);
+    forge_mark(&repo, "opened", "");
+    forge_mark(&repo, "merged", "");
+    run(&repo, &path);
+    let origin = repo.path.parent().unwrap().join("origin.git");
+    assert!(git(&origin, &["branch", "--list", "ns-screenshots/*"]).is_empty());
+    assert!(!gh_log(&repo).contains("--body"), "{}", gh_log(&repo));
 }

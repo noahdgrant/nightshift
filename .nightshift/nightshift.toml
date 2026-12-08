@@ -34,6 +34,18 @@ ci_timeout_seconds = 1800
 # Seconds `ns doctor` waits for each tool's `--version`: a whole number above 0.
 tools_timeout_seconds = 30
 
+[ui]
+# Globs of the files of the repository's web UI, whose change verify shows in screenshots: a list of globs.
+# paths = ["web/**"]  # unset: no file is UI, and verify takes no screenshots
+# The command that starts the app for verify to look at: a command line, set with `url`.
+# start = "npm start"  # unset: the browser tests start the app
+# The address of the started app: a URL, set with `start`.
+# url = "http://localhost:3000"  # unset: the browser tests reach the app
+# The command that makes the started app ready to look at, such as seeding an account: a command line.
+# setup = "npm run seed"  # unset: nothing is run
+# The command that runs the repository's own browser tests, which take the screenshots: a command line.
+# tests = "npx playwright test"  # unset: verify drives a browser itself
+
 [grades]
 # Share of a week's tokens spent in retrospectives above which `ns grade list` marks the week: a percentage from 0 to 100.
 retrospective_share = 25.0

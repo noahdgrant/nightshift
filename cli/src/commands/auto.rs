@@ -833,6 +833,12 @@ mod tests {
         fn change_request_title_set(&self, _: &Path, _: u64, _: &str) -> Result<()> {
             unreachable!()
         }
+        fn change_request_body_set(&self, _: &Path, _: u64, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn file_url_get(&self, _: &Path, _: &str, _: &str) -> Result<String> {
+            unreachable!()
+        }
         fn change_request_label_add(&self, _: &Path, _: u64, _: &str) -> Result<()> {
             unreachable!()
         }

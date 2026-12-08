@@ -90,6 +90,28 @@ pub const CHECK_FORMAT: &str = concat!(check_word!(), " `<name>`: <why>");
 /// The words that start the verdict line of a requirement only a merge can show.
 pub const AFTER_MERGE_WORDS: &str = "AFTER MERGE";
 
+macro_rules! no_page_words {
+    () => {
+        "NO PAGE:"
+    };
+}
+
+/// The line of a verification of a UI change that has no page to show, as the verifier writes it.
+pub const NO_PAGE_FORMAT: &str = concat!(no_page_words!(), " <why>");
+
+/// Whether a line of `text` says there is no page to show and why, however it is bulleted or
+/// bolded.
+pub fn declares_no_page(text: &str) -> bool {
+    text.lines().any(|line| {
+        line.trim_start_matches(|c: char| c.is_whitespace() || "-*`".contains(c))
+            .strip_prefix(no_page_words!())
+            .is_some_and(|why| {
+                !why.trim_matches(|c: char| c.is_whitespace() || c == '*')
+                    .is_empty()
+            })
+    })
+}
+
 /// The heading a verification puts its unproven Should and Could requirements under.
 pub const NOT_PROVEN_HEADING: &str = "Not proven (Should, Could)";
 
@@ -295,6 +317,24 @@ pub fn evidence_ending_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_page_is_declared_by_a_line_that_gives_a_reason() {
+        for (text, declared) in [
+            ("NO PAGE: only a README changed", true),
+            (
+                "checked\n- **NO PAGE:** the page is removed\nVERDICT: PASS",
+                true,
+            ),
+            ("`NO PAGE: a test file`", true),
+            ("NO PAGE:", false),
+            ("**NO PAGE:**  ", false),
+            ("NO PAGE only a README changed", false),
+            ("There is NO PAGE: to show", false),
+        ] {
+            assert_eq!(declares_no_page(text), declared, "{text}");
+        }
+    }
 
     #[test]
     fn every_verdict_parses_from_its_line_and_has_its_word() {

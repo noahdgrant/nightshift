@@ -209,7 +209,7 @@ fn looks_run(ctx: &mut Context, state: State, tasks: Vec<Task>) -> Result<Vec<Re
 
 /// Keeps `text` as the evidence of a check that went wrong for `problem`, ending in an error
 /// verdict, and returns the error that says so.
-fn went_wrong(dir: &Path, id: &str, text: &str, problem: &str) -> Result<anyhow::Error> {
+pub(super) fn went_wrong(dir: &Path, id: &str, text: &str, problem: &str) -> Result<anyhow::Error> {
     let evidence = format!(
         "{}\n\nThe check itself went wrong: {problem}.\n{ERROR_LINE}\n",
         text.trim_end()
