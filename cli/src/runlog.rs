@@ -80,7 +80,7 @@ pub enum Reason {
     Failed,
     /// The state kept returning an error: the harness, the forge or the clock let it down.
     WentWrong,
-    /// Verification could not prove every requirement, twice, or found one only a merge can show.
+    /// Verification could not prove every requirement, twice.
     Inconclusive,
     /// Review still failed after `[review] max_rounds` rounds, and a person decides.
     MaxRounds,
@@ -101,7 +101,7 @@ impl Reason {
             Reason::WentWrong => {
                 "a state kept going wrong: the harness, the forge or the clock let it down"
             }
-            Reason::Inconclusive => "verification could not prove every requirement, twice, or found one only a merge can show",
+            Reason::Inconclusive => "verification could not prove every requirement, twice",
             Reason::MaxRounds => {
                 "review still found work wanting after its last round, and a person decides"
             }

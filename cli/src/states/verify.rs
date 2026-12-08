@@ -16,9 +16,9 @@ use crate::ui::{self, Ui};
 /// the first is shown the last one with a verdict, whatever it was, under the commit it judged, so
 /// a verification after any rework can carry forward a PASS the rework did not touch. A
 /// verification that is inconclusive
-/// right after an inconclusive one leaves the unit unprovable, so it is stuck, and so does one
-/// that is inconclusive because a Must requirement can only be shown after the merge, which no
-/// second verification could change.
+/// right after an inconclusive one leaves the unit unprovable, so it is stuck. A requirement only
+/// the merge can show does not count against the verdict: it is left outstanding, and
+/// [`after_merge`](super::after_merge) checks it once the change has merged.
 pub fn run(ctx: &mut Context) -> Result<Done> {
     let dir = ctx
         .workspace
@@ -88,17 +88,20 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         }
     }
     let kept = verifications.keep(&judged_named(&judged, &text))?;
-    let stop = stops(previous.as_deref(), &text);
+    let stop = stops(previous.as_deref());
+    let mut facts = super::Facts::check(
+        verdict::parse(&text),
+        findings::verification(&text).len(),
+        &kept,
+    );
+    let left: Vec<String> = outstanding(&text).into_iter().map(|o| o.id).collect();
+    facts.outstanding = (!left.is_empty()).then_some(left);
     Ok(Done {
         outcome: match outcome {
             Outcome::Inconclusive if stop => Outcome::Unprovable,
             other => other,
         },
-        facts: super::Facts::check(
-            verdict::parse(&text),
-            findings::verification(&text).len(),
-            &kept,
-        ),
+        facts,
     })
 }
 
@@ -109,13 +112,9 @@ fn judged_named(commit: &str, text: &str) -> String {
 }
 
 /// Whether an inconclusive verification sticks the unit now rather than running `verify` again:
-/// the previous verification was inconclusive too, or a Must's first verdict line is AFTER MERGE,
-/// whether or not a CHECK line beside it leaves the section unreadable.
-fn stops(previous: Option<&str>, text: &str) -> bool {
+/// the previous verification was inconclusive too.
+fn stops(previous: Option<&str>) -> bool {
     previous.is_some_and(|p| verdict::parse(p) == Some(Verdict::Inconclusive))
-        || verdict::requirements(text).iter().any(|r| {
-            !r.should_or_could && r.first_verdict() == Some(RequirementVerdict::AfterMerge)
-        })
 }
 
 /// The failing evidence a passing verification becomes when ns cannot read the verdict of one
@@ -138,7 +137,7 @@ fn pass_refused(text: &str) -> Option<String> {
         "{}\n\nThe verification passed, but ns cannot read the verdict of these requirements. \
          A requirement left to a check has the line {} alone, after a PASS line or none. Reword \
          any other line that has the word CHECK, a PASS line included, and drop a CHECK line that \
-         follows a FAIL, INCONCLUSIVE or AFTER MERGE line.\n\n{}\n{}\n",
+         follows a FAIL or INCONCLUSIVE line.\n\n{}\n{}\n",
         kept.join("\n").trim_end(),
         verdict::CHECK_FORMAT,
         unreadable.join("\n\n"),
@@ -159,7 +158,7 @@ pub fn unproven_note(dir: &Path, unit: &str) -> Result<String> {
     };
     Ok(format!(
         "Verification could not prove these Must requirements, so this unit is stuck and a person looks first. \
-         Each says what would make it checkable, or, when only the merge can show it, the follow-up it proposes.\n\n{body}\n"
+         Each says what would make it checkable.\n\n{body}\n"
     ))
 }
 
@@ -210,12 +209,43 @@ fn deferred(text: &str) -> Vec<Deferred> {
         .collect()
 }
 
+/// A requirement with a part only the merge can show, which the verification left to be checked
+/// once the change has merged: what its heading calls it, its `AFTER MERGE` line and its section.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Outstanding {
+    pub id: String,
+    pub line: String,
+    pub section: String,
+}
+
+/// The requirements the last verification of the unit left outstanding. None when the unit has no
+/// verification, as a unit taken over from a person has.
+pub fn outstanding_list(dir: &Path, unit: &str) -> Result<Vec<Outstanding>> {
+    if Rounds::new(dir, unit, "verify").so_far() == 0 {
+        return Ok(Vec::new());
+    }
+    Ok(outstanding(&last_read(dir, unit)?))
+}
+
+fn outstanding(text: &str) -> Vec<Outstanding> {
+    verdict::requirements(text)
+        .into_iter()
+        .filter_map(|r| {
+            Some(Outstanding {
+                id: r.id().to_string(),
+                line: r.after_merge()?.to_string(),
+                section: r.section.clone(),
+            })
+        })
+        .collect()
+}
+
 fn last_read(dir: &Path, unit: &str) -> Result<String> {
     let n = Rounds::new(dir, unit, "verify").so_far();
     artifact::read(dir, unit, &format!("verify-{n}.md"))
 }
 
-/// The Must sections the verification left INCONCLUSIVE or AFTER MERGE, or whose CHECK line ns
+/// The Must sections the verification left INCONCLUSIVE, or whose CHECK line ns
 /// could not read, each of those saying so. Nothing under `Not proven (Should, Could)` goes in:
 /// a Should or Could does not stick the unit.
 fn unproven_sections(text: &str) -> Vec<String> {
@@ -223,9 +253,7 @@ fn unproven_sections(text: &str) -> Vec<String> {
         .into_iter()
         .filter(|r| !r.should_or_could)
         .filter_map(|r| match r.verdict {
-            Some(RequirementVerdict::Inconclusive | RequirementVerdict::AfterMerge) => {
-                Some(r.section)
-            }
+            Some(RequirementVerdict::Inconclusive) => Some(r.section),
             Some(RequirementVerdict::Unreadable) => Some(format!(
                 "{}\n\nns could not read this requirement's CHECK line. A requirement left to a \
                  check has the line {} alone, after a PASS line or none.",
@@ -233,7 +261,10 @@ fn unproven_sections(text: &str) -> Vec<String> {
                 verdict::CHECK_FORMAT
             )),
             Some(
-                RequirementVerdict::Pass | RequirementVerdict::Fail | RequirementVerdict::Check(_),
+                RequirementVerdict::Pass
+                | RequirementVerdict::Fail
+                | RequirementVerdict::AfterMerge
+                | RequirementVerdict::Check(_),
             )
             | None => None,
         })
@@ -371,7 +402,7 @@ mod tests {
              The verification passed, but ns cannot read the verdict of these requirements. \
              A requirement left to a check has the line CHECK `<name>`: <why> alone, after a \
              PASS line or none. Reword any other line that has the word CHECK, a PASS line \
-             included, and drop a CHECK line that follows a FAIL, INCONCLUSIVE or AFTER MERGE \
+             included, and drop a CHECK line that follows a FAIL or INCONCLUSIVE \
              line.\n\n\
              ### R2\nCHECK: forge\nVERDICT: FAIL\n"
         );
@@ -460,22 +491,32 @@ mod tests {
     }
 
     #[test]
-    fn an_inconclusive_verification_stops_at_a_must_only_the_merge_can_show() {
-        let after_merge =
-            "### R1\nAFTER MERGE: the first release. Follow-up: watch it\nVERDICT: INCONCLUSIVE\n";
-        let with_check = "### R1\nAFTER MERGE: the first release. Follow-up: watch it\nCHECK `e2e`: forge\nVERDICT: INCONCLUSIVE\n";
+    fn only_a_second_inconclusive_verification_in_a_row_stops_the_unit() {
         let inconclusive = "### R1\nINCONCLUSIVE: needs staging\nVERDICT: INCONCLUSIVE\n";
-        let should = "### R1\nPASS\n\n## Not proven (Should, Could)\n### R2\nAFTER MERGE: the release. Follow-up: watch it\nVERDICT: PASS\n";
-        for (previous, text, expected) in [
-            (None, after_merge, true),
-            (None, with_check, true),
-            (None, inconclusive, false),
-            (None, should, false),
-            (Some(inconclusive), inconclusive, true),
-            (Some("### R1\nFAIL\nVERDICT: FAIL\n"), inconclusive, false),
-        ] {
-            assert_eq!(stops(previous, text), expected, "{previous:?} {text}");
-        }
+        assert!(!stops(None));
+        assert!(stops(Some(inconclusive)));
+        assert!(!stops(Some("### R1\nFAIL\nVERDICT: FAIL\n")));
+    }
+
+    #[test]
+    fn the_requirements_only_a_merge_can_show_are_left_outstanding() {
+        let text = "### R1\nPASS: ran it\n\n### R2\nPASS: the file is there\nAFTER MERGE: the forge lists it\n\n## Not proven (Should, Could)\n### R3\nAFTER MERGE: the cache\nVERDICT: PASS\n";
+        assert_eq!(
+            outstanding(text),
+            [
+                Outstanding {
+                    id: "R2".into(),
+                    line: "AFTER MERGE: the forge lists it".into(),
+                    section: "### R2\nPASS: the file is there\nAFTER MERGE: the forge lists it"
+                        .into(),
+                },
+                Outstanding {
+                    id: "R3".into(),
+                    line: "AFTER MERGE: the cache".into(),
+                    section: "### R3\nAFTER MERGE: the cache".into(),
+                },
+            ]
+        );
     }
 
     #[test]
@@ -538,6 +579,18 @@ mod tests {
     }
 
     #[test]
+    fn the_requirements_skill_says_when_to_leave_a_requirement_to_the_merge() {
+        let file = format!(
+            "{}/../skills/ns-requirements/SKILL.md",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let skill = std::fs::read_to_string(file).unwrap();
+        // The mark `ns-verify` reads in a requirement.
+        assert!(skill.contains("ends with `Proven by: after merge`"));
+        assert!(skill.contains("can only be seen once the change has merged"));
+    }
+
+    #[test]
     fn the_verify_skill_says_when_to_leave_a_requirement_to_a_check_or_the_merge() {
         let file = format!(
             "{}/../skills/ns-verify/SKILL.md",
@@ -546,10 +599,9 @@ mod tests {
         let skill = std::fs::read_to_string(file).unwrap();
         // The words `ns` reads from the evidence.
         assert!(skill.contains(&format!("``{}``", verdict::CHECK_FORMAT)));
-        assert!(skill.contains(&format!(
-            "`{}: <why>. Follow-up: <proposal>`",
-            verdict::AFTER_MERGE_WORDS
-        )));
+        assert!(skill.contains(&format!("`{}: <why>`", verdict::AFTER_MERGE_WORDS)));
+        assert!(skill.contains("`Proven by: after merge`"));
+        assert!(skill.contains("does not count against the verdict"));
         // When each applies, and that neither excuses proof the workspace can give.
         assert!(skill.contains("`Proven by: check <name>`"));
         assert!(skill.contains("say why the workspace cannot give the proof"));

@@ -58,7 +58,7 @@ To answer what needs the user, run `ns unit list --attention`: it lists only the
 
 - `failed`: the state ran out of attempts on failing checks or findings. Read the last evidence, then resume with `ns unit run <unit>`.
 - `went_wrong`: the harness session failed, timed out or left the workspace wrong. Read `ns unit log <unit>`, then resume.
-- `inconclusive`: no requirement failed, but a Must could not be proven. `ns unit show <unit>` lists them. Prove them by hand or tell the user; resuming judges the same code again. One marked `AFTER MERGE` only a merge can show: it carries a proposed follow-up, so ask the user whether to move it to a follow-up unit and drop it from this one.
+- `inconclusive`: no requirement failed, but a Must could not be proven. `ns unit show <unit>` lists them. Prove them by hand or tell the user; resuming judges the same code again.
 - `max_rounds`: the review still found the work wanting after `[review] max_rounds` rounds, and a comment on the unit lists the open findings. Resuming without a decision runs nothing, unless a person merged its change request: then the unit is taken over to `retrospective` (`docs/STATES.md`). Show the user the findings and run what they decide: `ns unit run <unit> --decide accept` (ship it as it is), `--decide build --note "<what to do>"` or `--decide close`.
 - `base_moved`: the base branch kept moving while the unit tried to merge. Resume with `ns unit run <unit>` when it has settled.
 - `checks_infra`: CI itself kept failing the change request's checks (cancelled, timed out or never started), not the code. Check the forge's CI status, then resume with `ns unit run <unit>` once it is healthy.

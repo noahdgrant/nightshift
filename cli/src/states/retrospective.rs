@@ -3,7 +3,7 @@ use std::path::Path;
 use anyhow::{bail, Context as _, Result};
 use serde_json::json;
 
-use super::{session_run, Context, BUILT_SNAPSHOT};
+use super::{after_merge, session_run, Context, BUILT_SNAPSHOT};
 use crate::approvals::{Approvals, FileApprovals};
 use crate::artifact::{self, DIR};
 use crate::forge::{ChangeRequest, ChangeState};
@@ -37,9 +37,22 @@ from 0 to 1, and `<reason>` one line.";
 /// keeps each grade in `grades.jsonl`. A unit that already has grades is not graded again. It never
 /// fails the unit: when it is disabled, or the session fails, times out or gives no valid grade
 /// line, the run log says `skipped` with the reason and the unit goes on, for the change has merged.
+///
+/// Before that, whether or not it grades, it checks what only the merge could show (see
+/// [`after_merge`]).
 pub fn run(ctx: &mut Context) -> Result<Outcome> {
     let root = ctx.vcs.root_find(&ctx.from)?;
     let id = ctx.unit.to_string();
+    if let Err(e) = after_merge::run(ctx, &root) {
+        if usage_limit_of(&e).is_some() || unclaimed_of(&e).is_some() {
+            return Err(e);
+        }
+        eprintln!("ns: cannot check what only the merge shows of unit {id}: {e:#}");
+    }
+    // The stop is the run's to report, and a grading started now would only be stopped too.
+    if os::stop_requested().is_some() {
+        return Ok(Outcome::Pass);
+    }
     if graded(ctx, &root, &id)? {
         return Ok(Outcome::Pass);
     }

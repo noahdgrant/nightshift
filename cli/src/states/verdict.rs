@@ -126,11 +126,12 @@ pub enum RequirementVerdict {
     /// Left to the named checks of the change request, one per CHECK line, each of which `ship`
     /// waits on.
     Check(Vec<String>),
-    /// Only the merge, or what happens after it, can show it.
+    /// Only the merge, or what happens after it, can show it. It does not count against the
+    /// verification, and is checked once the change has merged.
     AfterMerge,
     /// The section mentions `CHECK` on a line that is not a CHECK line naming one check in
     /// backticks (a PASS line or the heading included), or has a CHECK line but its first verdict
-    /// is FAIL, INCONCLUSIVE or AFTER MERGE, so `ship` could not wait on that check.
+    /// is FAIL or INCONCLUSIVE, so `ship` could not wait on that check.
     /// Unmet, and a passing verification with one, whether a Must, Should or Could, is refused,
     /// so a slip in the format does not let the unit merge without waiting.
     Unreadable,
@@ -142,9 +143,10 @@ impl RequirementVerdict {
         match self {
             RequirementVerdict::Fail
             | RequirementVerdict::Inconclusive
-            | RequirementVerdict::AfterMerge
             | RequirementVerdict::Unreadable => true,
-            RequirementVerdict::Pass | RequirementVerdict::Check(_) => false,
+            RequirementVerdict::Pass
+            | RequirementVerdict::AfterMerge
+            | RequirementVerdict::Check(_) => false,
         }
     }
 }
@@ -160,10 +162,40 @@ pub struct Requirement {
 }
 
 impl Requirement {
-    /// The verdict of the first line of the section, after its heading, that gives one, before
-    /// any CHECK line can make the section unreadable.
-    pub fn first_verdict(&self) -> Option<RequirementVerdict> {
-        self.section.lines().skip(1).find_map(requirement_verdict)
+    /// What the heading calls it, such as `R2`.
+    pub fn id(&self) -> &str {
+        self.section
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches('#')
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches([':', '.', ','])
+    }
+
+    /// The `AFTER MERGE` line of a requirement that has a part left to check once the change has
+    /// merged. None when it has no such line, or when the verification did not meet it.
+    pub fn after_merge(&self) -> Option<&str> {
+        match &self.verdict {
+            Some(
+                RequirementVerdict::Pass
+                | RequirementVerdict::AfterMerge
+                | RequirementVerdict::Check(_),
+            ) => self
+                .section
+                .lines()
+                .skip(1)
+                .find(|l| requirement_verdict(l) == Some(RequirementVerdict::AfterMerge))
+                .map(str::trim),
+            Some(
+                RequirementVerdict::Fail
+                | RequirementVerdict::Inconclusive
+                | RequirementVerdict::Unreadable,
+            )
+            | None => None,
+        }
     }
 }
 
@@ -212,10 +244,11 @@ pub fn requirements(text: &str) -> Vec<Requirement> {
 }
 
 /// The verdict of a section, its heading first: its first verdict line's, except that a section
-/// whose first verdict line is PASS or CHECK, and that has a CHECK line, is left to every check
+/// whose first verdict line is PASS, CHECK or AFTER MERGE, and that has a CHECK line, is left to every check
 /// its CHECK lines name, each of which `ship` waits on. Every line that mentions `CHECK`, the
 /// heading and PASS lines included, must be a CHECK line (see `check_line`), and a section that
-/// mentions `CHECK` must have PASS or CHECK as its first verdict, or the section is unreadable,
+/// mentions `CHECK` must have PASS, CHECK or AFTER MERGE as its first verdict, or the section is
+/// unreadable,
 /// so no check a verifier names is dropped, even under an INCONCLUSIVE Should or Could.
 fn section_verdict(lines: &[&str]) -> Option<RequirementVerdict> {
     let verdicts: Vec<(usize, RequirementVerdict)> = lines
@@ -243,9 +276,12 @@ fn section_verdict(lines: &[&str]) -> Option<RequirementVerdict> {
     match verdicts.first() {
         None => None,
         Some((_, first)) if checks.is_empty() => Some(first.clone()),
-        Some((_, RequirementVerdict::Pass | RequirementVerdict::Check(_))) => {
-            Some(RequirementVerdict::Check(checks))
-        }
+        Some((
+            _,
+            RequirementVerdict::Pass
+            | RequirementVerdict::AfterMerge
+            | RequirementVerdict::Check(_),
+        )) => Some(RequirementVerdict::Check(checks)),
         Some(_) => Some(RequirementVerdict::Unreadable),
     }
 }
@@ -403,6 +439,40 @@ mod tests {
     }
 
     #[test]
+    fn an_after_merge_item_is_met_for_now_and_outstanding_until_the_merge() {
+        let cases = [
+            ("### R1\nAFTER MERGE: the release", true),
+            (
+                "### R1\nPASS: the file is there\n- **AFTER MERGE**: the forge lists it",
+                true,
+            ),
+            ("### R1\nCHECK `ci`: forge\nAFTER MERGE: the cache", true),
+            ("### R1\nPASS: ran it", false),
+            (
+                "### R1\nFAIL: no file\nAFTER MERGE: the forge lists it",
+                false,
+            ),
+            (
+                "### R1\nINCONCLUSIVE: no runner\nAFTER MERGE: the cache",
+                false,
+            ),
+        ];
+        for (section, outstanding) in cases {
+            let found = &requirements(section)[0];
+            assert_eq!(found.after_merge().is_some(), outstanding, "{section}");
+        }
+        assert!(!RequirementVerdict::AfterMerge.unmet());
+    }
+
+    #[test]
+    fn an_outstanding_item_is_named_by_its_heading_and_says_its_after_merge_line() {
+        let found =
+            &requirements("### R2: the policy is listed\nPASS: there\n- AFTER MERGE: listing\n")[0];
+        assert_eq!(found.id(), "R2");
+        assert_eq!(found.after_merge(), Some("- AFTER MERGE: listing"));
+    }
+
+    #[test]
     fn a_word_that_only_starts_with_check_is_no_verdict() {
         assert_eq!(verdicts("### R1\nCHECKED by hand in `ci`\n"), [None]);
     }
@@ -505,7 +575,7 @@ mod tests {
             ("### R1\nFAIL: wrong\nCHECK `e2e`: forge only", unreadable.clone()),
             (
                 "### R1\nAFTER MERGE: the release\nCHECK `e2e`: forge only",
-                unreadable.clone(),
+                check(&["e2e"]),
             ),
         ];
         for (section, expected) in cases {

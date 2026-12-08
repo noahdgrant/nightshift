@@ -17,7 +17,9 @@ use crate::runlog::{self, Decision, Move, Reason, Resume, RunLog};
 use crate::state::{Outcome, State};
 use crate::states::clean_up::{self, CleanUp};
 use crate::states::ship::Refresh;
-use crate::states::{self, retrospective, review, ship, Context, Done, BUILT_SNAPSHOT};
+use crate::states::{
+    self, after_merge, retrospective, review, ship, Context, Done, BUILT_SNAPSHOT,
+};
 use crate::transcripts::Transcripts;
 use crate::{auto, config, forge, harness, lock, manifest, os, status, vcs, workspace};
 
@@ -935,7 +937,11 @@ fn finished_status_set(told: &Told, unit: &str) -> Result<()> {
         )
     };
     if merged {
-        told.tell(Notice::Merged, "done", "");
+        let left = after_merge::note(told.log, unit).unwrap_or_else(|e| {
+            eprintln!("ns: cannot read what is left to check of unit {unit}: {e:#}");
+            String::new()
+        });
+        told.tell(Notice::Merged, "done", &left);
     } else {
         told.tell(Notice::WaitingForHuman, "done", "merge");
     }

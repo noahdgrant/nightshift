@@ -1,5 +1,6 @@
 //! What each state does. A state passes by returning `Ok` and fails by returning `Err`.
 
+pub mod after_merge;
 pub mod build;
 mod check;
 pub mod clean_up;
@@ -109,6 +110,8 @@ pub struct Facts {
     pub sessions: Option<Vec<SessionVerdict>>,
     /// How many findings of a review its verifiers did not confirm. They are not in `findings`.
     pub not_confirmed: Option<usize>,
+    /// The requirements a verification left to be checked once the change has merged.
+    pub outstanding: Option<Vec<String>>,
     /// The address of the change request `ship` left for a person to merge.
     pub change_request: Option<String>,
     /// The files `ship` could not rebase the unit's commit onto the base branch in.
@@ -142,6 +145,7 @@ impl Facts {
             artifact: Some(artifact.to_path_buf()),
             sessions: None,
             not_confirmed: None,
+            outstanding: None,
             change_request: None,
             conflicts: None,
         }
@@ -158,6 +162,9 @@ impl Facts {
         }
         if let Some(n) = self.not_confirmed {
             event["not_confirmed"] = n.into();
+        }
+        if let Some(ids) = &self.outstanding {
+            event["outstanding"] = ids.clone().into();
         }
         if let Some(url) = &self.change_request {
             event["change_request"] = url.as_str().into();

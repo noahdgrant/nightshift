@@ -18,8 +18,7 @@ pub const NEEDS_INFO: &str = "status:needs-info";
 pub const WONTFIX: &str = "status:wontfix";
 /// `ns unit run` has the unit.
 pub const IN_PROGRESS: &str = "status:in-progress";
-/// The unit ended `stuck`: a state failed every attempt, or verification could not prove it twice
-/// or found a requirement only a merge can show.
+/// The unit ended `stuck`: a state failed every attempt, or verification could not prove it twice.
 pub const STUCK: &str = "status:stuck";
 /// The unit waits for a person and is not stuck: a merge, hardware, credentials or a decision.
 pub const WAITING_FOR_HUMAN: &str = "status:waiting-for-human";

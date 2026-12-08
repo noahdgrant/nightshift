@@ -18,7 +18,7 @@ Done when nothing the spec needs is left silently assumed.
 Use these sections, in this order:
 
 1. **Goal**: one or two sentences on the outcome a person gets, never the mechanism.
-2. **Requirements**: grouped as Must, Should, Could and Won't. Each line is something a tester can pass or fail. Where a person uses the thing, add a story: "As a …, I want …, so that …". A requirement only a check on the change request can prove, such as how a CI job reports on the forge, ends with `Proven by: check <name>`.
+2. **Requirements**: grouped as Must, Should, Could and Won't. Each line is something a tester can pass or fail. Where a person uses the thing, add a story: "As a …, I want …, so that …". A requirement only a check on the change request can prove, such as how a CI job reports on the forge, ends with `Proven by: check <name>`. A requirement that can only be seen once the change has merged, such as a run on the base branch of a workflow the unit changes, what the forge lists only for files on the default branch, or a cache the base branch saves, ends with `Proven by: after merge`. Mark only that: what a test, a local run or the change request's own checks can show is proven before the merge.
 3. **Out of scope**: what the user ruled out, so the builder does not build it.
 4. **Open questions**: what only the user can answer. Leave none open; if one remains, ask it now.
 

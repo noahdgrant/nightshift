@@ -1,7 +1,7 @@
 //! The findings in the evidence `verify` and `review` keep. `ns unit list` reads them back, and the
 //! review state marks each finding with what its verifiers said and removes the ones they did not
 //! confirm from what the build and the next review are told. A verification's finding is a
-//! requirement section (`### R<n>`) that is FAIL, INCONCLUSIVE or AFTER MERGE; a review's is as
+//! requirement section (`### R<n>`) that is FAIL or INCONCLUSIVE; a review's is as
 //! [`spans`] reads it. A review keeps a section per session, headed `# Review session: <name>`.
 
 /// What a review session found: its name, the text of each finding that stands and of each one its
@@ -67,8 +67,7 @@ pub fn still_open(text: &str) -> bool {
     text.lines().any(|line| bold(line, STILL_OPEN))
 }
 
-/// The text of each requirement section of a verification that is FAIL, INCONCLUSIVE or AFTER
-/// MERGE.
+/// The text of each requirement section of a verification that is FAIL or INCONCLUSIVE.
 pub fn verification(text: &str) -> Vec<String> {
     super::verdict::requirements(text)
         .into_iter()
@@ -274,14 +273,9 @@ mod tests {
     }
 
     #[test]
-    fn a_requirement_only_a_merge_can_show_is_a_finding_and_one_left_to_a_check_is_not() {
-        let text = "### R1\nCHECK `ci`: runs on the forge\n\n### R2\n**AFTER MERGE**: the first release. Follow-up: read its notes\n\n## Workarounds\nNone\nVERDICT: INCONCLUSIVE\n";
-        assert_eq!(
-            verification(text),
-            vec![
-                "### R2\n**AFTER MERGE**: the first release. Follow-up: read its notes".to_string()
-            ]
-        );
+    fn a_requirement_left_to_a_check_or_to_the_merge_is_not_a_finding() {
+        let text = "### R1\nCHECK `ci`: runs on the forge\n\n### R2\n**AFTER MERGE**: the first release\n\n## Workarounds\nNone\nVERDICT: PASS\n";
+        assert!(verification(text).is_empty());
     }
 
     #[test]

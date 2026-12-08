@@ -8,7 +8,10 @@ use serde_json::{json, Value};
 
 use crate::auto::{auto, events};
 use crate::common::Repo;
-use crate::run::{approve, approved_merges, gh_log, lines, manifest_set, tools, Fakes};
+use crate::run::{
+    after_merge_results, approve, approved_merges, gh_log, lines, manifest_append, manifest_set,
+    outstanding, run_with, tools, Fakes,
+};
 use crate::session::{ns, ns_out, offer_run};
 
 /// The fakes of a night of units 5 and 6, which stay ready however `ns` labels them.
@@ -513,4 +516,34 @@ fn the_next_night_with_merge_merges_a_waiting_unit_approved_since_and_runs_what_
         .collect();
     assert_eq!(ran, [5, 6]);
     assert_eq!(approved_merges(&repo).len(), 1);
+}
+
+#[test]
+fn an_unclaimed_after_merge_offer_records_nothing_and_the_next_run_checks() {
+    let repo = Repo::new();
+    manifest_append(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    // A usage limit leaves the merged unit in `retrospective`, so the night's first offer is the
+    // after-merge check.
+    let limited = Fakes {
+        units: &[5],
+        ..outstanding("limit")
+    };
+    run_with(&repo, &tools(&repo, &limited), &["--merge"]).failure();
+    let confirmed = Fakes {
+        units: &[5],
+        ..outstanding("OUTSTANDING: R2 CONFIRMED listed")
+    };
+    let path = tools(&repo, &confirmed);
+    let out = unclaimed_night(&repo, &path);
+    assert!(out.status.success(), "{out:?}");
+    let seen = lines(&out.stdout);
+    assert_eq!(
+        seen.last().unwrap(),
+        &json!({"stopped": "until", "offer": "5-retrospective-1"}),
+        "{seen:?}"
+    );
+    assert!(after_merge_results(&repo).is_empty());
+
+    run_with(&repo, &path, &["--merge"]).success();
+    assert_eq!(after_merge_results(&repo)[0]["result"], "confirmed");
 }
