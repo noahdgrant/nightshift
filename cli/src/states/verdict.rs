@@ -112,6 +112,32 @@ pub fn declares_no_page(text: &str) -> bool {
     })
 }
 
+macro_rules! missing_screenshot_words {
+    () => {
+        "MISSING SCREENSHOT:"
+    };
+}
+
+/// The line of a requirement the repository's browser tests could not prove, because they take no
+/// screenshot of a step it names, as the verifier writes it.
+pub const MISSING_SCREENSHOT_FORMAT: &str =
+    concat!(missing_screenshot_words!(), " <the page and step>");
+
+/// The steps `section` says the browser tests take no screenshot of, one for each
+/// `MISSING SCREENSHOT:` line, however it is bulleted or bolded.
+pub fn missing_screenshots(section: &str) -> Vec<String> {
+    section
+        .lines()
+        .filter_map(|line| {
+            let step = line
+                .trim_start_matches(|c: char| c.is_whitespace() || "-*`".contains(c))
+                .strip_prefix(missing_screenshot_words!())?
+                .trim_matches(|c: char| c.is_whitespace() || c == '*');
+            (!step.is_empty()).then(|| step.to_string())
+        })
+        .collect()
+}
+
 /// The heading a verification puts its unproven Should and Could requirements under.
 pub const NOT_PROVEN_HEADING: &str = "Not proven (Should, Could)";
 

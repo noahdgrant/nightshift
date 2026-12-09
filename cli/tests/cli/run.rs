@@ -2361,6 +2361,63 @@ fn a_decision_for_a_unit_that_waits_for_none_is_an_error_and_nothing_runs() {
 }
 
 #[test]
+fn a_unit_stuck_unproven_goes_back_to_build_with_a_note_whatever_made_it_stuck() {
+    let repo = Repo::new();
+    run(&repo, &tools(&repo, &inconclusive_twice())).failure();
+    let last = run_log_moves(&repo).into_iter().last().unwrap();
+    assert_eq!(
+        (last["from"].as_str(), last["to"].as_str()),
+        (Some("verify"), Some("stuck"))
+    );
+    let calls = claude_calls(&repo);
+    let out = run_with(
+        &repo,
+        &tools(&repo, &Fakes::passing()),
+        &[
+            "--decide",
+            "build",
+            "--note",
+            "add the screenshots to the tests",
+        ],
+    )
+    .success()
+    .get_output()
+    .stdout
+    .clone();
+    let events = lines(&out);
+    assert_eq!(
+        events[0],
+        serde_json::json!({
+            "unit": 5, "from": "stuck", "to": "build", "decided": "build",
+            "note": "add the screenshots to the tests",
+        })
+    );
+    assert!(claude_calls(&repo) > calls, "build ran");
+    let prompt = rebuild_prompt(&repo);
+    assert!(
+        prompt.contains(
+            "# What a person decided about these findings\n\nadd the screenshots to the tests\n"
+        ),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("INCONCLUSIVE: needs a live service"),
+        "{prompt}"
+    );
+    assert_eq!(moves(out).last().unwrap(), "waiting merge");
+}
+
+#[test]
+fn a_decision_to_build_for_a_unit_that_is_not_stuck_is_an_error_and_nothing_runs() {
+    let repo = Repo::new();
+    let path = tools(&repo, &Fakes::passing());
+    let out = run_with(&repo, &path, &["--decide", "build", "--note", "x"]).failure();
+    let err = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(err.contains("not waiting for a decision"), "{err}");
+    assert_eq!(claude_calls(&repo), 0);
+}
+
+#[test]
 fn a_note_goes_only_with_build_and_build_needs_one() {
     let repo = Repo::new();
     let path = tools(&repo, &Fakes::passing());
@@ -8363,6 +8420,90 @@ fn a_ui_change_verified_with_no_screenshot_goes_wrong_and_is_verified_again() {
         "{evidence}"
     );
     assert!(!gh_log(&repo).contains("pr create"));
+}
+
+/// The settings of a repository whose UI is `paths`, which verify shows with the repository's own
+/// browser tests.
+fn ui_tests_set(repo: &Repo, paths: &str) {
+    manifest_set(
+        repo,
+        &format!("[ui]\npaths = {paths}\ntests = \"npm run e2e\"\n"),
+    );
+}
+
+const NOT_SCREENSHOT: &str = "### R1\nINCONCLUSIVE: the browser tests take no screenshot of the \
+    new form\nMISSING SCREENSHOT: the custom field form, after a field is added\n\n### R2\n\
+    INCONCLUSIVE: nor of the list\nMISSING SCREENSHOT: the list of custom fields\nVERDICT: INCONCLUSIVE";
+
+#[test]
+fn a_ui_the_browser_tests_do_not_screenshot_goes_back_to_build_naming_the_steps() {
+    let repo = Repo::new();
+    ui_tests_set(&repo, "[\"*.txt\"]");
+    let path = tools(
+        &repo,
+        &Fakes {
+            first_verdict: NOT_SCREENSHOT,
+            ..Fakes::passing()
+        },
+    );
+    verify_screenshots(&repo);
+    run(&repo, &path).success();
+    let back = run_log_moves(&repo)
+        .into_iter()
+        .find(|e| e["from"] == "verify")
+        .unwrap();
+    assert_eq!(back["to"], "build", "{back}");
+    assert_eq!(back["reason"], "failed", "{back}");
+    assert_eq!(back["verdict"], "FAIL", "{back}");
+    let told = read(&repo, "verify-1.md");
+    for step in [
+        "- the custom field form, after a field is added\n",
+        "- the list of custom fields\n",
+    ] {
+        assert!(told.contains(step), "{told}");
+    }
+    assert!(told.contains("`npm run e2e`"), "{told}");
+    assert!(told.ends_with("VERDICT: FAIL\n"), "{told}");
+    assert_eq!(run_log_moves(&repo).last().unwrap()["to"], "clean_up");
+}
+
+#[test]
+fn a_ui_unit_with_a_requirement_inconclusive_for_another_reason_is_not_sent_back_to_build() {
+    let repo = Repo::new();
+    ui_tests_set(&repo, "[\"*.txt\"]");
+    let mixed = "### R1\nINCONCLUSIVE: no screenshot\nMISSING SCREENSHOT: the form\n\n### R2\n\
+        INCONCLUSIVE: needs a live service\nVERDICT: INCONCLUSIVE";
+    let path = tools(
+        &repo,
+        &Fakes {
+            first_verdict: mixed,
+            verdict: mixed,
+            ..Fakes::passing()
+        },
+    );
+    verify_screenshots(&repo);
+    run(&repo, &path).failure();
+    let stuck = run_log_moves(&repo).into_iter().last().unwrap();
+    assert_eq!(stuck["to"], "stuck", "{stuck}");
+    assert_eq!(stuck["reason"], "inconclusive", "{stuck}");
+}
+
+#[test]
+fn a_ui_shown_by_driving_the_app_is_not_sent_back_to_build_for_a_missing_screenshot() {
+    let repo = Repo::new();
+    ui_set(&repo, "[\"*.txt\"]");
+    let path = tools(
+        &repo,
+        &Fakes {
+            first_verdict: NOT_SCREENSHOT,
+            verdict: NOT_SCREENSHOT,
+            ..Fakes::passing()
+        },
+    );
+    verify_screenshots(&repo);
+    run(&repo, &path).failure();
+    let stuck = run_log_moves(&repo).into_iter().last().unwrap();
+    assert_eq!(stuck["reason"], "inconclusive", "{stuck}");
 }
 
 #[test]

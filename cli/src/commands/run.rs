@@ -17,6 +17,7 @@ use crate::runlog::{self, Decision, Move, Reason, Resume, RunLog};
 use crate::state::{Outcome, State};
 use crate::states::clean_up::{self, CleanUp};
 use crate::states::ship::Refresh;
+use crate::states::verdict::{self, Verdict};
 use crate::states::{
     self, after_merge, retrospective, review, ship, Context, Done, BUILT_SNAPSHOT,
 };
@@ -38,7 +39,8 @@ pub struct Args {
     gates: Gates,
     /// What to do with a unit whose review still found the work wanting after `[review]
     /// max_rounds` rounds. Without it such a unit does not run, unless a person merged its change
-    /// request: then it is taken over to `retrospective`.
+    /// request: then it is taken over to `retrospective`. `build` also works on a unit stuck in
+    /// `build`, `verify`, `review` or `ship` for any other reason.
     #[arg(long, value_enum, conflicts_with = "fresh")]
     decide: Option<Decision>,
     /// What `build` is told, with the open findings, when `--decide build` sends the unit to it.
@@ -203,8 +205,19 @@ pub fn run(args: Args) -> Result<()> {
                 ..
             })
         );
-    if args.decide.is_some() && !out_of_rounds {
-        bail!("unit {unit} is not waiting for a decision on its review's findings; run it without --decide");
+    // `--decide build` sends a unit stuck for any reason back to `build`; the other decisions are
+    // about a review's findings. A unit stuck before `build` has nothing to build on yet.
+    let builds_again = args.decide == Some(Decision::Build)
+        && matches!(
+            resume,
+            Resume::Stuck(State::Build | State::Verify | State::Review | State::Ship)
+        );
+    if args.decide.is_some() && !out_of_rounds && !builds_again {
+        bail!(
+            "unit {unit} is not waiting for a decision: `--decide accept` and `--decide close` are \
+             for a review that ran out of rounds, and `--decide build` for a unit stuck in `build`, \
+             `verify`, `review` or `ship`; run it without --decide"
+        );
     }
     let mut ctx = Context {
         ship: ship::Options {
@@ -269,23 +282,25 @@ pub fn run(args: Args) -> Result<()> {
     let start = match resume {
         // A merge by a person already decided; otherwise the person's decision comes first, and an
         // open or closed change request on the branch does not take it over.
-        Resume::Stuck(State::Review) if out_of_rounds => match change_request_find(&ctx, &root)? {
-            Some(
-                cr @ ChangeRequest {
-                    state: ChangeState::Merged,
+        Resume::Stuck(stuck_in) if out_of_rounds || args.decide.is_some() => {
+            match change_request_find(&ctx, &root)? {
+                Some(
+                    cr @ ChangeRequest {
+                        state: ChangeState::Merged,
+                        ..
+                    },
+                ) => takeover(&ctx, &log, &unit, cr, stuck_in)?
+                    .context("a merged change request is always taken over")?,
+                Some(ChangeRequest {
+                    state: ChangeState::Open | ChangeState::Closed,
                     ..
+                })
+                | None => match decided(&ctx, &log, &unit, args.decide, args.note.as_deref())? {
+                    Next::Resume(state) => state,
+                    Next::Close => return unit_close(&ctx, &log, &root, &unit),
                 },
-            ) => takeover(&ctx, &log, &unit, cr, State::Review)?
-                .context("a merged change request is always taken over")?,
-            Some(ChangeRequest {
-                state: ChangeState::Open | ChangeState::Closed,
-                ..
-            })
-            | None => match decided(&ctx, &log, &unit, args.decide, args.note.as_deref())? {
-                Next::Resume(state) => state,
-                Next::Close => return unit_close(&ctx, &log, &root, &unit),
-            },
-        },
+            }
+        }
         // `ns runner start` never resumes a stuck unit, so it never takes one over either. A unit stuck in
         // `setup` has no workspace, and one stuck in `clean_up` is past the change request. In
         // `ship` the change request is `ns`'s own while it is open, so only a merge or a close by a
@@ -596,12 +611,23 @@ fn decided(
         Some(Decision::Accept) => (State::Ship, Decision::Accept),
         Some(Decision::Build) => {
             let note = note.context("--decide build needs --note")?;
-            let findings = artifact::read(dir, unit, "evidence.md")?;
+            // A unit stuck before any check has no evidence, and the note is all build is told.
+            // `build` is shown only evidence that ends in FAIL, so whatever verdict the stuck
+            // check ended with gives way to one.
+            let findings = artifact::read(dir, unit, "evidence.md").unwrap_or_default();
+            let findings: Vec<&str> = findings
+                .lines()
+                .filter(|l| !verdict::is_verdict_line(l))
+                .collect();
             artifact::write(
                 dir,
                 unit,
                 "evidence.md",
-                &format!("# What a person decided about these findings\n\n{note}\n\n{findings}"),
+                &format!(
+                    "# What a person decided about these findings\n\n{note}\n\n{}\n\n{}\n",
+                    findings.join("\n").trim_end(),
+                    Verdict::Fail.line()
+                ),
             )?;
             (State::Build, Decision::Build)
         }
