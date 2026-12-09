@@ -137,7 +137,11 @@ fn a_stop_kills_the_build_session_and_the_run_ends_waiting_for_a_human() {
     );
     // Logged, with no move: the unit resumes in `build` and spent no attempt.
     let log = run_log(&repo);
-    let mut last = log.last().unwrap().clone();
+    let mut last = log
+        .iter()
+        .rfind(|e| e.get("stopped").is_some())
+        .unwrap()
+        .clone();
     last.as_object_mut().unwrap().remove("at");
     assert_eq!(
         last,
@@ -171,6 +175,41 @@ fn a_stop_kills_the_build_session_and_the_run_ends_waiting_for_a_human() {
     assert_eq!(first_move["from"], "build");
     assert_eq!(first_move["to"], "verify");
     assert!(first_move.get("attempt").is_none(), "{first_move}");
+}
+
+#[test]
+fn a_stop_by_request_is_a_move_a_waiting_supervisor_reports_with_the_state_it_left() {
+    let repo = Repo::new();
+    let path = tools(&repo, &Fakes::passing());
+    first_build_hangs(&repo);
+    let ns = spawn(
+        &repo,
+        &path,
+        &[
+            "unit",
+            "run",
+            "5",
+            "--gates",
+            "auto",
+            "--harness-timeout-seconds",
+            "600",
+        ],
+    );
+    hung_build(&repo);
+    stop(&repo, &path).success();
+    ns.wait_with_output().unwrap();
+    let out = crate::wait::wait(
+        &repo,
+        &["--since", "0", "--timeout", "0", "--on", "stopped"],
+    )
+    .success();
+    let mut found: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    found.as_object_mut().unwrap().remove("at");
+    assert_eq!(
+        found,
+        serde_json::json!({"move": "stopped", "unit": 5, "title": "Add a thing",
+                           "state": "build", "reason": "by_request", "url": ""})
+    );
 }
 
 fn nothing_changed(repo: &Repo) {
@@ -512,7 +551,11 @@ fn stopped_at_once(repo: &Repo, path: &str, night: Child, state: &str) {
         .into_iter()
         .filter(|e| e["unit"] == "5")
         .collect();
-    let mut last = logged.last().unwrap().clone();
+    let mut last = logged
+        .iter()
+        .rfind(|e| e.get("stopped").is_some())
+        .unwrap()
+        .clone();
     last.as_object_mut().unwrap().remove("at");
     assert_eq!(
         last,

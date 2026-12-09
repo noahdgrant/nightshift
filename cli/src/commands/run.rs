@@ -351,7 +351,10 @@ pub fn run(args: Args) -> Result<()> {
     }
     let halted = std::cell::RefCell::new(None);
     let stopped = std::cell::Cell::new(None);
+    // The state a run last started, which a usage limit leaves the unit in.
+    let running = std::cell::Cell::new(None);
     let phase = |state, _attempt| {
+        running.set(Some(state));
         // A stop wins over whatever the state made of its killed session, and the state it
         // stopped is where the unit resumes.
         let stop = |by| {
@@ -398,7 +401,14 @@ pub fn run(args: Args) -> Result<()> {
         Resume::WaitingForMerge => Gates::Auto,
         Resume::Fresh | Resume::At(_) | Resume::Stuck(_) | Resume::Finished => args.gates,
     };
+    let log_start = log.end()?;
     let ended = walk(&unit, start, gates, max_attempts, phase, &mut sink);
+    let told = Told {
+        ctx: &ctx,
+        log: &log,
+        root: &root,
+        settings: notify.as_ref(),
+    };
     if let Some((state, by)) = stopped.get() {
         // Nothing was logged for the state that was stopped, so a run resumes in it. A person who
         // stopped the unit is waited for, and it is not stuck; a unit the runner stopped is left
@@ -425,6 +435,7 @@ pub fn run(args: Args) -> Result<()> {
         if let Err(l) = log.append(&event) {
             eprintln!("ns: cannot log an event: {l:#}");
         }
+        told.tell(Notice::Stopped, &state.to_string(), by.name());
         let how = match by {
             os::Stop::ByRequest => format!("by request in {state}; `ns unit run {unit}` resumes it there"),
             os::Stop::RunnerStop => format!(
@@ -458,6 +469,9 @@ pub fn run(args: Args) -> Result<()> {
         if let Err(l) = log.append(&event) {
             eprintln!("ns: cannot log an event: {l:#}");
         }
+        let why = event["stopped"].as_str().unwrap_or_default();
+        let left = running.get().map_or_else(String::new, |s| s.to_string());
+        told.tell(Notice::Stopped, &left, why);
         return Err(e.context(format!("stopped: unit {unit} is left as it was; {again}")));
     }
     if ended.is_err() {
@@ -465,12 +479,6 @@ pub fn run(args: Args) -> Result<()> {
             eprintln!("ns: {e:#}");
         }
     }
-    let told = Told {
-        ctx: &ctx,
-        log: &log,
-        root: &root,
-        settings: notify.as_ref(),
-    };
     let status = if matches!(ended, Ok(State::Done)) {
         finished_status_set(&told, &unit)
     } else {
@@ -497,6 +505,11 @@ pub fn run(args: Args) -> Result<()> {
                     Resume::WaitingForMerge => WAITING_MERGE,
                     Resume::Fresh | Resume::At(_) | Resume::Stuck(_) | Resume::Finished => "gate",
                 };
+                // Before the move to the person, which a supervisor listening for both reads
+                // second, with the reason `ship` gave for not merging.
+                for held in not_merged_since(&log, &unit, log_start) {
+                    told.tell(Notice::NotMerged, &state.to_string(), &held);
+                }
                 told.tell(Notice::WaitingForHuman, &state.to_string(), why);
             }
         }
@@ -989,6 +1002,18 @@ fn finished_status_set(told: &Told, unit: &str) -> Result<()> {
         told.tell(Notice::WaitingForHuman, "done", "merge");
     }
     set
+}
+
+/// Why `ship` did not merge the change request of `unit`, for each time it said so in the run log
+/// from the offset `start` on.
+fn not_merged_since(log: &RunLog, unit: &str, start: u64) -> Vec<String> {
+    log.events_from(start)
+        .map(|(events, _)| events)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| e["unit"] == unit)
+        .filter_map(|e| Some(e.get("not_merged")?.as_str()?.to_string()))
+        .collect()
 }
 
 /// What a unit waits for when `ship` left its change request for a person to merge, as the

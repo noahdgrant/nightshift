@@ -1,5 +1,5 @@
 use crate::common::Repo;
-use crate::run::{tools, Fakes};
+use crate::run::{manifest_set, run_merged, run_with, tools, Fakes};
 
 use assert_cmd::Command;
 use serde_json::{json, Value};
@@ -122,4 +122,55 @@ fn wait_refuses_a_move_it_does_not_know() {
     let out = wait(&repo, &["--on", "asleep", "--timeout", "0"]).code(2);
     let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
     assert!(err.contains("none of stuck, waiting_for_human"), "{err}");
+}
+
+/// Fakes whose retrospective ends on a usage limit with no reset, after the change has merged.
+fn limited_retrospective() -> Fakes {
+    Fakes {
+        retro: "limit",
+        ..Fakes::passing()
+    }
+}
+
+/// The move `ns unit wait --since 0` prints for `on`, without its time.
+fn waited(repo: &Repo, on: &str) -> Value {
+    let out = wait(repo, &["--since", "0", "--timeout", "0", "--on", on]).success();
+    let mut found: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    found.as_object_mut().unwrap().remove("at");
+    found
+}
+
+#[test]
+fn wait_reports_a_unit_a_usage_limit_stopped_in_the_state_it_is_left_in() {
+    let repo = Repo::new();
+    run_merged(&repo, &limited_retrospective(), &["--max-attempts", "1"]).failure();
+    assert_eq!(
+        waited(&repo, "stopped"),
+        json!({"move": "stopped", "unit": 5, "title": "Add a thing", "state": "retrospective",
+               "reason": "usage_limit", "url": "https://forge.example/9"})
+    );
+}
+
+#[test]
+fn wait_reports_a_held_merge_as_not_merged_with_why() {
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"]).success();
+    let found = waited(&repo, "not_merged");
+    assert_eq!(found["move"], "not_merged");
+    assert_eq!(found["unit"], 5);
+    assert_eq!(found["state"], "clean_up");
+    assert_eq!(
+        found["reason"],
+        "thing.txt matches *.txt in merge.human_review, so a person merges it"
+    );
+}
+
+#[test]
+fn wait_with_no_on_reports_the_new_moves_too() {
+    let repo = Repo::new();
+    run_merged(&repo, &limited_retrospective(), &["--max-attempts", "1"]).failure();
+    let out = wait(&repo, &["--since", "0", "--timeout", "0"]).success();
+    let found: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(found["move"], "stopped");
 }

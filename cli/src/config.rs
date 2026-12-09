@@ -92,7 +92,7 @@ fn notify_parse(document: &DocumentMut) -> Result<Option<Settings>> {
         .context("`notify.command` in the config is not a command line")?
         .to_string();
     let on = match table.get("on") {
-        None => Move::NOTIFIED.to_vec(),
+        None => Move::DEFAULT.to_vec(),
         Some(on) => on
             .as_array()
             .context("`notify.on` in the config is not a list")?
@@ -152,6 +152,14 @@ mod tests {
     }
 
     #[test]
+    fn a_command_can_be_run_for_a_stop_and_a_merge_ship_did_not_make() {
+        let settings = parsed("[notify]\ncommand = \"c\"\non = [\"stopped\", \"not_merged\"]\n")
+            .unwrap()
+            .unwrap();
+        assert_eq!(settings.on, [Move::Stopped, Move::NotMerged]);
+    }
+
+    #[test]
     fn a_value_of_the_wrong_type_is_an_error_naming_the_key() {
         for (text, key) in [
             ("[notify]\ncommand = 3\n", "notify.command"),
@@ -185,7 +193,7 @@ mod tests {
         assert_eq!(
             err,
             "`notify.on` in the config holds \"offer\", which is none of stuck, \
-             waiting_for_human, merged, night_ended"
+             waiting_for_human, merged, night_ended, stopped, not_merged"
         );
     }
 }

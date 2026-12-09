@@ -27,19 +27,36 @@ pub enum Move {
     NightEnded,
     /// A supervised run offered a session. `ns unit wait` reports it; no command is run for it.
     Offer,
+    /// A unit's run ended without moving it: a usage limit, a stop by request or the runner's stop.
+    Stopped,
+    /// `ship` did not merge the change request, so a person does.
+    NotMerged,
 }
 
 impl Move {
-    pub const ALL: [Move; 5] = [
+    pub const ALL: [Move; 7] = [
         Move::Stuck,
         Move::WaitingForHuman,
         Move::Merged,
         Move::NightEnded,
         Move::Offer,
+        Move::Stopped,
+        Move::NotMerged,
     ];
 
     /// The moves a `[notify]` command can be run for.
-    pub const NOTIFIED: [Move; 4] = [
+    pub const NOTIFIED: [Move; 6] = [
+        Move::Stuck,
+        Move::WaitingForHuman,
+        Move::Merged,
+        Move::NightEnded,
+        Move::Stopped,
+        Move::NotMerged,
+    ];
+
+    /// The moves a `[notify]` command is run for when its `on` is not set. A setting a person made
+    /// before the others existed keeps telling what it told.
+    pub const DEFAULT: [Move; 4] = [
         Move::Stuck,
         Move::WaitingForHuman,
         Move::Merged,
@@ -54,6 +71,8 @@ impl Move {
             Move::Merged => "merged",
             Move::NightEnded => "night_ended",
             Move::Offer => "offer",
+            Move::Stopped => "stopped",
+            Move::NotMerged => "not_merged",
         }
     }
 
@@ -273,7 +292,12 @@ impl<'a> Watch<'a> {
             return None;
         }
         let of_a_unit = match mv {
-            Move::Stuck | Move::WaitingForHuman | Move::Merged | Move::Offer => true,
+            Move::Stuck
+            | Move::WaitingForHuman
+            | Move::Merged
+            | Move::Offer
+            | Move::Stopped
+            | Move::NotMerged => true,
             Move::NightEnded => false,
         };
         if let (Units::One(unit), true) = (self.units, of_a_unit) {

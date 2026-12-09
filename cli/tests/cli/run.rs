@@ -7359,7 +7359,7 @@ fn a_done_unit_whose_open_change_request_has_lost_its_workspace_is_reported() {
 }
 
 /// Runs `ns unit run 5 --merge` for a unit whose change may merge.
-fn run_merged(repo: &Repo, fakes: &Fakes, extra: &[&str]) -> assert_cmd::assert::Assert {
+pub fn run_merged(repo: &Repo, fakes: &Fakes, extra: &[&str]) -> assert_cmd::assert::Assert {
     manifest_append(repo, "[merge]\nhuman_review = [\".github/**\"]\n");
     let mut args = vec!["--merge"];
     args.extend(extra);
