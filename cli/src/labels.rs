@@ -175,7 +175,7 @@ mod tests {
     #[test]
     fn every_label_is_there_once() {
         let names: Vec<String> = all(&[]).into_iter().map(|(name, _)| name).collect();
-        assert_eq!(names.len(), 9 + 11 + 4 + 2);
+        assert_eq!(names.len(), 10 + 11 + 4 + 2);
         assert!(names.contains(&"accepted-with-findings".to_string()));
         let mut sorted = names.clone();
         sorted.sort();
@@ -244,7 +244,7 @@ mod tests {
             .into_iter()
             .map(|(name, _)| name)
             .collect();
-        assert_eq!(names.len(), 9 + 9 + 4 + 2);
+        assert_eq!(names.len(), 10 + 9 + 4 + 2);
         assert!(!names.contains(&"type:feat".to_string()));
         assert!(!names.contains(&"type:fix".to_string()));
         assert!(names.contains(&"type:refactor".to_string()));

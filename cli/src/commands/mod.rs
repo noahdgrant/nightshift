@@ -9,6 +9,7 @@ mod doctor;
 mod eval;
 mod event;
 mod grades;
+mod hold;
 mod hook;
 mod improve;
 mod init;
@@ -106,6 +107,10 @@ pub enum Unit {
     Grade(retro::Args),
     /// Approve ahead of time the merge of change requests that wait for a person, or revoke it.
     Approve(approve::Args),
+    /// Hold ready units back from the runner, so it skips them until they are released.
+    Hold(hold::HoldArgs),
+    /// Give held units back to the runner.
+    Release(hold::ReleaseArgs),
 }
 
 #[derive(Subcommand)]
@@ -229,6 +234,8 @@ pub fn run(command: Command) -> Result<()> {
             Unit::Wait(args) => wait::run(args),
             Unit::Grade(args) => retro::run(args),
             Unit::Approve(args) => approve::run(args),
+            Unit::Hold(args) => hold::hold(args),
+            Unit::Release(args) => hold::release(args),
         },
         Command::Session(verb) => match verb {
             Session::List(args) => session::list(args),

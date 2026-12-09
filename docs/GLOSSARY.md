@@ -60,6 +60,10 @@ _Avoid_: Failed, blocked
 The state of a unit that a person must act on and that is not stuck: a change request waiting for a merge, or work that needs hardware, credentials or a decision. It carries `status:waiting-for-human`.
 _Avoid_: Ready for human
 
+**On hold**:
+The state of a unit that is ready to build but that a person holds back for now. `ns runner start` skips it. `ns unit hold` sets it on a ready unit and `ns unit release` gives the unit back. It carries `status:wait`.
+_Avoid_: Paused, snoozed
+
 **Workspace**:
 A directory where one unit's work happens, kept apart from the main checkout and from other units' workspaces.
 _Avoid_: Worktree, sandbox, checkout
@@ -110,7 +114,7 @@ _Avoid_: Walkthrough
 
 ## Commands
 
-Every command has the shape `ns <noun> <verb> [object] [flags]`, and the nouns are terms of this glossary, with the exceptions in `ns-cli-design`'s "Shape: noun verb": the bare `ns check` and `ns doctor`, and the `self` noun of `ns self install`. The verbs are `new`, `list`, `show`, `remove`, `check`, `start`, `stop`, `install`, `set`, `init`, `sync`, `add`, `run`, `log`, `wait`, `end`, `approve`, `grade`, `triage`, `define`, `plan`, `troubleshoot`, `improve`, `suggest` and `prune`, and each has one meaning under every noun.
+Every command has the shape `ns <noun> <verb> [object] [flags]`, and the nouns are terms of this glossary, with the exceptions in `ns-cli-design`'s "Shape: noun verb": the bare `ns check` and `ns doctor`, and the `self` noun of `ns self install`. The verbs are `new`, `list`, `show`, `remove`, `check`, `start`, `stop`, `install`, `set`, `init`, `sync`, `add`, `run`, `log`, `wait`, `end`, `approve`, `hold`, `release`, `grade`, `triage`, `define`, `plan`, `troubleshoot`, `improve`, `suggest` and `prune`, and each has one meaning under every noun.
 
 ## Tools behind a seam
 

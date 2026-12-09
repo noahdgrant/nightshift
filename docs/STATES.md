@@ -4,7 +4,7 @@ What `ns unit run`, `ns runner start`, `ns unit grade` and `ns unit log --json` 
 
 ## `ns runner start`
 
-A unit's `status:` label on the forge says where it is, and only `ns` changes it.
+A unit's `status:` label on the forge says where it is, and only `ns` changes it, except that `ns unit hold <unit>...` labels a ready unit `status:wait` and `ns unit release <unit>...` labels it `status:ready-for-agent` again. `ns runner start` skips a unit that is held, and `ns unit list --attention` does not list it. Each prints one line of JSON for every unit, `{"unit":..,"status":..,"changed":..}`, with `changed` false for a unit that already had the status; a unit in any other status is refused with its status named and left as it is, the others go on, and the exit is 1.
 
 `ns runner start` holds a per-repository lock, so a second one refuses at once, and every run that took it ends by writing the night's summary file (see the README, "Run it overnight"). The file gives the night's tokens by kind and, on a `Tokens:` line under each unit, the unit's, over the sessions that unit's run kept, not earlier nights'. It never resumes a unit. A unit that is `stuck` is labeled `status:stuck`, so a human looks at it first and resumes it with `ns unit run <unit>`.
 
@@ -24,6 +24,9 @@ stateDiagram
     repro --> info
     repro --> human
     ready --> run : ns unit run starts, by ns runner start or a human
+    ready --> wait : ns unit hold
+    wait --> ready : ns unit release
+    wait --> run : a human runs ns unit run
     info --> triage : answered
     run --> [*] : done, in-progress removed
     run --> stuck : stuck or error

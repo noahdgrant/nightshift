@@ -3,12 +3,13 @@ use crate::common::{labels_json, script, Repo};
 use assert_cmd::Command;
 use serde_json::Value;
 
-const ALL_LABELS: [&str; 26] = [
+const ALL_LABELS: [&str; 27] = [
     "status:needs-triage",
     "status:needs-define",
     "status:needs-repro",
     "status:needs-info",
     "status:ready-for-agent",
+    "status:wait",
     "status:in-progress",
     "status:stuck",
     "status:waiting-for-human",
