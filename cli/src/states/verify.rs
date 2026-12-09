@@ -87,6 +87,22 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             )?);
         }
     }
+    if let (
+        Outcome::Inconclusive,
+        Some((
+            Ui {
+                tests: Some(tests), ..
+            },
+            _,
+        )),
+    ) = (&outcome, &touched)
+    {
+        if let Some(back) = screenshots_missing(&text, tests) {
+            text = back;
+            artifact::write(&dir, &id, "evidence.md", &text)?;
+            outcome = Outcome::Fail;
+        }
+    }
     let kept = verifications.keep(&judged_named(&judged, &text))?;
     let stop = stops(previous.as_deref());
     let mut facts = super::Facts::check(
@@ -141,6 +157,52 @@ fn pass_refused(text: &str) -> Option<String> {
         kept.join("\n").trim_end(),
         verdict::CHECK_FORMAT,
         unreadable.join("\n\n"),
+        Verdict::Fail.line()
+    ))
+}
+
+/// The failing evidence an inconclusive verification becomes when the repository's browser tests,
+/// run with `tests`, are the only reason: every Must requirement it left unproven says, on a
+/// `MISSING SCREENSHOT:` line, which step they take no screenshot of. Nothing in the workspace
+/// could change that but the tests, so the unit goes back to `build` with the steps named, which
+/// is where a screenshot is added. None when any requirement is unproven for another reason.
+fn screenshots_missing(text: &str, tests: &str) -> Option<String> {
+    let mut steps = Vec::new();
+    for r in verdict::requirements(text)
+        .into_iter()
+        .filter(|r| !r.should_or_could)
+    {
+        match r.verdict {
+            Some(RequirementVerdict::Inconclusive) => {
+                let found = verdict::missing_screenshots(&r.section);
+                if found.is_empty() {
+                    return None;
+                }
+                steps.extend(found);
+            }
+            Some(RequirementVerdict::Unreadable) => return None,
+            Some(
+                RequirementVerdict::Pass
+                | RequirementVerdict::Fail
+                | RequirementVerdict::AfterMerge
+                | RequirementVerdict::Check(_),
+            )
+            | None => {}
+        }
+    }
+    if steps.is_empty() {
+        return None;
+    }
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|l| !verdict::is_verdict_line(l))
+        .collect();
+    let listed: String = steps.iter().map(|s| format!("- {s}\n")).collect();
+    Some(format!(
+        "{}\n\nThe repository's browser tests, run with `{tests}`, take no screenshot of these steps, \
+         so the requirements about them could not be proven. Add the screenshots to the browser \
+         tests, so verification can copy them:\n\n{listed}\n{}\n",
+        kept.join("\n").trim_end(),
         Verdict::Fail.line()
     ))
 }
@@ -294,8 +356,10 @@ fn ui_section(ui: &Ui, files: &[String], unit: &str) -> String {
             "{}Run the repository's own browser tests with `{tests}`, and copy the screenshots \
              they take of these pages into `{dir}/`. Do not drive a browser yourself: when the \
              tests take no screenshot of a page the change touches, the requirement about it is \
-             INCONCLUSIVE, and says that a test that takes one would prove it.",
-            app.map(|a| format!("{a} ")).unwrap_or_default()
+             INCONCLUSIVE, and says that a test that takes one would prove it. Give each such step \
+             its own line, `{missing}`, in that requirement's section.",
+            app.map(|a| format!("{a} ")).unwrap_or_default(),
+            missing = verdict::MISSING_SCREENSHOT_FORMAT
         ),
         (None, Some(app)) => format!(
             "{app} Drive the pages with Playwright {pin}, installed in a temporary directory \

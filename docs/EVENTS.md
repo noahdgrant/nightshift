@@ -158,7 +158,7 @@ Printed when `ns unit run` resumes a unit stuck as `inconclusive` that has comme
 
 ### `ns unit run: decided`
 
-Printed when `ns unit run --decide` acts on a unit whose review still found the work wanting after `[review] max_rounds` rounds. Also written to the run log. For `accept` and `build` it is the move out of `stuck`, which `ns unit run` resumes from; for `close` it moves nothing.
+Printed when `ns unit run --decide` acts on a unit whose review still found the work wanting after `[review] max_rounds` rounds, or, for `build`, on a unit stuck for another reason. Also written to the run log. For `accept` and `build` it is the move out of `stuck`, which `ns unit run` resumes from; for `close` it moves nothing.
 
 | Field | Type | Meaning |
 |---|---|---|
