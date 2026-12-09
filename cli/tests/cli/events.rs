@@ -258,6 +258,14 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
         "run",
         run_with(&repo, &tools(&repo, &fakes), &["--merge"]),
     ));
+    // A requirement that depends on a later change request is left unchecked, with its section.
+    let repo = Repo::new();
+    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    let unchecked = outstanding("OUTSTANDING: R2 UNCHECKED the next change request restores them");
+    all.push(run_out(
+        "run",
+        run_with(&repo, &tools(&repo, &unchecked), &["--merge"]),
+    ));
     // Taken over once a person has opened the change request; and once it has merged.
     let repo = Repo::new();
     manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
