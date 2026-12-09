@@ -20,6 +20,7 @@ use crate::offers::Offers;
 use crate::os::Os;
 use crate::runlog::{Move, Reason, Resume, RunLog};
 use crate::state::State;
+use crate::states::{after_merge, Context as UnitContext};
 use crate::token_totals::{self, Sum};
 use crate::transcripts::Session;
 use crate::transcripts::Transcripts;
@@ -409,6 +410,7 @@ fn night_run(
         },
         streak,
     );
+    failed += later_checks(args, log, root, deadline, streak);
     let limits = Night {
         first: merged,
         max_units: args.max_units,
@@ -463,6 +465,64 @@ fn night_run(
         }
     }
     Ok(failed + ran?)
+}
+
+/// Checks again what units that merged left `unchecked` after their retrospective, as
+/// [`after_merge::later_find`] says, with no unit running: one session for each unit, before the
+/// night's units start. A check that fails is said and the night goes on; a usage limit ends the
+/// night's work like any other, and an offer no one claimed or a stop ends this. Returns how many
+/// checks failed.
+fn later_checks(
+    args: &Args,
+    log: &RunLog,
+    root: &Path,
+    deadline: Option<DateTime<Local>>,
+    streak: &mut Streak,
+) -> usize {
+    let later = match after_merge::later_find(log) {
+        Ok(later) => later,
+        Err(e) => {
+            eprintln!("ns: cannot read what merged units left to check: {e:#}");
+            return 0;
+        }
+    };
+    let mut failed = 0;
+    for (unit, items) in later {
+        if streak.reached() || os::runner_stop_requested().is_some() {
+            break;
+        }
+        if deadline.is_some_and(|at| os::get().time_now() >= at) {
+            break;
+        }
+        let mut ctx = UnitContext {
+            harness_timeout: Duration::from_secs(args.options.harness_timeout_seconds),
+            model: args.options.model.clone(),
+            until: deadline,
+            heartbeat: Duration::from_secs(args.options.heartbeat_seconds),
+            ..UnitContext::new(vcs::get(), root.to_path_buf(), unit)
+        };
+        if args.supervised {
+            match vcs::get().state_dir_find(root) {
+                Ok(dir) => ctx.harness = harness::supervised(Offers::of(&dir), deadline),
+                Err(e) => {
+                    eprintln!("ns: cannot check unit {unit} again: {e:#}");
+                    continue;
+                }
+            }
+        }
+        if let Err(e) = after_merge::later_run(&mut ctx, root, &items) {
+            eprintln!("ns: unit {unit}: {e:#}");
+            if harness::unclaimed_of(&e).is_some() {
+                break;
+            }
+            if harness::usage_limit_of(&e).is_some() {
+                streak.error_record(unit, &e, false);
+            } else {
+                failed += 1;
+            }
+        }
+    }
+    failed
 }
 
 /// Removes every offer still open or claimed when the night's units are done, which no run waits

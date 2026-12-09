@@ -406,6 +406,11 @@ fn unit_detail(
             "state": m.from.map(|s| s.to_string()),
         });
     }
+    // Left by a merged unit, whose workspace may be gone by now.
+    let left = states::after_merge::outstanding_shown(log, &id)?;
+    if !left.is_empty() {
+        described["after_merge"] = left.into();
+    }
     let wanted = workspace::locate(root, &id)?;
     if !wanted.path.exists() {
         return Ok(described);

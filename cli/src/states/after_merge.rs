@@ -4,6 +4,10 @@
 //! retrospective runs: the run log says which were. The change has merged, so nothing here fails
 //! the unit: what could not be checked is named for a person, and what does not hold is filed as a
 //! new unit.
+//!
+//! The session looks once and never waits, so a requirement that depends on later work, such as a
+//! later change request, is left `unchecked`. The runner checks such a requirement again each
+//! night with no unit running ([`later_find`], [`later_run`]), up to [`RECHECKS`] times.
 
 use std::path::Path;
 
@@ -34,6 +38,11 @@ either, such as what depends on a later change request, a later release or a per
 `UNCHECKED` say what would prove it, so it can be checked once it exists.\n\nEnd your reply with \
 one line for each requirement, and nothing after them:\n\nOUTSTANDING: <id> <CONFIRMED|FAILED|\
 UNCHECKED> <what you saw, or what would prove it, on one line>";
+
+/// How many nights after the retrospective an item left `unchecked` is checked again. What is
+/// still unchecked after that is left to a person, so a requirement nothing will ever prove does
+/// not cost a session every night for ever.
+pub const RECHECKS: usize = 5;
 
 /// What starts each line of the reply that answers for a requirement.
 const ANSWER: &str = "OUTSTANDING:";
@@ -92,10 +101,117 @@ pub fn run(ctx: &mut Context, root: &Path) -> Result<()> {
         .into_iter()
         .filter(|item| !done.iter().any(|e| e["after_merge"] == item.id.as_str()))
         .collect();
+    check(
+        ctx,
+        root,
+        &log,
+        &Checked {
+            dir: &dir,
+            branch: &branch,
+            heading: "The change has merged. What only the merge could show:",
+        },
+        &items,
+    )
+}
+
+/// The requirements the run log holds as left `unchecked` for a later check, by unit: each one
+/// whose last result is `unchecked`, that kept its section to check from, and that has been
+/// checked at most [`RECHECKS`] times since the first.
+pub fn later_find(log: &RunLog) -> Result<Vec<(u64, Vec<Outstanding>)>> {
+    let mut by_unit: Vec<(String, Vec<(Outstanding, usize)>)> = Vec::new();
+    for e in log.events()? {
+        let (Some(unit), Some(id), Some(result)) = (
+            e["unit"].as_str(),
+            e["after_merge"].as_str(),
+            e["result"].as_str(),
+        ) else {
+            continue;
+        };
+        let at = match by_unit.iter().position(|(u, _)| u == unit) {
+            Some(at) => at,
+            None => {
+                by_unit.push((unit.to_string(), Vec::new()));
+                by_unit.len() - 1
+            }
+        };
+        let items = &mut by_unit[at].1;
+        let seen = items.iter().position(|(o, _)| o.id == id);
+        if result != Found::Unchecked.name() {
+            if let Some(seen) = seen {
+                items.remove(seen);
+            }
+            continue;
+        }
+        let (Some(line), Some(section)) = (e["item"].as_str(), e["section"].as_str()) else {
+            continue;
+        };
+        let tried = seen.map_or(0, |seen| items.remove(seen).1) + 1;
+        items.push((
+            Outstanding {
+                id: id.to_string(),
+                line: line.to_string(),
+                section: section.to_string(),
+            },
+            tried,
+        ));
+    }
+    Ok(by_unit
+        .into_iter()
+        .filter_map(|(unit, items)| {
+            let items: Vec<Outstanding> = items
+                .into_iter()
+                .filter(|(_, tried)| *tried <= RECHECKS)
+                .map(|(item, _)| item)
+                .collect();
+            Some((unit.parse().ok()?, items)).filter(|(_, items)| !items.is_empty())
+        })
+        .collect())
+}
+
+/// Checks `items` of the unit again, now that it is merged and its workspace is gone, with one
+/// session in the main checkout. Each result is recorded, reported and filed as [`run`] does.
+/// Errors as [`run`] does.
+pub fn later_run(ctx: &mut Context, root: &Path, items: &[Outstanding]) -> Result<()> {
+    let id = ctx.unit.to_string();
+    let branch = crate::workspace::locate(root, &id)?.branch;
+    let log = RunLog::open(ctx.vcs.as_ref(), root)?;
+    check(
+        ctx,
+        root,
+        &log,
+        &Checked {
+            dir: root,
+            branch: &branch,
+            heading: "A later check of what only the merge could show:",
+        },
+        items,
+    )
+}
+
+/// Where and how [`check`] looks.
+struct Checked<'a> {
+    /// Where the session runs, and what is put back after it.
+    dir: &'a Path,
+    /// The branch of the unit's change request, which gives its address.
+    branch: &'a str,
+    /// How the comment on the unit starts.
+    heading: &'a str,
+}
+
+/// Checks `items` with one session in `at.dir`, then records and reports each result.
+fn check(
+    ctx: &mut Context,
+    root: &Path,
+    log: &RunLog,
+    at: &Checked,
+    items: &[Outstanding],
+) -> Result<()> {
+    let (dir, branch) = (at.dir.to_path_buf(), at.branch);
+    let id = ctx.unit.to_string();
     if items.is_empty() {
         return Ok(());
     }
-    let url = match ctx.forge.change_request_get(root, &branch) {
+    let url = match ctx.forge.change_request_get(root, branch) {
         Ok(Some(cr)) => cr.url,
         Ok(None) => String::new(),
         Err(e) => {
@@ -112,7 +228,7 @@ pub fn run(ctx: &mut Context, root: &Path) -> Result<()> {
             State::Retrospective,
             &Task {
                 dir: dir.clone(),
-                prompt: prompt(&url, &items),
+                prompt: prompt(&url, items),
                 // Reading the forge runs commands, which a session that only reads may not.
                 write: true,
                 model,
@@ -145,7 +261,7 @@ pub fn run(ctx: &mut Context, root: &Path) -> Result<()> {
         Err(e) => (String::new(), format!("{e:#}").replace('\n', " ")),
     };
     let mut report = Vec::new();
-    for item in &items {
+    for item in items {
         let answer = answer_find(&text, &item.id).unwrap_or_else(|| Answer {
             found: Found::Unchecked,
             reason: unanswered.clone(),
@@ -157,6 +273,10 @@ pub fn run(ctx: &mut Context, root: &Path) -> Result<()> {
             "item": item.line,
             "reason": answer.reason,
         });
+        // What a later check needs, once the workspace the section was read from is gone.
+        if answer.found == Found::Unchecked {
+            event["section"] = item.section.clone().into();
+        }
         let mut said = format!(
             "- **{}** {}: {}\n  {}",
             item.id,
@@ -184,21 +304,35 @@ pub fn run(ctx: &mut Context, root: &Path) -> Result<()> {
         log.append(&event)?;
         report.push(said);
     }
-    let comment = format!(
-        "The change has merged. What only the merge could show:\n\n{}",
-        report.join("\n")
-    );
+    let comment = format!("{}\n\n{}", at.heading, report.join("\n"));
     if let Err(e) = forge::unit_comment_post(ctx.forge.as_ref(), root, ctx.unit, &comment) {
         eprintln!("ns: cannot comment on unit {id}: {e:#}");
     }
     Ok(())
 }
 
+/// What `ns unit show` lists of the unit: each requirement whose last result is `unchecked`, as
+/// the id, the `AFTER MERGE` line, and the reason, which says what would prove it.
+pub fn outstanding_shown(log: &RunLog, unit: &str) -> Result<Vec<Value>> {
+    let mut last: Vec<Value> = Vec::new();
+    for e in results(log, unit)? {
+        last.retain(|o| o["id"] != e["after_merge"]);
+        if e["result"] == Found::Unchecked.name() {
+            last.push(json!({
+                "id": e["after_merge"],
+                "item": e["item"],
+                "reason": e["reason"],
+            }));
+        }
+    }
+    Ok(last)
+}
+
 /// What a person is told of the unit's outstanding requirements when it is done: those that were
 /// not checked, to check by hand, and those that failed. Empty when every one was confirmed or the
 /// unit had none.
 pub fn note(log: &RunLog, unit: &str) -> Result<String> {
-    let said: Vec<String> = results(log, unit)?
+    let said: Vec<String> = latest(log, unit)?
         .iter()
         .filter_map(|e| {
             let id = e["after_merge"].as_str()?;
@@ -218,6 +352,22 @@ pub fn note(log: &RunLog, unit: &str) -> Result<String> {
         })
         .collect();
     Ok(said.join("; "))
+}
+
+/// The last after-merge result the run log holds of each requirement of `unit`, in the order the
+/// requirements were first answered for: a later check replaces what an earlier one left.
+fn latest(log: &RunLog, unit: &str) -> Result<Vec<Value>> {
+    let mut last: Vec<Value> = Vec::new();
+    for e in results(log, unit)? {
+        match last
+            .iter()
+            .position(|o| o["after_merge"] == e["after_merge"])
+        {
+            Some(at) => last[at] = e,
+            None => last.push(e),
+        }
+    }
+    Ok(last)
 }
 
 /// The after-merge results the run log holds of `unit`.
@@ -309,6 +459,67 @@ mod tests {
         ] {
             assert_eq!(answer_find(reply, id), expected, "{id}");
         }
+    }
+
+    fn log_with(lines: &[&str]) -> (tempfile::TempDir, RunLog) {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("runs.jsonl");
+        std::fs::write(&path, lines.join("\n")).unwrap();
+        (tmp, RunLog::at(path))
+    }
+
+    fn after(unit: &str, id: &str, result: &str, section: Option<&str>) -> String {
+        let mut e = json!({
+            "unit": unit, "after_merge": id, "result": result,
+            "item": "AFTER MERGE: x", "reason": "why",
+        });
+        if let Some(section) = section {
+            e["section"] = section.into();
+        }
+        e.to_string()
+    }
+
+    #[test]
+    fn only_a_requirement_whose_last_result_is_unchecked_and_kept_its_section_is_checked_later() {
+        let (_tmp, log) = log_with(&[
+            &after("5", "R1", "unchecked", Some("### R1")),
+            &after("5", "R2", "unchecked", Some("### R2")),
+            &after("5", "R2", "confirmed", None),
+            &after("5", "R3", "unchecked", None),
+            &after("6", "R1", "unchecked", Some("### R1 of six")),
+            &after("6", "R1", "unchecked", Some("### R1 of six")),
+        ]);
+        let later = later_find(&log).unwrap();
+        let named: Vec<(u64, Vec<&str>)> = later
+            .iter()
+            .map(|(unit, items)| (*unit, items.iter().map(|i| i.id.as_str()).collect()))
+            .collect();
+        assert_eq!(named, [(5, vec!["R1"]), (6, vec!["R1"])]);
+        assert_eq!(later[1].1[0].section, "### R1 of six");
+    }
+
+    #[test]
+    fn a_requirement_is_checked_again_at_most_rechecks_times() {
+        let one = after("5", "R1", "unchecked", Some("### R1"));
+        // The retrospective's result and RECHECKS later ones.
+        let lines = vec![one.as_str(); RECHECKS + 1];
+        let (_tmp, log) = log_with(&lines);
+        assert!(later_find(&log).unwrap().is_empty());
+        let (_tmp, log) = log_with(&lines[..RECHECKS]);
+        assert_eq!(later_find(&log).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn what_a_later_check_confirmed_is_no_longer_told_to_be_checked_by_hand() {
+        let (_tmp, log) = log_with(&[
+            &after("5", "R1", "unchecked", Some("### R1")),
+            &after("5", "R2", "unchecked", Some("### R2")),
+            &after("5", "R1", "confirmed", None),
+        ]);
+        assert_eq!(note(&log, "5").unwrap(), "check R2 by hand: AFTER MERGE: x");
+        let shown = outstanding_shown(&log, "5").unwrap();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0]["id"], "R2");
     }
 
     #[test]

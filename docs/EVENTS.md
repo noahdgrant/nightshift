@@ -136,7 +136,7 @@ Printed when `ns unit run`, `ns runner start` or `ns unit grade` finds that a pe
 
 ### `ns unit run: after_merge`
 
-Printed when `ns unit run`, `ns runner start` or `ns unit grade` has checked, after the merge, a requirement the verification left outstanding: one line for each. Also written to the run log.
+Printed when `ns unit run`, `ns runner start` or `ns unit grade` has checked, after the merge, a requirement the verification left outstanding: one line for each. A requirement left `unchecked` is checked again by `ns runner start` at the start of each of the next nights, with no unit running, and each of those checks prints one more line for it (see `docs/STATES.md`). Also written to the run log.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -144,7 +144,8 @@ Printed when `ns unit run`, `ns runner start` or `ns unit grade` has checked, af
 | `after_merge` | `string` | The requirement's id, such as `R2`. |
 | `result` | `string` | `confirmed`, `failed` or `unchecked`. |
 | `item` | `string` | The requirement's `AFTER MERGE` line. |
-| `reason` | `string` | What the check saw, or why it could not look. |
+| `reason` | `string` | What the check saw, or why it could not look; for an `unchecked` one, what would prove it. |
+| `section` | `string` | The requirement's section of the verification. Only on an `unchecked` one, which is checked again once the workspace it was read from is gone. |
 | `follow_up` | `number` | The number of the unit filed for it. Only on a `failed` one whose unit could be filed. |
 
 ### `ns unit run: comments_since_stuck`

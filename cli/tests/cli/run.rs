@@ -8848,6 +8848,92 @@ fn a_requirement_that_cannot_be_checked_is_named_in_the_notification() {
     }
 }
 
+const NEXT_CHANGE_REQUEST: &str =
+    "OUTSTANDING: R2 UNCHECKED the next change request has to restore the caches";
+
+#[test]
+fn an_item_left_unchecked_is_checked_by_the_next_night_and_reported_without_a_unit_running() {
+    let repo = Repo::new();
+    run_merged(&repo, &outstanding(NEXT_CHANGE_REQUEST), &[]).success();
+    assert_eq!(after_merge_results(&repo).len(), 1);
+    let calls = claude_calls(&repo);
+    crate::auto::auto(
+        &repo,
+        &outstanding("OUTSTANDING: R2 CONFIRMED the caches were restored"),
+        &[],
+    )
+    .success();
+    let results = after_merge_results(&repo);
+    assert_eq!(results.len(), 2, "{results:?}");
+    assert_eq!(results[1]["result"], "confirmed");
+    assert_eq!(results[1]["reason"], "the caches were restored");
+    assert_eq!(after_merge_sessions(&repo), 2);
+    let sessions = bin_file(&repo, "claude.calls");
+    let ran = |kind: &str| sessions.lines().filter(|l| l.starts_with(kind)).count();
+    assert_eq!(
+        (ran("build"), ran("verify"), ran("review")),
+        (1, 1, 3),
+        "no unit ran again: {sessions}"
+    );
+    assert!(claude_calls(&repo) > calls);
+    let prompt = bin_file(&repo, "after.prompt");
+    assert!(
+        prompt.contains("### R2\nPASS: the file is there"),
+        "{prompt}"
+    );
+    assert!(
+        gh_log(&repo).contains("- **R2** confirmed: the caches were restored"),
+        "{}",
+        gh_log(&repo)
+    );
+    // Reported once: the next night has nothing to check.
+    crate::auto::auto(&repo, &outstanding("OUTSTANDING: R2 FAILED nope"), &[]).success();
+    assert_eq!(after_merge_results(&repo).len(), 2);
+}
+
+#[test]
+fn an_item_that_fails_when_it_is_checked_later_becomes_a_new_unit() {
+    let repo = Repo::new();
+    run_merged(&repo, &outstanding(NEXT_CHANGE_REQUEST), &[]).success();
+    crate::auto::auto(
+        &repo,
+        &outstanding("OUTSTANDING: R2 FAILED the next run saved no caches"),
+        &[],
+    )
+    .success();
+    let results = after_merge_results(&repo);
+    assert_eq!(results[1]["result"], "failed");
+    assert_eq!(results[1]["follow_up"], 12);
+    let gh = gh_log(&repo);
+    assert!(
+        gh.contains("issue create --title fix: R2 of unit 5 does not hold after merge --body"),
+        "{gh}"
+    );
+}
+
+#[test]
+fn an_item_still_unchecked_is_listed_by_unit_show_and_tried_again_a_limited_number_of_times() {
+    let repo = Repo::new();
+    let fakes = outstanding(NEXT_CHANGE_REQUEST);
+    run_merged(&repo, &fakes, &[]).success();
+    let path = tools(&repo, &fakes);
+    for _ in 0..8 {
+        crate::auto::auto(&repo, &fakes, &[]).success();
+    }
+    // The night that ran it first, then five more; after that it is left to a person.
+    assert_eq!(after_merge_sessions(&repo), 6);
+    let shown = run_args(&repo, &path, &["unit", "show", "5"]).success();
+    let shown: serde_json::Value = serde_json::from_slice(&shown.get_output().stdout).unwrap();
+    assert_eq!(
+        shown["after_merge"],
+        serde_json::json!([{
+            "id": "R2",
+            "item": "AFTER MERGE: only the forge lists it",
+            "reason": "the next change request has to restore the caches",
+        }])
+    );
+}
+
 #[test]
 fn the_after_merge_session_is_told_never_to_wait_for_work_that_has_not_happened() {
     let repo = Repo::new();
