@@ -135,20 +135,76 @@ pub fn order(unit: &Unit) -> (usize, u64) {
     (rank, unit.number)
 }
 
-/// The open units that block `unit`: those its `Blocked by:` line names and those in `native`, each
-/// once.
+/// The open units that block `unit`: those its `Blocked by:` line names, those another line of its
+/// body names as `blocked by #n` and those in `native`, each once.
 pub fn blockers_of(unit: &Unit, open: &[Unit], native: &HashMap<u64, Vec<u64>>) -> Vec<u64> {
     let mut found: Vec<u64> = Vec::new();
     let from_text = blockers(&unit.body)
         .into_iter()
         .filter(|n| open.iter().any(|u| u.number == *n));
     let from_forge = native.get(&unit.number).into_iter().flatten().copied();
-    for n in from_text.chain(from_forge) {
+    for n in from_text
+        .chain(blockers_undocumented(unit, open))
+        .chain(from_forge)
+    {
         if !found.contains(&n) {
             found.push(n);
         }
     }
     found
+}
+
+/// The open units a line of `unit`'s body names as `blocked by #a, #b`, in any case and with or
+/// without the colon, that the documented first line (see `blockers`) does not name. A line that
+/// does not start with the words, a fenced code block and an inline code span name none.
+pub fn blockers_undocumented(unit: &Unit, open: &[Unit]) -> Vec<u64> {
+    let documented = blockers(&unit.body);
+    let mut found: Vec<u64> = Vec::new();
+    let mut fenced = false;
+    for line in unit.body.lines().map(str::trim) {
+        if line.starts_with("```") || line.starts_with("~~~") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        for n in blocked_by_line(line) {
+            let open_other = n != unit.number && open.iter().any(|u| u.number == n);
+            if open_other && !documented.contains(&n) && !found.contains(&n) {
+                found.push(n);
+            }
+        }
+    }
+    found
+}
+
+/// The numbers a line names after `blocked by`, when it starts with those words once the
+/// markdown around them (a bullet, a quote, bold) is stripped. Reading stops at the first word that
+/// is not `#n`, `and` or `&`.
+fn blocked_by_line(line: &str) -> Vec<u64> {
+    const WORDS: &str = "blocked by";
+    let decoration = |c: char| matches!(c, '-' | '*' | '>' | '_') || c.is_whitespace();
+    let line = line.trim_start_matches(decoration);
+    let Some(head) = line.get(..WORDS.len()) else {
+        return Vec::new();
+    };
+    if !head.eq_ignore_ascii_case(WORDS) {
+        return Vec::new();
+    }
+    let rest = line[WORDS.len()..].trim_start_matches(|c: char| decoration(c) || c == ':');
+    let mut numbers = Vec::new();
+    for word in rest.split(|c: char| c.is_whitespace() || c == ',') {
+        let word = word.trim_end_matches(['.', ';', '*', '_']);
+        if word.is_empty() || word == "and" || word == "&" {
+            continue;
+        }
+        match word.strip_prefix('#').and_then(|n| n.parse().ok()) {
+            Some(n) => numbers.push(n),
+            None => break,
+        }
+    }
+    numbers
 }
 
 /// The units named by a `Blocked by: #a, #b` line, which is the first line of the body, or the
@@ -266,6 +322,63 @@ mod tests {
             .map(|(u, w)| (u.number, w.as_str()))
             .collect();
         assert_eq!(why, [(1, "blocked by #2"), (4, "blocked by #2")]);
+    }
+
+    #[test]
+    fn a_blocker_named_outside_the_documented_form_still_blocks() {
+        let open = [
+            unit(1, &[READY], "Add a thing.\n\nBlocked by #5", true),
+            unit(2, &[READY], "Add a thing.\n\n- blocked by: #5, #6\n", true),
+            unit(
+                3,
+                &[READY],
+                "Add a thing.\n\n**BLOCKED BY** #5 and #6.",
+                true,
+            ),
+            unit(4, &[READY], "Blocked by: #5\n\nblocked by #5", true),
+            unit(5, &["status:needs-define"], "", true),
+            unit(6, &["status:needs-define"], "", true),
+        ];
+        let said = |n: u64| blockers_undocumented(&open[n as usize - 1], &open);
+        assert_eq!(said(1), [5]);
+        assert_eq!(said(2), [5, 6]);
+        assert_eq!(said(3), [5, 6]);
+        assert_eq!(
+            said(4),
+            Vec::<u64>::new(),
+            "the first line already names #5"
+        );
+        let plan = plan(&open, &HashMap::new());
+        assert!(plan.queue.is_empty());
+        let why: Vec<_> = plan
+            .skipped
+            .iter()
+            .map(|(u, w)| (u.number, w.as_str()))
+            .collect();
+        assert_eq!(
+            why,
+            [
+                (1, "blocked by #5"),
+                (2, "blocked by #5, #6"),
+                (3, "blocked by #5, #6"),
+                (4, "blocked by #5")
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unrelated_mention_of_blocked_by_blocks_nothing() {
+        let body = "Add a thing. It is not blocked by #5.\n\nnot blocked by #5\n\
+                    Whether it is blocked by #5 is unknown.\n\
+                    Use `blocked by #5` in the text.\n\
+                    ```\nBlocked by #5\n```\n\
+                    Blocked by #99, which is closed.\nBlocked by the parser.\nBlocked by #1 (itself)";
+        let open = [
+            unit(1, &[READY], body, true),
+            unit(5, &["status:needs-define"], "", true),
+        ];
+        assert!(blockers_undocumented(&open[0], &open).is_empty());
+        assert_eq!(numbers(&plan(&open, &HashMap::new()).queue), [1]);
     }
 
     #[test]
