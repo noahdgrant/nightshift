@@ -338,18 +338,20 @@ command = "notify-send \"$NS_NOTIFY_MOVE: $NS_NOTIFY_TITLE\""
 on = ["stuck", "waiting_for_human", "merged", "night_ended"]
 ```
 
-`command` is a command line the shell runs. `on` lists the moves to run it for, and without it all four are. A value of the wrong type, or a move not in this list, is an error, and `ns unit run` and `ns runner start` stop before they do anything.
+`command` is a command line the shell runs. `on` lists the moves to run it for, and without it the four above are; `stopped` and `not_merged` are run only when `on` names them. A value of the wrong type, or a move not in this list, is an error, and `ns unit run` and `ns runner start` stop before they do anything.
 
 - `stuck`: a unit got stuck, so a person looks first.
 - `waiting_for_human`: a unit waits for a person, at a gate or with a change request to merge.
 - `merged`: a unit's change request merged.
 - `night_ended`: `ns runner start` finished writing its summary, whether by hand or from the runner. A dry run tells nothing.
+- `stopped`: a unit's run ended without moving it, for a usage limit, `ns unit stop` or the runner's stop. The unit sits in its state with no run, and `ns unit run` resumes it. The reason says which.
+- `not_merged`: `ship` did not merge the change request, because the change falls under `[merge] human_review`. The reason is why.
 
 The command gets the move and its facts in its environment, and never on its command line, so the text of a unit cannot become part of it: `NS_NOTIFY_MOVE`, `NS_NOTIFY_UNIT`, `NS_NOTIFY_TITLE`, `NS_NOTIFY_STATE`, `NS_NOTIFY_REASON` and `NS_NOTIFY_URL` (the change request's address, or the unit's before it has one). For `merged`, the reason is empty unless something only the merge could show failed or is left for you to check. `night_ended` has `NS_NOTIFY_SUMMARY`, the path of the summary file, and no unit. Its input and output are discarded.
 
 A command that fails, is missing, or runs more than 30 seconds, when it is killed, never changes what happens to the unit or the night: `ns` writes `{"notify":"failed","reason":..}` to the run log and goes on. A move notifies once for a unit, so resuming it does not tell you again what you were already told; a move it has not made yet still does. With no `[notify]`, nothing runs. `ns doctor` checks that the command's program exists.
 
-A session or script that supervises `ns` runs `ns unit wait` instead: it blocks until a unit gets stuck, waits for a person or merges, or the night ends, in any `ns unit run` or `ns runner start` of the repository, and prints that move as one JSON line with the same facts. It works with no `[notify]`. `ns unit wait --help` lists its flags. It also exits on an `offer`, a session that `ns unit run --supervised` waits for a supervisor to run with `ns session start` and `ns session end`; no `[notify]` command is run for it.
+A session or script that supervises `ns` runs `ns unit wait` instead: it blocks until a unit gets stuck, waits for a person, merges, is stopped or is left unmerged, or the night ends, in any `ns unit run` or `ns runner start` of the repository, and prints that move as one JSON line with the same facts. It works with no `[notify]`. `ns unit wait --help` lists its flags. It also exits on an `offer`, a session that `ns unit run --supervised` waits for a supervisor to run with `ns session start` and `ns session end`; no `[notify]` command is run for it.
 
 ## Credits
 

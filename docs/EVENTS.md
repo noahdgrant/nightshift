@@ -290,15 +290,15 @@ The last line: what became of grading the unit.
 
 ### `ns unit wait: unit`
 
-A unit moved: `stuck`, `waiting_for_human` or `merged`. Its fields are the facts a `[notify]` command gets.
+A unit moved: `stuck`, `waiting_for_human`, `merged`, `stopped` or `not_merged`. Its fields are the facts a `[notify]` command gets. `stopped` is a run that ended without moving the unit, for a usage limit, `ns unit stop` or the runner's stop; the unit sits in its state with no run, and `ns unit run` resumes it there. `not_merged` is `ship` leaving the change request to a person because the change falls under `[merge] human_review`, with the reason `ship` gave; it comes just before `waiting_for_human` for the same unit, which a supervisor that listens for both reads second. A merge that the base branch kept moving from leaves the unit `stuck` with `base_moved` and has no `not_merged` move.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `move` | `string` | `stuck`, `waiting_for_human` or `merged`. |
+| `move` | `string` | `stuck`, `waiting_for_human`, `merged`, `stopped` or `not_merged`. |
 | `unit` | `number` | The unit's number. |
 | `title` | `string` | The unit's title; empty when the forge could not say. |
-| `state` | `string` | The state the unit is in: `stuck`, the state it waits before, or `done`. |
-| `reason` | `string` | Why: the reason of the move to `stuck`, `gate`, `merge`, or empty. |
+| `state` | `string` | The state the unit is in: `stuck`, the state it waits before, `done`, or for `stopped` the state it was stopped in, where it resumes. |
+| `reason` | `string` | Why: the reason of the move to `stuck`, `gate`, `merge`, for `stopped` the `stopped` value of `ns unit run: stopped` (`usage_limit`, `by_request`, `runner_stop` or `until`), for `not_merged` the sentence of `ns unit run: not_merged`, or empty. |
 | `url` | `string` | The address of the unit's change request, or of the unit before it has one; empty when the forge could not say. |
 | `at` | `number` | When the move was logged, in seconds since the epoch. |
 
