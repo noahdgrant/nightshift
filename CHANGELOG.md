@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.16.0](https://github.com/noahdgrant/nightshift/compare/v0.15.0...v0.16.0) (2026-12-09)
+
+
+### Features
+
+* **cli:** a unit whose description names a blocker in a form ns doesn't read is treated as blocked ([#1220](https://github.com/noahdgrant/nightshift/issues/1220)) ([7f780d1](https://github.com/noahdgrant/nightshift/commit/7f780d123bb44c59c900018259f065f143914391))
+* **cli:** after-merge items that depend on a later change request are checked without a running unit ([#1218](https://github.com/noahdgrant/nightshift/issues/1218)) ([8110ce7](https://github.com/noahdgrant/nightshift/commit/8110ce7a86e18e7b835aa4d90b32a4ca90563f8b))
+* **cli:** ns unit hold and release keep a ready unit out of the runner ([#1212](https://github.com/noahdgrant/nightshift/issues/1212)) ([88a042f](https://github.com/noahdgrant/nightshift/commit/88a042f53fa20580db14fa0d0ba45fecfb29bed4)), closes [#1211](https://github.com/noahdgrant/nightshift/issues/1211)
+* **cli:** ns unit wait reports a unit stopped and a merge that failed ([#1217](https://github.com/noahdgrant/nightshift/issues/1217)) ([104a1bc](https://github.com/noahdgrant/nightshift/commit/104a1bc372606547c0f3621a557b0570fb87833f))
+
+
+### Bug Fixes
+
+* **cli:** a late reply doesn't replace a session's build summary ([#1204](https://github.com/noahdgrant/nightshift/issues/1204)) ([5578133](https://github.com/noahdgrant/nightshift/commit/55781332bb98ecf172271412b15ceed3f9a2a457))
+* **cli:** a unit stuck after a conflict build resumes, though its workspace is ahead of its own change request ([#1213](https://github.com/noahdgrant/nightshift/issues/1213)) ([5f8766f](https://github.com/noahdgrant/nightshift/commit/5f8766f38c4e7a9b67225774ba3cd2177ca14c62))
+* **cli:** a unit whose UI the browser tests don't screenshot isn't left inconclusive ([#1216](https://github.com/noahdgrant/nightshift/issues/1216)) ([281794d](https://github.com/noahdgrant/nightshift/commit/281794d34617c35e0209514492c507527025b73a))
+* **cli:** the retrospective doesn't hold a unit open waiting for a later change request ([#1215](https://github.com/noahdgrant/nightshift/issues/1215)) ([f12a277](https://github.com/noahdgrant/nightshift/commit/f12a277e2c03430d0c0a67d2c550886eed6bd5dc))
+* **cli:** with the merge queue off, ship rebases a change request that conflicts ([#1206](https://github.com/noahdgrant/nightshift/issues/1206)) ([84d1b97](https://github.com/noahdgrant/nightshift/commit/84d1b9796c74614727ac5905e12ec5588161ef3a))
+
 ## [0.15.0](https://github.com/noahdgrant/nightshift/compare/v0.14.0...v0.15.0) (2026-12-08)
 
 
