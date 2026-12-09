@@ -153,7 +153,7 @@ pub(crate) fn units_list(root: &std::path::Path) -> Result<Vec<Value>> {
     open.sort_by_key(auto::order);
     open.iter()
         .map(|unit| {
-            unit_describe(
+            let mut described = unit_describe(
                 forge.as_ref(),
                 vcs.as_ref(),
                 &log,
@@ -161,7 +161,19 @@ pub(crate) fn units_list(root: &std::path::Path) -> Result<Vec<Value>> {
                 queue,
                 unit,
                 ChecksRead::Skip,
-            )
+            )?;
+            let named: Vec<String> = auto::blockers_undocumented(unit, &open)
+                .iter()
+                .map(|n| format!("#{n}"))
+                .collect();
+            if !named.is_empty() {
+                described["blocker_note"] = format!(
+                    "blocked by {} in a line that is not in the documented form, a `Blocked by: #a, #b` first line",
+                    named.join(", ")
+                )
+                .into();
+            }
+            Ok(described)
         })
         .collect()
 }

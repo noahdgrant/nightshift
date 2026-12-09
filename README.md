@@ -209,7 +209,7 @@ Once you trust the loop, `--gates auto` goes through every state without stoppin
 ns unit run 12 --gates auto --merge
 ```
 
-A unit that is too vague for `ns unit triage` to route to build goes to `ns unit define 12`, a session in which you and the agent work out a spec. `ns unit run 12 --fresh` throws the workspace away and starts over. A unit is blocked while an open issue blocks it, by GitHub's "blocked by" relationship or a `Blocked by: #a, #b` first line in its description: `ns runner start` leaves it waiting, and `ns unit run` on a unit it has not begun prints the blockers and exits non-zero unless given `--ignore-blockers`; a forge that cannot say counts as not blocked.
+A unit that is too vague for `ns unit triage` to route to build goes to `ns unit define 12`, a session in which you and the agent work out a spec. `ns unit run 12 --fresh` throws the workspace away and starts over. A unit is blocked while an open issue blocks it, by GitHub's "blocked by" relationship or a `Blocked by: #a, #b` first line in its description (a line anywhere else that starts with `blocked by #n`, in any case and with or without the colon, blocks it too, and `ns unit list` notes that it is not in that form): `ns runner start` leaves it waiting, and `ns unit run` on a unit it has not begun prints the blockers and exits non-zero unless given `--ignore-blockers`; a forge that cannot say counts as not blocked.
 
 ## Run it overnight
 

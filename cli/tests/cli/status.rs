@@ -377,6 +377,32 @@ fn an_in_progress_unit_nobody_runs_is_stale() {
 }
 
 #[test]
+fn a_unit_whose_blocker_is_in_an_undocumented_form_says_so() {
+    let out = status(
+        &[
+            unit_at(1, &["status:ready-for-agent"], "Add it.\n\nBlocked by #3"),
+            unit_at(
+                2,
+                &["status:ready-for-agent"],
+                "Blocked by: #3\n\nIt is not blocked by #4.",
+            ),
+            unit_at(3, &["status:needs-define"], ""),
+            unit_at(4, &["status:needs-define"], ""),
+        ],
+        &[],
+        "",
+    );
+    let units = out["units"].as_array().unwrap();
+    assert_eq!(
+        units[0]["blocker_note"],
+        "blocked by #3 in a line that is not in the documented form, a `Blocked by: #a, #b` first line"
+    );
+    for unit in &units[1..] {
+        assert!(unit.get("blocker_note").is_none(), "{unit}");
+    }
+}
+
+#[test]
 fn an_in_progress_unit_that_is_run_is_not_stale() {
     let repo = Repo::new();
     let _held = lock_held(&repo, 3, "4242 1700000000\n");
