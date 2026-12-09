@@ -317,7 +317,19 @@ mod tests {
             unit(3, &["status:needs-info"], "", true),
             unit(4, &["status:in-progress"], "", true),
             unit(5, &["priority:high"], "", true),
+            unit(6, &[crate::status::WAIT], "", true),
         ];
         assert_eq!(numbers(&plan(&open, &HashMap::new()).triage), [5, 1, 2]);
+    }
+
+    #[test]
+    fn a_unit_on_hold_is_neither_built_nor_triaged() {
+        let open = [
+            unit(1, &[READY], "", true),
+            unit(2, &[crate::status::WAIT, "priority:critical"], "", true),
+        ];
+        let plan = plan(&open, &HashMap::new());
+        assert_eq!(numbers(&plan.queue), [1]);
+        assert!(plan.triage.is_empty() && plan.repro.is_empty() && plan.skipped.is_empty());
     }
 }

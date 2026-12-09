@@ -9,6 +9,7 @@ mod eval_replay;
 mod event;
 mod events;
 mod grades;
+mod hold;
 mod hook;
 mod improve;
 mod init;

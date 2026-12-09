@@ -5,7 +5,7 @@ use tempfile::TempDir;
 
 /// Every label `ns` owns with the description this version gives it, as literals.
 #[allow(dead_code)]
-pub const LABEL_DESCRIPTIONS: [(&str, &str); 26] = [
+pub const LABEL_DESCRIPTIONS: [(&str, &str); 27] = [
     ("status:needs-triage", "Nobody has looked at this yet"),
     (
         "status:needs-define",
@@ -14,6 +14,10 @@ pub const LABEL_DESCRIPTIONS: [(&str, &str); 26] = [
     ("status:needs-repro", "A bug nobody has reproduced yet"),
     ("status:needs-info", "Waits for an answer from the author"),
     ("status:ready-for-agent", "Ready for the agent to build"),
+    (
+        "status:wait",
+        "Ready, but held back for now; ns leaves it alone",
+    ),
     ("status:in-progress", "ns is working on this"),
     (
         "status:stuck",
