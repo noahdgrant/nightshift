@@ -1,4 +1,4 @@
-version = "0.15.0"
+version = "0.16.0"
 # The harnesses that run the sessions: a list of harness names; only "claude" is supported.
 harness = ["claude"]
 
