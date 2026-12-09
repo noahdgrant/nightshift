@@ -8628,6 +8628,26 @@ fn a_requirement_that_cannot_be_checked_is_named_in_the_notification() {
 }
 
 #[test]
+fn the_after_merge_session_is_told_never_to_wait_for_work_that_has_not_happened() {
+    let repo = Repo::new();
+    run_merged(&repo, &outstanding("OUTSTANDING: R2 CONFIRMED listed"), &[]).success();
+    let prompt = bin_file(&repo, "after.prompt");
+    assert!(
+        prompt.contains("Never wait for anything that has not happened yet"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("a later change request"), "{prompt}");
+    assert!(
+        prompt.contains("For an `UNCHECKED` say what would prove it"),
+        "{prompt}"
+    );
+    assert!(
+        !prompt.contains("wait for a run that is still going"),
+        "{prompt}"
+    );
+}
+
+#[test]
 fn a_follow_up_that_cannot_be_filed_is_left_to_a_person_and_the_unit_goes_on() {
     let repo = Repo::new();
     let path = tools(&repo, &outstanding("OUTSTANDING: R2 FAILED nothing listed"));

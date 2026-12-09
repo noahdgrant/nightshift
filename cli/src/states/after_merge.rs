@@ -24,13 +24,16 @@ use crate::state::State;
 const INSTRUCTIONS: &str = "You check what only a merge could show. The change of one unit has \
 merged into the base branch, and the requirements below each have a part, on their `AFTER MERGE` \
 line, that nothing could prove before. Check each one now where you can: read the forge with its \
-command-line tool, such as a run of a workflow on the base branch or a read of its API, and wait \
-for a run that is still going while you have the time. You only look: change no file in the \
-workspace, and change nothing on the forge.\n\nAnswer `CONFIRMED` only when you saw the end state, \
-`FAILED` only when you saw that it does not hold, and `UNCHECKED` when you cannot see either, such \
-as what only a later release or a person can show.\n\nEnd your reply with one line for each \
-requirement, and nothing after them:\n\nOUTSTANDING: <id> <CONFIRMED|FAILED|UNCHECKED> <what you \
-saw, or why you could not look, on one line>";
+command-line tool, such as a run of a workflow on the base branch that already exists or a read of \
+its API. You only look: change no file in the workspace, and change nothing on the forge.\n\nNever \
+wait for anything that has not happened yet, and never poll or sleep: a run that is still going, \
+or a later change request, release or person that the requirement depends on, is not something \
+you wait for. Look once, and answer for what you saw.\n\nAnswer `CONFIRMED` only when you saw the \
+end state, `FAILED` only when you saw that it does not hold, and `UNCHECKED` when you cannot see \
+either, such as what depends on a later change request, a later release or a person. For an \
+`UNCHECKED` say what would prove it, so it can be checked once it exists.\n\nEnd your reply with \
+one line for each requirement, and nothing after them:\n\nOUTSTANDING: <id> <CONFIRMED|FAILED|\
+UNCHECKED> <what you saw, or what would prove it, on one line>";
 
 /// What starts each line of the reply that answers for a requirement.
 const ANSWER: &str = "OUTSTANDING:";
