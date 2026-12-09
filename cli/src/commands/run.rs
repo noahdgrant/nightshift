@@ -639,6 +639,18 @@ fn change_request_find(ctx: &Context, root: &Path) -> Result<Option<ChangeReques
     ctx.forge.change_request_get(root, &workspace.branch)
 }
 
+/// Whether `cr` is the change request `ship` opened for the unit, which `ship.md` records. One a
+/// person opened by hand has no `ship.md`. The workspace's head need not descend from `cr`'s: the
+/// build a conflict sends the unit back to rebases the branch, and `ship` pushes it with a lease
+/// that fails when anyone else pushed to the branch.
+fn shipped_by_ns(ctx: &Context, unit: &str, cr: &ChangeRequest) -> Result<bool> {
+    let workspace = ctx
+        .workspace
+        .as_ref()
+        .context("a stuck unit has no workspace")?;
+    Ok(artifact::read(&workspace.path, unit, "ship.md").is_ok_and(|url| url.trim() == cr.url))
+}
+
 /// Where a stuck unit goes when a person opened its change request `cr` by hand: `ship` for an open
 /// one, so `ns` waits for it and merges it as for a unit it shipped itself, `retrospective` for one
 /// that has merged, and `clean_up` for a closed one, where it reports it and removes nothing, so
@@ -663,6 +675,11 @@ fn takeover(
     };
     // A unit stuck in `ship` with its own open change request resumes as it always did.
     if state == stuck_in {
+        return Ok(None);
+    }
+    // `ns`'s own change request is behind the workspace by the commits a conflict build made, which
+    // `ship` pushes; it is no take-over.
+    if cr.state == ChangeState::Open && shipped_by_ns(ctx, unit, &cr)? {
         return Ok(None);
     }
     // A merged change request can be an older one that reused the branch name, and `clean_up`

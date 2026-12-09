@@ -3485,6 +3485,86 @@ fn a_stuck_unit_is_not_taken_over_when_the_workspace_is_not_the_change_requests_
     assert!(repo.workspace("5").is_dir());
 }
 
+/// Ships unit 5 into a conflict the base caused, so its change request is open at the commit `ship`
+/// pushed, then lets the build that resolves it commit, and the check after it fail: the unit is
+/// stuck in `verify` with a workspace ahead of its own change request. Returns the commit the change
+/// request is at and the `PATH` of fakes that pass.
+fn stuck_after_a_conflict_build(repo: &Repo) -> (String, String) {
+    manifest_set(repo, "[merge]\nhuman_review = []\nqueue = false\n");
+    main_published(repo);
+    let failing_later = Fakes {
+        verdict: FAIL,
+        ..Fakes::passing()
+    };
+    let path = tools(repo, &failing_later);
+    merge_refused(repo, 1, CONFLICTING);
+    base_advanced(repo, "thing.txt", "theirs");
+    script(
+        &repo.path.parent().unwrap().join("bin"),
+        "on-rebuild",
+        r#"git fetch -q origin main
+git rebase origin/main >/dev/null 2>&1
+echo resolved > thing.txt
+git add -A
+GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/null"#,
+    );
+    run_with(repo, &path, &["--merge"]).failure();
+    let last = run_log(repo).last().unwrap().clone();
+    assert_eq!(
+        (last["from"].as_str(), last["to"].as_str()),
+        (Some("verify"), Some("stuck")),
+        "{last}"
+    );
+    let shipped = git(&origin(repo), &["rev-parse", "ns/5"])
+        .trim()
+        .to_string();
+    // The fake forge answers with the workspace's branch, which the change request is not at until
+    // `ship` pushes: it answers with what the origin has.
+    script(
+        &repo.path.parent().unwrap().join("bin"),
+        "on-pr-list",
+        &format!(
+            "git -C '{}' rev-parse refs/heads/ns/5 > \"$(dirname \"$0\")/pr-head\"",
+            origin(repo).display()
+        ),
+    );
+    (shipped, tools(repo, &Fakes::passing()))
+}
+
+#[test]
+fn a_unit_stuck_after_a_conflict_build_resumes_and_ships_its_new_commits_to_its_own_change_request()
+{
+    let repo = Repo::new();
+    let (shipped, path) = stuck_after_a_conflict_build(&repo);
+    let head = git(&repo.workspace("5"), &["rev-parse", "HEAD"])
+        .trim()
+        .to_string();
+    assert_ne!(head, shipped, "the conflict build left the workspace ahead");
+    let out = run_with(&repo, &path, &["--merge"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let events = lines(&out);
+    assert!(
+        events.iter().all(|e| e.get("took_over").is_none()),
+        "{events:?}"
+    );
+    assert_eq!(
+        (events[0]["from"].as_str(), events[0]["to"].as_str()),
+        (Some("stuck"), Some("build")),
+        "resumed as any unit stuck in a check: {events:?}"
+    );
+    assert_ne!(
+        git(&origin(&repo), &["rev-parse", "ns/5"]).trim(),
+        shipped,
+        "the new commits reached the change request's branch"
+    );
+    assert_eq!(gh_log(&repo).matches("pr create").count(), 1);
+    assert!(gh_log(&repo).contains("pr merge"));
+    assert!(!repo.workspace("5").exists());
+}
+
 #[test]
 fn a_stuck_unit_is_not_cleaned_up_when_a_merged_change_request_is_not_the_workspaces_head() {
     let repo = Repo::new();
