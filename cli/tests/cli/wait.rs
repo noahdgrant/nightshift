@@ -174,3 +174,31 @@ fn wait_with_no_on_reports_the_new_moves_too() {
     let found: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
     assert_eq!(found["move"], "stopped");
 }
+
+#[test]
+fn wait_reports_a_merge_a_person_made_during_the_night() {
+    let repo = Repo::new();
+    let fakes = crate::auto::merged_during_the_night(&repo);
+    crate::auto::auto(&repo, &fakes, &[]);
+    let out = wait(
+        &repo,
+        &[
+            "--unit",
+            "5",
+            "--since",
+            "0",
+            "--timeout",
+            "0",
+            "--on",
+            "merged",
+        ],
+    )
+    .success();
+    let mut found: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    found.as_object_mut().unwrap().remove("at");
+    assert_eq!(
+        found,
+        json!({"move": "merged", "unit": 5, "title": "Add a thing", "state": "done",
+               "reason": "", "url": "https://forge.example/9"})
+    );
+}

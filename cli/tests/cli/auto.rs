@@ -430,6 +430,44 @@ fn a_merged_unit_graded_by_auto_is_reported_as_a_unit_of_the_night() {
     assert_eq!(units[0]["error"], serde_json::Value::Null);
 }
 
+/// Fakes serving units 5 and 6, where a person merges unit 5's change request as soon as its run
+/// leaves it waiting for them, while the night goes on.
+pub fn merged_during_the_night(repo: &Repo) -> Fakes {
+    let bin = repo.path.parent().unwrap().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    script(
+        &bin,
+        "on-issue-edit",
+        &format!(
+            "tail -1 '{log}' | grep -q 'issue edit 5 .*--add-label status:waiting-for-human' && echo ns/5 >> '{merged}'\nexit 0",
+            log = bin.join("gh.log").display(),
+            merged = bin.join("merged").display(),
+        ),
+    );
+    Fakes {
+        units: &[5, 6],
+        labels_follow_edits: false,
+        labels: r#"[{"name":"status:ready-for-agent"}]"#,
+        ..Fakes::passing()
+    }
+}
+
+#[test]
+fn a_unit_a_person_merged_during_the_night_is_graded_and_pruned_before_the_next_unit() {
+    let repo = Repo::new();
+    let fakes = merged_during_the_night(&repo);
+    let out = auto(&repo, &fakes, &[]);
+    let ran: Vec<_> = events(&out)
+        .into_iter()
+        .filter(|e| e.get("ok").is_some())
+        .map(|e| e["unit"].clone())
+        .collect();
+    assert_eq!(ran, [5, 5, 6], "{}", stderr(&out));
+    assert_eq!(grade_count(&repo), 4);
+    assert!(!repo.workspace("5").exists());
+    assert!(!repo.branches().contains(&"ns/5".to_string()));
+}
+
 #[test]
 fn a_forge_error_on_a_merged_unit_does_not_stop_the_night() {
     let repo = Repo::new();
