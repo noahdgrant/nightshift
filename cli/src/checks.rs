@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 
+use crate::artifact;
 use crate::markers;
 use crate::os::Os;
 use crate::vcs::Vcs;
@@ -77,6 +78,37 @@ pub fn run(
     }))
 }
 
+/// The artifact naming the commit the repository's checks last ran on in a unit's workspace, and
+/// whether they passed there, so `verify` knows when it need not run them again.
+const LAST_RUN: &str = "checks.last";
+
+/// Keeps, in the artifacts of `unit`, that `report` ran on `commit` and whether it passed. With
+/// no report, as in a repository with no checks, it keeps none.
+pub fn last_run_keep(
+    workspace: &Path,
+    unit: &str,
+    commit: &str,
+    report: Option<&Report>,
+) -> Result<()> {
+    let Some(report) = report else {
+        return artifact::remove(workspace, unit, LAST_RUN);
+    };
+    let result = if report.passed { "passed" } else { "failed" };
+    artifact::write(workspace, unit, LAST_RUN, &format!("{commit} {result}\n"))?;
+    Ok(())
+}
+
+/// Whether the last run of the checks kept for `unit` passed, on `commit`.
+pub fn passed_on(workspace: &Path, unit: &str, commit: &str) -> Result<bool> {
+    let path = workspace.join(artifact::DIR).join(unit).join(LAST_RUN);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
+    };
+    Ok(text.trim() == format!("{commit} passed"))
+}
+
 /// What is wrong with the human-review markers in the files git tracks in `workspace`, one line
 /// per file naming the file and line, or `None` when every marker reads. Files that are not text
 /// are skipped.
@@ -133,4 +165,42 @@ fn execute(
 pub fn tail(output: &str, lines: usize) -> String {
     let all: Vec<&str> = output.lines().collect();
     all[all.len().saturating_sub(lines)..].join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(passed: bool) -> Report {
+        Report {
+            passed,
+            cached: false,
+            output: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_pass_kept_on_a_commit_counts_on_that_commit_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        last_run_keep(tmp.path(), "7", "abc", Some(&report(true))).unwrap();
+        assert!(passed_on(tmp.path(), "7", "abc").unwrap());
+        assert!(!passed_on(tmp.path(), "7", "def").unwrap());
+    }
+
+    #[test]
+    fn a_failure_after_a_pass_on_the_same_commit_is_not_a_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        last_run_keep(tmp.path(), "7", "abc", Some(&report(true))).unwrap();
+        last_run_keep(tmp.path(), "7", "abc", Some(&report(false))).unwrap();
+        assert!(!passed_on(tmp.path(), "7", "abc").unwrap());
+    }
+
+    #[test]
+    fn no_run_kept_is_not_a_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(!passed_on(tmp.path(), "7", "abc").unwrap());
+        last_run_keep(tmp.path(), "7", "abc", Some(&report(true))).unwrap();
+        last_run_keep(tmp.path(), "7", "abc", None).unwrap();
+        assert!(!passed_on(tmp.path(), "7", "abc").unwrap());
+    }
 }

@@ -123,15 +123,17 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             artifact::write(&dir, &id, PROBLEM, &problem)?;
             bail!("{problem}");
         }
-        let Some(report) = checks::run(
+        let report = checks::run(
             ctx.vcs.as_ref(),
             ctx.os.as_ref(),
             &root,
             &dir,
             false,
             ctx.checks_timeout,
-        )?
-        else {
+        )?;
+        let head = ctx.vcs.workspace_head_find(&dir)?;
+        checks::last_run_keep(&dir, &id, &head, report.as_ref())?;
+        let Some(report) = report else {
             break;
         };
         if report.passed {

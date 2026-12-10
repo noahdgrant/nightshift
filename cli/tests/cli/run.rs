@@ -2537,6 +2537,34 @@ fn failing_checks_a_build_session_cannot_be_resumed_for_send_the_build_around_ag
     assert!(log.contains(r#""checks_fix":"unresumable""#), "{log}");
 }
 
+/// The section a verification's prompt has when the repository's checks passed on the commit it judges.
+const CHECKS_PASSED: &str = "\n# The repository's checks\n";
+
+#[test]
+fn a_verification_of_the_commit_the_checks_passed_on_is_told_not_to_run_them_again() {
+    let repo = Repo::new();
+    set_checks(&repo, false);
+    run(&repo, &tools(&repo, &Fakes::passing())).success();
+    let commit = judged(&read(&repo, "verify-1.md"));
+    let prompt = verify_prompt(&repo, 1);
+    assert!(prompt.contains(CHECKS_PASSED), "{prompt}");
+    assert!(
+        prompt.contains(&format!(
+            "ns ran the repository's checks on `{commit}`, the commit you judge, and they passed. \
+             Do not run the repository's check parts again"
+        )),
+        "{prompt}"
+    );
+}
+
+#[test]
+fn a_verification_in_a_repository_with_no_checks_is_told_nothing_of_them() {
+    let repo = Repo::new();
+    run(&repo, &tools(&repo, &Fakes::passing())).success();
+    let prompt = verify_prompt(&repo, 1);
+    assert!(!prompt.contains(CHECKS_PASSED), "{prompt}");
+}
+
 #[test]
 fn checks_that_never_pass_stick_the_unit_before_verify() {
     let repo = Repo::new();
