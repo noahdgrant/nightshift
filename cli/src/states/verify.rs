@@ -6,6 +6,7 @@ use super::rounds::Rounds;
 use super::verdict::{self, RequirementVerdict, Verdict};
 use super::{check, findings, Context, Done};
 use crate::artifact;
+use crate::checks;
 use crate::manifest::{self, Place};
 use crate::skill;
 use crate::state::{Outcome, State};
@@ -58,7 +59,9 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         State::Verify,
         Place::Verify,
         true,
-        prompt(&skill, &unit.title, &unit.body, &build, earlier.as_deref()) + &shown,
+        prompt(&skill, &unit.title, &unit.body, &build, earlier.as_deref())
+            + &checks_section(&dir, &id, &judged)?
+            + &shown,
     )?;
     let mut outcome = outcome;
     let mut text = artifact::read(&dir, &id, "evidence.md")?;
@@ -119,6 +122,20 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         },
         facts,
     })
+}
+
+/// What a verification of `commit` is told of the repository's checks: when their last run
+/// passed on it, not to run them again. Nothing when they did not, or ran on another commit.
+fn checks_section(dir: &Path, unit: &str, commit: &str) -> Result<String> {
+    if !checks::passed_on(dir, unit, commit)? {
+        return Ok(String::new());
+    }
+    Ok(format!(
+        "\n# The repository's checks\n\nns ran the repository's checks on `{commit}`, the commit \
+         you judge, and they passed. Do not run the repository's check parts again, in the \
+         workspace or in a copy of it: run only what a requirement's proof needs, such as a named \
+         test or a live run.\n"
+    ))
 }
 
 /// The evidence kept as `verify-<n>.md`: the evidence under a first line naming the commit it
@@ -412,6 +429,57 @@ pub(crate) fn prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn checks_ran(dir: &Path, commit: &str, passed: bool) {
+        let report = checks::Report {
+            passed,
+            cached: false,
+            output: String::new(),
+        };
+        checks::last_run_keep(dir, "7", commit, Some(&report)).unwrap();
+    }
+
+    #[test]
+    fn a_verification_of_the_commit_the_checks_passed_on_is_told_not_to_run_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        checks_ran(tmp.path(), "abc", true);
+        let section = checks_section(tmp.path(), "7", "abc").unwrap();
+        assert!(
+            section.starts_with("\n# The repository's checks\n\n"),
+            "{section}"
+        );
+        assert!(
+            section.contains(
+                "ns ran the repository's checks on `abc`, the commit you judge, and they passed."
+            ),
+            "{section}"
+        );
+        assert!(
+            section.contains("Do not run the repository's check parts again"),
+            "{section}"
+        );
+    }
+
+    #[test]
+    fn a_verification_is_told_nothing_of_checks_that_failed_or_passed_on_another_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        checks_ran(tmp.path(), "abc", false);
+        assert_eq!(checks_section(tmp.path(), "7", "abc").unwrap(), "");
+        checks_ran(tmp.path(), "def", true);
+        assert_eq!(checks_section(tmp.path(), "7", "abc").unwrap(), "");
+    }
+
+    #[test]
+    fn the_verify_skill_says_not_to_rerun_checks_that_passed_on_the_judged_commit() {
+        let file = format!(
+            "{}/../skills/ns-verify/SKILL.md",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let skill = std::fs::read_to_string(file).unwrap();
+        // The heading of the section `checks_section` adds to the prompt.
+        assert!(skill.contains("`# The repository's checks`"));
+        assert!(skill.contains("do not run the repository's check parts again"));
+    }
 
     #[test]
     fn a_requirement_left_to_a_check_names_the_check() {

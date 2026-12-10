@@ -18,6 +18,8 @@ Number the requirements `R1..Rn` in the unit's order, and note each one's priori
 
 The requirements are the unit's, not claims in the build summary. A claim you did not re-run, such as the repository's checks passing, which the build and CI run, is noted as not checked here and does not by itself make the verdict FAIL. A requirement whose only evidence is "the tests pass" is still INCONCLUSIVE, not PASS.
 
+When the prompt has a section `# The repository's checks`, `ns` ran those checks on the commit you judge and they passed: do not run the repository's check parts again, in the workspace or in a copy of it. Run only what a requirement's proof needs, such as a named test or a live run, never a whole part. Without that section, the checks failed, were skipped or ran on another commit.
+
 Done when every requirement has an ID and names the observable end state that would prove it.
 
 ## 2. Re-run what failed before

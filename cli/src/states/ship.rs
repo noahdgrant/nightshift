@@ -366,6 +366,7 @@ fn refresh(ctx: &Context, root: &Path, dir: &Path, id: &str, tip: &str) -> Resul
         false,
         ctx.checks_timeout,
     )?;
+    checks::last_run_keep(dir, id, &ctx.vcs.workspace_head_find(dir)?, report.as_ref())?;
     if let Some(report) = report.filter(|r| !r.passed) {
         let evidence = format!(
             "The base branch moved, and the checks failed on the unit rebased onto it:\n{}\nFix them.\n{}\n",
