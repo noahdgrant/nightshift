@@ -417,6 +417,14 @@ mod tests {
         fn workspace_files_changed(&self, _: &Path, _: &str) -> Result<Vec<String>> {
             unreachable!()
         }
+        fn workspace_rework_compare(
+            &self,
+            _: &Path,
+            _: &crate::vcs::Before,
+            _: &str,
+        ) -> Result<crate::vcs::Rework> {
+            unreachable!()
+        }
         fn workspace_hunks(&self, _: &Path, _: &str, _: &str) -> Result<Vec<Hunk>> {
             unreachable!()
         }

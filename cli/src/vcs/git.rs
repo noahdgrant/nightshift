@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 
-use super::{CommitChange, Conflict, Hunk, Rebase, Vcs};
+use super::{Before, CommitChange, Conflict, Hunk, Rebase, Rework, Vcs};
 use crate::retry;
 
 /// What git says when a call to the remote failed for a reason that can pass.
@@ -130,6 +130,37 @@ impl Vcs for Git {
                 &format!("{base}..HEAD"),
             ],
         )
+    }
+
+    fn workspace_rework_compare(&self, path: &Path, before: &Before, base: &str) -> Result<Rework> {
+        let was = format!("{}..{}", before.base, before.head);
+        let now = format!("{base}..HEAD");
+        let comparison = run(path, &["range-diff", "--no-color", &was, &now])?;
+        let patch = |range: &str| {
+            run(
+                path,
+                &[
+                    "diff",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--no-renames",
+                    "--src-prefix=a/",
+                    "--dst-prefix=b/",
+                    range,
+                ],
+            )
+            .map(|text| patch_files(&text))
+        };
+        let (was, now) = (patch(&was)?, patch(&now)?);
+        let mut files: Vec<String> = was
+            .keys()
+            .chain(now.keys())
+            .filter(|file| was.get(*file) != now.get(*file))
+            .cloned()
+            .collect();
+        files.sort();
+        files.dedup();
+        Ok(Rework { comparison, files })
     }
 
     fn workspace_files_changed(&self, path: &Path, base: &str) -> Result<Vec<String>> {
@@ -619,6 +650,29 @@ fn push_read(words: &[String]) -> Option<Push> {
     Some(Push { dir, refspecs })
 }
 
+/// Each file of `patch`, a plain `git diff` with no renames, with the lines of its change. The
+/// lines of a hunk's header and the `index` line are left out, so a change that only moved, as a
+/// rebase onto lines added above it moves it, reads the same.
+fn patch_files(patch: &str) -> std::collections::BTreeMap<String, String> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut current: Option<(String, String)> = None;
+    for line in patch.lines() {
+        if let Some(names) = line.strip_prefix("diff --git ") {
+            files.extend(current.take());
+            let name = names.rsplit_once(" b/").map_or(names, |(_, b)| b);
+            current = Some((name.to_string(), String::new()));
+        } else if let Some((_, lines)) = current.as_mut() {
+            if line.starts_with("index ") {
+                continue;
+            }
+            lines.push_str(if line.starts_with("@@") { "@@" } else { line });
+            lines.push('\n');
+        }
+    }
+    files.extend(current);
+    files
+}
+
 fn run(dir: &Path, args: &[&str]) -> Result<String> {
     run_with_env(dir, args, None)
 }
@@ -1002,6 +1056,39 @@ mod tests {
         assert_eq!(vcs.workspace_head_find(&ws).unwrap(), mine);
         assert!(vcs.workspace_changes_list(&ws).unwrap().is_empty());
         assert_eq!(std::fs::read_to_string(ws.join("a.txt")).unwrap(), "mine\n");
+    }
+
+    #[test]
+    fn a_rework_counts_the_files_whose_change_differs_and_not_where_its_hunks_moved() {
+        let (_tmp, root, ws) = repo_with_workspace();
+        let vcs = Git::new();
+        let lines: String = (1..=20).map(|n| format!("{n}\n")).collect();
+        let start = commit_file(&root, "f.txt", &lines);
+        run(&ws, &["merge", "-q", "--ff-only", &start]).unwrap();
+        commit_file(&ws, "f.txt", &lines.replace("15\n", "fifteen\n"));
+        std::fs::write(ws.join("b.txt"), "mine\n").unwrap();
+        git(&ws, &["add", "--all"]);
+        git(&ws, &["commit", "-q", "--amend", "-m", "mine"]);
+        let before = Before {
+            base: start,
+            head: vcs.workspace_head_find(&ws).unwrap(),
+        };
+        let base = commit_file(&root, "f.txt", &format!("0\n{lines}"));
+        assert_eq!(vcs.workspace_rebase(&ws, &base).unwrap(), Rebase::Done);
+
+        let same = vcs.workspace_rework_compare(&ws, &before, &base).unwrap();
+        assert_eq!(same.files, Vec::<String>::new());
+
+        std::fs::write(ws.join("b.txt"), "resolved\n").unwrap();
+        git(&ws, &["add", "--all"]);
+        git(&ws, &["commit", "-q", "--amend", "-m", "mine"]);
+        let changed = vcs.workspace_rework_compare(&ws, &before, &base).unwrap();
+        assert_eq!(changed.files, vec!["b.txt".to_string()]);
+        assert!(
+            changed.comparison.contains("resolved"),
+            "{}",
+            changed.comparison
+        );
     }
 
     #[test]

@@ -6370,6 +6370,149 @@ GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/nul
     assert!(!build_prompt(&repo).contains(EARLIER));
 }
 
+/// Ships unit 5, with three review sessions, into a conflict in `thing.txt` that the base caused,
+/// and has the build resolve it, also writing `extra`, when not empty, as a file the conflict did
+/// not name. The fake harness behaves as `fakes` says. Returns what the run printed, whether it
+/// succeeded or not.
+fn conflict_resolved(repo: &Repo, extra: &str, fakes: &Fakes) -> Vec<u8> {
+    counted_check(repo, false);
+    set_manifest(repo, "[review]\nsessions = 3\n");
+    main_published(repo);
+    let path = tools(repo, fakes);
+    base_advanced(repo, "thing.txt", "theirs");
+    let bin = repo.path.parent().unwrap().join("bin");
+    let extra = if extra.is_empty() {
+        String::new()
+    } else {
+        format!("echo extra > {extra}\n")
+    };
+    script(
+        &bin,
+        "on-rebuild",
+        &format!(
+            r#"git fetch -q origin main
+git rebase origin/main >/dev/null 2>&1
+echo resolved > thing.txt
+{extra}git add -A
+GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/null"#
+        ),
+    );
+    run(repo, &path).get_output().stdout.clone()
+}
+
+const RESOLVED: &str = "# A rebase conflict was resolved";
+
+#[test]
+fn a_conflict_build_that_changes_only_the_conflicting_files_gets_a_short_lap_and_ships() {
+    let repo = Repo::new();
+    let out = conflict_resolved(&repo, "", &Fakes::passing());
+    assert_eq!(moves(out).last().unwrap(), "waiting merge");
+    // The checks ran on the first build, and again on the resolution.
+    assert_eq!(check_runs(&repo), 2);
+    let verify = verify_prompt(&repo, 2);
+    assert!(verify.contains(RESOLVED), "{verify}");
+    assert!(verify.contains("+resolved"), "{verify}");
+    assert!(
+        verify.contains("ns ran the repository's checks on"),
+        "{verify}"
+    );
+    assert_eq!(review_prompts(&repo), 4);
+    let review = review_prompt(&repo, 4);
+    assert!(review.contains("All areas: review only"), "{review}");
+    assert!(review.contains(RESOLVED), "{review}");
+    assert!(review.contains("## The review that passed"), "{review}");
+    let kept = read(&repo, "review-2.md");
+    assert!(
+        kept.starts_with(
+            "Path: short, one session on the rebase conflict's resolution, for the build changed \
+             only the files the conflict named: thing.txt.\n"
+        ),
+        "{kept}"
+    );
+    let read_as: Vec<_> = run_log(&repo)
+        .into_iter()
+        .filter_map(|e| e.get("read").cloned())
+        .collect();
+    assert_eq!(read_as, ["whole", "resolution"]);
+}
+
+#[test]
+fn a_conflict_build_that_changes_another_file_gets_a_full_verify_and_review() {
+    let repo = Repo::new();
+    let out = conflict_resolved(&repo, "extra.txt", &Fakes::passing());
+    assert_eq!(moves(out).last().unwrap(), "waiting merge");
+    assert!(!verify_prompt(&repo, 2).contains(RESOLVED));
+    assert_eq!(review_prompts(&repo), 6);
+    assert!(!review_prompt(&repo, 6).contains(RESOLVED));
+    let kept = read(&repo, "review-2.md");
+    assert!(
+        kept.starts_with(
+            "Path: full, as for new work, after a rebase conflict, for the build also changed \
+             extra.txt, which the conflict did not name.\n"
+        ),
+        "{kept}"
+    );
+}
+
+#[test]
+fn a_short_lap_verification_run_again_is_shown_the_one_that_passed_and_not_told_its_own_passed() {
+    let repo = Repo::new();
+    // The first verification passes; every one after the rebase is inconclusive.
+    let fakes = Fakes {
+        verdict: "could not run it\nVERDICT: INCONCLUSIVE",
+        ..Fakes::passing()
+    };
+    conflict_resolved(&repo, "", &fakes);
+    let again = verify_prompt(&repo, 3);
+    assert!(
+        again.contains("# Findings from the previous verification\n\nJudged commit: "),
+        "{again}"
+    );
+    let (earlier, resolved) = again.split_once(RESOLVED).unwrap();
+    assert!(
+        earlier.contains("could not run it\nVERDICT: INCONCLUSIVE"),
+        "{earlier}"
+    );
+    let (_, passed) = resolved
+        .split_once("## The verification that passed\n\nJudged commit: ")
+        .unwrap();
+    assert!(passed.contains("checked it\nVERDICT: PASS"), "{passed}");
+    assert!(!passed.contains("INCONCLUSIVE"), "{passed}");
+    // The first verification after the rebase shows the one that passed once, in its section.
+    let first = verify_prompt(&repo, 2);
+    assert!(
+        !first.contains("# Findings from the previous verification"),
+        "{first}"
+    );
+    assert!(first.contains("## The verification that passed"), "{first}");
+}
+
+#[test]
+fn a_failed_short_lap_review_has_its_findings_checked_by_the_next_full_review() {
+    let repo = Repo::new();
+    // The short lap's one session fails, on the second build, and the rework gets a full review.
+    let fakes = Fakes {
+        review_fails_in: "All areas",
+        review_fails_rounds: 2,
+        finding: true,
+        ..Fakes::passing()
+    };
+    let out = conflict_resolved(&repo, "", &fakes);
+    assert_eq!(moves(out).last().unwrap(), "waiting merge");
+    assert!(read(&repo, "review-2.md").starts_with("Path: short"));
+    assert_eq!(review_prompts(&repo), 7);
+    for n in 5..=7 {
+        let review = review_prompt(&repo, n);
+        assert!(
+            review.contains(
+                "# Findings from the previous review\n\nreviewed the diff\n\n\
+                 - thing.txt:1 the thing is wrong\n"
+            ),
+            "{review}"
+        );
+    }
+}
+
 #[test]
 fn a_build_that_fixes_a_finding_is_given_the_summary_the_earlier_build_left() {
     let repo = Repo::new();

@@ -2,6 +2,7 @@ use anyhow::{Context as _, Result};
 
 use std::path::Path;
 
+use super::resolution::{self, Lap};
 use super::rounds::Rounds;
 use super::verdict::{self, RequirementVerdict, Verdict};
 use super::{check, findings, Context, Done};
@@ -54,6 +55,21 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         .as_ref()
         .map(|(ui, files)| ui_section(ui, files, &id))
         .unwrap_or_default();
+    // On a short lap the verification that passed is shown once, in its own section. A run since
+    // that did not pass, such as an inconclusive one, is still shown above for its findings.
+    let mut earlier = earlier;
+    let resolved = match resolution::lap_read(&dir, &id) {
+        Some(Lap::Short {
+            comparison, passed, ..
+        }) => match verifications.nth(passed.verified) {
+            Some(text) => {
+                earlier = earlier.filter(|e| *e != text);
+                resolution::verify_section(&text, &comparison)
+            }
+            None => String::new(),
+        },
+        Some(Lap::Full { .. }) | None => String::new(),
+    };
     let outcome = check::run(
         ctx,
         State::Verify,
@@ -61,6 +77,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         true,
         prompt(&skill, &unit.title, &unit.body, &build, earlier.as_deref())
             + &checks_section(&dir, &id, &judged)?
+            + &resolved
             + &shown,
     )?;
     let mut outcome = outcome;
