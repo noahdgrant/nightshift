@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context as _, Result};
 
 use super::build_summary::{self, BuildSummary, Missing};
+use super::resolution::{self, Lap};
 use super::verdict::{self, Verdict};
 use super::{review, standards};
 use super::{session_run, Context, Done, BUILT_SNAPSHOT};
@@ -162,6 +163,16 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         bail!("the build wrote no build summary");
     }
     artifact::remove(&dir, &id, PROBLEM)?;
+    let base = ctx.vcs.workspace_base_find(&dir)?;
+    if let Some(lap) = resolution::lap_decide(ctx.vcs.as_ref(), &dir, &id, &base)? {
+        let (kind, why) = match &lap {
+            Lap::Short { why, .. } => ("short", why),
+            Lap::Full { why } => ("full", why),
+        };
+        log.append(&serde_json::json!({
+            "unit": id, "state": "build", "lap": kind, "why": why,
+        }))?;
+    }
     let snapshot = ctx.vcs.workspace_snapshot(&dir)?;
     artifact::write(&dir, &id, BUILT_SNAPSHOT, &snapshot)?;
     // After `ship` sent the unit back for a reason that was not the code, the code may be what the

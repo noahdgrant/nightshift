@@ -33,7 +33,11 @@ impl<'a> Rounds<'a> {
 
     /// The text of the last run, whatever its verdict.
     pub fn last(&self) -> Option<String> {
-        let n = self.so_far();
+        self.nth(self.so_far())
+    }
+
+    /// The text of run `n`, counting from 1.
+    pub fn nth(&self, n: usize) -> Option<String> {
         if n == 0 {
             return None;
         }

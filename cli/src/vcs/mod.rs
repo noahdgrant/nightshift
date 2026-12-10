@@ -65,6 +65,12 @@ pub trait Vcs {
     /// What the workspace's branch changed since `base`, as a patch.
     fn workspace_diff(&self, path: &Path, base: &str) -> Result<String>;
 
+    /// How the workspace's branch, now on `base`, changes the code differently from the same
+    /// branch as it was before a rebase, `before`: the comparison of the two changes, and the
+    /// files whose change differs. A change that differs only in where its hunks sit, not in
+    /// their lines, does not count.
+    fn workspace_rework_compare(&self, path: &Path, before: &Before, base: &str) -> Result<Rework>;
+
     /// The files the workspace's branch changed since `base`, relative to the top of the
     /// repository. A file that moved is listed under both names.
     fn workspace_files_changed(&self, path: &Path, base: &str) -> Result<Vec<String>>;
@@ -179,6 +185,22 @@ pub struct Conflict {
     /// change the branch's own conflicts with. `None` when no commit there changed it by this name,
     /// as when the branch's own commit renamed it and the base changed it under the old name.
     pub commit: Option<String>,
+}
+
+/// Where a workspace's branch was before a rebase: the commit it started from and its head.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Before {
+    pub base: String,
+    pub head: String,
+}
+
+/// How a branch's change after a rebase differs from the same change before it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Rework {
+    /// The two changes compared, commit by commit, as text a session reads.
+    pub comparison: String,
+    /// The files whose change differs, relative to the top of the repository.
+    pub files: Vec<String>,
 }
 
 /// The version control `ns` uses. The only place a tool is chosen.

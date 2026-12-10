@@ -1,6 +1,7 @@
 use anyhow::{Context as _, Result};
 
 use super::build_summary::{self, BuildSummary, Missing};
+use super::resolution::{self, Lap};
 use super::rounds::Rounds;
 use super::verdict::{self, Verdict, FAIL_LINE, PASS_LINE};
 use super::{check, findings, standards, Context, Done, Facts, SessionVerdict};
@@ -162,8 +163,26 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let previous = reviews.last_unmet();
     let round = reviews.so_far() + 1;
     let head = ctx.vcs.workspace_head_find(&dir)?;
-    let since = since_read(ctx, &dir, &id, round)?;
-    let plan: Vec<_> = focuses(sessions)
+    // After a build that only resolved a rebase conflict, one session reads the resolution alone.
+    let lap = resolution::lap_read(&dir, &id);
+    let resolved = match &lap {
+        Some(Lap::Short {
+            comparison, passed, ..
+        }) => reviews
+            .nth(passed.reviewed)
+            .map(|passed| (comparison, passed)),
+        Some(Lap::Full { .. }) | None => None,
+    };
+    let (since, focuses, change) = match &resolved {
+        Some((comparison, _)) => (None, &ALL[..], comparison.as_str()),
+        None => (
+            since_read(ctx, &dir, &id, round)?,
+            focuses(sessions),
+            diff.as_str(),
+        ),
+    };
+    let path = lap.as_ref().map(Lap::path_line).unwrap_or_default();
+    let plan: Vec<_> = focuses
         .iter()
         .map(|focus| (focus, kept(last.as_deref(), since.as_deref(), focus)))
         .collect();
@@ -176,7 +195,11 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let log = RunLog::open(ctx.vcs.as_ref(), &root)?;
     log.append(&serde_json::json!({
         "unit": id, "state": "review", "round": round,
-        "read": if since.is_some() { "since_last" } else { "whole" },
+        "read": match (&resolved, &since) {
+            (Some(_), _) => "resolution",
+            (None, Some(_)) => "since_last",
+            (None, None) => "whole",
+        },
         "ran": names(false), "kept": names(true),
     }))?;
     let shown = screenshots_section(&ui::screenshots_list(&dir, &id)?);
@@ -196,12 +219,16 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
                 &unit.title,
                 &unit.body,
                 &build,
-                &diff,
+                change,
                 Earlier {
                     findings: earlier.as_deref(),
                     since: since.as_deref().filter(|_| judged(last.as_deref(), focus)),
                 },
-            ) + &shown,
+            ) + &resolved
+                .as_ref()
+                .map(|(_, passed)| resolution::review_section(passed))
+                .unwrap_or_default()
+                + &shown,
         );
     }
     let held: Vec<bool> = plan.iter().map(|(_, held)| held.is_some()).collect();
@@ -224,7 +251,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             title: &unit.title,
             body: &unit.body,
             build: &build,
-            diff: &diff,
+            diff: change,
             standards: &standards,
         };
         let failed: Vec<usize> = ran
@@ -248,7 +275,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let passed = kept
         .iter()
         .all(|s| verdict::parse(&s.text) == Some(Verdict::Pass));
-    let done = conclude(&dir, &id, &reviews, &head, &kept, passed, max_rounds)?;
+    let done = conclude(&dir, &id, &reviews, &head, &path, &kept, passed, max_rounds)?;
     let Some(raised) = summary_fixable(&kept).filter(|_| !passed) else {
         return Ok(done);
     };
@@ -273,7 +300,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let passed = kept
         .iter()
         .all(|s| verdict::parse(&s.text) == Some(Verdict::Pass));
-    conclude(&dir, &id, &reviews, &head, &kept, passed, max_rounds)
+    conclude(&dir, &id, &reviews, &head, &path, &kept, passed, max_rounds)
 }
 
 /// What every review session is told of the screenshots the last verification took of the pages
@@ -306,18 +333,21 @@ fn screenshots_section(shots: &Screenshots) -> String {
     )
 }
 
-/// Keeps the review that merges `kept`, what each session said, as the next round, tells the
-/// build the findings that stand, notes the commit the review saw, and returns how it ended.
+/// Keeps the review that merges `kept`, what each session said, as the next round, after `path`,
+/// the line that says which path a review after a rebase conflict took. Tells the build the
+/// findings that stand, notes the commit the review saw, and returns how it ended.
+#[allow(clippy::too_many_arguments)]
 fn conclude(
     dir: &std::path::Path,
     id: &str,
     reviews: &Rounds,
     head: &str,
+    path: &str,
     kept: &[Section],
     passed: bool,
     max_rounds: u32,
 ) -> Result<Done> {
-    let text = merge(kept, passed);
+    let text = format!("{path}{}", merge(kept, passed));
     // A review that rewrote the build summary kept a round of its own, so it counts toward the cap.
     let round = reviews.so_far() + 1;
     // The build is told only the findings that stand; the kept review has them all.
@@ -731,16 +761,27 @@ fn merge(sessions: &[Section], passed: bool) -> String {
 }
 
 /// What the session of `focus` found in the kept review `text`, when its verdict was not a pass,
-/// without the findings its verifiers did not confirm.
+/// without the findings its verifiers did not confirm. When `text` has no section for `focus`, as
+/// after the one session of a short lap or a change to `[review] sessions`, every session of it
+/// that did not pass is this one's to check.
 fn earlier_findings(text: &str, focus: &Focus) -> Option<String> {
-    section(text, focus)
-        .filter(|section| {
-            matches!(
-                verdict::parse(section),
-                Some(Verdict::Fail | Verdict::Inconclusive)
-            )
-        })
-        .map(findings::unconfirmed_removed)
+    let unmet = |section: &str| {
+        matches!(
+            verdict::parse(section),
+            Some(Verdict::Fail | Verdict::Inconclusive)
+        )
+        .then(|| findings::unconfirmed_removed(section))
+    };
+    if let Some(own) = section(text, focus) {
+        return unmet(own);
+    }
+    let all: Vec<String> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix(SECTION))
+        .filter_map(|name| section_named(text, name))
+        .filter_map(unmet)
+        .collect();
+    (!all.is_empty()).then(|| all.join("\n\n"))
 }
 
 /// Whether the session of `focus` judged the change in the last review `last`: its section ended
@@ -797,7 +838,12 @@ fn reaches(diff: &str, area: Area) -> bool {
 
 /// The section the session of `focus` wrote in the kept review `text`, without its heading.
 fn section<'a>(text: &'a str, focus: &Focus) -> Option<&'a str> {
-    let heading = format!("{SECTION}{}\n", focus.name);
+    section_named(text, focus.name)
+}
+
+/// The section the session named `name` wrote in the kept review `text`, without its heading.
+fn section_named<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let heading = format!("{SECTION}{name}\n");
     let from = if text.starts_with(&heading) {
         0
     } else {
@@ -1313,7 +1359,11 @@ mod tests {
             earlier_findings(&text, &GROUPS[2]).as_deref(),
             Some("hm\nVERDICT: INCONCLUSIVE")
         );
-        assert_eq!(earlier_findings(&text, &EACH[0]), None);
+        // A focus the review had no session for checks every session's findings that were not met.
+        assert_eq!(
+            earlier_findings(&text, &EACH[0]).as_deref(),
+            Some("hole\nVERDICT: FAIL\n\nhm\nVERDICT: INCONCLUSIVE")
+        );
         assert_eq!(
             earlier_findings("no sections\nVERDICT: FAIL\n", &GROUPS[0]),
             None

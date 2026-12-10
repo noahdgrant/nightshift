@@ -6,6 +6,7 @@ pub(crate) mod build_summary;
 mod check;
 pub mod clean_up;
 pub mod findings;
+mod resolution;
 pub mod retrospective;
 pub mod review;
 mod rounds;
