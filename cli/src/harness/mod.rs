@@ -291,6 +291,9 @@ pub struct Task {
     /// may change files while it runs. A session that only reads must always. A supervised run puts
     /// the workspace back itself; a headless harness does not, so the caller does.
     pub keeps_workspace: bool,
+    /// Variables the session gets on top of the environment `ns` was started with. A supervised
+    /// session's offer tells it to export them, for `ns` does not start its process.
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 /// What a session's reply must hold for its state to use it.
@@ -740,6 +743,7 @@ mod tests {
             resume: None,
             needs,
             keeps_workspace: false,
+            env: Default::default(),
             events: Some(Events {
                 unit: "7".into(),
                 state: "review".into(),

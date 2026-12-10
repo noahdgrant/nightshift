@@ -238,6 +238,7 @@ fn replay_one(env: &Env, case: &Case, model: &str) -> Result<Replayed> {
             resume: None,
             needs: crate::harness::Needs::Anything,
             keeps_workspace: false,
+            env: Default::default(),
             events: None,
         },
         &mut tokens,
@@ -250,6 +251,7 @@ fn replay_one(env: &Env, case: &Case, model: &str) -> Result<Replayed> {
         &*crate::os::get(),
         env.root,
         &path,
+        &Default::default(),
         false,
         env.timeout,
     );
@@ -284,6 +286,7 @@ fn replay_one(env: &Env, case: &Case, model: &str) -> Result<Replayed> {
             resume: None,
             needs: crate::harness::Needs::Anything,
             keeps_workspace: false,
+            env: Default::default(),
             events: None,
         },
         &mut tokens,

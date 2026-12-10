@@ -1,6 +1,7 @@
 //! The repository's `.nightshift/nightshift.toml`. `ns` reads and changes only the keys it knows,
 //! and leaves the rest, comments included, as it found them.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -393,6 +394,108 @@ pub fn transcript_days_read(root: &Path) -> Result<Keep> {
         })
 }
 
+/// The environment a repository gives each unit's sessions and checks: `[run.env]`, by variable
+/// name, each value a template that may name `{unit}`, `{workspace}` and `{env:NAME}`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct UnitEnv {
+    templates: BTreeMap<String, String>,
+}
+
+/// What a unit's environment templates are filled in with.
+pub struct UnitPlace<'a> {
+    pub unit: &'a str,
+    pub workspace: &'a Path,
+    /// A variable of the environment `ns` was started with; `None` when it is unset.
+    pub outer: &'a dyn Fn(&str) -> Option<String>,
+}
+
+/// `[run.env]` of the repository at `root`, empty when it is missing. A value that is not a table
+/// of strings is an error. Its placeholders are checked when it is filled in.
+pub fn unit_env_read(root: &Path) -> Result<UnitEnv> {
+    let document = document_read(root)?;
+    let Some(item) = document.get("run").and_then(|r| r.get("env")) else {
+        return Ok(UnitEnv::default());
+    };
+    let file = file_find(root);
+    let table = item
+        .as_table_like()
+        .with_context(|| format!("`run.env` in {} is not a table", file.display()))?;
+    let templates = table
+        .iter()
+        .map(|(name, value)| {
+            value
+                .as_str()
+                .map(|v| (name.to_string(), v.to_string()))
+                .with_context(|| format!("`run.env.{name}` in {} is not a string", file.display()))
+        })
+        .collect::<Result<_>>()?;
+    Ok(UnitEnv { templates })
+}
+
+impl UnitEnv {
+    /// Each variable with its placeholders filled in from `at`. A placeholder that is not one of
+    /// the three is an error naming the variable.
+    pub fn expand(&self, at: &UnitPlace) -> Result<BTreeMap<String, String>> {
+        self.templates
+            .iter()
+            .map(|(name, template)| {
+                template_fill(template, at)
+                    .map(|value| (name.clone(), value))
+                    .map_err(|unknown| anyhow::anyhow!(unknown_say(name, &unknown)))
+            })
+            .collect()
+    }
+
+    /// One line for each variable whose value names an unknown placeholder.
+    pub fn problems(&self) -> Vec<String> {
+        let at = UnitPlace {
+            unit: "",
+            workspace: Path::new(""),
+            outer: &|_| None,
+        };
+        self.templates
+            .iter()
+            .filter_map(|(name, template)| {
+                template_fill(template, &at)
+                    .err()
+                    .map(|unknown| unknown_say(name, &unknown))
+            })
+            .collect()
+    }
+}
+
+fn unknown_say(name: &str, unknown: &str) -> String {
+    format!(
+        "`run.env.{name}` names `{{{unknown}}}`, which is not `{{unit}}`, `{{workspace}}` or \
+         `{{env:NAME}}`"
+    )
+}
+
+/// `template` with each `{...}` filled in from `at`, or the first placeholder it does not know.
+/// A `{` with no `}` after it is kept as it is.
+fn template_fill(template: &str, at: &UnitPlace) -> std::result::Result<String, String> {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        let Some(close) = rest[open..].find('}').map(|c| open + c) else {
+            break;
+        };
+        out.push_str(&rest[..open]);
+        let name = &rest[open + 1..close];
+        match name {
+            "unit" => out.push_str(at.unit),
+            "workspace" => out.push_str(&at.workspace.to_string_lossy()),
+            _ => match name.strip_prefix("env:").filter(|n| !n.is_empty()) {
+                Some(var) => out.push_str(&(at.outer)(var).unwrap_or_default()),
+                None => return Err(name.to_string()),
+            },
+        }
+        rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
 /// How long `ship` waits for the change request's checks, when the person gives no number.
 const CI_TIMEOUT_SECONDS_DEFAULT: u64 = 1800;
 
@@ -620,6 +723,105 @@ pub fn pin_write(root: &Path, pin: &Pin) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn env_file(text: &str) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join(".nightshift")).unwrap();
+        std::fs::write(file_find(tmp.path()), text).unwrap();
+        tmp
+    }
+
+    fn outer(name: &str) -> Option<String> {
+        (name == "OUTER").then(|| "/opt/bin:/usr/bin".to_string())
+    }
+
+    #[test]
+    fn a_unit_env_fills_in_the_unit_its_workspace_and_ns_own_environment() {
+        let tmp = env_file(
+            "[run.env]\nSCCACHE_BASEDIRS = \"{workspace}\"\nIOF_UNIT = \"u-{unit}\"\n\
+             PATH = \"/opt/jdk/bin:{env:OUTER}\"\nGONE = \"[{env:UNSET}]\"\nOPEN = \"a{b\"\n",
+        );
+        let env = unit_env_read(tmp.path())
+            .unwrap()
+            .expand(&UnitPlace {
+                unit: "12",
+                workspace: Path::new("/w/repo.workspaces/12"),
+                outer: &outer,
+            })
+            .unwrap();
+        assert_eq!(
+            env,
+            BTreeMap::from([
+                ("GONE".to_string(), "[]".to_string()),
+                ("IOF_UNIT".to_string(), "u-12".to_string()),
+                ("OPEN".to_string(), "a{b".to_string()),
+                (
+                    "PATH".to_string(),
+                    "/opt/jdk/bin:/opt/bin:/usr/bin".to_string()
+                ),
+                (
+                    "SCCACHE_BASEDIRS".to_string(),
+                    "/w/repo.workspaces/12".to_string()
+                ),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_unit_env_written_inline_under_run_is_read_too() {
+        let tmp = env_file("[run]\nenv = { A = \"{unit}\" }\n");
+        let env = unit_env_read(tmp.path())
+            .unwrap()
+            .expand(&UnitPlace {
+                unit: "3",
+                workspace: Path::new("/w"),
+                outer: &outer,
+            })
+            .unwrap();
+        assert_eq!(env, BTreeMap::from([("A".to_string(), "3".to_string())]));
+    }
+
+    #[test]
+    fn no_unit_env_is_an_empty_one() {
+        let tmp = env_file("[run]\nmax_attempts = 2\n");
+        assert_eq!(unit_env_read(tmp.path()).unwrap(), UnitEnv::default());
+    }
+
+    #[test]
+    fn an_unknown_placeholder_is_a_problem_and_an_error_naming_the_variable() {
+        let tmp = env_file("[run.env]\nA = \"{unit}\"\nB = \"x{wokspace}\"\nC = \"{env:}\"\n");
+        let env = unit_env_read(tmp.path()).unwrap();
+        assert_eq!(
+            env.problems(),
+            [
+                "`run.env.B` names `{wokspace}`, which is not `{unit}`, `{workspace}` or `{env:NAME}`",
+                "`run.env.C` names `{env:}`, which is not `{unit}`, `{workspace}` or `{env:NAME}`",
+            ]
+        );
+        let error = env
+            .expand(&UnitPlace {
+                unit: "3",
+                workspace: Path::new("/w"),
+                outer: &outer,
+            })
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "`run.env.B` names `{wokspace}`, which is not `{unit}`, `{workspace}` or `{env:NAME}`"
+        );
+    }
+
+    #[test]
+    fn a_unit_env_that_is_not_a_table_of_strings_is_an_error() {
+        for (text, says) in [
+            ("[run]\nenv = 3\n", "`run.env` in"),
+            ("[run.env]\nA = 3\n", "`run.env.A` in"),
+        ] {
+            let tmp = env_file(text);
+            let error = format!("{:#}", unit_env_read(tmp.path()).unwrap_err());
+            assert!(error.contains(says), "{text}: {error}");
+        }
+    }
 
     fn pin(version: &str) -> Pin {
         Pin {

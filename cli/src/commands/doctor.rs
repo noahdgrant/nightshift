@@ -60,6 +60,7 @@ pub fn run(_args: Args) -> Result<()> {
         notify(),
         tools(&root),
         settings_complete(&root),
+        unit_env(&root),
     ];
     let ok = results.iter().all(|c| c.ok);
     let list: Vec<_> = results
@@ -99,6 +100,22 @@ fn settings_complete(root: &Path) -> Check {
             problems.join("; ")
         ),
     )
+}
+
+/// Each value of `[run.env]` must name only the placeholders `ns` fills in.
+fn unit_env(root: &Path) -> Check {
+    let problems = match manifest::unit_env_read(root) {
+        Ok(env) => env.problems(),
+        Err(e) => return fail("env", format!("{e:#}")),
+    };
+    if problems.is_empty() {
+        pass(
+            "env",
+            "every value of `run.env` names only known placeholders",
+        )
+    } else {
+        fail("env", problems.join("; "))
+    }
 }
 
 /// With `[notify]` set, the program its command starts must exist.

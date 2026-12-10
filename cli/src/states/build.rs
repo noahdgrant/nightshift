@@ -72,6 +72,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             resume: None,
             needs: crate::harness::Needs::Anything,
             keeps_workspace: false,
+            env: Default::default(),
             events: None,
         },
     )?;
@@ -129,6 +130,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             ctx.os.as_ref(),
             &root,
             &dir,
+            &ctx.unit_env()?,
             false,
             ctx.checks_timeout,
         )?;
@@ -282,6 +284,7 @@ fn resume(
             resume: Some(session),
             needs: crate::harness::Needs::Anything,
             keeps_workspace: false,
+            env: Default::default(),
             events: None,
         },
     );

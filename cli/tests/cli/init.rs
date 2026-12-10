@@ -71,7 +71,7 @@ fn init_writes_every_setting_with_its_default_and_comment() {
     init_in(&repo);
     let text = manifest(&repo);
     assert!(
-        text.contains("[run]\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 3\n"),
+        text.contains("[run]\n# Variables each unit's sessions and checks get in its workspace, read from the main checkout: a table of strings that may name {unit}, {workspace} and {env:NAME}, NAME's value in ns's own environment.\n# env = { SCCACHE_BASEDIRS = \"{workspace}\" }  # unset: they get only ns's own environment\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 3\n"),
         "{text}"
     );
     assert!(

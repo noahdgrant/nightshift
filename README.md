@@ -109,6 +109,8 @@ To move a repository to a newer `ns`, install it, then run `ns pin set <version>
 harness = ["claude"]
 
 [run]
+# Variables each unit's sessions and checks get in its workspace, read from the main checkout: a table of strings that may name {unit}, {workspace} and {env:NAME}, NAME's value in ns's own environment.
+# env = { SCCACHE_BASEDIRS = "{workspace}" }  # unset: they get only ns's own environment
 # Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.
 max_attempts = 3
 # Days a session's transcript is kept: a whole number; 0 keeps them for ever.

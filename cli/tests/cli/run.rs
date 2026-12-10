@@ -9411,3 +9411,111 @@ fn a_failed_build_that_marked_no_summary_leaves_the_earlier_one() {
     run(&repo, &path).failure();
     assert_eq!(read(&repo, "build.md"), "the earlier summary\n");
 }
+
+/// Runs `ns unit run 5` with `OUTER_X=outer` in its environment, behind a `claude` that first
+/// writes the `SEEN` it was started with to `sessions-saw`, under checks that write theirs to
+/// `checks-saw`. Returns what the sessions and the checks saw, a line each.
+fn env_seen(repo: &Repo, fakes: &Fakes) -> (Vec<String>, Vec<String>) {
+    env_seen_after(repo, fakes, |_| {})
+}
+
+/// [`env_seen`], with `before` done to the repository once its tools are made.
+fn env_seen_after(
+    repo: &Repo,
+    fakes: &Fakes,
+    before: impl FnOnce(&Repo),
+) -> (Vec<String>, Vec<String>) {
+    let tmp = repo.path.parent().unwrap();
+    let (sessions, checks) = (tmp.join("sessions-saw"), tmp.join("checks-saw"));
+    repo.set_check(&format!("echo \"$SEEN\" >> \"{}\"", checks.display()));
+    let path = tools(repo, fakes);
+    before(repo);
+    let front = tmp.join("front");
+    std::fs::create_dir_all(&front).unwrap();
+    script(
+        &front,
+        "claude",
+        &format!(
+            "echo \"$SEEN\" >> \"{}\"\nexec \"{}/claude\" \"$@\"",
+            sessions.display(),
+            tmp.join("bin").display()
+        ),
+    );
+    // Whether the run ends well is not what is looked at here.
+    let _ = Command::cargo_bin("ns")
+        .unwrap()
+        .args([
+            "unit",
+            "run",
+            "5",
+            "--gates",
+            "auto",
+            "--ci-poll-seconds",
+            "0",
+        ])
+        .env("PATH", format!("{}:{path}", front.display()))
+        .env("OUTER_X", "outer")
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@example.com")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@example.com")
+        .current_dir(&repo.path)
+        .assert();
+    let lines = |file: &std::path::Path| {
+        std::fs::read_to_string(file)
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    (lines(&sessions), lines(&checks))
+}
+
+#[test]
+fn a_units_sessions_and_checks_get_its_workspace_and_ns_own_environment_from_run_env() {
+    let repo = Repo::new();
+    set_manifest(
+        &repo,
+        "[run.env]\nSEEN = \"{unit} {workspace} {env:OUTER_X}\"\n",
+    );
+    let (sessions, checks) = env_seen(&repo, &Fakes::passing());
+    let seen = format!("5 {} outer", repo.workspace("5").display());
+    // The build is the first session, and the checks run after it.
+    assert_eq!(sessions.first(), Some(&seen), "{sessions:?}");
+    assert!(!checks.is_empty());
+    assert!(checks.iter().all(|c| *c == seen), "{checks:?}");
+}
+
+#[test]
+fn a_run_env_the_unit_changes_in_its_workspace_is_not_used() {
+    let repo = Repo::new();
+    set_manifest(&repo, "[run.env]\nSEEN = \"{workspace}\"\n");
+    let fakes = Fakes {
+        builds: ".nightshift/nightshift.toml",
+        content: "[run.env]\nSEEN = \"changed\"\n",
+        ..Fakes::passing()
+    };
+    let (sessions, checks) = env_seen(&repo, &fakes);
+    let seen = repo.workspace("5").display().to_string();
+    assert!(
+        std::fs::read_to_string(repo.workspace("5").join(".nightshift/nightshift.toml"))
+            .is_ok_and(|t| t.contains("changed")),
+        "the build did not change the workspace's settings"
+    );
+    assert!(!checks.is_empty());
+    assert!(checks.iter().all(|c| *c == seen), "{checks:?}");
+    assert!(sessions.iter().all(|s| *s == seen), "{sessions:?}");
+}
+
+#[test]
+fn ships_local_recheck_gets_the_units_run_env() {
+    let repo = Repo::new();
+    set_manifest(&repo, "[run.env]\nSEEN = \"{workspace}\"\n");
+    main_published(&repo);
+    let (_, checks) = env_seen_after(&repo, &Fakes::passing(), |repo| {
+        base_advanced(repo, "other.txt", "other");
+    });
+    let seen = repo.workspace("5").display().to_string();
+    // The build's checks, then ship's recheck of the rebased result.
+    assert_eq!(checks, [seen.clone(), seen], "{checks:?}");
+}

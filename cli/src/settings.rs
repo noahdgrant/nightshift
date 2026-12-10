@@ -82,6 +82,7 @@ const fn unset(
 /// no default come first, because they are written just under the table's header.
 pub const SETTINGS: &[Setting] = &[
     set("", "harness", "[\"claude\"]", "The harnesses that run the sessions: a list of harness names; only \"claude\" is supported."),
+    unset("run", "env", "{ SCCACHE_BASEDIRS = \"{workspace}\" }", "they get only ns's own environment", "Variables each unit's sessions and checks get in its workspace, read from the main checkout: a table of strings that may name {unit}, {workspace} and {env:NAME}, NAME's value in ns's own environment."),
     set("run", "max_attempts", "3", "Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it."),
     set("run", "transcript_days", "7", "Days a session's transcript is kept: a whole number; 0 keeps them for ever."),
     set("review", "sessions", "3", "Review sessions that share the six review areas: 1, 3 or 6."),
@@ -296,7 +297,10 @@ fn complete_retiring(document: &mut DocumentMut, retired: &[Retired]) -> Complet
         let mut under_header = String::new();
         for setting in SETTINGS.iter().filter(|s| s.table == name) {
             if table.contains_key(setting.key) {
-                if let Some(key) = table.key_mut(setting.key) {
+                // A key written as a table of its own, like `[run.env]`, has its name in that
+                // table's header, where a comment would break it.
+                let own_table = table.get(setting.key).is_some_and(Item::is_table);
+                if let Some(key) = table.key_mut(setting.key).filter(|_| !own_table) {
                     give_comment(key, setting.comment);
                 }
                 continue;
@@ -463,7 +467,7 @@ mod tests {
     fn an_empty_file_gets_every_key_with_its_default_and_comment_grouped_by_table() {
         let text = reference();
         assert!(text.contains(
-            "\n\n[run]\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 3\n# Days a session's transcript is kept: a whole number; 0 keeps them for ever.\ntranscript_days = 7\n\n[review]\n"
+            "\n\n[run]\n# Variables each unit's sessions and checks get in its workspace, read from the main checkout: a table of strings that may name {unit}, {workspace} and {env:NAME}, NAME's value in ns's own environment.\n# env = { SCCACHE_BASEDIRS = \"{workspace}\" }  # unset: they get only ns's own environment\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 3\n# Days a session's transcript is kept: a whole number; 0 keeps them for ever.\ntranscript_days = 7\n\n[review]\n"
         ), "{text}");
         assert!(
             text.contains("\n[merge]\n# Whether ship serializes merges, one unit at a time under a lock; a conflicting change request is rebased either way: true or false.\nqueue = true\n"),
@@ -526,12 +530,26 @@ mod tests {
             "version = \"1\"\n# mine\n[run]\ntranscript_days = 7 # same as the default, kept\nmax_attempts = 9 # why\n\n[queue]\nx = 1\n",
         );
         assert!(
-            text.starts_with("version = \"1\"\n# The harnesses that run the sessions: a list of harness names; only \"claude\" is supported.\nharness = [\"claude\"]\n# mine\n[run]\n# Days a session's transcript is kept: a whole number; 0 keeps them for ever.\ntranscript_days = 7 # same as the default, kept\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 9 # why\n\n[queue]\nx = 1\n\n[review]\n"),
+            text.starts_with("version = \"1\"\n# The harnesses that run the sessions: a list of harness names; only \"claude\" is supported.\nharness = [\"claude\"]\n# mine\n[run]\n# Variables each unit's sessions and checks get in its workspace, read from the main checkout: a table of strings that may name {unit}, {workspace} and {env:NAME}, NAME's value in ns's own environment.\n# env = { SCCACHE_BASEDIRS = \"{workspace}\" }  # unset: they get only ns's own environment\n# Days a session's transcript is kept: a whole number; 0 keeps them for ever.\ntranscript_days = 7 # same as the default, kept\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 9 # why\n\n[queue]\nx = 1\n\n[review]\n"),
             "{text}"
         );
         assert!(!done.added.contains(&"run.max_attempts".to_string()));
         assert!(done.added.contains(&"review.sessions".to_string()));
         assert_eq!(done.removed, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_run_env_table_is_kept_as_written_and_is_not_missing_or_stale() {
+        let written = "[run]\nmax_attempts = 2\n\n[run.env]\nA = \"{workspace}\"\n";
+        let (done, text) = completed(written);
+        assert!(
+            text.contains("\n[run.env]\nA = \"{workspace}\"\n"),
+            "{text}"
+        );
+        assert!(!text.contains("# env = "), "{text}");
+        assert!(!done.added.contains(&"run.env".to_string()));
+        assert_eq!(done.removed, Vec::<String>::new());
+        assert_eq!(audit(&text.parse().unwrap()), Completed::default());
     }
 
     #[test]
@@ -560,7 +578,7 @@ mod tests {
             completed("[run]\nold = 1\n# on attempts\nold_too = 2\n# kept\nmax_attempts = 2\n");
         assert_eq!(done.removed, ["run.old", "run.old_too"]);
         assert!(
-            text.contains("[run]\n# on attempts\n# kept\nmax_attempts = 2\n"),
+            text.contains("[run]\n# Variables each unit's sessions and checks get in its workspace, read from the main checkout: a table of strings that may name {unit}, {workspace} and {env:NAME}, NAME's value in ns's own environment.\n# env = { SCCACHE_BASEDIRS = \"{workspace}\" }  # unset: they get only ns's own environment\n# on attempts\n# kept\nmax_attempts = 2\n"),
             "{text}"
         );
     }
@@ -812,7 +830,7 @@ mod tests {
         let (done, text) =
             completed("[run]\nmax_attempts = 2\n[review]\n# my note on rounds\nmax_rounds = 9\n");
         assert!(
-            text.contains("\n[run]\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 2\n"),
+            text.contains("\n[run]\n# Variables each unit's sessions and checks get in its workspace, read from the main checkout: a table of strings that may name {unit}, {workspace} and {env:NAME}, NAME's value in ns's own environment.\n# env = { SCCACHE_BASEDIRS = \"{workspace}\" }  # unset: they get only ns's own environment\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 2\n"),
             "{text}"
         );
         assert!(

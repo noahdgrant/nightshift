@@ -456,6 +456,7 @@ fn verify_measure(
                         resume: None,
                         needs: crate::harness::Needs::Anything,
                         keeps_workspace: false,
+                        env: Default::default(),
                         events: None,
                     });
                     // `tmp` is deleted here, whatever the reply was.
@@ -519,6 +520,7 @@ fn review_measure(
                         resume: None,
                         needs: crate::harness::Needs::Anything,
                         keeps_workspace: false,
+                        env: Default::default(),
                         events: None,
                     });
                     match reply {

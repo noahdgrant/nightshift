@@ -501,6 +501,31 @@ fn start_prints_the_workspace_the_rules_and_then_the_prompt() {
 }
 
 #[test]
+fn start_prints_the_run_env_of_the_unit_for_the_session_to_export() {
+    let repo = Repo::new();
+    manifest_set(
+        &repo,
+        "[run.env]\nSEEN = \"{unit} {workspace}\"\nQUOTED = \"it's\"\n",
+    );
+    let path = tools(&repo, &Fakes::passing());
+    let id = offer_left(&repo, &path, "5");
+    let out = ns_out(&repo, &path, &["session", "start", &id]);
+    assert!(out.status.success());
+    let brief = String::from_utf8(out.stdout).unwrap();
+    let workspace = repo.workspace("5").display().to_string();
+    let section = format!(
+        "- Push nothing, and change no branch.\n\n\
+         ## Environment\n\n\
+         Run every command of this session with these variables set, as `ns` sets them on a \
+         unit's sessions: export them in each shell before anything else.\n\n    \
+         export QUOTED='it'\\''s'\n    \
+         export SEEN='5 {workspace}'\n\n\
+         ## How to finish\n"
+    );
+    assert!(brief.contains(&section), "{brief}");
+}
+
+#[test]
 fn a_claim_or_an_end_that_cannot_be_made_fails_and_changes_nothing() {
     let repo = Repo::new();
     let path = tools(&repo, &Fakes::passing());

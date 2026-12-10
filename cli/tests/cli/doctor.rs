@@ -278,7 +278,8 @@ fn a_complete_setup_passes_every_check() {
             "runner",
             "notify",
             "tools",
-            "settings"
+            "settings",
+            "env"
         ]
     );
     assert_eq!(check(&report, "runner")["detail"], "not installed");
@@ -308,6 +309,20 @@ fn a_settings_file_missing_a_key_or_holding_one_no_longer_read_fails_the_setting
         &setup,
         "settings",
         "missing: run.max_attempts; no longer read: ship.old_knob; run `ns repository sync`, then commit .nightshift/nightshift.toml",
+    );
+}
+
+#[test]
+fn a_run_env_value_naming_an_unknown_placeholder_fails_the_env_check() {
+    let setup = Setup::new();
+    let file = setup.repo.path.join(".nightshift/nightshift.toml");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str("\n[run.env]\nSCCACHE_BASEDIRS = \"{workspace}\"\nIOF_UNIT = \"{units}\"\n");
+    std::fs::write(&file, text).unwrap();
+    only_fails(
+        &setup,
+        "env",
+        "`run.env.IOF_UNIT` names `{units}`, which is not `{unit}`, `{workspace}` or `{env:NAME}`",
     );
 }
 

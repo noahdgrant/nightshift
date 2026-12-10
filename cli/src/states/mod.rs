@@ -23,6 +23,7 @@ pub fn rounds_so_far(dir: &std::path::Path, unit: &str, kind: &str) -> usize {
     rounds::Rounds::new(dir, unit, kind).so_far()
 }
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -95,6 +96,20 @@ impl Context {
     pub(crate) fn model_find(&self, place: Place) -> Result<Option<String>> {
         let root = self.vcs.root_find(&self.from)?;
         manifest::model_read(&root, place, self.model.as_deref())
+    }
+
+    /// The variables the unit's sessions and checks get in its workspace: `[run.env]` of the main
+    /// checkout, never of the workspace, so a unit cannot change its own. Empty before `setup`.
+    pub(crate) fn unit_env(&self) -> Result<BTreeMap<String, String>> {
+        let Some(workspace) = &self.workspace else {
+            return Ok(BTreeMap::new());
+        };
+        let root = self.vcs.root_find(&self.from)?;
+        manifest::unit_env_read(&root)?.expand(&manifest::UnitPlace {
+            unit: &self.unit.to_string(),
+            workspace: &workspace.path,
+            outer: &|name| std::env::var(name).ok(),
+        })
     }
 }
 
@@ -263,11 +278,20 @@ pub(crate) fn sessions_run(
             eprintln!("ns: cannot log an event: {e:#}");
         }
     });
+    let in_workspace = |task: &Task| ctx.workspace.as_ref().is_some_and(|w| w.path == task.dir);
+    let env = if tasks.iter().any(in_workspace) {
+        ctx.unit_env()?
+    } else {
+        BTreeMap::new()
+    };
     let tasks: Vec<Task> = tasks
         .iter()
         .enumerate()
         .map(|(i, task)| {
             let mut task = task.clone();
+            if in_workspace(&task) {
+                task.env.extend(env.clone());
+            }
             task.events = Some(Events {
                 unit: unit.clone(),
                 state: state.to_string(),
@@ -448,8 +472,12 @@ mod tests {
         }
     }
 
-    /// A harness that hits a usage limit resetting at 13:00 once, then passes.
-    struct Limited(Rc<Cell<u32>>, Rc<RefCell<Vec<usize>>>);
+    /// The directory of a task a harness was called with, and the `SEEN` it was given.
+    type Seen = Rc<RefCell<Vec<(PathBuf, Option<String>)>>>;
+
+    /// A harness that hits a usage limit resetting at 13:00 once, then passes. It records what
+    /// each call was given in its [`Seen`].
+    struct Limited(Rc<Cell<u32>>, Rc<RefCell<Vec<usize>>>, Seen);
 
     impl Harness for Limited {
         fn version_get(&self) -> Result<String> {
@@ -493,6 +521,9 @@ mod tests {
         }
         fn task_run(&self, task: &Task) -> Result<Reply> {
             self.0.set(self.0.get() + 1);
+            self.2
+                .borrow_mut()
+                .push((task.dir.clone(), task.env.get("SEEN").cloned()));
             let ev = task.events.as_ref().expect("a state's session has events");
             (ev.emit)(
                 serde_json::json!({"unit": ev.unit, "session": "start", "state": ev.state, "n": ev.first}),
@@ -559,7 +590,7 @@ mod tests {
         kept.keep("7", State::Build, b"{}", None).unwrap();
         kept.keep("7", State::Build, b"{}", None).unwrap();
         let ctx = Context {
-            harness: Box::new(Limited(calls.clone(), logged.clone())),
+            harness: Box::new(Limited(calls.clone(), logged.clone(), Rc::default())),
             os: Box::new(Clock(slept.clone())),
             harness_timeout: Duration::from_secs(1),
             checks_timeout: Duration::from_secs(1),
@@ -574,6 +605,7 @@ mod tests {
             resume: None,
             needs: crate::harness::Needs::Anything,
             keeps_workspace: false,
+            env: Default::default(),
             events: None,
         };
         let reply = session_run(&ctx, State::Build, &task).unwrap();
@@ -603,7 +635,7 @@ mod tests {
         let slept = Rc::new(RefCell::new(Vec::new()));
         let calls = Rc::new(Cell::new(0));
         let ctx = Context {
-            harness: Box::new(Limited(calls.clone(), Rc::new(RefCell::new(Vec::new())))),
+            harness: Box::new(Limited(calls.clone(), Rc::default(), Rc::default())),
             os: Box::new(Clock(slept.clone())),
             ..Context::new(crate::vcs::get(), repo.path().to_path_buf(), 7)
         };
@@ -616,6 +648,7 @@ mod tests {
             resume: None,
             needs: crate::harness::Needs::Anything,
             keeps_workspace: false,
+            env: Default::default(),
             events: None,
         };
         let results =
@@ -640,5 +673,61 @@ mod tests {
         let kept = Transcripts::open(ctx.vcs.as_ref(), repo.path()).unwrap();
         let numbers: Vec<_> = kept.sessions("7").unwrap().iter().map(|s| s.n).collect();
         assert_eq!(numbers, [1, 2, 3]);
+    }
+    #[test]
+    fn only_the_sessions_in_the_units_workspace_get_its_run_env() {
+        let repo = tempfile::tempdir().unwrap();
+        let out = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        std::fs::create_dir_all(repo.path().join(".nightshift")).unwrap();
+        std::fs::write(
+            repo.path().join(".nightshift/nightshift.toml"),
+            "[run.env]\nSEEN = \"{unit} {workspace}\"\n",
+        )
+        .unwrap();
+        let workspace = repo.path().join("w");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let ctx = Context {
+            harness: Box::new(Limited(Rc::default(), Rc::default(), seen.clone())),
+            os: Box::new(Clock(Rc::default())),
+            workspace: Some(Workspace {
+                path: workspace.clone(),
+                branch: "ns/7".into(),
+            }),
+            ..Context::new(crate::vcs::get(), repo.path().to_path_buf(), 7)
+        };
+        let task = |dir: &std::path::Path| Task {
+            dir: dir.to_path_buf(),
+            prompt: String::new(),
+            write: false,
+            model: None,
+            timeout: Duration::from_secs(1),
+            resume: None,
+            needs: crate::harness::Needs::Anything,
+            keeps_workspace: false,
+            env: Default::default(),
+            events: None,
+        };
+        sessions_run(
+            &ctx,
+            State::Retrospective,
+            &[task(&workspace), task(repo.path())],
+        )
+        .unwrap();
+        let in_workspace = Some(format!("7 {}", workspace.display()));
+        // The first call hits the usage limit and is made again once it resets.
+        assert_eq!(
+            *seen.borrow(),
+            [
+                (workspace.clone(), in_workspace.clone()),
+                (workspace.clone(), in_workspace),
+                (repo.path().to_path_buf(), None),
+            ]
+        );
     }
 }

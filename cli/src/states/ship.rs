@@ -364,6 +364,7 @@ fn refresh(ctx: &Context, root: &Path, dir: &Path, id: &str, tip: &str) -> Resul
         ctx.os.as_ref(),
         root,
         dir,
+        &ctx.unit_env()?,
         false,
         ctx.checks_timeout,
     )?;

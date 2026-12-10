@@ -3,6 +3,7 @@
 //! directory. It is open when made, claimed by `ns session start`, and ended by `ns session end`
 //! with the session's reply; the run that made it reads the reply and removes the file.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -107,6 +108,9 @@ pub struct Offer {
     pub model: Option<String>,
     /// What the session is told to do.
     pub prompt: String,
+    /// The variables the session is told to run its commands with, as `ns` would set them on a
+    /// session it started.
+    pub env: BTreeMap<String, String>,
     pub status: Status,
     /// The session's final reply, once it ended.
     pub reply: Option<String>,
@@ -166,6 +170,7 @@ impl Offer {
             "keeps_workspace": self.keeps_workspace,
             "model": self.model,
             "prompt": self.prompt,
+            "env": self.env,
             "status": self.status.name(),
             "why": match &self.status {
                 Status::Failed(why) => Some(why.as_str()),
@@ -196,6 +201,15 @@ impl Offer {
             keeps_workspace: v["keeps_workspace"].as_bool()?,
             model: v["model"].as_str().map(String::from),
             prompt: v["prompt"].as_str()?.to_string(),
+            // An offer an older `ns` made has none.
+            env: match v.get("env") {
+                None => BTreeMap::new(),
+                Some(env) => env
+                    .as_object()?
+                    .iter()
+                    .map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+                    .collect::<Option<_>>()?,
+            },
             status: match v["status"].as_str()? {
                 "open" => Status::Open,
                 "claimed" => Status::Claimed,
@@ -534,6 +548,7 @@ mod tests {
             keeps_workspace: false,
             model: Some("opus".into()),
             prompt: "Build it.".into(),
+            env: [("A".to_string(), "it's".to_string())].into(),
             status: Status::Open,
             reply: None,
             ran_on: None,
@@ -557,6 +572,44 @@ mod tests {
         offers.make(&offer(5, "build", 1)).unwrap();
         assert_eq!(offers.get("5-build-1").unwrap(), Some(offer(5, "build", 1)));
         assert_eq!(offers.get("5-build-2").unwrap(), None);
+    }
+
+    /// Writes `offer`'s file as an `ns` would, with its `env` field replaced by `env`, or left
+    /// out when `env` is `None`.
+    fn offer_file_write(offers: &Offers, offer: &Offer, env: Option<Value>) {
+        let mut json = offer.to_json();
+        let fields = json.as_object_mut().unwrap();
+        match env {
+            Some(env) => fields.insert("env".into(), env),
+            None => fields.remove("env"),
+        };
+        std::fs::create_dir_all(&offers.dir).unwrap();
+        std::fs::write(offers.path(&offer.id), json.to_string()).unwrap();
+    }
+
+    #[test]
+    fn an_offer_without_env_reads_as_having_none() {
+        let (_tmp, offers) = store();
+        let older = Offer {
+            env: BTreeMap::new(),
+            ..offer(5, "build", 1)
+        };
+        offer_file_write(&offers, &older, None);
+        assert_eq!(offers.get("5-build-1").unwrap(), Some(older));
+    }
+
+    #[test]
+    fn an_offer_whose_env_is_not_strings_reads_as_none() {
+        let (_tmp, offers) = store();
+        for env in [json!({"A": 1}), json!(["A"]), json!(null)] {
+            offer_file_write(&offers, &offer(5, "build", 1), Some(env.clone()));
+            let read = offers.get("5-build-1").unwrap_err();
+            assert!(
+                format!("{read:#}").ends_with("5-build-1.json is not an offer"),
+                "{env}: {read:#}"
+            );
+            assert_eq!(offers.list().unwrap(), Vec::new(), "{env}");
+        }
     }
 
     #[test]

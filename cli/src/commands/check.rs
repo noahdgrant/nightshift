@@ -32,6 +32,7 @@ pub fn run(args: Args) -> Result<()> {
         os::get().as_ref(),
         &root,
         &here,
+        &Default::default(),
         true,
         Duration::from_secs(args.timeout_seconds),
     )?
