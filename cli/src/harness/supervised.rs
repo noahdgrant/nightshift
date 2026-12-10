@@ -221,6 +221,7 @@ impl Supervised {
             keeps_workspace: !task.write || task.keeps_workspace,
             model: task.model.clone(),
             prompt: task.prompt.clone(),
+            env: task.env.clone(),
             status: Status::Open,
             reply: None,
             ran_on: None,
@@ -558,6 +559,7 @@ mod tests {
             }),
             needs: Needs::Verdict,
             keeps_workspace: false,
+            env: Default::default(),
         };
         Run {
             harness: Supervised::new(
@@ -681,6 +683,21 @@ mod tests {
         run.task.keeps_workspace = false;
         run.session().unwrap();
         assert_eq!(kept.get(), Some(true));
+    }
+
+    #[test]
+    fn an_offer_carries_the_variables_of_its_task() {
+        let env = Rc::new(RefCell::new(None));
+        let seen = env.clone();
+        let look: Step =
+            Box::new(move |o| *seen.borrow_mut() = Some(o.get(ID).unwrap().unwrap().env));
+        let mut run = run(Duration::from_secs(60), vec![look, claim(), end()]);
+        run.task.env = [("SCCACHE_BASEDIRS".to_string(), "/w/5".to_string())].into();
+        run.session().unwrap();
+        assert_eq!(
+            *env.borrow(),
+            Some([("SCCACHE_BASEDIRS".to_string(), "/w/5".to_string())].into())
+        );
     }
 
     #[test]

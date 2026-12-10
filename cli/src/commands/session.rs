@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::Read;
 
 use std::time::{Duration, SystemTime};
@@ -34,7 +35,8 @@ pub struct ShowArgs {
 #[derive(ClapArgs)]
 #[command(after_help = "\
 Prints, as text, the workspace to work in, whether the session may change files, the rules of the
-session, how to finish it and a token new to this claim, then the state's prompt. Run it in the
+session, the variables it must export (the [run.env] of the unit, when there are any), how to
+finish it and a token new to this claim, then the state's prompt. Run it in the
 session that does the work, so its transcript holds the token. Exits 0 once claimed, and 1, changing
 nothing, when the offer is already claimed, has ended or does not exist.
 
@@ -233,6 +235,7 @@ fn brief(offer: &Offer) -> String {
          - Work only in {workspace}.\n\
          - Run no `ns` command but the `ns session end` or `ns session stop` below.\n\
          - Push nothing, and change no branch.\n\n\
+         {env}\
          ## How to finish\n\n\
          Write your final reply to a file and run, from {workspace}:\n\n    \
          ns session end {id} --model <the model you ran on> < <that file>\n\n\
@@ -245,7 +248,27 @@ fn brief(offer: &Offer) -> String {
          ## Your prompt\n\n\
          {prompt}\n",
         id = offer.id,
+        env = env_section(&offer.env),
         token = offer.token.as_deref().unwrap_or_default(),
         prompt = offer.prompt,
+    )
+}
+
+/// The variables a session must run its commands with, as lines it can paste into a shell. A
+/// supervisor starts the session, so `ns` cannot set them on its process. Empty when there are
+/// none.
+fn env_section(env: &BTreeMap<String, String>) -> String {
+    if env.is_empty() {
+        return String::new();
+    }
+    let exports: String = env
+        .iter()
+        .map(|(name, value)| format!("    export {name}='{}'\n", value.replace('\'', "'\\''")))
+        .collect();
+    format!(
+        "## Environment\n\n\
+         Run every command of this session with these variables set, as `ns` sets them on a \
+         unit's sessions: export them in each shell before anything else.\n\n\
+         {exports}\n"
     )
 }

@@ -142,6 +142,7 @@ impl Claude {
     /// and when it ends, however it ends.
     fn session_run(&self, task: &Task, n: usize) -> Result<Reply> {
         let mut cmd = self.command()?;
+        cmd.envs(&task.env);
         // The stream carries the tool calls and results; `--verbose` is what `claude` requires of
         // `stream-json` in a headless session.
         cmd.args(["-p", "--output-format", "stream-json", "--verbose"])
@@ -580,6 +581,7 @@ mod tests {
             resume: None,
             needs: crate::harness::Needs::Anything,
             keeps_workspace: false,
+            env: Default::default(),
             events: None,
         }
     }
@@ -613,6 +615,20 @@ mod tests {
             .task_run(&task(tmp.path(), false))
             .unwrap();
         assert_eq!(reply.text.trim(), "[1]");
+    }
+
+    #[test]
+    fn a_session_gets_the_variables_of_its_task() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("claude");
+        crate::testutil::program_write(&path, "#!/bin/sh\ncat >/dev/null\necho \"[$UNIT_DIR]\"\n");
+        let reply = Claude::with_program(path, crate::os::get())
+            .task_run(&Task {
+                env: [("UNIT_DIR".to_string(), "/w/7".to_string())].into(),
+                ..task(tmp.path(), false)
+            })
+            .unwrap();
+        assert_eq!(reply.text.trim(), "[/w/7]");
     }
 
     /// A stand-in for `claude` that prints the `PATH` it was started with.

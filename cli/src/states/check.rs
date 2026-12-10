@@ -188,6 +188,7 @@ fn task_of(
         resume,
         needs,
         keeps_workspace: true,
+        env: Default::default(),
         events: None,
     })
 }

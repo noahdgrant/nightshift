@@ -236,6 +236,7 @@ fn check(
                 resume: None,
                 needs: Needs::Anything,
                 keeps_workspace: true,
+                env: Default::default(),
                 events: None,
             },
         );

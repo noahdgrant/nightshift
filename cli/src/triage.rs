@@ -155,6 +155,7 @@ pub fn run(
             resume: None,
             needs: crate::harness::Needs::Anything,
             keeps_workspace: false,
+            env: Default::default(),
             events: None,
         })
         .map_err(harness::session_failed)?;

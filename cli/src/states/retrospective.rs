@@ -219,6 +219,7 @@ fn grade(
             resume: None,
             needs: crate::harness::Needs::Anything,
             keeps_workspace: false,
+            env: Default::default(),
             events: None,
         },
     )?;

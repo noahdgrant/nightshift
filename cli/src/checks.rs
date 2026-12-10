@@ -1,6 +1,7 @@
 //! The repository's own checks (format, lint, tests), run on the unit's workspace. A pass is
 //! remembered by what the workspace holds, so checking the same work twice runs them once.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -36,11 +37,13 @@ pub fn command_find(workspace: &Path) -> Result<Option<String>> {
 /// Runs the checks on the workspace at `workspace`, unless they already passed on exactly what it
 /// holds. `None` when the repository has no checks. With `stream`, the checks print as they run
 /// and the report's output is empty. Checks still running after `timeout` are killed and failed.
+/// They run with `env` on top of the environment `ns` was started with.
 pub fn run(
     vcs: &dyn Vcs,
     os: &dyn Os,
     root: &Path,
     workspace: &Path,
+    env: &BTreeMap<String, String>,
     stream: bool,
     timeout: Duration,
 ) -> Result<Option<Report>> {
@@ -66,7 +69,7 @@ pub fn run(
             output: String::new(),
         }));
     }
-    let (passed, output) = execute(os, &command, workspace, stream, timeout)?;
+    let (passed, output) = execute(os, &command, workspace, env, stream, timeout)?;
     if passed {
         std::fs::create_dir_all(&remembered)?;
         std::fs::write(&entry, &command)?;
@@ -130,6 +133,7 @@ fn execute(
     os: &dyn Os,
     command: &str,
     dir: &Path,
+    env: &BTreeMap<String, String>,
     stream: bool,
     timeout: Duration,
 ) -> Result<(bool, String)> {
@@ -140,7 +144,7 @@ fn execute(
         format!("{{ {command}\n}} 2>&1")
     };
     let mut cmd = os.shell_command(&script);
-    cmd.current_dir(dir).stdin(Stdio::null());
+    cmd.current_dir(dir).envs(env).stdin(Stdio::null());
     if !stream {
         cmd.stdout(Stdio::piped());
     }
