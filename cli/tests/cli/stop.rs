@@ -3,6 +3,7 @@ use crate::run::{
     after_merge_results, gh_log, lines, outstanding, run, run_args, tools, Ci, Fakes,
 };
 
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -808,4 +809,71 @@ fn a_runner_stopped_in_triage_or_troubleshoot_lets_the_session_finish_then_start
             "{labels}"
         );
     }
+}
+
+/// Starts a night with no unit ready, until a minute short of a day away with a look every ten
+/// minutes, and stops it with `ns runner stop` and `args` once it waits. Returns what it printed.
+fn stopped_while_idle(args: &[&str]) -> Vec<serde_json::Value> {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        units: &[],
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    let until = (chrono::Local::now() - chrono::Duration::minutes(1))
+        .format("%H:%M")
+        .to_string();
+    let mut night = spawn(
+        &repo,
+        &path,
+        &[
+            "runner",
+            "start",
+            "--until",
+            &until,
+            "--poll-seconds",
+            "600",
+        ],
+    );
+    let mut out = BufReader::new(night.stdout.take().unwrap());
+    let mut printed = Vec::new();
+    loop {
+        let mut line = String::new();
+        assert!(out.read_line(&mut line).unwrap() > 0, "ended: {printed:?}");
+        let line: serde_json::Value = serde_json::from_str(&line).unwrap();
+        printed.push(line.clone());
+        if line.get("idle").is_some() {
+            break;
+        }
+    }
+    runner_stop(&repo, &path, args).success();
+    // Waiting out the ten minutes would outlast the test binary's timeout, which is the hang guard.
+    printed.extend(
+        out.lines()
+            .map(|l| serde_json::from_str(&l.unwrap()).unwrap()),
+    );
+    assert!(night.wait().unwrap().success(), "{printed:?}");
+    // The stop ended the wait, and no look followed it.
+    let idle = printed.iter().filter(|e| e.get("idle").is_some()).count();
+    assert_eq!(idle, 1, "{printed:?}");
+    printed
+}
+
+#[test]
+fn a_runner_stopped_while_no_unit_is_ready_ends_the_wait() {
+    let printed = stopped_while_idle(&[]);
+    let reason = "the runner was stopped with `ns runner stop`, once the unit it ran had ended";
+    assert_eq!(
+        printed.last().unwrap(),
+        &serde_json::json!({"stopped": "runner_stop", "reason": reason})
+    );
+}
+
+#[test]
+fn a_runner_stopped_now_while_no_unit_is_ready_ends_the_wait() {
+    let printed = stopped_while_idle(&["--now"]);
+    assert_eq!(
+        printed.last().unwrap(),
+        &serde_json::json!({"stopped": "runner_stop", "reason": STOPPED_AT_ONCE})
+    );
 }
