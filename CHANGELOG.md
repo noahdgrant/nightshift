@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.17.0](https://github.com/noahdgrant/nightshift/compare/v0.16.0...v0.17.0) (2026-12-11)
+
+
+### Features
+
+* **cli:** a repository sets environment variables for each unit, naming its workspace ([#1231](https://github.com/noahdgrant/nightshift/issues/1231)) ([51c78ca](https://github.com/noahdgrant/nightshift/commit/51c78caa5cf65f1a5e1ee4dcb990098cb835eaa4))
+* **cli:** a unit a person merged during a night is graded and its workspace pruned before the next unit ([#1232](https://github.com/noahdgrant/nightshift/issues/1232)) ([1c150b7](https://github.com/noahdgrant/nightshift/commit/1c150b749b0d24d5cbab8e616b8dfc253362c768))
+* **cli:** after a conflict-only build, verify and review only what the resolution changed ([#1230](https://github.com/noahdgrant/nightshift/issues/1230)) ([14bcffe](https://github.com/noahdgrant/nightshift/commit/14bcffe30b5d09729a947557b84a33782ae126ed))
+* **cli:** the runner keeps going until --until, and starts units that become ready while it runs ([#1233](https://github.com/noahdgrant/nightshift/issues/1233)) ([76bd6ac](https://github.com/noahdgrant/nightshift/commit/76bd6ac308be160e5b7f77d9ebaf25783cc9d4f4))
+* **cli:** verify does not rerun the repository's checks on a commit where they already passed ([#1228](https://github.com/noahdgrant/nightshift/issues/1228)) ([263654c](https://github.com/noahdgrant/nightshift/commit/263654cb85ac5088ce75d82382594308a5d7c3a2))
+
 ## [0.16.0](https://github.com/noahdgrant/nightshift/compare/v0.15.0...v0.16.0) (2026-12-09)
 
 
