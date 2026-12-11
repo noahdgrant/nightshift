@@ -80,16 +80,27 @@ pub fn batch(
             }
         }
         let problem = if !reply.success {
-            "the harness did not finish the check"
+            unfinished_problem(&reply.text)
         } else if verdict::parse(&reply.text).is_none() {
-            "the evidence does not end with a verdict"
+            "the evidence does not end with a verdict".to_string()
         } else {
             evidence.push(reply.text);
             continue;
         };
-        return Err(went_wrong(&dir, &id, &reply.text, problem)?);
+        return Err(went_wrong(&dir, &id, &reply.text, &problem)?);
     }
     Ok(evidence)
+}
+
+/// Why a check whose session did not finish went wrong, with the last line the session said: a
+/// refusal, such as of a prompt too long for the model, is then in the reason itself.
+fn unfinished_problem(said: &str) -> String {
+    let problem = "the harness did not finish the check";
+    match said.lines().map(str::trim).rev().find(|l| !l.is_empty()) {
+        // A session that died has only its raw stream, whose lines can be very long.
+        Some(line) => format!("{problem}: {}", line.chars().take(200).collect::<String>()),
+        None => problem.to_string(),
+    }
 }
 
 /// What a check's own session, resumed, is told when its reply did not end with a verdict line.
@@ -247,4 +258,25 @@ fn workspace(ctx: &Context) -> Result<PathBuf> {
         .context("a check ran before setup made a workspace")?
         .path
         .clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unfinished_check_names_the_last_thing_its_session_said_cut_short() {
+        assert_eq!(
+            unfinished_problem(" \n"),
+            "the harness did not finish the check"
+        );
+        assert_eq!(
+            unfinished_problem("reading\nPrompt is too long\n\n"),
+            "the harness did not finish the check: Prompt is too long"
+        );
+        assert_eq!(
+            unfinished_problem(&"x".repeat(500)),
+            format!("the harness did not finish the check: {}", "x".repeat(200))
+        );
+    }
 }

@@ -212,11 +212,12 @@ impl Claude {
         }
         let raw = String::from_utf8_lossy(&done.stdout).into_owned();
         let session = transcript::session_find(&raw);
+        let success = done.success == Some(true) && !transcript::result_errored(&raw);
         Ok(Reply {
             // A session that died before its result printed has only what it printed, which
             // still says why.
             text: transcript::result_find(&raw).unwrap_or(raw),
-            success: done.success == Some(true),
+            success,
             session,
             transcript: done.stdout,
             earlier: Vec::new(),
@@ -665,6 +666,21 @@ mod tests {
             .task_run(&task(tmp.path(), true))
             .unwrap();
         assert!(!reply.success);
+    }
+
+    #[test]
+    fn a_session_whose_result_is_an_error_did_not_succeed_even_when_claude_exits_cleanly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("claude");
+        crate::testutil::program_write(
+            &path,
+            "#!/bin/sh\ncat >/dev/null\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"Prompt is too long\"}'\n",
+        );
+        let reply = Claude::with_program(path, crate::os::get())
+            .task_run(&task(tmp.path(), true))
+            .unwrap();
+        assert!(!reply.success);
+        assert_eq!(reply.text, "Prompt is too long");
     }
 
     #[test]
