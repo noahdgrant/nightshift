@@ -1767,6 +1767,7 @@ fn a_review_reads_the_whole_change_when_the_kept_commit_is_unusable_or_missing()
     for setup in [
         "for f in .ns/*/review.head; do echo deadbeefdeadbeefdeadbeefdeadbeefdeadbeef > \"$f\"; done",
         "rm -f .ns/*/review.head",
+        "rm -f .ns/*/review.base",
     ] {
         let repo = Repo::new();
         let fakes = Fakes {
@@ -1788,6 +1789,35 @@ fn a_review_reads_the_whole_change_when_the_kept_commit_is_unusable_or_missing()
             .collect();
         assert_eq!(reads, ["whole", "whole"], "{setup}");
     }
+}
+
+#[test]
+fn a_review_after_a_build_that_rebased_reads_the_whole_change_and_nothing_merged_to_the_base() {
+    let repo = Repo::new();
+    main_published(&repo);
+    let fakes = Fakes {
+        first_review: FAIL,
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    script(
+        &repo.path.parent().unwrap().join("bin"),
+        "on-rebuild",
+        &format!(
+            "( {} )\ngit fetch -q origin main && git rebase -q origin/main",
+            base_advance_script(&repo, "merged.txt", "merged by another unit")
+        ),
+    );
+    run(&repo, &path).success();
+    let later = review_prompt(&repo, 4);
+    assert!(!later.contains("\n# Changed since the last review\n"));
+    assert!(later.contains("+++ b/thing.txt"));
+    assert!(!later.contains("merged.txt"));
+    assert_eq!(
+        review_rounds(&repo)[1],
+        serde_json::json!({"round": 2, "read": "whole",
+            "ran": ["Behavior", "Requirements and tests", "Maintainability"], "kept": []})
+    );
 }
 
 #[test]
@@ -4558,6 +4588,35 @@ fn a_check_whose_resumed_session_does_not_finish_goes_wrong_whatever_it_said() {
         "{evidence}"
     );
     assert!(evidence.ends_with("VERDICT: ERROR\n"), "{evidence}");
+}
+
+#[test]
+fn a_review_session_the_model_refuses_goes_wrong_with_that_reason_and_is_no_failed_review() {
+    let repo = Repo::new();
+    let path = tools(&repo, &Fakes::passing());
+    let bin = repo.path.parent().unwrap().join("bin");
+    std::fs::rename(bin.join("claude"), bin.join("claude.real")).unwrap();
+    script(
+        &bin,
+        "claude",
+        r#"p="$(cat)"
+case "$p" in
+*"Find what must be fixed before this change merges"*) echo '{"type":"result","subtype":"success","is_error":true,"result":"Prompt is too long","session_id":"sess-r"}';;
+*) printf %s "$p" | "$0.real" "$@";;
+esac"#,
+    );
+    let assert = run(&repo, &path).failure();
+    let out = assert.get_output();
+    let moves = moves(out.stdout.clone());
+    assert_eq!(&moves[moves.len() - 2..], ["review>review", "review>stuck"]);
+    assert_eq!(run_log(&repo).last().unwrap()["reason"], "went_wrong");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(
+            "review went wrong: the harness did not finish the check: Prompt is too long"
+        ),
+        "{stderr}"
+    );
 }
 
 #[test]

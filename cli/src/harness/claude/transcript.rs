@@ -16,6 +16,15 @@ pub fn result_find(raw: &str) -> Option<String> {
         .and_then(|event| event["result"].as_str().map(String::from))
 }
 
+/// Whether the stream's result says the session ended in an error, such as a prompt the model
+/// refuses for its length. `claude` can exit cleanly after one.
+pub fn result_errored(raw: &str) -> bool {
+    raw.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .rfind(|event| event["type"] == "result")
+        .is_some_and(|event| event["is_error"] == true)
+}
+
 /// The id of the session the stream belongs to. `None` when no event names one.
 pub fn session_find(raw: &str) -> Option<String> {
     raw.lines()

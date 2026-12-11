@@ -163,6 +163,10 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let previous = reviews.last_unmet();
     let round = reviews.so_far() + 1;
     let head = ctx.vcs.workspace_head_find(&dir)?;
+    let seen = Seen {
+        head: &head,
+        base: &base,
+    };
     // After a build that only resolved a rebase conflict, one session reads the resolution alone.
     let lap = resolution::lap_read(&dir, &id);
     let resolved = match &lap {
@@ -176,7 +180,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let (since, focuses, change) = match &resolved {
         Some((comparison, _)) => (None, &ALL[..], comparison.as_str()),
         None => (
-            since_read(ctx, &dir, &id, round)?,
+            since_read(ctx, &dir, &id, round, &base)?,
             focuses(sessions),
             diff.as_str(),
         ),
@@ -275,7 +279,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let passed = kept
         .iter()
         .all(|s| verdict::parse(&s.text) == Some(Verdict::Pass));
-    let done = conclude(&dir, &id, &reviews, &head, &path, &kept, passed, max_rounds)?;
+    let done = conclude(&dir, &id, &reviews, seen, &path, &kept, passed, max_rounds)?;
     let Some(raised) = summary_fixable(&kept).filter(|_| !passed) else {
         return Ok(done);
     };
@@ -300,7 +304,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let passed = kept
         .iter()
         .all(|s| verdict::parse(&s.text) == Some(Verdict::Pass));
-    conclude(&dir, &id, &reviews, &head, &path, &kept, passed, max_rounds)
+    conclude(&dir, &id, &reviews, seen, &path, &kept, passed, max_rounds)
 }
 
 /// What every review session is told of the screenshots the last verification took of the pages
@@ -335,13 +339,13 @@ fn screenshots_section(shots: &Screenshots) -> String {
 
 /// Keeps the review that merges `kept`, what each session said, as the next round, after `path`,
 /// the line that says which path a review after a rebase conflict took. Tells the build the
-/// findings that stand, notes the commit the review saw, and returns how it ended.
+/// findings that stand, notes what the review saw, and returns how it ended.
 #[allow(clippy::too_many_arguments)]
 fn conclude(
     dir: &std::path::Path,
     id: &str,
     reviews: &Rounds,
-    head: &str,
+    seen: Seen,
     path: &str,
     kept: &[Section],
     passed: bool,
@@ -358,7 +362,7 @@ fn conclude(
         &findings::unconfirmed_removed(&text),
     )?;
     let path = reviews.keep(&text)?;
-    artifact::write(dir, id, HEAD_FILE, head)?;
+    seen.keep(dir, id)?;
     Ok(Done {
         outcome: outcome(
             if passed { Verdict::Pass } else { Verdict::Fail },
@@ -687,8 +691,27 @@ fn summary_fixable<'a>(kept: &[Section<'a>]) -> Option<Vec<Raised<'a>>> {
 /// The commit the last review saw, kept with the unit's other notes.
 const HEAD_FILE: &str = "review.head";
 
+/// The base the unit's branch was on when the last review saw [`HEAD_FILE`].
+const BASE_FILE: &str = "review.base";
+
+/// What a review saw: the head of the unit's branch, and the base under it.
+#[derive(Clone, Copy)]
+struct Seen<'a> {
+    head: &'a str,
+    base: &'a str,
+}
+
+impl Seen<'_> {
+    fn keep(self, dir: &std::path::Path, id: &str) -> Result<()> {
+        artifact::write(dir, id, HEAD_FILE, self.head)?;
+        artifact::write(dir, id, BASE_FILE, self.base)?;
+        Ok(())
+    }
+}
+
 /// The diff from the commit the previous review saw to the head, for a review after the first.
-/// `None` for the first review, when no commit was kept, and when the diff to that commit cannot
+/// `None` for the first review, when no commit was kept, when the head is no longer on the base
+/// that commit was on, for the diff between them then holds everything merged in between, and when the diff to that commit cannot
 /// be made (any `git diff` error, such as a commit that is gone); the review then reads the whole
 /// change.
 fn since_read(
@@ -696,6 +719,7 @@ fn since_read(
     dir: &std::path::Path,
     id: &str,
     round: usize,
+    base: &str,
 ) -> Result<Option<String>> {
     if round == 1 {
         return Ok(None);
@@ -703,6 +727,10 @@ fn since_read(
     let Ok(seen) = artifact::read(dir, id, HEAD_FILE) else {
         return Ok(None);
     };
+    // A review that kept no base is not known to be on this one.
+    if artifact::read(dir, id, BASE_FILE).map_or(true, |kept| kept.trim() != base) {
+        return Ok(None);
+    }
     let seen = seen.trim();
     // The rework rewrites the unit's one commit, so `seen` is rarely an ancestor of the head; the
     // diff still reads between any two commits. Any failure to make it falls back to `whole`.
@@ -731,7 +759,7 @@ pub(crate) fn passed_unchanged(
     Ok((!AREAS.iter().any(|&area| reaches(&diff, area))).then(|| seen.to_string()))
 }
 
-/// Moves the commit the last review saw to the head of `dir`, after a clean rebase that left the
+/// Moves what the last review saw to the head of `dir` and the base under it, after a clean rebase that left the
 /// unit's own change as the review saw it. Nothing when no review kept a commit.
 pub(crate) fn seen_rebased(
     vcs: &dyn crate::vcs::Vcs,
@@ -739,7 +767,11 @@ pub(crate) fn seen_rebased(
     id: &str,
 ) -> Result<()> {
     if artifact::read(dir, id, HEAD_FILE).is_ok() {
-        artifact::write(dir, id, HEAD_FILE, &vcs.workspace_head_find(dir)?)?;
+        Seen {
+            head: &vcs.workspace_head_find(dir)?,
+            base: &vcs.workspace_base_find(dir)?,
+        }
+        .keep(dir, id)?;
     }
     Ok(())
 }
@@ -971,6 +1003,35 @@ mod tests {
             ),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_clean_rebase_moves_both_the_commit_and_the_base_the_last_review_saw() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "unit"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        let vcs = crate::vcs::get();
+        vcs.workspace_base_set(dir, &base).unwrap();
+        artifact::write(dir, "7", HEAD_FILE, "old").unwrap();
+
+        seen_rebased(vcs.as_ref(), dir, "7").unwrap();
+
+        assert_eq!(artifact::read(dir, "7", HEAD_FILE).unwrap(), head);
+        assert_eq!(artifact::read(dir, "7", BASE_FILE).unwrap(), base);
     }
 
     #[test]
