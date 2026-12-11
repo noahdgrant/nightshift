@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.1](https://github.com/noahdgrant/nightshift/compare/v0.17.0...v0.17.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **cli:** a review after a build that rebased the branch reads the unit's change alone ([#1237](https://github.com/noahdgrant/nightshift/issues/1237)) ([189c84e](https://github.com/noahdgrant/nightshift/commit/189c84eb5880b91838bc76f4a5fecf13a4b1ba53))
+
 ## [0.17.0](https://github.com/noahdgrant/nightshift/compare/v0.16.0...v0.17.0) (2026-12-11)
 
 
