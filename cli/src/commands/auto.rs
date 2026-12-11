@@ -370,13 +370,12 @@ fn night_run(
     let deadline = args
         .until
         .map(|time| until::deadline_find(os.time_now(), time));
-    let mut merged = merged_since_find(log, forge.as_ref(), root)?;
-    if args.options.merge {
-        // Before the others, so what they block runs the same night.
-        let mut approved = approved_waiting_find(log, forge.as_ref(), vcs, root, os)?;
-        approved.append(&mut merged);
-        merged = approved;
-    }
+    // Before the others, so what they block runs the same night.
+    let approved = if args.options.merge {
+        approved_waiting_find(log, forge.as_ref(), vcs, root, os)?
+    } else {
+        Vec::new()
+    };
     let harness = harness::get();
     let triage_model = manifest::model_read(root, Place::Triage, args.options.model.as_deref())?;
     let troubleshoot_model =
@@ -412,7 +411,7 @@ fn night_run(
     );
     failed += later_checks(args, log, root, deadline, streak);
     let limits = Night {
-        first: merged,
+        first: approved,
         max_units: args.max_units,
         deadline,
     };
@@ -425,6 +424,7 @@ fn night_run(
         root,
         &limits,
         streak,
+        &mut || merged_since_find(log, forge.as_ref(), root),
         &mut |unit| {
             *before.borrow_mut() = log.last_move(&unit.to_string()).ok().flatten();
             let (result, tokens) = kept_during(&transcripts, harness.as_ref(), unit, || {
@@ -660,8 +660,8 @@ fn went_wrong_since(before: Option<Move>, after: Option<Move>) -> bool {
 
 /// What `units_run` starts before the ready units, and when it stops starting units.
 struct Night {
-    /// The units to start first, before the ready ones: those whose change request a person merged
-    /// since their run finished.
+    /// The units to start first, before the ready ones: those an approval lets a night with
+    /// `--merge` merge.
     first: Vec<u64>,
     /// How many units to start. `None` is every ready one.
     max_units: Option<usize>,
@@ -672,23 +672,30 @@ struct Night {
 /// Starts the units the night runs first, then the ready units, one at a time with `run_unit`
 /// until none is left or the night says stop,
 /// printing how each ended with the night's running tokens, and returns how many did not end well.
+/// Before each ready unit it asks `merged` which units a person merged since their run ended, and
+/// runs each of those first, once a night, so a merge made during the night is graded and its
+/// workspace pruned before the next unit starts.
 /// `run_unit` gives the unit's result and the tokens of the sessions it kept. `went_wrong` says, of
 /// a unit that did not end well, whether it got stuck because a state kept going wrong; those count
 /// toward `streak`, which also stops the night once it is reached.
+#[allow(clippy::too_many_arguments)]
 fn units_run(
     forge: &dyn Forge,
     os: &dyn Os,
     root: &Path,
     limits: &Night,
     streak: &mut Streak,
+    merged: &mut dyn FnMut() -> Result<Vec<u64>>,
     run_unit: &mut dyn FnMut(u64) -> (Result<()>, Sum),
     went_wrong: &mut dyn FnMut(u64) -> bool,
 ) -> Result<usize> {
     let mut failed = 0;
     let mut night = Sum::default();
     let mut unclaimed = None;
-    // A unit is run once, even when it is still ready afterwards.
+    // A unit is run once, even when it is still ready afterwards, and once more for its merge.
+    // `--max-units` counts the units, so a run for a merge of one already run takes no place.
     let mut run_already = HashSet::new();
+    let mut run_for_merge = HashSet::new();
     while limits.max_units.is_none_or(|max| run_already.len() < max)
         && !streak.reached()
         && os::runner_stop_requested().is_none()
@@ -703,17 +710,27 @@ fn units_run(
             .copied()
             .find(|n| !run_already.contains(n))
         {
-            Some(unit) => Some(unit),
-            None => {
-                // Read again: triage and the units just run change what is ready and what is
-                // blocked.
-                let open = forge.unit_list(root)?;
-                let plan = auto::plan(&open, &blockers_read(forge, root, &open));
-                plan.queue
-                    .iter()
-                    .map(|u| u.number)
-                    .find(|n| !run_already.contains(n))
+            Some(unit) => {
+                // It already goes as far as its merge lets it.
+                run_for_merge.insert(unit);
+                Some(unit)
             }
+            None => match merged()?.into_iter().find(|n| !run_for_merge.contains(n)) {
+                Some(unit) => {
+                    run_for_merge.insert(unit);
+                    Some(unit)
+                }
+                None => {
+                    // Read again: triage and the units just run change what is ready and what is
+                    // blocked.
+                    let open = forge.unit_list(root)?;
+                    let plan = auto::plan(&open, &blockers_read(forge, root, &open));
+                    plan.queue
+                        .iter()
+                        .map(|u| u.number)
+                        .find(|n| !run_already.contains(n))
+                }
+            },
         };
         let Some(unit) = next else {
             break;
@@ -1009,6 +1026,7 @@ mod tests {
             Path::new("."),
             &limits,
             &mut Streak::new(0),
+            &mut || Ok(Vec::new()),
             &mut |unit| {
                 started.borrow_mut().push(unit);
                 clock.0.set(clock.0.get() + each);
@@ -1046,6 +1064,7 @@ mod tests {
                 deadline: None,
             },
             &mut Streak::new(0),
+            &mut || Ok(Vec::new()),
             &mut |unit| {
                 started.borrow_mut().push(unit);
                 (Ok(()), Sum::default())
@@ -1055,6 +1074,85 @@ mod tests {
         .unwrap();
         // Unit 2 is ready too, and is run once.
         assert_eq!(started.into_inner(), [7, 2, 1]);
+    }
+
+    #[test]
+    fn a_unit_merged_after_its_run_runs_again_before_the_next_unit_and_once_a_night() {
+        let started = RefCell::new(Vec::new());
+        units_run(
+            &Ready::default(),
+            &Clock(Cell::new(start())),
+            Path::new("."),
+            &Night {
+                first: Vec::new(),
+                max_units: None,
+                deadline: None,
+            },
+            &mut Streak::new(0),
+            // Unit 1's merge is found after its run, and its workspace is never pruned.
+            &mut || {
+                Ok(if started.borrow().contains(&1) {
+                    vec![1]
+                } else {
+                    Vec::new()
+                })
+            },
+            &mut |unit| {
+                started.borrow_mut().push(unit);
+                (Ok(()), Sum::default())
+            },
+            &mut |_| false,
+        )
+        .unwrap();
+        assert_eq!(started.into_inner(), [1, 1, 2, 3]);
+    }
+
+    /// Runs the ready units 1, 2 and 3 under `night`, with `merged` finding `unit` once it has run,
+    /// and returns the units started.
+    fn started_with_a_merge_of(unit: u64, night: Night) -> Vec<u64> {
+        let started = RefCell::new(Vec::new());
+        units_run(
+            &Ready::default(),
+            &Clock(Cell::new(start())),
+            Path::new("."),
+            &night,
+            &mut Streak::new(0),
+            // Its workspace is never pruned, so it is found after every later unit too.
+            &mut || {
+                Ok(if started.borrow().contains(&unit) {
+                    vec![unit]
+                } else {
+                    Vec::new()
+                })
+            },
+            &mut |unit| {
+                started.borrow_mut().push(unit);
+                (Ok(()), Sum::default())
+            },
+            &mut |_| false,
+        )
+        .unwrap();
+        started.into_inner()
+    }
+
+    #[test]
+    fn a_run_for_a_merge_does_not_count_toward_max_units() {
+        let night = Night {
+            first: Vec::new(),
+            max_units: Some(2),
+            deadline: None,
+        };
+        assert_eq!(started_with_a_merge_of(1, night), [1, 1, 2]);
+    }
+
+    #[test]
+    fn a_first_unit_found_merged_after_its_run_is_not_run_again() {
+        let night = Night {
+            first: vec![7],
+            max_units: None,
+            deadline: None,
+        };
+        assert_eq!(started_with_a_merge_of(7, night), [7, 1, 2, 3]);
     }
 
     #[test]
@@ -1073,6 +1171,7 @@ mod tests {
                 deadline: None,
             },
             &mut Streak::new(0),
+            &mut || Ok(Vec::new()),
             &mut |unit| {
                 started.borrow_mut().push(unit);
                 (Ok(()), Sum::default())
@@ -1414,6 +1513,7 @@ mod tests {
             Path::new("."),
             &limits,
             streak,
+            &mut || Ok(Vec::new()),
             &mut |unit| {
                 started.borrow_mut().push(unit);
                 let ended = match end_of(unit) {
@@ -1456,6 +1556,7 @@ mod tests {
                 deadline: None,
             },
             &mut streak,
+            &mut || Ok(Vec::new()),
             &mut |unit| {
                 started.borrow_mut().push(unit);
                 (

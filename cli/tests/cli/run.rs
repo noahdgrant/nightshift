@@ -298,8 +298,9 @@ case "$1 $2" in
 "api repos/{{owner}}/{{repo}}") echo '{{"html_url":"https://github.com/o/r"}}';;
 "api repos/{{owner}}/{{repo}}/issues/"*) labels "${{2##*/}}"; echo '{{"number":'"${{2##*/}}"',"title":"Add a thing","body":"Make the thing.","labels":'"$l"',"author_association":"OWNER"}}';;
 "api --paginate") {label_calls} echo '[[{listed}]]';;
-"pr list") merged_at=null; if [ -e "{bin}/merged" ]; then state=MERGED; merged_at='"2026-11-06T12:00:00Z"'; elif [ -e "{bin}/closed" ]; then state=CLOSED; else state=OPEN; fi
-  branch=ns/5; prev=; for a in "$@"; do [ "$prev" = --head ] && branch=$a; prev=$a; done
+"pr list") branch=ns/5; prev=; for a in "$@"; do [ "$prev" = --head ] && branch=$a; prev=$a; done
+  echo "$branch" > "{bin}/last-head"
+  merged_at=null; if [ -e "{bin}/merged" ] && {{ [ ! -s "{bin}/merged" ] || grep -qx "$branch" "{bin}/merged"; }}; then state=MERGED; merged_at='"2026-11-06T12:00:00Z"'; elif [ -e "{bin}/closed" ]; then state=CLOSED; else state=OPEN; fi
   head=$(cat "{bin}/pr-head" 2>/dev/null || git rev-parse "refs/heads/$branch" 2>/dev/null)
   older=; [ -e "{bin}/older-closed" ] && older=',{{"number":3,"url":"https://forge.example/3","state":"CLOSED","headRefOid":"'$head'","mergedAt":null}}'
   title=$(cat "{bin}/pr-title" 2>/dev/null || echo 'Add a thing')
@@ -308,7 +309,7 @@ case "$1 $2" in
 "pr create") touch "{bin}/opened"; rm -f "{bin}/closed"; echo https://forge.example/9;;
 "pr checks") [ -x "{bin}/checks-answer" ] && "{bin}/checks-answer" && exit 0; {checks};;
 "issue create") echo https://github.com/o/r/issues/12;;
-"pr merge") [ -x "{bin}/merge-refusal" ] && {{ "{bin}/merge-refusal" || exit 1; }}; touch "{bin}/merged";;
+"pr merge") [ -x "{bin}/merge-refusal" ] && {{ "{bin}/merge-refusal" || exit 1; }}; cat "{bin}/last-head" >> "{bin}/merged";;
 "run view") [ -e "{bin}/silent-run-view" ] || echo "lint	run lint	error: the lint of run $3 failed";;
 esac"#,
             bin = bin.display(),
