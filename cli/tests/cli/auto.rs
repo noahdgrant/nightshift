@@ -313,18 +313,31 @@ fn a_minute_ago() -> String {
         .to_string()
 }
 
-#[test]
-fn units_run_while_the_time_to_stop_is_still_ahead() {
-    let repo = Repo::new();
-    let out = auto(
-        &repo,
+/// A night that runs its one unit, then waits for another until its time to stop, a minute short
+/// of a day away. Each read of the clock by `ns` is an hour later than the last, so the wait is
+/// over in a few looks, and `--poll-seconds 0` keeps each one from waiting on the real clock.
+pub fn units_then_idle(repo: &Repo) -> assert_cmd::assert::Assert {
+    auto_env(
+        repo,
         &Fakes::passing(),
-        &["--merge", "--until", &a_minute_ago()],
+        &["--merge", "--until", &a_minute_ago(), "--poll-seconds", "0"],
+        &[("NS_CLOCK_TICK_SECONDS", "3600")],
     )
-    .success();
-    assert!(events(&out)
-        .iter()
-        .any(|e| e["unit"] == 5 && e["ok"] == true));
+}
+
+#[test]
+fn units_run_while_the_time_to_stop_is_still_ahead_and_then_the_night_waits_for_it() {
+    let repo = Repo::new();
+    let out = units_then_idle(&repo).success();
+    let seen = events(&out);
+    assert!(seen.iter().any(|e| e["unit"] == 5 && e["ok"] == true));
+    let ran = seen.iter().position(|e| e["unit"] == 5 && e["ok"] == true);
+    let idle = seen.iter().position(|e| e.get("idle").is_some());
+    assert!(idle > ran, "{seen:?}");
+    assert_eq!(
+        seen.last().unwrap(),
+        &serde_json::json!({"stopped": "until"})
+    );
 }
 
 #[test]

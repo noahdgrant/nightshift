@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::auto::{
     auto, auto_by, auto_env, dry_run, events as auto_events, three_units_on_a_broken_harness, unit,
+    units_then_idle,
 };
 use crate::common::Repo;
 use crate::log::{kept, log};
@@ -70,6 +71,7 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
     let name = match command {
         "auto" if has("queue") => "plan",
         "auto" if has("ok") => "unit",
+        "auto" if has("idle") => "idle",
         "auto" if has("stopped") && !has("unit") => "stopped",
         "retro" if has("retrospective") => "retrospective",
         "run" | "auto" | "retro" => match () {
@@ -101,7 +103,7 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
     };
     let owner = match (command, name) {
         ("log", _) => "ns unit log --json",
-        ("auto", "plan" | "unit" | "stopped") => "ns runner start",
+        ("auto", "plan" | "unit" | "stopped" | "idle") => "ns runner start",
         ("retro", "retrospective") => "ns unit grade",
         ("wait", _) => "ns unit wait",
         ("stop", _) => "ns unit stop",
@@ -376,6 +378,8 @@ fn auto_scenarios() -> Vec<Vec<Seen>> {
         .success(),
     ));
     all.push(until_stop());
+    let repo = Repo::new();
+    all.push(auto_seen(&units_then_idle(&repo).success()));
     // A supervised night whose first offer no one claims before its time to stop.
     let repo = Repo::new();
     let path = tools(&repo, &two_units());

@@ -38,6 +38,10 @@ pub struct Args {
     /// the time has passed today, it means tomorrow.
     #[arg(long, value_parser = until::time_parse)]
     until: Option<NaiveTime>,
+    /// With `--until`, how many seconds to wait before looking again for a ready unit when none
+    /// is. Each look also triages the units filed since the last.
+    #[arg(long, default_value_t = 300)]
+    poll_seconds: u64,
     /// Start no more units after this many in a row got stuck because a state kept going wrong
     /// (the harness did not finish, ran out of time, the forge did not answer), not because
     /// checks failed, or this many triage or troubleshoot sessions in a row failed. A unit that
@@ -54,7 +58,8 @@ pub struct Args {
 }
 
 /// Triages every unit nobody has triaged, then runs the ready units one at a time, each
-/// unattended, until none is left or `--max-units` have been run. A unit that is stuck or goes
+/// unattended, until none is left or `--max-units` have been run. With `--until`, a night that
+/// runs out of ready units waits and looks again until that time. A unit that is stuck or goes
 /// wrong is marked stuck by `ns unit run`, and the next unit goes on, unless too many in a row went
 /// wrong.
 pub fn run(args: Args) -> Result<()> {
@@ -90,6 +95,7 @@ pub fn run(args: Args) -> Result<()> {
     let forge = forge::get();
     let mut streak = Streak::new(args.max_failures_in_a_row);
     let ended = RefCell::new(Vec::new());
+    let became_ready = RefCell::new(Vec::new());
     let ran = night_run(
         &args,
         vcs.as_ref(),
@@ -98,6 +104,7 @@ pub fn run(args: Args) -> Result<()> {
         Mode::Live {
             log: &log,
             ended: &ended,
+            became_ready: &became_ready,
         },
         &mut streak,
     );
@@ -123,6 +130,7 @@ pub fn run(args: Args) -> Result<()> {
         &Ending {
             stopped: stopped.as_deref(),
             approved: &approved,
+            became_ready: &became_ready.into_inner(),
         },
         &|unit| log.last_move(&unit.to_string()).ok().flatten(),
     )?;
@@ -264,10 +272,12 @@ fn new_sessions(before: &[Session], after: Vec<Session>) -> Vec<Session> {
 /// Whether a night is for real or only shows what it would do.
 enum Mode<'a> {
     DryRun,
-    /// `log` is the run log and `ended` is where each unit run is noted.
+    /// `log` is the run log, `ended` is where each unit run is noted and `became_ready` where
+    /// each unit run that was not ready when the night started is.
     Live {
         log: &'a RunLog,
         ended: &'a RefCell<Vec<summary::Ended>>,
+        became_ready: &'a RefCell<Vec<u64>>,
     },
 }
 
@@ -277,6 +287,8 @@ struct Ending<'a> {
     stopped: Option<&'a str>,
     /// The merges an approval allowed during the night.
     approved: &'a [summary::ApprovedMerge],
+    /// The units the night ran that were not ready when it started.
+    became_ready: &'a [u64],
 }
 
 /// Writes the night's summary file into `state_dir`: each unit of `ended` with where it ended up on
@@ -310,7 +322,13 @@ fn night_write(
     let file = state_dir.join(summary::file_name(night));
     std::fs::write(
         &file,
-        summary::render(night, &entries, ending.stopped, ending.approved),
+        summary::render(
+            night,
+            &entries,
+            ending.stopped,
+            ending.approved,
+            ending.became_ready,
+        ),
     )
     .with_context(|| format!("cannot write {}", file.display()))
 }
@@ -345,7 +363,12 @@ fn night_run(
     let forge = forge::get();
     let open = forge.unit_list(root)?;
     let plan = auto::plan(&open, &blockers_read(forge.as_ref(), root, &open));
-    let Mode::Live { log, ended } = mode else {
+    let Mode::Live {
+        log,
+        ended,
+        became_ready,
+    } = mode
+    else {
         let list = |units: &[&forge::Unit]| -> Vec<_> {
             units
                 .iter()
@@ -380,7 +403,10 @@ fn night_run(
     let triage_model = manifest::model_read(root, Place::Triage, args.options.model.as_deref())?;
     let troubleshoot_model =
         manifest::model_read(root, Place::Troubleshoot, args.options.model.as_deref())?;
+    let ready_at_start: HashSet<u64> = plan.queue.iter().map(|u| u.number).collect();
     let waiting: Vec<u64> = plan.triage.iter().map(|u| u.number).collect();
+    // Every unit given to triage tonight, so one whose triage failed is not tried at each look.
+    let mut tried: HashSet<u64> = waiting.iter().copied().collect();
     let mut failed = triage::units_triage(
         forge.as_ref(),
         harness.as_ref(),
@@ -414,6 +440,8 @@ fn night_run(
         first: approved,
         max_units: args.max_units,
         deadline,
+        poll: Duration::from_secs(args.poll_seconds),
+        ready_at_start,
     };
     // The unit's last move before it ran, to tell a move this run wrote from an older one.
     let before = RefCell::new(None);
@@ -425,6 +453,19 @@ fn night_run(
         &limits,
         streak,
         &mut || merged_since_find(log, forge.as_ref(), root),
+        &mut |streak| {
+            triage_new(forge.as_ref(), root, &mut tried, &mut |units| {
+                triage::units_triage(
+                    forge.as_ref(),
+                    harness.as_ref(),
+                    root,
+                    units,
+                    Duration::from_secs(args.options.harness_timeout_seconds),
+                    triage_model.as_deref(),
+                    streak,
+                )
+            })
+        },
         &mut |unit| {
             *before.borrow_mut() = log.last_move(&unit.to_string()).ok().flatten();
             let (result, tokens) = kept_during(&transcripts, harness.as_ref(), unit, || {
@@ -458,6 +499,7 @@ fn night_run(
                 log.last_move(&unit.to_string()).ok().flatten(),
             )
         },
+        &mut became_ready.borrow_mut(),
     );
     if args.supervised {
         if let Err(e) = offers_remove(vcs, root) {
@@ -658,15 +700,44 @@ fn went_wrong_since(before: Option<Move>, after: Option<Move>) -> bool {
         )
 }
 
-/// What `units_run` starts before the ready units, and when it stops starting units.
+/// Triages the units of the forge that wait for triage and are not in `tried`, with `triage`, and
+/// adds them to `tried`. Returns how many `triage` says could not be triaged.
+fn triage_new(
+    forge: &dyn Forge,
+    root: &Path,
+    tried: &mut HashSet<u64>,
+    triage: &mut dyn FnMut(&[u64]) -> usize,
+) -> Result<usize> {
+    let open = forge.unit_list(root)?;
+    let new: Vec<u64> = auto::plan(&open, &HashMap::new())
+        .triage
+        .iter()
+        .map(|u| u.number)
+        .filter(|n| tried.insert(*n))
+        .collect();
+    if new.is_empty() {
+        return Ok(0);
+    }
+    Ok(triage(&new))
+}
+
+/// What `units_run` starts before the ready units, when it stops starting units and how it waits
+/// for one to become ready.
+#[derive(Default)]
 struct Night {
     /// The units to start first, before the ready ones: those an approval lets a night with
     /// `--merge` merge.
     first: Vec<u64>,
     /// How many units to start. `None` is every ready one.
     max_units: Option<usize>,
-    /// The moment after which no unit is started. A unit already running finishes.
+    /// The moment after which no unit is started. A unit already running finishes. Until it, a
+    /// night with no ready unit waits for one; without it, the night ends.
     deadline: Option<DateTime<Local>>,
+    /// How long to wait before looking again when no unit is ready.
+    poll: Duration,
+    /// The units ready when the night started. A unit run from the queue that is not among them
+    /// became ready during the night.
+    ready_at_start: HashSet<u64>,
 }
 
 /// Starts the units the night runs first, then the ready units, one at a time with `run_unit`
@@ -674,7 +745,10 @@ struct Night {
 /// printing how each ended with the night's running tokens, and returns how many did not end well.
 /// Before each ready unit it asks `merged` which units a person merged since their run ended, and
 /// runs each of those first, once a night, so a merge made during the night is graded and its
-/// workspace pruned before the next unit starts.
+/// workspace pruned before the next unit starts. When no unit is ready before the deadline, it
+/// waits `limits.poll`, asks `look` to triage what was filed meanwhile, and looks again; `look`
+/// gives how many could not be triaged. Each unit run from the queue that was not ready at the
+/// start is added to `became_ready`.
 /// `run_unit` gives the unit's result and the tokens of the sessions it kept. `went_wrong` says, of
 /// a unit that did not end well, whether it got stuck because a state kept going wrong; those count
 /// toward `streak`, which also stops the night once it is reached.
@@ -686,8 +760,10 @@ fn units_run(
     limits: &Night,
     streak: &mut Streak,
     merged: &mut dyn FnMut() -> Result<Vec<u64>>,
+    look: &mut dyn FnMut(&mut Streak) -> Result<usize>,
     run_unit: &mut dyn FnMut(u64) -> (Result<()>, Sum),
     went_wrong: &mut dyn FnMut(u64) -> bool,
+    became_ready: &mut Vec<u64>,
 ) -> Result<usize> {
     let mut failed = 0;
     let mut night = Sum::default();
@@ -704,6 +780,8 @@ fn units_run(
             println!("{}", json!({ "stopped": "until" }));
             break;
         }
+        // Whether the unit comes from the queue, which is what can become ready.
+        let mut queued = false;
         let next = match limits
             .first
             .iter()
@@ -725,6 +803,7 @@ fn units_run(
                     // blocked.
                     let open = forge.unit_list(root)?;
                     let plan = auto::plan(&open, &blockers_read(forge, root, &open));
+                    queued = true;
                     plan.queue
                         .iter()
                         .map(|u| u.number)
@@ -733,8 +812,37 @@ fn units_run(
             },
         };
         let Some(unit) = next else {
-            break;
+            let Some(at) = limits.deadline else {
+                break;
+            };
+            let now = os.time_now();
+            let wait = (at - now).to_std().unwrap_or_default().min(limits.poll);
+            let next_look = now + chrono::Duration::from_std(wait)?;
+            println!("{}", json!({ "idle": next_look.to_rfc3339() }));
+            eprintln!(
+                "ns: no unit is ready; looking again at {}",
+                next_look.format("%H:%M:%S")
+            );
+            // In steps, so a stop asked once the unit has ended ends the wait too.
+            let mut left = wait;
+            while !left.is_zero() && os::runner_stop_requested().is_none() {
+                let step = left.min(Duration::from_secs(1));
+                if let Err(e) = os.sleep(step) {
+                    if os::stopped_of(&e).is_some() {
+                        break;
+                    }
+                    return Err(e);
+                }
+                left -= step;
+            }
+            if os::runner_stop_requested().is_none() && os.time_now() < at {
+                failed += look(streak)?;
+            }
+            continue;
         };
+        if queued && !limits.ready_at_start.contains(&unit) {
+            became_ready.push(unit);
+        }
         run_already.insert(unit);
         let (ended, unit_tokens) = run_unit(unit);
         match &ended {
@@ -805,6 +913,14 @@ mod tests {
         blocked: &'static [u64],
         /// Whether the forge fails to give a unit back.
         get_fails: bool,
+        /// Labels that replace a unit's, by number. A number above 3 is a unit of its own.
+        labels: RefCell<HashMap<u64, Vec<String>>>,
+    }
+
+    impl Ready {
+        fn label(&self, unit: u64, label: &str) {
+            self.labels.borrow_mut().insert(unit, vec![label.into()]);
+        }
     }
 
     impl Forge for Ready {
@@ -844,12 +960,20 @@ mod tests {
             unreachable!()
         }
         fn unit_list(&self, _: &Path) -> Result<Vec<Unit>> {
-            Ok((1..=3)
+            let labels = self.labels.borrow();
+            let mut numbers: Vec<u64> = (1..=3).chain(labels.keys().copied()).collect();
+            numbers.sort();
+            numbers.dedup();
+            Ok(numbers
+                .into_iter()
                 .map(|number| Unit {
                     number,
                     title: String::new(),
                     body: String::new(),
-                    labels: vec![auto::READY.into()],
+                    labels: labels
+                        .get(&number)
+                        .cloned()
+                        .unwrap_or_else(|| vec![auto::READY.into()]),
                     from_team: true,
                     url: String::new(),
                 })
@@ -994,8 +1118,9 @@ mod tests {
         fn time_now(&self) -> DateTime<Local> {
             self.0.get()
         }
-        fn sleep(&self, _: Duration) -> Result<()> {
-            unreachable!()
+        fn sleep(&self, duration: Duration) -> Result<()> {
+            self.0.set(self.0.get() + Span::from_std(duration).unwrap());
+            Ok(())
         }
         fn runner_install(&self, _: &crate::os::Runner) -> Result<crate::os::Installed> {
             unreachable!()
@@ -1027,12 +1152,14 @@ mod tests {
             &limits,
             &mut Streak::new(0),
             &mut || Ok(Vec::new()),
+            &mut |_| Ok(0),
             &mut |unit| {
                 started.borrow_mut().push(unit);
                 clock.0.set(clock.0.get() + each);
                 (Ok(()), Sum::default())
             },
             &mut |_| false,
+            &mut Vec::new(),
         )
         .unwrap();
         started.into_inner()
@@ -1044,6 +1171,7 @@ mod tests {
             first: Vec::new(),
             max_units: None,
             deadline: Some(start() + Span::hours(1)),
+            ..Night::default()
         };
         // Unit 2 starts at 22:30:30, before the deadline, and ends at 23:01, after it. Unit 3 never
         // starts.
@@ -1062,14 +1190,17 @@ mod tests {
                 first: vec![7, 2],
                 max_units: Some(3),
                 deadline: None,
+                ..Night::default()
             },
             &mut Streak::new(0),
             &mut || Ok(Vec::new()),
+            &mut |_| Ok(0),
             &mut |unit| {
                 started.borrow_mut().push(unit);
                 (Ok(()), Sum::default())
             },
             &mut |_| false,
+            &mut Vec::new(),
         )
         .unwrap();
         // Unit 2 is ready too, and is run once.
@@ -1087,6 +1218,7 @@ mod tests {
                 first: Vec::new(),
                 max_units: None,
                 deadline: None,
+                ..Night::default()
             },
             &mut Streak::new(0),
             // Unit 1's merge is found after its run, and its workspace is never pruned.
@@ -1097,11 +1229,13 @@ mod tests {
                     Vec::new()
                 })
             },
+            &mut |_| Ok(0),
             &mut |unit| {
                 started.borrow_mut().push(unit);
                 (Ok(()), Sum::default())
             },
             &mut |_| false,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(started.into_inner(), [1, 1, 2, 3]);
@@ -1125,11 +1259,13 @@ mod tests {
                     Vec::new()
                 })
             },
+            &mut |_| Ok(0),
             &mut |unit| {
                 started.borrow_mut().push(unit);
                 (Ok(()), Sum::default())
             },
             &mut |_| false,
+            &mut Vec::new(),
         )
         .unwrap();
         started.into_inner()
@@ -1141,6 +1277,7 @@ mod tests {
             first: Vec::new(),
             max_units: Some(2),
             deadline: None,
+            ..Night::default()
         };
         assert_eq!(started_with_a_merge_of(1, night), [1, 1, 2]);
     }
@@ -1151,6 +1288,7 @@ mod tests {
             first: vec![7],
             max_units: None,
             deadline: None,
+            ..Night::default()
         };
         assert_eq!(started_with_a_merge_of(7, night), [7, 1, 2, 3]);
     }
@@ -1169,14 +1307,17 @@ mod tests {
                 first: Vec::new(),
                 max_units: None,
                 deadline: None,
+                ..Night::default()
             },
             &mut Streak::new(0),
             &mut || Ok(Vec::new()),
+            &mut |_| Ok(0),
             &mut |unit| {
                 started.borrow_mut().push(unit);
                 (Ok(()), Sum::default())
             },
             &mut |_| false,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(started.into_inner(), [1, 3]);
@@ -1215,6 +1356,7 @@ mod tests {
             first: Vec::new(),
             max_units: None,
             deadline: Some(start() - Span::minutes(1)),
+            ..Night::default()
         };
         assert!(started(limits, Span::minutes(1)).is_empty());
     }
@@ -1225,6 +1367,7 @@ mod tests {
             first: Vec::new(),
             max_units: None,
             deadline: None,
+            ..Night::default()
         };
         assert_eq!(started(limits, Span::hours(9)), [1, 2, 3]);
     }
@@ -1235,6 +1378,7 @@ mod tests {
             first: Vec::new(),
             max_units: Some(1),
             deadline: Some(start() + Span::hours(9)),
+            ..Night::default()
         };
         assert_eq!(started(limits, Span::minutes(1)), [1]);
     }
@@ -1272,6 +1416,7 @@ mod tests {
             &Ending {
                 stopped,
                 approved: &[],
+                became_ready: &[],
             },
             &|_| None,
         )
@@ -1503,6 +1648,7 @@ mod tests {
             first: Vec::new(),
             max_units: None,
             deadline: None,
+            ..Night::default()
         };
         let clock = Clock(Cell::new(start()));
         let started = RefCell::new(Vec::new());
@@ -1514,6 +1660,7 @@ mod tests {
             &limits,
             streak,
             &mut || Ok(Vec::new()),
+            &mut |_| Ok(0),
             &mut |unit| {
                 started.borrow_mut().push(unit);
                 let ended = match end_of(unit) {
@@ -1526,6 +1673,7 @@ mod tests {
                 (ended, Sum::default())
             },
             &mut |unit| matches!(end_of(unit), End::WentWrong),
+            &mut Vec::new(),
         )
         .unwrap();
         (started.into_inner(), failed)
@@ -1554,9 +1702,11 @@ mod tests {
                 first: Vec::new(),
                 max_units: None,
                 deadline: None,
+                ..Night::default()
             },
             &mut streak,
             &mut || Ok(Vec::new()),
+            &mut |_| Ok(0),
             &mut |unit| {
                 started.borrow_mut().push(unit);
                 (
@@ -1567,6 +1717,7 @@ mod tests {
                 )
             },
             &mut |_| true,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(started.into_inner(), [1]);
@@ -1652,5 +1803,156 @@ mod tests {
         let mut streak = Streak::new(1);
         streak.record(9, true);
         assert!(ended(&mut streak, [End::Finishes; 3]).is_empty());
+    }
+
+    /// A night of units 1, 2 and 3, all on hold, until `deadline` an hour from the start with a
+    /// look every five minutes. `look` is what each look does. Returns the units started, with
+    /// the time each started, and those that became ready.
+    fn idle_night(
+        forge: &Ready,
+        deadline: Option<DateTime<Local>>,
+        look: &mut dyn FnMut(&mut Streak) -> Result<usize>,
+    ) -> (Vec<(u64, DateTime<Local>)>, Vec<u64>) {
+        for unit in 1..=3 {
+            forge.label(unit, crate::status::WAIT);
+        }
+        let clock = Clock(Cell::new(start()));
+        let started = RefCell::new(Vec::new());
+        let mut became_ready = Vec::new();
+        units_run(
+            forge,
+            &clock,
+            Path::new("."),
+            &Night {
+                deadline,
+                poll: Duration::from_secs(300),
+                ..Night::default()
+            },
+            &mut Streak::new(0),
+            &mut || Ok(Vec::new()),
+            look,
+            &mut |unit| {
+                started.borrow_mut().push((unit, clock.0.get()));
+                (Ok(()), Sum::default())
+            },
+            &mut |_| false,
+            &mut became_ready,
+        )
+        .unwrap();
+        (started.into_inner(), became_ready)
+    }
+
+    #[test]
+    fn with_a_deadline_a_night_with_nothing_ready_waits_and_runs_a_unit_released_meanwhile() {
+        let forge = Ready::default();
+        let mut looks = 0;
+        let (started, became_ready) =
+            idle_night(&forge, Some(start() + Span::hours(1)), &mut |_| {
+                looks += 1;
+                // Released from hold during the second wait.
+                if looks == 2 {
+                    forge.label(2, auto::READY);
+                }
+                Ok(0)
+            });
+        assert_eq!(started, [(2, start() + Span::minutes(10))]);
+        assert_eq!(became_ready, [2]);
+        // It went on looking every five minutes until the deadline, which takes no look.
+        assert_eq!(looks, 11);
+    }
+
+    #[test]
+    fn a_unit_filed_for_triage_during_the_wait_is_triaged_once_and_run_the_same_night() {
+        let forge = Ready::default();
+        let mut tried = HashSet::from([9]);
+        let mut triaged = Vec::new();
+        let mut looks = 0;
+        let (started, became_ready) =
+            idle_night(&forge, Some(start() + Span::hours(1)), &mut |_| {
+                looks += 1;
+                if looks == 1 {
+                    forge.label(4, auto::NEEDS_TRIAGE);
+                    // Already given to triage tonight, which failed: it is not tried again.
+                    forge.label(9, auto::NEEDS_TRIAGE);
+                }
+                triage_new(&forge, Path::new("."), &mut tried, &mut |units| {
+                    triaged.extend_from_slice(units);
+                    forge.label(4, auto::READY);
+                    0
+                })
+            });
+        assert_eq!(triaged, [4]);
+        assert_eq!(started, [(4, start() + Span::minutes(5))]);
+        assert_eq!(became_ready, [4]);
+    }
+
+    #[test]
+    fn a_wait_ends_at_the_deadline_and_takes_no_look_there() {
+        let forge = Ready::default();
+        for unit in 1..=3 {
+            forge.label(unit, crate::status::WAIT);
+        }
+        let clock = Clock(Cell::new(start()));
+        let looks = RefCell::new(Vec::new());
+        units_run(
+            &forge,
+            &clock,
+            Path::new("."),
+            &Night {
+                // Not a whole number of five-minute waits, so the last wait is cut to two minutes.
+                deadline: Some(start() + Span::minutes(62)),
+                poll: Duration::from_secs(300),
+                ..Night::default()
+            },
+            &mut Streak::new(0),
+            &mut || Ok(Vec::new()),
+            &mut |_| {
+                looks.borrow_mut().push(clock.0.get());
+                Ok(0)
+            },
+            &mut |_| (Ok(()), Sum::default()),
+            &mut |_| false,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let looks = looks.into_inner();
+        assert_eq!(looks.len(), 12);
+        assert_eq!(looks.last(), Some(&(start() + Span::minutes(60))));
+        assert_eq!(clock.0.get(), start() + Span::minutes(62));
+    }
+
+    #[test]
+    fn without_a_deadline_a_night_with_nothing_ready_ends_without_looking_again() {
+        let forge = Ready::default();
+        let mut looks = 0;
+        let (started, became_ready) = idle_night(&forge, None, &mut |_| {
+            looks += 1;
+            Ok(0)
+        });
+        assert!(started.is_empty());
+        assert!(became_ready.is_empty());
+        assert_eq!(looks, 0);
+    }
+
+    #[test]
+    fn a_unit_ready_when_the_night_started_did_not_become_ready_during_it() {
+        let mut became_ready = Vec::new();
+        units_run(
+            &Ready::default(),
+            &Clock(Cell::new(start())),
+            Path::new("."),
+            &Night {
+                ready_at_start: HashSet::from([1, 3]),
+                ..Night::default()
+            },
+            &mut Streak::new(0),
+            &mut || Ok(Vec::new()),
+            &mut |_| Ok(0),
+            &mut |_| (Ok(()), Sum::default()),
+            &mut |_| false,
+            &mut became_ready,
+        )
+        .unwrap();
+        assert_eq!(became_ready, [2]);
     }
 }

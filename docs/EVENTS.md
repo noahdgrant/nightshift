@@ -237,6 +237,14 @@ Printed when the night ends before the units run out. `usage_limit` and `until` 
 | `offer` | `string` | Only with `until` under `--supervised`: the offer no one claimed before the time `--until` gives, which is removed. The unit keeps its state for the next night. |
 | `units` | `array` | Only with `went_wrong`: the numbers of the units that went wrong, in order. |
 
+### `ns runner start: idle`
+
+Printed under `--until` when no unit is ready: the night waits `--poll-seconds`, or until the time `--until` gives if that comes first, then triages the units filed since it last looked and looks again.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `idle` | `string` | When it looks again, in RFC 3339. |
+
 ### `ns runner start: unit`
 
 Printed after each unit `ns runner start` ran, whether it finished or not.
