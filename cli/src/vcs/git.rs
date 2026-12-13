@@ -113,7 +113,7 @@ impl Vcs for Git {
     }
 
     fn workspace_base_find(&self, path: &Path) -> Result<String> {
-        let branch = run(path, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+        let branch = branch_find(path)?;
         run(path, &["rev-parse", &base_ref(&branch)])
     }
 
@@ -460,6 +460,10 @@ impl Vcs for Git {
         ))
     }
 
+    fn workspace_rebasing(&self, path: &Path) -> Result<bool> {
+        Ok(rebase_dir_find(path)?.is_some())
+    }
+
     fn workspace_rebase(&self, path: &Path, onto: &str) -> Result<Rebase> {
         let failed = match run(path, &["rebase", onto]) {
             Ok(_) => return Ok(Rebase::Done),
@@ -491,7 +495,7 @@ impl Vcs for Git {
     }
 
     fn workspace_base_set(&self, path: &Path, base: &str) -> Result<()> {
-        let branch = run(path, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+        let branch = branch_find(path)?;
         run(path, &["update-ref", &base_ref(&branch), base])?;
         Ok(())
     }
@@ -505,7 +509,7 @@ impl Vcs for Git {
         {
             return Ok(());
         }
-        let branch = run(path, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+        let branch = branch_find(path)?;
         let recorded = run(path, &["rev-parse", &base_ref(&branch)])?;
         let Ok(anchor) = run(path, &["merge-base", "HEAD", &tracking]) else {
             return Ok(());
@@ -552,6 +556,28 @@ impl Vcs for Git {
         run(root, &["worktree", "prune"])?;
         Ok(())
     }
+}
+
+/// The branch the workspace at `path` is on. While git rebases it, HEAD is on no branch, and git
+/// keeps the name with the rebase.
+fn branch_find(path: &Path) -> Result<String> {
+    if let Some(rebase) = rebase_dir_find(path)? {
+        if let Ok(name) = std::fs::read_to_string(rebase.join("head-name")) {
+            let name = name.trim();
+            return Ok(name.strip_prefix("refs/heads/").unwrap_or(name).to_string());
+        }
+    }
+    run(path, &["rev-parse", "--abbrev-ref", "HEAD"])
+}
+
+/// Where git keeps the rebase the workspace at `path` is in the middle of, if it is in one.
+fn rebase_dir_find(path: &Path) -> Result<Option<PathBuf>> {
+    let git_dir = PathBuf::from(run(path, &["rev-parse", "--absolute-git-dir"])?);
+    // Which of the two depends on how the rebase was started.
+    Ok(["rebase-merge", "rebase-apply"]
+        .into_iter()
+        .map(|name| git_dir.join(name))
+        .find(|dir| dir.exists()))
 }
 
 /// The ref that remembers the commit `branch` started from.
@@ -1089,6 +1115,25 @@ mod tests {
             "{}",
             changed.comparison
         );
+    }
+
+    #[test]
+    fn a_rebase_left_unfinished_is_seen_and_its_branch_keeps_its_recorded_base() {
+        let (_tmp, root, ws) = repo_with_workspace();
+        let vcs = Git::new();
+        let base = vcs.workspace_base_find(&ws).unwrap();
+        commit_file(&ws, "a.txt", "mine\n");
+        let newer = commit_file(&root, "a.txt", "theirs\n");
+        assert!(!vcs.workspace_rebasing(&ws).unwrap());
+
+        assert!(run(&ws, &["rebase", &newer]).is_err());
+        assert!(vcs.workspace_rebasing(&ws).unwrap());
+        assert_eq!(vcs.workspace_base_find(&ws).unwrap(), base);
+        vcs.workspace_base_set(&ws, &newer).unwrap();
+
+        git(&ws, &["rebase", "--abort"]);
+        assert!(!vcs.workspace_rebasing(&ws).unwrap());
+        assert_eq!(vcs.workspace_base_find(&ws).unwrap(), newer);
     }
 
     #[test]

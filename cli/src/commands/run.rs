@@ -63,8 +63,8 @@ pub struct Args {
 /// What a run of a unit is told, which `ns runner start` passes on to each unit it runs.
 #[derive(ClapArgs, Clone)]
 pub struct Options {
-    /// How many attempts a state may spend before the unit is stuck; a rebase conflict in `ship`
-    /// spends none. Without it, `[run] max_attempts` in `.nightshift/nightshift.toml`, or 3 when
+    /// How many attempts a state may spend before the unit is stuck; a rebase conflict spends
+    /// none. Without it, `[run] max_attempts` in `.nightshift/nightshift.toml`, or 3 when
     /// the repository does not set it.
     #[arg(long)]
     pub max_attempts: Option<u32>,
@@ -178,6 +178,7 @@ pub fn run(args: Args) -> Result<()> {
     let queue = manifest::merge_queue_read(&root)?;
     let max_base_moves = manifest::max_base_moves_read(&root)?;
     let recheck_locally = manifest::recheck_locally_read(&root)?;
+    let rebase_on_resume = manifest::rebase_on_resume_read(&root)?;
     // Held until the function ends. Taken before anything of the unit's is read or deleted, and
     // a stop is caught from here on.
     let _lock = lock::unit_lock_take(&vcs.state_dir_find(&root)?, &unit)?;
@@ -353,6 +354,8 @@ pub fn run(args: Args) -> Result<()> {
     let stopped = std::cell::Cell::new(None);
     // The state a run last started, which a usage limit leaves the unit in.
     let running = std::cell::Cell::new(None);
+    // Only the state a resumed unit starts in meets a base branch that moved while it was stopped.
+    let mut rebase_due = rebase_on_resume && resume != Resume::Fresh;
     let phase = |state, _attempt| {
         running.set(Some(state));
         // A stop wins over whatever the state made of its killed session, and the state it
@@ -364,7 +367,18 @@ pub fn run(args: Args) -> Result<()> {
         if let Some(by) = os::stop_requested() {
             return stop(by);
         }
-        let ran = states::run(&mut ctx, state);
+        let rebased = if rebase_due {
+            states::rebase::resumed(&ctx, state)
+        } else {
+            Ok(None)
+        };
+        // One that went wrong, or was stopped, is still due when the state runs again.
+        rebase_due &= rebased.is_err();
+        let ran = match rebased {
+            Ok(Some(back)) => Ok(back),
+            Ok(None) => states::run(&mut ctx, state),
+            Err(e) => Err(e),
+        };
         if let Some(by) = os::stop_requested() {
             return stop(by);
         }
@@ -1021,7 +1035,7 @@ fn not_merged_since(log: &RunLog, unit: &str, start: u64) -> Vec<String> {
 const WAITING_MERGE: &str = "merge";
 
 /// Moves the unit from `start` to `done`, or to `stuck` when a state would spend more than
-/// `max_attempts` attempts in all. A rebase conflict in `ship` gives back the attempts of `build`,
+/// `max_attempts` attempts in all. A rebase conflict gives back the attempts of `build`,
 /// `verify`, `review` and `ship`, so it spends none. A failed review is not counted either: it sends
 /// the unit to `build` with the count of `build`, `verify` and `review` started again, for
 /// `[review] max_rounds` limits it. With `Gates::Stop` it also stops, ready to go on, before every
@@ -1068,7 +1082,7 @@ fn walk<D: Into<Done>>(
                 state.on_fail()
             }
             Outcome::Conflict => {
-                // Another merge caused the conflict, so the run of `ship` that met it and the
+                // Another merge caused the conflict, so the run of the state that met it and the
                 // runs it causes of the states before it are given back.
                 for s in [State::Build, State::Verify, State::Review, State::Ship] {
                     if let Some(n) = runs.get_mut(&s) {

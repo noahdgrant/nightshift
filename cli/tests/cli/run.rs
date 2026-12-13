@@ -810,7 +810,7 @@ pub fn run_args(repo: &Repo, path: &str, args: &[&str]) -> assert_cmd::assert::A
         .assert()
 }
 
-fn moves(out: Vec<u8>) -> Vec<String> {
+pub fn moves(out: Vec<u8>) -> Vec<String> {
     String::from_utf8(out)
         .unwrap()
         .lines()
@@ -839,7 +839,7 @@ pub fn models_used(repo: &Repo, kind: &str) -> Vec<String> {
         .collect()
 }
 
-fn read(repo: &Repo, file: &str) -> String {
+pub fn read(repo: &Repo, file: &str) -> String {
     std::fs::read_to_string(repo.workspace("5").join(".ns/5").join(file)).unwrap()
 }
 
@@ -1631,7 +1631,7 @@ fn review_prompt(repo: &Repo, n: usize) -> String {
     prompt_of(repo, "review", n)
 }
 
-fn verify_prompt(repo: &Repo, n: usize) -> String {
+pub fn verify_prompt(repo: &Repo, n: usize) -> String {
     prompt_of(repo, "verify", n)
 }
 
@@ -3367,7 +3367,7 @@ fn a_return_from_ship_runs_verify_after_a_doc_change_or_without_a_usable_kept_co
     }
 }
 
-fn verify_prompts(repo: &Repo) -> usize {
+pub fn verify_prompts(repo: &Repo) -> usize {
     std::fs::read_dir(repo.path.parent().unwrap().join("bin"))
         .unwrap()
         .filter(|e| {
@@ -3387,7 +3387,7 @@ pub fn lines(out: &[u8]) -> Vec<serde_json::Value> {
         .collect()
 }
 
-fn run_log(repo: &Repo) -> Vec<serde_json::Value> {
+pub fn run_log(repo: &Repo) -> Vec<serde_json::Value> {
     run_log_all(repo)
         .into_iter()
         .filter(|e| {
@@ -5417,7 +5417,7 @@ fn review_sessions_set(repo: &Repo, value: &str) {
     git(&repo.path, &["commit", "-q", "-m", "set review sessions"]);
 }
 
-fn review_prompts(repo: &Repo) -> usize {
+pub fn review_prompts(repo: &Repo) -> usize {
     std::fs::read_dir(repo.path.parent().unwrap().join("bin"))
         .unwrap()
         .filter(|e| {
@@ -5949,7 +5949,7 @@ pub fn check_runs(repo: &Repo) -> usize {
         .count()
 }
 
-fn branch_parent(repo: &Repo) -> String {
+pub fn branch_parent(repo: &Repo) -> String {
     git(&repo.workspace("5"), &["rev-parse", "HEAD~1"])
         .trim()
         .to_string()
@@ -6400,7 +6400,7 @@ GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/nul
     assert_eq!(moves(out).last().unwrap(), "waiting merge");
 }
 
-fn rebuild_prompt(repo: &Repo) -> String {
+pub fn rebuild_prompt(repo: &Repo) -> String {
     std::fs::read_to_string(repo.path.parent().unwrap().join("bin/rebuild.prompt")).unwrap()
 }
 

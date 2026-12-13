@@ -16,7 +16,7 @@ The `squash`, `read`, `skipped`, `lap`, `notified`, `notify` and `attention` ent
 
 ## `ns unit run`
 
-`ns unit run <unit>` prints one event for each thing it does, in order, as it does it. A reader tells the events apart by the field they have: `blocked_by`, `took_over`, `merged`, `comments_since_stuck`, `decided`, `waiting`, `not_merged`, `rerun`, `stopped`, `offer`, `session`, `heartbeat`, `from`, or else `state`. `ns runner start` prints the events of the units it runs in the same way, among its own.
+`ns unit run <unit>` prints one event for each thing it does, in order, as it does it. A reader tells the events apart by the field they have: `blocked_by`, `took_over`, `merged`, `comments_since_stuck`, `decided`, `waiting`, `not_merged`, `rerun`, `rebase`, `stopped`, `offer`, `session`, `heartbeat`, `from`, or else `state`. `ns runner start` prints the events of the units it runs in the same way, among its own.
 
 ### `ns unit run: state`
 
@@ -85,16 +85,16 @@ Printed when a unit moves from one state to another, and also written to the run
 | `to` | `string` | The state the unit moves to: the next one, an earlier one to try again, or `stuck`. |
 | `to_attempt` | `number` | Which attempt of `to` this will be, from 1. Not on the move that sends a finished unit back to `build` after a refresh failed. |
 | `attempt` | `number` | Which attempt of `from` just ended. Only on a move that is not to the next state. |
-| `reason` | `string` | Why the move is not to the next state: `failed`, `went_wrong`, `inconclusive`, `max_rounds` (review still found the work wanting in its last round, as `[review] max_rounds` counts them; the unit waits for a person's decision), `base_moved`, `checks_infra` (CI itself failed the change request's checks: cancelled, timed out or never started, also when run again), `conflict` (`ship` could not rebase the unit onto a base branch another merge moved, so the unit goes back to `build` to resolve it; it spends no attempt, so `to_attempt` is the attempt `build` was already in), `waiting_for_human` (`ship` left the change request for a person to merge, so the unit goes to `clean_up` without a retrospective and the run ends there with a `waiting` event; nothing failed), `unchanged` (`build` left the code as the last review that passed saw it, so the unit goes straight to `ship` without `verify` or `review`), or a sentence when a stuck unit goes back to `build` because nothing changed since the check failed. Only on a move that is not to the next state. |
+| `reason` | `string` | Why the move is not to the next state: `failed`, `went_wrong`, `inconclusive`, `max_rounds` (review still found the work wanting in its last round, as `[review] max_rounds` counts them; the unit waits for a person's decision), `base_moved`, `checks_infra` (CI itself failed the change request's checks: cancelled, timed out or never started, also when run again), `conflict` (the unit could not be rebased onto a base branch another merge moved, by `ship` or when it was resumed in `build`, `verify` or `review`, so the unit goes back to `build` to resolve it; it spends no attempt, so `to_attempt` is the attempt `build` was already in), `waiting_for_human` (`ship` left the change request for a person to merge, so the unit goes to `clean_up` without a retrospective and the run ends there with a `waiting` event; nothing failed), `unchanged` (`build` left the code as the last review that passed saw it, so the unit goes straight to `ship` without `verify` or `review`), or a sentence when a stuck unit goes back to `build` because nothing changed since the check failed. Only on a move that is not to the next state. |
 | `model` | `string or null` | The model the session of `from` used; `null` is the harness's own. Only on a move out of `build`, `verify` or `review`. |
 | `verdict` | `string` | `PASS`, `FAIL` or `INCONCLUSIVE`, as the state judged. Only on a move out of `verify` or `review`, and on the `waiting` event after it. Left out when the evidence has none of these three, for example `ERROR`. |
-| `findings` | `number` | The findings the state counted, summed over review sessions; for `review`, only those that stand, not those its verifiers did not confirm. On every move out of `verify` or `review`, with or without `verdict`. |
+| `findings` | `number` | The findings the state counted, summed over review sessions; for `review`, only those that stand, not those its verifiers did not confirm. On every move out of a `verify` or `review` that judged the change, with or without `verdict`: not when the rebase on resume sent the unit to `build` first. |
 | `not_confirmed` | `number` | The findings of a review its verifiers did not confirm, summed over review sessions. Only on a move out of `review`. |
 | `artifact` | `string` | The path in the workspace of the notes the state kept: `verify-<n>.md`, `review-<n>.md` or `build.md`. Only on a move out of `build`, `verify` or `review`. |
 | `sessions` | `array` | One `{"name":..,"verdict":..}` for each review session; a session's `verdict` is left out when its evidence has none of the three, for example `ERROR`. Only on a move out of `review`. |
 | `outstanding` | `array` | The ids, such as `R2`, of the requirements the verification left to be checked once the change has merged. Only on a move out of `verify` that left any, and on the `waiting` event after it. |
 | `change_request` | `string` | The address of the change request `ship` left for a person to merge. Only on the move out of `ship` with the reason `waiting_for_human`. |
-| `conflicts` | `array` | One `{"file":..,"commit":..}` for each file the rebase onto the base branch conflicted in: its path, and the newest commit on the base branch since the unit's branch left it that changed it. `commit` is left out when no commit there changed the file by that name, as when the unit's own commit renamed it. Only on the move out of `ship` with the reason `conflict`, and on the move back to `build` that a refresh's conflict causes. |
+| `conflicts` | `array` | One `{"file":..,"commit":..}` for each file the rebase onto the base branch conflicted in: its path, and the newest commit on the base branch since the unit's branch left it that changed it. `commit` is left out when no commit there changed the file by that name, as when the unit's own commit renamed it. Only on a move with the reason `conflict`, and on the move back to `build` that a refresh's conflict causes. |
 | `evidence` | `string` | The text of `evidence.md`, why the refresh failed. Only on the move from `clean_up` back to `build` that a failed refresh causes. |
 
 ### `ns unit run: waiting`
@@ -198,6 +198,19 @@ Printed when `ship` finds checks on the change request failed and the forge star
 | `state` | `string` | Always `ship`. |
 | `rerun` | `array` | The names of the checks that failed and are run again. |
 | `result` | `string` | Only once the rerun has ended: `passed`, `failed` (a check failed for the code, and the unit goes back to `build`), `checks_infra` (every failed check was cancelled, timed out or never started, and `ship` runs again), `unfinished` when the rerun did not finish in time or its checks could not be read, or `not_rerun` when the forge refused the rerun or could run none of the failed checks again, and the first failure stands. |
+
+### `ns unit run: rebase`
+
+Printed when a unit is resumed in `build`, `verify` or `review` and its base branch has moved since its base was recorded, before the state runs, unless `[run] rebase_on_resume` is `false`. It says why the unit's base moved before `ship`, or why it did not. A `conflict`, or checks that fail on the rebased head, are followed by the move to `build`. Also written to the run log.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | The unit's number. |
+| `state` | `string` | The state the unit was resumed in. |
+| `rebase` | `string` | `clean` (the branch sits on the new base), `conflict` (the branch is as it was, and `build` is to resolve the conflict) or `skipped` (nothing was changed, and the new base is left to `ship`). |
+| `onto` | `string` | The base branch's newest commit. It is now the unit's recorded base, unless `skipped`. |
+| `base` | `string` | The unit's recorded base before. |
+| `why` | `string` | Only with `skipped`: `uncommitted` (the workspace holds work not committed) or `rebasing` (a session left a rebase unfinished, as one stopped while it resolved a conflict). |
 
 ### `ns unit run: stopped`
 

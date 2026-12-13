@@ -15,6 +15,7 @@ use crate::auto::{
 use crate::common::Repo;
 use crate::log::{kept, log};
 use crate::night::{two_units, unclaimed_night};
+use crate::rebase::resumed_on_a_moved_base;
 use crate::run::{
     finished_then, forge_mark, gate_on_heartbeat, lines, manifest_set, open_behind, out_of_rounds,
     outstanding, run, run_args, run_with, stuck_unproven_then_answered,
@@ -84,6 +85,7 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
             _ if has("waiting") => "waiting",
             _ if has("not_merged") => "not_merged",
             _ if has("rerun") => "rerun",
+            _ if has("rebase") => "rebase",
             _ if has("stopped") => return Some("ns unit run: stopped".to_string()),
             _ if has("offer") => "offer",
             _ if line["session"] == "start" => "session start",
@@ -295,6 +297,10 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
         "run",
         run_with(&repo, &path, &["--decide", "close"]),
     ));
+    // Resumed on a base branch that moved.
+    for out in resumed_on_a_moved_base() {
+        all.push(tagged("run", &out));
+    }
     // Blocked by an open unit.
     let repo = Repo::new();
     let blocked = Fakes {

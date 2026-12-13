@@ -134,6 +134,10 @@ pub trait Vcs {
     /// Whether `commit` is part of the workspace's branch.
     fn workspace_contains(&self, path: &Path, commit: &str) -> Result<bool>;
 
+    /// Whether a rebase of the workspace's branch was started and has not ended, as by a session
+    /// that was stopped while it resolved a conflict.
+    fn workspace_rebasing(&self, path: &Path) -> Result<bool>;
+
     /// Rebases the workspace's branch onto `onto`. A conflict aborts the rebase.
     fn workspace_rebase(&self, path: &Path, onto: &str) -> Result<Rebase>;
 

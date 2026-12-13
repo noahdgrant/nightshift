@@ -1,8 +1,9 @@
-//! The lap after a build that only resolved a rebase conflict. `ship` keeps where the unit's
-//! change was before the rebase that conflicted, and the build that resolves it compares the
-//! change before and after. When the resolution changed only the files the conflict named, the lap
-//! is short: `verify` proves again only what the resolution could affect, and `review` runs one
-//! session on the resolution alone. Any other change gets the full lap.
+//! The lap after a build that only resolved a rebase conflict. The rebase that conflicted, in
+//! `ship` or on resume, keeps where the unit's change was when it was last judged, and the build
+//! that resolves it compares the change before and after. When the resolution changed only the
+//! files the conflict named, the lap is short: `verify` proves again only what the resolution could
+//! affect, and `review` runs one session on the resolution alone. Any other change gets the full
+//! lap.
 
 use std::path::Path;
 
@@ -13,8 +14,8 @@ use super::verdict::{self, Verdict};
 use crate::artifact;
 use crate::vcs::{Before, Conflict, Vcs};
 
-/// Where the unit's change was before the rebase that conflicted, and the files it conflicted in,
-/// kept by `ship` for the build that resolves it.
+/// Where the unit's change was when it was last judged, and the files its rebase conflicted in,
+/// kept for the build that resolves them.
 const CONFLICT: &str = "conflict.json";
 
 /// The lap the last build decided on, kept for `verify` and `review`.
@@ -57,21 +58,51 @@ impl Lap {
     }
 }
 
-/// Keeps where the branch of `dir` is now, before the rebase onto a moved base that conflicted in
-/// `conflicts`, for the build that resolves it. Called before the recorded base moves.
+/// Keeps, for the build that resolves them, the files a rebase of `dir` onto a moved base
+/// conflicted in and the change to compare the resolution with. Called before the recorded base
+/// moves.
+///
+/// That change is the one the last review passed, not always the one the rebase met: a unit resumed
+/// before `review` holds work nothing has judged, and a comparison that began after it would let a
+/// short lap carry a pass forward over it. A conflict whose earlier one no build has resolved yet
+/// keeps that one's change, for its recorded base is already one the branch is not on, and adds its
+/// files.
 pub(crate) fn conflict_keep(
     vcs: &dyn Vcs,
     dir: &Path,
     id: &str,
     conflicts: &[Conflict],
 ) -> Result<()> {
+    let mut files: Vec<String> = conflicts.iter().map(|c| c.file.clone()).collect();
+    let before = if let Ok(earlier) = artifact::read(dir, id, CONFLICT) {
+        // One that cannot be read stays, and the build's lap is a full one.
+        let Ok((before, named)) = conflict_parse(&earlier) else {
+            return Ok(());
+        };
+        files.extend(named);
+        files.sort();
+        files.dedup();
+        before
+    } else if let Some(passed) = super::review::passed_seen(dir, id) {
+        passed
+    } else {
+        Before {
+            base: vcs.workspace_base_find(dir)?,
+            head: vcs.workspace_head_find(dir)?,
+        }
+    };
     let kept = serde_json::json!({
-        "base": vcs.workspace_base_find(dir)?,
-        "head": vcs.workspace_head_find(dir)?,
-        "files": conflicts.iter().map(|c| c.file.as_str()).collect::<Vec<_>>(),
+        "base": before.base,
+        "head": before.head,
+        "files": files,
     });
     artifact::write(dir, id, CONFLICT, &kept.to_string())?;
     Ok(())
+}
+
+/// Whether a rebase conflicted and no build has resolved it yet.
+pub(crate) fn conflict_pending(dir: &Path, id: &str) -> bool {
+    artifact::read(dir, id, CONFLICT).is_ok()
 }
 
 /// Decides the lap after a build that finished, now on `base`, and keeps it: none after an

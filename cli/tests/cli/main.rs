@@ -17,6 +17,7 @@ pub mod log;
 pub mod night;
 mod notify;
 pub mod plan;
+mod rebase;
 pub mod run;
 pub mod session;
 mod status;

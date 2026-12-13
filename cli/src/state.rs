@@ -24,8 +24,8 @@ pub enum Outcome {
     /// `ship` found the change request's checks failed by CI itself, not by the code: cancelled,
     /// timed out or never started, also when run again. The unit runs `ship` again.
     ChecksInfra,
-    /// `ship` could not rebase the unit onto a base branch that another merge moved: the
-    /// unit's commit conflicts with it. The unit goes back to `build` to resolve it, and that
+    /// `ship`, or the resume of the unit in `build`, `verify` or `review`, could not rebase the
+    /// unit onto a base branch that another merge moved: the unit's commit conflicts with it. The unit goes back to `build` to resolve it, and that
     /// costs no attempt, for the unit's own work was not found wrong.
     Conflict,
     /// `review` failed in its last round, as `[review] max_rounds` counts them. The unit is stuck

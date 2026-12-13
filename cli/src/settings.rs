@@ -84,6 +84,7 @@ pub const SETTINGS: &[Setting] = &[
     set("", "harness", "[\"claude\"]", "The harnesses that run the sessions: a list of harness names; only \"claude\" is supported."),
     unset("run", "env", "{ SCCACHE_BASEDIRS = \"{workspace}\" }", "they get only ns's own environment", "Variables each unit's sessions and checks get in its workspace, read from the main checkout: a table of strings that may name {unit}, {workspace} and {env:NAME}, NAME's value in ns's own environment."),
     set("run", "max_attempts", "3", "Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it."),
+    set("run", "rebase_on_resume", "true", "Whether a unit resumed in build, verify or review is first rebased onto a base branch that moved: true or false; false leaves the new base to ship."),
     set("run", "transcript_days", "7", "Days a session's transcript is kept: a whole number; 0 keeps them for ever."),
     set("review", "sessions", "3", "Review sessions that share the six review areas: 1, 3 or 6."),
     set("review", "verifiers", "3", "Verifier sessions that check each finding of a review: a whole number; 0 turns the check off."),
@@ -467,7 +468,7 @@ mod tests {
     fn an_empty_file_gets_every_key_with_its_default_and_comment_grouped_by_table() {
         let text = reference();
         assert!(text.contains(
-            "\n\n[run]\n# Variables each unit's sessions and checks get in its workspace, read from the main checkout: a table of strings that may name {unit}, {workspace} and {env:NAME}, NAME's value in ns's own environment.\n# env = { SCCACHE_BASEDIRS = \"{workspace}\" }  # unset: they get only ns's own environment\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 3\n# Days a session's transcript is kept: a whole number; 0 keeps them for ever.\ntranscript_days = 7\n\n[review]\n"
+            "\n\n[run]\n# Variables each unit's sessions and checks get in its workspace, read from the main checkout: a table of strings that may name {unit}, {workspace} and {env:NAME}, NAME's value in ns's own environment.\n# env = { SCCACHE_BASEDIRS = \"{workspace}\" }  # unset: they get only ns's own environment\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 3\n# Whether a unit resumed in build, verify or review is first rebased onto a base branch that moved: true or false; false leaves the new base to ship.\nrebase_on_resume = true\n# Days a session's transcript is kept: a whole number; 0 keeps them for ever.\ntranscript_days = 7\n\n[review]\n"
         ), "{text}");
         assert!(
             text.contains("\n[merge]\n# Whether ship serializes merges, one unit at a time under a lock; a conflicting change request is rebased either way: true or false.\nqueue = true\n"),
@@ -530,7 +531,7 @@ mod tests {
             "version = \"1\"\n# mine\n[run]\ntranscript_days = 7 # same as the default, kept\nmax_attempts = 9 # why\n\n[queue]\nx = 1\n",
         );
         assert!(
-            text.starts_with("version = \"1\"\n# The harnesses that run the sessions: a list of harness names; only \"claude\" is supported.\nharness = [\"claude\"]\n# mine\n[run]\n# Variables each unit's sessions and checks get in its workspace, read from the main checkout: a table of strings that may name {unit}, {workspace} and {env:NAME}, NAME's value in ns's own environment.\n# env = { SCCACHE_BASEDIRS = \"{workspace}\" }  # unset: they get only ns's own environment\n# Days a session's transcript is kept: a whole number; 0 keeps them for ever.\ntranscript_days = 7 # same as the default, kept\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 9 # why\n\n[queue]\nx = 1\n\n[review]\n"),
+            text.starts_with("version = \"1\"\n# The harnesses that run the sessions: a list of harness names; only \"claude\" is supported.\nharness = [\"claude\"]\n# mine\n[run]\n# Variables each unit's sessions and checks get in its workspace, read from the main checkout: a table of strings that may name {unit}, {workspace} and {env:NAME}, NAME's value in ns's own environment.\n# env = { SCCACHE_BASEDIRS = \"{workspace}\" }  # unset: they get only ns's own environment\n# Days a session's transcript is kept: a whole number; 0 keeps them for ever.\ntranscript_days = 7 # same as the default, kept\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 9 # why\n# Whether a unit resumed in build, verify or review is first rebased onto a base branch that moved: true or false; false leaves the new base to ship.\nrebase_on_resume = true\n\n[queue]\nx = 1\n\n[review]\n"),
             "{text}"
         );
         assert!(!done.added.contains(&"run.max_attempts".to_string()));
@@ -600,7 +601,7 @@ mod tests {
         assert_eq!(done.removed, ["run.old_knob"]);
         assert!(!text.contains("old_knob"), "{text}");
         assert!(
-            text.contains("max_attempts = 3\n# mine\n# Days a session's transcript is kept: a whole number; 0 keeps them for ever.\ntranscript_days = 7\n"),
+            text.contains("max_attempts = 3\n# mine\n# Whether a unit resumed in build, verify or review is first rebased onto a base branch that moved: true or false; false leaves the new base to ship.\nrebase_on_resume = true\n# Days a session's transcript is kept: a whole number; 0 keeps them for ever.\ntranscript_days = 7\n"),
             "{text}"
         );
         let text = reference().replace(
@@ -682,6 +683,10 @@ mod tests {
         assert_eq!(
             manifest::max_attempts_read(e).unwrap(),
             manifest::max_attempts_read(f).unwrap()
+        );
+        assert_eq!(
+            manifest::rebase_on_resume_read(e).unwrap(),
+            manifest::rebase_on_resume_read(f).unwrap()
         );
         assert_eq!(manifest::transcript_days_read(f).unwrap(), Keep::Days(7));
         assert_eq!(
