@@ -349,6 +349,7 @@ pub(crate) fn replay_prompt(dir: &Path, title: &str, body: &str, base: &str) -> 
         native_type: None,
         from_team: true,
         url: String::new(),
+        closed: false,
     };
     let (skill, note) = prompt_inputs(dir, dir)?;
     Ok(prompt(

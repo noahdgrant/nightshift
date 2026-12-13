@@ -894,6 +894,7 @@ fn unit_from(v: &Value) -> Result<Unit> {
         native_type: v["type"]["name"].as_str().map(str::to_string),
         from_team: team(&v["author_association"]),
         url: text(&v["html_url"]),
+        closed: v["state"] == "closed",
     })
 }
 
@@ -1135,8 +1136,21 @@ mod tests {
                 native_type: None,
                 from_team: true,
                 url: "https://github.com/o/r/issues/7".into(),
+                closed: false,
             }
         );
+    }
+
+    #[test]
+    fn a_unit_is_closed_when_the_forge_says_so() {
+        for (state, closed) in [("open", false), ("closed", true)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let gh = fake(
+                tmp.path(),
+                &format!(r#"{{"number":7,"title":"t","state":"{state}"}}"#),
+            );
+            assert_eq!(gh.unit_get(tmp.path(), 7).unwrap().closed, closed);
+        }
     }
 
     #[test]

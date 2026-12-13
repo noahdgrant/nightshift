@@ -1029,6 +1029,7 @@ mod tests {
                     native_type: None,
                     from_team: true,
                     url: String::new(),
+                    closed: false,
                 })
                 .collect())
         }
@@ -1045,6 +1046,7 @@ mod tests {
                 native_type: None,
                 from_team: true,
                 url: String::new(),
+                closed: false,
             })
         }
         fn unit_types_list(&self, _: &Path) -> Result<Vec<String>> {
@@ -1438,6 +1440,7 @@ mod tests {
             native_type: None,
             from_team,
             url: String::new(),
+            closed: false,
         };
         let open = [
             unit(1, &[auto::READY], true),

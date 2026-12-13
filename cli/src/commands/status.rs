@@ -390,7 +390,8 @@ fn attention_find(
 }
 
 /// One unit in full: what `unit_describe` gives, with the attempt it is in out of the most a state
-/// may have, why it stopped when it is stuck, what a person must do when the unit waits for one,
+/// may have, how often a rebase conflict sent it back to `build`, the unit it waits for when that one
+/// merges next, why it stopped when it is stuck, what a person must do when the unit waits for one,
 /// the tokens of its kept sessions, the paths of its artifacts, and how many findings the checks
 /// made (their text with `text`). What needs the unit's workspace is left out when the workspace
 /// is gone.
@@ -407,6 +408,12 @@ fn unit_detail(
     let mut described = unit_describe(forge, vcs, log, root, queue, unit, ChecksRead::Read)?;
     described["attempt"] = json!(log.attempt(&id)?);
     described["max_attempts"] = manifest::max_attempts_read(root)?.into();
+    described["conflict_returns"] = log.conflict_returns(&id)?.into();
+    if let Some(since) = described["running"]["since"].as_u64() {
+        if let Some(other) = log.waits_for(&id, since)? {
+            described["waits_for"] = other.into();
+        }
+    }
     // Only the sessions kept so far: the one running is kept when it ends.
     let kept = Transcripts::open(vcs, root)?.sessions(&id)?;
     described["tokens"] = token_totals::read(&*harness::get(), &kept).json();

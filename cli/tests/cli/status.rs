@@ -1240,3 +1240,51 @@ fn unit_show_gives_approved_next_to_the_change_request() {
         json!({"covers": "unit", "until": null, "note": "go"})
     );
 }
+
+#[test]
+fn a_unit_counts_how_often_a_rebase_conflict_sent_it_back() {
+    let repo = Repo::new();
+    let issues = [unit(7, &["status:in-progress"])];
+    let runs = concat!(
+        r#"{"unit":"7","from":"ship","to":"build","reason":"conflict","at":1}"#,
+        "\n",
+        r#"{"unit":"7","from":"verify","to":"build","reason":"conflict","at":2}"#,
+        "\n",
+        // A refresh of an open change request that conflicted, and one whose checks failed.
+        r#"{"unit":"7","from":"clean_up","to":"build","reason":"failed","conflicts":[{"file":"a"}],"at":3}"#,
+        "\n",
+        r#"{"unit":"7","from":"ship","to":"build","reason":"failed","at":4}"#,
+        "\n",
+        r#"{"unit":"8","from":"ship","to":"build","reason":"conflict","at":5}"#,
+        "\n",
+    );
+    let out = detail_in(&repo, &issues, &[], runs, "[]");
+    assert_eq!(out["conflict_returns"], 3);
+    let out = detail_in(&repo, &issues, &[], "", "[]");
+    assert_eq!(out["conflict_returns"], 0);
+}
+
+#[test]
+fn a_unit_waits_for_another_only_while_its_run_does() {
+    let repo = Repo::new();
+    let issues = [unit(7, &["status:in-progress"])];
+    let dir = repo.path.join(".git/ns");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("unit-7.lock"), "4242 1700000000\n").unwrap();
+    let waits = r#"{"unit":"7","state":"ship","waits_for":5,"at":1700000001}"#;
+    let running = std::fs::File::open(dir.join("unit-7.lock")).unwrap();
+    running.lock().unwrap();
+    let shown = |runs: &str| detail_in(&repo, &issues, &[], runs, "[]")["waits_for"].clone();
+    assert_eq!(shown(waits), 5);
+    let over = r#"{"unit":"7","state":"ship","waits_for":null,"at":1700000002}"#;
+    assert_eq!(shown(&format!("{waits}\n{over}")), Value::Null);
+    let moved = r#"{"unit":"7","from":"ship","to":"ship","reason":"went_wrong","at":1700000002}"#;
+    assert_eq!(shown(&format!("{waits}\n{moved}")), Value::Null);
+    // Left by a run that died.
+    assert_eq!(
+        shown(&waits.replace("1700000001", "1600000000")),
+        Value::Null
+    );
+    drop(running);
+    assert_eq!(shown(waits), Value::Null);
+}

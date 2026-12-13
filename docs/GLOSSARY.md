@@ -28,6 +28,10 @@ _Avoid_: Request, ticket
 A person's word, recorded ahead of time, that `ns` may merge a unit's change request that waits for a person. `ns unit approve` records it for named units or, until a time, for every unit; the supervisor hook then lets the merge run. It is not a review on the forge.
 _Avoid_: Grant, allow
 
+**Reservation**:
+A unit's hold on the next merge, which it earns when a rebase conflict sends it from `ship` back to `build`. The other units wait for it in `ship`. `docs/STATES.md` says when it ends.
+_Avoid_: Priority, turn, slot
+
 **Retrospective**:
 The state after `ship`, run once the change has merged: one read-only session looks back at how the unit went and grades it by each rubric.
 _Avoid_: Postmortem

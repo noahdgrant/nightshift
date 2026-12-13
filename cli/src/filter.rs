@@ -148,6 +148,7 @@ mod tests {
             native_type: None,
             from_team: true,
             url: String::new(),
+            closed: false,
         }
     }
 

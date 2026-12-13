@@ -183,7 +183,8 @@ impl RunLog {
             .append(true)
             .open(&self.path)
             .with_context(|| format!("cannot open {}", self.path.display()))?;
-        writeln!(file, "{event}")?;
+        // One write, so lines of units that run side by side never mix.
+        file.write_all(format!("{event}\n").as_bytes())?;
         Ok(())
     }
 
@@ -325,6 +326,29 @@ impl RunLog {
             at: last["at"].as_u64(),
             reason: last["reason"].as_str().and_then(Reason::parse),
         }))
+    }
+
+    /// How many times a rebase conflict sent `unit` back to `build`, from `ship` or from any other
+    /// state.
+    pub fn conflict_returns(&self, unit: &str) -> Result<usize> {
+        Ok(self
+            .events()?
+            .iter()
+            .filter(|e| e["unit"] == unit && e["to"] == "build")
+            // A refresh of an open change request gives the reason `failed`, with the files.
+            .filter(|e| e["reason"] == "conflict" || e.get("conflicts").is_some())
+            .count())
+    }
+
+    /// The unit that `unit`, run since `since` in seconds since the epoch, waits for in `ship`
+    /// because that one merges next. `None` when it does not wait.
+    pub fn waits_for(&self, unit: &str, since: u64) -> Result<Option<u64>> {
+        Ok(self
+            .events()?
+            .iter()
+            .rfind(|e| e["unit"] == unit && (e.get("waits_for").is_some() || e.get("to").is_some()))
+            .filter(|e| e["at"].as_u64().is_some_and(|at| at >= since))
+            .and_then(|e| e["waits_for"].as_u64()))
     }
 
     /// The last decision a person took for `unit` on its review's open findings, or `None` when

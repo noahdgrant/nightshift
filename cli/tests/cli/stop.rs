@@ -27,7 +27,7 @@ fn first_build_hangs(repo: &Repo) {
 }
 
 /// Starts `ns` with `args` in the background, its stdout piped.
-fn spawn(repo: &Repo, path: &str, args: &[&str]) -> Child {
+pub fn spawn(repo: &Repo, path: &str, args: &[&str]) -> Child {
     spawn_env(repo, path, &[], args)
 }
 
@@ -66,7 +66,7 @@ fn pid_written(repo: &Repo, name: &str) -> u32 {
 }
 
 /// Whether the process `pid` is gone, or a zombie nobody has reaped yet.
-fn gone(pid: u32) -> bool {
+pub fn gone(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| {
         stat.rsplit(") ").next().unwrap().starts_with('Z')
     })

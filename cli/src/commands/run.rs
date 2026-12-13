@@ -16,6 +16,7 @@ use crate::offers::Offers;
 use crate::runlog::{self, Decision, Move, Reason, Resume, RunLog};
 use crate::state::{Outcome, State};
 use crate::states::clean_up::{self, CleanUp};
+use crate::states::merge_queue::Reservations;
 use crate::states::ship::Refresh;
 use crate::states::verdict::{self, Verdict};
 use crate::states::{
@@ -176,12 +177,14 @@ pub fn run(args: Args) -> Result<()> {
     manifest::model_read(&root, Place::Build, None)?;
     manifest::retrospective_read(&root)?;
     let queue = manifest::merge_queue_read(&root)?;
+    let reserve_after_conflict = manifest::reserve_after_conflict_read(&root)?;
     let max_base_moves = manifest::max_base_moves_read(&root)?;
     let recheck_locally = manifest::recheck_locally_read(&root)?;
     let rebase_on_resume = manifest::rebase_on_resume_read(&root)?;
     // Held until the function ends. Taken before anything of the unit's is read or deleted, and
     // a stop is caught from here on.
-    let _lock = lock::unit_lock_take(&vcs.state_dir_find(&root)?, &unit)?;
+    let state_dir = vcs.state_dir_find(&root)?;
+    let _lock = lock::unit_lock_take(&state_dir, &unit)?;
     Transcripts::open(vcs.as_ref(), &root)?.prune(keep, SystemTime::now());
     let log = RunLog::open(vcs.as_ref(), &root)?;
     // A unit that has begun is not stopped, so that resuming it never hits a blocker.
@@ -197,6 +200,13 @@ pub fn run(args: Args) -> Result<()> {
     } else {
         log.resume(&unit)?
     };
+    // What a run that crashed or stopped at a gate left reserved is the unit's only while this run
+    // may still merge it.
+    let reservations = Reservations::of(&state_dir);
+    let reserves = queue && reserve_after_conflict && args.options.merge;
+    if !(reserves && matches!(resume, Resume::At(s) if s.merges_later())) {
+        reservations.remove(args.unit)?;
+    }
     // A unit whose review ran out of rounds waits for a person's decision, and only it takes one.
     let out_of_rounds = matches!(resume, Resume::Stuck(State::Review))
         && matches!(
@@ -229,6 +239,7 @@ pub fn run(args: Args) -> Result<()> {
             queue,
             max_base_moves,
             recheck_locally,
+            reserve_after_conflict,
         },
         harness_timeout: Duration::from_secs(args.options.harness_timeout_seconds),
         checks_timeout: Duration::from_secs(args.options.checks_timeout_seconds),
@@ -417,6 +428,12 @@ pub fn run(args: Args) -> Result<()> {
     };
     let log_start = log.end()?;
     let ended = walk(&unit, start, gates, max_attempts, phase, &mut sink);
+    // Stuck, stopped or left to a person, the unit does not merge next. At a gate it still may.
+    if !matches!(ended, Ok(state) if state.merges_later()) {
+        if let Err(e) = reservations.remove(args.unit) {
+            eprintln!("ns: {e:#}");
+        }
+    }
     let told = Told {
         ctx: &ctx,
         log: &log,
@@ -959,29 +976,16 @@ struct Told<'a> {
 }
 
 impl Told<'_> {
-    /// Logs `mv` and runs the notify command for it, with the unit's title and the address of its
-    /// change request, or of the unit before it has one. A forge that cannot say leaves them empty,
-    /// so the move is still logged for `ns unit wait`.
+    /// Logs `mv` and runs the notify command for it, with what `notify::unit_find` says of the unit.
     fn tell(&self, mv: Notice, state: &str, reason: &str) {
         let ctx = self.ctx;
-        let (title, unit_url) = match ctx.forge.unit_get(self.root, ctx.unit) {
-            Ok(unit) => (unit.title, unit.url),
-            Err(e) => {
-                eprintln!("ns: cannot get unit {} to tell about it: {e:#}", ctx.unit);
-                (String::new(), String::new())
-            }
-        };
-        let branch = workspace::locate(self.root, &ctx.unit.to_string()).map(|w| w.branch);
-        let url = match branch.map(|b| ctx.forge.change_request_get(self.root, &b)) {
-            Ok(Ok(Some(cr))) => cr.url,
-            _ => unit_url,
-        };
+        let found = notify::unit_find(ctx.forge.as_ref(), self.root, ctx.unit);
         let facts = Facts::Unit {
             unit: ctx.unit,
-            title: &title,
+            title: &found.title,
             state,
             reason,
-            url: &url,
+            url: &found.url,
         };
         notify::notify(ctx.os.as_ref(), self.log, self.settings, mv, &facts);
     }

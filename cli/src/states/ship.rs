@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context as _, Result};
 use serde_json::json;
 
+use super::merge_queue;
 use super::rounds::Rounds;
 use super::{Context, Done, Facts};
 use crate::approvals::{Approval, Approvals, FileApprovals};
@@ -11,16 +12,12 @@ use crate::artifact;
 use crate::checks;
 use crate::forge::{ChangeRequest, ChangeState, Checks, Merge, Rerun, DISCLOSURE};
 use crate::labels;
-use crate::lock;
 use crate::manifest;
 use crate::merge::{self, Verdict};
 use crate::runlog::{self, Decision, RunLog};
 use crate::state::Outcome;
 use crate::ui;
 use crate::vcs::{Conflict, Rebase, Vcs};
-
-/// The lock that lets one unit at a time merge into the base branch.
-const MERGE_LOCK: &str = "merge.lock";
 
 /// The default waits for nothing and merges nothing: for a command that never ships.
 #[derive(Default)]
@@ -37,6 +34,9 @@ pub struct Options {
     /// Serialize merges: bring the branch up to date with the base branch before it is pushed, and
     /// merge under a lock only a head that was tested on the base branch's newest commit.
     pub queue: bool,
+    /// With `queue`, let a unit that a rebase conflict sends back to `build` reserve the next
+    /// merge, and wait for the units that did.
+    pub reserve_after_conflict: bool,
     /// How many times the base branch may move while one change request is merged before the
     /// unit is stuck.
     pub max_base_moves: u32,
@@ -49,7 +49,9 @@ pub struct Options {
 /// asked, merges it. With `queue`, the branch is first rebased onto the base branch when that has
 /// moved and, with `recheck_locally`, the repository's checks run on the result. A unit that is to be merged takes the
 /// merge lock before that and holds it until it is merged or leaves `ship`, so the units that
-/// merge go one at a time, each onto a base branch that holds the one before. The lock does not
+/// merge go one at a time, each onto a base branch that holds the one before. One a conflict then
+/// sends back to `build` reserves the next merge with `reserve_after_conflict`, and the others wait
+/// for it before they take the lock. The lock does not
 /// keep out a merge from outside `ns`: the base branch is fetched again before the merge, and
 /// the unit goes round again if it moved. Without `queue` the branch is rebased in the same way
 /// only once the forge refuses the merge because the change request conflicts, or once a check a
@@ -77,10 +79,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     // Held from before the rebase until this function returns, whichever way it does. An approved
     // merge is one `ns` makes, so it goes in line too; one approved only later takes the lock then.
     let mut lock = if ctx.ship.queue && ctx.ship.merge && (human.is_none() || approval.is_some()) {
-        Some(lock::lock_wait(
-            &ctx.vcs.state_dir_find(&root)?,
-            MERGE_LOCK,
-        )?)
+        Some(merge_queue::lock_take(ctx, &root)?)
     } else {
         None
     };
@@ -102,13 +101,17 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
                 match refresh(ctx, &root, &dir, &id, &tip)? {
                     Refresh::Failed => return Ok(Outcome::Fail.into()),
                     Refresh::Conflicted(conflicts) => {
+                        // Only a unit `ns` was about to merge lost the merge to another.
+                        if lock.is_some() && ctx.ship.reserve_after_conflict {
+                            merge_queue::reserve(ctx, &root);
+                        }
                         return Ok(Done {
                             outcome: Outcome::Conflict,
                             facts: Facts {
                                 conflicts: Some(conflicts),
                                 ..Facts::default()
                             },
-                        })
+                        });
                     }
                     _ => {}
                 }
@@ -153,16 +156,15 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         // An approval given while the checks ran: the merge goes in line, and the base branch is
         // looked at below under the lock.
         if ctx.ship.queue && lock.is_none() {
-            lock = Some(lock::lock_wait(
-                &ctx.vcs.state_dir_find(&root)?,
-                MERGE_LOCK,
-            )?);
+            lock = Some(merge_queue::lock_take(ctx, &root)?);
         }
         // With the queue, a base branch that has moved is not merged onto: the unit goes round.
         if !(ctx.ship.queue && base_moved(ctx, &root, &dir)?) {
             let head = ctx.vcs.workspace_head_find(&dir)?;
             match ctx.forge.change_request_merge(&dir, number, &head)? {
                 Merge::Merged => {
+                    // Before the retrospective, which no other unit has to wait for.
+                    merge_queue::release(ctx, &root);
                     if let Some(approval) = &approval {
                         approved_merge_note(ctx, &root, &id, &branch, approval)?;
                     }
@@ -905,6 +907,7 @@ mod tests {
             timeout: Duration::from_secs(timeout),
             start: Duration::from_secs(start),
             queue: false,
+            reserve_after_conflict: false,
             max_base_moves: 0,
             recheck_locally: true,
         }
