@@ -314,6 +314,41 @@ mod tests {
     }
 
     #[test]
+    fn the_api_design_skill_is_short_may_start_on_its_own_and_states_each_rule() {
+        let text = embedded()
+            .iter()
+            .find(|(n, _)| *n == "ns-api-design")
+            .unwrap()
+            .1;
+        assert!(text.lines().count() <= 60);
+        assert!(!file_for_session("ns-api-design", text).contains("disable-model-invocation"));
+        for needed in [
+            "## Contract first",
+            "## One way, everywhere",
+            "## Validate at the edge",
+            "## Change by addition",
+            "## Safe to retry",
+            "## Proof",
+            "Hyrum's law",
+            "**One error shape**",
+            "**Add, do not change.**",
+            "idempotency key",
+            "`ns-cli-design`",
+        ] {
+            assert!(text.contains(needed), "{needed}");
+        }
+    }
+
+    #[test]
+    fn design_build_and_review_name_the_api_design_skill() {
+        for name in [DESIGN_DOC, BUILD, REVIEW] {
+            let file = format!("{}/../skills/{name}/SKILL.md", env!("CARGO_MANIFEST_DIR"));
+            let skill = std::fs::read_to_string(file).unwrap();
+            assert!(skill.contains("`ns-api-design`"), "{name}");
+        }
+    }
+
+    #[test]
     fn the_cli_design_skill_is_short_may_start_on_its_own_and_states_each_rule() {
         let text = embedded()
             .iter()
