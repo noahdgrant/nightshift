@@ -9,7 +9,7 @@ You turn one vague unit into a spec. You are given its title and description, an
 
 ## 1. Settle what is asked
 
-Grill the user first, with the grilling instructions above, until the goal, the edges and what is out of scope are settled. Read the code the unit touches before you ask about it, and ask only what the code cannot tell you.
+Grill the user first, with the grilling instructions above, until the goal, the edges and what is out of scope are settled. Read the code the unit touches before you ask about it, and ask only what the code cannot tell you. For a unit that adds a list to an interface other code calls, settle whether it can grow without bound, and write the paging that follows into the spec as a requirement.
 
 Done when nothing the spec needs is left silently assumed.
 

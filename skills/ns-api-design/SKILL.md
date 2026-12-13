@@ -21,7 +21,7 @@ Reference only. Everything a caller can observe becomes something a caller depen
 - **The interface's existing conventions come first**: names, casing, ids, times, paging and errors. A new interface takes the ecosystem's.
 - **One error shape**: a code a program can match, a message a person can read, and details when they help. No endpoint signals failure another way, and no internal detail leaks into one.
 - **In HTTP**, a path names a thing and the method is the verb, `PATCH` changes only the fields sent, and the status says whose fault it was: `4xx` the caller's, `5xx` the server's. Never `200` with an error in the body.
-- **A list that can grow without bound is paged from its first release**, with a stable order, because paging added later breaks every caller.
+- **A list that can grow without bound is paged from its first release**, with a stable order, because paging added later breaks every caller. When neither the unit nor the code says whether it can grow, page it.
 
 ## Validate at the edge
 

@@ -349,6 +349,14 @@ mod tests {
     }
 
     #[test]
+    fn whether_a_list_is_bounded_is_settled_at_triage_and_define() {
+        for name in [TRIAGE, REQUIREMENTS, "ns-api-design"] {
+            let skill = load(name).unwrap();
+            assert!(skill.contains("can grow without bound"), "{name}");
+        }
+    }
+
+    #[test]
     fn the_cli_design_skill_is_short_may_start_on_its_own_and_states_each_rule() {
         let text = embedded()
             .iter()
