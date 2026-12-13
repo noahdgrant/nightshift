@@ -29,6 +29,8 @@ Keep the diff to what the unit asks: touch only what it names, and put anything 
 
 When the unit builds or changes a network service, apply `ns-service-design`.
 
+When the unit adds or changes an HTTP, RPC or GraphQL endpoint, a library's public function or type, or a payload or schema that other code reads, apply `ns-api-design`.
+
 When the unit adds or changes a CI pipeline, apply `ns-ci-design`.
 
 When the unit adds a module, a dependency, a boundary to a tool or service, something a person can do or see through an interface, or a pattern the repository has no example of, apply `ns-architecture-design`.

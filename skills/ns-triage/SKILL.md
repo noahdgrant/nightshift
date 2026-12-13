@@ -16,7 +16,7 @@ Done when you can say in one sentence what the unit asks for and where in the co
 ## 2. Choose the route
 
 - **build**: the intent is clear and one person could do it in a sitting. A bug has a known way to reproduce it.
-- **define**: the intent is unclear, the change is large, or a design decision is open (a format, interface or tool the unit leaves to the implementer).
+- **define**: the intent is unclear, the change is large, or a design decision is open (a format, interface or tool the unit leaves to the implementer, or whether a list it adds to an interface can grow without bound, when neither the unit nor the code says).
 - **repro**: a bug with no reliable reproduction yet.
 - **info**: you cannot proceed without something only the reporter knows.
 - **human**: it needs a judgement call, credentials or access you do not have.
