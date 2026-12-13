@@ -16,6 +16,7 @@ use crate::common::Repo;
 use crate::log::{kept, log};
 use crate::night::{two_units, unclaimed_night};
 use crate::rebase::resumed_on_a_moved_base;
+use crate::reservation::waited;
 use crate::run::{
     finished_then, forge_mark, gate_on_heartbeat, lines, manifest_set, open_behind, out_of_rounds,
     outstanding, run, run_args, run_with, stuck_unproven_then_answered,
@@ -84,6 +85,7 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
             _ if has("decided") => "decided",
             _ if has("waiting") => "waiting",
             _ if has("not_merged") => "not_merged",
+            _ if has("waits_for") => "waits_for",
             _ if has("rerun") => "rerun",
             _ if has("rebase") => "rebase",
             _ if has("stopped") => return Some("ns unit run: stopped".to_string()),
@@ -446,6 +448,14 @@ fn wait_scenario() -> Vec<Seen> {
     wait_out(&repo, "stuck")
 }
 
+/// A unit that waits in `ship` for one that merges next, and what `ns unit wait` prints of it.
+fn waits_for_scenario() -> Vec<Seen> {
+    let (run, told) = waited();
+    let mut seen = tagged("run", &run);
+    seen.extend(tagged("wait", &told));
+    seen
+}
+
 /// `ns unit stop` on a unit whose build session hangs, and what its run prints.
 fn stop_scenario() -> Vec<Seen> {
     let (run, stop) = stopped_in_build();
@@ -488,6 +498,7 @@ fn everything_printed() -> Vec<Seen> {
         all.extend(log_scenario());
         all.extend(retro_scenario());
         all.extend(wait_scenario());
+        all.extend(waits_for_scenario());
         all.extend(stop_scenario());
         all.extend(runner_stop_scenario());
         all.extend(supervised_scenario());

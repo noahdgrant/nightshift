@@ -12,8 +12,10 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 
+use crate::forge::Forge;
 use crate::os::Os;
 use crate::runlog::RunLog;
+use crate::workspace;
 
 /// How long the command may run before it is killed.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -31,10 +33,13 @@ pub enum Move {
     Stopped,
     /// `ship` did not merge the change request, so a person does.
     NotMerged,
+    /// `ship` waits for another unit, which merges next. `ns unit wait` reports it; no command is
+    /// run for it, for it needs nobody.
+    WaitsForUnit,
 }
 
 impl Move {
-    pub const ALL: [Move; 7] = [
+    pub const ALL: [Move; 8] = [
         Move::Stuck,
         Move::WaitingForHuman,
         Move::Merged,
@@ -42,6 +47,7 @@ impl Move {
         Move::Offer,
         Move::Stopped,
         Move::NotMerged,
+        Move::WaitsForUnit,
     ];
 
     /// The moves a `[notify]` command can be run for.
@@ -73,6 +79,7 @@ impl Move {
             Move::Offer => "offer",
             Move::Stopped => "stopped",
             Move::NotMerged => "not_merged",
+            Move::WaitsForUnit => "waits_for_unit",
         }
     }
 
@@ -104,6 +111,31 @@ pub enum Facts<'a> {
     },
     /// A night, with its summary file.
     Night { summary: &'a Path },
+}
+
+/// What a unit's move is told with besides the move.
+pub struct UnitFound {
+    pub title: String,
+    /// The address of its change request, or of the unit before it has one.
+    pub url: String,
+}
+
+/// The title and address of `unit` of the repository at `root`. A forge that cannot say leaves
+/// them empty, so the move is still logged for `ns unit wait`.
+pub fn unit_find(forge: &dyn Forge, root: &Path, unit: u64) -> UnitFound {
+    let (title, unit_url) = match forge.unit_get(root, unit) {
+        Ok(unit) => (unit.title, unit.url),
+        Err(e) => {
+            eprintln!("ns: cannot get unit {unit} to tell about it: {e:#}");
+            (String::new(), String::new())
+        }
+    };
+    let branch = workspace::locate(root, &unit.to_string()).map(|w| w.branch);
+    let url = match branch.map(|b| forge.change_request_get(root, &b)) {
+        Ok(Ok(Some(cr))) => cr.url,
+        _ => unit_url,
+    };
+    UnitFound { title, url }
 }
 
 /// Writes `mv` and its facts to the run log, then runs the command for `mv` when `settings` names
@@ -297,7 +329,8 @@ impl<'a> Watch<'a> {
             | Move::Merged
             | Move::Offer
             | Move::Stopped
-            | Move::NotMerged => true,
+            | Move::NotMerged
+            | Move::WaitsForUnit => true,
             Move::NightEnded => false,
         };
         if let (Units::One(unit), true) = (self.units, of_a_unit) {

@@ -25,7 +25,7 @@ pub struct Args {
     #[arg(long, value_name = "N")]
     unit: Option<u64>,
     /// Report only these moves: stuck, waiting_for_human, merged, night_ended, offer, stopped,
-    /// not_merged. All of them by default.
+    /// not_merged, waits_for_unit. All of them by default.
     #[arg(long, value_delimiter = ',', value_parser = move_parse, value_name = "MOVES")]
     on: Vec<Move>,
     /// Give up after this many seconds. Waits for ever by default.
@@ -46,8 +46,8 @@ fn move_parse(name: &str) -> Result<Move, String> {
     })
 }
 
-/// Blocks until a unit of the repository gets stuck, waits for a person, merges, is stopped or is left unmerged, or the night
-/// ends, as any `ns unit run` or `ns runner start` writes it to the run log, and prints that move as one JSON
+/// Blocks until a unit of the repository gets stuck, waits for a person, merges, is stopped, is left unmerged or waits for a
+/// unit that merges next, or the night ends, as any `ns unit run` or `ns runner start` writes it to the run log, and prints that move as one JSON
 /// line. Changes nothing.
 pub fn run(args: Args) -> Result<()> {
     let vcs = vcs::get();

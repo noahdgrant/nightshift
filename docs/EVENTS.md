@@ -16,7 +16,7 @@ The `squash`, `read`, `skipped`, `lap`, `notified`, `notify` and `attention` ent
 
 ## `ns unit run`
 
-`ns unit run <unit>` prints one event for each thing it does, in order, as it does it. A reader tells the events apart by the field they have: `blocked_by`, `took_over`, `merged`, `comments_since_stuck`, `decided`, `waiting`, `not_merged`, `rerun`, `rebase`, `stopped`, `offer`, `session`, `heartbeat`, `from`, or else `state`. `ns runner start` prints the events of the units it runs in the same way, among its own.
+`ns unit run <unit>` prints one event for each thing it does, in order, as it does it. A reader tells the events apart by the field they have: `blocked_by`, `took_over`, `merged`, `comments_since_stuck`, `decided`, `waiting`, `not_merged`, `waits_for`, `rerun`, `rebase`, `stopped`, `offer`, `session`, `heartbeat`, `from`, or else `state`. `ns runner start` prints the events of the units it runs in the same way, among its own.
 
 ### `ns unit run: state`
 
@@ -188,6 +188,16 @@ Printed when `ship` does not merge the change request, so a person does: the cha
 | `state` | `string` | Always `ship`. |
 | `not_merged` | `string` | Why, in a sentence. |
 
+### `ns unit run: waits_for`
+
+Printed when the unit waits in `ship`, before it rebases and merges, for another unit that reserved the next merge (see [`STATES.md`](STATES.md)), again when it is another unit it waits for, and once the wait is over. Also written to the run log.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | The unit's number. |
+| `state` | `string` | Always `ship`. |
+| `waits_for` | `number or null` | The number of the unit that merges first; `null` when the wait is over and the unit goes on. |
+
 ### `ns unit run: rerun`
 
 Printed when `ship` finds checks on the change request failed and the forge starts running them again, once, before `ship` decides, and again when the rerun has ended. When the forge refuses the rerun or can run none of the failed checks again, only the line with `result` is printed. Also written to the run log.
@@ -313,15 +323,15 @@ The last line: what became of grading the unit.
 
 ### `ns unit wait: unit`
 
-A unit moved: `stuck`, `waiting_for_human`, `merged`, `stopped` or `not_merged`. Its fields are the facts a `[notify]` command gets. `stopped` is a run that ended without moving the unit, for a usage limit, `ns unit stop` or the runner's stop; the unit sits in its state with no run, and `ns unit run` resumes it there. `not_merged` is `ship` leaving the change request to a person because the change falls under `[merge] human_review`, with the reason `ship` gave; it comes just before `waiting_for_human` for the same unit, which a supervisor that listens for both reads second. A merge that the base branch kept moving from leaves the unit `stuck` with `base_moved` and has no `not_merged` move.
+A unit moved: `stuck`, `waiting_for_human`, `merged`, `stopped`, `not_merged` or `waits_for_unit`. Its fields are the facts a `[notify]` command gets. `stopped` is a run that ended without moving the unit, for a usage limit, `ns unit stop` or the runner's stop; the unit sits in its state with no run, and `ns unit run` resumes it there. `not_merged` is `ship` leaving the change request to a person because the change falls under `[merge] human_review`, with the reason `ship` gave; it comes just before `waiting_for_human` for the same unit, which a supervisor that listens for both reads second. A merge that the base branch kept moving from leaves the unit `stuck` with `base_moved` and has no `not_merged` move. `waits_for_unit` is a unit that waits in `ship` for another that merges next; it goes on by itself, and no `[notify]` command is run for it.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `move` | `string` | `stuck`, `waiting_for_human`, `merged`, `stopped` or `not_merged`. |
+| `move` | `string` | `stuck`, `waiting_for_human`, `merged`, `stopped`, `not_merged` or `waits_for_unit`. |
 | `unit` | `number` | The unit's number. |
 | `title` | `string` | The unit's title; empty when the forge could not say. |
-| `state` | `string` | The state the unit is in: `stuck`, the state it waits before, `done`, or for `stopped` the state it was stopped in, where it resumes. |
-| `reason` | `string` | Why: the reason of the move to `stuck`, `gate`, `merge`, for `stopped` the `stopped` value of `ns unit run: stopped` (`usage_limit`, `by_request`, `runner_stop` or `until`), for `not_merged` the sentence of `ns unit run: not_merged`, or empty. |
+| `state` | `string` | The state the unit is in: `stuck`, the state it waits before, `done`, `ship` for `waits_for_unit`, or for `stopped` the state it was stopped in, where it resumes. |
+| `reason` | `string` | Why: the reason of the move to `stuck`, `gate`, `merge`, for `stopped` the `stopped` value of `ns unit run: stopped` (`usage_limit`, `by_request`, `runner_stop` or `until`), for `not_merged` the sentence of `ns unit run: not_merged`, for `waits_for_unit` a sentence that names the unit it waits for, or empty. |
 | `url` | `string` | The address of the unit's change request, or of the unit before it has one; empty when the forge could not say. |
 | `at` | `number` | When the move was logged, in seconds since the epoch. |
 

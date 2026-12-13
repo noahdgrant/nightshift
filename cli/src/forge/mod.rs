@@ -280,6 +280,7 @@ pub struct Unit {
     pub from_team: bool,
     /// The unit's address on the forge.
     pub url: String,
+    pub closed: bool,
 }
 
 /// A comment on a unit.

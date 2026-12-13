@@ -317,6 +317,25 @@ pub fn merge_queue_read(root: &Path) -> Result<bool> {
     })
 }
 
+/// Whether a unit that a rebase conflict in `ship` sends back to `build` reserves the next merge:
+/// `[merge] reserve_after_conflict`, or true when the key is missing. A value that is not a boolean
+/// is an error.
+pub fn reserve_after_conflict_read(root: &Path) -> Result<bool> {
+    let document = document_read(root)?;
+    let Some(item) = document
+        .get("merge")
+        .and_then(|m| m.get("reserve_after_conflict"))
+    else {
+        return Ok(true);
+    };
+    item.as_bool().with_context(|| {
+        format!(
+            "`merge.reserve_after_conflict` in {} is not true or false",
+            file_find(root).display()
+        )
+    })
+}
+
 /// Whether `ns repository init` and `ns repository sync` install the hooks that hold a session supervising `ns` to the
 /// rules of `ns-supervise`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1373,6 +1392,37 @@ mod tests {
             std::fs::write(file_find(tmp.path()), text).unwrap();
             assert_eq!(merge_queue_read(tmp.path()).unwrap(), queue, "{text}");
         }
+    }
+
+    #[test]
+    fn reserve_after_conflict_is_the_setting_or_true_and_anything_but_a_boolean_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(reserve_after_conflict_read(tmp.path()).unwrap());
+        std::fs::create_dir_all(tmp.path().join(".nightshift")).unwrap();
+        for (text, reserve) in [
+            ("[merge]\nreserve_after_conflict = false\n", false),
+            ("[merge]\nreserve_after_conflict = true\n", true),
+            ("[merge]\nqueue = true\n", true),
+        ] {
+            std::fs::write(file_find(tmp.path()), text).unwrap();
+            assert_eq!(
+                reserve_after_conflict_read(tmp.path()).unwrap(),
+                reserve,
+                "{text}"
+            );
+        }
+        std::fs::write(
+            file_find(tmp.path()),
+            "[merge]\nreserve_after_conflict = \"no\"\n",
+        )
+        .unwrap();
+        let err = reserve_after_conflict_read(tmp.path())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("merge.reserve_after_conflict") && err.contains("nightshift.toml"),
+            "{err}"
+        );
     }
 
     #[test]

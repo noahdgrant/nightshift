@@ -92,6 +92,16 @@ impl State {
         }
     }
 
+    /// Whether a unit in this state has work to show and is still to merge it.
+    pub fn merges_later(self) -> bool {
+        match self {
+            State::Build | State::Verify | State::Review | State::Ship => true,
+            State::Setup | State::Retrospective | State::CleanUp | State::Done | State::Stuck => {
+                false
+            }
+        }
+    }
+
     /// Where a unit goes when the state finds the work before it wrong. `verify`, `review` and
     /// `ship` (a failed check on the change request) send the unit back to `build`; any other
     /// state runs again.

@@ -524,6 +524,7 @@ mod tests {
             native_type: None,
             from_team: true,
             url: String::new(),
+            closed: false,
         };
         let found = markers_open(&[
             unit("x\n<!-- ns:improve a b -->\ny <!-- ns:improve c d -->"),
