@@ -458,6 +458,9 @@ mod tests {
         fn commit_contains(&self, _: &Path, _: &str, _: &str) -> Result<bool> {
             unreachable!()
         }
+        fn workspace_rebasing(&self, _: &Path) -> Result<bool> {
+            unreachable!()
+        }
         fn workspace_contains(&self, _: &Path, _: &str) -> Result<bool> {
             unreachable!()
         }

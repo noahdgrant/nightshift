@@ -530,6 +530,25 @@ pub fn recheck_locally_read(root: &Path) -> Result<bool> {
     })
 }
 
+/// Whether a resumed unit is rebased onto a base branch that moved, when the person says nothing.
+const REBASE_ON_RESUME_DEFAULT: bool = true;
+
+/// Whether a unit resumed in `build`, `verify` or `review` is first rebased onto a base branch that
+/// moved: `[run] rebase_on_resume`, or true when the key is missing. A value that is not a boolean
+/// is an error.
+pub fn rebase_on_resume_read(root: &Path) -> Result<bool> {
+    let document = document_read(root)?;
+    let Some(item) = document.get("run").and_then(|r| r.get("rebase_on_resume")) else {
+        return Ok(REBASE_ON_RESUME_DEFAULT);
+    };
+    item.as_bool().with_context(|| {
+        format!(
+            "`run.rebase_on_resume` in {} is not true or false",
+            file_find(root).display()
+        )
+    })
+}
+
 /// How long `ns doctor` waits for `<tool> --version`, when the person gives no number.
 const TOOLS_TIMEOUT_SECONDS_DEFAULT: u64 = 30;
 
@@ -1474,6 +1493,27 @@ mod tests {
                 "{text}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn rebase_on_resume_is_the_setting_or_true_and_anything_but_a_boolean_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(rebase_on_resume_read(tmp.path()).unwrap());
+        std::fs::create_dir_all(tmp.path().join(".nightshift")).unwrap();
+        for (text, rebase) in [
+            ("[run]\nrebase_on_resume = false\n", false),
+            ("[run]\nrebase_on_resume = true\n", true),
+            ("[run]\nmax_attempts = 2\n", true),
+        ] {
+            std::fs::write(file_find(tmp.path()), text).unwrap();
+            assert_eq!(rebase_on_resume_read(tmp.path()).unwrap(), rebase, "{text}");
+        }
+        std::fs::write(file_find(tmp.path()), "[run]\nrebase_on_resume = \"no\"\n").unwrap();
+        let err = rebase_on_resume_read(tmp.path()).unwrap_err().to_string();
+        assert!(
+            err.contains("run.rebase_on_resume") && err.contains("nightshift.toml"),
+            "{err}"
+        );
     }
 
     #[test]

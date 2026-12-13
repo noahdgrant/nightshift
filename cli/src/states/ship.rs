@@ -342,16 +342,7 @@ fn refresh(ctx: &Context, root: &Path, dir: &Path, id: &str, tip: &str) -> Resul
         return Ok(Refresh::Current);
     }
     if let Rebase::Conflict(conflicts) = ctx.vcs.workspace_rebase(dir, tip)? {
-        super::resolution::conflict_keep(ctx.vcs.as_ref(), dir, id, &conflicts)?;
-        // The build resolves the conflict by rebasing onto `tip`, so it is judged against it.
-        ctx.vcs.workspace_base_set(dir, tip)?;
-        let evidence = format!(
-            "The base branch moved and the unit's commit conflicts with it in: {}. Rebase onto \
-             the base branch and resolve them.\n{}\n",
-            conflicts_named(&conflicts),
-            super::verdict::FAIL_LINE
-        );
-        artifact::write(dir, id, "evidence.md", &evidence)?;
+        conflict_leave(ctx, dir, id, tip, &conflicts)?;
         return Ok(Refresh::Conflicted(conflicts));
     }
     ctx.vcs.workspace_base_set(dir, tip)?;
@@ -359,6 +350,40 @@ fn refresh(ctx: &Context, root: &Path, dir: &Path, id: &str, tip: &str) -> Resul
         super::review::seen_rebased(ctx.vcs.as_ref(), dir, id)?;
         return Ok(Refresh::Refreshed);
     }
+    if !rebased_check(ctx, root, dir, id)? {
+        return Ok(Refresh::Failed);
+    }
+    // The change is the one the review passed, so a later build that leaves it so is not judged
+    // again for the commits the rebase brought in.
+    super::review::seen_rebased(ctx.vcs.as_ref(), dir, id)?;
+    Ok(Refresh::Refreshed)
+}
+
+/// Leaves the unit in `dir` for `build` to resolve the `conflicts` its rebase onto `tip` met: the
+/// evidence names them, and the recorded base moves to `tip`, for the build resolves them by
+/// rebasing onto it and is judged against it.
+pub(super) fn conflict_leave(
+    ctx: &Context,
+    dir: &Path,
+    id: &str,
+    tip: &str,
+    conflicts: &[Conflict],
+) -> Result<()> {
+    super::resolution::conflict_keep(ctx.vcs.as_ref(), dir, id, conflicts)?;
+    ctx.vcs.workspace_base_set(dir, tip)?;
+    let evidence = format!(
+        "The base branch moved and the unit's commit conflicts with it in: {}. Rebase onto \
+         the base branch and resolve them.\n{}\n",
+        conflicts_named(conflicts),
+        super::verdict::FAIL_LINE
+    );
+    artifact::write(dir, id, "evidence.md", &evidence)?;
+    Ok(())
+}
+
+/// Runs the repository's checks on the branch in `dir` once it was rebased onto a base branch that
+/// moved, and returns whether they passed. When they did not, the evidence holds what they said.
+pub(super) fn rebased_check(ctx: &Context, root: &Path, dir: &Path, id: &str) -> Result<bool> {
     let report = checks::run(
         ctx.vcs.as_ref(),
         ctx.os.as_ref(),
@@ -369,19 +394,16 @@ fn refresh(ctx: &Context, root: &Path, dir: &Path, id: &str, tip: &str) -> Resul
         ctx.checks_timeout,
     )?;
     checks::last_run_keep(dir, id, &ctx.vcs.workspace_head_find(dir)?, report.as_ref())?;
-    if let Some(report) = report.filter(|r| !r.passed) {
-        let evidence = format!(
-            "The base branch moved, and the checks failed on the unit rebased onto it:\n{}\nFix them.\n{}\n",
-            checks::tail(&report.output, 40),
-            super::verdict::FAIL_LINE
-        );
-        artifact::write(dir, id, "evidence.md", &evidence)?;
-        return Ok(Refresh::Failed);
-    }
-    // The change is the one the review passed, so a later build that leaves it so is not judged
-    // again for the commits the rebase brought in.
-    super::review::seen_rebased(ctx.vcs.as_ref(), dir, id)?;
-    Ok(Refresh::Refreshed)
+    let Some(report) = report.filter(|r| !r.passed) else {
+        return Ok(true);
+    };
+    let evidence = format!(
+        "The base branch moved, and the checks failed on the unit rebased onto it:\n{}\nFix them.\n{}\n",
+        checks::tail(&report.output, 40),
+        super::verdict::FAIL_LINE
+    );
+    artifact::write(dir, id, "evidence.md", &evidence)?;
+    Ok(false)
 }
 
 /// The base branch's newest commit when the open change request of the unit in `dir` lacks it and

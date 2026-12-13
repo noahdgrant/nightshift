@@ -40,7 +40,7 @@ Run units one at a time: one `ns runner start`, or one `ns unit run`, never seve
 
 `ns unit run <unit>` prints JSON lines:
 
-- `{"from","to"}`: the unit moved. A `to` of `stuck` means stuck, and `reason` says why.
+- `{"from","to"}`: the unit moved. A `to` of `stuck` means stuck, and `reason` says why. A `{"rebase":…}` line before it says that a resumed unit's base branch had moved and its branch was rebased first (`clean`), goes to `build` to resolve a `conflict`, or was `skipped` because it holds unfinished work; never rebase it by hand.
 - `{"waiting":"<state>"}`: it waits at a gate.
 - `{"waiting":"merge","change_request":"<url>"}`: the unit is not done. Its change request waits for a person to merge it; see "A unit waiting for a person".
 - `{"stopped":"usage_limit"}`: it stopped for a usage limit. The unit is left as it was; run it again after the reset.

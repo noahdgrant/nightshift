@@ -113,6 +113,8 @@ harness = ["claude"]
 # env = { SCCACHE_BASEDIRS = "{workspace}" }  # unset: they get only ns's own environment
 # Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.
 max_attempts = 3
+# Whether a unit resumed in build, verify or review is first rebased onto a base branch that moved: true or false; false leaves the new base to ship.
+rebase_on_resume = true
 # Days a session's transcript is kept: a whole number; 0 keeps them for ever.
 transcript_days = 7
 
@@ -254,7 +256,7 @@ queue = true
 max_base_moves = 3
 ```
 
-How many attempts a state may spend before its unit is stuck is `[run] max_attempts` in `.nightshift/nightshift.toml`. A rebase conflict in `ship` caused by another unit's merge spends none. `--max-attempts` on `ns unit run` or `ns runner start` wins over it, and a repository that sets neither gets the built-in default, which `ns unit run --help` states. It must be a whole number of at least 1, or `ns` stops before it runs anything.
+How many attempts a state may spend before its unit is stuck is `[run] max_attempts` in `.nightshift/nightshift.toml`. A rebase conflict caused by another unit's merge spends none. `--max-attempts` on `ns unit run` or `ns runner start` wins over it, and a repository that sets neither gets the built-in default, which `ns unit run --help` states. It must be a whole number of at least 1, or `ns` stops before it runs anything.
 
 ```toml
 [run]
@@ -266,6 +268,13 @@ How long `ship` waits for the change request's checks to finish is `[ship] ci_ti
 ```toml
 [ship]
 ci_timeout_seconds = 2400
+```
+
+`[run] rebase_on_resume` decides when a unit that was stopped meets a base branch that moved meanwhile. With `true`, the default, a unit resumed in `build`, `verify` or `review` is first rebased onto the base branch's newest commit, and before `verify` and `review` the checks run on the result, so nothing is judged against a base that is gone; a conflict or a failing check sends it to `build`. Work that is not committed is never touched: the unit then goes on as it is. With `false` the unit goes on against the base it started from, and `ship` rebases it. [docs/STATES.md](docs/STATES.md) has the details. A value that is not `true` or `false` is an error, and `ns` stops before it runs anything.
+
+```toml
+[run]
+rebase_on_resume = false
 ```
 
 `[ship] recheck_locally` decides who tests a branch `ship` rebased onto a base branch that moved. With `true`, the default, `ship` runs the checks on the rebased branch itself before it pushes, and the change request's checks then run them again. With `false` it rebases, pushes and lets the change request's checks decide: a check of the change request that fails, after a rebase or not, sends the unit back to `build` with the names of the failed checks and the end of their output (for checks of GitHub Actions, the failed jobs' log), as a failing local check does; one CI itself failed and a rebase that conflicts are handled as with `true`. A unit waiting for a merge whose refresh stopped before its checks finished has them waited for on its next `ns unit run`. The trade-off: `false` spends CI time on a change request that would have failed locally, and `true` holds the merge lock for two runs of the checks, so every unit waiting for it waits for both. A repository with no CI checks has nothing to test the rebased branch with `false`. A value that is not `true` or `false` is an error, and `ns` stops before it runs anything.

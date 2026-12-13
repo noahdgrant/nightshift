@@ -759,6 +759,24 @@ pub(crate) fn passed_unchanged(
     Ok((!AREAS.iter().any(|&area| reaches(&diff, area))).then(|| seen.to_string()))
 }
 
+/// Where the unit's branch was when the last review saw it, when that review passed and kept it.
+pub(crate) fn passed_seen(dir: &std::path::Path, id: &str) -> Option<crate::vcs::Before> {
+    let last = Rounds::new(dir, id, "review").last()?;
+    if verdict::parse(&last) != Some(Verdict::Pass) {
+        return None;
+    }
+    let kept = |file| Some(artifact::read(dir, id, file).ok()?.trim().to_string());
+    Some(crate::vcs::Before {
+        base: kept(BASE_FILE)?,
+        head: kept(HEAD_FILE)?,
+    })
+}
+
+/// Whether `head` is the commit the last review saw.
+pub(crate) fn saw(dir: &std::path::Path, id: &str, head: &str) -> bool {
+    artifact::read(dir, id, HEAD_FILE).is_ok_and(|seen| seen.trim() == head)
+}
+
 /// Moves what the last review saw to the head of `dir` and the base under it, after a clean rebase that left the
 /// unit's own change as the review saw it. Nothing when no review kept a commit.
 pub(crate) fn seen_rebased(

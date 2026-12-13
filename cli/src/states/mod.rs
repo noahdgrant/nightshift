@@ -6,6 +6,7 @@ pub(crate) mod build_summary;
 mod check;
 pub mod clean_up;
 pub mod findings;
+pub mod rebase;
 mod resolution;
 pub mod retrospective;
 pub mod review;
@@ -131,7 +132,8 @@ pub struct Facts {
     pub outstanding: Option<Vec<String>>,
     /// The address of the change request `ship` left for a person to merge.
     pub change_request: Option<String>,
-    /// The files `ship` could not rebase the unit's commit onto the base branch in.
+    /// The files the unit's commit could not be rebased onto the base branch in, by `ship` or on
+    /// resume.
     pub conflicts: Option<Vec<crate::vcs::Conflict>>,
 }
 
