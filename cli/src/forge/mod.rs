@@ -24,6 +24,9 @@ pub trait Forge {
     /// The labels the repository at `repo` has, with their descriptions.
     fn labels_list(&self, repo: &Path) -> Result<Vec<Label>>;
 
+    /// The titles of the milestones the repository at `repo` has, open and closed.
+    fn milestones_list(&self, repo: &Path) -> Result<Vec<String>>;
+
     /// Creates the label `name`, which the repository does not have.
     fn label_create(&self, repo: &Path, name: &str, description: &str) -> Result<()>;
 
@@ -269,6 +272,10 @@ pub struct Unit {
     pub title: String,
     pub body: String,
     pub labels: Vec<String>,
+    /// The title of the milestone the unit is in.
+    pub milestone: Option<String>,
+    /// The name of the forge's own type of the unit, where it has such types.
+    pub native_type: Option<String>,
     /// Whether the unit's author is on the repository's team. Only the team's units are worked.
     pub from_team: bool,
     /// The unit's address on the forge.
@@ -467,6 +474,9 @@ mod tests {
     struct Types(Result<Vec<String>, &'static str>);
 
     impl Forge for Types {
+        fn milestones_list(&self, _: &Path) -> Result<Vec<String>> {
+            unreachable!()
+        }
         fn change_request_action_read(
             &self,
             _: &[String],
@@ -587,6 +597,9 @@ mod tests {
     }
 
     impl Forge for Blockers {
+        fn milestones_list(&self, _: &Path) -> Result<Vec<String>> {
+            unreachable!()
+        }
         fn change_request_action_read(
             &self,
             _: &[String],

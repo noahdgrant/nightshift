@@ -345,6 +345,8 @@ pub(crate) fn replay_prompt(dir: &Path, title: &str, body: &str, base: &str) -> 
         title: title.to_string(),
         body: body.to_string(),
         labels: Vec::new(),
+        milestone: None,
+        native_type: None,
         from_team: true,
         url: String::new(),
     };

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::forge::{self, Forge, Label};
+use crate::forge::{self, Forge, Label, Unit};
 use crate::{auto, status};
 
 /// The kinds of change a unit can be, which are the Conventional Commit types.
@@ -77,6 +77,24 @@ pub fn types_split(native: &[String], labels: &[String]) -> TypeSplit {
         }
     }
     split
+}
+
+/// The names of the Conventional Commit types.
+pub fn type_names() -> impl Iterator<Item = &'static str> {
+    TYPES.iter().map(|(name, _)| *name)
+}
+
+/// The Conventional Commit types `unit` is already marked as: those of its `type:` labels, and the
+/// one its native type stands for, when that native type stands for one alone.
+pub fn types_of(unit: &Unit) -> Vec<&'static str> {
+    type_names()
+        .filter(|kind| {
+            let label = format!("type:{kind}");
+            let (native, replaces) = native_for(kind);
+            unit.labels.iter().any(|l| l.eq_ignore_ascii_case(&label))
+                || (replaces && unit.native_type.as_deref() == Some(native))
+        })
+        .collect()
 }
 
 /// Every label `ns` needs where the repository has the native types `native`, with a description

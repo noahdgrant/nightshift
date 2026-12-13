@@ -291,6 +291,7 @@ labels() {{
 [ -e "{bin}/fails-$1-$2" ] && {{ echo "the forge is down" >&2; exit 1; }}
 case "$1 $2" in "pr create"|"pr edit") prev=; for a in "$@"; do [ "$prev" = --title ] && printf %s "$a" > "{bin}/pr-title"; prev=$a; done;; esac
 case "$*" in *issues/6/dependencies/blocked_by*) [ "{chain}" = yes ] && {{ if [ -e "{bin}/merged" ]; then echo '[[]]'; else echo '[[{{"number":5,"state":"open"}}]]'; fi; exit 0; }};; esac
+case "$*" in */milestones*) echo '[[{{"title":"v1"}}]]'; exit 0;; esac
 case "$*" in *dependencies/blocked_by*) {blocked_by};; */comments*) echo '{comments}'; exit 0;; esac
 case "$1 $2" in
 "issue comment") [ "{refuses_comment}" = yes ] && {{ echo "cannot comment" >&2; exit 1; }};;

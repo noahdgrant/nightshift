@@ -547,3 +547,23 @@ fn an_unclaimed_after_merge_offer_records_nothing_and_the_next_run_checks() {
     run_with(&repo, &path, &["--merge"]).success();
     assert_eq!(after_merge_results(&repo)[0]["result"], "confirmed");
 }
+
+#[test]
+fn a_night_with_a_filter_leaves_what_is_outside_it_and_its_summary_names_the_filter() {
+    let repo = Repo::new();
+    auto(&repo, &Fakes::passing(), &[]).success();
+    approve(&repo, &["5", "--note", "5 is good"]);
+    // Unit 5 waits for a person, is approved, and is in no milestone.
+    let out = auto(&repo, &Fakes::passing(), &["--merge", "--milestone", "v1"]).success();
+    let ran: Vec<_> = events(&out)
+        .into_iter()
+        .filter(|l| l.get("ok").is_some())
+        .collect();
+    assert!(ran.is_empty(), "{ran:?}");
+    assert!(approved_merges(&repo).is_empty());
+    let summary = night_summary(&repo);
+    assert!(summary.contains("\nFilter: milestone v1\n"), "{summary}");
+    // The same night without the filter merges it.
+    auto(&repo, &Fakes::passing(), &["--merge"]).success();
+    assert_eq!(approved_merges(&repo).len(), 1);
+}

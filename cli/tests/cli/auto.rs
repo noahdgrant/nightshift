@@ -62,6 +62,162 @@ fn the_plan_lists_the_queue_and_what_to_triage_in_order() {
     assert_eq!(numbers(&plan["skipped"]), [5]);
 }
 
+/// Runs `ns runner start --dry-run` with `extra` arguments against a fake `gh` that lists `issues`,
+/// the milestones `v1` and `v2` and the label `area:cli`.
+fn filtered_dry_run(issues: &str, extra: &[&str]) -> assert_cmd::assert::Assert {
+    let repo = Repo::new();
+    let bin = repo.path.parent().unwrap().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    script(
+        &bin,
+        "gh",
+        &format!(
+            r#"case "$*" in
+*/milestones*) echo '[[{{"title":"v1"}},{{"title":"v2"}}]]';;
+"label list"*) echo '[{{"name":"area:cli","description":""}}]';;
+*dependencies/blocked_by*) echo '[[]]';;
+*) cat <<'EOF'
+[[{issues}]]
+EOF
+;;
+esac"#
+        ),
+    );
+    Command::cargo_bin("ns")
+        .unwrap()
+        .args(["runner", "start", "--dry-run"])
+        .args(extra)
+        .env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        )
+        .current_dir(&repo.path)
+        .assert()
+}
+
+/// A unit of the team as the forge lists it, with its milestone and native type, if it has them.
+fn unit_of(
+    number: u64,
+    milestone: Option<&str>,
+    native: Option<&str>,
+    labels: &[&str],
+    body: &str,
+) -> String {
+    serde_json::json!({
+        "number": number,
+        "title": format!("unit {number}"),
+        "body": body,
+        "labels": labels.iter().map(|l| serde_json::json!({ "name": l })).collect::<Vec<_>>(),
+        "milestone": milestone.map(|t| serde_json::json!({ "title": t })),
+        "type": native.map(|n| serde_json::json!({ "name": n })),
+        "author_association": "OWNER",
+    })
+    .to_string()
+}
+
+#[test]
+fn a_filtered_plan_holds_only_what_matches_and_says_why_the_rest_is_left_out() {
+    const READY: &str = "status:ready-for-agent";
+    let issues = [
+        unit_of(1, Some("v1"), None, &[READY, "type:perf", "area:cli"], ""),
+        unit_of(2, Some("v1"), Some("Bug"), &[READY, "area:cli"], ""),
+        unit_of(3, Some("v2"), None, &[READY, "type:fix", "area:cli"], ""),
+        unit_of(4, Some("v1"), None, &[READY, "type:docs", "area:cli"], ""),
+        unit_of(6, Some("v1"), None, &[READY, "type:fix"], ""),
+        unit_of(7, Some("v1"), None, &[], ""),
+        unit_of(8, None, None, &[], ""),
+        unit_of(
+            9,
+            Some("v1"),
+            None,
+            &[READY, "type:fix", "area:cli"],
+            "Blocked by: #3",
+        ),
+        unit_of(10, Some("v1"), Some("Feature"), &[], ""),
+        unit_of(11, Some("v1"), None, &["area:repo"], ""),
+        unit_of(
+            12,
+            Some("v1"),
+            None,
+            &["status:needs-repro", "type:fix", "area:cli"],
+            "",
+        ),
+        unit_of(
+            13,
+            Some("v2"),
+            None,
+            &["status:needs-repro", "type:fix", "area:cli"],
+            "",
+        ),
+    ]
+    .join(",");
+    let out = filtered_dry_run(
+        &issues,
+        &[
+            "--milestone",
+            "V1",
+            "--type",
+            "fix,perf",
+            "--label",
+            "area:cli",
+        ],
+    )
+    .success();
+    let plan: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(numbers(&plan["queue"]), [1, 2]);
+    assert_eq!(numbers(&plan["triage"]), [7]);
+    assert_eq!(numbers(&plan["repro"]), [12]);
+    let skipped: Vec<_> = plan["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| (u["unit"].as_u64().unwrap(), u["why"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            (3, "outside the filter: not in milestone V1"),
+            (4, "outside the filter: not of type fix or perf"),
+            (6, "outside the filter: not labeled area:cli"),
+            (8, "outside the filter: not in milestone V1"),
+            (9, "blocked by #3"),
+            (10, "outside the filter: not of type fix or perf"),
+            (11, "outside the filter: not labeled area:cli"),
+            (13, "outside the filter: not in milestone V1"),
+        ]
+    );
+    assert_eq!(
+        plan["filter"],
+        serde_json::json!({ "milestone": "V1", "types": ["fix", "perf"], "labels": ["area:cli"] })
+    );
+}
+
+#[test]
+fn a_milestone_or_label_that_does_not_exist_is_an_error_that_names_those_that_do() {
+    for (flag, said) in [
+        (
+            "--milestone",
+            "no milestone is named \"v9\"; the repository has: v1, v2",
+        ),
+        (
+            "--label",
+            "no label is named \"v9\"; the repository has: area:cli",
+        ),
+    ] {
+        let out = filtered_dry_run("", &[flag, "v9"]).code(1);
+        let stderr = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+        assert!(stderr.contains(said), "{stderr}");
+        assert!(out.get_output().stdout.is_empty());
+    }
+}
+
+#[test]
+fn a_type_that_is_not_a_conventional_commit_type_is_a_usage_error() {
+    let out = filtered_dry_run("", &["--type", "feature"]).code(2);
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+    assert!(stderr.contains("feat, fix"), "{stderr}");
+}
+
 const UNTRIAGED: &str = "[]";
 
 /// Runs `ns runner start` with `extra` arguments against the fakes of `ns unit run`, which serve one unit, 5.

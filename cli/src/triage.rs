@@ -13,7 +13,7 @@ use crate::harness::{self, Harness, Task};
 use crate::{labels, skill};
 
 /// The labels a harness may ask for. A state is for `ns` to set, from the route.
-const CHOSEN_PREFIXES: [&str; 3] = ["type:", "priority:", "area:"];
+pub const CHOSEN_PREFIXES: [&str; 3] = ["type:", "priority:", "area:"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
