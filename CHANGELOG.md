@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.18.0](https://github.com/noahdgrant/nightshift/compare/v0.17.0...v0.18.0) (2026-12-13)
+
+
+### Features
+
+* **cli:** a unit resumed in build, verify or review is rebased onto a base that moved ([#1244](https://github.com/noahdgrant/nightshift/issues/1244)) ([f661ab9](https://github.com/noahdgrant/nightshift/commit/f661ab9cbee58b75675d93f070fdef583a297d3d)), closes [#1235](https://github.com/noahdgrant/nightshift/issues/1235)
+* **cli:** a unit sent back by a rebase conflict in ship merges next ([#1245](https://github.com/noahdgrant/nightshift/issues/1245)) ([527446d](https://github.com/noahdgrant/nightshift/commit/527446d1101ef312cb69b4aa4a2dea7dc6415a45)), closes [#1222](https://github.com/noahdgrant/nightshift/issues/1222)
+* **cli:** ns runner start works only the units that match a milestone, type or label ([#1243](https://github.com/noahdgrant/nightshift/issues/1243)) ([734ca6d](https://github.com/noahdgrant/nightshift/commit/734ca6db19ed75c0de18cf615f2ad88e7072510c))
+* **skills:** an api-design skill ([#1240](https://github.com/noahdgrant/nightshift/issues/1240)) ([2dbf115](https://github.com/noahdgrant/nightshift/commit/2dbf115cb40e21a3a14d1fbdee4975b0be278ece))
+
+
+### Bug Fixes
+
+* **cli:** a review after a build that rebased the branch reads the unit's change alone ([#1237](https://github.com/noahdgrant/nightshift/issues/1237)) ([189c84e](https://github.com/noahdgrant/nightshift/commit/189c84eb5880b91838bc76f4a5fecf13a4b1ba53))
+
 ## [0.17.0](https://github.com/noahdgrant/nightshift/compare/v0.16.0...v0.17.0) (2026-12-11)
 
 
