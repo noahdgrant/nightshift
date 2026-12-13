@@ -140,7 +140,7 @@ pub enum Workspace {
 #[derive(Subcommand)]
 pub enum Runner {
     /// Work through the repository's units unattended, now.
-    Start(auto::Args),
+    Start(Box<auto::Args>),
     /// Start `ns runner start` for this repository each night, from its `[runner]` times, and
     /// keep a summary of each night.
     Install,
@@ -252,7 +252,7 @@ pub fn run(command: Command) -> Result<()> {
         Command::Check(args) => check::run(args),
         Command::Doctor(args) => doctor::run(args),
         Command::Runner(verb) => match verb {
-            Runner::Start(args) => auto::run(args),
+            Runner::Start(args) => auto::run(*args),
             Runner::Install => runner::run(runner::Action::Install),
             Runner::Remove => runner::run(runner::Action::Remove),
             Runner::Stop(args) => runner::stop(args),

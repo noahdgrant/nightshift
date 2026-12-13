@@ -520,6 +520,8 @@ mod tests {
             title: String::new(),
             body: body.into(),
             labels: Vec::new(),
+            milestone: None,
+            native_type: None,
             from_team: true,
             url: String::new(),
         };

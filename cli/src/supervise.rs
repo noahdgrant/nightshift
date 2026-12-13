@@ -493,6 +493,9 @@ mod tests {
     struct Named;
 
     impl Forge for Named {
+        fn milestones_list(&self, _: &Path) -> Result<Vec<String>> {
+            unreachable!()
+        }
         fn change_request_action_read(&self, words: &[String]) -> Option<ChangeRequestAction> {
             let verb = match words.first()?.as_str() {
                 "merge" => ChangeRequestVerb::Merge,

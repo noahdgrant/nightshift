@@ -60,6 +60,10 @@ _Avoid_: Failed, blocked
 The state of a unit that a person must act on and that is not stuck: a change request waiting for a merge, or work that needs hardware, credentials or a decision. It carries `status:waiting-for-human`.
 _Avoid_: Ready for human
 
+**Filter**:
+What narrows a night to some of the units: a milestone of the forge, some types and some labels. `ns runner start` takes it as flags.
+_Avoid_: Target, scope
+
 **On hold**:
 The state of a unit that is ready to build but that a person holds back for now. `ns runner start` skips it. `ns unit hold` sets it on a ready unit and `ns unit release` gives the unit back. It carries `status:wait`.
 _Avoid_: Paused, snoozed

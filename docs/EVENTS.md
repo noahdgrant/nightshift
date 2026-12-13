@@ -225,6 +225,7 @@ Printed by `ns runner start --dry-run` instead of running anything: what a night
 | `triage` | `array` | The units that would be triaged first. |
 | `repro` | `array` | The units that would be given a reproduction first. |
 | `skipped` | `array` | The units left out, each with `why`. |
+| `filter` | `object` | What `--milestone`, `--type` and `--label` narrow the night to: `milestone`, a string or null, and `types` and `labels`, lists of strings, empty when the flag is not given. |
 
 ### `ns runner start: stopped`
 

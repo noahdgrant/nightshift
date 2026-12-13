@@ -240,6 +240,26 @@ impl Forge for GitHub {
             .collect())
     }
 
+    fn milestones_list(&self, repo: &Path) -> Result<Vec<String>> {
+        let json = self.gh(
+            repo,
+            &[
+                "api",
+                "--paginate",
+                "--slurp",
+                "repos/{owner}/{repo}/milestones?state=all&per_page=100",
+            ],
+        )?;
+        let pages: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
+        Ok(pages
+            .as_array()
+            .context("gh printed something that is not a list of pages")?
+            .iter()
+            .flat_map(|page| page.as_array().into_iter().flatten())
+            .filter_map(|m| m["title"].as_str().map(str::to_string))
+            .collect())
+    }
+
     fn label_describe(&self, repo: &Path, name: &str, description: &str) -> Result<()> {
         self.gh(repo, &["label", "edit", name, "--description", description])?;
         Ok(())
@@ -870,6 +890,8 @@ fn unit_from(v: &Value) -> Result<Unit> {
             .flatten()
             .map(|l| text(&l["name"]))
             .collect(),
+        milestone: v["milestone"]["title"].as_str().map(str::to_string),
+        native_type: v["type"]["name"].as_str().map(str::to_string),
         from_team: team(&v["author_association"]),
         url: text(&v["html_url"]),
     })
@@ -1109,6 +1131,8 @@ mod tests {
                 title: "t".into(),
                 body: "b".into(),
                 labels: vec!["a".into(), "b".into()],
+                milestone: None,
+                native_type: None,
                 from_team: true,
                 url: "https://github.com/o/r/issues/7".into(),
             }

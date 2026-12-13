@@ -5,12 +5,14 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Local, NaiveTime};
+use clap::builder::PossibleValuesParser;
 use clap::Args as ClapArgs;
 use serde_json::json;
 
 use super::{run as unit_run, triage, troubleshoot};
 use crate::approvals::{Approvals, FileApprovals};
 use crate::auto::Streak;
+use crate::filter::{self, Filter};
 use crate::forge::ChangeState;
 use crate::forge::Forge;
 use crate::harness::Sessions;
@@ -24,10 +26,30 @@ use crate::states::{after_merge, Context as UnitContext};
 use crate::token_totals::{self, Sum};
 use crate::transcripts::Session;
 use crate::transcripts::Transcripts;
-use crate::{auto, config, forge, harness, lock, manifest, os, summary, until, vcs, workspace};
+use crate::{
+    auto, config, forge, harness, labels, lock, manifest, os, summary, until, vcs, workspace,
+};
 
 #[derive(ClapArgs)]
+#[command(after_help = "\
+--milestone, --type and --label narrow what the night triages, troubleshoots, runs and merges on
+an approval. A unit matches each of them that is given, and any one value of --type and of --label.
+A unit outside them still blocks the units it blocks. A unit nobody has triaged is triaged unless
+what it already carries rules it out. A milestone or label the repository does not have is an
+error.
+
+Example: ns runner start --milestone v1.0 --type fix,perf")]
 pub struct Args {
+    /// Work only the units in this milestone, given by its title.
+    #[arg(long)]
+    milestone: Option<String>,
+    /// Work only the units of these Conventional Commit types: repeat it or separate them with
+    /// commas.
+    #[arg(long = "type", value_name = "TYPE", value_delimiter = ',', value_parser = PossibleValuesParser::new(labels::type_names()))]
+    types: Vec<String>,
+    /// Work only the units with one of these labels: repeat it or separate them with commas.
+    #[arg(long = "label", value_name = "LABEL", value_delimiter = ',')]
+    labels: Vec<String>,
     /// Print what would be triaged and run, in order, and change nothing.
     #[arg(long)]
     dry_run: bool,
@@ -57,6 +79,16 @@ pub struct Args {
     options: unit_run::Options,
 }
 
+impl Args {
+    fn filter(&self) -> Filter {
+        Filter {
+            milestone: self.milestone.clone(),
+            types: self.types.clone(),
+            labels: self.labels.clone(),
+        }
+    }
+}
+
 /// Triages every unit nobody has triaged, then runs the ready units one at a time, each
 /// unattended, until none is left or `--max-units` have been run. With `--until`, a night that
 /// runs out of ready units waits and looks again until that time. A unit that is stuck or goes
@@ -68,6 +100,9 @@ pub fn run(args: Args) -> Result<()> {
     let here = std::env::current_dir()?;
     let vcs = vcs::get();
     let root = vcs.root_find(&here)?;
+    let forge = forge::get();
+    // Before the lock, so a mistyped name writes no summary over an earlier night's.
+    filter::filter_check(&args.filter(), forge.as_ref(), &root)?;
     if args.dry_run {
         night_run(
             &args,
@@ -92,7 +127,6 @@ pub fn run(args: Args) -> Result<()> {
     let started = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let forge = forge::get();
     let mut streak = Streak::new(args.max_failures_in_a_row);
     let ended = RefCell::new(Vec::new());
     let became_ready = RefCell::new(Vec::new());
@@ -131,6 +165,7 @@ pub fn run(args: Args) -> Result<()> {
             stopped: stopped.as_deref(),
             approved: &approved,
             became_ready: &became_ready.into_inner(),
+            filter: args.filter().describe().as_deref(),
         },
         &|unit| log.last_move(&unit.to_string()).ok().flatten(),
     )?;
@@ -289,6 +324,8 @@ struct Ending<'a> {
     approved: &'a [summary::ApprovedMerge],
     /// The units the night ran that were not ready when it started.
     became_ready: &'a [u64],
+    /// What the night was narrowed to, if it was.
+    filter: Option<&'a str>,
 }
 
 /// Writes the night's summary file into `state_dir`: each unit of `ended` with where it ended up on
@@ -328,6 +365,7 @@ fn night_write(
             ending.stopped,
             ending.approved,
             ending.became_ready,
+            ending.filter,
         ),
     )
     .with_context(|| format!("cannot write {}", file.display()))
@@ -361,8 +399,9 @@ fn night_run(
     manifest::retrospective_share_read(root)?;
     manifest::model_read(root, Place::Build, None)?;
     let forge = forge::get();
+    let filter = args.filter();
     let open = forge.unit_list(root)?;
-    let plan = auto::plan(&open, &blockers_read(forge.as_ref(), root, &open));
+    let plan = auto::plan(&open, &blockers_read(forge.as_ref(), root, &open), &filter);
     let Mode::Live {
         log,
         ended,
@@ -384,6 +423,7 @@ fn night_run(
                 "skipped": plan.skipped.iter()
                     .map(|(u, why)| json!({ "unit": u.number, "why": why }))
                     .collect::<Vec<_>>(),
+                "filter": filter.json(),
             })
         );
         return Ok(0);
@@ -395,7 +435,7 @@ fn night_run(
         .map(|time| until::deadline_find(os.time_now(), time));
     // Before the others, so what they block runs the same night.
     let approved = if args.options.merge {
-        approved_waiting_find(log, forge.as_ref(), vcs, root, os)?
+        approved_waiting_find(log, forge.as_ref(), vcs, root, os, &filter)?
     } else {
         Vec::new()
     };
@@ -418,7 +458,7 @@ fn night_run(
     );
     // Triage may have sent units to be reproduced.
     let open = forge.unit_list(root)?;
-    let repro: Vec<u64> = auto::plan(&open, &HashMap::new())
+    let repro: Vec<u64> = auto::plan(&open, &HashMap::new(), &filter)
         .repro
         .iter()
         .map(|u| u.number)
@@ -442,6 +482,7 @@ fn night_run(
         deadline,
         poll: Duration::from_secs(args.poll_seconds),
         ready_at_start,
+        filter: filter.clone(),
     };
     // The unit's last move before it ran, to tell a move this run wrote from an older one.
     let before = RefCell::new(None);
@@ -454,7 +495,7 @@ fn night_run(
         streak,
         &mut || merged_since_find(log, forge.as_ref(), root),
         &mut |streak| {
-            triage_new(forge.as_ref(), root, &mut tried, &mut |units| {
+            triage_new(forge.as_ref(), root, &filter, &mut tried, &mut |units| {
                 triage::units_triage(
                     forge.as_ref(),
                     harness.as_ref(),
@@ -624,6 +665,7 @@ fn approved_waiting_find(
     vcs: &dyn vcs::Vcs,
     root: &Path,
     os: &dyn Os,
+    filter: &Filter,
 ) -> Result<Vec<u64>> {
     let approvals = FileApprovals::open(vcs, root)?;
     let mut approved = Vec::new();
@@ -641,7 +683,9 @@ fn approved_waiting_find(
             let open = forge
                 .change_request_get(root, &wanted.branch)?
                 .is_some_and(|cr| cr.state == ChangeState::Open);
-            Ok(open && approvals.approval_find(number, os.time_now())?.is_some())
+            Ok(open
+                && approvals.approval_find(number, os.time_now())?.is_some()
+                && (filter.is_empty() || filter.miss(&forge.unit_get(root, number)?).is_none()))
         });
         match found {
             Ok(true) => approved.push(number),
@@ -705,11 +749,12 @@ fn went_wrong_since(before: Option<Move>, after: Option<Move>) -> bool {
 fn triage_new(
     forge: &dyn Forge,
     root: &Path,
+    filter: &Filter,
     tried: &mut HashSet<u64>,
     triage: &mut dyn FnMut(&[u64]) -> usize,
 ) -> Result<usize> {
     let open = forge.unit_list(root)?;
-    let new: Vec<u64> = auto::plan(&open, &HashMap::new())
+    let new: Vec<u64> = auto::plan(&open, &HashMap::new(), filter)
         .triage
         .iter()
         .map(|u| u.number)
@@ -738,6 +783,8 @@ struct Night {
     /// The units ready when the night started. A unit run from the queue that is not among them
     /// became ready during the night.
     ready_at_start: HashSet<u64>,
+    /// Which ready units are run.
+    filter: Filter,
 }
 
 /// Starts the units the night runs first, then the ready units, one at a time with `run_unit`
@@ -802,7 +849,8 @@ fn units_run(
                     // Read again: triage and the units just run change what is ready and what is
                     // blocked.
                     let open = forge.unit_list(root)?;
-                    let plan = auto::plan(&open, &blockers_read(forge, root, &open));
+                    let plan =
+                        auto::plan(&open, &blockers_read(forge, root, &open), &limits.filter);
                     queued = true;
                     plan.queue
                         .iter()
@@ -924,6 +972,9 @@ mod tests {
     }
 
     impl Forge for Ready {
+        fn milestones_list(&self, _: &Path) -> Result<Vec<String>> {
+            unreachable!()
+        }
         fn change_request_action_read(
             &self,
             _: &[String],
@@ -974,6 +1025,8 @@ mod tests {
                         .get(&number)
                         .cloned()
                         .unwrap_or_else(|| vec![auto::READY.into()]),
+                    milestone: None,
+                    native_type: None,
                     from_team: true,
                     url: String::new(),
                 })
@@ -988,6 +1041,8 @@ mod tests {
                 title: String::new(),
                 body: String::new(),
                 labels: Vec::new(),
+                milestone: None,
+                native_type: None,
                 from_team: true,
                 url: String::new(),
             })
@@ -1180,6 +1235,55 @@ mod tests {
     }
 
     #[test]
+    fn the_queue_of_the_night_holds_only_what_matches_its_filter() {
+        let forge = Ready::default();
+        forge
+            .labels
+            .borrow_mut()
+            .insert(2, vec![auto::READY.into(), "area:cli".into()]);
+        let started = RefCell::new(Vec::new());
+        units_run(
+            &forge,
+            &Clock(Cell::new(start())),
+            Path::new("."),
+            &Night {
+                filter: Filter {
+                    labels: vec!["area:cli".into()],
+                    ..Filter::default()
+                },
+                ..Night::default()
+            },
+            &mut Streak::new(0),
+            &mut || Ok(Vec::new()),
+            &mut |_| Ok(0),
+            &mut |unit| {
+                started.borrow_mut().push(unit);
+                (Ok(()), Sum::default())
+            },
+            &mut |_| false,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(started.into_inner(), [2]);
+    }
+
+    #[test]
+    fn a_unit_filed_during_the_night_is_not_triaged_when_the_filter_rules_it_out() {
+        let forge = Ready::default();
+        forge.label(4, auto::NEEDS_TRIAGE);
+        let mut tried = HashSet::new();
+        let filter = Filter {
+            milestone: Some("v1".into()),
+            ..Filter::default()
+        };
+        triage_new(&forge, Path::new("."), &filter, &mut tried, &mut |units| {
+            panic!("triaged {units:?}")
+        })
+        .unwrap();
+        assert!(tried.is_empty());
+    }
+
+    #[test]
     fn the_first_units_run_before_the_queue_and_count_toward_max_units() {
         let started = RefCell::new(Vec::new());
         units_run(
@@ -1330,6 +1434,8 @@ mod tests {
             title: String::new(),
             body: String::new(),
             labels: labels.iter().map(|l| l.to_string()).collect(),
+            milestone: None,
+            native_type: None,
             from_team,
             url: String::new(),
         };
@@ -1417,6 +1523,7 @@ mod tests {
                 stopped,
                 approved: &[],
                 became_ready: &[],
+                filter: None,
             },
             &|_| None,
         )
@@ -1875,11 +1982,17 @@ mod tests {
                     // Already given to triage tonight, which failed: it is not tried again.
                     forge.label(9, auto::NEEDS_TRIAGE);
                 }
-                triage_new(&forge, Path::new("."), &mut tried, &mut |units| {
-                    triaged.extend_from_slice(units);
-                    forge.label(4, auto::READY);
-                    0
-                })
+                triage_new(
+                    &forge,
+                    Path::new("."),
+                    &Filter::default(),
+                    &mut tried,
+                    &mut |units| {
+                        triaged.extend_from_slice(units);
+                        forge.label(4, auto::READY);
+                        0
+                    },
+                )
             });
         assert_eq!(triaged, [4]);
         assert_eq!(started, [(4, start() + Span::minutes(5))]);

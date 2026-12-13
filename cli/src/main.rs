@@ -9,6 +9,7 @@ mod commands;
 mod config;
 mod define;
 mod dispatch;
+mod filter;
 mod forge;
 mod grades;
 mod harness;
