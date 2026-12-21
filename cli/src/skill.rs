@@ -475,6 +475,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_triage_skill_says_that_areas_decide_which_units_run_at_once() {
+        let file = format!("{}/../skills/{TRIAGE}/SKILL.md", env!("CARGO_MANIFEST_DIR"));
+        let skill = std::fs::read_to_string(file).unwrap();
+        assert!(skill.contains("`area:` labels decide which units run at once"));
+        assert!(skill.contains("every area the unit is about, and no more"));
+    }
+
     /// The `ns` commands and `--flags` that `text` names in backticks and the real `ns` does
     /// not have. Each line or quoted part of a span is read on its own, so an `ns` command
     /// inside another program's, such as `systemd-run ... -lc 'ns runner start --merge'`, is

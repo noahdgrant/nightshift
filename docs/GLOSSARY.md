@@ -32,6 +32,10 @@ _Avoid_: Grant, allow
 Room for one more unit to run in a repository, which has `[run] max_running` of them. A unit has one while a process runs it, whoever started it; one that finds none free waits in turn.
 _Avoid_: Slot, worker
 
+**Area**:
+What a unit is about, as one of its `area:` labels names it; the repository chooses its areas. A unit takes its areas when its run first starts and keeps them, whatever its state, until its change merges or it is closed. Meanwhile no other unit that shares one of them starts.
+_Avoid_: Topic, component
+
 **Reservation**:
 A unit's hold on the next merge, which it earns when a rebase conflict sends it from `ship` back to `build`. The other units wait for it in `ship`. `docs/STATES.md` says when it ends.
 _Avoid_: Priority, turn, slot

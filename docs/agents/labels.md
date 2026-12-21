@@ -2,7 +2,7 @@
 
 What the repository's labels mean. Read by `ns-triage`.
 
-- **`area:`**: what a unit is about. A unit gets every area it is about and no more, because #1113 will keep two units that share an `area:` label from running at once. The `ns` Rust CLI is split into:
+- **`area:`**: what a unit is about. A unit gets every area it is about and no more, because `ns` keeps two units that share an `area:` label from running at once (`[run] one_unit_per_area`). The `ns` Rust CLI is split into:
   - `area:runner`: `ns runner`, the night loop, its summary and filters.
   - `area:states`: the state machine and `build`, `verify`, `review` and `retrospective`.
   - `area:ship`: `ship`, the merge, the merge queue, reservations, rebase and approvals.

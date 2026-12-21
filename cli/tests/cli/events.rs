@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
+use crate::areas::refused_and_passed_over;
 use crate::auto::{
     auto, auto_by, auto_env, dry_run, events as auto_events, three_units_on_a_broken_harness, unit,
     units_then_idle,
@@ -83,6 +84,7 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
         "retro" if has("retrospective") => "retrospective",
         "run" | "auto" | "retro" => match () {
             _ if has("blocked_by") => "blocked_by",
+            _ if has("waits_for_areas") => "waits_for_areas",
             _ if has("took_over") => "took_over",
             _ if has("merged") => "merged",
             _ if has("after_merge") => "after_merge",
@@ -500,6 +502,13 @@ fn waits_to_start_scenario() -> Vec<Seen> {
         .collect()
 }
 
+/// A unit that shares an area with one that has taken it, run by hand and passed over by a night.
+fn areas_scenario() -> Vec<Seen> {
+    let (run, night) = refused_and_passed_over();
+    let run = run.into_iter().map(|l| ("run", l));
+    run.chain(night.into_iter().map(|l| ("auto", l))).collect()
+}
+
 /// `ns unit log --json` on a unit with three sessions.
 fn log_scenario() -> Vec<Seen> {
     let out = log(&kept(), &["5", "--json"]).success();
@@ -520,6 +529,7 @@ fn everything_printed() -> Vec<Seen> {
         all.extend(runner_stop_scenario());
         all.extend(supervised_scenario());
         all.extend(waits_to_start_scenario());
+        all.extend(areas_scenario());
         all
     })
 }

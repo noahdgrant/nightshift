@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use crate::areas::{self, Taken};
 use crate::filter::Filter;
 use crate::forge::Unit;
 
@@ -89,18 +90,26 @@ pub struct Plan<'a> {
     pub triage: Vec<&'a Unit>,
     /// Units that need a reproduction, first to troubleshoot first.
     pub repro: Vec<&'a Unit>,
-    /// Units left out and why.
+    /// Ready units that wait for areas other units have taken, first to run first.
+    pub passed_over: Vec<(&'a Unit, Vec<areas::Wait>)>,
+    /// Units left out for any other reason, and why.
     pub skipped: Vec<(&'a Unit, String)>,
 }
 
 /// Sorts `open` units into the queue, the triage list and the skipped. `native` holds, by unit, the
 /// open units the forge itself says block it. A unit outside `filter` is skipped, and still blocks
-/// the units it blocks.
-pub fn plan<'a>(open: &'a [Unit], native: &HashMap<u64, Vec<u64>>, filter: &Filter) -> Plan<'a> {
+/// the units it blocks. `taken` is what the open units have taken of the areas.
+pub fn plan<'a>(
+    open: &'a [Unit],
+    native: &HashMap<u64, Vec<u64>>,
+    filter: &Filter,
+    taken: &Taken,
+) -> Plan<'a> {
     let mut plan = Plan {
         queue: Vec::new(),
         triage: Vec::new(),
         repro: Vec::new(),
+        passed_over: Vec::new(),
         skipped: Vec::new(),
     };
     for unit in open {
@@ -126,11 +135,14 @@ pub fn plan<'a>(open: &'a [Unit], native: &HashMap<u64, Vec<u64>>, filter: &Filt
         if let Some(why) = miss {
             plan.skipped.push((unit, why));
         } else if has(READY) {
-            if blockers.is_empty() {
-                plan.queue.push(unit);
-            } else {
+            let waits = taken.waits_of(unit);
+            if !blockers.is_empty() {
                 plan.skipped
                     .push((unit, format!("blocked by {}", blockers.join(", "))));
+            } else if !waits.is_empty() {
+                plan.passed_over.push((unit, waits));
+            } else {
+                plan.queue.push(unit);
             }
         } else if has(crate::status::NEEDS_REPRO) {
             plan.repro.push(unit);
@@ -141,6 +153,7 @@ pub fn plan<'a>(open: &'a [Unit], native: &HashMap<u64, Vec<u64>>, filter: &Filt
     plan.queue.sort_by_key(|u| order(u));
     plan.triage.sort_by_key(|u| order(u));
     plan.repro.sort_by_key(|u| order(u));
+    plan.passed_over.sort_by_key(|(u, _)| order(u));
     plan
 }
 
@@ -312,7 +325,15 @@ mod tests {
             unit(2, &[READY, "priority:high"], "", true),
         ];
         assert_eq!(
-            numbers(&plan(&open, &HashMap::new(), &Filter::default()).queue),
+            numbers(
+                &plan(
+                    &open,
+                    &HashMap::new(),
+                    &Filter::default(),
+                    &Taken::default()
+                )
+                .queue
+            ),
             [2, 9, 3, 4]
         );
     }
@@ -320,7 +341,12 @@ mod tests {
     #[test]
     fn only_the_teams_units_are_worked() {
         let open = [unit(1, &[READY], "", false), unit(2, &[], "", false)];
-        let plan = plan(&open, &HashMap::new(), &Filter::default());
+        let plan = plan(
+            &open,
+            &HashMap::new(),
+            &Filter::default(),
+            &Taken::default(),
+        );
         assert!(plan.queue.is_empty() && plan.triage.is_empty());
         assert_eq!(plan.skipped.len(), 2);
     }
@@ -338,7 +364,12 @@ mod tests {
             ),
             unit(4, &[READY], "Blocked by: #2", true),
         ];
-        let plan = plan(&open, &HashMap::new(), &Filter::default());
+        let plan = plan(
+            &open,
+            &HashMap::new(),
+            &Filter::default(),
+            &Taken::default(),
+        );
         assert_eq!(numbers(&plan.queue), [3]);
         let why: Vec<_> = plan
             .skipped
@@ -346,6 +377,38 @@ mod tests {
             .map(|(u, w)| (u.number, w.as_str()))
             .collect();
         assert_eq!(why, [(1, "blocked by #2"), (4, "blocked by #2")]);
+    }
+
+    #[test]
+    fn a_ready_unit_waits_for_an_area_another_unit_has_taken_and_stays_out_of_the_queue() {
+        let tmp = tempfile::tempdir().unwrap();
+        let areas = areas::Areas::at(tmp.path(), true);
+        let open = [
+            unit(1, &["status:stuck", "area:cli"], "", true),
+            unit(2, &[READY, "area:cli"], "", true),
+            unit(3, &[READY, "area:web"], "", true),
+            unit(4, &[READY, "area:cli", "priority:high"], "", true),
+            unit(5, &[READY, "area:cli"], "Blocked by: #3", true),
+            unit(6, &[READY], "", true),
+            unit(7, &[READY, "area:web"], "", true),
+        ];
+        areas.take(&open, 1, areas::Sharing::Refused).unwrap();
+        let taken = areas.taken(&open).unwrap();
+        let plan = plan(&open, &HashMap::new(), &Filter::default(), &taken);
+        // Nothing has taken the area units 3 and 7 share, so both are still to run.
+        assert_eq!(numbers(&plan.queue), [3, 6, 7]);
+        let waits = [areas::Wait {
+            unit: 1,
+            area: "area:cli".into(),
+        }];
+        let passed_over: Vec<_> = plan
+            .passed_over
+            .iter()
+            .map(|(u, w)| (u.number, w.as_slice()))
+            .collect();
+        assert_eq!(passed_over, [(4, &waits[..]), (2, &waits[..])]);
+        assert_eq!(plan.skipped.len(), 1);
+        assert_eq!(plan.skipped[0].1, "blocked by #3");
     }
 
     #[test]
@@ -372,7 +435,12 @@ mod tests {
             Vec::<u64>::new(),
             "the first line already names #5"
         );
-        let plan = plan(&open, &HashMap::new(), &Filter::default());
+        let plan = plan(
+            &open,
+            &HashMap::new(),
+            &Filter::default(),
+            &Taken::default(),
+        );
         assert!(plan.queue.is_empty());
         let why: Vec<_> = plan
             .skipped
@@ -403,7 +471,15 @@ mod tests {
         ];
         assert!(blockers_undocumented(&open[0], &open).is_empty());
         assert_eq!(
-            numbers(&plan(&open, &HashMap::new(), &Filter::default()).queue),
+            numbers(
+                &plan(
+                    &open,
+                    &HashMap::new(),
+                    &Filter::default(),
+                    &Taken::default()
+                )
+                .queue
+            ),
             [1]
         );
     }
@@ -420,7 +496,7 @@ mod tests {
         ];
         // The forge lists only open blockers: unit 6 has none, and 1's are #5 alone.
         let native = HashMap::from([(1, vec![5]), (2, vec![5]), (3, vec![9])]);
-        let plan = plan(&open, &native, &Filter::default());
+        let plan = plan(&open, &native, &Filter::default(), &Taken::default());
         assert_eq!(numbers(&plan.queue), [6]);
         let why: Vec<_> = plan
             .skipped
@@ -444,7 +520,12 @@ mod tests {
             unit(1, &[crate::status::NEEDS_REPRO, "priority:high"], "", true),
             unit(3, &[crate::status::NEEDS_REPRO], "", false),
         ];
-        let plan = plan(&open, &HashMap::new(), &Filter::default());
+        let plan = plan(
+            &open,
+            &HashMap::new(),
+            &Filter::default(),
+            &Taken::default(),
+        );
         assert_eq!(numbers(&plan.repro), [1, 2]);
         assert!(plan.queue.is_empty() && plan.triage.is_empty());
     }
@@ -460,7 +541,15 @@ mod tests {
             unit(6, &[crate::status::WAIT], "", true),
         ];
         assert_eq!(
-            numbers(&plan(&open, &HashMap::new(), &Filter::default()).triage),
+            numbers(
+                &plan(
+                    &open,
+                    &HashMap::new(),
+                    &Filter::default(),
+                    &Taken::default()
+                )
+                .triage
+            ),
             [5, 1, 2]
         );
     }
@@ -471,7 +560,12 @@ mod tests {
             unit(1, &[READY], "", true),
             unit(2, &[crate::status::WAIT, "priority:critical"], "", true),
         ];
-        let plan = plan(&open, &HashMap::new(), &Filter::default());
+        let plan = plan(
+            &open,
+            &HashMap::new(),
+            &Filter::default(),
+            &Taken::default(),
+        );
         assert_eq!(numbers(&plan.queue), [1]);
         assert!(plan.triage.is_empty() && plan.repro.is_empty() && plan.skipped.is_empty());
     }

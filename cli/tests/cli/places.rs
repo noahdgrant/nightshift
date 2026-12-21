@@ -13,7 +13,7 @@ use crate::session::{ns_out, offer_run};
 use crate::stop::{spawn, spawn_env};
 
 /// An `ns` in the background, whose lines are read as it prints them.
-struct Running {
+pub struct Running {
     child: Child,
     out: BufReader<ChildStdout>,
     seen: Vec<Value>,
@@ -48,7 +48,7 @@ impl Running {
     }
 
     /// Reads to the end, and returns every line, what it said on stderr and how it exited.
-    fn ended(mut self) -> (Vec<Value>, String, ExitStatus) {
+    pub fn ended(mut self) -> (Vec<Value>, String, ExitStatus) {
         let mut rest = Vec::new();
         self.out.read_to_end(&mut rest).unwrap();
         self.seen.extend(lines(&rest));
@@ -69,6 +69,12 @@ fn units(repo: &Repo, units: &'static [u64], settings: &str) -> String {
         ..Fakes::passing()
     };
     let path = tools(repo, &fakes);
+    builds_gate(repo);
+    path
+}
+
+/// Has the build of each unit wait for [`go`].
+pub fn builds_gate(repo: &Repo) {
     let bin = repo.path.parent().unwrap().join("bin");
     script(
         &bin,
@@ -78,22 +84,21 @@ fn units(repo: &Repo, units: &'static [u64], settings: &str) -> String {
             bin = bin.display()
         ),
     );
-    path
 }
 
 /// Lets the build of `unit` go on.
-fn go(repo: &Repo, unit: u64) {
+pub fn go(repo: &Repo, unit: u64) {
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::write(bin.join(format!("go-{unit}")), "").unwrap();
 }
 
-fn builds(repo: &Repo, unit: u64) -> bool {
+pub fn builds(repo: &Repo, unit: u64) -> bool {
     let bin = repo.path.parent().unwrap().join("bin");
     bin.join(format!("building-{unit}")).exists()
 }
 
 /// Waits until `unit` builds. The test binary's own timeout is the hang guard.
-fn building(repo: &Repo, unit: u64) {
+pub fn building(repo: &Repo, unit: u64) {
     while !builds(repo, unit) {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -108,7 +113,7 @@ fn unit_run(repo: &Repo, path: &str, unit: &str) -> Running {
     )
 }
 
-fn night(repo: &Repo, path: &str, extra: &[&str]) -> Running {
+pub fn night(repo: &Repo, path: &str, extra: &[&str]) -> Running {
     let args = ["runner", "start", "--ci-poll-seconds", "0"];
     Running::new(repo, path, &[&args[..], extra].concat())
 }

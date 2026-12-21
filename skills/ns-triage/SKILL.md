@@ -33,11 +33,13 @@ Give the reason for the route in a few sentences, for the person who reads it la
 Finish with these as the last lines of your answer:
 
 ```
-LABELS: type:<type>, priority:<critical|high|medium|low>, area:<area>
+LABELS: type:<type>, priority:<critical|high|medium|low>, area:<area>, area:<area>
 ROUTE: <route>
 ```
 
 Use only `type:`, `priority:` and `area:` labels that the repository has. Never name a `status:` label: the route sets it.
+
+`area:` labels decide which units run at once: `ns` does not start a unit while another that shares one of its areas has started and not merged. Name every area the unit is about, and no more. A missing area lets two units make clashing choices about the same thing; one the unit only touches in passing, such as a list it adds a line to, holds up units that would not clash. Name none when no area the repository has fits.
 
 A unit may list the open issues it cannot start before, such as one that builds on code another unit has yet to add. When it does, add a line before `ROUTE:`:
 

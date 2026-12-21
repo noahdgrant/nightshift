@@ -12,11 +12,11 @@ A test (`cli/tests/cli/events.rs`) runs the commands through the fakes and compa
 - The types are JSON types. A field is present when its row says nothing else; one that is printed only sometimes says when.
 - `unit` is a number on every event, as on every other line `ns` prints, so a script matches a unit across commands without converting it. The events of a run's states once printed it as a string; that changed as a deliberate break.
 
-The `squash`, `read`, `skipped`, `lap`, `notified`, `notify` and `attention` entries that `ns unit run` and `ns runner start` append to the run log are not printed by them, so they are not events here. `notified` and `notify` are described under Notify in the README; `ns unit wait` prints an `attention` entry as described under `ns unit wait`. The supervisor hook writes one more `attention` entry, `merge_approved`, for each merge an approval let through, and `ship` writes it, and does not print it, for a merge it made under `--merge` that an approval allowed (with the branch as `change_request`): `{"attention":"merge_approved","unit":"<unit>","change_request":"<name as the command gave it>","approval":"unit"|"all","note":<string or null>}`; `ns unit wait` ignores it. `ns unit approve` prints one JSON line for each approval it changes: `{"unit":<n>,"approved":"unit","note":..}`, `{"approved":"all","until":<RFC 3339>,"note":..}`, `{"unit":<n>,"revoked":true}` or `{"revoked":"all"}`.
+The `areas`, `squash`, `read`, `skipped`, `lap`, `notified`, `notify` and `attention` entries that `ns unit run` and `ns runner start` append to the run log are not printed by them, so they are not events here. `notified` and `notify` are described under Notify in the README; `ns unit wait` prints an `attention` entry as described under `ns unit wait`. The supervisor hook writes one more `attention` entry, `merge_approved`, for each merge an approval let through, and `ship` writes it, and does not print it, for a merge it made under `--merge` that an approval allowed (with the branch as `change_request`): `{"attention":"merge_approved","unit":"<unit>","change_request":"<name as the command gave it>","approval":"unit"|"all","note":<string or null>}`; `ns unit wait` ignores it. `ns unit approve` prints one JSON line for each approval it changes: `{"unit":<n>,"approved":"unit","note":..}`, `{"approved":"all","until":<RFC 3339>,"note":..}`, `{"unit":<n>,"revoked":true}` or `{"revoked":"all"}`.
 
 ## `ns unit run`
 
-`ns unit run <unit>` prints one event for each thing it does, in order, as it does it. A reader tells the events apart by the field they have: `blocked_by`, `took_over`, `merged`, `comments_since_stuck`, `decided`, `waiting`, `not_merged`, `waits_for`, `waits_for_place`, `waits_for_disk`, `rerun`, `rebase`, `stopped`, `offer`, `session`, `heartbeat`, `from`, or else `state`. `ns runner start` prints the events of the units it runs in the same way, among its own. Events of units that run at once are interleaved, each a whole line that carries its `unit`.
+`ns unit run <unit>` prints one event for each thing it does, in order, as it does it. A reader tells the events apart by the field they have: `blocked_by`, `waits_for_areas`, `took_over`, `merged`, `comments_since_stuck`, `decided`, `waiting`, `not_merged`, `waits_for`, `waits_for_place`, `waits_for_disk`, `rerun`, `rebase`, `stopped`, `offer`, `session`, `heartbeat`, `from`, or else `state`. `ns runner start` prints the events of the units it runs in the same way, among its own. Events of units that run at once are interleaved, each a whole line that carries its `unit`.
 
 ### `ns unit run: state`
 
@@ -178,6 +178,15 @@ Printed, and nothing else runs, when open units block the unit and `--ignore-blo
 | `unit` | `number` | The unit's number. |
 | `blocked_by` | `array` | The numbers of the open units that block it. |
 
+### `ns unit run: waits_for_areas`
+
+Printed, and nothing else runs, when other units have taken an area of a unit that has not started, and `--same-area` is not given. The exit status is not zero. Also written to the run log. `ns runner start` prints it for each ready unit it passes over, again when what the unit waits for changes, and does not write it to the run log; the unit stays ready and the night goes on.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | The unit's number. |
+| `waits_for_areas` | `array` | One `{"unit":..,"area":..}` for each area it shares with a unit that has taken it: that unit's number and the `area:` label. |
+
 ### `ns unit run: not_merged`
 
 Printed when `ship` does not merge the change request, so a person does: the change falls under `[merge] human_review`, or the base branch kept moving. Also written to the run log, except when the base branch kept moving.
@@ -260,7 +269,7 @@ Printed when the harness has reached its usage limit, when `ns unit stop` stoppe
 
 ### `ns runner start: plan`
 
-Printed by `ns runner start --dry-run` instead of running anything: what a night would do. Each list holds objects with `unit` (a number) and `title`; `skipped` holds `unit` and `why`.
+Printed by `ns runner start --dry-run` instead of running anything: what a night would do. Each list holds objects with `unit` (a number) and `title`; `skipped` holds `unit` and `why`, and names a ready unit that waits for an area with the unit that has taken it.
 
 | Field | Type | Meaning |
 |---|---|---|
