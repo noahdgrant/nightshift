@@ -1,5 +1,5 @@
 //! The lap after a build that only resolved a rebase conflict. The rebase that conflicted, in
-//! `ship` or on resume, keeps where the unit's change was when it was last judged, and the build
+//! `ship` or before a state, keeps where the unit's change was when it was last judged, and the build
 //! that resolves it compares the change before and after. When the resolution changed only the
 //! files the conflict named, the lap is short: `verify` proves again only what the resolution could
 //! affect, and `review` runs one session on the resolution alone. Any other change gets the full
@@ -59,8 +59,8 @@ impl Lap {
 }
 
 /// Keeps, for the build that resolves them, the files a rebase of `dir` onto a moved base
-/// conflicted in and the change to compare the resolution with. Called before the recorded base
-/// moves.
+/// conflicted in and the change to compare the resolution with. `head` is where the branch was
+/// before the rebase. Called before the recorded base moves.
 ///
 /// That change is the one the last review passed, not always the one the rebase met: a unit resumed
 /// before `review` holds work nothing has judged, and a comparison that began after it would let a
@@ -71,6 +71,7 @@ pub(crate) fn conflict_keep(
     vcs: &dyn Vcs,
     dir: &Path,
     id: &str,
+    head: &str,
     conflicts: &[Conflict],
 ) -> Result<()> {
     let mut files: Vec<String> = conflicts.iter().map(|c| c.file.clone()).collect();
@@ -88,7 +89,7 @@ pub(crate) fn conflict_keep(
     } else {
         Before {
             base: vcs.workspace_base_find(dir)?,
-            head: vcs.workspace_head_find(dir)?,
+            head: head.to_string(),
         }
     };
     let kept = serde_json::json!({

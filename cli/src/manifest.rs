@@ -630,11 +630,12 @@ pub fn one_unit_per_area_read(root: &Path) -> Result<bool> {
     })
 }
 
-/// Whether a resumed unit is rebased onto a base branch that moved, when the person says nothing.
+/// Whether a unit is rebased onto a base branch that moved before its state runs, when the person
+/// says nothing.
 const REBASE_ON_RESUME_DEFAULT: bool = true;
 
-/// Whether a unit resumed in `build`, `verify` or `review` is first rebased onto a base branch that
-/// moved: `[run] rebase_on_resume`, or true when the key is missing. A value that is not a boolean
+/// Whether a unit is rebased onto a base branch that moved when it resumes in `build`, `verify` or
+/// `review`, and before each `verify` and `review`: `[run] rebase_on_resume`, or true when the key is missing. A value that is not a boolean
 /// is an error.
 pub fn rebase_on_resume_read(root: &Path) -> Result<bool> {
     let document = document_read(root)?;

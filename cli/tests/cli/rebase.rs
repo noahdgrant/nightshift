@@ -1,14 +1,16 @@
-//! What `ns unit run` does with a unit it resumes once the base branch has moved.
+//! What `ns unit run` does with a unit whose base branch moved before `build`, `verify` or
+//! `review` starts: when it resumes there, and between the states of a run that goes on.
 
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
 use crate::common::{git, script, Repo};
+use crate::run::origin;
 use crate::run::{
-    base_advanced, branch_parent, check_runs, counted_check, lines, main_published, read,
-    rebuild_prompt, review_prompts, run, run_args, run_log, run_with, set_manifest, tools,
-    verify_prompt, verify_prompts, Ci, Fakes,
+    base_advance_script, base_advanced, branch_parent, check_runs, counted_check, lines,
+    main_published, read, rebuild_prompt, review_prompts, run, run_args, run_log, run_with,
+    set_manifest, tools, verify_prompt, verify_prompts, Ci, Fakes,
 };
 
 /// Runs unit 5 one state at a time until it waits before `state`, in a repository whose checks
@@ -392,37 +394,133 @@ fn a_bad_rebase_on_resume_stops_ns_run_before_anything_runs() {
     assert!(!repo.workspace("5").exists());
 }
 
-#[test]
-fn a_base_that_moves_while_the_unit_runs_is_left_to_ship() {
-    let repo = Repo::new();
-    let path = waiting_before(&repo, "build", false);
-    let other = repo.path.parent().unwrap().join("other");
-    // The base moves once the resumed state has begun.
+/// Runs unit 5 from the start in a repository whose checks are counted, with the base branch
+/// moved by `file` in the first session of `state` (`build` or `verify`). Returns what the run
+/// printed, whether it passed, and the base branch before and after.
+fn moved_during(repo: &Repo, state: &str, file: &str) -> Moved {
+    repo.standards_commit();
+    counted_check(repo, false);
+    main_published(repo);
+    let start = git(&repo.path, &["rev-parse", "main"]).trim().to_string();
+    let path = tools(repo, &Fakes::passing());
+    let once = bin(repo).join("moved");
     script(
-        &bin(&repo),
-        "on-verify",
+        &bin(repo),
+        &format!("on-{state}"),
         &format!(
-            r#"[ -d "{other}" ] && exit 0
-git clone -q "{origin}" "{other}" && cd "{other}" && echo x > other.txt && git add -A
-git commit -q -m other && git push -q origin main"#,
-            other = other.display(),
-            origin = repo.path.parent().unwrap().join("origin.git").display()
+            "[ -e '{}' ] && exit 0; touch '{}'\n{}",
+            once.display(),
+            once.display(),
+            base_advance_script(repo, file, "theirs")
         ),
     );
-    let events = out_of(run(&repo, &path).success());
-    assert!(rebases(&events).is_empty(), "{events:?}");
-    assert!(
-        repo.workspace("5").join("other.txt").exists(),
-        "`ship` rebased it"
-    );
+    script(&bin(repo), "on-rebuild", RESOLVE);
+    let ran = run_with(repo, &path, &["--max-attempts", "1"]);
+    let passed = ran.get_output().status.success();
+    let tip = git(&origin(repo), &["rev-parse", "main"])
+        .trim()
+        .to_string();
+    Moved {
+        events: out_of(ran),
+        passed,
+        start,
+        tip,
+    }
 }
 
-/// Work a session that died leaves in the workspace.
-const LEFT: &str = "echo edited > thing.txt; echo new > new.txt";
+/// What a run whose base branch moved while it ran printed, whether it passed, and the base
+/// branch's commit before and after.
+struct Moved {
+    events: Vec<Value>,
+    passed: bool,
+    start: String,
+    tip: String,
+}
 
-/// What the runs print that resume unit 5 on a base that moved, with its work committed and not.
+#[test]
+fn a_base_that_moves_while_the_unit_runs_is_met_before_the_next_verify_or_review() {
+    // The state the base moves in, and the one it is met before.
+    for (during, before) in [("build", "verify"), ("verify", "review")] {
+        let repo = Repo::new();
+        let Moved {
+            events,
+            passed,
+            start,
+            tip,
+        } = moved_during(&repo, during, "other.txt");
+        assert!(passed, "{events:?}");
+        assert_eq!(
+            rebases(&events),
+            [&json!({"unit": 5, "state": before, "rebase": "clean", "onto": tip, "base": start})],
+            "{during}"
+        );
+        let out_of_it = events.iter().find(|e| e["from"] == before).unwrap();
+        assert_eq!(out_of_it["verdict"], "PASS", "{during}");
+        assert_eq!(check_runs(&repo), 2, "the build's and the rebased head's");
+        assert_eq!(branch_parent(&repo), tip);
+        assert_eq!(recorded_base(&repo), tip);
+        assert_eq!(events.last().unwrap()["waiting"], "merge");
+    }
+}
+
+#[test]
+fn a_conflict_with_a_base_that_moved_while_the_unit_ran_goes_to_build_and_spends_no_attempt() {
+    for (during, before) in [("build", "verify"), ("verify", "review")] {
+        let repo = Repo::new();
+        // One attempt a state: a conflict that spent one would leave the unit stuck.
+        let Moved {
+            events,
+            passed,
+            start,
+            tip,
+        } = moved_during(&repo, during, "thing.txt");
+        assert!(passed, "{events:?}");
+        assert_eq!(
+            rebases(&events),
+            [
+                &json!({"unit": 5, "state": before, "rebase": "conflict", "onto": tip, "base": start})
+            ],
+            "{during}"
+        );
+        let back = events.iter().find(|e| e["from"] == before).unwrap();
+        assert_eq!(
+            (&back["to"], &back["reason"], &back["to_attempt"]),
+            (&"build".into(), &"conflict".into(), &1.into()),
+            "{back}"
+        );
+        assert!(rebuild_prompt(&repo).contains(&format!("thing.txt (changed by {tip})")));
+        assert_eq!(branch_parent(&repo), tip);
+        assert_eq!(events.last().unwrap()["waiting"], "merge");
+    }
+}
+
+#[test]
+fn with_rebase_on_resume_off_a_base_that_moves_while_the_unit_runs_is_left_to_ship() {
+    let repo = Repo::new();
+    set_manifest(&repo, "[run]\nrebase_on_resume = false\n");
+    let Moved {
+        events,
+        passed,
+        tip,
+        ..
+    } = moved_during(&repo, "build", "other.txt");
+    assert!(passed, "{events:?}");
+    assert!(rebases(&events).is_empty(), "{events:?}");
+    assert_eq!(branch_parent(&repo), tip, "`ship` rebased it");
+}
+
+/// Work a session that died leaves in the workspace: a change staged, one not, a new file and an
+/// ignored build directory.
+const LEFT: &str = "echo staged > staged.txt; git add staged.txt; echo edited > thing.txt
+echo new > new.txt; mkdir -p target; echo built > target/out
+echo target/ >> \"$(git rev-parse --git-common-dir)/info/exclude\"";
+
+/// What the runs print that resume unit 5 on a base that moved: with its work committed, not
+/// committed, and not committed in the middle of a merge, which `ns` does not touch.
 pub fn resumed_on_a_moved_base() -> Vec<Vec<u8>> {
-    ["", LEFT]
+    let merging =
+        format!("{LEFT}\ngit rev-parse HEAD > \"$(git rev-parse --git-path MERGE_HEAD)\"");
+    ["", LEFT, &merging]
         .iter()
         .map(|left| {
             let repo = Repo::new();
@@ -434,35 +532,144 @@ pub fn resumed_on_a_moved_base() -> Vec<Vec<u8>> {
 }
 
 #[test]
-fn uncommitted_work_is_left_as_it_is_and_the_new_base_to_ship() {
+fn uncommitted_work_is_rebased_with_the_branch_and_left_uncommitted_as_it_was() {
     let repo = Repo::new();
     let path = stuck_in_build(&repo, LEFT);
     let before = recorded_base(&repo);
     let tip = base_advanced(&repo, "other.txt", "other");
-    // The session finds the work as it was left, and commits it with the commit there is.
+    // The session finds the work as it was left, on the new base, and commits it with the commit
+    // there is.
     script(
         &bin(&repo),
         "on-build",
         &format!(
-            "git status --porcelain > '{0}/left'; cat thing.txt new.txt >> '{0}/left'
-git reset -q --soft HEAD~1",
+            "git status --porcelain > '{0}/left'; cat staged.txt thing.txt new.txt other.txt >> '{0}/left'
+git log --format=%s > '{0}/log'; git reset -q --soft HEAD~1",
             bin(&repo).display()
         ),
     );
     let events = out_of(run(&repo, &path).success());
     assert_eq!(
         rebases(&events),
-        [&json!({
-            "unit": 5, "state": "build", "rebase": "skipped", "onto": tip, "base": before,
-            "why": "uncommitted",
-        })]
+        [&json!({"unit": 5, "state": "build", "rebase": "clean", "onto": tip, "base": before})]
     );
     assert_eq!(
         std::fs::read_to_string(bin(&repo).join("left")).unwrap(),
-        " M thing.txt\n?? new.txt\nedited\nnew\n"
+        "A  staged.txt\n M thing.txt\n?? new.txt\nstaged\nedited\nnew\nother\n"
     );
-    assert!(repo.workspace("5").join("new.txt").exists());
-    assert_eq!(branch_parent(&repo), tip, "`ship` rebased it");
+    let log = std::fs::read_to_string(bin(&repo).join("log")).unwrap();
+    assert!(!log.contains("ns:"), "{log}");
+    let ws = repo.workspace("5");
+    assert_eq!(
+        std::fs::read_to_string(ws.join("target/out")).unwrap(),
+        "built\n"
+    );
+    assert_eq!(
+        git(&ws, &["ls-files", "target", "staged.txt"]).trim(),
+        "staged.txt"
+    );
+    assert_eq!(branch_parent(&repo), tip);
+    assert_eq!(events.last().unwrap()["waiting"], "merge");
+}
+
+#[test]
+fn uncommitted_work_in_the_middle_of_a_merge_is_left_as_it_is_and_the_new_base_to_ship() {
+    let repo = Repo::new();
+    let merging =
+        format!("{LEFT}\ngit rev-parse HEAD > \"$(git rev-parse --git-path MERGE_HEAD)\"");
+    let path = stuck_in_build(&repo, &merging);
+    let before = recorded_base(&repo);
+    let tip = base_advanced(&repo, "other.txt", "other");
+    script(
+        &bin(&repo),
+        "on-build",
+        "git status --porcelain > \"$(dirname \"$0\")/left\"",
+    );
+    let events = out_of(run_with(&repo, &path, &["--max-attempts", "1"]));
+    assert_eq!(
+        rebases(&events)[0],
+        &json!({
+            "unit": 5, "state": "build", "rebase": "skipped", "onto": tip, "base": before,
+            "why": "uncommitted",
+        })
+    );
+    let left = std::fs::read_to_string(bin(&repo).join("left")).unwrap();
+    assert_eq!(left, "A  staged.txt\n M thing.txt\n?? new.txt\n");
+}
+
+/// Uncommitted work that collides with the base, and a session that resolves each conflict the
+/// rebase stops at and squashes the branch into one commit.
+const COLLIDES: &str = "echo mine > thing.txt";
+const RESOLVE_ALL: &str = r#"git -c user.name=t -c user.email=t@t status --porcelain > "$(dirname "$0")/found"
+for i in 1 2 3 4; do
+  [ -d "$(git rev-parse --git-path rebase-merge)" ] || break
+  echo resolved > thing.txt; git add -A
+  GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/null 2>&1
+done
+git reset -q --soft "$(git merge-base HEAD origin/main)"
+git -c user.name=t -c user.email=t@t commit -q -m "feat: add a thing""#;
+
+#[test]
+fn uncommitted_work_that_conflicts_with_the_new_base_is_left_in_the_rebase_for_build() {
+    let repo = Repo::new();
+    let path = stuck_in_build(&repo, COLLIDES);
+    let before = recorded_base(&repo);
+    let tip = base_advanced(&repo, "thing.txt", "theirs");
+    script(&bin(&repo), "on-rebuild", RESOLVE_ALL);
+    let events = out_of(run_with(&repo, &path, &["--max-attempts", "1"]).success());
+    assert_eq!(
+        rebases(&events),
+        [&json!({"unit": 5, "state": "build", "rebase": "conflict", "onto": tip, "base": before})]
+    );
+    let back = first_move(&events);
+    assert_eq!(
+        (
+            &back["from"],
+            &back["to"],
+            &back["reason"],
+            &back["to_attempt"]
+        ),
+        (
+            &"build".into(),
+            &"build".into(),
+            &"conflict".into(),
+            &1.into()
+        ),
+        "{back}"
+    );
+    let told = rebuild_prompt(&repo);
+    assert!(
+        told.contains(&format!("thing.txt (changed by {tip})"))
+            && told.contains("git rebase --continue")
+            && told.contains("squash the branch into one commit"),
+        "{told}"
+    );
+    let found = std::fs::read_to_string(bin(&repo).join("found")).unwrap();
+    assert!(found.contains("AA thing.txt"), "{found}");
+    assert_eq!(events.last().unwrap()["waiting"], "merge");
+    assert_eq!(branch_parent(&repo), tip);
+    let ws = repo.workspace("5");
+    assert_eq!(
+        git(&ws, &["rev-list", "--count", &format!("{tip}..HEAD")]).trim(),
+        "1"
+    );
+}
+
+#[test]
+fn a_build_that_leaves_the_rebase_unfinished_does_not_finish() {
+    let repo = Repo::new();
+    let path = stuck_in_build(&repo, COLLIDES);
+    base_advanced(&repo, "thing.txt", "theirs");
+    script(&bin(&repo), "on-rebuild", "true");
+    let events = out_of(run_with(&repo, &path, &["--max-attempts", "1"]).failure());
+    let last = events.iter().rfind(|e| e.get("to").is_some()).unwrap();
+    assert_eq!(
+        (&last["from"], &last["to"]),
+        (&"build".into(), &"stuck".into())
+    );
+    let ws = repo.workspace("5");
+    let problem = std::fs::read_to_string(ws.join(".ns/5/build.problem")).unwrap();
+    assert!(problem.contains("rebase unfinished"), "{problem}");
 }
 
 /// Leaves unit 5 stuck in a build that was to resolve a conflict in `thing.txt`, whose session ran
@@ -472,9 +679,12 @@ fn stuck_resolving(repo: &Repo, work: &str) -> (String, String) {
     counted_check(repo, false);
     main_published(repo);
     let path = tools(repo, &Fakes::passing());
+    // Met in `ship`, after a review passed, and not before `verify`.
+    set_manifest(repo, "[run]\nrebase_on_resume = false\n");
     let theirs = base_advanced(repo, "thing.txt", "theirs");
     script(&bin(repo), "on-rebuild", &format!("{work}\nkill $PPID"));
     run_with(repo, &path, &["--max-attempts", "1"]).failure();
+    set_manifest(repo, "");
     assert_eq!(recorded_base(repo), theirs, "`ship` moved it for the build");
     (path, theirs)
 }
@@ -482,7 +692,7 @@ fn stuck_resolving(repo: &Repo, work: &str) -> (String, String) {
 const STARTED: &str = "git rebase origin/main >/dev/null 2>&1; echo half > thing.txt";
 
 #[test]
-fn a_rebase_a_stopped_build_left_unfinished_is_for_the_next_build_to_finish() {
+fn a_rebase_a_stopped_build_left_unfinished_goes_back_to_build_with_its_conflicts() {
     let finish = format!(
         "cat thing.txt > \"$(dirname \"$0\")/half\"\n{}",
         RESOLVE.split_once("2>&1\n").unwrap().1
@@ -498,23 +708,52 @@ fn a_rebase_a_stopped_build_left_unfinished_is_for_the_next_build_to_finish() {
         };
         script(&bin(&repo), "on-rebuild", &finish);
         let events = out_of(run(&repo, &path).success());
+        // The build finishes the rebase onto the base it was started onto, and `verify` meets the
+        // newer one.
+        let mut expected = vec![json!({
+            "unit": 5, "state": "build", "rebase": "conflict", "onto": theirs, "base": theirs,
+        })];
         if moves_again {
-            assert_eq!(
-                rebases(&events),
-                [&json!({
-                    "unit": 5, "state": "build", "rebase": "skipped", "onto": tip, "base": theirs,
-                    "why": "rebasing",
-                })]
-            );
-        } else {
-            assert!(rebases(&events).is_empty(), "{events:?}");
+            expected.push(json!({
+                "unit": 5, "state": "verify", "rebase": "clean", "onto": tip, "base": theirs,
+            }));
         }
+        assert_eq!(rebases(&events), expected.iter().collect::<Vec<_>>());
+        assert_eq!(
+            first_move(&events)["conflicts"],
+            json!([{"file": "thing.txt", "commit": theirs}])
+        );
         let half = std::fs::read_to_string(bin(&repo).join("half")).unwrap();
         assert_eq!(half, "half\n", "the half-done resolution was still there");
         assert_eq!(laps(&repo), ["short"]);
         assert_eq!(branch_parent(&repo), tip);
         assert_eq!(events.last().unwrap()["waiting"], "merge");
     }
+}
+
+#[test]
+fn a_rebase_a_stopped_build_left_resolved_and_staged_is_finished_by_ns() {
+    let repo = Repo::new();
+    let (path, theirs) = stuck_resolving(
+        &repo,
+        "git rebase origin/main >/dev/null 2>&1; echo resolved > thing.txt; git add -A",
+    );
+    script(&bin(&repo), "on-rebuild", "true");
+    let events = out_of(run(&repo, &path).success());
+    assert_eq!(
+        rebases(&events),
+        [&json!({"unit": 5, "state": "build", "rebase": "clean", "onto": theirs, "base": theirs})]
+    );
+    let told = rebuild_prompt(&repo);
+    assert!(told.contains("so there is none left to resolve"), "{told}");
+    let ws = repo.workspace("5");
+    assert_eq!(
+        std::fs::read_to_string(ws.join("thing.txt")).unwrap(),
+        "resolved\n"
+    );
+    assert_eq!(laps(&repo), ["short"]);
+    assert_eq!(branch_parent(&repo), theirs);
+    assert_eq!(events.last().unwrap()["waiting"], "merge");
 }
 
 #[test]
@@ -585,4 +824,62 @@ fn a_workspace_a_check_left_changed_does_not_pass_for_the_builds_after_a_rebase(
     assert_eq!(rebases(&events)[0]["rebase"], "clean");
     assert_eq!(first_move(&events)["reason"], "went_wrong");
     assert!(read(&repo, "evidence.md").contains("not as the build left it"));
+}
+
+#[test]
+fn uncommitted_work_in_a_unit_resumed_in_verify_or_review_is_rebased_and_held_to_the_rebased_commit(
+) {
+    for state in ["verify", "review"] {
+        let repo = Repo::new();
+        let path = waiting_before(&repo, state, false);
+        let before = recorded_base(&repo);
+        let ws = repo.workspace("5");
+        std::fs::write(ws.join("stray.txt"), "stray\n").unwrap();
+        let tip = base_advanced(&repo, "other.txt", "other");
+        let events = out_of(run_with(&repo, &path, &["--max-attempts", "1"]).failure());
+        assert_eq!(
+            rebases(&events),
+            [&json!({"unit": 5, "state": state, "rebase": "clean", "onto": tip, "base": before})]
+        );
+        // A check must only look, and the stray file is not the build's.
+        assert_eq!(first_move(&events)["reason"], "went_wrong", "{state}");
+        assert_eq!(git(&ws, &["status", "--porcelain"]), "?? stray.txt\n");
+        assert_eq!(
+            std::fs::read_to_string(ws.join("stray.txt")).unwrap(),
+            "stray\n"
+        );
+        assert_eq!(branch_parent(&repo), tip);
+
+        // Held to the rebased commit: without the stray file the workspace is as the build left
+        // it, so the failed check has nothing new to judge.
+        std::fs::remove_file(ws.join("stray.txt")).unwrap();
+        let events = out_of(run_with(&repo, &path, &["--max-attempts", "1"]));
+        assert_eq!(
+            first_move(&events)["reason"],
+            format!("nothing changed since {state} failed"),
+            "{events:?}"
+        );
+    }
+}
+
+#[test]
+fn uncommitted_work_over_a_commit_the_build_did_not_leave_does_not_pass_after_a_rebase() {
+    let repo = Repo::new();
+    let path = waiting_before(&repo, "verify", false);
+    let ws = repo.workspace("5");
+    std::fs::write(ws.join("committed.txt"), "committed\n").unwrap();
+    git(&ws, &["add", "-A"]);
+    git(&ws, &["commit", "-q", "--amend", "--no-edit"]);
+    std::fs::write(ws.join("stray.txt"), "stray\n").unwrap();
+    base_advanced(&repo, "other.txt", "other");
+    let events = out_of(run_with(&repo, &path, &["--max-attempts", "1"]).failure());
+    assert_eq!(rebases(&events)[0]["rebase"], "clean");
+    assert_eq!(first_move(&events)["reason"], "went_wrong");
+    assert!(read(&repo, "evidence.md").contains("not as the build left it"));
+    assert_eq!(git(&ws, &["status", "--porcelain"]), "?? stray.txt\n");
+
+    // Not even the commit is the build's, so the check goes wrong again without the stray file.
+    std::fs::remove_file(ws.join("stray.txt")).unwrap();
+    let events = out_of(run_with(&repo, &path, &["--max-attempts", "1"]).failure());
+    assert_eq!(first_move(&events)["reason"], "went_wrong", "{events:?}");
 }

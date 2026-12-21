@@ -17,7 +17,7 @@ use crate::merge::{self, Verdict};
 use crate::runlog::{self, Decision, RunLog};
 use crate::state::Outcome;
 use crate::ui;
-use crate::vcs::{Conflict, Rebase, Vcs};
+use crate::vcs::{Conflict, OnConflict, Rebase, Vcs};
 
 /// The default waits for nothing and merges nothing: for a command that never ships.
 #[derive(Default)]
@@ -343,8 +343,10 @@ fn refresh(ctx: &Context, root: &Path, dir: &Path, id: &str, tip: &str) -> Resul
         ctx.vcs.workspace_base_set(dir, tip)?;
         return Ok(Refresh::Current);
     }
-    if let Rebase::Conflict(conflicts) = ctx.vcs.workspace_rebase(dir, tip)? {
-        conflict_leave(ctx, dir, id, tip, &conflicts)?;
+    let head = ctx.vcs.workspace_head_find(dir)?;
+    let left = OnConflict::Abort;
+    if let Rebase::Conflict(conflicts) = ctx.vcs.workspace_rebase(dir, tip, left)? {
+        conflict_leave(ctx, dir, id, &head, tip, &conflicts, left)?;
         return Ok(Refresh::Conflicted(conflicts));
     }
     ctx.vcs.workspace_base_set(dir, tip)?;
@@ -361,24 +363,38 @@ fn refresh(ctx: &Context, root: &Path, dir: &Path, id: &str, tip: &str) -> Resul
     Ok(Refresh::Refreshed)
 }
 
-/// Leaves the unit in `dir` for `build` to resolve the `conflicts` its rebase onto `tip` met: the
-/// evidence names them, and the recorded base moves to `tip`, for the build resolves them by
-/// rebasing onto it and is judged against it.
+/// Leaves the unit in `dir`, whose branch was at `head`, for `build` to resolve the `conflicts` its
+/// rebase onto `tip` met: the evidence names them and says what the rebase left, and the recorded
+/// base moves to `tip`, for the build is judged against it.
 pub(super) fn conflict_leave(
     ctx: &Context,
     dir: &Path,
     id: &str,
+    head: &str,
     tip: &str,
     conflicts: &[Conflict],
+    left: OnConflict,
 ) -> Result<()> {
-    super::resolution::conflict_keep(ctx.vcs.as_ref(), dir, id, conflicts)?;
+    super::resolution::conflict_keep(ctx.vcs.as_ref(), dir, id, head, conflicts)?;
     ctx.vcs.workspace_base_set(dir, tip)?;
-    let evidence = format!(
-        "The base branch moved and the unit's commit conflicts with it in: {}. Rebase onto \
-         the base branch and resolve them.\n{}\n",
-        conflicts_named(conflicts),
-        super::verdict::FAIL_LINE
-    );
+    let met = if conflicts.is_empty() {
+        "The base branch moved and the rebase of the unit's branch onto it stopped.".to_string()
+    } else {
+        format!(
+            "The base branch moved and the unit's commit conflicts with it in: {}.",
+            conflicts_named(conflicts)
+        )
+    };
+    let todo = match left {
+        OnConflict::Abort => "Rebase onto the base branch and resolve them.".to_string(),
+        OnConflict::Keep => format!(
+            "The rebase onto {tip} is unfinished in the workspace, with what is left to resolve. Do \
+             not start another: {}. Then squash the branch into one commit. {}",
+            ctx.vcs.rebase_finish_help(),
+            ctx.vcs.held_changes_help()
+        ),
+    };
+    let evidence = format!("{met} {todo}\n{}\n", super::verdict::FAIL_LINE);
     artifact::write(dir, id, "evidence.md", &evidence)?;
     Ok(())
 }

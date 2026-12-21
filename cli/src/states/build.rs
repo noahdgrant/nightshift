@@ -108,6 +108,15 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     }
     let mut fixes = 0;
     loop {
+        // Its commits are not all on the branch yet, so there is nothing to count or check.
+        if ctx.vcs.workspace_rebasing(&dir)?.is_some() {
+            let problem = format!(
+                "The last build ended with a rebase unfinished. When it still is, {}.",
+                ctx.vcs.rebase_finish_help()
+            );
+            artifact::write(&dir, &id, PROBLEM, &problem)?;
+            bail!("{problem}");
+        }
         // The build may have rebased onto a base branch that moved, so the commits are counted
         // from where the branch now sits on it.
         ctx.vcs.workspace_base_anchor(&root, &dir)?;
@@ -305,6 +314,8 @@ fn resume(
 /// What a finished build got wrong about its commits, if anything: it must leave nothing
 /// uncommitted and exactly one commit on the branch.
 fn what_is_left(ctx: &Context, dir: &Path, base: &str) -> Result<Option<String>> {
+    // A commit that held work for a rebase is not the build's own.
+    ctx.vcs.workspace_changes_restore(dir)?;
     let left = ctx.vcs.workspace_changes_list(dir)?;
     if !left.is_empty() {
         return Ok(Some(format!(

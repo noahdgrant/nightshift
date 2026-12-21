@@ -119,7 +119,7 @@ max_attempts = 3
 max_running = 1
 # Whether a unit waits to start while another unit that shares one of its `area:` labels has started and not merged: true or false.
 one_unit_per_area = true
-# Whether a unit resumed in build, verify or review is first rebased onto a base branch that moved: true or false; false leaves the new base to ship.
+# Whether a unit is rebased onto a base branch that moved when it resumes in build, verify or review and before each verify and review: true or false; false leaves the new base to ship.
 rebase_on_resume = true
 # Days a session's transcript is kept: a whole number; 0 keeps them for ever.
 transcript_days = 7
@@ -300,7 +300,7 @@ How long `ship` waits for the change request's checks to finish is `[ship] ci_ti
 ci_timeout_seconds = 2400
 ```
 
-`[run] rebase_on_resume` decides when a unit that was stopped meets a base branch that moved meanwhile. With `true`, the default, a unit resumed in `build`, `verify` or `review` is first rebased onto the base branch's newest commit, and before `verify` and `review` the checks run on the result, so nothing is judged against a base that is gone; a conflict or a failing check sends it to `build`. Work that is not committed is never touched: the unit then goes on as it is. With `false` the unit goes on against the base it started from, and `ship` rebases it. [docs/STATES.md](docs/STATES.md) has the details. A value that is not `true` or `false` is an error, and `ns` stops before it runs anything.
+`[run] rebase_on_resume` decides when a unit meets a base branch that moved while it was stopped or while it ran. With `true`, the default, a unit resumed in `build`, `verify` or `review`, and every unit before each `verify` and `review`, is first rebased onto the base branch's newest commit, and before `verify` and `review` the checks run on the result, so nothing is judged against a base that is gone; a conflict or a failing check sends it to `build`. Work that is not committed comes along and is left uncommitted, as it was, and a rebase a stopped session left unfinished is finished first. With `false` the unit goes on against the base it started from, and `ship` rebases it. [docs/STATES.md](docs/STATES.md) has the details. A value that is not `true` or `false` is an error, and `ns` stops before it runs anything.
 
 ```toml
 [run]

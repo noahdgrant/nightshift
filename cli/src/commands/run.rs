@@ -401,8 +401,8 @@ pub fn run(mut args: Args) -> Result<()> {
     let stopped = std::cell::Cell::new(None);
     // The state a run last started, which a usage limit leaves the unit in.
     let running = std::cell::Cell::new(None);
-    // Only the state a resumed unit starts in meets a base branch that moved while it was stopped.
-    let mut rebase_due = rebase_on_resume && resume != Resume::Fresh;
+    // Whether the first state is one a unit resumes in, which `build` meets a moved base only as.
+    let mut resuming = resume != Resume::Fresh;
     let phase = |state, _attempt| {
         running.set(Some(state));
         // A stop wins over whatever the state made of its killed session, and the state it
@@ -414,13 +414,13 @@ pub fn run(mut args: Args) -> Result<()> {
         if let Some(by) = os::stop_requested() {
             return stop(by);
         }
-        let rebased = if rebase_due {
-            states::rebase::resumed(&ctx, state)
+        let rebased = if rebase_on_resume && (resuming || state != State::Build) {
+            states::rebase::before(&ctx, state)
         } else {
             Ok(None)
         };
         // One that went wrong, or was stopped, is still due when the state runs again.
-        rebase_due &= rebased.is_err();
+        resuming &= rebased.is_err();
         let ran = match rebased {
             Ok(Some(back)) => Ok(back),
             Ok(None) => states::run(&mut ctx, state),

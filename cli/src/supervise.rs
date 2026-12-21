@@ -297,7 +297,7 @@ mod tests {
 
     use crate::approvals::Covers;
     use crate::forge::*;
-    use crate::vcs::{CommitChange, Hunk, Rebase};
+    use crate::vcs::{CommitChange, Hunk, OnConflict, Rebase, Unfinished};
     use chrono::TimeZone;
     use std::path::PathBuf;
     use std::process::Command;
@@ -461,13 +461,31 @@ mod tests {
         fn commit_contains(&self, _: &Path, _: &str, _: &str) -> Result<bool> {
             unreachable!()
         }
-        fn workspace_rebasing(&self, _: &Path) -> Result<bool> {
+        fn workspace_rebasing(&self, _: &Path) -> Result<Option<Unfinished>> {
             unreachable!()
         }
         fn workspace_contains(&self, _: &Path, _: &str) -> Result<bool> {
             unreachable!()
         }
-        fn workspace_rebase(&self, _: &Path, _: &str) -> Result<Rebase> {
+        fn workspace_rebase(&self, _: &Path, _: &str, _: OnConflict) -> Result<Rebase> {
+            unreachable!()
+        }
+        fn workspace_rebase_continue(&self, _: &Path) -> Result<Rebase> {
+            unreachable!()
+        }
+        fn rebase_finish_help(&self) -> &'static str {
+            unreachable!()
+        }
+        fn held_changes_help(&self) -> String {
+            unreachable!()
+        }
+        fn workspace_changes_record(&self, _: &Path) -> Result<bool> {
+            unreachable!()
+        }
+        fn workspace_changes_restore(&self, _: &Path) -> Result<()> {
+            unreachable!()
+        }
+        fn workspace_head_snapshot(&self, _: &Path) -> Result<String> {
             unreachable!()
         }
         fn workspace_base_set(&self, _: &Path, _: &str) -> Result<()> {
