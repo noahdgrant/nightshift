@@ -4,6 +4,7 @@
 mod linux;
 mod systemd;
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,6 +58,10 @@ pub trait Os {
     /// change request's checks, outlasts a stop.
     fn sleep(&self, duration: Duration) -> Result<()>;
 
+    /// The bytes a user may still write to the filesystem that holds `path`. A `path` that does not
+    /// exist yet is taken to go where its nearest parent that does is.
+    fn disk_free(&self, path: &Path) -> Result<u64>;
+
     /// From now on, an interrupt or a request to terminate sets the flag returned instead of
     /// ending the process, so the caller can stop where it is safe and exit as it chooses.
     fn interrupt_catch(&self) -> Result<Arc<AtomicBool>>;
@@ -65,9 +70,9 @@ pub trait Os {
     /// instead of ending the process. Calling it again changes nothing.
     fn stop_catch(&self) -> Result<()>;
 
-    /// Asks the process `pid` to stop the unit it runs. One that called [`Os::stop_catch`] kills
-    /// the child it runs at once, with its group, and goes on to report the stop; any other
-    /// process is killed. Fails when there is no such process.
+    /// Tells the process `pid` to look which of its units was asked to stop. One that called
+    /// [`Os::stop_catch`] kills the child that unit runs at once, with its group, and goes on to
+    /// report the stop; any other process is killed. Fails when there is no such process.
     fn process_kill(&self, pid: u32) -> Result<()>;
 
     /// From now on, the signals [`Os::runner_stop`] sends, an interrupt and a request to terminate
@@ -137,15 +142,23 @@ pub struct Finished {
     pub stdout: Vec<u8>,
 }
 
-/// Set when a stop was asked of this process, once [`Os::stop_catch`] was called. An `Arc` because
+/// Set for good by the first stop asked of this process, once [`Os::stop_catch`] was called. The
+/// signal cannot say which unit it is for, so each thread then asks for its own. An `Arc` because
 /// the signal handler holds it.
 static STOP: LazyLock<Arc<AtomicBool>> = LazyLock::new(|| Arc::new(AtomicBool::new(false)));
 
-/// Set while this process holds a unit's lock, so a stop that arrives as the unit ends never
-/// reaches a program run after it, such as the command that tells the night ended.
-static ARMED: AtomicBool = AtomicBool::new(false);
+/// Says whether a stop was asked of one unit.
+type StopAsked = Box<dyn Fn() -> bool>;
 
-/// Who asked the unit this process holds to stop.
+thread_local! {
+    /// Of the unit this thread works on, while it does. A process works on several units at once,
+    /// each on a thread of its own, and a stop is for one of them. Outside a unit there is none,
+    /// so a stop that arrives as the unit ends never reaches a program run after it, such as the
+    /// command that tells the night ended.
+    static ARMED: RefCell<Option<StopAsked>> = const { RefCell::new(None) };
+}
+
+/// Who asked the unit this thread works on to stop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
     /// `ns unit stop`: the unit waits for the person who stopped it.
@@ -165,11 +178,13 @@ impl Stop {
     }
 }
 
-/// Whether a stop was asked of the unit this process holds since [`stop_arm`], or of the night
+/// Whether a stop was asked of the unit this thread works on since [`stop_arm`], or of the night
 /// this process runs since [`runner_stop_arm`], and by whom. `ns unit stop` wins over the runner's
 /// stop, for it names the unit.
 pub fn stop_requested() -> Option<Stop> {
-    if ARMED.load(Ordering::SeqCst) && STOP.load(Ordering::SeqCst) {
+    let asked = STOP.load(Ordering::SeqCst)
+        && ARMED.with_borrow(|armed| armed.as_ref().is_some_and(|asked| asked()));
+    if asked {
         Some(Stop::ByRequest)
     } else if RUNNER_ARMED.load(Ordering::SeqCst) && RUNNER_NOW.load(Ordering::SeqCst) {
         Some(Stop::RunnerStop)
@@ -178,26 +193,23 @@ pub fn stop_requested() -> Option<Stop> {
     }
 }
 
-/// Catches the stop with `os` and forgets one asked before, so a stop from now on is this unit's.
-/// Called before the unit's lock names this process, so the stop is never its default action.
-pub fn stop_arm(os: &dyn Os) -> Result<()> {
-    os.stop_catch()?;
-    STOP.store(false, Ordering::SeqCst);
-    ARMED.store(true, Ordering::SeqCst);
-    Ok(())
+/// Makes a stop from now on the business of this thread when `asked` says so. The caller caught
+/// the stop with [`Os::stop_catch`] before anything named this process as the unit's.
+pub fn stop_arm(asked: impl Fn() -> bool + 'static) {
+    ARMED.set(Some(Box::new(asked)));
 }
 
-/// Ends the unit's hold on the stop: a stop asked from now on changes nothing.
+/// Ends this thread's hold on the stop: a stop asked from now on changes nothing.
 pub fn stop_disarm() {
-    ARMED.store(false, Ordering::SeqCst);
+    ARMED.set(None);
 }
 
 /// How far a stop asked of `ns runner start` goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunnerStop {
-    /// The unit that runs finishes, and no other starts.
+    /// Every unit that runs finishes, and no other starts.
     AfterUnit,
-    /// The unit that runs, or the session, is stopped at once too.
+    /// Every unit that runs, or the session, is stopped at once too.
     Now,
 }
 

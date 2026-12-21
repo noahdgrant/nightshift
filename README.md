@@ -111,8 +111,12 @@ harness = ["claude"]
 [run]
 # Variables each unit's sessions and checks get in its workspace, read from the main checkout: a table of strings that may name {unit}, {workspace} and {env:NAME}, NAME's value in ns's own environment.
 # env = { SCCACHE_BASEDIRS = "{workspace}" }  # unset: they get only ns's own environment
+# Free space the filesystem of the workspaces must have before a unit starts: a size such as "20G", a whole number and K, M, G or T; a unit below it waits.
+# min_free_disk = "20G"  # unset: the disk is not looked at
 # Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.
 max_attempts = 3
+# Units that run at once in the repository, however they are started: a whole number of at least 1. A unit past it waits for one to end.
+max_running = 1
 # Whether a unit resumed in build, verify or review is first rebased onto a base branch that moved: true or false; false leaves the new base to ship.
 rebase_on_resume = true
 # Days a session's transcript is kept: a whole number; 0 keeps them for ever.
@@ -223,13 +227,27 @@ A unit that is too vague for `ns unit triage` to route to build goes to `ns unit
 ns runner start --until 06:30
 ```
 
-It triages the issues nobody has looked at, then takes the `status:ready-for-agent` ones one at a time and runs each unattended, starting no new unit after 06:30. A unit already running finishes. When nothing is ready before then, it waits and looks again every five minutes (`--poll-seconds`), triaging the issues filed meanwhile, so a unit filed, released or unblocked during the night runs that night; the night's summary lists those units. Without `--until` it ends once nothing is ready. A unit that gets stuck is labeled `status:stuck` and `ns runner start` moves on; pick it up with `ns unit run`. If two units in a row get stuck because the harness kept failing, not because their checks did, or two triage or troubleshoot sessions in a row fail because the harness did, `ns runner start` stops and exits non-zero; `--max-failures-in-a-row` changes the count and `0` turns it off. To try it on a couple of issues first, use `ns runner start --max-units 2`, or `--dry-run` to see the queue. To work only part of the backlog, narrow it with `--milestone`, `--type` and `--label`, such as `ns runner start --milestone v1.0 --type fix,perf`; `ns runner start --help` says what they match. They last for that run only, so a scheduled night is not narrowed. To keep a ready unit out of tonight's run, hold it with `ns unit hold 12`, which labels it `status:wait`; `ns runner start` skips it until `ns unit release 12` makes it `status:ready-for-agent` again.
+It triages the issues nobody has looked at, then takes the `status:ready-for-agent` ones and runs each unattended, one at a time or up to `[run] max_running` at once (below), starting no new unit after 06:30. Units already running finish. When nothing is ready before then, it waits and looks again every five minutes (`--poll-seconds`), triaging the issues filed meanwhile, so a unit filed, released or unblocked during the night runs that night; the night's summary lists those units. Without `--until` it ends once nothing is ready. A unit that gets stuck is labeled `status:stuck` and `ns runner start` moves on; pick it up with `ns unit run`. If two units in a row get stuck because the harness kept failing, not because their checks did, or two triage or troubleshoot sessions in a row fail because the harness did, `ns runner start` stops and exits non-zero; `--max-failures-in-a-row` changes the count and `0` turns it off. To try it on a couple of issues first, use `ns runner start --max-units 2`, which counts the units it starts however many run at once, or `--dry-run` to see the queue. To work only part of the backlog, narrow it with `--milestone`, `--type` and `--label`, such as `ns runner start --milestone v1.0 --type fix,perf`; `ns runner start --help` says what they match. They last for that run only, so a scheduled night is not narrowed. To keep a ready unit out of tonight's run, hold it with `ns unit hold 12`, which labels it `status:wait`; `ns runner start` skips it until `ns unit release 12` makes it `status:ready-for-agent` again.
 
 `ns runner start` takes a lock for the repository: a second `ns runner start` there exits at once with a message and changes nothing, and a lock left by a process that died does not block the next run. Every run that gets the lock, by hand or from the runner, ends by writing a summary, `night-YYYY-MM-DD.md` (the date the night started) in the `ns` state directory (`.git/ns` with git), next to the run log. It lists the units merged, the merges an approval allowed, those waiting for a human and those stuck, each with its reason, says why the night stopped early when it did, and says so when no unit was ready. It gives the night's tokens by kind (`input`, `output`, `cache_read`, `cache_write`, never summed) and each unit's on a `Tokens:` line under it, over the sessions kept during the night; a session whose tokens cannot be read is mentioned and left out. `ns runner start` also prints the night's running total with each unit's line. A unit whose labels the forge could not give at the end is listed as stuck, never as merged.
 
+### Run several units at once
+
+`[run] max_running` in `.nightshift/nightshift.toml` is how many units run at once in the repository, 1 by default. It counts every unit, whether `ns runner start`, a session or a person started it: a unit has a place while a process runs it, as `running` in `ns unit list` says, and a process that dies gives its place back. `ns runner start` starts a ready unit whenever a place is free. An `ns unit run` that finds none prints which units it waits for and starts when one ends, in the order they began to wait and before any unit `ns runner start` would start. `ns unit stop` ends the wait.
+
+`[run] min_free_disk`, such as `"20G"`, keeps a unit from starting while the filesystem that holds the workspaces has less free space than that; it waits and says so. Without the key the disk is not looked at. A value of either key that is not valid is an error, and `ns` stops before it runs anything.
+
+```toml
+[run]
+max_running = 3
+min_free_disk = "20G"
+```
+
+Units that run at once can change the same files. The merge queue rebases each onto what merged before it and sends one that conflicts back to `build`, so link units that would write the same thing with `Blocked by:` instead.
+
 ### Start it on a schedule
 
-`ns runner install` writes a systemd user service and timer for the repository you run it in and enables the timer; `ns runner remove` disables and deletes them. Both can be run twice. The service is a `Type=oneshot` that runs `ns runner start --until <until>` from the repository's main checkout, with the absolute path of the `ns` that installed it, and its output goes to journald. After `ns runner start` it runs `ns grade improve` once. `ns runner install` prints where the summary files go. `ns runner stop` ends a running night once its unit has ended, and `ns runner stop --now`, an interrupt or `systemctl --user stop` at once; either way the unit is left to resume and the summary is written, as [docs/STATES.md](docs/STATES.md) says. The times are in `.nightshift/nightshift.toml`, as a time of day; a value that is not one is an error and nothing is written:
+`ns runner install` writes a systemd user service and timer for the repository you run it in and enables the timer; `ns runner remove` disables and deletes them. Both can be run twice. The service is a `Type=oneshot` that runs `ns runner start --until <until>` from the repository's main checkout, with the absolute path of the `ns` that installed it, and its output goes to journald. After `ns runner start` it runs `ns grade improve` once. `ns runner install` prints where the summary files go. `ns runner stop` ends a running night once every unit it runs has ended, and `ns runner stop --now`, an interrupt or `systemctl --user stop` at once; either way a unit that was stopped is left to resume and the summary is written, as [docs/STATES.md](docs/STATES.md) says. `--now` also stops the units started outside the night. The times are in `.nightshift/nightshift.toml`, as a time of day; a value that is not one is an error and nothing is written:
 
 ```toml
 [runner]

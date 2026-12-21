@@ -545,7 +545,7 @@ fn sync_adds_the_settings_the_file_lacks_and_removes_the_ones_no_longer_read() {
     assert!(!added.contains(&"run.max_attempts".into()), "{report}");
     let text = manifest(&repo);
     assert!(
-        text.contains("harness = [\"claude\"]\n# mine\n[run]\n# Variables each unit's sessions and checks get in its workspace, read from the main checkout: a table of strings that may name {unit}, {workspace} and {env:NAME}, NAME's value in ns's own environment.\n# env = { SCCACHE_BASEDIRS = \"{workspace}\" }  # unset: they get only ns's own environment\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 9 # why\n"),
+        text.contains("harness = [\"claude\"]\n# mine\n[run]\n# Variables each unit's sessions and checks get in its workspace, read from the main checkout: a table of strings that may name {unit}, {workspace} and {env:NAME}, NAME's value in ns's own environment.\n# env = { SCCACHE_BASEDIRS = \"{workspace}\" }  # unset: they get only ns's own environment\n# Free space the filesystem of the workspaces must have before a unit starts: a size such as \"20G\", a whole number and K, M, G or T; a unit below it waits.\n# min_free_disk = \"20G\"  # unset: the disk is not looked at\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 9 # why\n"),
         "{text}"
     );
     assert!(!text.contains("old_knob"), "{text}");

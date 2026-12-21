@@ -424,6 +424,9 @@ mod tests {
         fn script_commands(&self, _: &str) -> Vec<Vec<String>> {
             unreachable!()
         }
+        fn disk_free(&self, _: &Path) -> Result<u64> {
+            unreachable!()
+        }
         fn interrupt_catch(&self) -> Result<std::sync::Arc<std::sync::atomic::AtomicBool>> {
             unreachable!()
         }

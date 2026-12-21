@@ -22,6 +22,7 @@ mod merge;
 mod notify;
 mod offers;
 mod os;
+mod places;
 mod plan;
 mod retry;
 mod rubric;

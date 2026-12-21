@@ -525,7 +525,7 @@ impl Offers {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn refused_of(error: &anyhow::Error) -> Option<&Refused> {
@@ -538,7 +538,7 @@ mod tests {
         (tmp, offers)
     }
 
-    fn offer(unit: u64, state: &str, n: usize) -> Offer {
+    pub(crate) fn offer(unit: u64, state: &str, n: usize) -> Offer {
         Offer {
             id: Offer::id_of(unit, state, n),
             unit,

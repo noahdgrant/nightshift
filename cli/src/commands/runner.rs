@@ -4,6 +4,7 @@ use anyhow::{bail, Context, Result};
 use clap::Args as ClapArgs;
 use serde_json::{json, Value};
 
+use super::stop::unit_stop;
 use crate::os::{Os, Runner, RunnerStop};
 use crate::{lock, manifest, os, summary, vcs};
 
@@ -33,20 +34,23 @@ pub fn run(action: Action) -> Result<()> {
 
 #[derive(ClapArgs)]
 #[command(after_help = "\
-Asks the ns runner start that runs in this repository to end its night once the unit it runs has
+Asks the ns runner start that runs in this repository to end its night once every unit it runs has
 ended: it starts no other unit, triage or troubleshoot session, writes the night's summary and
-prints {\"stopped\":\"runner_stop\",\"reason\":..}. With --now it also stops the unit it runs at
-once, as an interrupt (SIGINT) or a request to terminate (SIGTERM) does: that unit gets back the
+prints {\"stopped\":\"runner_stop\",\"reason\":..}. With --now it also stops the units it runs at
+once, as an interrupt (SIGINT) or a request to terminate (SIGTERM) does: each gets back the
 status label it had before, prints {\"unit\":..,\"stopped\":\"runner_stop\",\"state\":..}, and the
-next ns runner start resumes it in that state.
-Prints {\"pid\":..,\"stop\":\"after_unit\"|\"now\"}, the process asked to stop, as one JSON line.
+next ns runner start resumes it in that state. --now also stops every other unit that runs in the
+repository, such as one a person started with ns unit run, as ns unit stop does. An ns unit run
+that still waits for a place is no running unit and goes on waiting.
+Prints {\"pid\":..,\"stop\":\"after_unit\"|\"now\"}, the process asked to stop, as one JSON line, with
+--now also \"units\", the units stopped outside the runner.
 
 Exits 0 once the stop is asked, 1 when no ns runner start runs in this repository, and 2 on a flag
 or value it does not know.
 
 Example: ns runner stop --now")]
 pub struct StopArgs {
-    /// Also stop the unit that runs at once, and leave it as it was for the next night.
+    /// Also stop every unit that runs in the repository at once, each left to resume.
     #[arg(long)]
     now: bool,
 }
@@ -61,12 +65,28 @@ pub fn stop(args: StopArgs) -> Result<()> {
         (RunnerStop::AfterUnit, "after_unit")
     };
     // The lock, not a pid left in its file, says whether a night runs.
-    let Some(holder) = lock::lock_holder(&vcs.state_dir_find(&root)?, super::auto::NIGHT_LOCK)
-    else {
+    let state_dir = vcs.state_dir_find(&root)?;
+    let Some(holder) = lock::lock_holder(&state_dir, super::auto::NIGHT_LOCK) else {
         bail!("no ns runner start is running in this repository, so nothing was stopped");
     };
     os::get().runner_stop(holder.pid, stop)?;
-    println!("{}", json!({ "pid": holder.pid, "stop": name }));
+    let mut asked = json!({ "pid": holder.pid, "stop": name });
+    if stop == RunnerStop::Now {
+        // The runner stops its own units.
+        let mut units = Vec::new();
+        for (unit, other) in lock::units_running(&state_dir)? {
+            if other.pid == holder.pid {
+                continue;
+            }
+            match unit_stop(&state_dir, unit, other) {
+                Ok(()) => units.push(unit),
+                // It may have ended since; the others are stopped all the same.
+                Err(e) => eprintln!("ns: cannot stop unit {unit}: {e:#}"),
+            }
+        }
+        asked["units"] = units.into();
+    }
+    println!("{asked}");
     Ok(())
 }
 
@@ -119,6 +139,9 @@ mod tests {
 
     impl Os for Recording {
         fn script_commands(&self, _: &str) -> Vec<Vec<String>> {
+            unreachable!()
+        }
+        fn disk_free(&self, _: &Path) -> Result<u64> {
             unreachable!()
         }
         fn interrupt_catch(&self) -> Result<std::sync::Arc<std::sync::atomic::AtomicBool>> {

@@ -395,6 +395,69 @@ pub enum Keep {
     Days(u32),
 }
 
+/// The units that run at once in a repository, when the person gives no number.
+const MAX_RUNNING_DEFAULT: usize = 1;
+
+/// How many units may run at once in the repository: `[run] max_running`, or 1 when the key is
+/// missing. A value that is not a whole number of at least 1 is an error.
+pub fn max_running_read(root: &Path) -> Result<usize> {
+    let document = document_read(root)?;
+    let Some(item) = document.get("run").and_then(|r| r.get("max_running")) else {
+        return Ok(MAX_RUNNING_DEFAULT);
+    };
+    item.as_integer()
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| *n >= 1)
+        .with_context(|| {
+            format!(
+                "`run.max_running` in {} is not a whole number of at least 1",
+                file_find(root).display()
+            )
+        })
+}
+
+/// The free disk space, in bytes, below which no unit starts: `[run] min_free_disk`, or `None`,
+/// which does not look at the disk, when the key is missing. A value that is not a size is an
+/// error.
+pub fn min_free_disk_read(root: &Path) -> Result<Option<u64>> {
+    let document = document_read(root)?;
+    let Some(item) = document.get("run").and_then(|r| r.get("min_free_disk")) else {
+        return Ok(None);
+    };
+    item.as_str()
+        .and_then(size_parse)
+        .map(Some)
+        .with_context(|| {
+            format!(
+                "`run.min_free_disk` in {} is not a size such as \"20G\": a whole number of at \
+                 least 1 and K, M, G or T",
+                file_find(root).display()
+            )
+        })
+}
+
+/// The bytes of a size such as `20G`, in powers of 1024.
+fn size_parse(text: &str) -> Option<u64> {
+    let (last, _) = text.char_indices().last()?;
+    let (number, unit) = text.split_at(last);
+    let power = match unit {
+        "K" => 1,
+        "M" => 2,
+        "G" => 3,
+        "T" => 4,
+        _ => return None,
+    };
+    // `parse` takes a leading `+`, which is no part of a size.
+    if !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    number
+        .parse::<u64>()
+        .ok()
+        .filter(|n| *n >= 1)?
+        .checked_mul(1024_u64.pow(power))
+}
+
 /// The transcripts' keep time: `[run] transcript_days`, or the built-in default when the key is
 /// missing. `0` is for ever. A value that is not a whole number of at least 0 is an error.
 pub fn transcript_days_read(root: &Path) -> Result<Keep> {
@@ -1473,6 +1536,80 @@ mod tests {
             assert!(
                 err.contains("merge.max_base_moves") && err.contains("nightshift.toml"),
                 "{text}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn max_running_is_the_setting_or_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(max_running_read(tmp.path()).unwrap(), 1);
+        std::fs::create_dir_all(tmp.path().join(".nightshift")).unwrap();
+        for (text, max) in [
+            ("[run]\nmax_running = 1\n", 1),
+            ("[run]\nmax_running = 3\n", 3),
+            ("[run]\nmax_attempts = 2\n", 1),
+        ] {
+            std::fs::write(file_find(tmp.path()), text).unwrap();
+            assert_eq!(max_running_read(tmp.path()).unwrap(), max, "{text}");
+        }
+    }
+
+    #[test]
+    fn max_running_that_is_not_a_whole_number_of_at_least_one_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join(".nightshift")).unwrap();
+        for value in ["0", "-1", "\"x\"", "\"3\"", "2.5"] {
+            let text = format!("[run]\nmax_running = {value}\n");
+            std::fs::write(file_find(tmp.path()), text).unwrap();
+            let err = max_running_read(tmp.path()).unwrap_err().to_string();
+            assert!(
+                err.contains("run.max_running") && err.contains("nightshift.toml"),
+                "{value}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn min_free_disk_is_the_size_in_bytes_or_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(min_free_disk_read(tmp.path()).unwrap(), None);
+        std::fs::create_dir_all(tmp.path().join(".nightshift")).unwrap();
+        for (value, bytes) in [
+            ("1K", 1_024),
+            ("500M", 524_288_000),
+            ("20G", 21_474_836_480),
+            ("2T", 2_199_023_255_552),
+        ] {
+            let text = format!("[run]\nmin_free_disk = \"{value}\"\n");
+            std::fs::write(file_find(tmp.path()), text).unwrap();
+            assert_eq!(min_free_disk_read(tmp.path()).unwrap(), Some(bytes));
+        }
+    }
+
+    #[test]
+    fn min_free_disk_that_is_not_a_size_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join(".nightshift")).unwrap();
+        for value in [
+            "\"20X\"",
+            "\"\"",
+            "\"G\"",
+            "\"20\"",
+            "20",
+            "\"0G\"",
+            "\"-1G\"",
+            "\"+1G\"",
+            "\"1.5G\"",
+            "\"20é\"",
+            "\"99999999999T\"",
+        ] {
+            let text = format!("[run]\nmin_free_disk = {value}\n");
+            std::fs::write(file_find(tmp.path()), text).unwrap();
+            let err = min_free_disk_read(tmp.path()).unwrap_err().to_string();
+            assert!(
+                err.contains("run.min_free_disk") && err.contains("nightshift.toml"),
+                "{value}: {err}"
             );
         }
     }

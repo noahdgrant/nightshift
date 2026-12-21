@@ -320,6 +320,9 @@ mod tests {
                 .map(|c| c.split_whitespace().map(String::from).collect())
                 .collect()
         }
+        fn disk_free(&self, _: &Path) -> Result<u64> {
+            unreachable!()
+        }
         fn interrupt_catch(&self) -> Result<std::sync::Arc<std::sync::atomic::AtomicBool>> {
             unreachable!()
         }

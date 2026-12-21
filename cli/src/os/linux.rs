@@ -81,6 +81,16 @@ impl Os for Linux {
         }
     }
 
+    fn disk_free(&self, path: &Path) -> Result<u64> {
+        let there = path
+            .ancestors()
+            .find(|p| p.exists())
+            .with_context(|| format!("{} has no parent that exists", path.display()))?;
+        let stat = rustix::fs::statvfs(there)
+            .with_context(|| format!("cannot read the free disk space at {}", there.display()))?;
+        Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
+    }
+
     fn interrupt_catch(&self) -> Result<Arc<AtomicBool>> {
         let caught = Arc::new(AtomicBool::new(false));
         for signal in [SIGINT, SIGTERM] {
@@ -562,6 +572,13 @@ mod tests {
         assert!(outcome.is_err());
         thread::sleep(Duration::from_millis(1500));
         assert!(!marker.exists());
+    }
+
+    #[test]
+    fn the_free_space_of_a_path_not_made_yet_is_that_of_its_nearest_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(Linux.disk_free(tmp.path()).unwrap() > 0);
+        assert!(Linux.disk_free(&tmp.path().join("a/b")).unwrap() > 0);
     }
 
     #[test]
