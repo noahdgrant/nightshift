@@ -16,7 +16,7 @@ The `squash`, `read`, `skipped`, `lap`, `notified`, `notify` and `attention` ent
 
 ## `ns unit run`
 
-`ns unit run <unit>` prints one event for each thing it does, in order, as it does it. A reader tells the events apart by the field they have: `blocked_by`, `took_over`, `merged`, `comments_since_stuck`, `decided`, `waiting`, `not_merged`, `waits_for`, `rerun`, `rebase`, `stopped`, `offer`, `session`, `heartbeat`, `from`, or else `state`. `ns runner start` prints the events of the units it runs in the same way, among its own.
+`ns unit run <unit>` prints one event for each thing it does, in order, as it does it. A reader tells the events apart by the field they have: `blocked_by`, `took_over`, `merged`, `comments_since_stuck`, `decided`, `waiting`, `not_merged`, `waits_for`, `waits_for_place`, `waits_for_disk`, `rerun`, `rebase`, `stopped`, `offer`, `session`, `heartbeat`, `from`, or else `state`. `ns runner start` prints the events of the units it runs in the same way, among its own. Events of units that run at once are interleaved, each a whole line that carries its `unit`.
 
 ### `ns unit run: state`
 
@@ -198,6 +198,26 @@ Printed when the unit waits in `ship`, before it rebases and merges, for another
 | `state` | `string` | Always `ship`. |
 | `waits_for` | `number or null` | The number of the unit that merges first; `null` when the wait is over and the unit goes on. |
 
+### `ns unit run: waits_for_place`
+
+Printed before anything else when `[run] max_running` units already run in the repository, and again when the units it waits for change. The run starts when a place is free and every unit in `ahead` has one. Also written to the run log. A unit that `ns runner start` runs has its place already and never prints it.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | The unit's number. |
+| `waits_for_place` | `array` | The numbers of the units that run now, which have every place there is, or all but those kept for `ahead`. |
+| `ahead` | `array` | The numbers of the units that began to wait earlier and start first, first to start first. |
+
+### `ns unit run: waits_for_disk`
+
+Printed when there is a place and the filesystem that holds the workspaces has less free space than `[run] min_free_disk`. The run starts once it has enough. Also written to the run log.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | The unit's number. |
+| `waits_for_disk` | `number` | The bytes `[run] min_free_disk` asks for. |
+| `free` | `number` | The bytes that were free. |
+
 ### `ns unit run: rerun`
 
 Printed when `ship` finds checks on the change request failed and the forge starts running them again, once, before `ship` decides, and again when the rerun has ended. When the forge refuses the rerun or can run none of the failed checks again, only the line with `result` is printed. Also written to the run log.
@@ -250,6 +270,24 @@ Printed by `ns runner start --dry-run` instead of running anything: what a night
 | `skipped` | `array` | The units left out, each with `why`. |
 | `filter` | `object` | What `--milestone`, `--type` and `--label` narrow the night to: `milestone`, a string or null, and `types` and `labels`, lists of strings, empty when the flag is not given. |
 
+### `ns runner start: waits_for_place`
+
+Printed when a night could start a unit and units it did not start, such as one from `ns unit run`, have or wait for a place of `[run] max_running`, and again when they change. The night starts a unit when a place is free that no `ns unit run` waits for. It is not printed while only the night's own units have the places.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `waits_for_place` | `array` | The numbers of the units that run now, which have every place there is, or all but those kept for `ahead`. |
+| `ahead` | `array` | The numbers of the units that began to wait earlier and start first, first to start first. |
+
+### `ns runner start: waits_for_disk`
+
+Printed when a night could start a unit and the filesystem that holds the workspaces has less free space than `[run] min_free_disk`. The night starts a unit once it has enough.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `waits_for_disk` | `number` | The bytes `[run] min_free_disk` asks for. |
+| `free` | `number` | The bytes that were free. |
+
 ### `ns runner start: stopped`
 
 Printed when the night ends before the units run out. `usage_limit` and `until` end it with a zero exit status; `went_wrong` with a non-zero one; `runner_stop` with a zero one unless a unit of the night did not finish.
@@ -291,7 +329,8 @@ Printed after each unit `ns runner start` ran, whether it finished or not.
 | Field | Type | Meaning |
 |---|---|---|
 | `pid` | `number` | The `ns runner start` asked to stop. |
-| `stop` | `string` | `after_unit` when the unit it runs finishes first, `now` with `--now`. |
+| `stop` | `string` | `after_unit` when every unit it runs finishes first, `now` with `--now`. |
+| `units` | `array` | Only with `--now`: the numbers of the units stopped that the runner did not run. |
 
 ## `ns unit grade`
 

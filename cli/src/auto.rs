@@ -42,6 +42,9 @@ impl Streak {
     /// Notes that unit `unit` ended with `error`. A usage limit stops the night without adding to
     /// the streak or ending it; anything else is `record`ed, with `session_failed` as given.
     pub fn error_record(&mut self, unit: u64, error: &anyhow::Error, session_failed: bool) {
+        if self.reached() {
+            return;
+        }
         if crate::harness::usage_limit_of(error).is_some() {
             self.usage_limit = Some(format!("{error:#}"));
         } else {
@@ -54,8 +57,12 @@ impl Streak {
         self.usage_limit.as_deref()
     }
 
-    /// Notes how unit `unit` ended: a failed session adds to the streak, anything else ends it.
+    /// Notes how unit `unit` ended: a failed session adds to the streak, anything else ends it. A
+    /// streak that was reached stays as it is, so a unit that still ran then starts no other.
     pub fn record(&mut self, unit: u64, session_failed: bool) {
+        if self.reached() {
+            return;
+        }
         if session_failed {
             self.units.push(unit);
         } else {

@@ -16,6 +16,7 @@ mod init;
 pub mod log;
 pub mod night;
 mod notify;
+pub mod places;
 pub mod plan;
 mod rebase;
 pub mod reservation;

@@ -15,6 +15,9 @@ use crate::auto::{
 use crate::common::Repo;
 use crate::log::{kept, log};
 use crate::night::{two_units, unclaimed_night};
+use crate::places::{
+    night_waited_for_a_place, night_waited_for_disk, waited_for_disk, waited_for_place,
+};
 use crate::rebase::resumed_on_a_moved_base;
 use crate::reservation::waited;
 use crate::run::{
@@ -75,6 +78,8 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
         "auto" if has("ok") => "unit",
         "auto" if has("idle") => "idle",
         "auto" if has("stopped") && !has("unit") => "stopped",
+        "auto" if has("waits_for_place") && !has("unit") => "waits_for_place",
+        "auto" if has("waits_for_disk") && !has("unit") => "waits_for_disk",
         "retro" if has("retrospective") => "retrospective",
         "run" | "auto" | "retro" => match () {
             _ if has("blocked_by") => "blocked_by",
@@ -86,6 +91,8 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
             _ if has("waiting") => "waiting",
             _ if has("not_merged") => "not_merged",
             _ if has("waits_for") => "waits_for",
+            _ if has("waits_for_place") => "waits_for_place",
+            _ if has("waits_for_disk") => "waits_for_disk",
             _ if has("rerun") => "rerun",
             _ if has("rebase") => "rebase",
             _ if has("stopped") => return Some("ns unit run: stopped".to_string()),
@@ -108,6 +115,7 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
     let owner = match (command, name) {
         ("log", _) => "ns unit log --json",
         ("auto", "plan" | "unit" | "stopped" | "idle") => "ns runner start",
+        ("auto", "waits_for_place" | "waits_for_disk") if !has("unit") => "ns runner start",
         ("retro", "retrospective") => "ns unit grade",
         ("wait", _) => "ns unit wait",
         ("stop", _) => "ns unit stop",
@@ -483,6 +491,15 @@ fn supervised_scenario() -> Vec<Seen> {
     seen
 }
 
+/// Units and nights that wait to start, for a place and for free disk space.
+fn waits_to_start_scenario() -> Vec<Seen> {
+    let runs = [waited_for_place(), waited_for_disk()].concat();
+    let nights = [night_waited_for_a_place(), night_waited_for_disk()].concat();
+    let runs = runs.into_iter().map(|l| ("run", l));
+    runs.chain(nights.into_iter().map(|l| ("auto", l)))
+        .collect()
+}
+
 /// `ns unit log --json` on a unit with three sessions.
 fn log_scenario() -> Vec<Seen> {
     let out = log(&kept(), &["5", "--json"]).success();
@@ -502,6 +519,7 @@ fn everything_printed() -> Vec<Seen> {
         all.extend(stop_scenario());
         all.extend(runner_stop_scenario());
         all.extend(supervised_scenario());
+        all.extend(waits_to_start_scenario());
         all
     })
 }

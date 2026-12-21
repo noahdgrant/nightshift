@@ -70,7 +70,7 @@ pub fn locate(root: &Path, unit: &str) -> Result<Workspace> {
 }
 
 /// The directory that holds the workspaces of the repository at `root`.
-fn dir_find(root: &Path) -> Result<PathBuf> {
+pub(crate) fn dir_find(root: &Path) -> Result<PathBuf> {
     let name = root
         .file_name()
         .context("repository has no directory name")?;

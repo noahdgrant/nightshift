@@ -10,9 +10,11 @@ use serde_json::{json, Value};
 use crate::approvals::FileApprovals;
 use crate::artifact;
 use crate::forge::{ChangeRequest, ChangeState};
+use crate::lock::{UnitHold, UnitLock};
 use crate::manifest::Place;
 use crate::notify::{self, Facts, Move as Notice, Settings};
 use crate::offers::Offers;
+use crate::places::{self, Places};
 use crate::runlog::{self, Decision, Move, Reason, Resume, RunLog};
 use crate::state::{Outcome, State};
 use crate::states::clean_up::{self, CleanUp};
@@ -23,7 +25,7 @@ use crate::states::{
     self, after_merge, retrospective, review, ship, Context, Done, BUILT_SNAPSHOT,
 };
 use crate::transcripts::Transcripts;
-use crate::{auto, config, forge, harness, lock, manifest, os, status, vcs, workspace};
+use crate::{auto, config, forge, harness, manifest, os, status, vcs, workspace};
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -59,6 +61,9 @@ pub struct Args {
     /// The moment `ns runner start` stops, which a usage limit must not make a run wait past.
     #[arg(skip)]
     until: Option<DateTime<Local>>,
+    /// The place `ns runner start` took for the unit. Without it the run waits for one.
+    #[arg(skip)]
+    place: Option<UnitHold>,
 }
 
 /// What a run of a unit is told, which `ns runner start` passes on to each unit it runs.
@@ -109,9 +114,11 @@ pub enum Sessions {
 }
 
 impl Args {
-    /// A fresh or resumed run of `unit` that goes on between states without a human.
+    /// A fresh or resumed run of `unit`, in the `place` taken for it, that goes on between states
+    /// without a human.
     pub fn unattended(
         unit: u64,
+        place: UnitHold,
         options: Options,
         until: Option<DateTime<Local>>,
         sessions: Sessions,
@@ -130,6 +137,7 @@ impl Args {
             options,
             from_auto: true,
             until,
+            place: Some(place),
         }
     }
 }
@@ -144,7 +152,7 @@ pub enum Gates {
 }
 
 /// Walks the unit through its states, from where it last stopped.
-pub fn run(args: Args) -> Result<()> {
+pub fn run(mut args: Args) -> Result<()> {
     let unit = args.unit.to_string();
     match (args.decide, &args.note) {
         (Some(Decision::Build), None) => {
@@ -184,9 +192,13 @@ pub fn run(args: Args) -> Result<()> {
     // Held until the function ends. Taken before anything of the unit's is read or deleted, and
     // a stop is caught from here on.
     let state_dir = vcs.state_dir_find(&root)?;
-    let _lock = lock::unit_lock_take(&state_dir, &unit)?;
-    Transcripts::open(vcs.as_ref(), &root)?.prune(keep, SystemTime::now());
+    let places = Places::read(&root, &state_dir)?;
     let log = RunLog::open(vcs.as_ref(), &root)?;
+    let _lock = match args.place.take() {
+        Some(place) => place.work(),
+        None => place_wait(&places, &log, args.unit)?,
+    };
+    Transcripts::open(vcs.as_ref(), &root)?.prune(keep, SystemTime::now());
     // A unit that has begun is not stopped, so that resuming it never hits a blocker.
     let begun = !args.fresh
         && (!matches!(log.resume(&unit)?, Resume::Fresh)
@@ -554,6 +566,30 @@ pub fn run(args: Args) -> Result<()> {
         (Err(e), Ok(())) => Err(e),
         (Ok(_), status) => status,
     }
+}
+
+/// Waits for a place for `unit`, printing and logging each reason it waits. A stop asked of the unit
+/// meanwhile ends the wait with nothing of the unit changed.
+fn place_wait(places: &Places, log: &RunLog, unit: u64) -> Result<UnitLock> {
+    let mut say = |wait: &places::Wait| -> Result<()> {
+        let mut event = wait.event();
+        event["unit"] = unit.to_string().into();
+        println!("{}", runlog::event_printed(&event));
+        eprintln!("ns: unit {unit} waits: {}", wait.describe());
+        log.append(&event)
+    };
+    places
+        .place_wait(os::get().as_ref(), unit, &mut say)
+        .map_err(|e| {
+            if os::stopped_of(&e).is_some() {
+                e.context(format!(
+                    "stopped: unit {unit} was stopped by request while it waited to start, and is \
+                     left as it was"
+                ))
+            } else {
+                e
+            }
+        })
 }
 
 /// Where the sessions of `state` take their model from, for a state that starts any.

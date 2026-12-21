@@ -32,7 +32,7 @@ pub fn spawn(repo: &Repo, path: &str, args: &[&str]) -> Child {
 }
 
 /// Starts `ns` with `args` and the variables `env` in the background, its stdout piped.
-fn spawn_env(repo: &Repo, path: &str, env: &[(&str, &Path)], args: &[&str]) -> Child {
+pub fn spawn_env(repo: &Repo, path: &str, env: &[(&str, &Path)], args: &[&str]) -> Child {
     Command::new(cargo_bin("ns"))
         .args(args)
         .envs(env.iter().copied())
@@ -615,7 +615,7 @@ fn a_runner_stopped_now_stops_its_unit_and_leaves_it_as_it_was_with_the_summary_
     let asked = runner_stop(&repo, &path, &["--now"]).success();
     assert_eq!(
         lines(&asked.get_output().stdout),
-        [serde_json::json!({"pid": night.id(), "stop": "now"})]
+        [serde_json::json!({"pid": night.id(), "stop": "now", "units": []})]
     );
     stopped_at_once(&repo, &path, night, "build");
     assert!(gone(session), "the harness session outlived the stop");
@@ -705,7 +705,7 @@ fn a_runner_stopped_lets_its_unit_finish_then_starts_no_other() {
     assert_eq!(ended[0]["unit"], 5);
     assert_eq!(ended[0]["ok"], true, "{printed:?}");
     assert!(printed.iter().all(|e| e["unit"] != 6), "{printed:?}");
-    let reason = "the runner was stopped with `ns runner stop`, once the unit it ran had ended";
+    let reason = "the runner was stopped with `ns runner stop`, once every unit it ran had ended";
     assert_eq!(
         printed.last().unwrap(),
         &serde_json::json!({"stopped": "runner_stop", "reason": reason})
@@ -805,7 +805,7 @@ fn a_runner_stopped_in_triage_or_troubleshoot_lets_the_session_finish_then_start
         assert!(printed.iter().all(|e| e.get("ok").is_none()), "{printed:?}");
         assert_eq!(
             printed.last().unwrap(),
-            &serde_json::json!({"stopped": "runner_stop", "reason": "the runner was stopped with `ns runner stop`, once the unit it ran had ended"}),
+            &serde_json::json!({"stopped": "runner_stop", "reason": "the runner was stopped with `ns runner stop`, once every unit it ran had ended"}),
             "{labels}"
         );
     }
@@ -862,7 +862,7 @@ fn stopped_while_idle(args: &[&str]) -> Vec<serde_json::Value> {
 #[test]
 fn a_runner_stopped_while_no_unit_is_ready_ends_the_wait() {
     let printed = stopped_while_idle(&[]);
-    let reason = "the runner was stopped with `ns runner stop`, once the unit it ran had ended";
+    let reason = "the runner was stopped with `ns runner stop`, once every unit it ran had ended";
     assert_eq!(
         printed.last().unwrap(),
         &serde_json::json!({"stopped": "runner_stop", "reason": reason})

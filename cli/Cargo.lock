@@ -436,6 +436,7 @@ dependencies = [
  "chrono",
  "clap",
  "globset",
+ "rustix",
  "serde_json",
  "sha2",
  "signal-hook",

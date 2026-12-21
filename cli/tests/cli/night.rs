@@ -39,7 +39,7 @@ fn night_spawn(repo: &Repo, path: &str, extra: &[&str]) -> Child {
 }
 
 /// A time of day `minutes` from now, for `--until`.
-fn in_minutes(minutes: i64) -> String {
+pub fn in_minutes(minutes: i64) -> String {
     (chrono::Local::now() + chrono::Duration::minutes(minutes))
         .format("%H:%M")
         .to_string()

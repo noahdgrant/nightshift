@@ -13,8 +13,9 @@ use crate::run::{
 };
 use crate::stop::{gone, spawn};
 
-const MERGES: &str = "[merge]\nhuman_review = []\n";
-const OFF: &str = "[merge]\nhuman_review = []\nreserve_after_conflict = false\n";
+const MERGES: &str = "[run]\nmax_running = 3\n[merge]\nhuman_review = []\n";
+const OFF: &str =
+    "[run]\nmax_running = 3\n[merge]\nhuman_review = []\nreserve_after_conflict = false\n";
 
 fn bin(repo: &Repo) -> PathBuf {
     repo.path.parent().unwrap().join("bin")
@@ -545,7 +546,10 @@ fn a_merge_approved_while_the_checks_ran_waits_for_the_reservation_too() {
         ..Fakes::passing()
     };
     let path = plain(&repo, &fakes);
-    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    manifest_set(
+        &repo,
+        "[run]\nmax_running = 3\n[merge]\nhuman_review = [\"*.txt\"]\n",
+    );
     crate::run::approve_while_checks_pending(&repo, "5");
     let six = reserving(&repo, &json!({"order": 1}));
     let mut five = start(&repo, &path, "5");
@@ -583,10 +587,16 @@ fn a_unit_stopped_while_it_waits_ends_at_once_and_stays_in_ship() {
 #[test]
 fn a_unit_waits_for_no_reservation_when_this_run_does_not_merge_it_or_they_are_off() {
     for (manifest, merge) in [
-        ("[merge]\nhuman_review = []\nqueue = false\n", true),
+        (
+            "[run]\nmax_running = 3\n[merge]\nhuman_review = []\nqueue = false\n",
+            true,
+        ),
         (OFF, true),
         (MERGES, false),
-        ("[merge]\nhuman_review = [\"*.txt\"]\n", true),
+        (
+            "[run]\nmax_running = 3\n[merge]\nhuman_review = [\"*.txt\"]\n",
+            true,
+        ),
     ] {
         let repo = Repo::new();
         let path = plain(&repo, &Fakes::passing());
