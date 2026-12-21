@@ -8,6 +8,7 @@ use clap::{Args as ClapArgs, ValueEnum};
 use serde_json::{json, Value};
 
 use crate::approvals::FileApprovals;
+use crate::areas::{self, Areas, Sharing};
 use crate::artifact;
 use crate::forge::{ChangeRequest, ChangeState};
 use crate::lock::{UnitHold, UnitLock};
@@ -37,6 +38,9 @@ pub struct Args {
     /// Run the unit although the units that block it are open.
     #[arg(long)]
     ignore_blockers: bool,
+    /// Run the unit although another unit has taken one of its areas.
+    #[arg(long)]
+    same_area: bool,
     /// Stop between states for the human, or go on.
     #[arg(long, value_enum, default_value_t = Gates::Stop)]
     gates: Gates,
@@ -127,6 +131,7 @@ impl Args {
             unit,
             fresh: false,
             ignore_blockers: false,
+            same_area: false,
             gates: Gates::Auto,
             decide: None,
             note: None,
@@ -193,6 +198,7 @@ pub fn run(mut args: Args) -> Result<()> {
     // a stop is caught from here on.
     let state_dir = vcs.state_dir_find(&root)?;
     let places = Places::read(&root, &state_dir)?;
+    let areas = Areas::open(vcs.as_ref(), &root)?;
     let log = RunLog::open(vcs.as_ref(), &root)?;
     let _lock = match args.place.take() {
         Some(place) => place.work(),
@@ -205,6 +211,24 @@ pub fn run(mut args: Args) -> Result<()> {
             || workspace::locate(&root, &unit)?.path.exists());
     if !begun && !args.ignore_blockers {
         blockers_check(forge::get().as_ref(), &log, &root, args.unit)?;
+    }
+    // A decision is only for a unit that has begun, and is refused below for any other.
+    let starts =
+        args.decide.is_none() && (args.fresh || matches!(log.resume(&unit)?, Resume::Fresh));
+    if starts {
+        let sharing = if args.same_area {
+            Sharing::Allowed
+        } else {
+            Sharing::Refused
+        };
+        areas_take(
+            &areas,
+            forge::get().as_ref(),
+            &log,
+            &root,
+            args.unit,
+            sharing,
+        )?;
     }
     let resume = if args.fresh {
         workspace::discard(vcs.as_ref(), &from, &unit)?;
@@ -618,6 +642,37 @@ fn blockers_check(forge: &dyn forge::Forge, log: &RunLog, root: &Path, unit: u64
     println!("{}", runlog::event_printed(&event));
     log.append(&event)?;
     bail!("unit {unit} is blocked; run it anyway with --ignore-blockers")
+}
+
+/// Takes the areas of a unit that is about to start, or stops it when other units have taken them,
+/// after printing which as one JSON line and logging it.
+fn areas_take(
+    areas: &Areas,
+    forge: &dyn forge::Forge,
+    log: &RunLog,
+    root: &Path,
+    unit: u64,
+    sharing: Sharing,
+) -> Result<()> {
+    // `ns runner start` took them with the unit's place.
+    if !areas.due(unit)? {
+        return Ok(());
+    }
+    let waits = areas.take(&forge.unit_list(root)?, unit, sharing)?;
+    if waits.is_empty() {
+        return Ok(());
+    }
+    let event = json!({
+        "unit": unit.to_string(),
+        "waits_for_areas": areas::waits_json(&waits),
+    });
+    println!("{}", runlog::event_printed(&event));
+    log.append(&event)?;
+    bail!(
+        "unit {unit} waits for {}; a unit keeps its areas until its change merges or it is closed. \
+         Run it anyway with --same-area",
+        areas::waits_describe(&waits)
+    )
 }
 
 /// Tells the forge what a person needs to go on with a stuck unit: what verification could not

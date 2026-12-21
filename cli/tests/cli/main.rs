@@ -1,3 +1,4 @@
+pub mod areas;
 pub mod auto;
 mod check;
 mod common;

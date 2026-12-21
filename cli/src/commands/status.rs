@@ -3,6 +3,7 @@ use clap::Args as ClapArgs;
 use serde_json::{json, Value};
 
 use crate::approvals::{Approvals, FileApprovals};
+use crate::areas::{self, Areas, Taken};
 use crate::forge::{ChangeState, Checks, Forge, Unit};
 use crate::offers::{self, Offers};
 use crate::runlog::{Resume, RunLog};
@@ -151,6 +152,7 @@ pub(crate) fn units_list(root: &std::path::Path) -> Result<Vec<Value>> {
     let queue = manifest::merge_queue_read(root)?;
     let mut open = forge.unit_list(root)?;
     open.sort_by_key(auto::order);
+    let taken = Areas::open(vcs.as_ref(), root)?.taken(&open)?;
     open.iter()
         .map(|unit| {
             let mut described = unit_describe(
@@ -162,6 +164,7 @@ pub(crate) fn units_list(root: &std::path::Path) -> Result<Vec<Value>> {
                 unit,
                 ChecksRead::Skip,
             )?;
+            area_waits_describe(&mut described, unit, &taken);
             let named: Vec<String> = auto::blockers_undocumented(unit, &open)
                 .iter()
                 .map(|n| format!("#{n}"))
@@ -176,6 +179,15 @@ pub(crate) fn units_list(root: &std::path::Path) -> Result<Vec<Value>> {
             Ok(described)
         })
         .collect()
+}
+
+/// Notes on a ready unit the areas it waits for, each with the unit that has taken it, when
+/// `ns runner start` would pass it over for them.
+fn area_waits_describe(described: &mut Value, unit: &Unit, taken: &Taken) {
+    let waits = taken.waits_of(unit);
+    if !waits.is_empty() && unit.labels.iter().any(|l| l == auto::READY) {
+        described["waits_for_areas"] = areas::waits_json(&waits);
+    }
 }
 
 /// `text` with each control character written as its escape, so forge text (a title anyone who
@@ -406,6 +418,11 @@ fn unit_detail(
 ) -> Result<Value> {
     let id = unit.number.to_string();
     let mut described = unit_describe(forge, vcs, log, root, queue, unit, ChecksRead::Read)?;
+    let areas = Areas::open(vcs, root)?;
+    // Only a ready unit that has not started can wait, so no other costs a look at every unit.
+    if unit.labels.iter().any(|l| l == auto::READY) && areas.due(unit.number)? {
+        area_waits_describe(&mut described, unit, &areas.taken(&forge.unit_list(root)?)?);
+    }
     described["attempt"] = json!(log.attempt(&id)?);
     described["max_attempts"] = manifest::max_attempts_read(root)?.into();
     described["conflict_returns"] = log.conflict_returns(&id)?.into();

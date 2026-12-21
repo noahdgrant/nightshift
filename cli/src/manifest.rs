@@ -612,6 +612,24 @@ pub fn recheck_locally_read(root: &Path) -> Result<bool> {
     })
 }
 
+/// Whether two units that share an area are kept from running at once, when the person says nothing.
+const ONE_UNIT_PER_AREA_DEFAULT: bool = true;
+
+/// Whether a unit does not start while another has taken one of its areas: `[run]
+/// one_unit_per_area`, or true when the key is missing. A value that is not a boolean is an error.
+pub fn one_unit_per_area_read(root: &Path) -> Result<bool> {
+    let document = document_read(root)?;
+    let Some(item) = document.get("run").and_then(|r| r.get("one_unit_per_area")) else {
+        return Ok(ONE_UNIT_PER_AREA_DEFAULT);
+    };
+    item.as_bool().with_context(|| {
+        format!(
+            "`run.one_unit_per_area` in {} is not true or false",
+            file_find(root).display()
+        )
+    })
+}
+
 /// Whether a resumed unit is rebased onto a base branch that moved, when the person says nothing.
 const REBASE_ON_RESUME_DEFAULT: bool = true;
 
@@ -1680,6 +1698,27 @@ mod tests {
                 "{text}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn one_unit_per_area_is_the_setting_or_true_and_anything_but_a_boolean_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(one_unit_per_area_read(tmp.path()).unwrap());
+        std::fs::create_dir_all(tmp.path().join(".nightshift")).unwrap();
+        for (text, on) in [
+            ("[run]\none_unit_per_area = false\n", false),
+            ("[run]\none_unit_per_area = true\n", true),
+            ("[run]\nmax_attempts = 2\n", true),
+        ] {
+            std::fs::write(file_find(tmp.path()), text).unwrap();
+            assert_eq!(one_unit_per_area_read(tmp.path()).unwrap(), on, "{text}");
+        }
+        std::fs::write(file_find(tmp.path()), "[run]\none_unit_per_area = \"no\"\n").unwrap();
+        let err = one_unit_per_area_read(tmp.path()).unwrap_err().to_string();
+        assert!(
+            err.contains("run.one_unit_per_area") && err.contains("nightshift.toml"),
+            "{err}"
+        );
     }
 
     #[test]

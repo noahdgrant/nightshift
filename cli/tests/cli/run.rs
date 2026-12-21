@@ -51,6 +51,8 @@ pub struct Fakes {
     pub verifiers: &'static str,
     /// The labels the unit has before anything is done to it.
     pub labels: &'static str,
+    /// The labels of the units that do not begin with `labels`, by number.
+    pub labels_of: &'static [(u64, &'static str)],
     /// Whether the unit's labels change when `ns` edits them. Without it the unit stays as it began.
     pub labels_follow_edits: bool,
     /// The units the forge lists, all with `labels`. With more than one, `labels_follow_edits`
@@ -202,6 +204,7 @@ impl Fakes {
             recheck: PASS,
             verifiers: "",
             labels: r#"[{"name":"status:ready-for-agent"}]"#,
+            labels_of: &[],
             labels_follow_edits: true,
             units: &[5],
             chain: false,
@@ -278,7 +281,7 @@ pub fn tools(repo: &Repo, fakes: &Fakes) -> String {
         &format!(
             r#"echo "$@" >> "{bin}/gh.log"
 labels() {{
-  l='{initial}'
+  case "$1" in {initial_of} *) l='{initial}';; esac
   [ "{follow}" = yes ] && case "$(grep "issue edit $1 " "{bin}/gh.log" | grep -v assignee | tail -1)" in
   *"--add-label status:in-progress"*) l='{progress}';;
   *"--add-label status:waiting-for-human"*) l='{human}';;
@@ -320,6 +323,12 @@ esac"#,
             },
             comments = fakes.comments,
             initial = fakes.labels,
+            initial_of = fakes
+                .labels_of
+                .iter()
+                .map(|(n, labels)| format!("{n}) l='{labels}';;"))
+                .collect::<Vec<_>>()
+                .join(" "),
             listed = fakes
                 .units
                 .iter()

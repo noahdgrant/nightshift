@@ -1,6 +1,7 @@
 //! `ns`: the Nightshift CLI.
 
 mod approvals;
+mod areas;
 mod artifact;
 mod auto;
 mod brief;

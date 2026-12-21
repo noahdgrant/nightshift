@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::mpsc;
@@ -13,6 +13,7 @@ use serde_json::json;
 
 use super::{run as unit_run, triage, troubleshoot};
 use crate::approvals::{Approvals, FileApprovals};
+use crate::areas::{self, Areas, Sharing, Taken};
 use crate::auto::Streak;
 use crate::filter::{self, Filter};
 use crate::forge::ChangeState;
@@ -405,10 +406,16 @@ fn night_run(
     manifest::model_read(root, Place::Build, None)?;
     let state_dir = vcs.state_dir_find(root)?;
     let places = Places::read(root, &state_dir)?;
+    let areas = Areas::open(vcs, root)?;
     let forge = forge::get();
     let filter = args.filter();
     let open = forge.unit_list(root)?;
-    let plan = auto::plan(&open, &blockers_read(forge.as_ref(), root, &open), &filter);
+    let plan = auto::plan(
+        &open,
+        &blockers_read(forge.as_ref(), root, &open),
+        &filter,
+        &areas.taken(&open)?,
+    );
     let Mode::Live {
         log,
         ended,
@@ -429,6 +436,10 @@ fn night_run(
                 "repro": list(&plan.repro),
                 "skipped": plan.skipped.iter()
                     .map(|(u, why)| json!({ "unit": u.number, "why": why }))
+                    .chain(plan.passed_over.iter().map(|(u, waits)| json!({
+                        "unit": u.number,
+                        "why": format!("passed over for {}", areas::waits_describe(waits)),
+                    })))
                     .collect::<Vec<_>>(),
                 "filter": filter.json(),
             })
@@ -450,7 +461,15 @@ fn night_run(
     let triage_model = manifest::model_read(root, Place::Triage, args.options.model.as_deref())?;
     let troubleshoot_model =
         manifest::model_read(root, Place::Troubleshoot, args.options.model.as_deref())?;
-    let ready_at_start: HashSet<u64> = plan.queue.iter().map(|u| u.number).collect();
+    // One passed over for an area is ready, and only waits.
+    let passed_over = plan.passed_over.iter().map(|(u, _)| *u);
+    let ready_at_start: HashSet<u64> = plan
+        .queue
+        .iter()
+        .copied()
+        .chain(passed_over)
+        .map(|u| u.number)
+        .collect();
     let waiting: Vec<u64> = plan.triage.iter().map(|u| u.number).collect();
     // Every unit given to triage tonight, so one whose triage failed is not tried at each look.
     let mut tried: HashSet<u64> = waiting.iter().copied().collect();
@@ -465,7 +484,7 @@ fn night_run(
     );
     // Triage may have sent units to be reproduced.
     let open = forge.unit_list(root)?;
-    let repro: Vec<u64> = auto::plan(&open, &HashMap::new(), &filter)
+    let repro: Vec<u64> = auto::plan(&open, &HashMap::new(), &filter, &Taken::default())
         .repro
         .iter()
         .map(|u| u.number)
@@ -542,6 +561,7 @@ fn night_run(
             &mut Threads {
                 scope,
                 places: &places,
+                areas: &areas,
                 os,
                 work: &work,
                 ended,
@@ -766,7 +786,7 @@ fn triage_new(
     triage: &mut dyn FnMut(&[u64]) -> usize,
 ) -> Result<usize> {
     let open = forge.unit_list(root)?;
-    let new: Vec<u64> = auto::plan(&open, &HashMap::new(), filter)
+    let new: Vec<u64> = auto::plan(&open, &HashMap::new(), filter, &Taken::default())
         .triage
         .iter()
         .map(|u| u.number)
@@ -814,7 +834,7 @@ enum Start {
     Started,
     /// It has no place now.
     Waits(Wait),
-    /// Someone else runs it, or waits to.
+    /// Someone else runs it, or waits to, or took one of its areas since it was chosen.
     Busy,
 }
 
@@ -827,7 +847,10 @@ trait Crew {
     fn wait_find(&self, own: &HashSet<u64>) -> Result<Option<Wait>>;
     /// The units someone runs or waits to run, in this night or not.
     fn units_busy(&self) -> Result<Vec<u64>>;
-    fn unit_start(&mut self, unit: u64) -> Result<Start>;
+    /// What the `open` units have taken of the areas.
+    fn areas_taken(&self, open: &[forge::Unit]) -> Result<Taken>;
+    /// Starts `unit`, which takes its areas when it is one of the `open` units.
+    fn unit_start(&mut self, unit: u64, open: &[forge::Unit]) -> Result<Start>;
     /// A unit that ended and was not handed over yet, if there is one now.
     fn end_find(&mut self) -> Option<UnitEnd>;
     /// The next unit to end, waiting for it. Asked only while one runs.
@@ -838,6 +861,7 @@ trait Crew {
 struct Threads<'scope, 'env, F> {
     scope: &'scope std::thread::Scope<'scope, 'env>,
     places: &'env Places,
+    areas: &'env Areas,
     os: &'env dyn Os,
     /// Runs a unit in the place taken for it. Its thread is the one a stop of the unit reaches.
     work: &'env F,
@@ -875,12 +899,20 @@ impl<F: Fn(u64, UnitHold) -> UnitEnd + Sync> Crew for Threads<'_, '_, F> {
         self.places.units_busy()
     }
 
-    fn unit_start(&mut self, unit: u64) -> Result<Start> {
+    fn areas_taken(&self, open: &[forge::Unit]) -> Result<Taken> {
+        self.areas.taken(open)
+    }
+
+    fn unit_start(&mut self, unit: u64, open: &[forge::Unit]) -> Result<Start> {
         let place = match self.places.place_take(self.os, unit)? {
             Asked::Taken(place) => place,
             Asked::Waits(wait) => return Ok(Start::Waits(wait)),
             Asked::Busy => return Ok(Start::Busy),
         };
+        // Here and not in its thread, so the next unit is chosen knowing them.
+        if !self.areas.take(open, unit, Sharing::Refused)?.is_empty() {
+            return Ok(Start::Busy);
+        }
         let (work, ends) = (self.work, self.ends.0.clone());
         self.scope.spawn(move || {
             // The night waits for the end of every unit it started, so one that panics needs one.
@@ -926,9 +958,29 @@ struct Started {
     for_merge: HashSet<u64>,
     /// Those that have not ended.
     running: HashSet<u64>,
+    /// The ready units passed over for the areas they wait for, as last said.
+    passed_over: BTreeMap<u64, Vec<areas::Wait>>,
 }
 
 impl Started {
+    /// Says which ready units are passed over for an area, each once until what it waits for
+    /// changes.
+    fn passed_over_say(&mut self, passed_over: BTreeMap<u64, Vec<areas::Wait>>) {
+        for (unit, waits) in &passed_over {
+            if self.passed_over.get(unit) != Some(waits) {
+                println!(
+                    "{}",
+                    json!({ "unit": unit, "waits_for_areas": areas::waits_json(waits) })
+                );
+                eprintln!(
+                    "ns: passed over #{unit} for {}",
+                    areas::waits_describe(waits)
+                );
+            }
+        }
+        self.passed_over = passed_over;
+    }
+
     fn note(&mut self, unit: u64, source: &Source) {
         match source {
             // One an approval covers already goes as far as its merge lets it.
@@ -1135,6 +1187,8 @@ fn unit_next(
     let busy = crew.units_busy()?;
     let free = |n: &u64| !busy.contains(n);
     let ran = |n: &u64| started.units.contains(n);
+    // Only a unit from the queue starts for the first time, and takes its areas.
+    let mut open = Vec::new();
     let first = limits.first.iter().copied().find(|n| !ran(n) && free(n));
     let next = match first {
         Some(unit) => Some((unit, Source::First)),
@@ -1145,14 +1199,24 @@ fn unit_next(
                 None => {
                     // Read again: triage and the units just run change what is ready and what is
                     // blocked.
-                    let open = forge.unit_list(root)?;
+                    open = forge.unit_list(root)?;
                     let blockers = blockers_read(forge, root, &open);
-                    auto::plan(&open, &blockers, &limits.filter)
+                    let taken = crew.areas_taken(&open)?;
+                    let plan = auto::plan(&open, &blockers, &limits.filter, &taken);
+                    let passed_over = plan
+                        .passed_over
+                        .into_iter()
+                        .map(|(u, waits)| (u.number, waits))
+                        .filter(|(n, _)| !ran(n) && free(n))
+                        .collect();
+                    let next = plan
                         .queue
                         .iter()
                         .map(|u| u.number)
                         .find(|n| !ran(n) && free(n))
-                        .map(|unit| (unit, Source::Queue))
+                        .map(|unit| (unit, Source::Queue));
+                    started.passed_over_say(passed_over);
+                    next
                 }
             }
         }
@@ -1164,7 +1228,7 @@ fn unit_next(
     if let Some(wait) = wait {
         return Ok(Step::Waits(wait));
     }
-    match crew.unit_start(unit)? {
+    match crew.unit_start(unit, &open)? {
         Start::Started => {
             // Only one from the queue can have become ready.
             if matches!(source, Source::Queue) && !limits.ready_at_start.contains(&unit) {
@@ -1474,7 +1538,10 @@ mod tests {
         fn units_busy(&self) -> Result<Vec<u64>> {
             Ok(Vec::new())
         }
-        fn unit_start(&mut self, unit: u64) -> Result<Start> {
+        fn areas_taken(&self, _: &[Unit]) -> Result<Taken> {
+            Ok(Taken::default())
+        }
+        fn unit_start(&mut self, unit: u64, _: &[Unit]) -> Result<Start> {
             let (ended, tokens) = (self.run_unit)(unit);
             self.ended = Some(UnitEnd {
                 unit,
@@ -1694,7 +1761,10 @@ mod tests {
         fn units_busy(&self) -> Result<Vec<u64>> {
             Ok(self.by_hand().into_iter().collect())
         }
-        fn unit_start(&mut self, unit: u64) -> Result<Start> {
+        fn areas_taken(&self, _: &[Unit]) -> Result<Taken> {
+            Ok(Taken::default())
+        }
+        fn unit_start(&mut self, unit: u64, _: &[Unit]) -> Result<Start> {
             self.running.push(unit);
             self.happened.push(format!("start {unit}"));
             Ok(Start::Started)
@@ -1983,18 +2053,20 @@ mod tests {
     fn a_unit_that_panics_ends_as_one_that_failed() {
         let tmp = tempfile::tempdir().unwrap();
         let places = Places::read(tmp.path(), tmp.path()).unwrap();
+        let areas = Areas::at(tmp.path(), true);
         let (os, ended) = (os::get(), RefCell::new(Vec::new()));
         let work = |_, _| panic!("boom");
         std::thread::scope(|scope| {
             let mut crew = Threads {
                 scope,
                 places: &places,
+                areas: &areas,
                 os: os.as_ref(),
                 work: &work,
                 ended: &ended,
                 ends: mpsc::channel(),
             };
-            assert!(matches!(crew.unit_start(1).unwrap(), Start::Started));
+            assert!(matches!(crew.unit_start(1, &[]).unwrap(), Start::Started));
             let end = crew.end_wait();
             assert_eq!(
                 end.ended.unwrap_err().to_string(),
@@ -2004,6 +2076,34 @@ mod tests {
         // Its place is free again.
         assert!(places.units_busy().unwrap().is_empty());
         assert_eq!(ended.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_unit_whose_area_was_taken_since_it_was_chosen_is_not_started() {
+        let tmp = tempfile::tempdir().unwrap();
+        let places = Places::read(tmp.path(), tmp.path()).unwrap();
+        let areas = Areas::at(tmp.path(), true);
+        let open = [1, 2].map(|number| Unit {
+            labels: vec![auto::READY.into(), "area:cli".into()],
+            ..Ready::default().unit_get(Path::new("."), number).unwrap()
+        });
+        let left = areas.take(&open, 1, Sharing::Refused).unwrap();
+        assert!(left.is_empty());
+        let (os, ended) = (os::get(), RefCell::new(Vec::new()));
+        let work = |_, _| panic!("unit 2 was started");
+        std::thread::scope(|scope| {
+            let mut crew = Threads {
+                scope,
+                places: &places,
+                areas: &areas,
+                os: os.as_ref(),
+                work: &work,
+                ended: &ended,
+                ends: mpsc::channel(),
+            };
+            assert!(matches!(crew.unit_start(2, &open).unwrap(), Start::Busy));
+        });
+        assert!(places.units_busy().unwrap().is_empty());
     }
 
     #[test]

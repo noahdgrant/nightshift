@@ -48,7 +48,7 @@ Then, in each project you want to run the factory on:
 
 1. Run `ns repository init` and commit what it leaves: `AGENTS.md`, which points to the coding standards that hold in any language and that `ns` writes to `.nightshift/coding-standards.md` (when the repository has neither `AGENTS.md` nor `CLAUDE.md`, `ns` writes both, `CLAUDE.md` holding `@AGENTS.md`; an existing one is only given the pointer); `.nightshift/coding-standards.md` itself; `.nightshift/nightshift.toml`, which pins the repository to this version of `ns`, `.claude/settings.json`, whose hooks keep the skills current in a Claude Code session and hold a session that supervises `ns` to the rules of `ns-supervise` (see below), and `.github/workflows/closes-unit.yml`, the check that fails a change request that closes no unit (an existing workflow there is left alone; an old copy that has `labeled` in its types or a `concurrency` block with `cancel-in-progress` blocks merges once its check is required, because GitHub counts each cancelled run as a failure, so remove them), `.github/workflows/pr-title.yml`, the check that fails a change request whose title is not a Conventional Commit (also left alone when it exists), and `.nightshift/check`, the command `ns` runs as the repository's checks, and four short pages for a person to fill in, `docs/agents/stack.md` (read by `ns-triage` and `ns-design-doc`), `docs/agents/how-to-run.md` (read by `ns-verify`) and `docs/agents/labels.md` (read by `ns-triage`) and `docs/agents/review.md` (read by `ns-review`: where review looks hardest and what it leaves out); an existing page is left alone. `ns repository init` looks for that command (`make check` when a `Makefile` has a `check` target, else the usual checks for `Cargo.toml`, a `package.json` with a `test` script, `go.mod` or `pyproject.toml`), proposes it, and asks you to accept or edit it; when it finds nothing it asks with no proposal. `--check '<command>'` gives the command and skips the question, and an existing `.nightshift/check` is left alone and not asked about. With no terminal, no `--check` and nothing found, `ns repository init` fails rather than leave the repository with no checks. It also creates the labels `ns` uses on the forge, if they are missing, and sets the description of each one it owns when that differs from this version's (`ns doctor` fails on a label whose description differs, and says to run `ns repository init`; labels outside its set are left alone): the `status:` labels it sets, the `type:` labels (the Conventional Commit types) and the `priority:` labels (`critical`, `high`, `medium`, `low`) that order the queue. In a session, type `/ns-grilling` or any other skill.
 2. If the command `ns repository init` wrote to `.nightshift/check` is wrong, replace it with the one that runs the repository's checks (format, lint, tests), such as `scripts/ci-local.sh`, and commit the file.
-3. Create the `area:` labels for the parts of your project. `ns unit triage` only uses labels the repository has, and only you know the areas.
+3. Create the `area:` labels for the parts of your project. `ns unit triage` only uses labels the repository has, and only you know the areas. Two units that share one do not run at once (see "Run several units at once"), so make them as fine as the work you want done in parallel.
 
 A unit's type is set by the repository's kind. Where the owner is an organization with native issue types, `ns unit triage` sets Feature for `feat` and Bug for `fix` and adds no `type:` label for them (`ns repository init` does not create `type:feat` or `type:fix` there); every other type is set as Task and also keeps its `type:` label, which records the exact type. `ns repository init` never creates or changes a native type, since that is an organization setting. If the organization has renamed or removed Feature, Bug or Task, or the repository is a personal one with no native types, the `type:` labels carry the type, as before.
 
@@ -117,6 +117,8 @@ harness = ["claude"]
 max_attempts = 3
 # Units that run at once in the repository, however they are started: a whole number of at least 1. A unit past it waits for one to end.
 max_running = 1
+# Whether a unit waits to start while another unit that shares one of its `area:` labels has started and not merged: true or false.
+one_unit_per_area = true
 # Whether a unit resumed in build, verify or review is first rebased onto a base branch that moved: true or false; false leaves the new base to ship.
 rebase_on_resume = true
 # Days a session's transcript is kept: a whole number; 0 keeps them for ever.
@@ -243,7 +245,14 @@ max_running = 3
 min_free_disk = "20G"
 ```
 
-Units that run at once can change the same files. The merge queue rebases each onto what merged before it and sends one that conflicts back to `build`, so link units that would write the same thing with `Blocked by:` instead.
+`ns` does not run two units about the same thing at once. A unit is about the areas its `area:` labels name; it takes them when its run first starts and keeps them until its change merges or it is closed, also while it is stopped, stuck or waiting for a person. Meanwhile `ns runner start` passes over a ready unit that shares one of them, says which unit and area it waits for, and starts the next that shares none; `ns unit run` on such a unit exits with an error, and `ns unit run --same-area` starts it anyway. `ns unit list` and `ns unit show` give what a ready unit waits for as `waits_for_areas`. A unit with no `area:` label never waits for this. `one_unit_per_area = false` turns the rule off (default `true`); a value that is not `true` or `false` is an error, and `ns` stops before it runs anything.
+
+```toml
+[run]
+one_unit_per_area = false
+```
+
+Units that run at once can still change the same files. The merge queue rebases each onto what merged before it and sends one that conflicts back to `build`, so link units that would write the same thing and share no area with `Blocked by:` instead.
 
 ### Start it on a schedule
 
