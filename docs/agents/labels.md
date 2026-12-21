@@ -2,7 +2,17 @@
 
 What the repository's labels mean. Read by `ns-triage`.
 
-- **`area:`**: where a unit lives. `area:cli` is the `ns` Rust CLI, `area:skills` the `ns-*` skills, `area:evals` the skill evals, and `area:repo` repo-wide docs, conventions and config. A unit gets the area it changes most.
+- **`area:`**: what a unit is about. A unit gets every area it is about and no more, because #1113 will keep two units that share an `area:` label from running at once. The `ns` Rust CLI is split into:
+  - `area:runner`: `ns runner`, the night loop, its summary and filters.
+  - `area:states`: the state machine and `build`, `verify`, `review` and `retrospective`.
+  - `area:ship`: `ship`, the merge, the merge queue, reservations, rebase and approvals.
+  - `area:forge`: the forge client, labels, triage and sync.
+  - `area:workspace`: workspaces, branches, the version control and `clean_up`.
+  - `area:harness`: harnesses, sessions, supervised offers, transcripts and tokens.
+  - `area:observe`: `ns unit list`, `show`, `log` and `wait`, events, status and the run log.
+  - `area:config`: `nightshift.toml`, settings, `ns repository init`, `ns doctor`, upgrade and notify.
+
+  Outside the CLI, `area:skills` is the `ns-*` skills, `area:evals` the skill evals, and `area:repo` repo-wide docs, conventions and config.
 - **`type:`**: the kind of change, named as the Conventional Commit types are (`type:feat`, `type:fix`, `type:refactor`, `type:docs`, `type:test`, `type:chore` and so on). It becomes the type in the change request's title.
 - **`priority:`**: `priority:critical` is fix next, `priority:high` blocks other work or breaks the factory or is a security issue, `priority:medium` is normal, `priority:low` can wait.
 - **`status:`**: where the unit is. `ns` owns it while a unit runs, so do not set it by hand on a unit in progress.
