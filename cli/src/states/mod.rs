@@ -133,8 +133,8 @@ pub struct Facts {
     pub outstanding: Option<Vec<String>>,
     /// The address of the change request `ship` left for a person to merge.
     pub change_request: Option<String>,
-    /// The files the unit's commit could not be rebased onto the base branch in, by `ship` or on
-    /// resume.
+    /// The files the unit's commit could not be rebased onto the base branch in, by `ship` or
+    /// before a state.
     pub conflicts: Option<Vec<crate::vcs::Conflict>>,
 }
 

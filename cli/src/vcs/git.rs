@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 
-use super::{Before, CommitChange, Conflict, Hunk, Rebase, Rework, Vcs};
+use super::{Before, CommitChange, Conflict, Hunk, OnConflict, Rebase, Rework, Unfinished, Vcs};
 use crate::retry;
 
 /// What git says when a call to the remote failed for a reason that can pass.
@@ -20,6 +20,11 @@ const TRANSIENT: [&str; 10] = [
     "returned error: 5",
     "returned error: 429",
 ];
+
+/// The subjects of the commits that hold work that was not committed while a rebase takes it along:
+/// what was staged, and on top of it the rest. Only a commit with one of them is ever undone.
+const STAGED: &str = "ns: work staged and not committed, held for a rebase";
+const UNSTAGED: &str = "ns: work not staged, held for a rebase";
 
 pub struct Git {
     /// How long to wait before the second attempt of a call to the remote.
@@ -416,7 +421,54 @@ impl Vcs for Git {
     }
 
     fn workspace_head_find(&self, path: &Path) -> Result<String> {
-        run(path, &["rev-parse", "HEAD"])
+        let mut head = run(path, &["rev-parse", "HEAD"])?;
+        if let Some(before) = rebase_dir_find(path)?.and_then(|dir| rebase_read(&dir, "orig-head"))
+        {
+            head = before;
+            for held in [UNSTAGED, STAGED] {
+                if subject_find(path, &head)? == held {
+                    head = run(path, &["rev-parse", &format!("{head}~1")])?;
+                }
+            }
+        }
+        Ok(head)
+    }
+
+    fn workspace_head_snapshot(&self, path: &Path) -> Result<String> {
+        run(path, &["rev-parse", "HEAD^{tree}"])
+    }
+
+    fn workspace_changes_record(&self, path: &Path) -> Result<bool> {
+        let unfinished = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"]
+            .iter()
+            .any(|name| succeeds(path, &["rev-parse", "--verify", "--quiet", name]));
+        if unfinished
+            || rebase_dir_find(path)?.is_some()
+            || !run(path, &["ls-files", "--unmerged"])?.is_empty()
+        {
+            return Ok(false);
+        }
+        let recorded = commit_held(path, STAGED)
+            .and_then(|()| run(path, &["add", "--all"]))
+            .and_then(|_| commit_held(path, UNSTAGED));
+        if let Err(e) = recorded {
+            self.workspace_changes_restore(path)?;
+            return Err(e);
+        }
+        Ok(true)
+    }
+
+    fn workspace_changes_restore(&self, path: &Path) -> Result<()> {
+        if rebase_dir_find(path)?.is_some() {
+            return Ok(());
+        }
+        // Either may be gone: a rebase drops a commit whose change the new base already holds.
+        for (held, reset) in [(UNSTAGED, "--mixed"), (STAGED, "--soft")] {
+            if subject_find(path, "HEAD")? == held {
+                run(path, &["reset", "-q", reset, "HEAD~1"])?;
+            }
+        }
+        Ok(())
     }
 
     fn base_fetch(&self, root: &Path) -> Result<Option<String>> {
@@ -460,38 +512,65 @@ impl Vcs for Git {
         ))
     }
 
-    fn workspace_rebasing(&self, path: &Path) -> Result<bool> {
-        Ok(rebase_dir_find(path)?.is_some())
+    fn workspace_rebasing(&self, path: &Path) -> Result<Option<Unfinished>> {
+        Ok(rebase_dir_find(path)?.map(|dir| Unfinished {
+            onto: rebase_read(&dir, "onto"),
+        }))
     }
 
-    fn workspace_rebase(&self, path: &Path, onto: &str) -> Result<Rebase> {
+    fn workspace_rebase(&self, path: &Path, onto: &str, on_conflict: OnConflict) -> Result<Rebase> {
+        let head = run(path, &["rev-parse", "HEAD"])?;
         let failed = match run(path, &["rebase", onto]) {
             Ok(_) => return Ok(Rebase::Done),
             Err(e) => e,
         };
-        let conflicted = run(path, &["diff", "--name-only", "-z", "--diff-filter=U"])?;
-        let files: Vec<String> = conflicted
-            .split('\0')
-            .filter(|name| !name.is_empty())
-            .map(String::from)
-            .collect();
-        run(path, &["rebase", "--abort"])?;
+        let files = unmerged_list(path)?;
+        let keep = on_conflict == OnConflict::Keep && !files.is_empty();
+        if !keep && rebase_dir_find(path)?.is_some() {
+            run(path, &["rebase", "--abort"])?;
+        }
         if files.is_empty() {
             return Err(failed);
         }
-        // Read once the rebase is aborted, so HEAD is the branch again and not `onto`.
-        let since = format!("{}..{onto}", run(path, &["merge-base", "HEAD", onto])?);
-        let conflicts = files
-            .into_iter()
-            .map(|file| {
-                let commit = run(path, &["log", "-1", "--format=%H", &since, "--", &file])?;
-                Ok(Conflict {
-                    file,
-                    commit: Some(commit).filter(|c| !c.is_empty()),
-                })
-            })
-            .collect::<Result<_>>()?;
-        Ok(Rebase::Conflict(conflicts))
+        Ok(Rebase::Conflict(conflicts_find(path, files, &head, onto)?))
+    }
+
+    fn workspace_rebase_continue(&self, path: &Path) -> Result<Rebase> {
+        let dir = rebase_dir_find(path)?.context("there is no rebase to continue")?;
+        let head = rebase_read(&dir, "orig-head");
+        let onto = rebase_read(&dir, "onto");
+        if unmerged_list(path)?.is_empty() {
+            if let Err(e) = run(path, &["rebase", "--continue"]) {
+                if rebase_dir_find(path)?.is_none() {
+                    return Err(e);
+                }
+                eprintln!("ns: {e:#}");
+            } else if rebase_dir_find(path)?.is_none() {
+                return Ok(Rebase::Done);
+            }
+        }
+        let files = unmerged_list(path)?;
+        Ok(Rebase::Conflict(match (head, onto) {
+            (Some(head), Some(onto)) => conflicts_find(path, files, &head, &onto)?,
+            _ => files
+                .into_iter()
+                .map(|file| Conflict { file, commit: None })
+                .collect(),
+        }))
+    }
+
+    fn rebase_finish_help(&self) -> &'static str {
+        "resolve the conflicts, stage each file with `git add` and run \
+         `GIT_EDITOR=true git rebase --continue`, again for each conflict it stops at, until the \
+         rebase has ended"
+    }
+
+    fn held_changes_help(&self) -> String {
+        format!(
+            "Work that was not committed when the rebase began may be in commits of its own, with \
+             the subjects `{STAGED}` and `{UNSTAGED}`; it belongs in that one commit, with a \
+             message of your own."
+        )
     }
 
     fn workspace_base_set(&self, path: &Path, base: &str) -> Result<()> {
@@ -578,6 +657,76 @@ fn rebase_dir_find(path: &Path) -> Result<Option<PathBuf>> {
         .into_iter()
         .map(|name| git_dir.join(name))
         .find(|dir| dir.exists()))
+}
+
+/// What git keeps under `name` with the rebase in `dir`, such as the commit it is `onto`.
+fn rebase_read(dir: &Path, name: &str) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join(name)).ok()?;
+    Some(text.trim().to_string()).filter(|t| !t.is_empty())
+}
+
+/// The files of the workspace at `path` with a conflict that is not resolved.
+fn unmerged_list(path: &Path) -> Result<Vec<String>> {
+    let names = run(path, &["diff", "--name-only", "-z", "--diff-filter=U"])?;
+    Ok(names
+        .split('\0')
+        .filter(|name| !name.is_empty())
+        .map(String::from)
+        .collect())
+}
+
+/// `files`, in which a rebase onto `onto` of a branch that was at `head` conflicted, each with the
+/// commit it conflicts with.
+fn conflicts_find(
+    path: &Path,
+    files: Vec<String>,
+    head: &str,
+    onto: &str,
+) -> Result<Vec<Conflict>> {
+    let since = format!("{}..{onto}", run(path, &["merge-base", head, onto])?);
+    files
+        .into_iter()
+        .map(|file| {
+            let commit = run(path, &["log", "-1", "--format=%H", &since, "--", &file])?;
+            Ok(Conflict {
+                file,
+                commit: Some(commit).filter(|c| !c.is_empty()),
+            })
+        })
+        .collect()
+}
+
+/// The first line of the message of `commit`.
+fn subject_find(path: &Path, commit: &str) -> Result<String> {
+    run(
+        path,
+        &["show", "-s", "--no-show-signature", "--format=%s", commit],
+    )
+}
+
+/// Commits what is staged, which may be nothing, with the subject `held`. The repository's hooks do
+/// not run and nothing is signed, for the commit is undone before anyone sees it.
+fn commit_held(path: &Path, held: &str) -> Result<()> {
+    run(
+        path,
+        &[
+            "-c",
+            "user.name=ns",
+            "-c",
+            "user.email=ns@localhost",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-q",
+            "--no-verify",
+            "--allow-empty",
+            "-m",
+            held,
+        ],
+    )?;
+    Ok(())
 }
 
 /// The ref that remembers the commit `branch` started from.
@@ -710,7 +859,8 @@ fn run_with(dir: &Path, args: &[&str], index: &Path) -> Result<String> {
 
 fn run_with_env(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String> {
     let mut cmd = Command::new("git");
-    cmd.args(args).current_dir(dir);
+    // Nobody is there to edit the message of a commit, as a rebase that goes on asks for.
+    cmd.args(args).current_dir(dir).env("GIT_EDITOR", "true");
     if let Some(index) = index {
         cmd.env("GIT_INDEX_FILE", index);
     }
@@ -1047,7 +1197,11 @@ mod tests {
         commit_file(&ws, "mine.txt", "mine\n");
         let newer = commit_file(&root, "b.txt", "b\n");
 
-        assert_eq!(vcs.workspace_rebase(&ws, &newer).unwrap(), Rebase::Done);
+        assert_eq!(
+            vcs.workspace_rebase(&ws, &newer, OnConflict::Abort)
+                .unwrap(),
+            Rebase::Done
+        );
         assert!(vcs.workspace_contains(&ws, &newer).unwrap());
         // Until the base is moved, the diff holds the other unit's file as well.
         assert_eq!(vcs.workspace_files_changed(&ws, &old).unwrap().len(), 2);
@@ -1073,7 +1227,8 @@ mod tests {
         let newer = commit_file(&root, "c.txt", "c\n");
 
         assert_eq!(
-            vcs.workspace_rebase(&ws, &newer).unwrap(),
+            vcs.workspace_rebase(&ws, &newer, OnConflict::Abort)
+                .unwrap(),
             Rebase::Conflict(vec![Conflict {
                 file: "a.txt".into(),
                 commit: Some(theirs),
@@ -1100,7 +1255,10 @@ mod tests {
             head: vcs.workspace_head_find(&ws).unwrap(),
         };
         let base = commit_file(&root, "f.txt", &format!("0\n{lines}"));
-        assert_eq!(vcs.workspace_rebase(&ws, &base).unwrap(), Rebase::Done);
+        assert_eq!(
+            vcs.workspace_rebase(&ws, &base, OnConflict::Abort).unwrap(),
+            Rebase::Done
+        );
 
         let same = vcs.workspace_rework_compare(&ws, &before, &base).unwrap();
         assert_eq!(same.files, Vec::<String>::new());
@@ -1124,23 +1282,144 @@ mod tests {
         let base = vcs.workspace_base_find(&ws).unwrap();
         commit_file(&ws, "a.txt", "mine\n");
         let newer = commit_file(&root, "a.txt", "theirs\n");
-        assert!(!vcs.workspace_rebasing(&ws).unwrap());
+        assert_eq!(vcs.workspace_rebasing(&ws).unwrap(), None);
 
         assert!(run(&ws, &["rebase", &newer]).is_err());
-        assert!(vcs.workspace_rebasing(&ws).unwrap());
+        assert_eq!(
+            vcs.workspace_rebasing(&ws).unwrap(),
+            Some(Unfinished {
+                onto: Some(newer.clone())
+            })
+        );
         assert_eq!(vcs.workspace_base_find(&ws).unwrap(), base);
         vcs.workspace_base_set(&ws, &newer).unwrap();
 
         git(&ws, &["rebase", "--abort"]);
-        assert!(!vcs.workspace_rebasing(&ws).unwrap());
+        assert_eq!(vcs.workspace_rebasing(&ws).unwrap(), None);
         assert_eq!(vcs.workspace_base_find(&ws).unwrap(), newer);
+    }
+
+    #[test]
+    fn work_staged_and_not_staged_in_one_file_comes_through_a_rebase_as_it_was() {
+        let (_tmp, root, ws) = repo_with_workspace();
+        let vcs = Git::new();
+        commit_file(&ws, "mine.txt", "mine\n");
+        std::fs::write(ws.join("a.txt"), "staged\n").unwrap();
+        git(&ws, &["add", "a.txt"]);
+        std::fs::write(ws.join("a.txt"), "not staged\n").unwrap();
+        std::fs::write(ws.join("new.txt"), "new\n").unwrap();
+        let newer = commit_file(&root, "b.txt", "b\n");
+
+        assert!(vcs.workspace_changes_record(&ws).unwrap());
+        assert!(vcs.workspace_changes_list(&ws).unwrap().is_empty());
+        let rebased = vcs.workspace_rebase(&ws, &newer, OnConflict::Keep);
+        vcs.workspace_changes_restore(&ws).unwrap();
+
+        assert_eq!(rebased.unwrap(), Rebase::Done);
+        assert_eq!(
+            run(&ws, &["status", "--porcelain"]).unwrap(),
+            "MM a.txt\n?? new.txt"
+        );
+        assert_eq!(run(&ws, &["show", ":a.txt"]).unwrap(), "staged");
+        assert_eq!(
+            std::fs::read_to_string(ws.join("a.txt")).unwrap(),
+            "not staged\n"
+        );
+        assert_eq!(run(&ws, &["log", "-1", "--format=%s"]).unwrap(), "mine.txt");
+        assert_eq!(run(&ws, &["rev-parse", "HEAD~1"]).unwrap(), newer);
+    }
+
+    #[test]
+    fn commits_left_by_a_run_stopped_before_it_undid_them_are_undone_and_no_other() {
+        let (_tmp, _root, ws) = repo_with_workspace();
+        let vcs = Git::new();
+        let mine = commit_file(&ws, "mine.txt", "mine\n");
+        std::fs::write(ws.join("a.txt"), "edited\n").unwrap();
+        assert!(vcs.workspace_changes_record(&ws).unwrap());
+
+        vcs.workspace_changes_restore(&ws).unwrap();
+        assert_eq!(vcs.workspace_head_find(&ws).unwrap(), mine);
+        assert_eq!(run(&ws, &["status", "--porcelain"]).unwrap(), "M a.txt");
+        vcs.workspace_changes_restore(&ws).unwrap();
+        assert_eq!(vcs.workspace_head_find(&ws).unwrap(), mine);
+    }
+
+    #[test]
+    fn work_in_the_middle_of_a_merge_is_not_recorded() {
+        let (_tmp, _root, ws) = repo_with_workspace();
+        let vcs = Git::new();
+        std::fs::write(ws.join("a.txt"), "edited\n").unwrap();
+        let head = vcs.workspace_head_find(&ws).unwrap();
+        let merge_head = run(&ws, &["rev-parse", "--git-path", "MERGE_HEAD"]).unwrap();
+        std::fs::write(ws.join(merge_head), format!("{head}\n")).unwrap();
+        assert!(!vcs.workspace_changes_record(&ws).unwrap());
+        assert_eq!(vcs.workspace_head_find(&ws).unwrap(), head);
+    }
+
+    #[test]
+    fn a_conflict_kept_is_left_unfinished_and_continued_once_it_is_resolved() {
+        let (_tmp, root, ws) = repo_with_workspace();
+        let vcs = Git::new();
+        let mine = commit_file(&ws, "a.txt", "mine\n");
+        let theirs = commit_file(&root, "a.txt", "theirs\n");
+        let conflict = Rebase::Conflict(vec![Conflict {
+            file: "a.txt".into(),
+            commit: Some(theirs.clone()),
+        }]);
+
+        assert_eq!(
+            vcs.workspace_rebase(&ws, &theirs, OnConflict::Keep)
+                .unwrap(),
+            conflict
+        );
+        assert_eq!(
+            vcs.workspace_rebasing(&ws).unwrap(),
+            Some(Unfinished {
+                onto: Some(theirs.clone())
+            })
+        );
+        assert_eq!(vcs.workspace_head_find(&ws).unwrap(), mine);
+        assert_eq!(vcs.workspace_rebase_continue(&ws).unwrap(), conflict);
+
+        std::fs::write(ws.join("a.txt"), "both\n").unwrap();
+        git(&ws, &["add", "a.txt"]);
+        assert_eq!(vcs.workspace_rebase_continue(&ws).unwrap(), Rebase::Done);
+        assert_eq!(vcs.workspace_rebasing(&ws).unwrap(), None);
+        assert_eq!(run(&ws, &["rev-parse", "HEAD~1"]).unwrap(), theirs);
+    }
+
+    #[test]
+    fn the_head_of_an_unfinished_rebase_over_held_work_is_the_branchs_own_commit() {
+        let (_tmp, root, ws) = repo_with_workspace();
+        let vcs = Git::new();
+        let mine = commit_file(&ws, "a.txt", "mine\n");
+        let theirs = commit_file(&root, "a.txt", "theirs\n");
+        std::fs::write(ws.join("staged.txt"), "staged\n").unwrap();
+        git(&ws, &["add", "staged.txt"]);
+        std::fs::write(ws.join("loose.txt"), "loose\n").unwrap();
+        assert!(vcs.workspace_changes_record(&ws).unwrap());
+
+        assert_eq!(
+            vcs.workspace_rebase(&ws, &theirs, OnConflict::Keep)
+                .unwrap(),
+            Rebase::Conflict(vec![Conflict {
+                file: "a.txt".into(),
+                commit: Some(theirs.clone()),
+            }])
+        );
+        assert_ne!(run(&ws, &["rev-parse", "ORIG_HEAD"]).unwrap(), mine);
+        assert_eq!(vcs.workspace_head_find(&ws).unwrap(), mine);
     }
 
     #[test]
     fn a_rebase_that_fails_for_another_reason_is_an_error() {
         let (_tmp, _root, ws) = repo_with_workspace();
         let err = Git::new()
-            .workspace_rebase(&ws, "0000000000000000000000000000000000000000")
+            .workspace_rebase(
+                &ws,
+                "0000000000000000000000000000000000000000",
+                OnConflict::Abort,
+            )
             .unwrap_err();
         assert!(err.to_string().contains("rebase"), "{err}");
     }

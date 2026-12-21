@@ -120,7 +120,8 @@ pub trait Vcs {
     /// branch `dir` is on.
     fn push_branches_find(&self, dir: &Path, words: &[String]) -> Result<Option<Vec<String>>>;
 
-    /// The commit the workspace's branch is at.
+    /// The commit the workspace's branch is at. While a rebase of it is unfinished, the commit it was
+    /// at before, without the commits `workspace_changes_record` made.
     fn workspace_head_find(&self, path: &Path) -> Result<String>;
 
     /// Fetches the base branch (the branch the main checkout at `root` is on) from the remote and
@@ -134,12 +135,39 @@ pub trait Vcs {
     /// Whether `commit` is part of the workspace's branch.
     fn workspace_contains(&self, path: &Path, commit: &str) -> Result<bool>;
 
-    /// Whether a rebase of the workspace's branch was started and has not ended, as by a session
-    /// that was stopped while it resolved a conflict.
-    fn workspace_rebasing(&self, path: &Path) -> Result<bool>;
+    /// The rebase of the workspace's branch that was started and has not ended, as by a session
+    /// that was stopped while it resolved a conflict. `None` when there is none.
+    fn workspace_rebasing(&self, path: &Path) -> Result<Option<Unfinished>>;
 
-    /// Rebases the workspace's branch onto `onto`. A conflict aborts the rebase.
-    fn workspace_rebase(&self, path: &Path, onto: &str) -> Result<Rebase>;
+    /// Rebases the workspace's branch onto `onto`, and on a conflict does what `on_conflict` says.
+    fn workspace_rebase(&self, path: &Path, onto: &str, on_conflict: OnConflict) -> Result<Rebase>;
+
+    /// Continues the rebase `workspace_rebasing` found, when no file has a conflict left. A conflict
+    /// that is left, a new one, or a rebase that cannot go on, whose list of files is then empty,
+    /// leaves it unfinished.
+    fn workspace_rebase_continue(&self, path: &Path) -> Result<Rebase>;
+
+    /// How a session finishes a rebase left unfinished, with the tool's own commands, as the end of
+    /// a sentence that tells it to.
+    fn rebase_finish_help(&self) -> &'static str;
+
+    /// Where the work that `workspace_changes_record` held for a rebase is while the rebase is
+    /// unfinished, and what a session does with it, as sentences that tell it to.
+    fn held_changes_help(&self) -> String;
+
+    /// Puts the work in the workspace that is not committed, but not ignored files, in commits of
+    /// its own on the branch, so a rebase takes it along. `workspace_changes_restore` undoes it.
+    /// False, with nothing changed, when it cannot be: another operation, such as a merge, is
+    /// unfinished there.
+    fn workspace_changes_record(&self, path: &Path) -> Result<bool>;
+
+    /// Undoes the commits `workspace_changes_record` made that the branch ends in, if any: their work
+    /// is again not committed, staged as it was. Does nothing while a rebase is unfinished.
+    fn workspace_changes_restore(&self, path: &Path) -> Result<()>;
+
+    /// What `workspace_snapshot` gives for a workspace that holds its branch's commit and no other
+    /// change.
+    fn workspace_head_snapshot(&self, path: &Path) -> Result<String>;
 
     /// Records the base the workspace's branch is judged against: `workspace_diff` and the
     /// commit count start from it. It may be a commit the branch has yet to be rebased onto.
@@ -170,14 +198,29 @@ pub trait Vcs {
     fn workspaces_prune(&self, root: &Path) -> Result<()>;
 }
 
+/// What a rebase that conflicts leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnConflict {
+    /// The rebase is aborted, and the workspace is as it was.
+    Abort,
+    /// The rebase stays unfinished, with the conflicts in the workspace.
+    Keep,
+}
+
 /// How a rebase of the workspace's branch ended.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Rebase {
     /// The branch now sits on the new commit.
     Done,
-    /// The branch could not be moved. The rebase was aborted, so the workspace is as it was.
-    /// These are the files that conflicted.
+    /// The branch could not be moved. These are the files that conflicted.
     Conflict(Vec<Conflict>),
+}
+
+/// A rebase that was started and has not ended.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unfinished {
+    /// The commit the branch is rebased onto. `None` when the tool does not say.
+    pub onto: Option<String>,
 }
 
 /// One file a rebase conflicted in.

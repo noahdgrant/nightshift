@@ -2861,7 +2861,7 @@ fn a_base_that_gains_a_region_around_the_change_while_it_is_rebased_holds_it() {
     git(&repo.path, &["commit", "-q", "-m", "add region.txt"]);
     main_published(&repo);
     // Another unit wraps l3 to l5 in a region after this one started, leaving l4 as it was.
-    base_advanced(
+    base_advanced_for_ship(
         &repo,
         "region.txt",
         &marked("l1\nl2\n@start: the retry limit\nl3\nl4\nl5\n@end\nl6\nl7"),
@@ -3623,7 +3623,7 @@ fn stuck_after_a_conflict_build(repo: &Repo) -> (String, String) {
     };
     let path = tools(repo, &failing_later);
     merge_refused(repo, 1, CONFLICTING);
-    base_advanced(repo, "thing.txt", "theirs");
+    base_advanced_for_ship(repo, "thing.txt", "theirs");
     script(
         &repo.path.parent().unwrap().join("bin"),
         "on-rebuild",
@@ -5891,7 +5891,7 @@ pub fn main_published(repo: &Repo) {
 
 /// A shell snippet that adds a commit with the file `name` to the origin's `main`, as another
 /// unit merging would, through a clone of its own.
-fn base_advance_script(repo: &Repo, name: &str, text: &str) -> String {
+pub fn base_advance_script(repo: &Repo, name: &str, text: &str) -> String {
     let other = repo.path.parent().unwrap().join("other");
     format!(
         r#"[ -d "{other}" ] || git clone -q "{origin}" "{other}"
@@ -5917,6 +5917,22 @@ pub fn base_advanced(repo: &Repo, name: &str, text: &str) -> String {
     git(&origin(repo), &["rev-parse", "main"])
         .trim()
         .to_string()
+}
+
+/// Moves the origin's `main` as [`base_advanced`] does, for a test of how `ship` meets the base:
+/// no state before it looks at the base branch, with `[run] rebase_on_resume` off. Only the first
+/// call turns it off.
+pub fn base_advanced_for_ship(repo: &Repo, name: &str, text: &str) -> String {
+    let file = repo.path.join(".nightshift/nightshift.toml");
+    let manifest = std::fs::read_to_string(file).unwrap_or_default();
+    if !manifest.contains("rebase_on_resume") {
+        let off = "[run]\nrebase_on_resume = false\n";
+        match manifest.split_once("[run]\n") {
+            Some((before, after)) => set_manifest(repo, &format!("{before}{off}{after}")),
+            None => manifest_append(repo, &format!("\n{off}")),
+        }
+    }
+    base_advanced(repo, name, text)
 }
 
 /// Has the base branch move, by a new file each time, on each look at the change request's
@@ -5969,7 +5985,12 @@ fn a_base_that_has_not_moved_rebases_nothing_and_runs_no_extra_check() {
     counted_check(&repo, false);
     main_published(&repo);
     let start = git(&repo.path, &["rev-parse", "main"]).trim().to_string();
-    run(&repo, &tools(&repo, &Fakes::passing())).success();
+    let out = run(&repo, &tools(&repo, &Fakes::passing())).success();
+    let events = lines(&out.get_output().stdout);
+    assert!(
+        events.iter().all(|e| e.get("rebase").is_none()),
+        "{events:?}"
+    );
     assert_eq!(branch_parent(&repo), start);
     assert_eq!(check_runs(&repo), 1, "only the build's check ran");
     assert_eq!(
@@ -6058,7 +6079,7 @@ fn a_recorded_base_left_behind_by_a_stopped_rebase_is_moved_without_another_chec
     let repo = Repo::new();
     main_published(&repo);
     let start = git(&repo.path, &["rev-parse", "main"]).trim().to_string();
-    let tip = base_advanced(&repo, "other.txt", "other");
+    let tip = base_advanced_for_ship(&repo, "other.txt", "other");
     git(&repo.path, &["pull", "-q", "origin", "main"]);
     // The branch already holds the base tip, but the build's check leaves the recorded base on
     // the old commit, as a run stopped between the rebase and the move would.
@@ -6085,7 +6106,7 @@ fn a_base_that_moved_in_other_files_is_rebased_onto_and_the_result_checked() {
     let path = tools(&repo, &Fakes::passing());
     let tip = {
         // The unit starts from the old main; the origin moves on before it ships.
-        let moved = base_advanced(&repo, "other.txt", "other");
+        let moved = base_advanced_for_ship(&repo, "other.txt", "other");
         assert_ne!(moved, git(&repo.path, &["rev-parse", "main"]).trim());
         moved
     };
@@ -6117,7 +6138,7 @@ fn a_rebase_does_not_run_verify_or_review_again() {
     let repo = Repo::new();
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
-    base_advanced(&repo, "other.txt", "other");
+    base_advanced_for_ship(&repo, "other.txt", "other");
     let out = run(&repo, &path).success().get_output().stdout.clone();
     let moves = moves(out);
     assert_eq!(
@@ -6149,7 +6170,7 @@ fn a_return_from_ship_after_a_clean_rebase_that_leaves_the_code_unchanged_skips_
         ..Fakes::passing()
     };
     let path = tools(&repo, &fakes);
-    base_advanced(&repo, "other.txt", "other");
+    base_advanced_for_ship(&repo, "other.txt", "other");
     let out = run(&repo, &path).success().get_output().stdout.clone();
     let moves = moves(out);
     let at = moves.iter().position(|m| m == "ship>build").unwrap();
@@ -6162,7 +6183,7 @@ fn a_base_that_moved_is_brought_in_without_a_check_when_the_repository_has_none(
     let repo = Repo::new();
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
-    let tip = base_advanced(&repo, "other.txt", "other");
+    let tip = base_advanced_for_ship(&repo, "other.txt", "other");
     run(&repo, &path).success();
     assert_eq!(branch_parent(&repo), tip);
 }
@@ -6173,7 +6194,7 @@ fn a_failing_check_on_the_rebased_result_sends_the_unit_back_to_build_with_its_o
     counted_check(&repo, true);
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
-    base_advanced(&repo, "other.txt", "other");
+    base_advanced_for_ship(&repo, "other.txt", "other");
     let out = run(&repo, &path).failure().get_output().stdout.clone();
     let moves = moves(out);
     assert!(moves.contains(&"ship>build".to_string()), "{moves:?}");
@@ -6189,7 +6210,7 @@ fn without_a_local_recheck_a_base_that_moved_is_rebased_onto_pushed_and_left_to_
     counted_check(&repo, false);
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
-    let tip = base_advanced(&repo, "other.txt", "other");
+    let tip = base_advanced_for_ship(&repo, "other.txt", "other");
     let looks = pr_checks_looks(&repo);
     run(&repo, &path).success();
     assert_eq!(branch_parent(&repo), tip);
@@ -6213,7 +6234,7 @@ fn without_a_local_recheck_failing_ci_on_the_rebased_result_sends_the_unit_back_
         ..Fakes::passing()
     };
     let path = tools(&repo, &fakes);
-    base_advanced(&repo, "other.txt", "other");
+    base_advanced_for_ship(&repo, "other.txt", "other");
     let out = run(&repo, &path).success().get_output().stdout.clone();
     assert!(moves(out).contains(&"ship>build".to_string()));
     assert_eq!(
@@ -6246,7 +6267,7 @@ fn without_a_local_recheck_ci_failing_for_the_code_on_a_later_try_of_ship_still_
         ..Fakes::passing()
     };
     let path = tools(&repo, &fakes);
-    base_advanced(&repo, "other.txt", "other");
+    base_advanced_for_ship(&repo, "other.txt", "other");
     let out = run(&repo, &path).success().get_output().stdout.clone();
     assert!(moves(out).contains(&"ship>build".to_string()));
     let evidence = read(&repo, "evidence.md");
@@ -6265,7 +6286,7 @@ fn with_a_local_recheck_failing_ci_after_a_rebase_reads_no_output() {
         ..Fakes::passing()
     };
     let path = tools(&repo, &fakes);
-    base_advanced(&repo, "other.txt", "other");
+    base_advanced_for_ship(&repo, "other.txt", "other");
     let out = run(&repo, &path).success().get_output().stdout.clone();
     assert!(moves(out).contains(&"ship>build".to_string()));
     assert!(!gh_log(&repo).contains("run view"));
@@ -6277,7 +6298,7 @@ fn without_a_local_recheck_a_rebase_moves_the_commit_the_review_saw() {
     set_manifest(&repo, "[ship]\nrecheck_locally = false\n");
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
-    base_advanced(&repo, "other.txt", "other");
+    base_advanced_for_ship(&repo, "other.txt", "other");
     run(&repo, &path).success();
     assert_eq!(
         read(&repo, "review.head").trim(),
@@ -6298,7 +6319,7 @@ fn ci_failure_without_output(file: &str) -> (String, String) {
     };
     let path = tools(&repo, &fakes);
     std::fs::write(repo.path.parent().unwrap().join("bin").join(file), "").unwrap();
-    base_advanced(&repo, "other.txt", "other");
+    base_advanced_for_ship(&repo, "other.txt", "other");
     let out = run(&repo, &path).success().get_output().clone();
     assert!(moves(out.stdout).contains(&"ship>build".to_string()));
     assert!(gh_log(&repo).contains("run view 7 --log-failed"));
@@ -6344,7 +6365,7 @@ fn a_conflict_sends_the_unit_back_to_build_naming_the_files_and_leaves_the_works
     let repo = Repo::new();
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
-    let tip = base_advanced(&repo, "thing.txt", "theirs");
+    let tip = base_advanced_for_ship(&repo, "thing.txt", "theirs");
     let before = git(&repo.path, &["rev-parse", "main"]).trim().to_string();
     let out = run(&repo, &path).failure().get_output().stdout.clone();
     let back = lines(&out)
@@ -6382,7 +6403,7 @@ fn a_conflict_another_merge_caused_sends_the_unit_back_to_build_without_spending
     let repo = Repo::new();
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
-    base_advanced(&repo, "thing.txt", "theirs");
+    base_advanced_for_ship(&repo, "thing.txt", "theirs");
     let bin = repo.path.parent().unwrap().join("bin");
     script(
         &bin,
@@ -6419,7 +6440,7 @@ fn a_build_that_resolves_a_conflict_is_given_the_summary_the_earlier_build_left(
     let repo = Repo::new();
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
-    base_advanced(&repo, "thing.txt", "theirs");
+    base_advanced_for_ship(&repo, "thing.txt", "theirs");
     let bin = repo.path.parent().unwrap().join("bin");
     script(
         &bin,
@@ -6448,7 +6469,7 @@ fn conflict_resolved(repo: &Repo, extra: &str, fakes: &Fakes) -> Vec<u8> {
     set_manifest(repo, "[review]\nsessions = 3\n");
     main_published(repo);
     let path = tools(repo, fakes);
-    base_advanced(repo, "thing.txt", "theirs");
+    base_advanced_for_ship(repo, "thing.txt", "theirs");
     let bin = repo.path.parent().unwrap().join("bin");
     let extra = if extra.is_empty() {
         String::new()
@@ -6602,7 +6623,7 @@ fn with_the_queue_off_nothing_is_rebased_no_lock_is_taken_and_the_merge_names_th
     manifest_set(&repo, "[merge]\nhuman_review = []\nqueue = false\n");
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
-    let old = base_advanced(&repo, "other.txt", "other");
+    let old = base_advanced_for_ship(&repo, "other.txt", "other");
     // A held lock would stop the run, were it asked for.
     let lock = repo.path.join(".git/ns/merge.lock");
     std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
@@ -6651,7 +6672,7 @@ fn queue_off_refused(repo: &Repo, why: &str) -> String {
 fn with_the_queue_off_a_change_request_that_conflicts_goes_back_to_build_naming_the_files() {
     let repo = Repo::new();
     let path = queue_off_refused(&repo, CONFLICTING);
-    let tip = base_advanced(&repo, "thing.txt", "theirs");
+    let tip = base_advanced_for_ship(&repo, "thing.txt", "theirs");
     let out = run_with(&repo, &path, &["--merge"])
         .failure()
         .get_output()
@@ -6684,7 +6705,7 @@ fn with_the_queue_off_a_change_request_that_rebases_cleanly_is_pushed_checked_an
             &repo,
             &format!("[ship]\nrecheck_locally = {recheck_locally}\n"),
         );
-        let tip = base_advanced(&repo, "other.txt", "other");
+        let tip = base_advanced_for_ship(&repo, "other.txt", "other");
         run_with(&repo, &path, &["--merge"]).success();
         assert_eq!(git(&origin(&repo), &["rev-parse", "ns/5~1"]).trim(), tip);
         assert_eq!(check_runs(&repo), local_runs, "{recheck_locally}");
@@ -6721,7 +6742,7 @@ fn a_refused_merge_that_a_rebase_cannot_fix_goes_wrong() {
         let repo = Repo::new();
         let path = queue_off_refused(&repo, why);
         if moved {
-            base_advanced(&repo, "other.txt", "other");
+            base_advanced_for_ship(&repo, "other.txt", "other");
         }
         let back = refused_move(&repo, &path);
         assert_eq!(back["to"], "ship", "{why}: {back}");
@@ -6762,7 +6783,7 @@ fn with_the_queue_off_a_conflicting_change_request_missing_a_check_goes_back_to_
     for args in [&["--merge"][..], &[]] {
         let repo = Repo::new();
         let path = left_to_e2e(&repo, false);
-        let tip = base_advanced(&repo, "thing.txt", "theirs");
+        let tip = base_advanced_for_ship(&repo, "thing.txt", "theirs");
         let back = unstarted_move(&repo, &path, args);
         assert_eq!(back["to"], "build", "{back}");
         assert_eq!(back["reason"], "conflict", "{back}");
@@ -6777,7 +6798,7 @@ fn with_the_queue_off_a_conflicting_change_request_missing_a_check_goes_back_to_
 fn with_the_queue_off_a_check_that_runs_once_the_branch_is_rebased_lets_it_merge() {
     let repo = Repo::new();
     let path = left_to_e2e(&repo, false);
-    let tip = base_advanced(&repo, "other.txt", "other");
+    let tip = base_advanced_for_ship(&repo, "other.txt", "other");
     // The forge reports `e2e` only for a branch that holds the base's newest commit.
     script(
         &repo.path.parent().unwrap().join("bin"),
@@ -6841,7 +6862,7 @@ fn a_refresh_whose_change_request_misses_a_check_puts_the_unit_back_at_build_nam
     run(&repo, &path).success();
     // From here the forge reports only `ci`.
     std::fs::remove_file(answer).unwrap();
-    base_advanced(&repo, "other.txt", "other");
+    base_advanced_for_ship(&repo, "other.txt", "other");
     let out = lines(
         &run_with(&repo, &path, &["--ci-start-seconds", "0"])
             .success()
@@ -6974,7 +6995,7 @@ fn a_unit_left_for_a_person_is_also_brought_up_to_date_and_checked() {
     manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
-    let tip = base_advanced(&repo, "other.txt", "other");
+    let tip = base_advanced_for_ship(&repo, "other.txt", "other");
     run_with(&repo, &path, &["--merge"]).success();
     assert!(!gh_log(&repo).contains("pr merge"));
     assert!(gh_log(&repo).contains("needs-human-merge"));
@@ -7088,7 +7109,7 @@ fn a_unit_sent_back_to_build_by_a_conflict_lets_go_of_the_lock() {
     lock_watching_check(&repo, false);
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
-    base_advanced(&repo, "thing.txt", "theirs");
+    base_advanced_for_ship(&repo, "thing.txt", "theirs");
     run_with(&repo, &path, &["--merge"]).failure();
     // The conflict is found under the lock; the build it sends the unit back to has let go. The
     // conflict spent no attempt, so that build, which never resolves it, has both of its own.
@@ -7105,7 +7126,7 @@ fn a_failing_check_on_the_rebase_lets_go_of_the_lock() {
     lock_watching_check(&repo, true);
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
-    base_advanced(&repo, "other.txt", "other");
+    base_advanced_for_ship(&repo, "other.txt", "other");
     run_with(&repo, &path, &["--merge"]).failure();
     let log = lock_log(&repo);
     // The build's, the rebase's under the lock, then the build the unit went back to.
@@ -7316,8 +7337,8 @@ fn a_conflict_resolved_by_the_build_on_a_base_that_moved_by_two_commits_ends_wit
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
     run(&repo, &path).success();
-    base_advanced(&repo, "first.txt", "first");
-    let tip = base_advanced(&repo, "thing.txt", "theirs");
+    base_advanced_for_ship(&repo, "first.txt", "first");
+    let tip = base_advanced_for_ship(&repo, "thing.txt", "theirs");
     let bin = repo.path.parent().unwrap().join("bin");
     script(
         &bin,
@@ -7347,8 +7368,8 @@ fn a_base_that_moves_again_after_the_build_rebases_does_not_count_the_commits_be
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
     run(&repo, &path).success();
-    base_advanced(&repo, "first.txt", "first");
-    base_advanced(&repo, "thing.txt", "theirs");
+    base_advanced_for_ship(&repo, "first.txt", "first");
+    base_advanced_for_ship(&repo, "thing.txt", "theirs");
     let bin = repo.path.parent().unwrap().join("bin");
     script(
         &bin,
@@ -7385,7 +7406,7 @@ fn a_build_that_commits_without_rebasing_onto_the_moved_base_is_told_to_rebase()
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
     run(&repo, &path).success();
-    base_advanced(&repo, "thing.txt", "theirs");
+    base_advanced_for_ship(&repo, "thing.txt", "theirs");
     run_stdout(&repo, &path);
     let moves = moves(run(&repo, &path).failure().get_output().stdout.clone());
     assert!(moves.contains(&"build>build".to_string()), "{moves:?}");
@@ -9582,7 +9603,7 @@ fn ships_local_recheck_gets_the_units_run_env() {
     set_manifest(&repo, "[run.env]\nSEEN = \"{workspace}\"\n");
     main_published(&repo);
     let (_, checks) = env_seen_after(&repo, &Fakes::passing(), |repo| {
-        base_advanced(repo, "other.txt", "other");
+        base_advanced_for_ship(repo, "other.txt", "other");
     });
     let seen = repo.workspace("5").display().to_string();
     // The build's checks, then ship's recheck of the rebased result.

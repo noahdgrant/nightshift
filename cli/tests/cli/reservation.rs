@@ -9,7 +9,8 @@ use serde_json::{json, Value};
 
 use crate::common::{git, script, Repo};
 use crate::run::{
-    base_advanced, gh_log, main_published, manifest_set, origin, run_args, tools, Ci, Fakes, FAIL,
+    base_advanced_for_ship, gh_log, main_published, manifest_set, origin, run_args, tools, Ci,
+    Fakes, FAIL,
 };
 use crate::stop::{gone, spawn};
 
@@ -397,7 +398,7 @@ rm "{bin}/checked" "{bin}/go" "{bin}/rebuilding""#,
 fn a_unit_alone_merges_after_its_conflict_without_waiting_and_lets_go_once_merged() {
     let repo = Repo::new();
     let path = three_units(&repo, Fakes::passing());
-    base_advanced(&repo, "shared.txt", "theirs");
+    base_advanced_for_ship(&repo, "shared.txt", "theirs");
     mark(&repo, "go");
     script(
         &bin(&repo),
@@ -619,7 +620,7 @@ fn a_conflict_reserves_nothing_when_ns_was_not_about_to_merge_the_unit_or_reserv
         let repo = Repo::new();
         let path = plain(&repo, &Fakes::passing());
         manifest_set(&repo, manifest);
-        base_advanced(&repo, "thing.txt", "theirs");
+        base_advanced_for_ship(&repo, "thing.txt", "theirs");
         script(
             &bin(&repo),
             "on-rebuild",
