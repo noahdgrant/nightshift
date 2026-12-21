@@ -118,7 +118,7 @@ struct Ticket {
 /// The ticket this process holds. A stop asked of the unit reaches it as it does a running one.
 struct OwnTicket {
     n: u64,
-    _lock: UnitLock,
+    lock: UnitLock,
 }
 
 impl Places {
@@ -179,14 +179,7 @@ impl Places {
         let mut said: Option<Wait> = None;
         loop {
             let wait = match self.place_or_ticket(os, unit, &mut ticket)? {
-                Asked::Taken(hold) => {
-                    // Asked before the ticket goes, which takes a stop asked of the wait with it.
-                    if let Some(stop) = os::stop_requested() {
-                        return Err(os::Stopped(stop).into());
-                    }
-                    drop(ticket);
-                    return Ok(hold.work());
-                }
+                Asked::Taken(hold) => return place_start(hold, ticket),
                 Asked::Waits(wait) => wait,
                 Asked::Busy if self.running(unit) => bail!("unit {unit} is already being run"),
                 Asked::Busy => bail!("unit {unit} already waits for a place"),
@@ -280,9 +273,23 @@ impl Places {
         let hold = lock::stoppable_take(os, &self.state_dir, &name, &id, "the ticket is taken")?;
         Ok(OwnTicket {
             n,
-            _lock: hold.work(),
+            lock: hold.work(),
         })
     }
+}
+
+/// Works under `hold`, giving up `ticket` when the unit waited for it. A stop asked of the unit at
+/// any instant since it took the ticket ends the start with [`os::Stopped`] or reaches the lock.
+fn place_start(hold: UnitHold, ticket: Option<OwnTicket>) -> Result<UnitLock> {
+    let lock = match ticket {
+        Some(ticket) => ticket.lock.hand_over(hold),
+        None => hold.work(),
+    };
+    // A stop asked while the unit waited ends it here; the lock removes its file.
+    if let Some(stop) = os::stop_requested() {
+        return Err(os::Stopped(stop).into());
+    }
+    Ok(lock)
 }
 
 /// The process that waits to run `unit`, if one does.
@@ -619,6 +626,93 @@ mod tests {
             Some(os::Stop::ByRequest)
         );
         assert_eq!(waiting_holder(tmp.path(), 7).unwrap(), None);
+        assert_eq!(os::stop_requested(), None);
+    }
+
+    /// Blocks until the signal of a stop sent to this process was handled, and leaves this
+    /// thread disarmed, as one that has not looked at the stop yet.
+    fn stop_signal_wait() {
+        os::stop_arm(|| true);
+        while os::stop_requested().is_none() {
+            std::thread::yield_now();
+        }
+        os::stop_disarm();
+    }
+
+    #[test]
+    fn a_stop_asked_once_the_waiter_holds_the_unit_lock_ends_its_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = os::get();
+        let ticket = places(tmp.path(), 1, None)
+            .ticket_take(real.as_ref(), 7)
+            .unwrap();
+        let hold = held(tmp.path(), "7");
+        // What `ns unit stop 7` does once it finds the unit's lock.
+        let holder = lock::lock_holder(tmp.path(), "unit-7.lock").unwrap();
+        lock::unit_stop_ask(real.as_ref(), tmp.path(), "7", holder).unwrap();
+        stop_signal_wait();
+        let lock = place_start(hold, Some(ticket));
+        assert_eq!(
+            os::stopped_of(&lock.err().unwrap()),
+            Some(os::Stop::ByRequest)
+        );
+        // Nothing of the stop is left for the next run of the unit.
+        assert!(!tmp.path().join("unit-7.stop").exists());
+        assert!(!tmp.path().join("unit-7.lock").exists());
+        assert!(tickets_list(tmp.path()).unwrap().is_empty());
+        assert_eq!(os::stop_requested(), None);
+    }
+
+    #[test]
+    fn a_stop_asked_of_the_ticket_as_the_waiter_starts_reaches_its_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = os::get();
+        let ticket = places(tmp.path(), 1, None)
+            .ticket_take(real.as_ref(), 7)
+            .unwrap();
+        let ticket_holder = waiting_holder(tmp.path(), 7).unwrap().unwrap();
+        // A waiter waits for a while: its unit lock names a later second than its ticket.
+        let hold = loop {
+            let hold = held(tmp.path(), "7");
+            let holder = lock::lock_holder(tmp.path(), "unit-7.lock").unwrap();
+            if holder.since > ticket_holder.since {
+                break hold;
+            }
+            drop(hold);
+            std::thread::yield_now();
+        };
+        // What `ns unit stop 7` does when it found the unit only waiting, whose signal is handled
+        // after the waiter's first look at the stop.
+        lock::unit_stop_ask(real.as_ref(), tmp.path(), "7", ticket_holder).unwrap();
+        stop_signal_wait();
+        let lock = place_start(hold, Some(ticket));
+        assert_eq!(
+            os::stopped_of(&lock.err().unwrap()),
+            Some(os::Stop::ByRequest)
+        );
+        assert!(!tmp.path().join("unit-7.stop").exists());
+        assert!(!tmp.path().join("unit-7.lock").exists());
+        assert!(tickets_list(tmp.path()).unwrap().is_empty());
+        assert_eq!(os::stop_requested(), None);
+    }
+
+    #[test]
+    fn a_stop_asked_once_a_waiter_started_reaches_its_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = os::get();
+        let ticket = places(tmp.path(), 1, None)
+            .ticket_take(real.as_ref(), 7)
+            .unwrap();
+        let lock = place_start(held(tmp.path(), "7"), Some(ticket)).unwrap();
+        assert!(tickets_list(tmp.path()).unwrap().is_empty());
+        let holder = lock::lock_holder(tmp.path(), "unit-7.lock").unwrap();
+        lock::unit_stop_ask(real.as_ref(), tmp.path(), "7", holder).unwrap();
+        // The signal is handled at some instant after it is sent.
+        while os::stop_requested().is_none() {
+            std::thread::yield_now();
+        }
+        drop(lock);
+        assert!(!tmp.path().join("unit-7.stop").exists());
         assert_eq!(os::stop_requested(), None);
     }
 

@@ -53,7 +53,8 @@ pub struct UnitHold {
 /// the holder through it: a stop asked of the unit kills the child it runs, with its group, and
 /// none outlives the hold.
 pub struct UnitLock {
-    hold: UnitHold,
+    /// `None` once handed over, when the stop is left to the next hold of the unit.
+    hold: Option<UnitHold>,
     /// The stop reaches the thread that armed it, so the lock stays on that thread.
     _on_this_thread: PhantomData<*const ()>,
 }
@@ -61,23 +62,46 @@ pub struct UnitLock {
 impl UnitHold {
     /// Makes this thread the one that works on the unit and that a stop of it reaches.
     pub fn work(self) -> UnitLock {
-        let (stop, holder) = (self.stop.clone(), self.lock.holder);
+        self.arm(&[])
+    }
+
+    /// Arms the stop of this hold, which also answers a stop that names one of `earlier`: holds of
+    /// the unit this process let go of to work under this one.
+    fn arm(self, earlier: &[Holder]) -> UnitLock {
+        let stop = self.stop.clone();
+        let mut asked: Vec<Holder> = earlier.to_vec();
+        asked.push(self.lock.holder);
         // The record tells a stop asked of this hold from one left by an earlier hold.
         os::stop_arm(move || {
-            std::fs::read_to_string(&stop).is_ok_and(|text| holder_parse(&text) == Some(holder))
+            std::fs::read_to_string(&stop)
+                .is_ok_and(|text| holder_parse(&text).is_some_and(|h| asked.contains(&h)))
         });
         UnitLock {
-            hold: self,
+            hold: Some(self),
             _on_this_thread: PhantomData,
         }
+    }
+}
+
+impl UnitLock {
+    /// Lets go of the lock and works under `next`, a hold of the same unit, which reads the same
+    /// stop file. A stop asked of either, before or after, reaches the lock this returns: `ns unit
+    /// stop` may have found the unit through this lock and have yet to write the file.
+    pub fn hand_over(mut self, next: UnitHold) -> UnitLock {
+        // Disarmed first, so this lock's drop never undoes the arm of `next`.
+        os::stop_disarm();
+        let earlier = self.hold.take().map(|hold| hold.lock.holder);
+        next.arm(earlier.as_slice())
     }
 }
 
 impl Drop for UnitLock {
     // Runs before the lock is let go, so a stop that arrives after this changes nothing.
     fn drop(&mut self) {
-        os::stop_disarm();
-        let _ = std::fs::remove_file(&self.hold.stop);
+        if let Some(hold) = &self.hold {
+            os::stop_disarm();
+            let _ = std::fs::remove_file(&hold.stop);
+        }
     }
 }
 
@@ -458,6 +482,28 @@ mod tests {
         unit_stop_ask(os::get().as_ref(), tmp.path(), "9", holder).unwrap();
         assert_eq!(os::stop_requested(), None);
         drop(lock);
+    }
+
+    #[test]
+    fn a_lock_handed_over_leaves_a_stop_of_the_unit_for_its_next_hold() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = os::get();
+        let first = stoppable_take(real.as_ref(), tmp.path(), "first.lock", "1", "busy")
+            .unwrap()
+            .work();
+        let next = unit_hold_take(real.as_ref(), tmp.path(), "1").unwrap();
+        let holder = lock_holder(tmp.path(), &unit_lock_name("1")).unwrap();
+        unit_stop_ask(real.as_ref(), tmp.path(), "1", holder).unwrap();
+        let lock = first.hand_over(next);
+        assert!(!tmp.path().join("first.lock").exists());
+        assert!(tmp.path().join("unit-1.stop").exists());
+        // The signal is handled at some instant after it is sent.
+        while os::stop_requested().is_none() {
+            std::thread::yield_now();
+        }
+        drop(lock);
+        assert!(!tmp.path().join("unit-1.stop").exists());
+        assert_eq!(os::stop_requested(), None);
     }
 
     #[test]
