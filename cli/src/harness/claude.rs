@@ -12,8 +12,9 @@ use anyhow::{bail, Context, Result};
 use chrono::{Local, TimeZone};
 
 use super::{
-    Decision, Found, Harness, Hook, HookEvent, KeptModel, Link, Message, Reply, ShellCommand,
-    Start, Task, TimedOut, Unfit, Usage, UsageLimit, SESSION_ENV,
+    Background, Decision, Ending, Finish, Found, Harness, Hook, HookEvent, KeptModel, Link,
+    Message, Prompt, Reply, ShellCommand, Start, Task, TimedOut, Unfit, Usage, UsageLimit,
+    SESSION_ENV,
 };
 use crate::containment::{self, Guarded};
 use crate::os::{Os, Streamed};
@@ -730,6 +731,50 @@ impl Harness for Claude {
         .to_string()
     }
 
+    fn hook_prompt_read(&self, input: &str) -> Option<Prompt> {
+        let v: serde_json::Value = serde_json::from_str(input).ok()?;
+        Some(Prompt {
+            session: v["session_id"].as_str()?.to_string(),
+            dir: v["cwd"].as_str().map(std::path::PathBuf::from),
+            transcript: v["transcript_path"].as_str().map(std::path::PathBuf::from),
+        })
+    }
+
+    fn hook_finish_read(&self, input: &str) -> Option<Finish> {
+        let v: serde_json::Value = serde_json::from_str(input).ok()?;
+        let working = |task: &serde_json::Value| match task["type"].as_str() {
+            Some("subagent" | "workflow") => true,
+            // A command can be a server that never ends, so only the checks themselves count.
+            Some("shell" | "monitor") => task["command"]
+                .as_str()
+                .is_some_and(|command| command.contains("ns check")),
+            _ => false,
+        };
+        // An older version does not list them.
+        let tasks = v["background_tasks"].as_array();
+        Some(Finish {
+            session: v["session_id"].as_str()?.to_string(),
+            dir: v["cwd"].as_str().map(std::path::PathBuf::from),
+            background: if tasks.is_some_and(|tasks| tasks.iter().any(working)) {
+                Background::Working
+            } else {
+                Background::Nothing
+            },
+        })
+    }
+
+    fn hook_ending_write(&self, ending: &Ending) -> String {
+        match ending {
+            Ending::Hold(reason) => serde_json::json!({ "decision": "block", "reason": reason }),
+            Ending::Tell(text) => serde_json::json!({ "systemMessage": text }),
+        }
+        .to_string()
+    }
+
+    fn transcript_interrupted(&self, raw: &str) -> bool {
+        transcript::interrupted(raw)
+    }
+
     fn transcript_render(&self, raw: &str) -> String {
         transcript::render(raw)
     }
@@ -882,6 +927,8 @@ fn hook_place(event: HookEvent) -> (&'static str, Option<&'static str>) {
     match event {
         HookEvent::SessionStart => ("SessionStart", None),
         HookEvent::ShellCommand => ("PreToolUse", Some("Bash")),
+        HookEvent::Prompt => ("UserPromptSubmit", None),
+        HookEvent::Finish => ("Stop", None),
     }
 }
 

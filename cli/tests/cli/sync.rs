@@ -127,6 +127,8 @@ fn settings(repo: &Repo) -> serde_json::Value {
 
 const SESSION_START: &str = "command -v ns >/dev/null 2>&1 && ns hook run session-start || true";
 const PRE_TOOL: &str = "command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true";
+const PROMPT: &str = "command -v ns >/dev/null 2>&1 && ns hook run prompt || true";
+const FINISH: &str = "command -v ns >/dev/null 2>&1 && ns hook run finish || true";
 
 #[test]
 fn sync_installs_the_hooks_that_hold_a_supervising_session_to_the_rules() {
@@ -145,7 +147,9 @@ fn sync_installs_the_hooks_that_hold_a_supervising_session_to_the_rules() {
                 ],
                 "PreToolUse": [
                     { "matcher": "Bash", "hooks": [{ "type": "command", "command": PRE_TOOL }] }
-                ]
+                ],
+                "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": PROMPT }] }],
+                "Stop": [{ "hooks": [{ "type": "command", "command": FINISH }] }]
             }
         })
     );
@@ -174,9 +178,41 @@ fn sync_replaces_the_hooks_an_older_ns_wrote_and_leaves_the_rest() {
                 "PreToolUse": [
                     { "matcher": "Bash", "hooks": [{ "type": "command", "command": PRE_TOOL }] }
                 ],
-                "Stop": []
+                "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": PROMPT }] }],
+                "Stop": [{ "hooks": [{ "type": "command", "command": FINISH }] }]
             }
         })
+    );
+}
+
+#[test]
+fn the_hooks_that_hold_a_session_to_the_checks_are_for_the_framework_too_and_have_their_own_setting(
+) {
+    let repo = Repo::bare();
+    std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
+    let manifest = repo.path.join(".nightshift/nightshift.toml");
+    std::fs::write(&manifest, "layer = \"framework\"\n").unwrap();
+    sync_in(&repo.path);
+    assert_eq!(
+        settings(&repo),
+        serde_json::json!({
+            "hooks": {
+                "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": PROMPT }] }],
+                "Stop": [{ "hooks": [{ "type": "command", "command": FINISH }] }]
+            }
+        })
+    );
+    std::fs::write(
+        &manifest,
+        "layer = \"factory\"\n\n[check]\nbefore_finish = false\n",
+    )
+    .unwrap();
+    sync_in(&repo.path);
+    let hooks = settings(&repo)["hooks"].to_string();
+    assert!(hooks.contains(PRE_TOOL), "{hooks}");
+    assert!(
+        !hooks.contains("Stop") && !hooks.contains("UserPromptSubmit"),
+        "{hooks}"
     );
 }
 
@@ -222,7 +258,7 @@ fn with_the_hooks_turned_off_sync_removes_them_and_leaves_the_rest() {
     std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
     std::fs::write(
         repo.path.join(".nightshift/nightshift.toml"),
-        "[supervise]\nhooks = false\n",
+        "[supervise]\nhooks = false\n\n[check]\nbefore_finish = false\n",
     )
     .unwrap();
     let mut with_mine = settings(&repo);
@@ -736,8 +772,9 @@ fn sync_in_a_repository_with_only_the_framework_writes_nothing_of_the_factory() 
     manifest_write(&repo, "layer = \"framework\"\n");
     let report = sync_in(&repo.path);
     assert_eq!(report["synced"][0]["written"], 17);
-    assert_eq!(report["hooks"][0]["written"], false);
-    assert!(!repo.path.join(".claude/settings.json").exists());
+    let hooks = settings(&repo)["hooks"].to_string();
+    assert!(!hooks.contains("session-start"), "{hooks}");
+    assert!(!hooks.contains("pre-tool"), "{hooks}");
     let text = manifest(&repo);
     let tables: Vec<&str> = text.lines().filter(|l| l.starts_with('[')).collect();
     assert_eq!(tables, ["[conventions]", "[check]"], "{text}");

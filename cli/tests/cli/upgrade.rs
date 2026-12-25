@@ -178,6 +178,34 @@ fn upgrade_to_a_version_before_noun_verb_spells_the_hooks_the_old_way() {
 }
 
 #[test]
+fn upgrade_to_a_version_before_noun_verb_drops_the_hooks_it_does_not_have() {
+    let finish = |settings: &str| {
+        let mut settings: serde_json::Value = serde_json::from_str(settings).unwrap();
+        for (event, name) in [("UserPromptSubmit", "prompt"), ("Stop", "finish")] {
+            let command = format!("command -v ns >/dev/null 2>&1 && ns hook run {name} || true");
+            settings["hooks"][event] =
+                serde_json::json!([{ "hooks": [{ "type": "command", "command": command }] }]);
+        }
+        settings.to_string()
+    };
+    let factory = Repo::bare();
+    settings_write(&factory, &finish(SETTINGS_NEW));
+    upgrade(&factory, &["0.10.0"]);
+    assert_eq!(
+        hook_commands(&factory),
+        [
+            "command -v ns >/dev/null 2>&1 && ns hook pre-tool || true",
+            "command -v ns >/dev/null 2>&1 && ns hook session-start || true",
+            "command -v ns >/dev/null 2>&1 && ns sync >/dev/null || true",
+        ]
+    );
+    let framework = Repo::bare();
+    settings_write(&framework, &finish(r#"{"hooks":{}}"#));
+    upgrade(&framework, &["0.10.0"]);
+    assert_eq!(hook_commands(&framework), Vec::<String>::new());
+}
+
+#[test]
 fn upgrade_to_another_version_after_noun_verb_spells_the_hooks_the_new_way() {
     let repo = Repo::bare();
     settings_write(&repo, SETTINGS_OLD);

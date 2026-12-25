@@ -18,6 +18,7 @@ mod enforcement;
 mod escapes;
 mod filing;
 mod filter;
+mod finish;
 mod forge;
 mod grades;
 mod harness;

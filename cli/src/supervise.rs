@@ -11,14 +11,14 @@ use serde_json::{json, Value};
 use crate::approvals::{approval_in_force, Approval, Approvals};
 use crate::forge::{ChangeRequestName, ChangeRequestVerb, Forge};
 use crate::harness::{self, Decision, Hook, HookEvent, Kind};
-use crate::layer::{self, Layer};
-use crate::manifest::{self, SuperviseHooks};
+use crate::layer::{self, Layer, Recorded};
+use crate::manifest::{self, CheckBeforeFinish, SuperviseHooks};
 use crate::os::Os;
 use crate::runlog::RunLog;
 use crate::vcs::Vcs;
-use crate::{labels, workspace};
+use crate::{finish, labels, workspace};
 
-/// What every command of these hooks contains, and no other hook's does: how `ns` tells its own
+/// What every command of these hooks and those of `finish` contains, and no other hook's does: how `ns` tells its own
 /// apart from the rest of the settings when it replaces them.
 pub const OWNED: &str = "ns hook ";
 
@@ -46,17 +46,43 @@ const HOOKS_OLD: [Hook; 2] = [
     },
 ];
 
-/// The hooks the repository at `root` wants: all of them, or none when it turned them off or does
-/// not have the factory.
-pub fn hooks_wanted(root: &Path) -> Result<&'static [Hook]> {
-    match layer::read(root)?.layer() {
-        Layer::Framework => return Ok(&[]),
-        Layer::Factory => {}
+/// The hooks with [`OWNED`] in their command that the repository at `root` wants: [`HOOKS`], when it
+/// has the factory and did not turn them off, and those of `finish`, unless it turned those off. One
+/// that was never set up wants none.
+pub fn hooks_wanted(root: &Path) -> Result<Vec<Hook>> {
+    let supervised = match layer::read(root)? {
+        Recorded::NotSetUp => return Ok(Vec::new()),
+        Recorded::Named(Layer::Framework) => SuperviseHooks::Off,
+        Recorded::Unnamed | Recorded::Named(Layer::Factory) => {
+            manifest::supervise_hooks_read(root)?
+        }
+    };
+    let mut wanted = Vec::new();
+    match supervised {
+        SuperviseHooks::On => wanted.extend(HOOKS),
+        SuperviseHooks::Off => {}
     }
-    Ok(match manifest::supervise_hooks_read(root)? {
-        SuperviseHooks::On => &HOOKS,
-        SuperviseHooks::Off => &[],
-    })
+    match manifest::check_before_finish_read(root)? {
+        CheckBeforeFinish::On => wanted.extend(finish::HOOKS),
+        CheckBeforeFinish::Off => {}
+    }
+    Ok(wanted)
+}
+
+/// What `hooks`, of [`hooks_wanted`], are for, as the end of "the hooks that".
+pub fn hooks_describe(hooks: &[Hook]) -> String {
+    [
+        (&HOOKS, "hold a session supervising ns to ns-supervise"),
+        (
+            &finish::HOOKS,
+            "tell a session to run the checks before it finishes",
+        ),
+    ]
+    .into_iter()
+    .filter(|(these, _)| these.iter().all(|h| hooks.contains(h)))
+    .map(|(_, what)| what)
+    .collect::<Vec<_>>()
+    .join(" or ")
 }
 
 /// Whether installing the hooks wrote the settings of one harness.
@@ -74,7 +100,7 @@ pub fn install(root: &Path, kinds: &[Kind]) -> Result<Vec<Installed>> {
         .map(|kind| {
             Ok(Installed {
                 harness: *kind,
-                written: harness::of(*kind).hooks_set(root, hooks, OWNED)?,
+                written: harness::of(*kind).hooks_set(root, &hooks, OWNED)?,
             })
         })
         .collect()
@@ -82,17 +108,25 @@ pub fn install(root: &Path, kinds: &[Kind]) -> Result<Vec<Installed>> {
 
 /// Rewrites the hooks of each of `kinds` at `root`, when they are this `ns`'s or an earlier one's
 /// exactly, to the spelling the `ns` of `version` runs. Settings that hold other hooks, or none,
-/// are left as they are, so a version that has no hooks is given none.
+/// are left as they are, so a version that has no hooks is given none. Those of `finish` go when the
+/// version is an old one, which has none.
 pub fn respell(root: &Path, kinds: &[Kind], version: &str) -> Result<()> {
-    let (from, to) = if crate::dispatch::spelled_old(version) {
-        (&HOOKS, &HOOKS_OLD)
+    let respelled: &[(Vec<Hook>, &[Hook])] = if crate::dispatch::spelled_old(version) {
+        &[
+            (HOOKS.to_vec(), &HOOKS_OLD),
+            ([HOOKS, finish::HOOKS].concat(), &HOOKS_OLD),
+            (finish::HOOKS.to_vec(), &[]),
+        ]
     } else {
-        (&HOOKS_OLD, &HOOKS)
+        &[(HOOKS_OLD.to_vec(), &HOOKS)]
     };
     for kind in kinds {
         let harness = harness::of(*kind);
-        if harness.hooks_current(root, from, OWNED)? {
-            harness.hooks_set(root, to, OWNED)?;
+        for (from, to) in respelled {
+            if harness.hooks_current(root, from, OWNED)? {
+                harness.hooks_set(root, to, OWNED)?;
+                break;
+            }
         }
     }
     Ok(())
@@ -420,6 +454,12 @@ mod tests {
             unreachable!()
         }
         fn files_publish(&self, _: &Path, _: &str, _: &[&Path], _: &str) -> Result<String> {
+            unreachable!()
+        }
+        fn workspace_uncommitted_list(&self, _: &Path) -> Result<Vec<PathBuf>> {
+            unreachable!()
+        }
+        fn workspace_writes_list(&self, _: &Path, _: i64) -> Result<Vec<crate::vcs::Written>> {
             unreachable!()
         }
         fn workspace_save(&self, _: &Path) -> Result<String> {

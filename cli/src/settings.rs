@@ -105,6 +105,7 @@ pub const SETTINGS: &[Setting] = &[
     unset("conventions", "closes_issue", "true", "nobody has answered, and `ns init` asks", "Whether each change closes an issue: true or false."),
     unset("conventions", "one_commit", "true", "nobody has answered, and `ns init` asks", "Whether a change request holds exactly one commit: true or false."),
     unset("check", "tools", "[\"cargo\"]", "no tool is checked", "Commands the checks need, which `ns doctor` runs with `--version`: a list of command names."),
+    set("check", "before_finish", "true", "Whether a session a person drives that changed files is told to run the checks before it finishes, by hooks `ns init` and `ns repository sync` install: true or false."),
     set("check", "tools_timeout_seconds", "30", "Seconds `ns doctor` waits for each tool's `--version`: a whole number above 0."),
     unset("ui", "paths", "[\"web/**\"]", "no file is UI, and verify takes no screenshots", "Globs of the files of the repository's web UI, whose change verify shows in screenshots: a list of globs."),
     unset("ui", "start", "\"npm start\"", "the browser tests start the app", "The command that starts the app for verify to look at: a command line, set with `url`."),

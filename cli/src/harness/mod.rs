@@ -212,6 +212,21 @@ pub trait Harness {
     /// What a hook prints for the harness to act on `decision`.
     fn hook_decision_write(&self, decision: &Decision) -> String;
 
+    /// What the harness gives a hook on stdin as a prompt comes in, or `None` when it names no
+    /// session.
+    fn hook_prompt_read(&self, input: &str) -> Option<Prompt>;
+
+    /// What the harness gives a hook on stdin as a session is about to finish, or `None` when it
+    /// names no session.
+    fn hook_finish_read(&self, input: &str) -> Option<Finish>;
+
+    /// What a hook prints for the harness to act on `ending`.
+    fn hook_ending_write(&self, ending: &Ending) -> String;
+
+    /// Whether a person interrupted the session in `transcript`, a part of what the harness saved of
+    /// one a person drives.
+    fn transcript_interrupted(&self, transcript: &str) -> bool;
+
     /// Runs one headless session and waits for it to finish.
     fn task_run(&self, task: &Task) -> Result<Reply>;
 
@@ -300,6 +315,10 @@ pub enum HookEvent {
     SessionStart,
     /// A session is about to run a shell command; the hook may refuse it or ask the person.
     ShellCommand,
+    /// A prompt comes in, a person's or the harness's own.
+    Prompt,
+    /// A session is about to finish; the hook may tell it to go on.
+    Finish,
 }
 
 /// A command the harness runs on `event`.
@@ -315,6 +334,43 @@ pub struct Hook {
 pub struct ShellCommand {
     pub script: String,
     pub dir: Option<PathBuf>,
+}
+
+/// A prompt a session is about to work on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prompt {
+    pub session: String,
+    /// The directory the session is in, when the harness says.
+    pub dir: Option<PathBuf>,
+    /// Where the harness saves the session, when it says.
+    pub transcript: Option<PathBuf>,
+}
+
+/// A session that is about to finish.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finish {
+    pub session: String,
+    /// The directory the session is in, when the harness says.
+    pub dir: Option<PathBuf>,
+    pub background: Background,
+}
+
+/// What a session that is about to finish left at work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Background {
+    /// Something that will wake the session and that can still change files or is the checks.
+    Working,
+    /// Nothing, or only what may never end, such as a server.
+    Nothing,
+}
+
+/// What a hook says as a session is about to finish.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ending {
+    /// The session goes on, and is shown this.
+    Hold(String),
+    /// The session finishes, and the person is shown this.
+    Tell(String),
 }
 
 /// What a hook says about a shell command, with the reason the session is shown.
@@ -847,6 +903,18 @@ mod tests {
             unreachable!()
         }
         fn hook_decision_write(&self, _: &Decision) -> String {
+            unreachable!()
+        }
+        fn hook_prompt_read(&self, _: &str) -> Option<Prompt> {
+            unreachable!()
+        }
+        fn hook_finish_read(&self, _: &str) -> Option<Finish> {
+            unreachable!()
+        }
+        fn hook_ending_write(&self, _: &Ending) -> String {
+            unreachable!()
+        }
+        fn transcript_interrupted(&self, _: &str) -> bool {
             unreachable!()
         }
         fn task_run(&self, task: &Task) -> Result<Reply> {

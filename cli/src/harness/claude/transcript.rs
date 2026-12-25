@@ -27,6 +27,23 @@ pub fn result_errored(raw: &str) -> bool {
         .is_some_and(|event| event["is_error"] == true)
 }
 
+/// Whether the saved session in `raw` holds the mark `claude` leaves where a person interrupted it,
+/// as a message of its own. No hook runs then that every version has. The text of a mark within
+/// another message, as when a session reads this file, is not one.
+pub fn interrupted(raw: &str) -> bool {
+    const MARK: &str = "[Request interrupted by user";
+    raw.lines()
+        .filter(|line| line.contains(MARK))
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .any(|event| {
+            let content = &event["message"]["content"];
+            let text = content.as_str().or_else(|| content[0]["text"].as_str());
+            event["type"] == "user"
+                && event["isSidechain"] != true
+                && text.is_some_and(|text| text.starts_with(MARK))
+        })
+}
+
 /// What the event that opens a session says of it.
 pub struct Opening {
     /// The permission mode it started in, `None` when the event does not say.

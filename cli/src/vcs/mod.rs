@@ -16,6 +16,15 @@ pub enum FileKind {
     Other,
 }
 
+/// A file of a workspace that was written or removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    /// Its path from the top of the workspace.
+    pub file: PathBuf,
+    /// When, in nanoseconds since the epoch. Of one that is gone, when its directory last changed.
+    pub at: i64,
+}
+
 pub trait Vcs {
     /// The root of the main checkout of the repository `from` is in, even when `from` is
     /// another workspace of it.
@@ -52,6 +61,17 @@ pub trait Vcs {
     /// files, untracked files that are not ignored, and their contents. Two snapshots are equal
     /// exactly when nothing changed between them.
     fn workspace_snapshot(&self, path: &Path) -> Result<String>;
+
+    /// The paths in the workspace at `path` of the files that differ from its commit, gone and
+    /// untracked ones too.
+    fn workspace_uncommitted_list(&self, path: &Path) -> Result<Vec<PathBuf>>;
+
+    /// The files of the workspace at `path` that were written since `since`, in nanoseconds since
+    /// the epoch, and those that are gone, whenever that was. Only those count that differ from the
+    /// workspace's commit or that a commit made here since then changed: not what was fetched, or
+    /// what moving to another commit wrote. A commit the workspace has moved away from since does
+    /// not count either. It reads no file that git knows is unchanged and no untracked one.
+    fn workspace_writes_list(&self, path: &Path, since: i64) -> Result<Vec<Written>>;
 
     /// Saves the workspace at `path` as it is: its commit, and the contents of its tracked files
     /// and of its untracked files that are not ignored. [`Vcs::workspace_restore`] puts it back.

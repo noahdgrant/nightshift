@@ -12,7 +12,7 @@ use crate::forge::codeowners;
 use crate::harness::Link;
 use crate::layer::{self, Layer, Recorded};
 use crate::{
-    conventions, deploy_page, enforcement, forge, harness, instructions, labels, manifest,
+    conventions, deploy_page, enforcement, finish, forge, harness, instructions, labels, manifest,
     settings, status, supervise, sync, vcs,
 };
 
@@ -111,6 +111,11 @@ pub struct Args {
     factory: bool,
     #[command(flatten)]
     conventions: conventions::Flags,
+    /// Whether a session you drive that changed files is told to run the checks before it finishes,
+    /// by hooks in the harness's settings. Without it a terminal is asked, and the answer is yes
+    /// when nobody gives one.
+    #[arg(long, value_name = "ANSWER")]
+    check_before_finish: Option<conventions::Choice>,
     /// Whether the project deploys or publishes anything. `yes` writes `docs/agents/deploy.md`, a
     /// page to fill in, and links it from `AGENTS.md`; a page that is there is left alone.
     #[arg(long, value_name = "ANSWER")]
@@ -199,7 +204,8 @@ fn labels_failed(recorded: Recorded) -> &'static str {
 ///
 /// The framework pins the repository to this `ns` in `.nightshift/nightshift.toml`, which also
 /// records the layer, the harnesses and every setting the layer reads with its default. It writes
-/// the skills and the hook that keeps them current, `.nightshift/check` (given by `--check`, or
+/// the skills and the hook that keeps them current, the hooks that tell a session to run the checks
+/// before it finishes (unless `[check] before_finish` turns that off), `.nightshift/check` (given by `--check`, or
 /// else proposed from what the repository holds and confirmed by the user), `AGENTS.md` and
 /// `CLAUDE.md` when the repository has neither, the conventions it asks for (see `conventions`),
 /// the coding standards, `REVIEW.md` and the pages of `docs/agents/`, the one about deploys only for
@@ -226,6 +232,8 @@ pub fn run(args: Args) -> Result<()> {
     };
     let answers = conventions::settle(&root, layer, remote, &args.conventions, &mut line_ask)?;
     let deploy_page = deploy_page::settle(&root, answers.first, args.deploys, &mut line_ask)?;
+    let (before_finish, before_finish_source) =
+        finish::settle(&root, args.check_before_finish, &mut line_ask)?;
     // Before the layer is saved: a forge that refuses leaves the repository with the layer it had,
     // so plain `ns init` still works.
     let ensured = match layer {
@@ -243,6 +251,7 @@ pub fn run(args: Args) -> Result<()> {
     manifest::pin_write(&root, &pin)?;
     layer::write(&root, layer)?;
     settings::file_complete(&root, layer)?;
+    finish::write(&root, before_finish)?;
     let synced = sync::run(&root, &pin.harness)?;
     let instruction_files = instructions::files_write(&root)?;
     answers.write(&root, !instruction_files.is_empty())?;
@@ -319,6 +328,10 @@ pub fn run(args: Args) -> Result<()> {
             "instruction_files": instruction_files,
             "instructions_linked": instructions_linked,
             "conventions": conventions,
+            "check_before_finish": {
+                "chosen": before_finish == conventions::Choice::Yes,
+                "source": before_finish_source.name(),
+            },
             "deploy_page": deploy_page.name(),
             "checks_required": offer.name(),
             "labels_created": ensured.created,
