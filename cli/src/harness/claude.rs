@@ -89,6 +89,8 @@ pub struct Claude {
     /// Where Claude Code saves the sessions a person or a supervisor runs, one `.jsonl` each;
     /// `None` when it cannot be told.
     projects: Option<PathBuf>,
+    /// The directories whose files a session may not read.
+    hidden: Vec<PathBuf>,
 }
 
 impl Claude {
@@ -106,7 +108,14 @@ impl Claude {
                 .map(PathBuf::from)
                 .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".claude")))
                 .map(|config| config.join("projects")),
+            hidden: Vec::new(),
         }
+    }
+
+    /// The same harness, whose sessions may not read the files under `hidden`.
+    pub fn hiding(mut self, hidden: Vec<PathBuf>) -> Claude {
+        self.hidden = hidden;
+        self
     }
 
     /// The same harness, looking for saved sessions in `projects`.
@@ -157,6 +166,16 @@ impl Claude {
         }
         if let Some(model) = &task.model {
             cmd.arg("--model").arg(model);
+        }
+        if !self.hidden.is_empty() {
+            // A deny rule holds in every permission mode; `//` starts an absolute path.
+            let deny: Vec<_> = self
+                .hidden
+                .iter()
+                .map(|dir| format!("Read(/{}/**)", dir.display()))
+                .collect();
+            let settings = serde_json::json!({ "permissions": { "deny": deny } });
+            cmd.arg("--settings").arg(settings.to_string());
         }
         cmd.current_dir(&task.dir)
             .stdin(Stdio::piped())
@@ -681,6 +700,28 @@ mod tests {
             .unwrap();
         assert!(!reply.success);
         assert_eq!(reply.text, "Prompt is too long");
+    }
+
+    #[test]
+    fn a_hidden_directory_is_denied_to_the_sessions_tools_and_nothing_is_by_default() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("claude");
+        crate::testutil::program_write(&path, "#!/bin/sh\ncat >/dev/null\nprintf '%s ' \"$@\"\n");
+        let args = |hidden: Vec<PathBuf>| {
+            Claude::with_program(&path, crate::os::get())
+                .hiding(hidden)
+                .task_run(&task(tmp.path(), true))
+                .unwrap()
+                .text
+        };
+        let denied = args(vec!["/r/evals".into(), "/m/evals".into()]);
+        assert!(
+            denied.contains(
+                r#"--settings {"permissions":{"deny":["Read(//r/evals/**)","Read(//m/evals/**)"]}}"#
+            ),
+            "{denied}"
+        );
+        assert!(!args(Vec::new()).contains("--settings"));
     }
 
     #[test]

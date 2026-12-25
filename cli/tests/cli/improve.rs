@@ -273,6 +273,28 @@ fn a_repository_with_its_own_skills_may_have_them_changed() {
 }
 
 #[test]
+fn a_unit_that_names_one_of_the_repositorys_skills_carries_the_rule_for_a_skill() {
+    const RULE: &str = "bring a case that fails on the old text and passes on the new";
+    for (own, brief, carries) in [
+        (true, "## Goal\n\nChange skills/ns-build/SKILL.md.", true),
+        (true, "## Goal\n\nA lint.", false),
+        (false, "## Goal\n\nns-build is long.", false),
+    ] {
+        let repo = Repo::new();
+        three_fail(&repo);
+        if own {
+            std::fs::create_dir_all(repo.path.join("skills/ns-build")).unwrap();
+        }
+        let reply = proposal("fix: a", "a", "prose", brief);
+        fakes(&repo, &reply, OTHER_UNIT, 0, false);
+        improve(&repo, &[]).success();
+        let log = gh_log(&repo);
+        assert!(log.contains("issue create"), "{log}");
+        assert_eq!(log.contains(RULE), carries, "{log}");
+    }
+}
+
+#[test]
 fn a_forge_error_on_the_second_unit_keeps_the_first_units_line() {
     let repo = Repo::new();
     three_fail(&repo);

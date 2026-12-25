@@ -1,13 +1,13 @@
 mod replay;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use clap::{Args as ClapArgs, ValueEnum};
 use serde_json::{json, Value};
 
-use crate::harness::{Harness, Sessions, Task};
+use crate::harness::{usage_limit_of, Harness, Sessions, Task};
 use crate::manifest::Place;
 use crate::runlog::{self, RunLog};
 use crate::skill;
@@ -15,6 +15,7 @@ use crate::states::review::{self, Focus};
 use crate::states::review_page;
 use crate::states::standards;
 use crate::states::verdict::{self, Verdict};
+use crate::vcs::Vcs;
 use crate::{harness, manifest, vcs};
 
 pub use replay::{AddReplayArgs, ReplayArgs};
@@ -26,6 +27,24 @@ enum Skill {
     Review,
     /// The verify skill, on the cases in evals/verify.
     Verify,
+}
+
+impl Skill {
+    /// The word a person types for it, which its cases' directory and the report carry too.
+    fn word(self) -> &'static str {
+        match self {
+            Skill::Review => "review",
+            Skill::Verify => "verify",
+        }
+    }
+
+    /// The skill's own name.
+    fn name(self) -> &'static str {
+        match self {
+            Skill::Review => skill::REVIEW,
+            Skill::Verify => skill::VERIFY,
+        }
+    }
 }
 
 #[derive(ClapArgs)]
@@ -65,7 +84,7 @@ pub struct RunArgs {
     /// Run only this case.
     #[arg(long)]
     case: Option<String>,
-    /// How long one run may take before it is killed and counts as a miss.
+    /// How long one run may take before it is killed and counts under `errors`.
     #[arg(long, default_value_t = 1800)]
     harness_timeout_seconds: u64,
     /// The model to run the cases with, instead of the one `[model]` in
@@ -73,6 +92,11 @@ pub struct RunArgs {
     /// its `verify` key for `ns eval run verify`. Run again with another to compare models.
     #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
     model: Option<String>,
+    /// Run each case also with the skill as it was at this commit, and print the counts of both.
+    /// Both texts are read from the repository's `skills/`, so the other one is the file as it is
+    /// now, committed or not.
+    #[arg(long, value_name = "COMMIT", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    against: Option<String>,
 }
 
 /// A fixture: what the review is given, and the verdict it should reach.
@@ -85,6 +109,16 @@ struct Case {
     expect: Verdict,
 }
 
+impl Expected for Case {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn expect(&self) -> &Verdict {
+        &self.expect
+    }
+}
+
 pub fn replay_run(args: ReplayArgs) -> Result<()> {
     replay::run(args)
 }
@@ -94,61 +128,312 @@ pub fn replay_add(args: AddReplayArgs) -> Result<()> {
 }
 
 pub fn run(args: RunArgs) -> Result<()> {
-    if let Skill::Verify = args.skill {
-        return verify_run(args);
-    }
-    let root = vcs::get().workspace_find(&std::env::current_dir()?)?;
-    let cases = cases_load(&root.join("evals/review"), args.case.as_deref())?;
-    let page = std::fs::read_to_string(root.join(review_page::PATH)).ok();
-    let skill = format!(
-        "{}\n\n{}",
-        skill::load(skill::REVIEW)?,
-        review_page::section(page.as_deref())
-    );
-    let skill = standards::instructions(&skill, &standards::read(&root));
-    let focuses = review::focuses(manifest::review_sessions_read(&root)?);
-    let model = manifest::model_read(&root, Place::Review, args.model.as_deref())?;
-    let harness = harness::get();
-    let report = review_measure(
-        harness.as_ref(),
-        &root,
-        &skill,
-        focuses,
-        &cases,
-        args.runs,
-        &Sessions {
-            timeout: Duration::from_secs(args.harness_timeout_seconds),
-            model: model.as_deref(),
-        },
-    );
-    println!("{}", report);
+    let vcs = vcs::get();
+    let root = vcs.workspace_find(&std::env::current_dir()?)?;
+    let dir = root.join(EVALS).join(args.skill.word());
+    let only = args.case.as_deref();
+    let place = match args.skill {
+        Skill::Review => Place::Review,
+        Skill::Verify => Place::Verify,
+    };
+    let model = manifest::model_read(&root, place, args.model.as_deref())?;
+    // A session could read a case's expected verdict in the repository `ns` runs from.
+    let harness = harness::hiding(vec![root.join(EVALS), vcs.root_find(&root)?.join(EVALS)]);
+    let limits = Sessions {
+        timeout: Duration::from_secs(args.harness_timeout_seconds),
+        model: model.as_deref(),
+    };
+    let report = match args.skill {
+        Skill::Review => {
+            let cases = cases_load(&dir, only)?;
+            let focuses = review::focuses(manifest::review_sessions_read(&root)?);
+            let standards = standards::read(&root);
+            let page = std::fs::read_to_string(root.join(review_page::PATH)).ok();
+            let page = review_page::section(page.as_deref());
+            let versions = Versions::read(&*vcs, &root, args.skill, args.against.as_deref())?;
+            let copy = repository_copy(&*vcs, &root, args.skill)?;
+            let run = |skill: &str, case: &Case| {
+                let skill = standards::instructions(&format!("{skill}\n\n{page}"), &standards);
+                review_run(&*harness, copy.path(), &skill, focuses, case, &limits)
+            };
+            measure(args.skill, &versions, &cases, args.runs, &run)
+        }
+        Skill::Verify => {
+            let cases = verify_cases_load(&dir, only)?;
+            let versions = Versions::read(&*vcs, &root, args.skill, args.against.as_deref())?;
+            let run = |skill: &str, case: &VerifyCase| verify_run(&*harness, skill, case, &limits);
+            measure(args.skill, &versions, &cases, args.runs, &run)
+        }
+    };
+    println!("{report}");
     if report["ok"] != true {
         std::process::exit(1);
     }
     Ok(())
 }
 
-fn verify_run(args: RunArgs) -> Result<()> {
-    let root = vcs::get().workspace_find(&std::env::current_dir()?)?;
-    let cases = verify_cases_load(&root.join("evals/verify"), args.case.as_deref())?;
-    let skill = skill::load(skill::VERIFY)?;
-    let model = manifest::model_read(&root, Place::Verify, args.model.as_deref())?;
-    let harness = harness::get();
-    let report = verify_measure(
-        harness.as_ref(),
-        &skill,
-        &cases,
-        args.runs,
-        &Sessions {
-            timeout: Duration::from_secs(args.harness_timeout_seconds),
-            model: model.as_deref(),
-        },
-    );
-    println!("{}", report);
-    if report["ok"] != true {
-        std::process::exit(1);
+/// Where a repository keeps its cases, each with the verdict it should reach.
+const EVALS: &str = "evals";
+
+/// The texts of the skill the cases run with.
+enum Versions {
+    /// The one this `ns` carries, as its states use it.
+    Now(String),
+    /// The one at `commit`, and the file in the workspace.
+    Against {
+        commit: String,
+        before: String,
+        now: String,
+    },
+}
+
+impl Versions {
+    /// An error when `against` names no commit, when either text is missing, and when they are the
+    /// same, since the runs would then cost subscription time and show nothing.
+    fn read(vcs: &dyn Vcs, root: &Path, skill: Skill, against: Option<&str>) -> Result<Versions> {
+        let Some(rev) = against else {
+            return Ok(Versions::Now(skill::load(skill.name())?));
+        };
+        let commit = vcs.commit_find(root, rev)?;
+        let file = format!("skills/{}/SKILL.md", skill.name());
+        let before = vcs
+            .workspace_file_read(root, &commit, &file)?
+            .with_context(|| format!("the commit {rev} has no {file}"))?;
+        let now = std::fs::read_to_string(root.join(&file))
+            .with_context(|| format!("cannot read {}", root.join(&file).display()))?;
+        let (before, now) = (skill::body(&before), skill::body(&now));
+        if before == now {
+            bail!("{file} says the same now as at {rev}, so there is nothing to compare");
+        }
+        Ok(Versions::Against {
+            commit,
+            before: before.to_string(),
+            now: now.to_string(),
+        })
     }
-    Ok(())
+}
+
+/// A case of either skill, as far as scoring it goes.
+trait Expected {
+    fn name(&self) -> &str;
+    fn expect(&self) -> &Verdict;
+}
+
+/// What one run of a case came to.
+struct CaseRun {
+    /// `None` when a session went wrong and so the run gave no verdict.
+    verdict: Option<Verdict>,
+}
+
+/// What the runs of a case with one version of the skill came to.
+#[derive(Default)]
+struct Score {
+    runs: Vec<CaseRun>,
+    /// The runs that gave the expected verdict.
+    matches: usize,
+    /// The runs that gave another verdict.
+    wrong: usize,
+    /// The runs that went wrong themselves, which says nothing about the skill.
+    errors: usize,
+}
+
+impl Score {
+    fn add(&mut self, expect: &Verdict, run: CaseRun) {
+        match &run.verdict {
+            None | Some(Verdict::Error) => self.errors += 1,
+            Some(verdict) if verdict == expect => self.matches += 1,
+            Some(Verdict::Pass | Verdict::Fail | Verdict::Inconclusive) => self.wrong += 1,
+        }
+        self.runs.push(run);
+    }
+
+    fn report(&self) -> Value {
+        let verdicts: Vec<_> = self
+            .runs
+            .iter()
+            .map(|run| run.verdict.as_ref().map(Verdict::word))
+            .collect();
+        json!({
+            "verdicts": verdicts,
+            "matches": self.matches,
+            "wrong": self.wrong,
+            "errors": self.errors,
+        })
+    }
+}
+
+/// How a case did with the skill as it is now, next to the version before.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Better,
+    Same,
+    Worse,
+    Unclear(Doubt),
+}
+
+/// Why a case's counts do not show how it did.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Doubt {
+    /// Some run gave no verdict or was not made.
+    Incomplete,
+    /// The counts are one run apart, which a skill that did not change often gives by chance.
+    OneRunApart,
+}
+
+impl Change {
+    /// `runs` is how many runs each side was to make.
+    fn of(before: &Score, now: &Score, runs: u32) -> Change {
+        let whole = |score: &Score| score.errors == 0 && score.runs.len() == runs as usize;
+        if !whole(before) || !whole(now) {
+            return Change::Unclear(Doubt::Incomplete);
+        }
+        if now.matches.abs_diff(before.matches) == 1 {
+            return Change::Unclear(Doubt::OneRunApart);
+        }
+        match now.matches.cmp(&before.matches) {
+            std::cmp::Ordering::Greater => Change::Better,
+            std::cmp::Ordering::Equal => Change::Same,
+            std::cmp::Ordering::Less => Change::Worse,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Change::Better => "better",
+            Change::Same => "same",
+            Change::Worse => "worse",
+            Change::Unclear(_) => "unclear",
+        }
+    }
+}
+
+/// Runs every case `runs` times with each version of the skill, and reports the counts. `run` makes
+/// one run with the skill's text it is given; its error is a usage limit, which ends the runs.
+fn measure<C: Expected>(
+    skill: Skill,
+    versions: &Versions,
+    cases: &[C],
+    runs: u32,
+    run: &dyn Fn(&str, &C) -> Result<CaseRun>,
+) -> Value {
+    let mut ok = true;
+    let mut stopped: Option<String> = None;
+    let mut reports = Vec::new();
+    for case in cases {
+        if stopped.is_some() {
+            break;
+        }
+        let mut score = |text: &str| {
+            let mut score = Score::default();
+            for _ in 0..runs {
+                if stopped.is_some() {
+                    break;
+                }
+                match run(text, case) {
+                    Ok(done) => score.add(case.expect(), done),
+                    Err(e) => stopped = Some(format!("{e:#}")),
+                }
+            }
+            score
+        };
+        let mut report = json!({ "case": case.name(), "expected": case.expect().word() });
+        match versions {
+            Versions::Now(text) => {
+                let now = score(text);
+                ok &= now.matches == runs as usize;
+                for (key, value) in now.report().as_object().into_iter().flatten() {
+                    report[key] = value.clone();
+                }
+            }
+            Versions::Against {
+                commit,
+                before,
+                now,
+            } => {
+                let (before, now) = (score(before), score(now));
+                let change = Change::of(&before, &now, runs);
+                ok &= matches!(change, Change::Better | Change::Same);
+                let why = match change {
+                    Change::Better | Change::Same | Change::Worse => None,
+                    Change::Unclear(Doubt::Incomplete) => {
+                        Some("a run went wrong or was not made".to_string())
+                    }
+                    Change::Unclear(Doubt::OneRunApart) => Some(format!(
+                        "one run apart can be chance; repeat it with `--case {}` and more `--runs` than {runs}",
+                        case.name()
+                    )),
+                };
+                eprintln!(
+                    "ns: {}: {} of {} right at {commit:.7}, {} of {} now: {}{}",
+                    case.name(),
+                    before.matches,
+                    before.runs.len(),
+                    now.matches,
+                    now.runs.len(),
+                    change.word(),
+                    why.as_ref()
+                        .map_or(String::new(), |why| format!(" ({why})"))
+                );
+                report["against"] = before.report();
+                report["now"] = now.report();
+                report["change"] = change.word().into();
+                if let Some(why) = why {
+                    report["why"] = why.into();
+                }
+            }
+        }
+        reports.push(report);
+    }
+    let mut report = json!({
+        "skill": skill.word(),
+        "runs": runs,
+        "ok": ok && stopped.is_none(),
+        "cases": reports,
+    });
+    if let Versions::Against { commit, .. } = versions {
+        report["against"] = commit.as_str().into();
+    }
+    if let Some(reason) = stopped {
+        eprintln!("ns: the eval stopped: {reason}");
+        report["stopped"] = "usage_limit".into();
+        report["reason"] = reason.into();
+    }
+    report
+}
+
+/// Copies the files git tracks in the workspace at `root`, as they are now, into a new temporary
+/// repository with one commit, without the cases: neither its files nor its history hold an answer.
+/// The file of `skill` is left out too, so a session has only the version in its prompt.
+fn repository_copy(vcs: &dyn Vcs, root: &Path, skill: Skill) -> Result<tempfile::TempDir> {
+    let tmp = tempfile::tempdir().context("cannot create a temporary directory")?;
+    let evals = root.join(EVALS);
+    let hidden = std::fs::canonicalize(&evals).unwrap_or(evals);
+    let skill_file = Path::new(skill.name()).join("SKILL.md");
+    for file in vcs.workspace_files_list(root)? {
+        // A tracked file may be deleted, and a link may lead to a directory or to a case.
+        let Ok(from) = std::fs::canonicalize(root.join(&file)) else {
+            continue;
+        };
+        if !from.is_file() || from.starts_with(&hidden) || from.ends_with(&skill_file) {
+            continue;
+        }
+        let to = tmp.path().join(&file);
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        file_copy(&from, &to).with_context(|| format!("cannot copy {file}"))?;
+    }
+    vcs.workspace_init(tmp.path())
+        .context("cannot make a repository of the copy")?;
+    Ok(tmp)
+}
+
+/// Copies one file with its mode, so a script stays executable.
+fn file_copy(from: &Path, to: &Path) -> std::io::Result<u64> {
+    // Only the `ns` process runs this, never a test thread, so no other test's child can inherit
+    // the open file.
+    #[allow(clippy::disallowed_methods)]
+    std::fs::copy(from, to)
 }
 
 /// Lists the merged units that have a signal worth a review case, from the run log, the grades
@@ -336,8 +621,18 @@ struct VerifyCase {
     title: String,
     body: String,
     build: String,
-    repo: std::path::PathBuf,
+    repo: PathBuf,
     expect: Verdict,
+}
+
+impl Expected for VerifyCase {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn expect(&self) -> &Verdict {
+        &self.expect
+    }
 }
 
 fn verify_cases_load(dir: &Path, only: Option<&str>) -> Result<Vec<VerifyCase>> {
@@ -364,21 +659,6 @@ fn case_names_list(dir: &Path, only: Option<&str>) -> Result<Vec<String>> {
         names.retain(|n| n == only);
     }
     Ok(names)
-}
-
-/// The report entry for one case, and whether every run reached the expected verdict.
-fn case_report(case: &str, expect: &Verdict, verdicts: &[Option<Verdict>]) -> (Value, bool) {
-    let matches = verdicts
-        .iter()
-        .filter(|v| v.as_ref() == Some(expect))
-        .count();
-    let report = json!({
-        "case": case,
-        "expected": expect.word(),
-        "verdicts": verdicts.iter().map(|v| v.as_ref().map(Verdict::word)).collect::<Vec<_>>(),
-        "matches": matches,
-    });
-    (report, matches == verdicts.len())
 }
 
 fn verify_case_load(dir: &Path, name: &str) -> Result<VerifyCase> {
@@ -413,10 +693,7 @@ fn tree_copy(from: &Path, to: &Path) -> Result<()> {
         if entry.file_type()?.is_dir() {
             tree_copy(&entry.path(), &target)?;
         } else {
-            // `fs::copy` keeps the mode, so a script in the fixture stays executable. Only the `ns`
-            // process runs this, never a test thread, so no other test's child can inherit it.
-            #[allow(clippy::disallowed_methods)]
-            std::fs::copy(entry.path(), &target)?;
+            file_copy(&entry.path(), &target)?;
         }
     }
     Ok(())
@@ -434,119 +711,114 @@ fn verify_workspace(case: &VerifyCase) -> Result<tempfile::TempDir> {
     Ok(tmp)
 }
 
-fn verify_measure(
+/// Runs one session of the case `name` in `dir` and reads its verdict: `None`, with the reason on
+/// stderr, when the session went wrong. The error is a usage limit.
+fn session_verdict(
     harness: &dyn Harness,
-    skill: &str,
-    cases: &[VerifyCase],
-    runs: u32,
+    name: &str,
+    dir: &Path,
+    prompt: &str,
+    access: Access,
     limits: &Sessions,
-) -> Value {
-    let mut ok = true;
-    let mut reports = Vec::new();
-    for case in cases {
-        let prompt =
-            crate::states::verify::prompt(skill, &case.title, &case.body, &case.build, None);
-        let mut verdicts = Vec::new();
-        for _ in 0..runs {
-            let verdict = match verify_workspace(case) {
-                Err(e) => {
-                    eprintln!("ns: a run of {} failed: {e:#}", case.name);
-                    None
-                }
-                Ok(tmp) => {
-                    let reply = harness.task_run(&Task {
-                        dir: tmp.path().to_path_buf(),
-                        prompt: prompt.clone(),
-                        write: true,
-                        model: limits.model.map(str::to_string),
-                        timeout: limits.timeout,
-                        resume: None,
-                        needs: crate::harness::Needs::Anything,
-                        keeps_workspace: false,
-                        env: Default::default(),
-                        events: None,
-                    });
-                    // `tmp` is deleted here, whatever the reply was.
-                    match reply {
-                        Ok(reply) if reply.success => verdict::parse(&reply.text),
-                        Ok(_) => None,
-                        Err(e) => {
-                            eprintln!("ns: a run of {} failed: {e:#}", case.name);
-                            None
-                        }
-                    }
-                }
-            };
-            verdicts.push(verdict);
-        }
-        let (report, matched) = case_report(&case.name, &case.expect, &verdicts);
-        ok &= matched;
-        reports.push(report);
-    }
-    json!({ "skill": "verify", "runs": runs, "ok": ok, "cases": reports })
+) -> Result<Option<Verdict>> {
+    let write = match access {
+        Access::Read => false,
+        Access::Write => true,
+    };
+    // The session's environment is this process's, which names the directory `ns` was run from.
+    let env = ["PWD", "OLDPWD"]
+        .map(|key| (key.to_string(), dir.to_string_lossy().into_owned()))
+        .into();
+    let reply = harness.task_run(&Task {
+        dir: dir.to_path_buf(),
+        prompt: prompt.to_string(),
+        write,
+        model: limits.model.map(str::to_string),
+        timeout: limits.timeout,
+        resume: None,
+        needs: crate::harness::Needs::Anything,
+        keeps_workspace: false,
+        env,
+        events: None,
+    });
+    let why = match reply {
+        Err(e) if usage_limit_of(&e).is_some() => return Err(e),
+        Err(e) => format!("{e:#}"),
+        Ok(reply) if !reply.success => "its session did not end normally".to_string(),
+        Ok(reply) => match verdict::parse(&reply.text) {
+            Some(verdict) => return Ok(Some(verdict)),
+            None => "its session gave no verdict".to_string(),
+        },
+    };
+    eprintln!("ns: a run of {name} failed: {why}");
+    Ok(None)
 }
 
-fn review_measure(
+/// What a case's session may do in its directory.
+#[derive(Clone, Copy)]
+enum Access {
+    Read,
+    Write,
+}
+
+/// One verification of the case, in a repository of its own that is deleted afterwards.
+fn verify_run(
+    harness: &dyn Harness,
+    skill: &str,
+    case: &VerifyCase,
+    limits: &Sessions,
+) -> Result<CaseRun> {
+    let prompt = crate::states::verify::prompt(skill, &case.title, &case.body, &case.build, None);
+    let tmp = match verify_workspace(case) {
+        Ok(tmp) => tmp,
+        Err(e) => {
+            eprintln!("ns: a run of {} failed: {e:#}", case.name);
+            return Ok(CaseRun { verdict: None });
+        }
+    };
+    let verdict = session_verdict(
+        harness,
+        &case.name,
+        tmp.path(),
+        &prompt,
+        Access::Write,
+        limits,
+    )?;
+    Ok(CaseRun { verdict })
+}
+
+/// One whole review of the case in `dir`: every session, and the verdict they come to together.
+fn review_run(
     harness: &dyn Harness,
     dir: &Path,
     skill: &str,
     focuses: &[Focus],
-    cases: &[Case],
-    runs: u32,
+    case: &Case,
     limits: &Sessions,
-) -> Value {
-    let mut ok = true;
-    let mut reports = Vec::new();
-    for case in cases {
-        let prompts: Vec<_> = focuses
-            .iter()
-            .map(|focus| {
-                review::prompt(
-                    skill,
-                    focus,
-                    &case.title,
-                    &case.body,
-                    &case.build,
-                    &case.diff,
-                    review::Earlier::default(),
-                )
-            })
-            .collect();
-        let mut verdicts = Vec::new();
-        for _ in 0..runs {
-            // A run is a whole review: every session, and the verdict they come to together.
-            let sessions: Vec<_> = prompts
-                .iter()
-                .map(|prompt| {
-                    let reply = harness.task_run(&Task {
-                        dir: dir.to_path_buf(),
-                        prompt: prompt.clone(),
-                        write: false,
-                        model: limits.model.map(str::to_string),
-                        timeout: limits.timeout,
-                        resume: None,
-                        needs: crate::harness::Needs::Anything,
-                        keeps_workspace: false,
-                        env: Default::default(),
-                        events: None,
-                    });
-                    match reply {
-                        Ok(reply) if reply.success => verdict::parse(&reply.text),
-                        Ok(_) => None,
-                        Err(e) => {
-                            eprintln!("ns: a run of {} failed: {e:#}", case.name);
-                            None
-                        }
-                    }
-                })
-                .collect();
-            verdicts.push(review::verdicts_merge(&sessions));
-        }
-        let (report, matched) = case_report(&case.name, &case.expect, &verdicts);
-        ok &= matched;
-        reports.push(report);
+) -> Result<CaseRun> {
+    let mut verdicts = Vec::new();
+    for focus in focuses {
+        let prompt = review::prompt(
+            skill,
+            focus,
+            &case.title,
+            &case.body,
+            &case.build,
+            &case.diff,
+            review::Earlier::default(),
+        );
+        verdicts.push(session_verdict(
+            harness,
+            &case.name,
+            dir,
+            &prompt,
+            Access::Read,
+            limits,
+        )?);
     }
-    json!({ "skill": "review", "runs": runs, "ok": ok, "cases": reports })
+    Ok(CaseRun {
+        verdict: review::verdicts_merge(&verdicts),
+    })
 }
 
 /// The cases in `dir`, by name; only `only` when it is given.

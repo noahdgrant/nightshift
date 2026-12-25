@@ -525,6 +525,12 @@ pub fn get() -> Box<dyn Harness> {
     of(Kind::Claude)
 }
 
+/// The harness [`get`] gives, whose sessions are refused the files under each directory of `hidden`.
+/// The harness holds its own tools to that; a program a session runs is not held.
+pub fn hiding(hidden: Vec<PathBuf>) -> Box<dyn Harness> {
+    Box::new(claude::Claude::new(crate::os::get()).hiding(hidden))
+}
+
 /// The harness of a supervised run: each session is an offer in `offers` that a supervisor runs.
 /// An offer no one has claimed by `until` is removed.
 pub fn supervised(

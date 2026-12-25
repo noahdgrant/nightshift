@@ -73,6 +73,14 @@ let status = child.wait()?; // the test binary's own timeout is the hang guard
 assert!(!status.success());
 ```
 
+## A skill's change is shown to help
+
+A change to the behaviour of a skill that has cases under `evals/` brings a case that fails on the old text and passes on the new, and no older case gets worse. `ns eval run <skill> --against <commit>` counts both. Read it case by case: an average hides the case that moved. Counts one run apart are `unclear`, not a change: repeat that case with `--case` and more `--runs`, and if it is still one run apart, take it as the same. The exit code says only that no case is `worse` or `unclear`, so look for the case that is `better` yourself. A change of wording alone brings no case, but still makes no case worse.
+
+Bad: "the review skill is clearer now", with no run.
+
+Good: a new case that goes from 0 of 3 right to 3 of 3, and every other case `same` or `better`.
+
 ## Comments say why, not what
 
 A comment earns its place by saying what the code can't: a constraint, a reason, a trap. Delete a comment that restates the line below it, the file name, or the test's data.
