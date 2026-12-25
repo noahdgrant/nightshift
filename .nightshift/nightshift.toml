@@ -100,11 +100,11 @@ until = "06:00"
 
 [conventions]
 # Whether the title of each commit and change request is a Conventional Commit: true or false. `AGENTS.md` says what each convention asks, and the factory needs all of them.
-# conventional_titles = true  # unset: nobody has answered, and `ns init` asks
+conventional_titles = true
 # Whether each change closes an issue: true or false.
-# closes_issue = true  # unset: nobody has answered, and `ns init` asks
+closes_issue = true
 # Whether a change request holds exactly one commit: true or false.
-# one_commit = true  # unset: nobody has answered, and `ns init` asks
+one_commit = true
 
 [effort]
 # The effort of every session without a key of its own: a level the harness has, for Claude Code low, medium, high, xhigh or max.
