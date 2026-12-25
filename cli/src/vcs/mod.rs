@@ -135,7 +135,8 @@ pub trait Vcs {
     fn workspace_head_find(&self, path: &Path) -> Result<String>;
 
     /// Fetches the base branch (the branch the main checkout at `root` is on) from the remote and
-    /// returns the commit it is at there. `None` when the remote has no such branch.
+    /// returns the commit the remote says it is at, not what a local ref says. `None` when the
+    /// remote has no such branch.
     fn base_fetch(&self, root: &Path) -> Result<Option<String>>;
 
     /// Whether `commit` is part of the history of `head`, a commit the remote has, such as a change
@@ -151,6 +152,10 @@ pub trait Vcs {
 
     /// Whether `commit` is part of the workspace's branch.
     fn workspace_contains(&self, path: &Path, commit: &str) -> Result<bool>;
+
+    /// The newest commit of the workspace's branch that is part of the history of `commit`: where the
+    /// branch leaves the base branch, when `commit` is its newest. An error when they share none.
+    fn workspace_fork_find(&self, path: &Path, commit: &str) -> Result<String>;
 
     /// The rebase of the workspace's branch that was started and has not ended, as by a session
     /// that was stopped while it resolved a conflict. `None` when there is none.

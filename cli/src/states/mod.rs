@@ -1,6 +1,7 @@
 //! What each state does. A state passes by returning `Ok` and fails by returning `Err`.
 
 pub mod after_merge;
+mod base;
 pub mod build;
 pub(crate) mod build_summary;
 mod check;

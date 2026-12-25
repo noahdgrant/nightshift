@@ -6,7 +6,7 @@ use super::resolution::{self, Lap};
 use super::rounds::Rounds;
 use super::scope::{self, Record, Scope};
 use super::verdict::{self, RequirementVerdict, Verdict};
-use super::{check, findings, Context, Done};
+use super::{base, check, findings, Context, Done};
 use crate::artifact;
 use crate::checks;
 use crate::manifest::{self, Place};
@@ -40,7 +40,9 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let previous = verifications.last_unmet();
     let judged = ctx.vcs.workspace_head_find(&dir)?;
     let root = ctx.vcs.root_find(&ctx.from)?;
-    let base = ctx.vcs.workspace_base_find(&dir)?;
+    let checked = base::judged(ctx, State::Verify)?;
+    let refused = base::refused(ctx, &root, &dir, &id, &checked)?;
+    let base = checked.commit();
     let touched = match manifest::ui_read(&root)? {
         Some(ui) => {
             let files = ctx.vcs.workspace_files_changed(&dir, &base)?;
@@ -57,7 +59,11 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         .map(|(ui, files)| ui_section(ui, files, &id))
         .unwrap_or_default();
     let lap = resolution::lap_read(ctx.vcs.as_ref(), &dir, &id, &base);
-    let asked = asked(lap.as_ref(), &dir, &id, &judged);
+    // A session that moved the base may have moved it for what a narrowed verification leaves out.
+    let whole = (refused && verifications.so_far() > 0).then(|| Lap::FixFull {
+        why: "the unit's recorded base was refused, so nothing is carried forward".into(),
+    });
+    let asked = asked(whole.as_ref().or(lap.as_ref()), &dir, &id, &judged);
     let outcome = check::run(
         ctx,
         State::Verify,

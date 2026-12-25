@@ -370,8 +370,10 @@ mod tests {
     fn a_merge_ends_the_approval_of_its_unit_and_no_other() {
         let tmp = tempfile::tempdir().unwrap();
         let approvals = store(tmp.path());
-        approvals.approval_unit_add(7, Some("ok")).unwrap();
-        approvals.approval_unit_add(8, None).unwrap();
+        approvals
+            .approval_unit_add(7, Some("ok"), at(1, 8))
+            .unwrap();
+        approvals.approval_unit_add(8, None, at(1, 8)).unwrap();
         let log = RunLog::at(tmp.path().join("runs.jsonl"));
         let cr = ChangeRequest {
             number: 9,

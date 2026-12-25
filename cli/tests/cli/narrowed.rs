@@ -5,8 +5,9 @@ use serde_json::Value;
 
 use crate::common::{git, script, Repo};
 use crate::run::{
-    base_advance_script, base_advanced, main_published, moves, read, review_prompts, run, run_log,
-    run_with, tools, ui_set, verify_prompt, verify_prompts, Fakes, FAIL,
+    base_advance_script, base_advanced, lines, main_published, manifest_set, moves, read,
+    review_prompts, run, run_args, run_log, run_with, tools, ui_set, verify_prompt, verify_prompts,
+    Fakes, FAIL,
 };
 
 const FIXED: &str = "\n# A review's findings were fixed";
@@ -420,6 +421,81 @@ fn a_persons_edit_while_verify_is_stuck_is_in_what_the_narrowed_verification_is_
     let (_, section) = prompt.split_once(FIXED).expect(&prompt);
     assert!(section.contains("+a person's edit"), "{section}");
     assert!(section.contains("\n- `merged.txt`\n"), "{section}");
+}
+
+/// The scope of the verification of the last review fix, with why.
+fn scope_last(repo: &Repo) -> (String, String) {
+    scopes(repo).pop().unwrap()
+}
+
+/// Runs unit 5 up to the gate before the verification of its review fix.
+fn fix_waits_for_verify(repo: &Repo, path: &str) {
+    for _ in 0..4 {
+        let args = ["unit", "run", "5", "--ci-poll-seconds", "0"];
+        let out = run_args(repo, path, &args).success();
+        let events = lines(&out.get_output().stdout);
+        if events.last().unwrap()["waiting"] == "verify" && review_prompts(repo) > 0 {
+            return;
+        }
+    }
+    panic!("the unit never waited before the verification of the fix");
+}
+
+const REFUSED: &str = "the unit's recorded base was refused, so nothing is carried forward";
+
+#[test]
+fn a_recorded_base_moved_between_a_review_fix_and_verify_narrows_nothing() {
+    // By the build, over a commit of the fix.
+    let repo = Repo::new();
+    let path = tools(&repo, &review_fails(1));
+    script(
+        &repo.path.parent().unwrap().join("bin"),
+        "on-rebuild",
+        "ci() { git add -A; git -c user.name=t -c user.email=t@t commit -q -m \"$1\"; }
+echo unseen > hidden.txt; ci 'chore: more'
+git update-ref refs/ns/base/ns/5 HEAD
+echo fixed >> thing.txt; ci 'feat: a thing'",
+    );
+    run(&repo, &path).success();
+    let prompt = verify_prompt(&repo, 2);
+    assert!(prompt.contains(WHOLE), "{prompt}");
+    assert!(!prompt.contains(FIXED), "{prompt}");
+    assert_eq!(scope_last(&repo), ("full".into(), REFUSED.into()));
+
+    // Once the build has ended, onto the fix itself.
+    let repo = Repo::new();
+    let path = tools(&repo, &review_fails(1));
+    rebuild_with(&repo, "echo fixed >> thing.txt");
+    fix_waits_for_verify(&repo, &path);
+    git(
+        &repo.path,
+        &["update-ref", "refs/ns/base/ns/5", "refs/heads/ns/5"],
+    );
+    run(&repo, &path).success();
+    let prompt = verify_prompt(&repo, 2);
+    assert!(prompt.contains(WHOLE), "{prompt}");
+    assert!(!prompt.contains(FIXED), "{prompt}");
+    assert_eq!(scope_last(&repo), ("full".into(), REFUSED.into()));
+}
+
+#[test]
+fn a_recorded_base_moved_along_the_base_branch_is_not_what_a_narrowed_verification_is_shown() {
+    let repo = Repo::new();
+    main_published(&repo);
+    manifest_set(&repo, "[run]\nrebase_on_resume = false\n");
+    let path = tools(&repo, &review_fails(1));
+    rebuild_with(&repo, "echo fixed >> thing.txt");
+    fix_waits_for_verify(&repo, &path);
+    base_advanced(&repo, "merged.txt", "merged by another unit");
+    let ws = repo.workspace("5");
+    git(&ws, &["fetch", "-q", "origin", "main"]);
+    git(&ws, &["update-ref", "refs/ns/base/ns/5", "FETCH_HEAD"]);
+    run(&repo, &path).success();
+    let prompt = verify_prompt(&repo, 2);
+    let (_, section) = prompt.split_once(FIXED).expect(&prompt);
+    assert!(section.contains("+fixed"), "{section}");
+    assert!(!section.contains("merged.txt"), "{section}");
+    assert_eq!(scope_last(&repo).0, "narrowed");
 }
 
 #[test]

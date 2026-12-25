@@ -155,13 +155,19 @@ pub(crate) fn conflict_pending(dir: &Path, id: &str) -> bool {
     artifact::read(dir, id, CONFLICT).is_ok()
 }
 
-/// Decides the lap after a build that finished, now on `base`, and keeps it: one of a conflict after
-/// a build that resolved one, one of a fix after a failed review, and none otherwise. Returns it.
-pub(crate) fn lap_decide(vcs: &dyn Vcs, dir: &Path, id: &str, base: &str) -> Result<Option<Lap>> {
+/// Decides the lap after a build that finished, now on the commit `base` finds, and keeps it: one of a
+/// conflict after a build that resolved one, one of a fix after a failed review, and none otherwise.
+/// Returns it.
+pub(crate) fn lap_decide(
+    vcs: &dyn Vcs,
+    dir: &Path,
+    id: &str,
+    base: impl FnOnce() -> Result<String>,
+) -> Result<Option<Lap>> {
     artifact::remove(dir, id, LAP)?;
     let lap = match artifact::read(dir, id, CONFLICT) {
-        Ok(kept) => Some(decide(vcs, dir, id, base, &kept)),
-        Err(_) => fix_decide(vcs, dir, id, base),
+        Ok(kept) => Some(decide(vcs, dir, id, &base()?, &kept)),
+        Err(_) => fix_decide(vcs, dir, id, base)?,
     };
     if let Some(lap) = &lap {
         lap_keep(dir, id, lap)?;
@@ -223,12 +229,19 @@ fn round_passed(dir: &Path, id: &str, kind: &str) -> Option<usize> {
 
 /// The lap after a build that fixed what the last review found in a change whose last verification
 /// passed; `None` after any other build.
-fn fix_decide(vcs: &dyn Vcs, dir: &Path, id: &str, base: &str) -> Option<Lap> {
+fn fix_decide(
+    vcs: &dyn Vcs,
+    dir: &Path,
+    id: &str,
+    base: impl FnOnce() -> Result<String>,
+) -> Result<Option<Lap>> {
     if Rounds::new(dir, id, "review").so_far() == 0 || round_passed(dir, id, "review").is_some() {
-        return None;
+        return Ok(None);
     }
-    let verified = round_passed(dir, id, "verify")?;
-    Some(fix_compare(vcs, dir, id, base, verified))
+    let Some(verified) = round_passed(dir, id, "verify") else {
+        return Ok(None);
+    };
+    Ok(Some(fix_compare(vcs, dir, id, &base()?, verified)))
 }
 
 /// The lap after a review fix, from what the branch, now on `base`, changed since the verification
@@ -530,7 +543,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let vcs = crate::vcs::get();
         assert_eq!(
-            lap_decide(vcs.as_ref(), tmp.path(), "5", "b").unwrap(),
+            lap_decide(vcs.as_ref(), tmp.path(), "5", || Ok("b".into())).unwrap(),
             None
         );
         assert_eq!(lap_read(vcs.as_ref(), tmp.path(), "5", "c"), None);
@@ -540,7 +553,7 @@ mod tests {
     fn a_unit_with_nothing_that_passed_to_carry_forward_gets_a_full_lap() {
         let tmp = kept(r#"{"base":"a","head":"b","files":["x"]}"#, false);
         let vcs = crate::vcs::get();
-        let lap = lap_decide(vcs.as_ref(), tmp.path(), "5", "c").unwrap();
+        let lap = lap_decide(vcs.as_ref(), tmp.path(), "5", || Ok("c".into())).unwrap();
         let why = "the unit has no verification and review that passed to carry forward";
         assert_eq!(lap, full(why));
         assert_eq!(lap_read(vcs.as_ref(), tmp.path(), "5", "c"), full(why));
@@ -551,7 +564,7 @@ mod tests {
     fn a_conflict_record_that_cannot_be_read_gets_a_full_lap() {
         let tmp = kept(r#"{"base":"a","files":["x"]}"#, true);
         let vcs = crate::vcs::get();
-        let lap = lap_decide(vcs.as_ref(), tmp.path(), "5", "c").unwrap();
+        let lap = lap_decide(vcs.as_ref(), tmp.path(), "5", || Ok("c".into())).unwrap();
         assert_eq!(
             lap,
             full("ns could not read where the change was before the rebase: no `head`")
@@ -562,7 +575,7 @@ mod tests {
     fn a_change_that_cannot_be_compared_gets_a_full_lap() {
         let tmp = kept(r#"{"base":"a","head":"b","files":["x"]}"#, true);
         let vcs = crate::vcs::get();
-        let lap = lap_decide(vcs.as_ref(), tmp.path(), "5", "c").unwrap();
+        let lap = lap_decide(vcs.as_ref(), tmp.path(), "5", || Ok("c".into())).unwrap();
         let Some(Lap::Full { why }) = lap else {
             panic!("{lap:?}");
         };
@@ -617,9 +630,9 @@ mod tests {
     fn a_later_build_forgets_the_lap_of_the_one_before() {
         let tmp = kept(r#"{"base":"a","head":"b","files":["x"]}"#, false);
         let vcs = crate::vcs::get();
-        lap_decide(vcs.as_ref(), tmp.path(), "5", "c").unwrap();
+        lap_decide(vcs.as_ref(), tmp.path(), "5", || Ok("c".into())).unwrap();
         assert_eq!(
-            lap_decide(vcs.as_ref(), tmp.path(), "5", "c").unwrap(),
+            lap_decide(vcs.as_ref(), tmp.path(), "5", || Ok("c".into())).unwrap(),
             None
         );
         assert_eq!(lap_read(vcs.as_ref(), tmp.path(), "5", "c"), None);

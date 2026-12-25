@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use clap::Args as ClapArgs;
 use serde_json::{json, Value};
 
-use crate::approvals::{Approvals, FileApprovals};
+use crate::approvals::{approval_in_force, FileApprovals};
 use crate::areas::{self, Areas, Taken};
 use crate::forge::{ChangeState, Checks, Forge, Unit};
 use crate::offers::{self, Offers};
@@ -119,7 +119,13 @@ pub fn run(args: Args) -> Result<()> {
         open.sort_by_key(auto::order);
         let mut items = Vec::new();
         for unit in &open {
-            items.extend(attention_find(forge.as_ref(), &log, &root, unit)?);
+            items.extend(attention_find(
+                forge.as_ref(),
+                vcs.as_ref(),
+                &log,
+                &root,
+                unit,
+            )?);
         }
         if args.json {
             items.iter().for_each(|item| println!("{item}"));
@@ -250,9 +256,8 @@ fn unit_describe(
         .as_ref()
         .is_some_and(|cr| cr["state"] == "open");
     let approved = if open {
-        FileApprovals::open(vcs, root)?
-            .approval_find(unit.number, chrono::Local::now())?
-            .map(|a| a.json())
+        let approvals = FileApprovals::open(vcs, root)?;
+        approval_in_force(&approvals, log, unit.number, chrono::Local::now())?.map(|a| a.json())
     } else {
         None
     };
@@ -296,6 +301,7 @@ fn checks_describe(checks: Checks) -> Value {
 /// and the change request say which action.
 fn attention_find(
     forge: &dyn Forge,
+    vcs: &dyn Vcs,
     log: &RunLog,
     root: &std::path::Path,
     unit: &Unit,
@@ -345,7 +351,9 @@ fn attention_find(
     if !has(status::WAITING_FOR_HUMAN) && !has(status::LEGACY_READY_FOR_HUMAN) {
         return Ok(None);
     }
-    let branch = workspace::locate(root, &id)?.branch;
+    let workspace::Workspace {
+        path: dir, branch, ..
+    } = workspace::locate(root, &id)?;
     match forge.change_request_get(root, &branch)? {
         // Only a run that reached `done` or waited for the merge is graded and cleaned up by `ns`
         // on its own; one that stopped at a gate after the merge waits for a person like any
@@ -368,9 +376,19 @@ fn attention_find(
                 }
                 None => checks["state"].as_str().unwrap_or_default().to_string(),
             };
+            // The first reason, as `ship` gives it; `ns unit show` has them all.
+            let why = match dir.exists() {
+                true => match ship::holds_list(vcs, root, &dir, &id) {
+                    Ok(holds) => holds.into_iter().next(),
+                    // One workspace that cannot be read must not fail the whole list.
+                    Err(e) => Some(format!("its reasons could not be read: {e:#}")),
+                },
+                false => None,
+            };
+            let why = why.map(|why| format!("; {why}")).unwrap_or_default();
             let mut found = item(
                 "merge",
-                &format!("merge the change request; checks {said}"),
+                &format!("merge the change request; checks {said}{why}"),
                 &cr.url,
             );
             found["checks"] = checks;
@@ -459,7 +477,7 @@ fn unit_detail(
     } else {
         ReviewHold::NotHeld
     };
-    if let Some(needs) = needs_find(vcs, &dir, &id, stuck, held)? {
+    if let Some(needs) = needs_find(vcs, root, &dir, &id, stuck, held)? {
         described["needs"] = needs;
     }
     described["artifacts"] = artifacts_list(&dir, &id);
@@ -475,6 +493,7 @@ fn unit_detail(
 /// `ns` does not know what the person must do then.
 fn needs_find(
     vcs: &dyn Vcs,
+    root: &std::path::Path,
     dir: &std::path::Path,
     id: &str,
     stuck: Option<crate::runlog::Move>,
@@ -487,7 +506,7 @@ fn needs_find(
             .map(|unproven| json!({ "unproven": unproven })));
     }
     if held == ReviewHold::Held {
-        let holds = ship::holds_list(vcs, dir)?;
+        let holds = ship::holds_list(vcs, root, dir, id)?;
         if !holds.is_empty() {
             return Ok(Some(json!({ "review": holds })));
         }

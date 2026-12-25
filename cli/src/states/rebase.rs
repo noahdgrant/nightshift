@@ -6,7 +6,9 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 use serde_json::json;
 
-use super::{resolution, review, ship, verdict, Context, Done, Facts, BUILT_SNAPSHOT};
+use super::{
+    base as judged_base, resolution, review, ship, verdict, Context, Done, Facts, BUILT_SNAPSHOT,
+};
 use crate::artifact;
 use crate::runlog::{self, RunLog};
 use crate::state::{Outcome, State};
@@ -73,7 +75,12 @@ pub fn before(ctx: &Context, state: State) -> Result<Option<Done>> {
     let unfinished = vcs.workspace_rebasing(dir)?;
     let base = vcs.workspace_base_find(dir)?;
     // A base ahead of the remote's, as one with commits not pushed, has not been moved past.
-    let newer = match vcs.base_fetch(&root)? {
+    let tip = vcs.base_fetch(&root)?;
+    if let Some(tip) = &tip {
+        // Before a rebase moves the recorded base, and with it what a session did to it.
+        judged_base::recorded_check(ctx, &root, state, dir, &base, tip)?;
+    }
+    let newer = match tip {
         Some(tip) if !vcs.commit_contains(dir, &base, &tip)? => Some(tip),
         Some(_) | None => None,
     };

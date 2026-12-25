@@ -45,6 +45,7 @@ fn run_with_config(
         "2",
     ];
     args.extend(extra);
+    repo.main_publish_first();
     Command::cargo_bin("ns")
         .unwrap()
         .args(args)

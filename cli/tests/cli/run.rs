@@ -807,6 +807,7 @@ fn a_bad_ci_timeout_setting_is_an_error_that_names_the_key_and_nothing_runs() {
 
 /// Runs `ns` with exactly `args`.
 pub fn run_args(repo: &Repo, path: &str, args: &[&str]) -> assert_cmd::assert::Assert {
+    repo.main_publish_first();
     Command::cargo_bin("ns")
         .unwrap()
         .args(args)
@@ -1636,7 +1637,7 @@ fn merged_review(verdicts: [&str; 3]) -> String {
     text
 }
 
-fn review_prompt(repo: &Repo, n: usize) -> String {
+pub fn review_prompt(repo: &Repo, n: usize) -> String {
     prompt_of(repo, "review", n)
 }
 
@@ -2688,7 +2689,7 @@ fn ship_merges_once_the_checks_pass_when_asked() {
 }
 
 /// A `CODEOWNERS` that lets `ns` merge a change to the source.
-const SOURCE_FREE: &str = "/.github/ @owner\n";
+pub const SOURCE_FREE: &str = "/.github/ @owner\n";
 
 /// Commits `text` as the repository's `.github/CODEOWNERS`, before a unit starts.
 pub fn codeowners_set(repo: &Repo, text: &str) {

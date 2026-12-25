@@ -5,7 +5,7 @@ use anyhow::{bail, Context as _, Result};
 use super::build_summary::{self, BuildSummary, Missing};
 use super::resolution::{self, Lap};
 use super::verdict::{self, Verdict};
-use super::{review, standards};
+use super::{base, review, standards};
 use super::{session_run, Context, Done, BUILT_SNAPSHOT};
 use crate::artifact;
 use crate::checks;
@@ -181,8 +181,9 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         bail!("the build wrote no build summary");
     }
     artifact::remove(&dir, &id, PROBLEM)?;
-    let base = ctx.vcs.workspace_base_find(&dir)?;
-    let resolved = match resolution::lap_decide(ctx.vcs.as_ref(), &dir, &id, &base)? {
+    // What a lap leaves out nothing judges again, so it is decided on a base no session chose.
+    let base = || Ok(base::judged(ctx, State::Build)?.commit());
+    let resolved = match resolution::lap_decide(ctx.vcs.as_ref(), &dir, &id, base)? {
         Some(Lap::Short { why, .. }) => Some(("short", why)),
         Some(Lap::Full { why }) => Some(("full", why)),
         // `verify` logs what it does with these.

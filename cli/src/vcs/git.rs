@@ -115,7 +115,7 @@ impl Vcs for Git {
     ) -> Result<()> {
         let path = path.to_string_lossy();
         exclude(root, ".ns/")?;
-        if succeeds(root, &["rev-parse", "--verify", "--quiet", branch]) {
+        if branch_exists(root, branch) {
             run(root, &["worktree", "add", &path, branch])?;
         } else {
             let base = run(root, &["rev-parse", base.unwrap_or("HEAD")])?;
@@ -252,9 +252,7 @@ impl Vcs for Git {
         if !succeeds(path, &["cat-file", "-e", &object]) {
             return Ok(None);
         }
-        let out = Command::new("git")
-            .args(["show", &object])
-            .current_dir(path)
+        let out = command(path, &["show", &object])
             .output()
             .context("cannot run git")?;
         if !out.status.success() {
@@ -477,7 +475,7 @@ impl Vcs for Git {
                 "--force-with-lease",
                 "--set-upstream",
                 "origin",
-                branch,
+                &format!("refs/heads/{branch}:refs/heads/{branch}"),
             ],
         )?;
         Ok(())
@@ -535,25 +533,22 @@ impl Vcs for Git {
     }
 
     fn base_fetch(&self, root: &Path) -> Result<Option<String>> {
-        let branch = run(root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
-        // A detached checkout is on no branch.
-        if branch == "HEAD" {
+        let Some(branch) = head_branch_find(root)? else {
             return Ok(None);
-        }
-        let heads = self.remote_run(root, &["ls-remote", "--heads", "origin", &branch])?;
-        if heads.is_empty() {
+        };
+        let name = format!("refs/heads/{branch}");
+        let heads = self.remote_run(root, &["ls-remote", "origin", &name])?;
+        let Some(tip) = heads
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .find_map(|(tip, head)| (head == name).then(|| tip.to_string()))
+        else {
             return Ok(None);
-        }
+        };
         let tracking = format!("refs/remotes/origin/{branch}");
-        self.remote_run(
-            root,
-            &[
-                "fetch",
-                "origin",
-                &format!("+refs/heads/{branch}:{tracking}"),
-            ],
-        )?;
-        Ok(Some(run(root, &["rev-parse", &tracking])?))
+        self.remote_run(root, &["fetch", "origin", &format!("+{name}:{tracking}")])?;
+        // Not what the tracking ref says: a session in any workspace can move it.
+        Ok(Some(self.commit_find(root, &tip)?))
     }
 
     fn commit_contains(&self, path: &Path, head: &str, commit: &str) -> Result<bool> {
@@ -578,6 +573,11 @@ impl Vcs for Git {
             path,
             &["merge-base", "--is-ancestor", commit, "HEAD"],
         ))
+    }
+
+    fn workspace_fork_find(&self, path: &Path, commit: &str) -> Result<String> {
+        run(path, &["merge-base", "HEAD", commit])
+            .with_context(|| format!("the branch shares no commit with {commit}"))
     }
 
     fn workspace_rebasing(&self, path: &Path) -> Result<Option<Unfinished>> {
@@ -648,12 +648,12 @@ impl Vcs for Git {
     }
 
     fn workspace_base_anchor(&self, root: &Path, path: &Path) -> Result<()> {
-        let base_branch = run(root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+        let Some(base_branch) = head_branch_find(root)? else {
+            return Ok(());
+        };
         let tracking = format!("refs/remotes/origin/{base_branch}");
-        // A detached checkout is on no branch; a missing ref means no remote was ever fetched.
-        if base_branch == "HEAD"
-            || !succeeds(path, &["rev-parse", "--verify", "--quiet", &tracking])
-        {
+        // A missing ref means no remote was ever fetched.
+        if !succeeds(path, &["rev-parse", "--verify", "--quiet", &tracking]) {
             return Ok(());
         }
         let branch = branch_find(path)?;
@@ -670,7 +670,7 @@ impl Vcs for Git {
     }
 
     fn branch_delete(&self, root: &Path, branch: &str) -> Result<()> {
-        if succeeds(root, &["rev-parse", "--verify", "--quiet", branch]) {
+        if branch_exists(root, branch) {
             // The branch was merged on the forge, as a new commit, so git sees it as unmerged.
             run(root, &["branch", "--delete", "--force", branch])?;
         }
@@ -714,7 +714,37 @@ fn branch_find(path: &Path) -> Result<String> {
             return Ok(name.strip_prefix("refs/heads/").unwrap_or(name).to_string());
         }
     }
-    run(path, &["rev-parse", "--abbrev-ref", "HEAD"])
+    head_branch_find(path)?.with_context(|| format!("{} is on no branch", path.display()))
+}
+
+/// The branch the checkout at `path` is on, by its name alone, or `None` when it is on none. Read
+/// from what HEAD itself names: a tag or another ref of the same name changes the short name git
+/// prints, and a branch made a link to another would give the other's.
+fn head_branch_find(path: &Path) -> Result<Option<String>> {
+    let read = |args: &[&str]| command(path, args).output().context("cannot run git");
+    let mut out = read(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])?;
+    // What git says of an option it does not know, as one before 2.39 does of this.
+    if out.status.code() == Some(129) {
+        out = read(&["symbolic-ref", "--quiet", "HEAD"])?;
+    }
+    match out.status.code() {
+        Some(0) => {
+            let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            Ok(name.strip_prefix("refs/heads/").map(String::from))
+        }
+        Some(1) => Ok(None),
+        Some(_) | None => bail!(
+            "cannot read the branch of {}: {}",
+            path.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
+    }
+}
+
+/// Whether the repository at `root` has `branch`, and not only another ref of that name.
+fn branch_exists(root: &Path, branch: &str) -> bool {
+    let name = format!("refs/heads/{branch}");
+    succeeds(root, &["rev-parse", "--verify", "--quiet", &name])
 }
 
 /// Where git keeps the rebase the workspace at `path` is in the middle of, if it is in one.
@@ -896,6 +926,19 @@ fn files_changed(path: &Path, from: &str, to: &str) -> Result<Vec<String>> {
         .collect())
 }
 
+/// `git args` in `dir`, which sees each commit as it is: replacement refs, grafts and the commit graph
+/// file, which a session in any workspace can write, would show it another change or history in its
+/// place. The graft file named is one that cannot exist, for git advises on stderr about one that does.
+fn command(dir: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.args(["-c", "core.commitGraph=false"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_GRAFT_FILE", "/dev/null/none");
+    cmd
+}
+
 /// Each file of `patch`, a plain `git diff` with no renames, with the lines of its change. The
 /// lines of a hunk's header and the `index` line are left out, so a change that only moved, as a
 /// rebase onto lines added above it moves it, reads the same.
@@ -929,9 +972,9 @@ fn run_with(dir: &Path, args: &[&str], index: &Path) -> Result<String> {
 }
 
 fn run_with_env(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String> {
-    let mut cmd = Command::new("git");
+    let mut cmd = command(dir, args);
     // Nobody is there to edit the message of a commit, as a rebase that goes on asks for.
-    cmd.args(args).current_dir(dir).env("GIT_EDITOR", "true");
+    cmd.env("GIT_EDITOR", "true");
     if let Some(index) = index {
         cmd.env("GIT_INDEX_FILE", index);
     }
@@ -948,9 +991,7 @@ fn run_with_env(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<Strin
 
 /// Whether `git args` in `dir` exits 0.
 fn succeeds(dir: &Path, args: &[&str]) -> bool {
-    Command::new("git")
-        .args(args)
-        .current_dir(dir)
+    command(dir, args)
         .output()
         .is_ok_and(|o| o.status.success())
 }
@@ -1222,6 +1263,88 @@ mod tests {
         let diff = Git::new().workspace_diff(dir, &base).unwrap();
         assert!(diff.starts_with("diff --git a/a.rs b/a.rs\n"), "{diff}");
         assert!(diff.ends_with("\n-a\n+b"), "{diff}");
+    }
+
+    /// Writes the commit graph file of the repository at `root` with `parent` as the parent of
+    /// `child`, which has one.
+    fn commit_graph_forge(root: &Path, child: &str, parent: &str) {
+        git(
+            root,
+            &[
+                "-c",
+                "commitGraph.generationVersion=1",
+                "commit-graph",
+                "write",
+                "--reachable",
+            ],
+        );
+        let file = root.join(".git/objects/info/commit-graph");
+        let mut bytes = std::fs::read(&file).unwrap();
+        // The table of chunks starts at 8, each a 4-byte name and an 8-byte offset. `OIDL` is the
+        // ids in order, and `CDAT` for each its tree, its two parents by place, and 8 bytes more.
+        let chunk = |name: &[u8; 4]| {
+            let entry = (8..).step_by(12).find(|i| &bytes[*i..i + 4] == name);
+            let at = entry.unwrap() + 4;
+            usize::try_from(u64::from_be_bytes(bytes[at..at + 8].try_into().unwrap())).unwrap()
+        };
+        let (ids, data) = (chunk(b"OIDL"), chunk(b"CDAT"));
+        let place = |id: &str| {
+            let hex = |at: usize| -> String {
+                let id = &bytes[ids + at * 20..ids + at * 20 + 20];
+                id.iter().map(|b| format!("{b:02x}")).collect()
+            };
+            (0..(data - ids) / 20).find(|at| hex(*at) == id).unwrap()
+        };
+        let (child, parent) = (place(child), place(parent));
+        let at = data + child * 36 + 20;
+        bytes[at..at + 4].copy_from_slice(&u32::try_from(parent).unwrap().to_be_bytes());
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&file, bytes).unwrap();
+    }
+
+    #[test]
+    fn a_forged_commit_graph_does_not_make_the_base_branch_hold_a_commit() {
+        let (_tmp, root, ws) = repo_with_workspace();
+        let hidden = commit_file(&ws, "hidden.txt", "h\n");
+        let earlier = commit_file(&root, "b.txt", "b\n");
+        let tip = commit_file(&root, "c.txt", "c\n");
+        // Git reads the commit it is asked about itself, and its ancestors from the file.
+        commit_graph_forge(&root, &earlier, &hidden);
+        let believed = Command::new("git")
+            .args(["merge-base", "--is-ancestor", &hidden, &tip])
+            .current_dir(&root)
+            .status()
+            .unwrap();
+        assert!(believed.success(), "git itself believes the file");
+        assert!(!Git::new().commit_contains(&ws, &tip, &hidden).unwrap());
+    }
+
+    #[test]
+    fn a_branch_is_read_by_its_full_name_whatever_else_has_its_name() {
+        let (_tmp, root, ws) = repo_with_workspace();
+        git(&root, &["push", "-q", "origin", "main"]);
+        let vcs = Git::new();
+        let tip = vcs.base_fetch(&root).unwrap();
+        assert!(tip.is_some());
+        let base = vcs.workspace_base_find(&ws).unwrap();
+        let mine = commit_file(&ws, "a.txt", "mine\n");
+        for name in ["refs/tags/", "refs/", "refs/remotes/"] {
+            git(&root, &["update-ref", &format!("{name}main"), &mine]);
+            git(&root, &["update-ref", &format!("{name}ns/1"), &base]);
+        }
+        assert_eq!(vcs.base_fetch(&root).unwrap(), tip);
+        assert_eq!(vcs.workspace_base_find(&ws).unwrap(), base);
+        vcs.branch_push(&ws, "ns/1").unwrap();
+        assert_eq!(
+            run(&root, &["ls-remote", "origin", "refs/heads/ns/1"]).unwrap(),
+            format!("{mine}\trefs/heads/ns/1")
+        );
+        // A base branch made a link to the unit's own is still asked for by its name.
+        git(
+            &root,
+            &["symbolic-ref", "refs/heads/main", "refs/heads/ns/1"],
+        );
+        assert_eq!(vcs.base_fetch(&root).unwrap(), tip);
     }
 
     #[test]
