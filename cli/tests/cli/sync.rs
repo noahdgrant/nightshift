@@ -123,7 +123,7 @@ fn sync_replaces_the_hooks_an_older_ns_wrote_and_leaves_the_rest() {
     );
 }
 
-/// The session-start hook `ns repository init` writes, as a version before noun verb wrote it.
+/// The session-start hook `ns init` writes, as a version before noun verb wrote it.
 const SYNC_HOOK_OLD: &str = "command -v ns >/dev/null 2>&1 && ns sync >/dev/null || true";
 const SYNC_HOOK: &str = "command -v ns >/dev/null 2>&1 && ns repository sync >/dev/null || true";
 
@@ -213,9 +213,8 @@ fn a_hooks_setting_that_is_not_true_or_false_fails_sync() {
 
 #[test]
 fn the_skills_are_not_changes_to_the_repository() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     repo.standards_commit();
-    repo.hooks_commit();
     sync_in(&repo.path);
     assert_eq!(git(&repo.path, &["status", "--porcelain"]), "");
 }
@@ -238,9 +237,8 @@ fn a_skill_of_the_users_own_is_left_alone_and_one_this_version_lacks_is_removed(
 
 #[test]
 fn a_workspace_of_the_repository_ignores_the_skills_too() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     repo.standards_commit();
-    repo.hooks_commit();
     sync_in(&repo.path);
     let workspace = repo.path.parent().unwrap().join("other");
     git(
@@ -307,9 +305,8 @@ fn source_skill(repo: &Repo, name: &str, text: &str) {
 
 #[test]
 fn in_development_a_skill_is_a_link_to_the_repositorys_own_so_an_edit_shows_at_once() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     repo.standards_commit();
-    repo.hooks_commit();
     source_skill(&repo, "ns-build", "FIRST\n");
     sync_dev(&repo);
     let link = repo.path.join(".claude/skills/ns-build");
@@ -425,9 +422,8 @@ fn linked_skills(repo: &Repo, target: &str) {
 
 #[test]
 fn skills_written_through_a_symlinked_skills_folder_are_not_changes_to_the_repository() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     repo.standards_commit();
-    repo.hooks_commit();
     let mine = repo.path.join(".agents/skills/mine");
     std::fs::create_dir_all(&mine).unwrap();
     std::fs::write(mine.join("SKILL.md"), "MINE\n").unwrap();
@@ -580,7 +576,31 @@ fn sync_in_a_units_session_leaves_the_settings_file_as_committed() {
 
 #[test]
 fn sync_without_a_settings_file_writes_none() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     sync_in(&repo.path);
     assert!(!repo.path.join(".nightshift/nightshift.toml").exists());
+}
+
+#[test]
+fn sync_in_a_repository_with_only_the_framework_writes_nothing_of_the_factory() {
+    let repo = Repo::bare();
+    manifest_write(&repo, "layer = \"framework\"\n");
+    let report = sync_in(&repo.path);
+    assert_eq!(report["synced"][0]["written"], 19);
+    assert_eq!(report["hooks"][0]["written"], false);
+    assert!(!repo.path.join(".claude/settings.json").exists());
+    let text = manifest(&repo);
+    let tables: Vec<&str> = text.lines().filter(|l| l.starts_with('[')).collect();
+    assert_eq!(tables, ["[check]"], "{text}");
+}
+
+#[test]
+fn sync_leaves_the_layer_of_a_repository_from_before_the_layers_unnamed_and_keeps_its_factory() {
+    let repo = Repo::bare();
+    let version = env!("CARGO_PKG_VERSION");
+    manifest_write(&repo, &format!("version = \"{version}\"\n"));
+    assert_eq!(sync_in(&repo.path)["hooks"][0]["written"], true);
+    let text = manifest(&repo);
+    assert!(!text.contains("layer ="), "{text}");
+    assert!(text.contains("\n[runner]\n"), "{text}");
 }

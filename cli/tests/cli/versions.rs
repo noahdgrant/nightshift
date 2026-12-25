@@ -43,7 +43,7 @@ fn stdout(assert: assert_cmd::assert::Assert) -> String {
 
 #[test]
 fn a_repository_pinned_to_another_version_runs_under_that_version() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let home = tempfile::tempdir().unwrap();
     pin(&repo, "9.9.9");
     installed(home.path(), "9.9.9");
@@ -53,7 +53,7 @@ fn a_repository_pinned_to_another_version_runs_under_that_version() {
 
 #[test]
 fn a_pinned_version_that_is_not_installed_says_how_to_install_it() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let home = tempfile::tempdir().unwrap();
     pin(&repo, "9.9.9");
     let assert = ns(&repo, home.path(), &["unit", "triage", "--help"]).failure();
@@ -66,7 +66,7 @@ fn a_pinned_version_that_is_not_installed_says_how_to_install_it() {
 
 #[test]
 fn the_version_the_repository_is_pinned_to_runs_without_handing_over() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let home = tempfile::tempdir().unwrap();
     pin(&repo, OWN);
     ns(&repo, home.path(), &["--version"]).success();
@@ -75,7 +75,7 @@ fn the_version_the_repository_is_pinned_to_runs_without_handing_over() {
 
 #[test]
 fn the_commands_that_set_the_pin_run_under_any_version() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let home = tempfile::tempdir().unwrap();
     pin(&repo, "9.9.9");
     ns(&repo, home.path(), &["pin", "set"]).success();
@@ -87,8 +87,8 @@ fn the_commands_that_set_the_pin_run_under_any_version() {
 }
 
 #[test]
-fn doctor_and_self_install_run_under_any_version() {
-    let repo = Repo::new();
+fn doctor_init_and_self_install_run_under_any_version() {
+    let repo = Repo::bare();
     let home = tempfile::tempdir().unwrap();
     pin(&repo, "9.9.9");
     installed(home.path(), "9.9.9");
@@ -97,6 +97,8 @@ fn doctor_and_self_install_run_under_any_version() {
         out.starts_with("Check that the repository and this machine are set up for ns\n"),
         "{out}"
     );
+    let out = stdout(ns(&repo, home.path(), &["init", "--help"]).success());
+    assert!(out.starts_with("Set the repository up"), "{out}");
     let out = stdout(ns(&repo, home.path(), &["self", "install", "--help"]).success());
     assert!(
         out.starts_with("Download a version of ns from its release"),
@@ -105,12 +107,13 @@ fn doctor_and_self_install_run_under_any_version() {
 }
 
 #[test]
-fn the_spellings_check_doctor_and_self_install_replaced_are_gone() {
-    let repo = Repo::new();
+fn the_spellings_check_doctor_init_and_self_install_replaced_are_gone() {
+    let repo = Repo::bare();
     let home = tempfile::tempdir().unwrap();
     for words in [
         &["workspace", "check"][..],
         &["repository", "check"],
+        &["repository", "init"],
         &["release", "install", "9.9.9"],
     ] {
         let assert = ns(&repo, home.path(), words).failure();
@@ -121,7 +124,7 @@ fn the_spellings_check_doctor_and_self_install_replaced_are_gone() {
 
 #[test]
 fn a_new_spelling_for_a_version_from_before_noun_verb_stops_and_says_to_move_the_pin() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let home = tempfile::tempdir().unwrap();
     pin(&repo, "0.10.0");
     installed(home.path(), "0.10.0");
@@ -142,7 +145,7 @@ fn a_new_spelling_for_a_version_from_before_noun_verb_stops_and_says_to_move_the
 
 #[test]
 fn an_old_spelling_for_a_version_from_before_noun_verb_runs_under_that_version() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let home = tempfile::tempdir().unwrap();
     pin(&repo, "0.10.0");
     installed(home.path(), "0.10.0");
@@ -156,7 +159,7 @@ fn an_old_spelling_for_a_version_from_before_noun_verb_runs_under_that_version()
 
 #[test]
 fn version_inside_a_pinned_repository_is_the_version_that_runs_there() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let home = tempfile::tempdir().unwrap();
     pin(&repo, "9.9.9");
     installed(home.path(), "9.9.9");
@@ -166,7 +169,7 @@ fn version_inside_a_pinned_repository_is_the_version_that_runs_there() {
 
 #[test]
 fn version_in_a_repository_pinned_to_a_version_not_installed_says_how_to_install_it() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let home = tempfile::tempdir().unwrap();
     pin(&repo, "9.9.9");
     let assert = ns(&repo, home.path(), &["--version"]).failure();
@@ -176,7 +179,7 @@ fn version_in_a_repository_pinned_to_a_version_not_installed_says_how_to_install
 
 #[test]
 fn version_in_a_repository_that_is_not_pinned_is_this_version() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let home = tempfile::tempdir().unwrap();
     let out = stdout(ns(&repo, home.path(), &["--version"]).success());
     assert_eq!(out, format!("ns {OWN}\n"));
@@ -184,7 +187,7 @@ fn version_in_a_repository_that_is_not_pinned_is_this_version() {
 
 #[test]
 fn ns_dev_runs_this_version_whatever_the_pin() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let home = tempfile::tempdir().unwrap();
     pin(&repo, "9.9.9");
     Command::cargo_bin("ns")
@@ -271,7 +274,7 @@ fn self_install(repo: &Repo, home: &Path, bin: &Path) -> assert_cmd::assert::Ass
 
 #[test]
 fn self_install_downloads_checks_and_installs_a_version() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     let log = gh_serving_release(&tmp.path().join("bin"), "right");
@@ -293,7 +296,7 @@ fn self_install_downloads_checks_and_installs_a_version() {
 
 #[test]
 fn a_download_that_does_not_match_its_checksum_is_not_installed() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     gh_serving_release(&tmp.path().join("bin"), &"0".repeat(64));
@@ -305,7 +308,7 @@ fn a_download_that_does_not_match_its_checksum_is_not_installed() {
 
 #[test]
 fn a_version_that_is_installed_is_not_downloaded_again() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     installed(&home, "9.9.9");
@@ -316,7 +319,7 @@ fn a_version_that_is_installed_is_not_downloaded_again() {
 
 #[test]
 fn a_version_that_is_a_path_is_refused() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let tmp = tempfile::tempdir().unwrap();
     Command::cargo_bin("ns")
         .unwrap()

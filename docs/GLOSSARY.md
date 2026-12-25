@@ -99,6 +99,18 @@ _Avoid_: Pull request, merge request, PR, MR
 A file a state writes into the unit's workspace under `.ns/<unit id>/`, for the next state to read.
 _Avoid_: Output, report
 
+**Layer**:
+How much of `ns` a repository has: the framework alone, or the framework and the factory. `ns init` sets up the first and `ns init --factory` the second. It is kept as `layer` in `.nightshift/nightshift.toml`.
+_Avoid_: Mode, profile, tier
+
+**Framework**:
+What any session in a repository follows, whether or not `ns` started it: the checks command, the coding standards, `AGENTS.md`, the pages of `docs/agents/` and the skills. It needs git and no forge, and never depends on the factory.
+_Avoid_: Base, core, template
+
+**Factory**:
+What takes a unit to a merged change: the states, the runner, and the labels, workflows, hooks and settings they need. A repository has it only on top of the framework.
+_Avoid_: Pipeline, unit loop
+
 **Pin**:
 What a repository says about the version of `ns` it uses, and its harnesses. It is kept in `.nightshift/nightshift.toml`. See `docs/VERSIONING.md`.
 
@@ -110,7 +122,7 @@ One JSON line `ns` prints for something a unit or a run did, such as a move. `ns
 _Avoid_: Message, record
 
 **Repository**:
-The code a unit changes, with its main checkout and its `.nightshift/` settings. `ns repository` sets it up and syncs it, and `ns doctor` checks it.
+The code a unit changes, with its main checkout and its `.nightshift/` settings. `ns init` sets it up, `ns repository sync` keeps it current, and `ns doctor` checks it.
 
 **Release**:
 A published version of `ns` that a machine can install and a repository can be pinned to.
@@ -130,7 +142,7 @@ _Avoid_: Walkthrough
 
 ## Commands
 
-Every command has the shape `ns <noun> <verb> [object] [flags]`, and the nouns are terms of this glossary, with the exceptions in `ns-cli-design`'s "Shape: noun verb": the bare `ns check` and `ns doctor`, and the `self` noun of `ns self install`. The verbs are `new`, `list`, `show`, `remove`, `check`, `start`, `stop`, `install`, `set`, `init`, `sync`, `add`, `run`, `log`, `wait`, `end`, `approve`, `hold`, `release`, `grade`, `triage`, `define`, `plan`, `troubleshoot`, `improve`, `suggest` and `prune`, and each has one meaning under every noun.
+Every command has the shape `ns <noun> <verb> [object] [flags]`, and the nouns are terms of this glossary, with the exceptions in `ns-cli-design`'s "Shape: noun verb": the bare `ns init`, `ns check` and `ns doctor`, and the `self` noun of `ns self install`. The verbs are `new`, `list`, `show`, `remove`, `check`, `start`, `stop`, `install`, `set`, `init`, `sync`, `add`, `run`, `log`, `wait`, `end`, `approve`, `hold`, `release`, `grade`, `triage`, `define`, `plan`, `troubleshoot`, `improve`, `suggest` and `prune`, and each has one meaning under every noun.
 
 ## Tools behind a seam
 

@@ -32,10 +32,14 @@ mod workspace;
 use anyhow::Result;
 use clap::Subcommand;
 
-// The nouns. Each command is `ns <noun> <verb>`; a noun alone lists its verbs. `check` and
-// `doctor` are the bare verbs at the top, as `ns-cli-design` allows.
+use crate::{layer, vcs};
+
+// The nouns. Each command is `ns <noun> <verb>`; a noun alone lists its verbs. `init`,
+// `check` and `doctor` are the bare verbs at the top, as `ns-cli-design` allows.
 #[derive(Subcommand)]
 pub enum Command {
+    /// Set the repository up: the framework, and with --factory the factory too.
+    Init(init::Args),
     /// Take a unit from the forge to a merged change, and see where each unit stands.
     #[command(subcommand, arg_required_else_help = true)]
     Unit(Unit),
@@ -50,7 +54,7 @@ pub enum Command {
     /// Work through the repository's units unattended, now or each night.
     #[command(subcommand, arg_required_else_help = true)]
     Runner(Runner),
-    /// Set the repository up for ns and write the skills where its harnesses find them.
+    /// Keep what ns writes in the repository current.
     #[command(subcommand, arg_required_else_help = true)]
     Repository(Repository),
     /// Check that the repository and this machine are set up for ns.
@@ -152,8 +156,6 @@ pub enum Runner {
 
 #[derive(Subcommand)]
 pub enum Repository {
-    /// Pin the repository to this version of ns and set it up.
-    Init(init::Args),
     /// Write the skills where the repository's harnesses find them.
     Sync(sync::Args),
 }
@@ -219,8 +221,38 @@ pub enum Forge {
     Set(config::Args),
 }
 
-pub fn run(command: Command) -> Result<()> {
+/// Whether the command works on units, which only a repository with the factory has. Those that
+/// stop or remove what a factory left behind go on without it, as does the hooks' own command.
+fn factory_needed(command: &Command) -> bool {
     match command {
+        Command::Unit(verb) => !matches!(verb, Unit::Stop(_)),
+        Command::Workspace(verb) => match verb {
+            Workspace::New(_) => true,
+            Workspace::Remove(_) | Workspace::Prune(_) => false,
+        },
+        Command::Session(_) => true,
+        Command::Grade(_) | Command::Replay(_) | Command::Event(_) => true,
+        Command::Runner(verb) => match verb {
+            Runner::Start(_) | Runner::Install => true,
+            Runner::Stop(_) | Runner::Remove => false,
+        },
+        Command::Eval(verb) => match verb {
+            Eval::Add(_) | Eval::Suggest(_) => true,
+            Eval::Run(_) => false,
+        },
+        Command::Init(_) | Command::Check(_) | Command::Doctor(_) => false,
+        Command::Repository(_) | Command::Pin(_) | Command::Hook(_) => false,
+        Command::Self_(_) | Command::Forge(_) => false,
+    }
+}
+
+pub fn run(command: Command) -> Result<()> {
+    if factory_needed(&command) {
+        let (vcs, here) = (vcs::get(), std::env::current_dir()?);
+        layer::factory_require(&vcs.root_find(&here)?, &vcs.workspace_find(&here)?)?;
+    }
+    match command {
+        Command::Init(args) => init::run(args),
         Command::Unit(verb) => match verb {
             Unit::Triage(args) => triage::run(args),
             Unit::Define(args) => define::run(args),
@@ -257,10 +289,7 @@ pub fn run(command: Command) -> Result<()> {
             Runner::Remove => runner::run(runner::Action::Remove),
             Runner::Stop(args) => runner::stop(args),
         },
-        Command::Repository(verb) => match verb {
-            Repository::Init(args) => init::run(args),
-            Repository::Sync(args) => sync::run(args),
-        },
+        Command::Repository(Repository::Sync(args)) => sync::run(args),
         Command::Pin(Pin::Set(args)) => upgrade::run(args),
         Command::Grade(verb) => match verb {
             Grade::List(args) => grades::run(args),

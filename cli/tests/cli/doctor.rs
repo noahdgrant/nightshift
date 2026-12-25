@@ -50,7 +50,7 @@ struct Setup {
 
 impl Setup {
     fn new() -> Setup {
-        let repo = Repo::new();
+        let repo = Repo::bare();
         let setup = Setup { repo };
         std::fs::create_dir_all(setup.repo.path.join(".nightshift")).unwrap();
         setup.pin(env!("CARGO_PKG_VERSION"));
@@ -79,7 +79,10 @@ impl Setup {
     fn pin(&self, version: &str) {
         std::fs::write(
             self.repo.path.join(".nightshift/nightshift.toml"),
-            format!("version = \"{version}\"\n{}", every_setting()),
+            format!(
+                "version = \"{version}\"\nlayer = \"factory\"\n{}",
+                every_setting()
+            ),
         )
         .unwrap();
     }
@@ -267,18 +270,19 @@ fn a_complete_setup_passes_every_check() {
         names,
         [
             "pin",
+            "layer",
             "harness",
-            "forge",
             "checks",
+            "standards",
+            "tools",
+            "settings",
+            "forge",
             "labels",
             "protection",
             "workflow",
-            "standards",
             "hooks",
             "runner",
             "notify",
-            "tools",
-            "settings",
             "env"
         ]
     );
@@ -293,6 +297,72 @@ fn a_complete_setup_passes_every_check() {
     assert_eq!(
         check(&report, "settings")["detail"],
         "every setting ns reads is in .nightshift/nightshift.toml"
+    );
+}
+
+#[test]
+fn a_repository_with_only_the_framework_is_checked_for_nothing_of_the_factory() {
+    let setup = Setup::new();
+    let file = setup.repo.path.join(".nightshift/nightshift.toml");
+    std::fs::write(
+        &file,
+        format!(
+            "version = \"{}\"\nlayer = \"framework\"\nharness = [\"claude\"]\n[check]\ntools_timeout_seconds = 30\n",
+            env!("CARGO_PKG_VERSION")
+        ),
+    )
+    .unwrap();
+    setup.workflow(false);
+    setup.gh_down();
+    let (ok, report) = setup.doctor();
+    assert!(ok, "{report}");
+    let names: Vec<_> = report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "pin",
+            "layer",
+            "harness",
+            "checks",
+            "standards",
+            "tools",
+            "settings"
+        ]
+    );
+    assert_eq!(check(&report, "layer")["detail"], "framework");
+}
+
+#[test]
+fn a_manifest_that_names_no_layer_is_checked_as_the_factory_and_told_to_name_it() {
+    let setup = Setup::new();
+    setup.manifest_edit("layer = \"factory\"\n", "");
+    only_fails(&setup, "layer", "run `ns init --factory` to record that");
+    let (_, report) = setup.doctor();
+    assert_eq!(check(&report, "labels")["ok"], true, "{report}");
+}
+
+#[test]
+fn a_layer_ns_does_not_know_fails_the_layer() {
+    let setup = Setup::new();
+    setup.manifest_edit("layer = \"factory\"", "layer = \"all\"");
+    only_fails(&setup, "layer", "is not \"framework\" or \"factory\"");
+}
+
+#[test]
+fn a_repository_never_set_up_is_told_both_ways_to_set_it_up() {
+    let setup = Setup::new();
+    std::fs::remove_file(setup.repo.path.join(".nightshift/nightshift.toml")).unwrap();
+    let (ok, report) = setup.doctor();
+    assert!(!ok);
+    let detail = check(&report, "layer")["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("run `ns init`") && detail.contains("`ns init --factory`"),
+        "{detail}"
     );
 }
 
@@ -429,7 +499,7 @@ fn a_repository_that_is_not_pinned_fails_the_pin_and_says_to_init() {
         &format!("version = \"{}\"\n", env!("CARGO_PKG_VERSION")),
         "",
     );
-    only_fails(&setup, "pin", "ns repository init");
+    only_fails(&setup, "pin", "ns init");
 }
 
 #[test]
@@ -493,7 +563,7 @@ fn a_missing_label_fails_and_says_to_init() {
     assert!(check(&report, "labels")["detail"]
         .as_str()
         .unwrap()
-        .contains("ns repository init"));
+        .contains("ns init --factory"));
 }
 
 #[test]
@@ -569,7 +639,7 @@ fn an_unreadable_manifest_fails_the_pin_and_the_harness_and_says_to_init() {
         let c = check(&report, name);
         assert_eq!(c["ok"], false, "{report}");
         assert!(
-            c["detail"].as_str().unwrap().contains("ns repository init"),
+            c["detail"].as_str().unwrap().contains("ns init"),
             "{report}"
         );
     }
@@ -592,7 +662,7 @@ fn an_unreadable_config_fails_the_forge_and_the_labels_and_says_how_to_fix_it() 
     assert!(labels["detail"]
         .as_str()
         .unwrap()
-        .contains("ns repository init"));
+        .contains("ns init --factory"));
 }
 
 #[test]
@@ -638,7 +708,7 @@ fn labels_that_cannot_be_listed_fail_and_say_to_fix_the_forge_first() {
     only_fails(
         &setup,
         "labels",
-        "fix the forge check first, then run `ns repository init`",
+        "fix the forge check first, then run `ns init --factory`",
     );
 }
 
@@ -802,7 +872,7 @@ fn a_repository_without_the_closes_unit_workflow_fails_and_says_to_init() {
     assert!(check(&report, "workflow")["detail"]
         .as_str()
         .unwrap()
-        .contains("ns repository init"));
+        .contains("ns init --factory"));
 }
 
 #[test]
@@ -853,7 +923,7 @@ fn the_old_ready_for_human_label_fails_and_says_to_init() {
     assert!(check(&report, "labels")["detail"]
         .as_str()
         .unwrap()
-        .contains("ns repository init"));
+        .contains("ns init --factory"));
 }
 
 #[test]
@@ -881,7 +951,7 @@ fn a_label_with_another_description_fails_naming_it_and_says_to_init() {
     let (_, report) = setup.doctor();
     let detail = check(&report, "labels")["detail"].as_str().unwrap();
     assert!(detail.contains("description"), "{detail}");
-    assert!(detail.contains("ns repository init"), "{detail}");
+    assert!(detail.contains("ns init --factory"), "{detail}");
     assert!(!detail.contains("status:wontfix"), "{detail}");
 }
 

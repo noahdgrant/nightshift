@@ -30,7 +30,7 @@ pub(crate) fn document_read(root: &Path) -> Result<DocumentMut> {
 /// What the repository says about how it uses nightshift.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Pin {
-    /// The version of `ns` the repository uses. `None` before `ns repository init`.
+    /// The version of `ns` the repository uses. `None` before `ns init`.
     pub version: Option<String>,
     /// The harnesses whose skills the repository wants. `claude` when it names none.
     pub harness: Vec<Kind>,
@@ -336,7 +336,7 @@ pub fn reserve_after_conflict_read(root: &Path) -> Result<bool> {
     })
 }
 
-/// Whether `ns repository init` and `ns repository sync` install the hooks that hold a session supervising `ns` to the
+/// Whether `ns init --factory` and `ns repository sync` install the hooks that hold a session supervising `ns` to the
 /// rules of `ns-supervise`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SuperviseHooks {

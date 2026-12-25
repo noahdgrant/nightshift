@@ -1,11 +1,14 @@
 //! Every setting `ns` reads from `.nightshift/nightshift.toml`, with its default and what it does.
-//! `ns repository init`, `ns repository sync` and `ns pin set` keep the file holding all of them, so a person sees the
-//! whole configuration in one place; `ns doctor` reports the file when it does not.
+//! `ns init`, `ns repository sync` and `ns pin set` keep the file holding all those of the
+//! repository's layer, so a person sees the whole configuration in one place; `ns doctor` reports
+//! the file when it does not.
 
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use toml_edit::{DocumentMut, Item, Table};
+
+use crate::layer::Layer;
 
 /// What a setting is when the file does not set it.
 pub enum DefaultValue {
@@ -114,7 +117,7 @@ pub const SETTINGS: &[Setting] = &[
     unset("model", "review", "\"<model>\"", "`default`, else the harness's default model", "The model of review sessions: the harness's model name or alias."),
     unset("retrospective", "model", "\"<model>\"", "the harness's default model", "The model of the retrospective's session: the harness's model name or alias."),
     set("retrospective", "enabled", "true", "Whether a merged unit is graded by the retrospective: true or false."),
-    set("supervise", "hooks", "true", "Whether `ns repository init` and `ns repository sync` install the hooks that hold a supervising session to ns-supervise: true or false."),
+    set("supervise", "hooks", "true", "Whether `ns init --factory` and `ns repository sync` install the hooks that hold a supervising session to ns-supervise: true or false."),
     set("runner", "start", "\"22:00\"", "Time of day the runner starts working through the units: like \"22:00\"."),
     set("runner", "until", "\"06:00\"", "Time of day `ns runner start` stops starting units: like \"06:00\"."),
 ];
@@ -131,10 +134,16 @@ pub struct Retired {
 /// of `SETTINGS` moves here, so a sync removes its comment with it.
 pub const RETIRED: &[Retired] = &[];
 
-/// The tables of `SETTINGS`, in order, each once.
-fn tables() -> Vec<&'static str> {
+/// The tables the framework reads. Every other one is the factory's.
+const FRAMEWORK_TABLES: [&str; 2] = ["", "check"];
+
+/// The tables of `SETTINGS` that `layer` reads, in order, each once.
+fn tables(layer: Layer) -> Vec<&'static str> {
     let mut tables: Vec<&str> = Vec::new();
-    for s in SETTINGS {
+    for s in SETTINGS.iter().filter(|s| match layer {
+        Layer::Framework => FRAMEWORK_TABLES.contains(&s.table),
+        Layer::Factory => true,
+    }) {
         if !tables.contains(&s.table) {
             tables.push(s.table);
         }
@@ -264,26 +273,26 @@ fn stale_remove(name: &str, table: &mut Table, retired: &[Retired], done: &mut C
     }
 }
 
-/// Adds each setting the document lacks, with its default and its comment, gives a setting already
-/// set that has no comment above it its comment, and removes each key of `ns`'s tables it no
-/// longer reads. A value already set is never changed. A table that is not a
+/// Adds each setting of `layer` the document lacks, with its default and its comment, gives a
+/// setting already set that has no comment above it its comment, and removes each key of the
+/// layer's tables `ns` no longer reads. A value already set is never changed. A table that is not a
 /// plain `[table]` is left alone.
-pub fn complete(document: &mut DocumentMut) -> Completed {
-    complete_retiring(document, RETIRED)
+pub fn complete(document: &mut DocumentMut, layer: Layer) -> Completed {
+    complete_retiring(document, layer, RETIRED)
 }
 
 /// [`complete`], with the settings `ns` no longer reads given.
-fn complete_retiring(document: &mut DocumentMut, retired: &[Retired]) -> Completed {
+fn complete_retiring(document: &mut DocumentMut, layer: Layer, retired: &[Retired]) -> Completed {
     let mut done = Completed::default();
     top_complete(document, &mut done);
-    for name in tables().into_iter().filter(|t| !t.is_empty()) {
+    for name in tables(layer).into_iter().filter(|t| !t.is_empty()) {
         if let Some(table) = document.get_mut(name).and_then(Item::as_table_mut) {
             stale_remove(name, table, retired, &mut done);
         }
     }
     // Read after the removals, which may have moved commented-out lines.
     let text = document.to_string();
-    for name in tables().into_iter().filter(|t| !t.is_empty()) {
+    for name in tables(layer).into_iter().filter(|t| !t.is_empty()) {
         let created = !document.contains_key(name);
         if created {
             let mut table = Table::new();
@@ -346,11 +355,11 @@ fn complete_retiring(document: &mut DocumentMut, retired: &[Retired]) -> Complet
     done
 }
 
-/// The settings a file lacks and the keys of `ns`'s tables it holds that `ns` no longer reads, by
-/// `table.key`. A key with no default is never missing.
-pub fn audit(document: &DocumentMut) -> Completed {
+/// The settings of `layer` a file lacks and the keys of the layer's tables it holds that `ns` no
+/// longer reads, by `table.key`. A key with no default is never missing.
+pub fn audit(document: &DocumentMut, layer: Layer) -> Completed {
     let mut found = Completed::default();
-    for name in tables() {
+    for name in tables(layer) {
         let table = if name.is_empty() {
             Some(document.as_table() as &dyn toml_edit::TableLike)
         } else {
@@ -435,11 +444,12 @@ pub fn defaults_changed(
         .collect()
 }
 
-/// Completes the repository's settings file and writes it when that changed anything.
-pub fn file_complete(root: &Path) -> Result<Completed> {
+/// Completes the repository's settings file with the settings of `layer`, and writes it when that
+/// changed anything.
+pub fn file_complete(root: &Path, layer: Layer) -> Result<Completed> {
     let mut document = crate::manifest::document_read(root)?;
     let before = document.to_string();
-    let done = complete(&mut document);
+    let done = complete(&mut document, layer);
     if document.to_string() != before {
         let file = crate::manifest::file_find(root);
         std::fs::create_dir_all(file.parent().context("the manifest has no directory")?)?;
@@ -454,17 +464,17 @@ mod tests {
     use super::*;
     use crate::manifest::{self, Keep, Place};
 
-    /// The text `ns repository init` writes for the settings into an empty file: every table, every key,
+    /// The text `ns init --factory` writes for the settings into an empty file: every table, every key,
     /// every comment. The README shows it.
     fn reference() -> String {
         let mut document = DocumentMut::new();
-        complete(&mut document);
+        complete(&mut document, Layer::Factory);
         document.to_string()
     }
 
     fn completed(text: &str) -> (Completed, String) {
         let mut document: DocumentMut = text.parse().unwrap();
-        let done = complete(&mut document);
+        let done = complete(&mut document, Layer::Factory);
         (done, document.to_string())
     }
 
@@ -497,6 +507,30 @@ mod tests {
         ] {
             assert_eq!(text.matches(&format!("[{table}]\n")).count(), 1, "{table}");
         }
+    }
+
+    #[test]
+    fn the_framework_gets_only_its_own_settings_and_leaves_the_factorys_alone() {
+        let mut document = DocumentMut::new();
+        complete(&mut document, Layer::Framework);
+        let text = document.to_string();
+        let tables: Vec<&str> = text.lines().filter(|l| l.starts_with('[')).collect();
+        assert_eq!(tables, ["[check]"], "{text}");
+        assert!(text.contains("\nharness = [\"claude\"]\n"), "{text}");
+        assert_eq!(audit(&document, Layer::Framework), Completed::default());
+        assert!(audit(&document, Layer::Factory)
+            .added
+            .contains(&"run.max_attempts".to_string()));
+
+        let mine = "[run]\nold_knob = 1\n[check]\nold_knob = 1\n";
+        let mut document: DocumentMut = mine.parse().unwrap();
+        assert_eq!(
+            audit(&document, Layer::Framework).removed,
+            ["check.old_knob"]
+        );
+        let done = complete(&mut document, Layer::Framework);
+        assert_eq!(done.removed, ["check.old_knob"]);
+        assert!(document["run"]["old_knob"].is_integer(), "{document}");
     }
 
     #[test]
@@ -554,7 +588,10 @@ mod tests {
         assert!(!text.contains("# env = "), "{text}");
         assert!(!done.added.contains(&"run.env".to_string()));
         assert_eq!(done.removed, Vec::<String>::new());
-        assert_eq!(audit(&text.parse().unwrap()), Completed::default());
+        assert_eq!(
+            audit(&text.parse().unwrap(), Layer::Factory),
+            Completed::default()
+        );
     }
 
     #[test]
@@ -600,7 +637,7 @@ mod tests {
             "max_attempts = 3\n# mine\n# What old_knob did: a whole number.\nold_knob = 1\n",
         );
         let mut document: DocumentMut = text.parse().unwrap();
-        let done = complete_retiring(&mut document, OLD);
+        let done = complete_retiring(&mut document, Layer::Factory, OLD);
         let text = document.to_string();
         assert_eq!(done.removed, ["run.old_knob"]);
         assert!(!text.contains("old_knob"), "{text}");
@@ -616,6 +653,7 @@ mod tests {
         let mut document: DocumentMut = text.parse().unwrap();
         complete_retiring(
             &mut document,
+            Layer::Factory,
             &[Retired {
                 table: "runner",
                 key: "old_knob",
@@ -794,7 +832,7 @@ mod tests {
             .parse()
             .unwrap();
         assert_eq!(
-            audit(&document),
+            audit(&document, Layer::Factory),
             Completed {
                 added: vec!["run.max_attempts".into()],
                 removed: vec![]
@@ -805,7 +843,7 @@ mod tests {
             .parse()
             .unwrap();
         assert_eq!(
-            audit(&document),
+            audit(&document, Layer::Factory),
             Completed {
                 added: vec![],
                 removed: vec!["ship.old".into()]

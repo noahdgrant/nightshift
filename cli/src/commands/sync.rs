@@ -2,7 +2,7 @@ use anyhow::Result;
 use clap::Args as ClapArgs;
 use serde_json::json;
 
-use crate::{harness, manifest, settings, supervise, sync, vcs};
+use crate::{harness, layer, manifest, settings, supervise, sync, vcs};
 
 #[derive(ClapArgs)]
 pub struct Args {}
@@ -11,7 +11,7 @@ pub struct Args {}
 /// makes their settings hold this version's hooks for a session that supervises `ns`, or none when
 /// `[supervise] hooks` turns them off. It adds to `.nightshift/nightshift.toml`, when there is one,
 /// the settings it lacks and removes those `ns` no longer reads. Run again, it changes only what
-/// differs. In a unit's own session, which runs it from the committed SessionStart hook, the
+/// differs. A repository with only the framework gets neither those hooks nor the factory's settings. In a unit's own session, which runs it from the committed SessionStart hook, the
 /// harness settings and `.nightshift/nightshift.toml` are left as committed: a change there would
 /// be an uncommitted change in the unit's workspace.
 pub fn run(_args: Args) -> Result<()> {
@@ -34,7 +34,7 @@ pub fn run(_args: Args) -> Result<()> {
     let completed = if in_session || !manifest::file_find(&top).is_file() {
         settings::Completed::default()
     } else {
-        settings::file_complete(&top)?
+        settings::file_complete(&top, layer::read(&top)?.layer())?
     };
     let hooks: Vec<_> = installed
         .iter()

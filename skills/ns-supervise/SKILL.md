@@ -5,7 +5,7 @@ description: How a session drives `ns` for a user without the mistakes made by h
 
 # Supervising ns
 
-Reference only. You drive `ns`; the units' own sessions do the work. The hooks `ns repository init` installs enforce some of these rules: they refuse a push to an `ns/<unit>` branch and closing a unit's change request, and ask before merging one labeled `needs-human-merge`. Do what the refusal says instead of working around it.
+Reference only. You drive `ns`; the units' own sessions do the work. The hooks that come with the factory enforce some of these rules: they refuse a push to an `ns/<unit>` branch and closing a unit's change request, and ask before merging one labeled `needs-human-merge`. Do what the refusal says instead of working around it.
 
 ## Which ns
 

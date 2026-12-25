@@ -1,4 +1,6 @@
 version = "0.18.0"
+# What ns set up here: "framework" for the checks, standards, pages and skills alone, or "factory" to also take units to a merged change; `ns init --factory` adds the factory.
+layer = "factory"
 # The harnesses that run the sessions: a list of harness names; only "claude" is supported.
 harness = ["claude"]
 
@@ -79,7 +81,7 @@ retrospective_share = 25.0
 enabled = true
 
 [supervise]
-# Whether `ns repository init` and `ns repository sync` install the hooks that hold a supervising session to ns-supervise: true or false.
+# Whether `ns init --factory` and `ns repository sync` install the hooks that hold a supervising session to ns-supervise: true or false.
 hooks = true
 
 [runner]

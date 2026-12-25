@@ -76,7 +76,22 @@ pub struct Repo {
 }
 
 impl Repo {
+    /// A repository that has the factory, as every command that works on units needs.
     pub fn new() -> Repo {
+        let repo = Repo::bare();
+        std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
+        std::fs::write(
+            repo.path.join(".nightshift/nightshift.toml"),
+            "layer = \"factory\"\n",
+        )
+        .unwrap();
+        git(&repo.path, &["add", ".nightshift/nightshift.toml"]);
+        git(&repo.path, &["commit", "-q", "-m", "add the factory"]);
+        repo
+    }
+
+    /// A repository `ns init` never ran in.
+    pub fn bare() -> Repo {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("repo");
         std::fs::create_dir(&path).unwrap();

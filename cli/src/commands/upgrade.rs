@@ -4,6 +4,7 @@ use anyhow::Result;
 use clap::Args as ClapArgs;
 use serde_json::json;
 
+use crate::layer::{self, Layer};
 use crate::{manifest, settings, supervise, sync, vcs};
 
 #[derive(ClapArgs)]
@@ -33,7 +34,13 @@ pub fn run(args: Args) -> Result<()> {
     if synced {
         sync::run(&root, &pin.harness)?;
         supervise::install(&root, &pin.harness)?;
-        (completed, changed) = report(&root, old.as_deref(), own, settings::DEFAULT_CHANGES)?;
+        (completed, changed) = report(
+            &root,
+            layer::read(&root)?.layer(),
+            old.as_deref(),
+            own,
+            settings::DEFAULT_CHANGES,
+        )?;
     } else {
         supervise::respell(&root, &pin.harness, &version)?;
     }
@@ -58,6 +65,7 @@ pub fn run(args: Args) -> Result<()> {
 /// added, so a key the file lacked shows no value rather than the new default just written.
 fn report(
     root: &Path,
+    layer: Layer,
     old: Option<&str>,
     own: &str,
     changes: &[settings::DefaultChange],
@@ -66,7 +74,7 @@ fn report(
         Some(old) => settings::defaults_changed(changes, &manifest::document_read(root)?, old, own),
         None => Vec::new(),
     };
-    Ok((settings::file_complete(root)?, changed))
+    Ok((settings::file_complete(root, layer)?, changed))
 }
 
 #[cfg(test)]
@@ -100,7 +108,14 @@ mod tests {
             "[run]\nmax_attempts = 3\n",
         )
         .unwrap();
-        let (completed, changed) = report(root.path(), Some("0.11.0"), "0.12.0", CHANGES).unwrap();
+        let (completed, changed) = report(
+            root.path(),
+            Layer::Factory,
+            Some("0.11.0"),
+            "0.12.0",
+            CHANGES,
+        )
+        .unwrap();
         assert_eq!(
             changed,
             [
@@ -127,7 +142,8 @@ mod tests {
     #[test]
     fn an_upgrade_from_no_pin_reports_no_changed_default_and_still_completes() {
         let root = tempfile::tempdir().unwrap();
-        let (completed, changed) = report(root.path(), None, "0.12.0", CHANGES).unwrap();
+        let (completed, changed) =
+            report(root.path(), Layer::Factory, None, "0.12.0", CHANGES).unwrap();
         assert_eq!(changed, []);
         assert!(completed.added.contains(&"run.max_attempts".to_string()));
     }
