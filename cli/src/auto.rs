@@ -188,7 +188,8 @@ pub fn blockers_of(unit: &Unit, open: &[Unit], native: &HashMap<u64, Vec<u64>>) 
 
 /// The open units a line of `unit`'s body names as `blocked by #a, #b`, in any case and with or
 /// without the colon, that the documented first line (see `blockers`) does not name. A line that
-/// does not start with the words, a fenced code block and an inline code span name none.
+/// does not start with the words, a quoted line, a fenced code block and an inline code span name
+/// none.
 pub fn blockers_undocumented(unit: &Unit, open: &[Unit]) -> Vec<u64> {
     let documented = blockers(&unit.body);
     let mut found: Vec<u64> = Vec::new();
@@ -212,11 +213,11 @@ pub fn blockers_undocumented(unit: &Unit, open: &[Unit]) -> Vec<u64> {
 }
 
 /// The numbers a line names after `blocked by`, when it starts with those words once the
-/// markdown around them (a bullet, a quote, bold) is stripped. Reading stops at the first word that
-/// is not `#n`, `and` or `&`.
+/// markdown around them (a bullet, bold) is stripped. A quoted line names none: it is a report, and
+/// may be an outsider's words. Reading stops at the first word that is not `#n`, `and` or `&`.
 fn blocked_by_line(line: &str) -> Vec<u64> {
     const WORDS: &str = "blocked by";
-    let decoration = |c: char| matches!(c, '-' | '*' | '>' | '_') || c.is_whitespace();
+    let decoration = |c: char| matches!(c, '-' | '*' | '_') || c.is_whitespace();
     let line = line.trim_start_matches(decoration);
     let Some(head) = line.get(..WORDS.len()) else {
         return Vec::new();
@@ -465,6 +466,7 @@ mod tests {
                     Whether it is blocked by #5 is unknown.\n\
                     Use `blocked by #5` in the text.\n\
                     ```\nBlocked by #5\n```\n\
+                    > Blocked by #5\n>     blocked by #5\n- > blocked by #5\n\
                     Blocked by #99, which is closed.\nBlocked by the parser.\nBlocked by #1 (itself)";
         let open = [
             unit(1, &[READY], body, true),

@@ -143,6 +143,8 @@ pub enum Streamed<'a> {
 pub struct Finished {
     /// Whether the child exited with success. `None` when it ran out of time and was killed.
     pub success: Option<bool>,
+    /// The status the child exited with. `None` when it was killed, by `ns` or by a signal.
+    pub code: Option<i32>,
     /// What the child printed to a piped stdout, up to the end or the kill.
     pub stdout: Vec<u8>,
 }

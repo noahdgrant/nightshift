@@ -80,6 +80,7 @@ const NS_REFUSED: &[&str] = &[
     "ns runner remove",
     "ns runner stop",
     "ns session stop",
+    "ns signal run",
     "ns unit define",
     "ns unit grade",
     "ns unit hold",

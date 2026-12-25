@@ -477,11 +477,11 @@ fn run(
     let mut next_tick = tick;
     let mut open = reader.is_some();
     let mut next = ControlFlow::Continue(());
-    let success = loop {
+    let (success, code) = loop {
         if next.is_break() {
             kill_group(child.id());
             child.wait().context("cannot wait for the process")?;
-            break Some(false);
+            break (Some(false), None);
         }
         // A stop asked of `ns` ends the child at once, whatever it is doing.
         if let Some(stop) = super::stop_requested() {
@@ -491,13 +491,13 @@ fn run(
             return Err(super::Stopped(stop).into());
         }
         if let Some(status) = child.try_wait().context("cannot wait for the process")? {
-            break Some(status.success());
+            break (Some(status.success()), status.code());
         }
         let elapsed = started.elapsed();
         if elapsed >= timeout {
             kill_group(child.id());
             child.wait().context("cannot wait for the process")?;
-            break None;
+            break (None, None);
         }
         if !tick.is_zero() && elapsed >= next_tick {
             next = on(Streamed::Tick(elapsed));
@@ -528,7 +528,11 @@ fn run(
     if let Some(reader) = reader {
         let _ = reader.join();
     }
-    Ok(Finished { success, stdout })
+    Ok(Finished {
+        success,
+        code,
+        stdout,
+    })
 }
 
 /// Kills the child's process group when dropped, unless the child is already gone.

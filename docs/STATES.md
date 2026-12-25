@@ -6,7 +6,7 @@ What `ns unit run`, `ns runner start`, `ns unit grade` and `ns unit log --json` 
 
 A unit's `status:` label on the forge says where it is, and only `ns` changes it, except that `ns unit hold <unit>...` labels a ready unit `status:wait` and `ns unit release <unit>...` labels it `status:ready-for-agent` again. `ns runner start` skips a unit that is held, and `ns unit list --attention` does not list it. Each prints one line of JSON for every unit, `{"unit":..,"status":..,"changed":..}`, with `changed` false for a unit that already had the status; a unit in any other status is refused with its status named and left as it is, the others go on, and the exit is 1.
 
-`ns unit new` files a unit as `status:needs-triage`. With `--parent <unit>` it also makes that unit `status:split`, in place of the status it had; a parent that is `status:in-progress` is refused. Neither `ns runner start` nor `ns unit triage` takes a split unit by itself, though `ns unit triage <unit>` gives one it is told to triage a new status as any other, and `ns` does not close it when its child units are done.
+`ns unit new` files a unit as `status:needs-triage`. One that a signal files is `status:waiting-for-human`, so that a person decides on it before `ns unit triage` does. With `--parent <unit>` it also makes that unit `status:split`, in place of the status it had; a parent that is `status:in-progress` is refused. Neither `ns runner start` nor `ns unit triage` takes a split unit by itself, though `ns unit triage <unit>` gives one it is told to triage a new status as any other, and `ns` does not close it when its child units are done.
 
 `ns runner start` holds a per-repository lock, so a second one refuses at once, and every run that took it ends by writing the night's summary file (see the README, "Run it overnight"). The file gives the night's tokens by kind and, on a `Tokens:` line under each unit, the unit's, over the sessions that unit's run kept, not earlier nights'. It never resumes a unit. A unit that is `stuck` is labeled `status:stuck`, so a human looks at it first and resumes it with `ns unit run <unit>`.
 
@@ -20,6 +20,7 @@ A unit takes the areas its `area:` labels name when its run first starts, under 
 stateDiagram
     state "in-progress: ns unit run (see below)" as run
     [*] --> triage : ns unit new, or filed by hand
+    [*] --> human : a signal crossed
     triage --> define : needs-define
     triage --> repro : needs-repro
     triage --> info : needs-info
@@ -42,6 +43,8 @@ stateDiagram
     run --> human : gate or merge-ready
     stuck --> run : a human runs ns unit run again
     human --> run : a human runs ns unit run again
+    human --> triage : a human runs ns unit triage on it
+    human --> [*] : a human closes it
 ```
 
 ## Notify

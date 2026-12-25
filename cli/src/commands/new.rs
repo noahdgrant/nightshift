@@ -5,6 +5,7 @@ use anyhow::{bail, Context, Result};
 use clap::builder::PossibleValuesParser;
 use clap::Args as ClapArgs;
 
+use crate::auto::NEEDS_TRIAGE;
 use crate::filing::{self, Draft, Mode};
 use crate::{forge, vcs};
 
@@ -54,6 +55,7 @@ pub fn run(args: Args) -> Result<()> {
         areas: args.area,
         parent: args.parent,
         blocked_by: args.blocked_by,
+        status: NEEDS_TRIAGE,
     };
     let mode = if args.dry_run {
         Mode::DryRun

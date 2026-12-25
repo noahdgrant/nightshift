@@ -829,3 +829,26 @@ fn a_repository_has_the_factorys_skills_only_while_it_has_the_factory() {
     assert_eq!(sync_in(&repo.path)["synced"][0]["removed"], 2);
     assert!(!has("ns-supervise") && !has("ns-triage"));
 }
+
+#[test]
+fn a_repository_has_the_skill_for_what_it_runs_only_while_it_names_a_signal() {
+    let repo = Repo::bare();
+    let skill = skill_file(&repo, "ns-sdlc-maintain");
+    manifest_write(
+        &repo,
+        "layer = \"framework\"\n[signals]\nerrors = \"scripts/errors.sh\"\n",
+    );
+    sync_in(&repo.path);
+    assert!(skill.is_file());
+    // A sync takes no key of the table for a setting it does not know.
+    let text = std::fs::read_to_string(repo.path.join(".nightshift/nightshift.toml")).unwrap();
+    assert!(
+        text.contains("\nerrors = \"scripts/errors.sh\"\n"),
+        "{text}"
+    );
+    manifest_write(&repo, "layer = \"framework\"\n");
+    assert_eq!(sync_in(&repo.path)["synced"][0]["removed"], 1);
+    assert!(!skill.exists());
+    let text = std::fs::read_to_string(repo.path.join(".nightshift/nightshift.toml")).unwrap();
+    assert!(!text.contains("signals"), "{text}");
+}

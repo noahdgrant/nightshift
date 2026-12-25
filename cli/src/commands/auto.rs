@@ -20,19 +20,21 @@ use crate::forge::ChangeState;
 use crate::forge::Forge;
 use crate::harness::Sessions;
 use crate::lock::UnitHold;
-use crate::manifest::Place;
+use crate::manifest::{Place, Signal};
 use crate::notify::{self, Facts, Move as Notice};
 use crate::offers::Offers;
 use crate::os::Os;
 use crate::places::{self, Asked, Places, Wait};
 use crate::runlog::{Move, Reason, Resume, RunLog};
+use crate::signals::{Checked, Looker};
 use crate::state::State;
 use crate::states::{after_merge, Context as UnitContext};
 use crate::token_totals::{self, Sum};
 use crate::transcripts::Session;
 use crate::transcripts::Transcripts;
 use crate::{
-    auto, config, forge, harness, labels, lock, manifest, os, summary, until, vcs, workspace,
+    auto, config, forge, harness, labels, lock, manifest, os, signals, summary, until, vcs,
+    workspace,
 };
 
 #[derive(ClapArgs)]
@@ -78,7 +80,7 @@ pub struct Args {
     max_failures_in_a_row: usize,
     /// Start no harness session for the units: offer each for a supervisor to run with `ns
     /// session start` and `ns session end`, as `ns unit run --supervised` does. The night's
-    /// triage and troubleshoot sessions stay headless.
+    /// triage and troubleshoot sessions, and those that look into a signal, stay headless.
     #[arg(long)]
     supervised: bool,
     #[command(flatten)]
@@ -95,7 +97,7 @@ impl Args {
     }
 }
 
-/// Triages every unit nobody has triaged, then runs the ready units, up to `[run] max_running` at
+/// Runs the signals the repository names, triages every unit nobody has triaged, then runs the ready units, up to `[run] max_running` at
 /// once and each unattended, until none is left or `--max-units` have been run. With `--until`, a night that
 /// runs out of ready units waits and looks again until that time. A unit that is stuck or goes
 /// wrong is marked stuck by `ns unit run`, and the next unit goes on, unless too many in a row went
@@ -136,6 +138,7 @@ pub fn run(args: Args) -> Result<()> {
     let mut streak = Streak::new(args.max_failures_in_a_row);
     let ended = RefCell::new(Vec::new());
     let became_ready = RefCell::new(Vec::new());
+    let signals = RefCell::new(Vec::new());
     let ran = night_run(
         &args,
         vcs.as_ref(),
@@ -145,6 +148,7 @@ pub fn run(args: Args) -> Result<()> {
             log: &log,
             ended: &ended,
             became_ready: &became_ready,
+            signals: &signals,
         },
         &mut streak,
     );
@@ -172,6 +176,7 @@ pub fn run(args: Args) -> Result<()> {
             approved: &approved,
             became_ready: &became_ready.into_inner(),
             filter: args.filter().describe().as_deref(),
+            signals: &signals.into_inner(),
         },
         &|unit| log.last_move(&unit.to_string()).ok().flatten(),
     )?;
@@ -216,7 +221,7 @@ pub fn run(args: Args) -> Result<()> {
         eprintln!("ns: stopped: {reason}");
     }
     if failed > 0 {
-        bail!("{failed} units were not triaged or did not finish");
+        bail!("{failed} units or signals were not triaged, did not finish or could not run");
     }
     Ok(())
 }
@@ -323,6 +328,8 @@ enum Mode<'a> {
         log: &'a RunLog,
         ended: &'a RefCell<Vec<summary::Ended>>,
         became_ready: &'a RefCell<Vec<u64>>,
+        /// Where what came of each signal is noted.
+        signals: &'a RefCell<Vec<Checked>>,
     },
 }
 
@@ -336,6 +343,8 @@ struct Ending<'a> {
     became_ready: &'a [u64],
     /// What the night was narrowed to, if it was.
     filter: Option<&'a str>,
+    /// What came of each signal the repository names.
+    signals: &'a [Checked],
 }
 
 /// Writes the night's summary file into `state_dir`: each unit of `ended` with where it ended up on
@@ -376,6 +385,7 @@ fn night_write(
             ending.approved,
             ending.became_ready,
             ending.filter,
+            ending.signals,
         ),
     )
     .with_context(|| format!("cannot write {}", file.display()))
@@ -409,6 +419,7 @@ fn night_run(
     manifest::review_max_rounds_read(root)?;
     manifest::retrospective_share_read(root)?;
     manifest::model_read(root, Place::Build, None)?;
+    let signals = manifest::signals_read(root)?;
     manifest::efforts_check(
         root,
         &Place::ALL,
@@ -431,6 +442,7 @@ fn night_run(
         log,
         ended,
         became_ready,
+        signals: noted,
     } = mode
     else {
         let list = |units: &[&forge::Unit]| -> Vec<_> {
@@ -482,6 +494,26 @@ fn night_run(
         model: triage_model.as_deref(),
         effort: triage_effort.as_deref(),
     };
+    let troubleshoot_sessions = Sessions {
+        timeout,
+        model: troubleshoot_model.as_deref(),
+        effort: troubleshoot_effort.as_deref(),
+    };
+    // Before the night's sessions and units, so that none of them can use up the night first. An error
+    // above, such as a forge that does not list the units, still ends it with no signal run.
+    let mut failed = signals_look(
+        &Looker {
+            forge: forge.as_ref(),
+            harness: harness.as_ref(),
+            os,
+            root,
+            state_dir: &state_dir,
+            timeout: Duration::from_secs(signals::TIMEOUT_SECONDS),
+            sessions: &troubleshoot_sessions,
+        },
+        &signals,
+        &mut noted.borrow_mut(),
+    );
     // One passed over for an area is ready, and only waits.
     let passed_over = plan.passed_over.iter().map(|(u, _)| *u);
     let ready_at_start: HashSet<u64> = plan
@@ -494,7 +526,7 @@ fn night_run(
     let waiting: Vec<u64> = plan.triage.iter().map(|u| u.number).collect();
     // Every unit given to triage tonight, so one whose triage failed is not tried at each look.
     let mut tried: HashSet<u64> = waiting.iter().copied().collect();
-    let mut failed = triage::units_triage(
+    failed += triage::units_triage(
         forge.as_ref(),
         harness.as_ref(),
         root,
@@ -515,11 +547,7 @@ fn night_run(
         vcs,
         root,
         &repro,
-        &Sessions {
-            timeout,
-            model: troubleshoot_model.as_deref(),
-            effort: troubleshoot_effort.as_deref(),
-        },
+        &troubleshoot_sessions,
         streak,
     );
     failed += later_checks(args, log, root, deadline, streak);
@@ -596,6 +624,32 @@ fn night_run(
         }
     }
     Ok(failed + ran?)
+}
+
+/// Runs each of `signals`, prints what came of it and adds that to `noted`, until the runner is
+/// stopped. Returns how many could not run, or crossed and could not be filed.
+fn signals_look(looker: &Looker, signals: &[Signal], noted: &mut Vec<Checked>) -> usize {
+    let mut failed = 0;
+    for signal in signals {
+        if os::runner_stop_requested().is_some() {
+            break;
+        }
+        match looker.look(signal, signals::Mode::File) {
+            Ok(checked) => {
+                println!("{}", checked.line());
+                if checked.failed() {
+                    eprintln!("ns: signal {}: {}", checked.signal, checked.describe());
+                    failed += 1;
+                }
+                noted.push(checked);
+            }
+            Err(e) => {
+                eprintln!("ns: signal {}: {e:#}", signal.name);
+                break;
+            }
+        }
+    }
+    failed
 }
 
 /// Checks again what units that merged left `unchecked` after their retrospective, as
@@ -1445,6 +1499,9 @@ mod tests {
             })
         }
         fn unit_create(&self, _: &Path, _: &str, _: &str, _: &[String]) -> Result<u64> {
+            unreachable!()
+        }
+        fn unit_dismissed_list(&self, _: &Path) -> Result<Vec<Unit>> {
             unreachable!()
         }
         fn unit_list(&self, _: &Path) -> Result<Vec<Unit>> {
@@ -2523,6 +2580,7 @@ mod tests {
                 approved: &[],
                 became_ready: &[],
                 filter: None,
+                signals: &[],
             },
             &|_| None,
         )

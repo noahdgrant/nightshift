@@ -70,6 +70,7 @@ pub fn run(_args: Args) -> Result<()> {
         hooks(&root),
     ];
     results.extend(policies(&root));
+    results.extend(signals(&root));
     let forge = forge::get();
     // An answer that is not true or false fails the instructions check.
     let chosen = conventions::chosen(&root, layer).unwrap_or_default();
@@ -768,6 +769,20 @@ fn pages(root: &Path, layer: Layer) -> Check {
             NAME,
             format!("each is filled in; there is no {DEPLOY}, so if the project deploys or publishes anything, run `ns init --deploys yes`"),
         )
+    }
+}
+
+/// Each signal must be a command. It is not run: `ns signal run --dry-run` does that. A project that
+/// names none gets no check, since many run nothing.
+fn signals(root: &Path) -> Option<Check> {
+    const NAME: &str = "signals";
+    match manifest::signals_read(root) {
+        Ok(signals) if signals.is_empty() => None,
+        Ok(signals) => {
+            let names: Vec<&str> = signals.iter().map(|s| s.name.as_str()).collect();
+            Some(pass(NAME, names.join(", ")))
+        }
+        Err(e) => Some(fail(NAME, format!("{e:#}"))),
     }
 }
 

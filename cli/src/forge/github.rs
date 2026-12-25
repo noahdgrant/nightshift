@@ -268,19 +268,19 @@ impl GitHub {
             .context("gh did not give the parent's number")
     }
 
-    /// Lists the open units once, as the forge answered.
-    fn unit_list_once(&self, repo: &Path) -> Result<Vec<Unit>> {
+    /// Lists the issues in `state` once, `open` or `closed`, as the forge answered.
+    fn issues_list_once(&self, repo: &Path, state: &str) -> Result<Vec<Value>> {
         let json = self.gh(
             repo,
             &[
                 "api",
                 "--paginate",
                 "--slurp",
-                "repos/{owner}/{repo}/issues?state=open&per_page=100",
+                &format!("repos/{{owner}}/{{repo}}/issues?state={state}&per_page=100"),
             ],
         )?;
         let pages: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        pages
+        Ok(pages
             .as_array()
             .filter(|pages| pages.iter().all(Value::is_array))
             .context("gh printed something that is not a list of pages")?
@@ -288,8 +288,8 @@ impl GitHub {
             .flat_map(|page| page.as_array().into_iter().flatten())
             // The forge lists change requests among its issues.
             .filter(|v| v.get("pull_request").is_none())
-            .map(unit_from)
-            .collect()
+            .cloned()
+            .collect())
     }
 
     /// Runs `gh args` in `repo` once and returns its stdout.
@@ -792,12 +792,28 @@ impl Forge for GitHub {
         // units, so an empty list is asked for again before it is believed.
         retry::retry(
             self.retry_delay,
-            || self.unit_list_once(repo),
+            || self.issues_list_once(repo, "open"),
             |r| match r {
                 Ok(units) if units.is_empty() => Some("gh listed no units".into()),
                 _ => retry::error_says(r, &["not a list of pages"]),
             },
-        )
+        )?
+        .iter()
+        .map(unit_from)
+        .collect()
+    }
+
+    fn unit_dismissed_list(&self, repo: &Path) -> Result<Vec<Unit>> {
+        // Not by a search, whose index lags behind and leaves out what is past its first thousand.
+        retry::retry(
+            self.retry_delay,
+            || self.issues_list_once(repo, "closed"),
+            |r| retry::error_says(r, &["not a list of pages"]),
+        )?
+        .iter()
+        .filter(|v| v["state_reason"] == "not_planned")
+        .map(unit_from)
+        .collect()
     }
 
     fn unit_blockers_list(&self, repo: &Path, number: u64) -> Result<Vec<u64>> {
@@ -2157,6 +2173,21 @@ esac
         let units = gh.unit_list(tmp.path()).unwrap();
         let seen: Vec<_> = units.iter().map(|u| (u.number, u.from_team)).collect();
         assert_eq!(seen, [(1, false), (3, true)]);
+    }
+
+    #[test]
+    fn only_a_unit_closed_as_not_planned_is_dismissed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gh = fake(
+            tmp.path(),
+            r#"[[{"number":1,"state_reason":"completed"},
+                 {"number":2,"state_reason":"not_planned","pull_request":{}},
+                 {"number":3,"state_reason":"duplicate"}],
+                [{"number":4,"state_reason":"not_planned"},{"number":5,"state_reason":null}]]"#,
+        );
+        let units = gh.unit_dismissed_list(tmp.path()).unwrap();
+        let seen: Vec<_> = units.iter().map(|u| u.number).collect();
+        assert_eq!(seen, [4]);
     }
 
     #[test]

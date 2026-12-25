@@ -24,10 +24,12 @@ use crate::reservation::waited;
 use crate::reviewed::moved_before_ship;
 use crate::run::{
     codeowners_set, finished_then, forge_mark, gate_on_heartbeat, lines, open_behind,
-    out_of_rounds, outstanding, run, run_args, run_with, stuck_unproven_then_answered,
-    stuck_with_person_opened_change_request, tools, BuildCommits, Ci, Fakes, FAIL, OPEN_BLOCKER,
+    out_of_rounds, outstanding, run, run_args, run_with, set_manifest,
+    stuck_unproven_then_answered, stuck_with_person_opened_change_request, tools, BuildCommits, Ci,
+    Fakes, FAIL, OPEN_BLOCKER,
 };
 use crate::session::offered;
+use crate::signal::every_result;
 use crate::stop::{runner_stopped_now, stopped_in_build};
 use crate::wait::{stuck, wait};
 
@@ -78,6 +80,7 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
     let name = match command {
         "auto" if has("queue") => "plan",
         "auto" if has("ok") => "unit",
+        "auto" if has("signal") => "signal",
         "auto" if has("idle") => "idle",
         "auto" if has("stopped") && !has("unit") => "stopped",
         "auto" if has("waits_for_place") && !has("unit") => "waits_for_place",
@@ -116,10 +119,12 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
         "session_list" | "session_show" if has("offer") => "offer",
         "wait" if has("move") => "unit",
         "stop" | "runner_stop" if has("pid") => "stop",
+        "signal" if has("signal") => "signal",
         _ => return None,
     };
     let owner = match (command, name) {
         ("log", _) => "ns unit log --json",
+        (_, "signal") => "ns signal run",
         ("auto", "plan" | "unit" | "stopped" | "idle") => "ns runner start",
         ("auto", "waits_for_place" | "waits_for_disk") if !has("unit") => "ns runner start",
         ("retro", "retrospective") => "ns unit grade",
@@ -405,6 +410,11 @@ fn auto_scenarios() -> Vec<Vec<Seen>> {
         .success(),
     ));
     all.push(until_stop());
+    // A night that runs a signal first.
+    let repo = Repo::new();
+    set_manifest(&repo, "[signals]\nok = \"true\"\n");
+    all.push(auto_seen(&auto(&repo, &Fakes::passing(), &[]).success()));
+    all.extend(every_result().into_iter().map(|out| run_out("signal", out)));
     let repo = Repo::new();
     all.push(auto_seen(&units_then_idle(&repo).success()));
     // A supervised night whose first offer no one claims before its time to stop.
