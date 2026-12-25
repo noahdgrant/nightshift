@@ -198,8 +198,10 @@ impl Offer {
 /// Offers to have the forge require the checks of `chosen` before a change request merges into the
 /// default branch, and does so only on a yes, `given` by the flag or typed. `ask` is `None` with no
 /// terminal. What it did or could not do is said on stderr; the forge failing is not an error, since
-/// the repository is set up without it.
+/// the repository is set up without it. The question names the repository; a yes from the flag, which
+/// nobody was asked for, changes only the one `origin` points at.
 pub fn offer(
+    vcs: &dyn Vcs,
     forge: &dyn Forge,
     root: &Path,
     hosting: Hosting,
@@ -231,17 +233,37 @@ pub fn offer(
     if sure.is_empty() {
         return Offer::NoChecks;
     }
-    require(forge, root, &sure, given, ask)
-        .unwrap_or_else(|e| by_hand(&checks_of(&sure), &format!("{e:#}")))
+    // Named before anything is asked or changed: with a fork, the forge may mean the other one.
+    let repository = match forge.repository_name_get(root) {
+        Ok(name) => name,
+        Err(e) => return by_hand("the default branch", &checks_of(&sure), &format!("{e:#}")),
+    };
+    if given == Some(Choice::Yes) {
+        let problem = match vcs.origin_address_get(root) {
+            Ok(address) => forge.origin_problem(root, address.as_deref()),
+            Err(e) => Some(format!("the address of `origin` cannot be read: {e:#}")),
+        };
+        if let Some(problem) = problem {
+            eprintln!(
+                "ns: no branch rule was changed, so nothing new requires {}: {problem}",
+                listed(&checks_of(&sure))
+            );
+            return Offer::ByHand;
+        }
+    }
+    require(forge, root, &repository, &sure, given, ask).unwrap_or_else(|e| {
+        let branch = format!("the default branch of {repository}");
+        by_hand(&branch, &checks_of(&sure), &format!("{e:#}"))
+    })
 }
 
 fn checks_of(conventions: &[Convention]) -> Vec<&'static str> {
     conventions.iter().map(|c| workflow_of(*c).check).collect()
 }
 
-fn by_hand<S: AsRef<str>>(checks: &[S], why: &str) -> Offer {
+fn by_hand<S: AsRef<str>>(branch: &str, checks: &[S], why: &str) -> Offer {
     eprintln!(
-        "ns: {why}, so no branch rule was changed; in the forge's settings, have the rules of the default branch require: {}",
+        "ns: {why}, so no branch rule was changed; in the forge's settings, have the rules of {branch} require: {}",
         listed(checks)
     );
     Offer::ByHand
@@ -255,6 +277,7 @@ fn listed<S: AsRef<str>>(checks: &[S]) -> String {
 fn require(
     forge: &dyn Forge,
     root: &Path,
+    repository: &str,
     sure: &[Convention],
     given: Option<Choice>,
     ask: Option<Ask>,
@@ -275,7 +298,7 @@ fn require(
     let choice = match (given, ask) {
         (Some(choice), _) => choice,
         (None, Some(ask)) => {
-            let question = format!("Have the forge require {names} before a change merges into {branch}? From then on nobody can push to {branch} directly, unless a rule lets them.");
+            let question = format!("Have the forge require {names} before a change merges into {branch} of {repository}? From then on nobody can push to {branch} there directly, unless a rule lets them.");
             conventions::choice_ask(&question, Choice::No, ask)?.0
         }
         (None, None) => Choice::No,
@@ -285,11 +308,14 @@ fn require(
     }
     let missing: Vec<&str> = missing.iter().map(String::as_str).collect();
     let (offer, rule) = match forge.branch_checks_require(root, &branch, &missing)? {
-        ChecksRequired::ByHand { why } => return Ok(by_hand(&missing, &why)),
+        ChecksRequired::ByHand { why } => {
+            let branch = format!("{branch} of {repository}");
+            return Ok(by_hand(&branch, &missing, &why));
+        }
         ChecksRequired::Created { rule } => (Offer::Created, rule),
         ChecksRequired::Added { rule } => (Offer::Added, rule),
     };
-    eprintln!("ns: {rule} now requires {names} on {branch}. Bring the workflows to {branch} in a change request; one opened before them cannot merge until it is rebased onto them");
+    eprintln!("ns: {rule} now requires {names} on {branch} of {repository}. Bring the workflows to {branch} in a change request; one opened before them cannot merge until it is rebased onto them");
     Ok(offer)
 }
 

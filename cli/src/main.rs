@@ -12,6 +12,7 @@ mod config;
 mod containment;
 mod conventions;
 mod define;
+mod deploy_page;
 mod dispatch;
 mod enforcement;
 mod escapes;

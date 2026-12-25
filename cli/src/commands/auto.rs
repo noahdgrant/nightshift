@@ -1403,6 +1403,12 @@ mod tests {
         fn merge_queue_exists(&self, _: &Path, _: &str) -> Result<bool> {
             unreachable!()
         }
+        fn repository_name_get(&self, _: &Path) -> Result<String> {
+            unreachable!()
+        }
+        fn origin_problem(&self, _: &Path, _: Option<&str>) -> Option<String> {
+            unreachable!()
+        }
         fn default_branch_get(&self, _: &Path) -> Result<String> {
             unreachable!()
         }

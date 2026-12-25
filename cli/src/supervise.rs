@@ -407,6 +407,9 @@ mod tests {
         fn remote_addresses_list(&self, _: &Path) -> Result<Vec<String>> {
             unreachable!()
         }
+        fn origin_address_get(&self, _: &Path) -> Result<Option<String>> {
+            unreachable!()
+        }
         fn workspace_create(&self, _: &Path, _: &Path, _: &str, _: Option<&str>) -> Result<()> {
             unreachable!()
         }
@@ -585,6 +588,12 @@ mod tests {
             unreachable!()
         }
         fn merge_queue_exists(&self, _: &Path, _: &str) -> Result<bool> {
+            unreachable!()
+        }
+        fn repository_name_get(&self, _: &Path) -> Result<String> {
+            unreachable!()
+        }
+        fn origin_problem(&self, _: &Path, _: Option<&str>) -> Option<String> {
             unreachable!()
         }
         fn default_branch_get(&self, _: &Path) -> Result<String> {

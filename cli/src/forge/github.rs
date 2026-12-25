@@ -88,18 +88,48 @@ fn ssh_host(alias: &str) -> Option<String> {
     host.map(str::to_string)
 }
 
-/// Whether the host of the remote `address` is GitHub's or one of `hosts`. `ssh` gives the host an
-/// alias stands for; it is asked only about an address that goes by SSH and is not known otherwise.
-fn address_served(address: &str, hosts: &[String], ssh: &dyn Fn(&str) -> Option<String>) -> bool {
-    let (by_ssh, authority) = match address.split_once("://") {
+/// Where on GitHub a remote is.
+#[derive(Debug, PartialEq, Eq)]
+struct Served {
+    /// The host `gh` knows it by.
+    host: String,
+    /// The part of its address after the host.
+    path: String,
+}
+
+impl Served {
+    /// Its `owner/name`; `None` when the path is something else, and must not go into a call.
+    fn repository(&self) -> Option<&str> {
+        let path = self.path.trim_matches('/');
+        let path = path.strip_suffix(".git").unwrap_or(path);
+        let (owner, name) = path.split_once('/')?;
+        let plain = |part: &str| {
+            !["", ".", ".."].contains(&part)
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+        };
+        (plain(owner) && plain(name)).then_some(path)
+    }
+}
+
+/// Where the remote `address` is, when its host is GitHub's or one of `hosts`. `ssh` gives the host
+/// an alias stands for; it is asked only about an address that goes by SSH and is not known
+/// otherwise.
+fn address_served(
+    address: &str,
+    hosts: &[String],
+    ssh: &dyn Fn(&str) -> Option<String>,
+) -> Option<Served> {
+    let (by_ssh, authority, path) = match address.split_once("://") {
         Some((scheme, rest)) => {
-            let authority = rest.split('/').next().unwrap_or_default();
-            (scheme.contains("ssh"), authority)
+            let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+            (scheme.contains("ssh"), authority, path)
         }
         // `user@host:path`. With a slash before the colon it is a path.
         None => match address.split_once(':') {
-            Some((host, _)) if !host.contains('/') => (true, host),
-            Some(_) | None => return false,
+            Some((host, path)) if !host.contains('/') => (true, host, path),
+            Some(_) | None => return None,
         },
     };
     let host = authority.rsplit('@').next().unwrap_or_default();
@@ -111,9 +141,38 @@ fn address_served(address: &str, hosts: &[String], ssh: &dyn Fn(&str) -> Option<
             || hosts.iter().any(|h| h.eq_ignore_ascii_case(host))
     };
     if host.is_empty() {
-        return false;
+        return None;
     }
-    known(&host) || (by_ssh && ssh(&host).is_some_and(|host| known(&host.to_lowercase())))
+    let host = if known(&host) {
+        host
+    } else if by_ssh {
+        ssh(&host)?.to_lowercase()
+    } else {
+        return None;
+    };
+    if !known(&host) {
+        return None;
+    }
+    // Such as `ssh.github.com`, which serves only SSH.
+    let host = if host.ends_with(".github.com") {
+        "github.com".to_string()
+    } else {
+        host
+    };
+    Some(Served {
+        host,
+        path: path.to_string(),
+    })
+}
+
+/// The address of the repository in `info`, what GitHub says of it, without the scheme: its host,
+/// owner and name, as `gh repo set-default` takes them.
+fn repository_address(info: &Value) -> Result<String> {
+    let url = info["html_url"]
+        .as_str()
+        .context("the forge did not give the repository's address")?;
+    let address = url.split_once("://").map_or(url, |(_, rest)| rest);
+    Ok(address.trim_end_matches('/').to_string())
 }
 
 pub struct GitHub {
@@ -239,6 +298,28 @@ impl GitHub {
         self.output(args, cmd.output())
     }
 
+    /// What GitHub says of the repository that `gh` takes `repo` for.
+    fn repository_get(&self, repo: &Path) -> Result<Value> {
+        let json = self.gh(repo, &["api", "repos/{owner}/{repo}"])?;
+        serde_json::from_str(&json).context("gh printed invalid JSON")
+    }
+
+    /// The present address of the repository at `origin`: GitHub answers for an old name with the
+    /// repository that had it.
+    fn origin_get(&self, repo: &Path, origin: Option<&str>) -> Result<String> {
+        let origin = origin.context("there is no remote `origin`")?;
+        let served = address_served(origin, &hosts_known(), &ssh_host)
+            .context("its address is not on GitHub")?;
+        // The address may hold a password, so it is not shown.
+        let name = served
+            .repository()
+            .context("its address names no repository")?;
+        let endpoint = format!("repos/{name}");
+        let json = self.gh(repo, &["api", "--hostname", &served.host, &endpoint])?;
+        let info = serde_json::from_str(&json).context("gh printed invalid JSON")?;
+        repository_address(&info)
+    }
+
     /// Calls the forge's API at `endpoint` once with `body`, by `method`.
     fn api_send(&self, repo: &Path, method: &str, endpoint: &str, body: &Value) -> Result<String> {
         let args = ["api", "--method", method, endpoint, "--input", "-"];
@@ -319,7 +400,7 @@ impl Forge for GitHub {
     }
 
     fn remote_served(&self, address: &str) -> bool {
-        address_served(address, &hosts_known(), &ssh_host)
+        address_served(address, &hosts_known(), &ssh_host).is_some()
     }
 
     fn merge_queue_exists(&self, repo: &Path, branch: &str) -> Result<bool> {
@@ -344,9 +425,43 @@ impl Forge for GitHub {
         Ok(!queue.is_null())
     }
 
+    fn repository_name_get(&self, repo: &Path) -> Result<String> {
+        repository_address(&self.repository_get(repo)?)
+    }
+
+    fn origin_problem(&self, repo: &Path, origin: Option<&str>) -> Option<String> {
+        let changed = self.repository_name_get(repo);
+        let origin = self.origin_get(repo, origin);
+        let (changed, origin) = match (changed, origin) {
+            (Ok(changed), Ok(origin)) if changed.eq_ignore_ascii_case(&origin) => return None,
+            (Ok(changed), Ok(origin)) => (changed, origin),
+            (Ok(changed), Err(why)) => return Some(format!(
+                "`gh` takes this repository for {changed}, and whether `origin` is that one cannot be told: {why:#}. Correct `origin` and run this again, or run `ns init` on a terminal, where the question names the repository"
+            )),
+            (Err(why), _) => return Some(format!(
+                "which repository `gh` takes this one for cannot be told: {why:#}"
+            )),
+        };
+        let host = |address: &str| {
+            let host = address.split('/').next().unwrap_or_default();
+            host.to_lowercase()
+        };
+        // `gh` does not take the host from its default repository.
+        let choose = if host(&changed) == host(&origin) {
+            format!("run `gh repo set-default {origin}`, and unset `GH_REPO` if it is set, then run this again")
+        } else {
+            format!(
+                "unset `GH_REPO` if it is set and run this again with `GH_HOST={}`",
+                host(&origin)
+            )
+        };
+        Some(format!(
+            "`gh` takes this repository for {changed}, but `origin` is {origin}. For {origin}, {choose}; for {changed}, run `ns init` on a terminal, where the question names it"
+        ))
+    }
+
     fn default_branch_get(&self, repo: &Path) -> Result<String> {
-        let json = self.gh(repo, &["api", "repos/{owner}/{repo}"])?;
-        let info: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
+        let info = self.repository_get(repo)?;
         let branch = info["default_branch"]
             .as_str()
             .context("the forge did not name the default branch")?;
@@ -863,8 +978,7 @@ impl Forge for GitHub {
     /// The blob's page with `?raw=true`, which GitHub answers with the file itself, and which a
     /// description shows to whoever can read the repository, a private one included.
     fn file_url_get(&self, repo: &Path, commit: &str, path: &str) -> Result<String> {
-        let json = self.gh(repo, &["api", "repos/{owner}/{repo}"])?;
-        let info: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
+        let info = self.repository_get(repo)?;
         let home = info["html_url"]
             .as_str()
             .context("the forge did not give the repository's address")?;
@@ -1721,7 +1835,7 @@ esac
     fn a_remote_is_served_when_its_host_is_a_github_that_is_known() {
         let hosts = ["code.example.com".to_string()];
         let ssh = |alias: &str| (alias == "work").then(|| "github.com".to_string());
-        let served = |address: &str| address_served(address, &hosts, &ssh);
+        let served = |address: &str| address_served(address, &hosts, &ssh).is_some();
         for address in [
             "https://github.com/o/r.git",
             "https://user:secret@GitHub.com:443/o/r",
@@ -1751,6 +1865,121 @@ esac
     }
 
     #[test]
+    fn a_remote_names_its_host_and_repository_and_nothing_else_goes_into_a_call() {
+        let ssh = |alias: &str| (alias == "work").then(|| "ssh.github.com".to_string());
+        let named = |address: &str| {
+            let served = address_served(address, &[], &ssh).unwrap();
+            let name = served.repository().map(str::to_string);
+            (served.host, name)
+        };
+        for (address, host) in [
+            ("https://github.com/o/r.x.git", "github.com"),
+            ("https://user:secret@GitHub.com:443/o/r.x/", "github.com"),
+            ("git@github.com:o/r.x.git", "github.com"),
+            ("git@github.com:/o/r.x", "github.com"),
+            ("ssh://git@ssh.github.com:443/o/r.x.git", "github.com"),
+            ("work:o/r.x", "github.com"),
+            ("https://acme.ghe.com/o/r.x", "acme.ghe.com"),
+        ] {
+            assert_eq!(
+                named(address),
+                (host.into(), Some("o/r.x".into())),
+                "{address}"
+            );
+        }
+        for path in [
+            "", "o", "o/", "o/r/x", "o/..", "o/r?x=1", "o/{repo}", "o/r x",
+        ] {
+            assert_eq!(
+                named(&format!("https://github.com/{path}")).1,
+                None,
+                "{path}"
+            );
+        }
+    }
+
+    /// A `gh` that takes the directory for `changed` and answers for `o/r` with `origin`.
+    fn origin_fake(dir: &Path, changed: &str, origin: &str) -> GitHub {
+        let path = dir.join("gh");
+        let script = format!(
+            r#"#!/bin/sh
+case "$*" in
+  "api repos/{{owner}}/{{repo}}") echo '{{"html_url":"https://{changed}"}}';;
+  "api --hostname github.com repos/o/r") echo '{{"html_url":"https://{origin}"}}';;
+  *) echo 'gh: Not Found (HTTP 404)' >&2; exit 1;;
+esac
+"#
+        );
+        crate::testutil::program_write(&path, script);
+        GitHub::with_program(path)
+    }
+
+    #[test]
+    fn origin_is_the_repository_that_is_changed_when_the_forge_gives_both_one_address() {
+        const HTTPS: Option<&str> = Some("https://github.com/o/r.git");
+        for (changed, origin) in [
+            ("github.com/o/r", "github.com/o/r"),
+            ("github.com/O/R", "github.com/o/r"),
+            // Renamed since it was cloned.
+            ("github.com/new/name", "github.com/new/name"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let forge = origin_fake(tmp.path(), changed, origin);
+            assert_eq!(forge.origin_problem(tmp.path(), HTTPS), None, "{changed}");
+        }
+        for (changed, address, said) in [
+            (
+                "github.com/up/stream",
+                HTTPS,
+                &[
+                    "for github.com/up/stream",
+                    "`origin` is github.com/o/r.",
+                    "`gh repo set-default github.com/o/r`",
+                ][..],
+            ),
+            // The same name on another host.
+            (
+                "code.example.com/o/r",
+                HTTPS,
+                &[
+                    "for code.example.com/o/r",
+                    "`origin` is github.com/o/r.",
+                    "with `GH_HOST=github.com`",
+                ],
+            ),
+            // What cannot be compared.
+            (
+                "github.com/o/r",
+                None,
+                &["for github.com/o/r", "no remote `origin`"],
+            ),
+            (
+                "github.com/o/r",
+                Some("https://gitlab.com/o/r"),
+                &["not on GitHub"],
+            ),
+            (
+                "github.com/o/r",
+                Some("https://me:secret@github.com/o"),
+                &["names no repository"],
+            ),
+            (
+                "github.com/o/r",
+                Some("https://github.com/o/gone"),
+                &["Not Found"],
+            ),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let forge = origin_fake(tmp.path(), changed, "github.com/o/r");
+            let problem = forge.origin_problem(tmp.path(), address).unwrap();
+            for part in said {
+                assert!(problem.contains(part), "{part}: {problem}");
+            }
+            assert!(!problem.contains("secret"), "{problem}");
+        }
+    }
+
+    #[test]
     fn the_hosts_gh_has_a_login_for_are_the_keys_of_its_file() {
         let text = "github.com:\n    user: a\ncode.example.com:\n    user: b\n";
         assert_eq!(hosts_read(text), ["github.com", "code.example.com"]);
@@ -1771,6 +2000,16 @@ esac
             let err = get().unwrap_err();
             assert_eq!(err.downcast_ref::<NotSetUp>().is_none(), set_up, "{err:#}");
         }
+    }
+
+    #[test]
+    fn a_repository_is_named_with_its_host_and_owner_or_the_name_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let forge = fake(tmp.path(), r#"{"html_url":"https://code.example.com/o/r"}"#);
+        let name = forge.repository_name_get(tmp.path()).unwrap();
+        assert_eq!(name, "code.example.com/o/r");
+        let forge = fake(tmp.path(), r#"{"message":"moved"}"#);
+        assert!(forge.repository_name_get(tmp.path()).is_err());
     }
 
     #[test]

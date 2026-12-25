@@ -106,6 +106,13 @@ impl Vcs for Git {
             .collect()
     }
 
+    fn origin_address_get(&self, path: &Path) -> Result<Option<String>> {
+        if !succeeds(path, &["config", "--get", "remote.origin.url"]) {
+            return Ok(None);
+        }
+        run(path, &["remote", "get-url", "origin"]).map(Some)
+    }
+
     fn workspace_create(
         &self,
         root: &Path,

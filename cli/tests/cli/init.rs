@@ -431,7 +431,7 @@ fn a_claude_md_that_does_not_lead_to_agents_md_gets_the_import_and_init_says_so(
     let claude = || std::fs::read_to_string(repo.path.join("CLAUDE.md")).unwrap();
     assert_eq!(claude(), "# Claude\n\nmine\n\n@AGENTS.md\n");
     assert!(agents(&repo).starts_with("ours\n") && agents(&repo).contains(TITLES));
-    let (again, err) = said(&mut framework_cmd(&repo));
+    let (again, err) = said(framework_cmd(&repo).args(["--deploys", "no"]));
     assert_eq!(again["instructions_linked"], serde_json::json!([]));
     assert_eq!(err, "");
     assert_eq!(claude(), "# Claude\n\nmine\n\n@AGENTS.md\n");
@@ -448,7 +448,7 @@ fn a_layout_that_leads_to_the_rules_is_left_as_it_is() {
         let repo = Repo::bare();
         std::fs::write(repo.path.join(other), "ours\n").unwrap();
         std::os::unix::fs::symlink(other, repo.path.join(link)).unwrap();
-        let (report, err) = said(&mut framework_cmd(&repo));
+        let (report, err) = said(framework_cmd(&repo).args(["--deploys", "no"]));
         assert_eq!(report["instructions_linked"], serde_json::json!([]));
         assert_eq!(err, "");
         assert!(repo.path.join(link).is_symlink());
@@ -785,8 +785,14 @@ fn init_says_that_a_workflow_it_leaves_alone_does_not_read_the_commit() {
     assert!(!err.contains("pr-title.yml does not call"), "{err}");
 }
 
-/// A `gh` whose repository has the default branch `main` with no rule, which logs what it is sent.
+/// A `gh` whose repository, `o/r`, has the default branch `main` with no rule, which logs what it is
+/// sent.
 fn unruled_gh(repo: &Repo) {
+    unruled_gh_of(repo, "o/r", "o/r");
+}
+
+/// The same, which takes the checkout for `changed` and answers for `o/r` with `origin`.
+fn unruled_gh_of(repo: &Repo, changed: &str, origin: &str) {
     let tmp = repo.path.parent().unwrap();
     script(
         &tmp.join("bin"),
@@ -799,7 +805,8 @@ case "$*" in
   *graphql*) echo '{{"data":{{"repository":{{"mergeQueue":{{"id":"q"}}}}}}}}';;
   "api apps/github-actions") echo '{{"id":15368}}';;
   */protection) echo 'gh: Branch not protected (HTTP 404)' >&2; exit 1;;
-  "api repos/"*) echo '{{"default_branch":"main"}}';;
+  "api --hostname github.com repos/o/r") echo '{{"html_url":"https://github.com/{origin}"}}';;
+  "api repos/"*) echo '{{"default_branch":"main","html_url":"https://github.com/{changed}"}}';;
 esac"#,
             log = tmp.join("gh.log").display()
         ),
@@ -824,12 +831,43 @@ fn init_has_the_forge_require_the_checks_once_when_told_yes_and_never_when_told_
     let (report, err) = run("yes");
     assert_eq!(report["checks_required"], "created");
     assert!(
-        err.contains("`Conventional Commit title`, `Closes a unit`, `One commit` on main"),
+        err.contains(
+            "`Conventional Commit title`, `Closes a unit`, `One commit` on main of github.com/o/r"
+        ),
         "{err}"
     );
     assert!(gh_log(&repo).contains(CREATES), "{}", gh_log(&repo));
     assert_eq!(run("yes").0["checks_required"], "already");
     assert_eq!(gh_log(&repo).matches("--method").count(), 1);
+}
+
+/// Nobody is asked, so only the repository that `origin` points at is changed.
+#[test]
+fn the_flag_leaves_the_rules_of_another_repository_than_origin_alone() {
+    let repo = Repo::bare();
+    let mut cmd = framework_cmd(&repo);
+    unruled_gh_of(&repo, "up/stream", "o/r");
+    let (report, err) = said(cmd.args(["--require-checks", "yes"]));
+    assert_eq!(report["checks_required"], "by_hand");
+    assert_eq!(report["workflows_written"], 4);
+    for part in [
+        "no branch rule was changed",
+        "`gh` takes this repository for github.com/up/stream, but `origin` is github.com/o/r",
+        "`gh repo set-default github.com/o/r`",
+    ] {
+        assert!(err.contains(part), "{part}: {err}");
+    }
+    assert!(!gh_log(&repo).contains("--method"), "{}", gh_log(&repo));
+}
+
+#[test]
+fn the_flag_changes_a_repository_that_was_renamed_since_it_was_cloned() {
+    let repo = Repo::bare();
+    let mut cmd = framework_cmd(&repo);
+    unruled_gh_of(&repo, "O/New", "o/new");
+    let (report, err) = said(cmd.args(["--require-checks", "yes"]));
+    assert_eq!(report["checks_required"], "created");
+    assert!(err.contains("on main of github.com/O/New."), "{err}");
 }
 
 /// `script` gives `ns` a terminal, so a person's answer can be typed.
@@ -838,7 +876,8 @@ fn on_a_terminal_only_a_typed_yes_makes_the_rule() {
     for (typed, result) in [("", "declined"), ("no", "declined"), ("yes", "created")] {
         let repo = Repo::bare();
         framework_in(&repo);
-        unruled_gh(&repo);
+        // A fork, whose question names the repository it would change.
+        unruled_gh_of(&repo, "up/stream", "o/r");
         let ns = assert_cmd::cargo::cargo_bin("ns");
         let bin = repo.path.parent().unwrap().join("bin");
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
@@ -851,7 +890,7 @@ fn on_a_terminal_only_a_typed_yes_makes_the_rule() {
             .success();
         let shown = String::from_utf8_lossy(&out.get_output().stdout).into_owned();
         assert!(
-            shown.contains("before a change merges into main?"),
+            shown.contains("before a change merges into main of github.com/up/stream?"),
             "{shown}"
         );
         assert!(
@@ -989,6 +1028,98 @@ fn init_leaves_an_existing_review_page_as_it_was() {
     std::fs::write(&page, "mine\n").unwrap();
     init_in(&repo);
     assert_eq!(std::fs::read_to_string(&page).unwrap(), "mine\n");
+}
+
+const DEPLOY: &str = "- **Deploy**: `docs/agents/deploy.md` says how the project is deployed, checked and rolled back. Never deploy or publish without the authorization it names.\n";
+
+#[test]
+fn a_project_that_deploys_gets_the_page_once_with_a_line_that_leads_to_it() {
+    let repo = Repo::bare();
+    let run = |answer: &str| said(framework_cmd(&repo).args(["--deploys", answer])).0;
+    let page = repo.path.join("docs/agents/deploy.md");
+    assert_eq!(run("no")["deploy_page"], "declined");
+    assert!(!page.exists());
+    assert!(!agents(&repo).contains("deploy"), "{}", agents(&repo));
+
+    assert_eq!(run("yes")["deploy_page"], "written");
+    let text = std::fs::read_to_string(&page).unwrap();
+    for part in [
+        "\nA session does not deploy, publish or roll back anything without the authorization this page names.",
+        "\n| Environment or channel | Who may authorize a deploy to it |\n",
+        "\n## Deploy\n\n[Fill in: the command",
+        "\n## Healthy\n\n[Fill in: ",
+        "\n## Roll back\n\n[Fill in: ",
+        "Where there is no way back, as with some firmware or a published version, say so, and say what is checked before the deploy instead.",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(agents(&repo).ends_with(DEPLOY), "{}", agents(&repo));
+
+    std::fs::write(&page, "mine\n").unwrap();
+    let linked = agents(&repo);
+    for answer in ["yes", "no"] {
+        assert_eq!(run(answer)["deploy_page"], "there");
+        assert_eq!(std::fs::read_to_string(&page).unwrap(), "mine\n");
+        assert_eq!(agents(&repo), linked);
+    }
+}
+
+/// A page of a person's own is named in `AGENTS.md` only when somebody says that the project deploys.
+#[test]
+fn a_deploy_page_that_is_there_is_linked_only_on_a_yes() {
+    let repo = Repo::bare();
+    let page = repo.path.join("docs/agents/deploy.md");
+    std::fs::create_dir_all(page.parent().unwrap()).unwrap();
+    std::fs::write(&page, "mine\n").unwrap();
+    for answer in [&["--deploys", "no"][..], &[]] {
+        let (report, _) = said(framework_cmd(&repo).args(answer));
+        assert_eq!(report["deploy_page"], "there", "{answer:?}");
+        assert!(!agents(&repo).contains("deploy"), "{}", agents(&repo));
+    }
+    let (report, _) = said(framework_cmd(&repo).args(["--deploys", "yes"]));
+    assert_eq!(report["deploy_page"], "there");
+    assert!(agents(&repo).ends_with(DEPLOY), "{}", agents(&repo));
+    assert_eq!(std::fs::read_to_string(&page).unwrap(), "mine\n");
+}
+
+#[test]
+fn with_nobody_to_say_whether_the_project_deploys_nothing_is_written_and_the_flag_is_named() {
+    let repo = Repo::bare();
+    let (report, err) = said(&mut framework_cmd(&repo));
+    assert_eq!(report["deploy_page"], "not_asked");
+    assert!(err.contains("`ns init --deploys yes`"), "{err}");
+    assert!(!repo.path.join("docs/agents/deploy.md").exists());
+}
+
+/// `script` gives `ns` a terminal. The questions before this one are answered with their defaults.
+#[test]
+fn on_a_terminal_only_a_typed_yes_writes_the_deploy_page() {
+    for (typed, result) in [("", "declined"), ("yes", "written")] {
+        let repo = Repo::bare();
+        crate::common::git(&repo.path, &["remote", "remove", "origin"]);
+        let ns = assert_cmd::cargo::cargo_bin("ns");
+        let init = format!("'{}' init --check true", ns.display());
+        let run = |typed: &str| {
+            let out = Command::new("script")
+                .args(["-qec", &init, "/dev/null"])
+                .current_dir(&repo.path)
+                .write_stdin(typed.to_string())
+                .assert()
+                .success();
+            String::from_utf8_lossy(&out.get_output().stdout).into_owned()
+        };
+        let question = "Does the project deploy or publish anything? [y/N]";
+        let shown = run(&format!("\n\n\n\n\n{typed}\n"));
+        assert!(shown.contains(question), "{shown}");
+        assert!(
+            shown.contains(&format!("\"deploy_page\":\"{result}\"")),
+            "{shown}"
+        );
+        let page = repo.path.join("docs/agents/deploy.md");
+        assert_eq!(page.exists(), result == "written");
+        // Like what the project is, it is asked once.
+        assert!(!run("").contains(question));
+    }
 }
 
 #[test]

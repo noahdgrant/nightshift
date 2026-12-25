@@ -173,6 +173,8 @@ pub struct Answers {
     pub conventions: Vec<Answer>,
     /// What the project is and is not, as lines of `AGENTS.md`.
     about: Vec<String>,
+    /// Whether no earlier run kept every answer. What is asked once is asked only then.
+    pub first: bool,
 }
 
 /// Asks a person one question and returns the line they typed, or `None` with no terminal
@@ -231,10 +233,13 @@ pub fn settle(
             saved,
         });
     }
-    // Asked once: a repository that keeps every answer has been through this question too.
     let first = conventions.iter().any(|a| a.saved.is_none());
     let about = about_settle(root, first, flags, ask)?;
-    Ok(Answers { conventions, about })
+    Ok(Answers {
+        conventions,
+        about,
+        first,
+    })
 }
 
 /// Asks `question` until the answer is a yes or a no. An empty one, or nobody there, is `default`.
