@@ -5,7 +5,7 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 
 use super::{Before, CommitChange, Conflict, Hunk, OnConflict, Rebase, Rework, Unfinished, Vcs};
-use crate::retry;
+use crate::{lock, retry};
 
 /// What git says when a call to the remote failed for a reason that can pass.
 const TRANSIENT: [&str; 10] = [
@@ -754,19 +754,31 @@ fn exclude(root: &Path, pattern: &str) -> Result<()> {
         root,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?;
-    let file = Path::new(&common).join("info").join("exclude");
-    let text = std::fs::read_to_string(&file).unwrap_or_default();
-    if text.lines().any(|l| l == pattern) {
+    let common = Path::new(&common);
+    // Units that start at once would each write back what they read, and lose a line.
+    let _lock = lock::lock_wait(&common.join("ns"), "exclude.lock")?;
+    let file = common.join("info").join("exclude");
+    // A link stays a link: what it points to is replaced.
+    let file = file.canonicalize().unwrap_or(file);
+    // Bytes, for git takes patterns that are not UTF-8.
+    let mut text = match std::fs::read(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e).with_context(|| format!("cannot read {}", file.display())),
+    };
+    if text.split(|b| *b == b'\n').any(|l| l == pattern.as_bytes()) {
         return Ok(());
     }
+    if !text.is_empty() && !text.ends_with(b"\n") {
+        text.push(b'\n');
+    }
+    text.extend_from_slice(pattern.as_bytes());
+    text.push(b'\n');
     std::fs::create_dir_all(file.parent().context("no info directory")?)?;
-    let sep = if text.is_empty() || text.ends_with('\n') {
-        ""
-    } else {
-        "\n"
-    };
-    std::fs::write(&file, format!("{text}{sep}{pattern}\n"))
-        .with_context(|| format!("cannot write {}", file.display()))
+    // Renamed into place, so git never reads half of it.
+    let new = file.with_extension("ns-new");
+    std::fs::write(&new, text).with_context(|| format!("cannot write {}", new.display()))?;
+    std::fs::rename(&new, &file).with_context(|| format!("cannot write {}", file.display()))
 }
 
 /// The hunk a `@@ -a,b +c,d @@` line of a patch names, or `None` for any other line.
@@ -982,6 +994,37 @@ mod tests {
             .workspace_create(&root, &ws, "ns/1", None)
             .unwrap();
         (tmp, root, ws)
+    }
+
+    #[test]
+    fn exclude_keeps_every_line_when_written_at_once_and_is_never_seen_half_written() {
+        const WRITERS: usize = 8;
+        let (_tmp, root, _) = repo_with_workspace();
+        let file = root.join(".git/info/exclude");
+        // Not UTF-8, which git allows and `ns` must not lose.
+        let user = b"/caf\xe9";
+        std::fs::write(&file, user).unwrap();
+        let start = std::sync::Barrier::new(WRITERS);
+        std::thread::scope(|scope| {
+            let writers: Vec<_> = (0..WRITERS)
+                .map(|n| {
+                    let (root, start) = (&root, &start);
+                    scope.spawn(move || {
+                        start.wait();
+                        exclude(root, &format!("/{n}/")).unwrap();
+                    })
+                })
+                .collect();
+            while writers.iter().any(|w| !w.is_finished()) {
+                assert!(std::fs::read(&file).unwrap().starts_with(user));
+            }
+        });
+        let bytes = std::fs::read(&file).unwrap();
+        let mut lines: Vec<&[u8]> = bytes.trim_ascii_end().split(|b| *b == b'\n').collect();
+        assert_eq!(lines.remove(0), user);
+        lines.sort();
+        let want: Vec<String> = (0..WRITERS).map(|n| format!("/{n}/")).collect();
+        assert_eq!(lines, want.iter().map(|l| l.as_bytes()).collect::<Vec<_>>());
     }
 
     #[test]
