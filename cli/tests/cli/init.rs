@@ -346,6 +346,7 @@ const TITLES: &str = "- **Titles**: the title of a commit is a Conventional Comm
 const ISSUES: &str = "- **Issues**: each change closes an issue, with the line `Closes #<number>` in its commit's body and at the end of its change request's. With no issue for the work, open one first. Only a release closes none.\n";
 const ONE_COMMIT: &str = "- **One commit**: a change request holds exactly one commit. Amend it for a later change, and rebase onto the base branch instead of merging it in.\n";
 const POINTERS: &str = "- **Checks**: `ns check` runs the repository's checks, the command in `.nightshift/check`. They pass before a change is done.\n- **Coding standards**: `docs/CODING_STANDARDS.md`.\n- **Project pages**: `docs/agents/` says what the repository is built with and how to run it.\n- **Stages**: a change goes from intent to spec, plan, build, verify and review. Each stage has a skill, `ns-sdlc-<stage>`, and a small change can start at build.\n";
+const OWNED: &str = "- **Owned files**: a change to a file with an owner in `CODEOWNERS` is not merged until that owner has approved it. An agent's review or comment under the owner's account is not that approval.\n";
 const HEAD: &str = "# Instructions\n\nWhat every session follows in this repository.\n";
 
 fn agents(repo: &Repo) -> String {
@@ -358,7 +359,7 @@ fn a_repository_with_neither_gets_an_agents_md_with_the_rules_and_a_claude_md_th
     let report = init_in(&repo);
     assert_eq!(
         agents(&repo),
-        format!("{HEAD}\n{POINTERS}{TITLES}{ISSUES}{ONE_COMMIT}")
+        format!("{HEAD}\n{POINTERS}{OWNED}{TITLES}{ISSUES}{ONE_COMMIT}")
     );
     assert_eq!(
         std::fs::read_to_string(repo.path.join("CLAUDE.md")).unwrap(),
@@ -402,11 +403,36 @@ fn the_flags_choose_the_conventions_and_what_the_project_is_without_a_terminal()
     assert_eq!(again["conventions"]["closes_issue"]["source"], "saved");
     assert_eq!(agents(&repo), written);
     assert_eq!(manifest(&repo), settings);
-    // The factory adds the one that was turned down, and nothing else.
+    // The factory adds the one that was turned down and, for its `CODEOWNERS`, the owned files.
     let factory = init_in(&repo);
     assert_eq!(factory["conventions"]["closes_issue"]["source"], "factory");
-    assert_eq!(agents(&repo), format!("{written}{ISSUES}"));
+    assert_eq!(agents(&repo), format!("{written}{OWNED}{ISSUES}"));
     assert!(manifest(&repo).contains("\ncloses_issue = true\n"));
+}
+
+#[test]
+fn a_repository_with_owners_is_told_to_wait_for_their_approval_unless_it_says_so_itself() {
+    for place in [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"] {
+        let repo = Repo::bare();
+        let file = repo.path.join(place);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "* @me\n").unwrap();
+        framework_in(&repo);
+        let first = format!("{HEAD}\n{POINTERS}{OWNED}{TITLES}{ISSUES}{ONE_COMMIT}");
+        assert_eq!(agents(&repo), first, "{place}");
+        framework_in(&repo);
+        assert_eq!(agents(&repo), first, "{place}, run again");
+    }
+
+    let repo = Repo::bare();
+    std::fs::write(repo.path.join("CODEOWNERS"), "* @me\n").unwrap();
+    let mine = "# Mine\n\nNever merge what `CODEOWNERS` gives to Ada.\n";
+    std::fs::write(repo.path.join("AGENTS.md"), mine).unwrap();
+    framework_in(&repo);
+    assert_eq!(
+        agents(&repo),
+        format!("{mine}\n{POINTERS}{TITLES}{ISSUES}{ONE_COMMIT}")
+    );
 }
 
 /// Runs `cmd`, which must succeed, and returns its report and what it said on stderr.
@@ -566,7 +592,7 @@ fn a_repository_with_either_file_keeps_its_text_gets_the_pointer_and_no_other_fi
         let kept = std::fs::read_to_string(repo.path.join(have)).unwrap();
         assert_eq!(
             kept,
-            format!("mine\n\n{POINTERS}{TITLES}{ISSUES}{ONE_COMMIT}")
+            format!("mine\n\n{POINTERS}{OWNED}{TITLES}{ISSUES}{ONE_COMMIT}")
         );
         let other = if have == "AGENTS.md" {
             "CLAUDE.md"
@@ -688,7 +714,7 @@ fn init_adds_its_lines_once_to_an_agents_file_the_repository_has() {
     let agents = std::fs::read_to_string(repo.path.join("AGENTS.md")).unwrap();
     assert_eq!(
         agents,
-        format!("# Mine\n\n- Be kind.\n\n{POINTERS}{TITLES}{ISSUES}{ONE_COMMIT}")
+        format!("# Mine\n\n- Be kind.\n\n{POINTERS}{OWNED}{TITLES}{ISSUES}{ONE_COMMIT}")
     );
 }
 
