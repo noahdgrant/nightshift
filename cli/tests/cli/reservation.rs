@@ -3,11 +3,11 @@
 
 use std::path::PathBuf;
 use std::process::Child;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::common::{git, script, Repo};
+use crate::common::{git, lock_wait_seen, output_wait, script, wait_until, Repo};
 use crate::run::{
     base_advanced_for_ship, gh_log, main_published, manifest_set, origin, run_args, tools, Ci,
     Fakes, FAIL,
@@ -35,18 +35,6 @@ fn log(repo: &Repo) -> Vec<Value> {
         .collect()
 }
 
-/// Waits until `there`, failing once every one of `running` has ended without it. The time limit
-/// is only a hang guard.
-fn wait_until(running: &mut [&mut Child], what: &str, mut there: impl FnMut() -> bool) {
-    let started = Instant::now();
-    while !there() {
-        let ended = running.iter_mut().all(|c| c.try_wait().unwrap().is_some());
-        assert!(!ended || there(), "ns ended before {what}");
-        assert!(started.elapsed() < Duration::from_secs(120), "never {what}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
 fn unit_args(unit: &str) -> Vec<&str> {
     // A wait that spent an attempt would leave the unit stuck.
     let mut args = vec!["unit", "run", unit, "--gates", "auto", "--merge"];
@@ -61,7 +49,7 @@ fn start(repo: &Repo, path: &str, unit: &str) -> Child {
 
 /// What the run `child` printed, which must have ended well.
 fn succeeded(child: Child) -> Vec<Value> {
-    let out = child.wait_with_output().unwrap();
+    let out = output_wait(child);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");
     crate::run::lines(&out.stdout)
@@ -235,7 +223,7 @@ fn a_reserving_unit_that_gets_stuck_lets_the_others_merge() {
     let (five, seven) = overtaken(&repo, &path);
     mark(&repo, "gives-up");
     mark(&repo, "go");
-    assert!(!five.wait_with_output().unwrap().status.success());
+    assert!(!output_wait(five).status.success());
     succeeded(seven);
     assert_eq!(merged(&repo), ["6", "7"]);
     let last = log(&repo)
@@ -252,7 +240,7 @@ fn a_reserving_unit_that_is_stopped_lets_the_others_merge() {
     let path = three_units(&repo, Fakes::passing());
     let (five, seven) = overtaken(&repo, &path);
     run_args(&repo, &path, &["unit", "stop", "5"]).success();
-    five.wait_with_output().unwrap();
+    output_wait(five);
     succeeded(seven);
     assert_eq!(merged(&repo), ["6", "7"]);
     assert!(!reservation(&repo, "5").exists());
@@ -376,10 +364,12 @@ fn a_reservation_outlives_a_failed_verification_after_the_conflict() {
     script(
         &bin,
         "on-verify",
+        // `failed` comes last: the test then waits for the next `rebuilding`, and writes a `go`
+        // that nothing removes.
         &format!(
             r#"[ -e "{bin}/failed" ] && exit 0
-touch "{bin}/failed"
-rm "{bin}/checked" "{bin}/go" "{bin}/rebuilding""#,
+rm "{bin}/checked" "{bin}/go" "{bin}/rebuilding"
+touch "{bin}/failed""#,
             bin = bin.display()
         ),
     );
@@ -503,7 +493,7 @@ fn a_forge_that_cannot_say_whether_the_unit_was_closed_keeps_the_reservation() {
     assert!(reservation(&repo, "6").exists());
     assert!(!gh_log(&repo).contains("pr merge"));
     drop(six);
-    let out = five.wait_with_output().unwrap();
+    let out = output_wait(five);
     assert!(out.status.success());
     let err = String::from_utf8(out.stderr).unwrap();
     assert!(
@@ -520,14 +510,7 @@ fn a_reservation_made_while_a_unit_waits_for_the_lock_is_seen_before_it_merges()
     let held = std::fs::File::create(ns_dir(&repo).join("merge.lock")).unwrap();
     held.lock().unwrap();
     let mut five = start(&repo, &path, "5");
-    let pid = format!(" {} ", five.id());
-    // The kernel lists a process that waits for a lock after an arrow.
-    wait_until(&mut [&mut five], "unit 5 waited for the lock", || {
-        std::fs::read_to_string("/proc/locks")
-            .unwrap()
-            .lines()
-            .any(|l| l.contains("->") && l.contains(&pid))
-    });
+    lock_wait_seen(&mut five);
     let six = reserving(&repo, &json!({"order": 1}));
     drop(held);
     wait_until(&mut [&mut five], "unit 5 waited for unit 6", || {
@@ -574,7 +557,7 @@ fn a_unit_stopped_while_it_waits_ends_at_once_and_stays_in_ship() {
         waits_for(&repo, "5", 6)
     });
     run_args(&repo, &path, &["unit", "stop", "5"]).success();
-    let out = five.wait_with_output().unwrap();
+    let out = output_wait(five);
     let printed = crate::run::lines(&out.stdout);
     assert_eq!(
         printed.last().unwrap(),
@@ -689,6 +672,6 @@ pub fn waited() -> (Vec<u8>, Vec<u8>) {
     let args = ["--since", "0", "--timeout", "60", "--on", "waits_for_unit"];
     let told = crate::wait::wait(&repo, &args).success();
     drop(six);
-    let run = five.wait_with_output().unwrap();
+    let run = output_wait(five);
     (run.stdout, told.get_output().stdout.clone())
 }

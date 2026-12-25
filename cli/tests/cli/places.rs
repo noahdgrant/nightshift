@@ -1,13 +1,12 @@
 //! Several units at once in a repository, up to `[run] max_running`, and those that wait.
 
 use std::io::{BufRead, BufReader, Read};
-use std::path::Path;
 use std::process::{Child, ChildStdout, ExitStatus};
 
 use serde_json::{json, Value};
 
 use crate::common::{script, Repo};
-use crate::night::in_minutes;
+use crate::night::{clock_file, day_pass, in_minutes};
 use crate::run::{lines, manifest_set, run_args, run_log, tools, Fakes};
 use crate::session::{ns_out, offer_run};
 use crate::stop::{spawn, spawn_env};
@@ -403,7 +402,8 @@ fn an_unclaimed_offer_leaves_the_session_of_another_unit_to_end() {
         "--until",
         &in_minutes(1410),
     ];
-    let env = [("NS_CLOCK_TICK_SECONDS", Path::new("1800"))];
+    let clock = clock_file(&repo);
+    let env = [("NS_CLOCK_AHEAD_FILE", clock.as_path())];
     let mut night = Running::of(spawn_env(&repo, &path, &env, &args));
     for _ in 0..2 {
         night.until(|l| l.get("offer").is_some());
@@ -411,6 +411,7 @@ fn an_unclaimed_offer_leaves_the_session_of_another_unit_to_end() {
     std::thread::scope(|scope| {
         scope.spawn(|| offer_run(&repo, &path, "5-build-1", Some("sub-model")));
         building(&repo, 5);
+        day_pass(&repo);
         let six = night.until(|l| l.get("ok").is_some());
         assert_eq!(six["unit"], 6, "{six}");
         // The session of unit 5 ends well after that, or `offer_run` fails.

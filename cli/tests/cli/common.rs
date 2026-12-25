@@ -1,5 +1,9 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Output};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
@@ -67,6 +71,96 @@ pub fn labels_json(labels: &[&str]) -> String {
         })
         .collect();
     format!("[{}]", items.join(","))
+}
+
+/// How long a test waits for what must come. It is only a hang guard, far longer than a loaded
+/// machine needs.
+const HANG: Duration = Duration::from_secs(600);
+
+/// Waits until `there`, failing once every one of `running` has ended without it.
+pub fn wait_until(running: &mut [&mut Child], what: &str, mut there: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !there() {
+        let ended = running.iter_mut().all(|c| c.try_wait().unwrap().is_some());
+        assert!(!ended || there(), "ns ended before {what}");
+        assert!(started.elapsed() < HANG, "never {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// What a child has written so far to a pipe that a thread reads until it closes.
+struct Written {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    reader: JoinHandle<()>,
+}
+
+impl Written {
+    fn of(mut pipe: impl Read + Send + 'static) -> Written {
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&bytes);
+        let reader = std::thread::spawn(move || {
+            let mut chunk = [0; 4096];
+            while let Ok(n @ 1..) = pipe.read(&mut chunk) {
+                kept.lock().unwrap().extend(&chunk[..n]);
+            }
+        });
+        Written { bytes, reader }
+    }
+
+    fn so_far(&self) -> Vec<u8> {
+        self.bytes.lock().unwrap().clone()
+    }
+
+    fn all(self) -> Vec<u8> {
+        self.reader.join().unwrap();
+        let bytes = self.bytes.lock().unwrap().clone();
+        bytes
+    }
+}
+
+/// Waits for `child`, whose stdout and stderr are piped, to end. One that hangs is killed, and
+/// the test fails with what it printed.
+pub fn output_wait(child: Child) -> Output {
+    output_wait_for(child, HANG)
+}
+
+fn output_wait_for(mut child: Child, limit: Duration) -> Output {
+    let stdout = Written::of(child.stdout.take().unwrap());
+    let stderr = Written::of(child.stderr.take().unwrap());
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if started.elapsed() >= limit {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            // Not read to the end: a process the child started may still hold the pipes open.
+            panic!(
+                "killed, for it never ended\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&stdout.so_far()),
+                String::from_utf8_lossy(&stderr.so_far())
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    Output {
+        status,
+        stdout: stdout.all(),
+        stderr: stderr.all(),
+    }
+}
+
+/// Waits until `ns` waits for a lock another process or the test holds.
+pub fn lock_wait_seen(ns: &mut Child) {
+    let pid = format!(" {} ", ns.id());
+    // The kernel lists a process that waits for a lock after an arrow.
+    wait_until(&mut [ns], "it waited for the lock", || {
+        std::fs::read_to_string("/proc/locks")
+            .unwrap()
+            .lines()
+            .any(|l| l.contains("->") && l.contains(&pid))
+    });
 }
 
 /// A git repository with one commit, in a temp dir that also holds its `.workspaces` sibling.
@@ -233,4 +327,26 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn a_child_that_hangs_is_killed_and_what_it_printed_is_told() {
+    let mut limit = Duration::from_millis(100);
+    // A slow machine may reach the limit before the child printed, so it gets longer.
+    loop {
+        // What the child started holds its pipes open past the kill, as a fake harness does.
+        let child = Command::new("sh")
+            .args(["-c", "echo said; sleep 20 & wait"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let failed = std::panic::catch_unwind(|| output_wait_for(child, limit));
+        let told = failed.unwrap_err().downcast::<String>().unwrap();
+        assert!(told.contains("never ended"), "{told}");
+        if told.contains("stdout: said") {
+            return;
+        }
+        limit *= 2;
+    }
 }

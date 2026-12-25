@@ -1,7 +1,7 @@
 use crate::common;
 
 use assert_cmd::Command;
-use common::{git, script, Repo};
+use common::{git, lock_wait_seen, output_wait, script, Repo};
 
 /// How the fake `claude` behaves. It builds, and when asked to verify it checks and ends with a
 /// verdict.
@@ -5939,7 +5939,7 @@ echo "{text}" > '{name}' && git add -A && git -c user.name=t -c user.email=t@t c
     )
 }
 
-/// Moves the origin's `main` once now, before the unit starts, and returns its new tip.
+/// Moves the origin's `main` once now and returns its new tip.
 pub fn base_advanced(repo: &Repo, name: &str, text: &str) -> String {
     let out = std::process::Command::new("sh")
         .arg("-c")
@@ -7040,6 +7040,13 @@ fn a_unit_left_for_a_person_is_also_brought_up_to_date_and_checked() {
     assert_eq!(check_runs(&repo), 2);
 }
 
+/// Starts `ns unit run 5 --merge` in the background.
+fn merge_spawn(repo: &Repo, path: &str) -> std::process::Child {
+    let mut args = vec!["unit", "run", "5", "--gates", "auto", "--merge"];
+    args.extend(["--ci-poll-seconds", "0", "--max-attempts", "2"]);
+    crate::stop::spawn(repo, path, &args)
+}
+
 #[test]
 fn the_merge_waits_for_the_lock_another_unit_holds() {
     let repo = Repo::new();
@@ -7050,17 +7057,15 @@ fn the_merge_waits_for_the_lock_another_unit_holds() {
     std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
     let held = std::fs::File::create(&lock).unwrap();
     held.lock().unwrap();
-    let log = repo.path.parent().unwrap().join("bin/gh.log");
-    let watcher = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        let merged_early = std::fs::read_to_string(log)
-            .unwrap_or_default()
-            .contains("pr merge");
-        drop(held);
-        merged_early
-    });
-    run_with(&repo, &path, &["--merge"]).success();
-    assert!(!watcher.join().unwrap(), "merged while the lock was held");
+    let mut unit = merge_spawn(&repo, &path);
+    lock_wait_seen(&mut unit);
+    assert!(
+        !gh_log(&repo).contains("pr merge"),
+        "merged while the lock was held"
+    );
+    drop(held);
+    let out = output_wait(unit);
+    assert!(out.status.success(), "{out:?}");
     assert!(gh_log(&repo).contains("pr merge"));
 }
 
@@ -7103,36 +7108,15 @@ fn a_unit_to_be_merged_does_not_rebase_until_the_lock_is_free_and_then_rebases_o
     std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
     let held = std::fs::File::create(&lock).unwrap();
     held.lock().unwrap();
-    let (log, origin_dir) = (repo.path.parent().unwrap().join("bin"), origin(&repo));
-    let script = base_advance_script(&repo, "first.txt", "first");
-    let watcher = std::thread::spawn(move || {
-        // Wait until the unit is at the lock, then let the unit ahead merge into the base.
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        let checks_while_held = std::fs::read_to_string(log.join("check.log"))
-            .unwrap_or_default()
-            .lines()
-            .count();
-        let pushed_while_held = origin_dir.join("refs/heads/ns/5").exists();
-        assert!(std::process::Command::new("sh")
-            .arg("-c")
-            .arg(script)
-            .status()
-            .unwrap()
-            .success());
-        let tip = String::from_utf8(
-            std::process::Command::new("git")
-                .args(["rev-parse", "main"])
-                .current_dir(&origin_dir)
-                .output()
-                .unwrap()
-                .stdout,
-        )
-        .unwrap();
-        drop(held);
-        (checks_while_held, pushed_while_held, tip.trim().to_string())
-    });
-    run_with(&repo, &path, &["--merge"]).success();
-    let (checks_while_held, pushed_while_held, tip) = watcher.join().unwrap();
+    let mut unit = merge_spawn(&repo, &path);
+    lock_wait_seen(&mut unit);
+    let checks_while_held = check_runs(&repo);
+    let pushed_while_held = origin(&repo).join("refs/heads/ns/5").exists();
+    // The unit ahead merges into the base before it lets go of the lock.
+    let tip = base_advanced(&repo, "first.txt", "first");
+    drop(held);
+    let out = output_wait(unit);
+    assert!(out.status.success(), "{out:?}");
     assert_eq!(checks_while_held, 1, "only the build's check ran");
     assert!(!pushed_while_held);
     assert_eq!(git(&origin(&repo), &["rev-parse", "ns/5~1"]).trim(), tip);

@@ -2,6 +2,7 @@
 //! `claude` of `run.rs`.
 
 use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
 use std::process::Child;
 
 use serde_json::{json, Value};
@@ -43,6 +44,17 @@ pub fn in_minutes(minutes: i64) -> String {
     (chrono::Local::now() + chrono::Duration::minutes(minutes))
         .format("%H:%M")
         .to_string()
+}
+
+/// The file that says how far ahead of the real time `ns` reads the clock, for
+/// `NS_CLOCK_AHEAD_FILE`. Until [`day_pass`] the clock is the real one.
+pub fn clock_file(repo: &Repo) -> PathBuf {
+    repo.path.parent().unwrap().join("clock-ahead")
+}
+
+/// Moves the clock of an `ns` started with [`clock_file`] a day on, past any `--until`.
+pub fn day_pass(repo: &Repo) {
+    std::fs::write(clock_file(repo), "86400").unwrap();
 }
 
 /// What the night wrote for a person to read in the morning.
@@ -349,9 +361,7 @@ fn a_night_of_two_units_waits_out_a_usage_limit_and_ends_on_an_offer_no_one_clai
     let repo = Repo::new();
     manifest_set(&repo, "[merge]\nhuman_review = []\n");
     let path = tools(&repo, &two_units());
-    // Each read of the clock by `ns` is half an hour later than the last, so a time 23 hours and a
-    // half away is reached after about fifty reads: more than unit 5 makes, and a matter of
-    // seconds of polling for the offer of unit 6, whatever the speed of the machine.
+    // The time to stop comes when the test moves the clock, once unit 6 is offered.
     let mut night = ns(
         &repo,
         &path,
@@ -368,11 +378,14 @@ fn a_night_of_two_units_waits_out_a_usage_limit_and_ends_on_an_offer_no_one_clai
             &in_minutes(1410),
         ],
     );
-    let mut night = night.env("NS_CLOCK_TICK_SECONDS", "1800").spawn().unwrap();
+    let mut night = night
+        .env("NS_CLOCK_AHEAD_FILE", clock_file(&repo))
+        .spawn()
+        .unwrap();
     let mut out = BufReader::new(night.stdout.take().unwrap());
     let mut seen = Vec::new();
-    // The first build meets a usage limit that has reset by the next read of the clock, and is
-    // offered again.
+    // The first build meets a usage limit that resets at once, and is offered again after the
+    // shortest wait `ns` makes for one.
     let first = night_until(&mut out, &mut seen, |l| l.get("offer").is_some());
     assert_eq!(first["offer"], "5-build-1");
     assert!(ns_out(&repo, &path, &["session", "start", "5-build-1"])
@@ -396,7 +409,8 @@ fn a_night_of_two_units_waits_out_a_usage_limit_and_ends_on_an_offer_no_one_clai
         let line: Value = serde_json::from_str(&line.unwrap()).unwrap();
         match line["offer"].as_str() {
             Some(id) if id.starts_with("5-") => offer_run(&repo, &path, id, Some("sub-model")),
-            _ => {}
+            Some(_) => day_pass(&repo),
+            None => {}
         }
         seen.push(line);
     }
