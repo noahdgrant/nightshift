@@ -447,8 +447,15 @@ pub fn run(mut args: Args) -> Result<()> {
                 Outcome::Halt.into()
             }
             Err(e) => {
-                eprintln!("ns: {state} went wrong: {e:#}");
-                Outcome::Redo.into()
+                let error = format!("{e:#}");
+                eprintln!("ns: {state} went wrong: {error}");
+                states::Done {
+                    outcome: Outcome::Redo,
+                    facts: states::Facts {
+                        error: Some(error),
+                        ..Default::default()
+                    },
+                }
             }
         }
     };
