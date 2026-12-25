@@ -1,6 +1,6 @@
 ---
 name: ns-api-design
-description: How an interface that other code calls is shaped so it is hard to misuse and can change without breaking its callers: the contract first, one error shape, validation at the edge, addition over change, safe retries. Use when a unit adds or changes an HTTP, RPC or GraphQL endpoint, a library's public function or type, or a payload or schema that other code reads.
+description: "How an interface that other code calls is shaped so it is hard to misuse and can change without breaking its callers: the contract first, one error shape, validation at the edge, addition over change, safe retries. Use when a unit adds or changes an HTTP, RPC or GraphQL endpoint, a library's public function or type, or a payload or schema that other code reads."
 metadata:
   upstream:
     - addyosmani/agent-skills@63128d0d4515:skills/api-and-interface-design

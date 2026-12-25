@@ -65,6 +65,88 @@ fn body(skill: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yaml_rust2::{Yaml, YamlLoader};
+
+    /// The longest description a harness accepts for a skill.
+    const DESCRIPTION_MAX_CHARS: usize = 1024;
+
+    /// The frontmatter of the skill in folder `name`, or what is wrong with it, naming the file.
+    fn frontmatter(name: &str, text: &str) -> Result<Yaml> {
+        let file = format!("skills/{name}/SKILL.md");
+        let Some((front, _)) = text
+            .strip_prefix("---\n")
+            .and_then(|rest| rest.split_once("\n---\n"))
+        else {
+            bail!("{file}: no frontmatter between `---` lines");
+        };
+        let front = match YamlLoader::load_from_str(front) {
+            Ok(mut documents) if documents.len() == 1 => documents.remove(0),
+            Ok(documents) => bail!("{file}: {} YAML documents, not one", documents.len()),
+            Err(e) => bail!("{file}: the frontmatter is not valid YAML: {e}"),
+        };
+        if front["name"].as_str() != Some(name) {
+            bail!("{file}: `name` is not the folder's name");
+        }
+        let description = front["description"].as_str().unwrap_or_default().trim();
+        if description.is_empty() {
+            bail!("{file}: `description` is empty or not a string");
+        }
+        let chars = description.chars().count();
+        if chars > DESCRIPTION_MAX_CHARS {
+            bail!("{file}: `description` has {chars} characters, over {DESCRIPTION_MAX_CHARS}");
+        }
+        Ok(front)
+    }
+
+    #[test]
+    fn every_skills_frontmatter_is_valid_as_written_and_as_synced() {
+        let mut faults = Vec::new();
+        for (name, text) in embedded() {
+            if let Err(e) = frontmatter(name, text) {
+                faults.push(e.to_string());
+                continue;
+            }
+            let synced = frontmatter(name, &file_for_session(name, text)).unwrap();
+            assert_eq!(
+                synced["disable-model-invocation"].as_bool(),
+                STATE_ONLY.contains(name).then_some(true),
+                "{name}"
+            );
+        }
+        assert!(faults.is_empty(), "{}", faults.join("\n"));
+    }
+
+    #[test]
+    fn a_fault_in_the_frontmatter_names_the_file() {
+        let long = "é".repeat(DESCRIPTION_MAX_CHARS + 1);
+        for (front, fault) in [
+            (
+                "name: x\ndescription: How it is built: fast",
+                "not valid YAML",
+            ),
+            ("name: x\nname: x\ndescription: y", "not valid YAML"),
+            ("name: z\ndescription: y", "not the folder's name"),
+            ("name: x", "is empty"),
+            ("name: x\ndescription:", "is empty"),
+            ("name: x\ndescription: \" \"", "is empty"),
+            (
+                &format!("name: x\ndescription: {long}"),
+                "has 1025 characters",
+            ),
+        ] {
+            let err = frontmatter("x", &format!("---\n{front}\n---\n# X\n"))
+                .unwrap_err()
+                .to_string();
+            assert!(err.starts_with("skills/x/SKILL.md: "), "{err}");
+            assert!(err.contains(fault), "{err}");
+        }
+        let err = frontmatter("x", "# X\n").unwrap_err().to_string();
+        assert!(err.contains("skills/x/SKILL.md: no frontmatter"), "{err}");
+
+        let longest = "é".repeat(DESCRIPTION_MAX_CHARS);
+        let text = format!("---\nname: x\ndescription: \"{longest}\"\n---\n# X\n");
+        assert!(frontmatter("x", &text).is_ok());
+    }
 
     #[test]
     fn every_skill_in_the_skills_directory_is_embedded() {
@@ -546,10 +628,8 @@ mod tests {
             .1;
         assert!(text.lines().count() <= 70);
         assert!(!file_for_session("ns-supervise", text).contains("disable-model-invocation"));
-        let description = text
-            .lines()
-            .find(|l| l.starts_with("description:"))
-            .unwrap();
+        let front = frontmatter("ns-supervise", text).unwrap();
+        let description = front["description"].as_str().unwrap();
         assert!(description.contains("driving `ns`"));
         for needed in [
             "main checkout",
