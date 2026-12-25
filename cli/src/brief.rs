@@ -1,155 +1,113 @@
-//! The text of a unit once it has been defined and planned. It is the unit's description on the
-//! forge, so a human can read it and correct it.
+//! The parts of a unit's spec and plan that `ns` itself reads.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 
-use crate::forge::DISCLOSURE;
-
-/// Opens the block that keeps the description a unit had before it was defined.
-const ORIGINAL: &str = "<details><summary>Original description</summary>";
 const SLICES: &str = "## Slices";
+const CHILD_UNITS: &str = "## Child units";
 const DIAGNOSIS: &str = "## Diagnosis";
+/// What a plan has besides its slices.
+const PLAN_SECTIONS: [&str; 2] = ["## What changes", "## Risks"];
 
-/// The description of a unit that was defined: the spec first, the text it came from below.
-pub fn body_defined(spec: &str, original: &str) -> String {
-    let mut body = format!("{DISCLOSURE}\n\n{}\n", spec.trim());
-    if !original.trim().is_empty() {
-        body.push_str(&format!(
-            "\n{ORIGINAL}\n\n{}\n\n</details>\n",
-            original.trim()
-        ));
-    }
-    body
+/// What a planning session answered with. Both hold the whole plan.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Plan {
+    /// The unit is one change, built slice by slice.
+    Slices(String),
+    /// The unit is too large for one change: the child units it could be cut into, which a person
+    /// approves and files.
+    ChildUnits(String),
 }
 
-/// Whether `body` already has slices.
-pub fn is_planned(body: &str) -> bool {
-    body.lines().any(|l| l.trim() == SLICES)
+/// The diagnosis that `text`, a spec or a description, ends with, without its heading.
+pub fn diagnosis(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines.iter().position(|l| l.trim() == DIAGNOSIS)?;
+    Some(lines[at + 1..].join("\n").trim().to_string())
 }
 
-/// `body` with `slices` added above the original description, or at the end when it has none.
-/// A description a human wrote becomes the spec, and the disclosure line goes on top of it.
-pub fn body_planned(body: &str, slices: &str) -> Result<String> {
-    if is_planned(body) {
-        bail!("the unit already has slices");
-    }
-    let body = with_disclosure(body);
-    Ok(match body.find(ORIGINAL) {
-        Some(at) => format!(
-            "{}\n\n{}\n\n{}\n",
-            body[..at].trim_end(),
-            slices,
-            body[at..].trim_end()
-        ),
-        None => format!("{body}\n\n{slices}\n"),
-    })
+/// `spec`, empty when the unit has none, with `diagnosis` as its last section.
+pub fn spec_diagnosed(spec: &str, diagnosis: &str) -> String {
+    format!("{}\n\n{DIAGNOSIS}\n\n{diagnosis}", spec.trim())
+        .trim()
+        .to_string()
 }
 
-/// `body` with the disclosure line on top, unless it has one.
-fn with_disclosure(body: &str) -> String {
-    if body.trim_start().starts_with('🤖') {
-        body.trim().to_string()
-    } else {
-        format!("{DISCLOSURE}\n\n{}", body.trim())
-    }
-}
-
-/// Whether `body` already has a diagnosis.
-pub fn is_diagnosed(body: &str) -> bool {
-    body.lines().any(|l| l.trim() == DIAGNOSIS)
-}
-
-/// The diagnosis `body` holds, without its heading.
-pub fn diagnosis(body: &str) -> Option<&str> {
-    Some(body.split_once(&format!("\n{DIAGNOSIS}\n"))?.1.trim())
-}
-
-/// `body` with the `diagnosis` of a troubleshooting session added at the end.
-pub fn body_diagnosed(body: &str, diagnosis: &str) -> Result<String> {
-    if is_diagnosed(body) {
-        bail!("the unit already has a diagnosis");
-    }
-    Ok(format!(
-        "{}\n\n{DIAGNOSIS}\n\n{}\n",
-        with_disclosure(body),
-        diagnosis.trim()
-    ))
-}
-
-/// The slices a planning session answered with: its `## Slices` section.
-pub fn slices_parse(reply: &str) -> Result<String> {
-    let lines: Vec<&str> = reply.lines().collect();
-    let start = lines
-        .iter()
-        .position(|l| l.trim() == SLICES)
-        .context("the answer has no ## Slices section")?;
-    let slices = lines[start..].join("\n").trim().to_string();
-    let numbered = slices.lines().any(|l| {
+/// The plan in a planning session's `reply`: all from the first heading of a plan on.
+pub fn plan_parse(reply: &str) -> Result<Plan> {
+    let lines: Vec<&str> = reply.lines().map(str::trim_end).collect();
+    let Some(start) = lines.iter().position(|l| [SLICES, CHILD_UNITS].contains(l)) else {
+        bail!("the answer is no plan:\n{}", reply.trim());
+    };
+    let (first, rest) = (lines[start], &lines[start + 1..]);
+    let numbered = rest.iter().take_while(|l| !l.starts_with("## ")).any(|l| {
         let digits = l.chars().take_while(char::is_ascii_digit).count();
         digits > 0 && l[digits..].starts_with(". ")
     });
     if !numbered {
-        bail!("the ## Slices section lists no slice");
+        bail!("the {first} section of the plan lists nothing");
     }
-    Ok(slices)
+    let text = lines[start..].join("\n").trim().to_string();
+    if first == CHILD_UNITS {
+        return Ok(Plan::ChildUnits(text));
+    }
+    if let Some(missing) = PLAN_SECTIONS.iter().find(|s| !rest.contains(s)) {
+        bail!("the plan has no {missing} section");
+    }
+    Ok(Plan::Slices(text))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const SLICES_TEXT: &str =
-        "## Slices\n\n1. **A**: does a. Proof: test a.\n2. **B**: does b. Proof: test b.";
+    const SLICES_TEXT: &str = "## Slices\n\n1. **A**: does a. Proof: test a.\n\n\
+        ## What changes\n\n- `a.rs`: a.\n\n## Risks\n\nNone.";
 
     #[test]
-    fn a_defined_unit_keeps_what_it_was_below_the_spec() {
-        let body = body_defined("Spec.", "Vague.");
-        assert!(body.starts_with(DISCLOSURE));
-        assert!(body.contains("Spec.\n"));
-        assert!(body.ends_with("Vague.\n\n</details>\n"));
-        assert!(!body_defined("Spec.", "  ").contains("<details>"));
-    }
-
-    #[test]
-    fn slices_go_above_the_original_description() {
-        let body = body_planned(&body_defined("Spec.", "Vague."), SLICES_TEXT).unwrap();
-        let (slices, original) = (
-            body.find("## Slices").unwrap(),
-            body.find("<details>").unwrap(),
+    fn a_diagnosis_is_the_last_section_of_the_spec_or_of_a_description() {
+        let alone = spec_diagnosed("", "### Repro\nrun it");
+        assert_eq!(alone, "## Diagnosis\n\n### Repro\nrun it");
+        assert_eq!(
+            spec_diagnosed("Goal.\n", "It is off by one."),
+            "Goal.\n\n## Diagnosis\n\nIt is off by one."
         );
-        assert!(body.find("Spec.").unwrap() < slices && slices < original);
-        assert!(is_planned(&body));
-    }
-
-    #[test]
-    fn a_description_a_human_wrote_becomes_the_spec() {
-        let body = body_planned("Make the thing.", SLICES_TEXT).unwrap();
-        assert!(body.starts_with(DISCLOSURE));
-        assert!(body.contains("Make the thing.\n\n## Slices"));
-        assert!(!body.contains("<details>"));
-    }
-
-    #[test]
-    fn a_unit_with_slices_is_not_planned_again() {
-        let body = body_planned("Spec.", SLICES_TEXT).unwrap();
-        assert!(body_planned(&body, SLICES_TEXT).is_err());
-    }
-
-    #[test]
-    fn a_diagnosis_goes_at_the_end_once() {
-        let body = body_diagnosed("It crashes.", "### Repro\nrun it").unwrap();
-        assert!(body.starts_with(DISCLOSURE));
-        assert!(body.ends_with("It crashes.\n\n## Diagnosis\n\n### Repro\nrun it\n"));
-        assert!(body_diagnosed(&body, "again").is_err());
-        assert_eq!(diagnosis(&body), Some("### Repro\nrun it"));
+        assert_eq!(diagnosis(&alone).as_deref(), Some("### Repro\nrun it"));
+        let described = "It crashes.\r\n\r\n## Diagnosis\r\n\r\nknown\r\n";
+        assert_eq!(diagnosis(described).as_deref(), Some("known"));
         assert_eq!(diagnosis("It crashes."), None);
     }
 
     #[test]
-    fn the_slices_are_the_section_of_the_answer() {
-        let reply = format!("Here you go.\n\n{SLICES_TEXT}\n");
-        assert_eq!(slices_parse(&reply).unwrap(), SLICES_TEXT);
-        assert!(slices_parse("1. **A**: x.").is_err());
-        assert!(slices_parse("## Slices\n\nnone yet").is_err());
+    fn the_plan_is_the_answer_from_its_first_heading_on() {
+        assert_eq!(
+            plan_parse(&format!("Here you go.\n\n{SLICES_TEXT}\n")).unwrap(),
+            Plan::Slices(SLICES_TEXT.into())
+        );
+        let cut = "## Child units\n\n1. **A**: a.\n2. **B**: b.";
+        assert_eq!(
+            plan_parse(&format!("It is large.\n\n{cut}\n")).unwrap(),
+            Plan::ChildUnits(cut.into())
+        );
+    }
+
+    #[test]
+    fn an_answer_that_is_no_whole_plan_is_refused_and_says_why() {
+        for (reply, why) in [
+            ("The outcome says nothing to pass.", "says nothing to pass."),
+            ("1. **A**: x.", "no plan"),
+            ("## Slices\n\nnone yet\n\n## Risks\n\n1. One.", "## Slices"),
+            ("## Child units\n\nnone yet", "## Child units"),
+            (
+                "## Slices\n\n1. **A**: x.\n\n## Risks\n\nNone.",
+                "## What changes",
+            ),
+            (
+                "## Slices\n\n1. **A**: x.\n\n## What changes\n\n- a",
+                "## Risks",
+            ),
+        ] {
+            let err = plan_parse(reply).unwrap_err().to_string();
+            assert!(err.contains(why), "{reply}: {err}");
+        }
     }
 }

@@ -1,5 +1,5 @@
 use crate::common::{script, Repo};
-use crate::plan::{forge, gh_log, ns};
+use crate::plan::{comments, forge, gh_log, ns, WRITTEN};
 
 const BRIEF: &str =
     "### Repro\nrun it\n\n### Root cause\nthe loop is off by one\n\n### Fix\nfix the loop";
@@ -29,16 +29,23 @@ fn scratch(repo: &Repo) -> std::path::PathBuf {
 }
 
 #[test]
-fn a_diagnosed_unit_gets_the_diagnosis_in_its_description_and_goes_on() {
+fn a_diagnosed_unit_gets_the_diagnosis_as_its_spec_and_goes_on() {
     let repo = Repo::new();
     forge(&repo, "It crashes.", &["status:needs-repro"]);
     claude(&repo, &format!("{BRIEF}\n\nROUTE: build"), 0);
     ns(&repo, &["unit", "troubleshoot", "4"]).success();
     let log = gh_log(&repo);
     assert!(
-        log.contains("issue edit 4 --body 🤖 *Posted by nightshift, an AI agent.*\n\nIt crashes.\n\n## Diagnosis\n\n### Repro\nrun it"),
+        log.contains(&format!(
+            "issue comment 4 --body {WRITTEN} `ns-troubleshoot`"
+        )),
         "{log}"
     );
+    assert!(
+        log.contains("<!-- ns:spec -->\n\n## Diagnosis\n\n### Repro\nrun it"),
+        "{log}"
+    );
+    assert!(!log.contains("issue edit 4 --body"), "{log}");
     assert!(
         log.contains("--add-label status:ready-for-agent --remove-label status:needs-repro"),
         "{log}"
@@ -97,22 +104,45 @@ fn an_answer_ns_cannot_use_leaves_the_unit_as_it_was_and_the_scratch_workspace_g
         forge(&repo, "It crashes.", &["status:needs-repro"]);
         claude(&repo, &reply, exit);
         ns(&repo, &["unit", "troubleshoot", "4"]).failure();
-        assert!(!gh_log(&repo).contains("issue edit"), "{reply}");
+        let log = gh_log(&repo);
+        assert!(
+            !log.contains("issue edit") && !log.contains("issue comment"),
+            "{reply}"
+        );
         assert!(!scratch(&repo).exists());
     }
 }
 
 #[test]
 fn a_unit_with_a_diagnosis_is_not_troubleshot_again() {
+    let spec = "<!-- ns:spec -->\nGoal.\n\n## Diagnosis\n\nknown";
+    for (body, spec) in [
+        (r"It crashes.\n\n## Diagnosis\n\nknown", None),
+        ("It crashes.", Some((31, spec, "OWNER"))),
+    ] {
+        let repo = Repo::new();
+        forge(&repo, body, &["status:needs-repro"]);
+        comments(&repo, spec.as_slice());
+        claude(&repo, &format!("{BRIEF}\n\nROUTE: build"), 0);
+        ns(&repo, &["unit", "troubleshoot", "4"]).failure();
+        let log = gh_log(&repo);
+        assert!(!log.contains("issue edit") && !log.contains("--raw-field"));
+    }
+}
+
+#[test]
+fn a_diagnosis_goes_under_the_spec_the_unit_has() {
     let repo = Repo::new();
-    forge(
-        &repo,
-        r"It crashes.\n\n## Diagnosis\n\nknown",
-        &["status:needs-repro"],
-    );
+    forge(&repo, "It crashes.", &["status:needs-repro"]);
+    comments(&repo, &[(31, "<!-- ns:spec -->\nGoal.", "OWNER")]);
     claude(&repo, &format!("{BRIEF}\n\nROUTE: build"), 0);
-    ns(&repo, &["unit", "troubleshoot", "4"]).failure();
-    assert!(!gh_log(&repo).contains("issue edit"));
+    ns(&repo, &["unit", "troubleshoot", "4"]).success();
+    let log = gh_log(&repo);
+    assert!(
+        log.contains("<!-- ns:spec -->\n\nGoal.\n\n## Diagnosis\n\n### Repro"),
+        "{log}"
+    );
+    assert!(log.contains("issues/comments/31 --raw-field"), "{log}");
 }
 
 fn args(repo: &Repo) -> String {

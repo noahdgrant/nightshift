@@ -1,6 +1,6 @@
 ---
 name: ns-sdlc-intent
-description: Write an idea or a bug down as an intent, which says what is wanted and why in the words of the person who asked, and file it as a unit (an issue) or in a file once the user approves it. Use when the user wants an idea, a plan, a discussion or a bug turned into an issue or a ticket, or a large piece of work split into several.
+description: Write an idea or a bug down as an intent, which says what is wanted and why in the words of the person who asked, and file it as a unit (an issue) or in a file once the user approves it. Use when the user wants an idea, a plan, a discussion or a bug turned into an issue or a ticket. Not for splitting a large piece of work into several, which `ns-sdlc-plan` does.
 ---
 
 # Intent
@@ -19,7 +19,7 @@ Done when the user confirms you understand each other and still wants it.
 
 ## 2. Write the intent
 
-An idea is one intent, however large. It has:
+An idea is one intent, however large: `ns-sdlc-plan` proposes the cut of one that is too large for one change. It has:
 
 - **Title**: a Conventional Commit title, `type(scope): subject`, that says what is true once it is done.
 - **Priority and areas**: as `docs/agents/labels.md` says. When that page is missing or not filled in, leave them out.
@@ -77,15 +77,6 @@ Write the description to a file in a temporary directory, then try it: `ns unit 
 
 **It passes**: run it again without the dry run. `ns` adds the type, the status and the disclosure line. When it refuses the unit, fix what it names; when it says the unit was filed without a link, add the link by hand and never file it again. Anything that changes what the user approved goes back to them first.
 
-**`ns` is missing, or says the repository lacks the factory or that it cannot reach a forge**: write the intent to `docs/plans/<idea>.md`, or where the repository keeps its plans, under its title as a heading, with a line for its priority and areas.
+**`ns` is missing, or says the repository lacks the factory or that it cannot reach a forge**: write the intent to `docs/plans/<idea>.md`, or where the repository keeps its plans, under its title as a heading, with a line for its priority and areas. The spec and the plan go into the same file later.
 
 Done when the approved intent is filed or in the file. End with its number or the file's path, and what comes next.
-
-## 5. When it is too large for one change
-
-The intent stays whole. `ns-sdlc-plan` cuts one change into steps and files nothing, so offer here to cut the work into child units, with the filed unit as their parent:
-
-- A child is one change that is useful, and can be proven, alone. Never cut by layer, or into "set up", "build" and "test". One child blocks another only when the other cannot start without it.
-- Each child has an intent of its own, from the same templates: its part of the outcome, and the constraints it must keep to, for whoever builds it is not shown the parent.
-
-Show a numbered list in the order to build them, with each title, one line on what it covers, its priority and areas, and what blocks it, and offer the full descriptions. File nothing until the user has approved the titles, the cut and the order. Then file each as in step 4, in that order, with its parent: `ns unit new <title> <file> --parent <unit>`. Or, with no unit, write them below the intent in its file. Tell the user to close the parent once its children are done, for `ns` does not.

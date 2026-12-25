@@ -1,8 +1,8 @@
-You define the unit below, with the user. You are given its title and description, and the path of the file to write. The instructions of `ns-grilling` are above.
+You define the unit below, with the user. You are given its title, its description with the spec it has already, if any, and the path of the file to write. The instructions of `ns-grilling` are above.
 
 ## A bug whose cause is not known
 
-When the unit is a bug and its description has no `## Diagnosis`, tell the user that `ns unit troubleshoot <unit>` finds the cause and writes the spec, and ask whether to stop for that. When they say yes, stop and write no file: the unit then stays as it was. Go on with the spec only when they say to.
+When the unit is a bug and neither its description nor its spec has a `## Diagnosis`, tell the user that `ns unit troubleshoot <unit>` finds the cause and writes the spec, and ask whether to stop for that. When they say yes, stop and write no file: the unit then stays as it was. Go on with the spec only when they say to. When the spec has one, end yours with that section, whole.
 
 ## How a requirement is proven
 
@@ -10,4 +10,4 @@ A requirement only a check on the change request can prove, such as how a CI job
 
 ## Where the spec goes
 
-Write the approved spec to the file you were given, then stop; `ns` records it on the unit. Do not ask where to keep it, never edit the issue yourself, and never write a file anywhere else.
+Write the approved spec to the file you were given, without the marker line, then stop; `ns` records it as the comment on the unit. Do not ask where to keep it, never edit the issue yourself, and never write a file anywhere else.

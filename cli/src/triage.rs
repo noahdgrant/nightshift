@@ -139,7 +139,7 @@ pub fn run(
     number: u64,
     limits: &Sessions,
 ) -> Result<Triaged> {
-    let unit = forge.unit_get(root, number)?;
+    let unit = forge::unit_recorded_get(forge, root, number)?;
     if !unit.from_team {
         bail!("the author of unit {number} is not on the team");
     }

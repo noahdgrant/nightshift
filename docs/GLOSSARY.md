@@ -24,6 +24,18 @@ _Avoid_: Phase, state
 What is wanted and why, in the words of the person who asked: a unit's description before anyone writes requirements. It holds no requirements and no design. `ns-sdlc-intent` has its two templates, one for a feature and one for a bug.
 _Avoid_: Proto-spec
 
+**Spec**:
+What a change must do and the design a person agreed to: the requirements, the design, what could go wrong, the concerns and the open questions of the intent. It is one comment on the unit, or a part of the file that holds the intent. The spec of a bug can be its diagnosis.
+_Avoid_: PRD, design doc
+
+**Plan**:
+How a spec is built: the slices in their order with the proof of each, the code that changes, and the risks. It is one comment on the unit, or a part of the file that holds the spec. The plan of a unit too large for one change lists child units instead.
+_Avoid_: Roadmap, breakdown
+
+**Slice**:
+One step of a plan: a thin working change through every layer it needs, proven alone.
+_Avoid_: Step, subtask
+
 **Session**:
 One run of a harness on a state's work, from a prompt to a final reply. `ns` starts it headless, or, in a supervised run, a supervisor runs it from an offer. Its transcript is kept under the state's name and its number.
 _Avoid_: Conversation, job
@@ -116,8 +128,8 @@ _Avoid_: Worktree, sandbox, checkout
 The line of changes a unit's workspace is on, named `ns/<unit id>`.
 
 **Brief**:
-The text a unit's `build` works from: what to change and how to know it is done.
-_Avoid_: Spec, prompt
+The text a unit's `build` works from: what to change and how to know it is done. It is the unit's intent with its spec and its plan, when it has them.
+_Avoid_: Prompt
 
 **Change request**:
 A proposal on the forge to merge a unit's branch into the main one, reviewed and checked before it merges.

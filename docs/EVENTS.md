@@ -154,7 +154,7 @@ Printed when `ns unit run`, `ns runner start` or `ns unit grade` has checked, af
 
 ### `ns unit run: comments_since_stuck`
 
-Printed when `ns unit run` resumes a unit stuck as `inconclusive` that has comments from the team, not posted by `ns`, newer than the move to `stuck`, so a person can tell `verify` is shown their answer. Also written to the run log.
+Printed when `ns unit run` resumes a unit stuck as `inconclusive` that has comments from the team, not posted by `ns`, posted or edited after the move to `stuck`, so a person can tell `verify` is shown their answer. A changed spec or plan counts too, whoever wrote it. Also written to the run log.
 
 | Field | Type | Meaning |
 |---|---|---|

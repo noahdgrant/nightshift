@@ -128,8 +128,7 @@ pub fn add(args: AddReplayArgs) -> Result<()> {
         bail!("unit {unit} has no grade line in grades.jsonl");
     }
     let forge = crate::forge::get();
-    let read = forge
-        .unit_get(&top, args.unit)
+    let read = crate::forge::unit_recorded_get(forge.as_ref(), &top, args.unit)
         .with_context(|| format!("cannot read unit {}", args.unit))?;
     // Not the `base` of the grade line: an older `ns` wrote a commit there that holds the change.
     let base = retrospective::change_base_find(&*vcs, &*forge, &top, &unit)?;

@@ -204,7 +204,7 @@ fn grade(
     let id = ctx.unit.to_string();
     let (rubrics, invalid) = rubric::in_force(&dir)?;
     skips.extend(invalid);
-    let unit = ctx.forge.unit_get(&dir, ctx.unit)?;
+    let unit = crate::forge::unit_recorded_get(ctx.forge.as_ref(), &dir, ctx.unit)?;
     let build = BuildSummary::read(&dir, &id).ok();
     let base = ctx.vcs.workspace_base_find(&dir)?;
     let diff = ctx.vcs.change_diff(&dir, &base, "HEAD")?;

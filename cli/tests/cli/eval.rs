@@ -587,6 +587,7 @@ fn add(repo: &Repo, extra: &[&str]) -> assert_cmd::assert::Assert {
         &bin,
         "gh",
         r#"case "$1 $2" in
+"api --paginate") echo '[[]]';;
 "api repos/{owner}/{repo}/issues/4") printf '%s\n' '{"number":4,"title":"feat: a title","body":"A description.\n\nMore.","labels":[],"author_association":"OWNER","html_url":"https://github.com/o/r/issues/4"}';;
 *) echo 'not found' >&2; exit 1;;
 esac"#,
@@ -997,6 +998,7 @@ fn suggest_both(repo: &Repo, runs: &str, extra: &[&str]) -> (String, String) {
         &bin,
         "gh",
         r#"case "$1 $2" in
+"api --paginate") echo '[[]]';;
 "api repos/{owner}/{repo}/issues/4") printf '%s\n' '{"number":4,"title":"feat: four","body":"b","labels":[],"author_association":"OWNER","html_url":"u"}';;
 "api repos/{owner}/{repo}/issues/5") printf '%s\n' '{"number":5,"title":"feat: five","body":"b","labels":[],"author_association":"OWNER","html_url":"u"}';;
 *) echo 'not found' >&2; exit 1;;

@@ -5,7 +5,7 @@ description: Turn a vague idea or issue into a spec a builder can work from, by 
 
 # Spec
 
-**Stage**: spec, after intent. **Reads**: the intent, or the request when there is none, and the code it touches. **Leaves**: the spec the user approved, where they want it kept. **Next**: `ns-sdlc-plan`, or `ns-sdlc-build` when there is nothing to cut.
+**Stage**: spec, after intent. **Reads**: the intent, or the request when there is none, and the code it touches. **Leaves**: the spec the user approved, as one comment on the issue or in the file of the intent. **Next**: `ns-sdlc-plan`, or `ns-sdlc-build` when there is nothing to cut.
 
 **Policies**: when the repository has `docs/policies/`, read each page there whose **Stages** line names `spec` before you start, and work to its rules. Make each rule that applies a requirement, and end the spec with a line that starts **Policies**: the pages you applied, and each rule that cannot be met and why, which the user must accept.
 
@@ -15,23 +15,32 @@ For a bug whose cause is not known, `ns-troubleshoot` writes the spec: use that 
 
 ## 1. Settle what is asked
 
-Grill the user first, as `ns-grilling` says, until the goal, the edges and what is out of scope are settled. When the request is an intent, start with its open questions, and keep to its constraints. Read the code the request touches before you ask about it, and ask only what the code cannot tell you. For a request that adds a list to an interface other code calls, settle whether it can grow without bound, and write the paging that follows into the spec as a requirement.
+Grill the user first, as `ns-grilling` says, until the goal, the edges, what is out of scope and each design choice that is theirs to make are settled. When the request is an intent, start with its open questions, and keep to its constraints. Read the code the request touches before you ask about it, and ask only what the code cannot tell you. For a request that adds a list to an interface other code calls, settle whether it can grow without bound, and write the paging that follows into the spec as a requirement.
 
 Done when nothing the spec needs is left silently assumed.
 
 ## 2. Write the spec
 
-Use these sections, in this order:
+Use these sections, in this order, and leave out one of 3 to 5 that would say nothing:
 
 1. **Goal**: one or two sentences on the outcome a person gets, never the mechanism.
 2. **Requirements**: grouped as Must, Should, Could and Won't. Each line is something a tester can pass or fail. Where a person uses the thing, add a story: "As a …, I want …, so that …".
-3. **Out of scope**: what the user ruled out, so the builder does not build it.
-4. **Open questions**: what only the user can answer. Leave none open; if one remains, ask it now.
+3. **Design**: the shape of the solution, as far as a person must agree to it before it is planned: the parts and how they meet, the interfaces and formats others see, and each choice with the reason it won. Which files change and in what order is the plan's.
+4. **What could go wrong**: how it can fail or be misused, what that costs, and what the design does about it.
+5. **Concerns**: everything the user should know before they approve, each with what you propose: two policies or requirements that contradict each other, a rule that cannot be met, a cost or a risk they may not expect.
+6. **Out of scope**: what the user ruled out, so the builder does not build it.
+7. **Open questions**: each open question of the intent and its answer, and any question that came up since. Ask what only the user can answer now. One that they leave open is carried forward: say who can answer it, and what is built until then.
 
-Say what is true when the work is done, never how to build it. Choosing the design comes later.
+A requirement says what is true when the work is done and names no mechanism: that is the design's.
 
-Done when every requirement can be passed or failed and nothing in it names a mechanism.
+Done when every requirement can be passed or failed, and each open question of the intent is answered or carried forward.
 
-## 3. Confirm, then write
+## 3. Confirm, then keep it
 
-Show the user the whole spec in the conversation, and ask them to approve it or say what to change. Revise and show it again until they approve. Only after they approve, write it where they want it kept, such as a file or the issue it came from. When you are not told where, ask with the approval, and write nothing anywhere else. Then stop: building it is a new request.
+Show the user the whole spec in the conversation, the concerns first, and ask them to approve it or say what to change. Revise and show it again until they approve. Only after they approve, keep it, and write nothing anywhere else:
+
+- **For an issue**: as one comment on it, with `<!-- ns:spec -->` alone on the first line and the spec below. When someone on the team already left such a comment, edit the newest in place, so there is one current spec. Never change the description: it is the intent, in the words of the person who asked.
+- **Without a forge**: in the file that holds the intent, below it, under the heading `# Spec`, in place of the one there. With no such file, make one: `docs/plans/<idea>.md`, or where the repository keeps its plans.
+- **With neither an issue nor a file to go by**, ask where to keep it, with the approval.
+
+Then stop: building it is a new request.

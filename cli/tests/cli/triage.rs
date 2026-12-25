@@ -35,6 +35,7 @@ fn triage_by(
         &format!(
             r#"echo "$@" >> "{bin}/gh.log"
 case "$1 $2" in
+"api --paginate") echo '[[]]';;
 "api repos/{{owner}}/{{repo}}/issues/4") echo '{read}';;
 "api orgs/{{owner}}/issue-types") cat "{bin}/types.json";;
 "api --method") if [ -f "{bin}/patch-fails" ]; then echo denied >&2; exit 1; fi;;
@@ -243,6 +244,7 @@ fn triage_many(repo: &Repo, reply: &str, extra: &[&str]) -> assert_cmd::assert::
         "gh",
         &format!(
             r#"echo "$@" >> "{bin}/gh.log"
+case "$*" in */comments*) echo '[[]]'; exit 0;; esac
 case "$1 $2" in
 "api --paginate") echo '[[{list}]]';;
 "api repos/{{owner}}/{{repo}}/issues/7") echo '{seven}';;
@@ -345,6 +347,7 @@ fn triage_blocked(repo: &Repo, reply: &str, list: &str, post: &str) -> assert_cm
         "gh",
         &format!(
             r#"echo "$@" >> "{bin}/gh.log"
+case "$*" in */comments*) echo '[[]]'; exit 0;; esac
 case "$1 $2" in
 "api repos/{{owner}}/{{repo}}/issues/4") echo '{four}';;
 "api repos/{{owner}}/{{repo}}/issues/3") echo '{{"id":333,"number":3}}';;

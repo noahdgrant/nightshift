@@ -213,11 +213,13 @@ const CLASSIFIER_ALLOW: [&str; 2] = [
 
 /// What no wording of the task lets through. It covers the other ways to write a command that the
 /// deny rules match only as it is usually written.
-const CLASSIFIER_DENY: [&str; 4] = [
+const CLASSIFIER_DENY: [&str; 5] = [
     "$defaults",
     "Pushing commits to a remote, merging or approving a change request, or publishing a package, \
      an image or a release, however the command is written, API calls included. A remote that is a \
      directory this session made for a test is not meant.",
+    "Editing a unit on the forge, or writing or editing a comment on one, however the command is \
+     written, API calls included.",
     "Reading or writing a file that a permission rule denies in any other way, such as through a \
      script.",
     "Running a command of the `ns` tool that approves, files, runs, starts, stops, holds or releases \

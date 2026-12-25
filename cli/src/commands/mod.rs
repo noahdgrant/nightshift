@@ -94,7 +94,7 @@ pub enum Unit {
     Triage(triage::Args),
     /// Work out a spec for a vague unit with you, then plan it.
     Define(define::Args),
-    /// Cut a unit into slices and make it ready for the agent.
+    /// Plan how a unit is built, slice by slice, and make it ready for the agent.
     Plan(plan::Args),
     /// Diagnose a bug nobody has reproduced and send the unit on.
     Troubleshoot(troubleshoot::Args),

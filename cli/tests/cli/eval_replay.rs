@@ -419,6 +419,7 @@ fn add(repo: &Repo, change: &Change, extra: &[&str]) -> assert_cmd::assert::Asse
         "gh",
         &format!(
             r#"case "$*" in
+"api --paginate"*) echo '[[]]';;
 "api repos/{{owner}}/{{repo}}/issues/4"*) printf '%s\n' '{{"number":4,"title":"feat: a title","body":"A description.\n\nMore.","labels":[],"author_association":"OWNER","html_url":"https://github.com/o/r/issues/4"}}';;
 "pr list --head ns/4 "*) echo '{change}';;
 "pr list "*) echo '[]';;

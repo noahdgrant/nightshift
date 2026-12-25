@@ -516,7 +516,10 @@ fn auto_troubleshoots_a_unit_that_needs_a_reproduction_before_running_it() {
     assert_eq!(events[0]["route"], "build");
     assert_eq!(events.last().unwrap()["ok"], true);
     let edits = label_edits(&repo);
-    assert!(edits[0].starts_with("issue edit 5 --body"), "{edits:?}");
+    assert!(
+        !edits.iter().any(|e| e.contains("--body")),
+        "the description stays as it was: {edits:?}"
+    );
     assert!(edits.iter().any(
         |e| e.contains("--add-label status:ready-for-agent --remove-label status:needs-repro")
     ));

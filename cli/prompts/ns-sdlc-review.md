@@ -1,8 +1,12 @@
-You review the unit's change below. You are given the repository's review page and coding standards, the unit's title and description, the build summary and the full diff, so gather nothing. The request is the unit.
+You review the unit's change below. You are given the repository's review page and coding standards, the unit's title and description, its spec and its plan when it has them, the build summary and the full diff, so gather nothing. The request is the unit.
 
 ## What the prompt's sections ask
 
 When the section `# Changed since the last review` says nothing changed and you are given earlier findings, do not read the change again: only check those findings, as below.
+
+## The plan
+
+This is part of the area spec, for a unit with a section `# The plan`, or slices in its description. Write the departures as a list under the line `**Departures from the plan**`, after the findings and before the verdict, or `None` there. The reason counts when the build summary gives it, as under **Assumptions**. One that is a finding is also written as one, below.
 
 ## The build summary
 
