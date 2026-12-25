@@ -8,6 +8,7 @@ mod check;
 pub mod clean_up;
 pub mod findings;
 pub mod merge_queue;
+mod passed;
 pub mod rebase;
 pub(crate) mod resolution;
 pub mod retrospective;

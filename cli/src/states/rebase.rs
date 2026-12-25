@@ -7,9 +7,12 @@ use anyhow::{Context as _, Result};
 use serde_json::json;
 
 use super::{
-    base as judged_base, resolution, review, ship, verdict, Context, Done, Facts, BUILT_SNAPSHOT,
+    base as judged_base,
+    passed::{self as judged, Carried},
+    resolution, review, ship, verdict, Context, Done, Facts, BUILT_SNAPSHOT,
 };
 use crate::artifact;
+use crate::checks;
 use crate::runlog::{self, RunLog};
 use crate::state::{Outcome, State};
 use crate::vcs::{Conflict, OnConflict, Rebase, Unfinished, Vcs};
@@ -80,6 +83,8 @@ pub fn before(ctx: &Context, state: State) -> Result<Option<Done>> {
         // Before a rebase moves the recorded base, and with it what a session did to it.
         judged_base::recorded_check(ctx, &root, state, dir, &base, tip)?;
     }
+    // Not the recorded base, which a session can move, once there is a base branch.
+    let onto = tip.clone().unwrap_or_else(|| base.clone());
     let newer = match tip {
         Some(tip) if !vcs.commit_contains(dir, &base, &tip)? => Some(tip),
         Some(_) | None => None,
@@ -151,14 +156,27 @@ pub fn before(ctx: &Context, state: State) -> Result<Option<Done>> {
             evidence_join(dir, id, gone, told)?;
         }
     }
+    let rebased = vcs.workspace_head_find(dir)?;
+    // Before the checks, during which the run may be stopped.
+    let (made, both) = (judged::Made::ByRebase, [head.as_str(), &rebased]);
+    let log = RunLog::open(vcs, &root)?;
+    // Nothing holds for a commit nothing judged, as before the first verification.
+    let same = log.judged(id)?.bases.contains_key(&head)
+        && match judged::carry(ctx, &root, dir, state, made, both, Some(&onto))? {
+            Carried::Yes => true,
+            Carried::No(why) => {
+                eprintln!("ns: the unit's branch is judged again at {rebased}: {why}");
+                false
+            }
+        };
     built_keep(vcs, dir, id, built)?;
     let passed = !judges || ship::rebased_check(ctx, &root, dir, id)?;
     // The build took its snapshot after the checks too, with whatever they left.
     built_keep(vcs, dir, id, built)?;
     vcs.workspace_base_set(dir, &moved.onto)?;
     // Work no review has seen stays unseen: the next review then reads the whole change.
-    if review::saw(dir, id, &head) {
-        review::seen_rebased(vcs, dir, id)?;
+    if same && review::saw(dir, id, &head) {
+        review::seen_rebased(vcs, dir, id, &rebased)?;
     }
     event_log(ctx, &root, id, state, Went::Clean, &moved)?;
     Ok((!passed).then(|| Outcome::Fail.into()))
@@ -195,9 +213,13 @@ fn built_find(vcs: &dyn Vcs, dir: &Path, id: &str, rebased: bool) -> Result<Buil
         });
     }
     let built = artifact::read(dir, id, BUILT_SNAPSHOT).unwrap_or_default();
-    Ok(if built == vcs.workspace_snapshot(dir)? {
+    let commit = vcs.workspace_head_find(dir)?;
+    let head = built == vcs.commit_snapshot(dir, &commit)?;
+    // Files as the build left them say nothing of a branch that something else has moved.
+    let kept = head || checks::passed_on(dir, id, &commit)?;
+    Ok(if kept && built == vcs.workspace_snapshot(dir)? {
         Built::Workspace
-    } else if built == vcs.workspace_head_snapshot(dir)? {
+    } else if head {
         Built::Head
     } else {
         Built::Neither
@@ -208,7 +230,7 @@ fn built_find(vcs: &dyn Vcs, dir: &Path, id: &str, rebased: bool) -> Result<Buil
 fn built_keep(vcs: &dyn Vcs, dir: &Path, id: &str, built: Built) -> Result<()> {
     let snapshot = match built {
         Built::Workspace => vcs.workspace_snapshot(dir)?,
-        Built::Head => vcs.workspace_head_snapshot(dir)?,
+        Built::Head => vcs.commit_snapshot(dir, "HEAD")?,
         Built::Neither => return Ok(()),
     };
     artifact::write(dir, id, BUILT_SNAPSHOT, &snapshot)?;

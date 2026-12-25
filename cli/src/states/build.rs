@@ -5,7 +5,7 @@ use anyhow::{bail, Context as _, Result};
 use super::build_summary::{self, BuildSummary, Missing};
 use super::resolution::{self, Lap};
 use super::verdict::{self, Verdict};
-use super::{base, review, standards};
+use super::{base, passed, review, standards};
 use super::{session_run, Context, Done, BUILT_SNAPSHOT};
 use crate::artifact;
 use crate::checks;
@@ -91,7 +91,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     if summary.is_none() {
         ctx.vcs.workspace_base_anchor(&root, &dir)?;
         let base = ctx.vcs.workspace_base_find(&dir)?;
-        let diff = ctx.vcs.workspace_diff(&dir, &base)?;
+        let diff = ctx.vcs.change_diff(&dir, &base, "HEAD")?;
         let missing = Missing::Build {
             told: &told,
             diff: &diff,
@@ -182,8 +182,9 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         bail!("the build wrote no build summary");
     }
     artifact::remove(&dir, &id, PROBLEM)?;
+    let head = ctx.vcs.workspace_head_find(&dir)?;
     // What a lap leaves out nothing judges again, so it is decided on a base no session chose.
-    let base = || Ok(base::judged(ctx, State::Build)?.commit());
+    let base = || Ok(base::judged(ctx, State::Build, &head)?.commit());
     let resolved = match resolution::lap_decide(ctx.vcs.as_ref(), &dir, &id, base)? {
         Some(Lap::Short { why, .. }) => Some(("short", why)),
         Some(Lap::Full { why }) => Some(("full", why)),
@@ -200,11 +201,21 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     // After `ship` sent the unit back for a reason that was not the code, the code may be what the
     // last review passed: `verify` and `review` would judge it again for nothing.
     if let Some(seen) = review::passed_unchanged(ctx, &dir, &id)? {
-        if !resolution::verified_for_ship(&dir, &id) {
+        let (made, both) = (passed::Made::ByBuild, [seen.as_str(), &head]);
+        let carried = passed::carry(ctx, &root, &dir, State::Build, made, both, None)?;
+        if let passed::Carried::No(why) = carried {
+            eprintln!("ns: the unit's branch is judged again at {head}: {why}");
+        }
+        let judged = log.judged(&id)?;
+        // `ship` goes by the run log, so what it does not hold is judged again.
+        if judged.reviewed.as_ref() != Some(&head) {
+            return Ok(done(Outcome::Pass, summary));
+        }
+        if !resolution::verified_for_ship(&dir, &id) || judged.verified.as_ref() != Some(&head) {
             resolution::before_ship_keep(&dir, &id)?;
             return Ok(done(Outcome::Pass, summary));
         }
-        RunLog::open(ctx.vcs.as_ref(), &root)?.append(&serde_json::json!({
+        log.append(&serde_json::json!({
             "unit": id, "state": "build", "skipped": ["verify", "review"],
             "why": format!("the code is the code the last review passed, at {seen}"),
         }))?;

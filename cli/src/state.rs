@@ -37,6 +37,13 @@ pub enum Outcome {
     MaxRounds,
     /// The state could not go on because the base branch kept moving. The unit is stuck.
     BaseMoved,
+    /// `ship` found the unit's branch at a commit that the last verification and review did not
+    /// both pass, and published nothing of it. The unit goes back to `verify`, which with `review`
+    /// judges what is there.
+    Unreviewed,
+    /// As `Unreviewed`, for a unit that `verify` and `review` cannot judge, for it has no build
+    /// summary: one taken over from a person. The unit is stuck, and the reason says what to do.
+    Unjudgeable,
     /// The state could not resume the session it needed to. The unit is stuck for a human.
     Unresumable,
     /// The state itself went wrong. The unit runs the same state again.

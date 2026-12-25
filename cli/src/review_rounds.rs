@@ -308,9 +308,11 @@ fn judged(event: &Value) -> Option<Judged> {
     // A rebase conflict (`conflict`, which is no `Reason`) is found before the review starts.
     match Reason::parse(reason)? {
         Reason::Failed | Reason::MaxRounds | Reason::Inconclusive => Some(Judged::Failed),
-        Reason::WentWrong | Reason::BaseMoved | Reason::ChecksInfra | Reason::WaitingForHuman => {
-            None
-        }
+        Reason::WentWrong
+        | Reason::BaseMoved
+        | Reason::Unreviewed
+        | Reason::ChecksInfra
+        | Reason::WaitingForHuman => None,
     }
 }
 

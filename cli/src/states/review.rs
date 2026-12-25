@@ -4,7 +4,9 @@ use super::build_summary::{self, BuildSummary, Missing};
 use super::resolution::{self, Lap};
 use super::rounds::Rounds;
 use super::verdict::{self, Verdict, FAIL_LINE, PASS_LINE};
-use super::{base, check, findings, review_page, standards, Context, Done, Facts, SessionVerdict};
+use super::{
+    base, check, findings, passed, review_page, standards, Context, Done, Facts, SessionVerdict,
+};
 use crate::artifact;
 use crate::harness::Reply;
 use crate::manifest::{self, Place};
@@ -153,8 +155,9 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let max_rounds = manifest::review_max_rounds_read(&root)?;
     let unit = crate::forge::unit_described_get(ctx.forge.as_ref(), &dir, ctx.unit)?;
     let build = artifact::read(&dir, &ctx.unit.to_string(), "build.md")?;
-    let base = base::judged(ctx, State::Review)?.commit();
-    let diff = ctx.vcs.workspace_diff(&dir, &base)?;
+    let head = ctx.vcs.workspace_head_find(&dir)?;
+    let base = base::judged(ctx, State::Review, &head)?.commit();
+    let diff = ctx.vcs.change_diff(&dir, &base, &head)?;
     let skill = skill::load_for_unit(skill::REVIEW)?;
     // From the base, not the workspace, whose copy the unit may have changed.
     let page = ctx
@@ -168,7 +171,6 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let last = reviews.last();
     let previous = reviews.last_unmet();
     let round = reviews.so_far() + 1;
-    let head = ctx.vcs.workspace_head_find(&dir)?;
     let seen = Seen {
         head: &head,
         base: &base,
@@ -243,6 +245,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         );
     }
     let held: Vec<bool> = plan.iter().map(|(_, held)| held.is_some()).collect();
+    passed::as_built_check(ctx, &dir, &id, &head)?;
     let mut said = check::batch(ctx, State::Review, Place::Review, false, prompts)?.into_iter();
     let mut kept: Vec<Section> = plan
         .into_iter()
@@ -286,7 +289,9 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let passed = kept
         .iter()
         .all(|s| verdict::parse(&s.text) == Some(Verdict::Pass));
-    let done = conclude(&dir, &id, &reviews, seen, &path, &kept, passed, max_rounds)?;
+    let done = conclude(
+        &dir, &id, &log, &reviews, seen, &path, &kept, passed, max_rounds,
+    )?;
     let Some(raised) = summary_fixable(&kept).filter(|_| !passed) else {
         return full_verify_asked(&dir, &id, done);
     };
@@ -311,7 +316,9 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let passed = kept
         .iter()
         .all(|s| verdict::parse(&s.text) == Some(Verdict::Pass));
-    let done = conclude(&dir, &id, &reviews, seen, &path, &kept, passed, max_rounds)?;
+    let done = conclude(
+        &dir, &id, &log, &reviews, seen, &path, &kept, passed, max_rounds,
+    )?;
     full_verify_asked(&dir, &id, done)
 }
 
@@ -361,6 +368,7 @@ fn screenshots_section(shots: &Screenshots) -> String {
 fn conclude(
     dir: &std::path::Path,
     id: &str,
+    log: &RunLog,
     reviews: &Rounds,
     seen: Seen,
     path: &str,
@@ -380,12 +388,13 @@ fn conclude(
     )?;
     let path = reviews.keep(&text)?;
     seen.keep(dir, id)?;
+    let verdict = if passed { Verdict::Pass } else { Verdict::Fail };
+    log.append(&serde_json::json!({
+        "unit": id, "state": "review", "round": round,
+        "judged": seen.head, "base": seen.base, "verdict": verdict.word(),
+    }))?;
     Ok(Done {
-        outcome: outcome(
-            if passed { Verdict::Pass } else { Verdict::Fail },
-            round,
-            max_rounds,
-        ),
+        outcome: outcome(verdict, round, max_rounds),
         facts: facts(kept, &text, &path),
     })
 }
@@ -819,7 +828,7 @@ fn since_read(
     let seen = seen.trim();
     // The rework rewrites the unit's one commit, so `seen` is rarely an ancestor of the head; the
     // diff still reads between any two commits. Any failure to make it falls back to `whole`.
-    Ok(ctx.vcs.workspace_diff(dir, seen).ok())
+    Ok(ctx.vcs.change_diff(dir, seen, "HEAD").ok())
 }
 
 /// The commit the last review saw, when that review passed and the code at the head is still the
@@ -838,7 +847,7 @@ pub(crate) fn passed_unchanged(
         return Ok(None);
     };
     let seen = seen.trim();
-    let Ok(diff) = ctx.vcs.workspace_diff(dir, seen) else {
+    let Ok(diff) = ctx.vcs.change_diff(dir, seen, "HEAD") else {
         return Ok(None);
     };
     Ok((!AREAS.iter().any(|&area| reaches(&diff, area))).then(|| seen.to_string()))
@@ -862,16 +871,17 @@ pub(crate) fn saw(dir: &std::path::Path, id: &str, head: &str) -> bool {
     artifact::read(dir, id, HEAD_FILE).is_ok_and(|seen| seen.trim() == head)
 }
 
-/// Moves what the last review saw to the head of `dir` and the base under it, after a clean rebase that left the
-/// unit's own change as the review saw it. Nothing when no review kept a commit.
+/// Moves what the last review saw to `head` and the base under it, after a clean rebase that left
+/// the unit's own change as the review saw it. Nothing when no review kept a commit.
 pub(crate) fn seen_rebased(
     vcs: &dyn crate::vcs::Vcs,
     dir: &std::path::Path,
     id: &str,
+    head: &str,
 ) -> Result<()> {
     if artifact::read(dir, id, HEAD_FILE).is_ok() {
         Seen {
-            head: &vcs.workspace_head_find(dir)?,
+            head,
             base: &vcs.workspace_base_find(dir)?,
         }
         .keep(dir, id)?;
@@ -1127,7 +1137,7 @@ mod tests {
         vcs.workspace_base_set(dir, &base).unwrap();
         artifact::write(dir, "7", HEAD_FILE, "old").unwrap();
 
-        seen_rebased(vcs.as_ref(), dir, "7").unwrap();
+        seen_rebased(vcs.as_ref(), dir, "7", &head).unwrap();
 
         assert_eq!(artifact::read(dir, "7", HEAD_FILE).unwrap(), head);
         assert_eq!(artifact::read(dir, "7", BASE_FILE).unwrap(), base);

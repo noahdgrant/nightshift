@@ -207,7 +207,7 @@ fn grade(
     let unit = ctx.forge.unit_get(&dir, ctx.unit)?;
     let build = BuildSummary::read(&dir, &id).ok();
     let base = ctx.vcs.workspace_base_find(&dir)?;
-    let diff = ctx.vcs.workspace_diff(&dir, &base)?;
+    let diff = ctx.vcs.change_diff(&dir, &base, "HEAD")?;
     let kept = Transcripts::open(ctx.vcs.as_ref(), root)?;
     let mut sessions = Vec::new();
     for session in kept.sessions(&id)? {

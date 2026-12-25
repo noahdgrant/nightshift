@@ -285,7 +285,7 @@ fn replay_one(env: &Env, case: &Case, on: RunsOn) -> Result<Replayed> {
     }
     // A build that marked no summary is graded as a unit without one.
     let summary = BuildSummary::find(env.harness, &built);
-    let diff = env.vcs.workspace_diff(&path, &case.base)?;
+    let diff = env.vcs.change_diff(&path, &case.base, "HEAD")?;
     let prompt = retrospective::prompt(
         env.rubrics,
         &case.title,

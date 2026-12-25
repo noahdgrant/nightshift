@@ -1,6 +1,7 @@
 //! What every unit has done, one JSON line per move, kept with the repository's other `ns` state
 //! so it outlives the unit's workspace. A unit that stopped is resumed from its last move.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -77,6 +78,35 @@ impl Decision {
 /// before `ship`. It is no [`Reason`], for nothing failed.
 pub const VERIFY_FULL: &str = "verify_full";
 
+/// The commits the last verification and the last review of a unit passed, each `None` when it did
+/// not pass or no log entry says what it judged.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Judged {
+    pub verified: Option<String>,
+    pub reviewed: Option<String>,
+    /// For each commit that was judged or stands for one that was, passed or not, the commit its
+    /// diff was taken from. `None` when no log entry says it.
+    pub bases: HashMap<String, Option<String>>,
+    /// Whether `reviewed` comes from the change request of a person, and not from a review.
+    pub taken_over: bool,
+}
+
+impl Judged {
+    /// What a sentence that goes on with `reviewed` says of it first.
+    pub fn reviewed_say(&self) -> &'static str {
+        if self.taken_over {
+            "the commit ns took over from a person is"
+        } else {
+            "the last review passed"
+        }
+    }
+}
+
+/// The `verdict` of the entry that notes the commit of a change request a person opened, and the
+/// `base` it stood on, when `ns` took it over: no check judged it, and the person's word stands for
+/// one.
+const TAKEN_OVER: &str = "TAKEN_OVER";
+
 /// Why a unit went back to a state or got stuck.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Reason {
@@ -90,6 +120,9 @@ pub enum Reason {
     MaxRounds,
     /// The base branch moved more often than the unit could keep up with.
     BaseMoved,
+    /// `ship` found the unit's branch at a commit that the last verification and review did not
+    /// both pass.
+    Unreviewed,
     /// CI itself failed the change request's checks: they were cancelled, timed out or never
     /// started, also when run again.
     ChecksInfra,
@@ -112,6 +145,9 @@ impl Reason {
             Reason::BaseMoved => {
                 "the base branch moved more often than the unit could keep up with"
             }
+            Reason::Unreviewed => {
+                "the unit's branch kept moving to commits that no verification and review had passed"
+            }
             Reason::ChecksInfra => {
                 "CI itself kept failing the change request's checks: cancelled, timed out or never started"
             }
@@ -127,6 +163,7 @@ impl Reason {
             Reason::Inconclusive => "inconclusive",
             Reason::MaxRounds => "max_rounds",
             Reason::BaseMoved => "base_moved",
+            Reason::Unreviewed => "unreviewed",
             Reason::ChecksInfra => "checks_infra",
             Reason::WaitingForHuman => "waiting_for_human",
         }
@@ -139,6 +176,7 @@ impl Reason {
             "inconclusive" => Some(Reason::Inconclusive),
             "max_rounds" => Some(Reason::MaxRounds),
             "base_moved" => Some(Reason::BaseMoved),
+            "unreviewed" => Some(Reason::Unreviewed),
             "checks_infra" => Some(Reason::ChecksInfra),
             "waiting_for_human" => Some(Reason::WaitingForHuman),
             _ => None,
@@ -258,6 +296,75 @@ impl RunLog {
             .filter(|e| e["unit"] == unit)
             .rfind(|e| e["base_refused"] == commit || e["base_rechecked"] == commit)
             .map(|e| e["passed"] != true))
+    }
+
+    /// Notes that the unit's change request, which a person opened, was taken over at `commit`, whose
+    /// change is judged from `base`.
+    pub fn taken_over_append(&self, unit: &str, commit: &str, base: &str) -> Result<()> {
+        self.append(&serde_json::json!({
+            "unit": unit, "state": State::Ship.to_string(),
+            "judged": commit, "base": base, "verdict": TAKEN_OVER,
+        }))
+    }
+
+    /// The commits the last verification and the last review of `unit` passed. A commit `ns` made
+    /// from one of them, with the same change, stands for it, and so does the one a person accepted
+    /// though its review failed, and the one a person had opened a change request for.
+    pub fn judged(&self, unit: &str) -> Result<Judged> {
+        let mut judged = Judged::default();
+        // What the last review judged, whatever it said, for a person may accept that.
+        let mut last = None;
+        for event in self.events()?.iter().filter(|e| e["unit"] == unit) {
+            let text = |key: &str| event[key].as_str().map(String::from);
+            if let (Some(commit), true) = (text("judged"), event["verdict"] == TAKEN_OVER) {
+                judged.bases.insert(commit.clone(), text("base"));
+                judged.verified = Some(commit.clone());
+                judged.reviewed = Some(commit);
+                judged.taken_over = true;
+            } else if let Some(commit) = text("judged") {
+                let of_review = event["state"] == State::Review.to_string();
+                // What a later verification took its diff from is not what the review read.
+                if of_review || !matches!(judged.bases.get(&commit), Some(Some(_))) {
+                    judged.bases.insert(commit.clone(), text("base"));
+                }
+                let passed = (event["verdict"] == "PASS").then(|| commit.clone());
+                if event["state"] == State::Verify.to_string() {
+                    judged.verified = passed;
+                } else if of_review {
+                    judged.reviewed = passed;
+                    judged.taken_over = false;
+                    last = Some(commit);
+                }
+            } else if let (Some(from), Some(to)) = (text("carried_from"), text("carried_to")) {
+                for commit in [&mut judged.verified, &mut judged.reviewed, &mut last] {
+                    if commit.as_ref() == Some(&from) {
+                        *commit = Some(to.clone());
+                    }
+                }
+                judged.bases.insert(to, text("base"));
+            } else if event["decided"] == Decision::Accept.name() {
+                judged.reviewed = last.clone();
+                judged.taken_over = false;
+            }
+        }
+        Ok(judged)
+    }
+
+    /// The last `unreviewed` event of `unit`, when no review has judged its branch since and no
+    /// person has decided on it.
+    pub fn unreviewed_last(&self, unit: &str) -> Result<Option<Value>> {
+        let mut last = None;
+        for event in self.events()?.into_iter().filter(|e| e["unit"] == unit) {
+            if event.get("unreviewed").is_some() {
+                last = Some(event);
+            } else if (event["state"] == State::Review.to_string() && event.get("judged").is_some())
+                || event["decided"] == Decision::Accept.name()
+                || event.get("took_over").is_some()
+            {
+                last = None;
+            }
+        }
+        Ok(last)
     }
 
     /// Notes every reason a person must merge the unit's change request, as `ship` found them.

@@ -1703,7 +1703,7 @@ const PREVIOUS: &str = "\n# Findings from the previous review";
 fn review_rounds(repo: &Repo) -> Vec<serde_json::Value> {
     run_log(repo)
         .into_iter()
-        .filter(|e| e["state"] == "review" && e.get("round").is_some())
+        .filter(|e| e["state"] == "review" && e.get("read").is_some())
         .map(|e| {
             serde_json::json!({
                 "round": e["round"], "read": e["read"], "ran": e["ran"], "kept": e["kept"],
@@ -1836,7 +1836,7 @@ fn a_review_reads_the_whole_change_when_the_kept_commit_is_unusable_or_missing()
         );
         let reads: Vec<_> = run_log(&repo)
             .iter()
-            .filter(|e| e["state"] == "review")
+            .filter(|e| e["state"] == "review" && e.get("read").is_some())
             .map(|e| e["read"].as_str().unwrap().to_string())
             .collect();
         assert_eq!(reads, ["whole", "whole"], "{setup}");
@@ -3550,6 +3550,7 @@ fn a_stuck_unit_with_a_change_request_a_person_opened_goes_to_ship_and_is_cleane
             .lines()
             .count()
     };
+    let opened_at = git(&repo.path, &["rev-parse", "ns/5"]);
     let before = sessions();
     let out = run_with(&repo, &path, &["--merge"])
         .success()
@@ -3557,7 +3558,10 @@ fn a_stuck_unit_with_a_change_request_a_person_opened_goes_to_ship_and_is_cleane
         .stdout
         .clone();
     let events = lines(&out);
-    assert_eq!(events[0], serde_json::json!({"unit": 5, "took_over": 9}));
+    assert_eq!(
+        events[0],
+        serde_json::json!({"unit": 5, "took_over": 9, "commit": opened_at.trim()})
+    );
     let taken: Vec<String> = events
         .iter()
         .filter(|e| e.get("to").is_some())
@@ -3793,6 +3797,7 @@ fn a_unit_stuck_in_verify_with_a_change_request_a_person_opened_is_taken_over() 
             .lines()
             .count()
     };
+    let opened_at = git(&repo.path, &["rev-parse", "ns/5"]);
     let before = sessions();
     let out = run_with(&repo, &path, &["--merge"])
         .success()
@@ -3800,7 +3805,10 @@ fn a_unit_stuck_in_verify_with_a_change_request_a_person_opened_is_taken_over() 
         .stdout
         .clone();
     let events = lines(&out);
-    assert_eq!(events[0], serde_json::json!({"unit": 5, "took_over": 9}));
+    assert_eq!(
+        events[0],
+        serde_json::json!({"unit": 5, "took_over": 9, "commit": opened_at.trim()})
+    );
     assert!(events.iter().all(|e| e["from"] != "stuck"), "{events:?}");
     assert_eq!(
         sessions(),
@@ -6112,7 +6120,7 @@ pub fn base_advanced_for_ship(repo: &Repo, name: &str, text: &str) -> String {
 
 /// Has the base branch move, by a new file each time, on each look at the change request's
 /// checks, up to `times` times.
-fn base_moves_on_checks(repo: &Repo, times: u32) {
+pub fn base_moves_on_checks(repo: &Repo, times: u32) {
     let bin = repo.path.parent().unwrap().join("bin");
     script(
         &bin,
@@ -6661,7 +6669,7 @@ GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/nul
 /// and has the build resolve it, also writing `extra`, when not empty, as a file the conflict did
 /// not name. The fake harness behaves as `fakes` says. Returns what the run printed, whether it
 /// succeeded or not.
-fn conflict_resolved(repo: &Repo, extra: &str, fakes: &Fakes) -> Vec<u8> {
+pub fn conflict_resolved(repo: &Repo, extra: &str, fakes: &Fakes) -> Vec<u8> {
     counted_check(repo, false);
     set_manifest(repo, "[review]\nsessions = 3\n");
     main_published(repo);

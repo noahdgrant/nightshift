@@ -308,7 +308,7 @@ mod tests {
 
     use crate::approvals::Covers;
     use crate::forge::*;
-    use crate::vcs::{CommitChange, FileKind, OnConflict, Rebase, Unfinished};
+    use crate::vcs::{CommitChange, Compared, FileKind, OnConflict, Rebase, Unfinished};
     use chrono::TimeZone;
     use std::path::PathBuf;
     use std::process::Command;
@@ -434,10 +434,18 @@ mod tests {
         fn workspace_base_find(&self, _: &Path) -> Result<String> {
             unreachable!()
         }
-        fn workspace_diff(&self, _: &Path, _: &str) -> Result<String> {
+        fn change_diff(&self, _: &Path, _: &str, _: &str) -> Result<String> {
             unreachable!()
         }
-        fn workspace_files_changed(&self, _: &Path, _: &str) -> Result<Vec<String>> {
+        fn files_changed(&self, _: &Path, _: &str, _: &str) -> Result<Vec<String>> {
+            unreachable!()
+        }
+        fn change_same(
+            &self,
+            _: &Path,
+            _: &crate::vcs::Before,
+            _: &crate::vcs::Before,
+        ) -> Result<Compared> {
             unreachable!()
         }
         fn workspace_rework_compare(
@@ -472,7 +480,7 @@ mod tests {
         fn workspace_changes_list(&self, _: &Path) -> Result<Vec<String>> {
             unreachable!()
         }
-        fn branch_push(&self, _: &Path, _: &str) -> Result<()> {
+        fn branch_push(&self, _: &Path, _: &str, _: &str) -> Result<()> {
             unreachable!()
         }
         fn workspace_head_find(&self, _: &Path) -> Result<String> {
@@ -490,7 +498,7 @@ mod tests {
         fn change_base_find(&self, _: &Path, _: &str, _: &str) -> Result<String> {
             unreachable!()
         }
-        fn workspace_fork_find(&self, _: &Path, _: &str) -> Result<String> {
+        fn fork_find(&self, _: &Path, _: &str, _: &str) -> Result<String> {
             unreachable!()
         }
         fn workspace_rebasing(&self, _: &Path) -> Result<Option<Unfinished>> {
@@ -517,7 +525,13 @@ mod tests {
         fn workspace_changes_restore(&self, _: &Path) -> Result<()> {
             unreachable!()
         }
-        fn workspace_head_snapshot(&self, _: &Path) -> Result<String> {
+        fn commit_snapshot(&self, _: &Path, _: &str) -> Result<String> {
+            unreachable!()
+        }
+        fn workspace_head_move(&self, _: &Path, _: &str, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn workspace_head_restore(&self, _: &Path) -> Result<()> {
             unreachable!()
         }
         fn workspace_base_set(&self, _: &Path, _: &str) -> Result<()> {

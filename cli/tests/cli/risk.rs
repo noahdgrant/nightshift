@@ -18,6 +18,10 @@ const ON: &str = "[merge]\nrisk = \"hold\"\n";
 const HOLD: &str = "Read it.\\nRISK: HOLD it changes how a login works";
 const HELD: &str = "the risk classifier wants a person to look, so a person merges it: it changes how a login works";
 
+/// How a session that `ns` cannot use opens.
+pub const BARE: &str =
+    r#"{"type":"system","subtype":"init","tools":["Bash","Edit","Read"],"permissionMode":"plan"}"#;
+
 fn bin(repo: &Repo) -> PathBuf {
     repo.path.parent().unwrap().join("bin")
 }
@@ -38,7 +42,7 @@ fn answering(risk: &'static str) -> Fakes {
 }
 
 /// [`tools`] with a forge that keeps the description and the labels of the change request.
-fn tools_kept(repo: &Repo, fakes: &Fakes) -> String {
+pub fn tools_kept(repo: &Repo, fakes: &Fakes) -> String {
     let path = tools(repo, fakes);
     let bin = bin(repo);
     std::fs::rename(bin.join("gh"), bin.join("gh.plain")).unwrap();
@@ -132,7 +136,6 @@ fn a_session_that_runs_out_of_its_own_time_while_it_records_does_not_stop_the_me
 
 #[test]
 fn a_night_whose_first_unfit_session_is_the_classifiers_stops_before_the_merge() {
-    const BARE: &str = r#"{"type":"system","subtype":"init","tools":["Bash","Edit","Read"],"permissionMode":"plan"}"#;
     for manifest in ["", ON] {
         let repo = free(manifest);
         let out = auto(&repo, &answering(BARE), &["--merge"]).failure();

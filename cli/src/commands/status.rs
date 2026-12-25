@@ -6,7 +6,7 @@ use crate::approvals::{approval_in_force, FileApprovals};
 use crate::areas::{self, Areas, Taken};
 use crate::forge::{ChangeState, Checks, Forge, Unit};
 use crate::offers::{self, Offers};
-use crate::runlog::{Resume, RunLog};
+use crate::runlog::{Reason, Resume, RunLog};
 use crate::state::State;
 use crate::states::{self, findings, ship};
 use crate::transcripts::Transcripts;
@@ -340,9 +340,16 @@ fn attention_find(
             (None, Some(state)) => format!(": in {state}"),
             (None, None) => String::new(),
         };
+        let moved = match stopped.reason {
+            Some(Reason::Unreviewed) => log.unreviewed_last(&id)?,
+            Some(_) | None => None,
+        };
+        let moved = moved
+            .and_then(|e| Some(format!("; {}", e["why"].as_str()?)))
+            .unwrap_or_default();
         let mut found = item(
             "stuck",
-            &format!("read why it got stuck{why}"),
+            &format!("read why it got stuck{why}{moved}"),
             &format!("ns unit show {n}"),
         );
         found["stopped"] = json!({ "reason": reason, "state": state });
@@ -420,11 +427,11 @@ fn attention_find(
 }
 
 /// One unit in full: what `unit_describe` gives, with the attempt it is in out of the most a state
-/// may have, how often a rebase conflict sent it back to `build`, the unit it waits for when that one
-/// merges next, why it stopped when it is stuck, what a person must do when the unit waits for one,
-/// the tokens of its kept sessions, the paths of its artifacts, and how many findings the checks
-/// made (their text with `text`). What needs the unit's workspace is left out when the workspace
-/// is gone.
+/// may have, how often a rebase conflict sent it back to `build`, the unit it waits for when that
+/// one merges next, why it stopped when it is stuck, the commit `ship` found that no review has
+/// judged, what a person must do when the unit waits for one, the tokens of its kept sessions, the
+/// paths of its artifacts, and how many findings the checks made (their text with `text`). What
+/// needs the unit's workspace is left out when the workspace is gone.
 fn unit_detail(
     forge: &dyn Forge,
     vcs: &dyn Vcs,
@@ -459,6 +466,9 @@ fn unit_detail(
             "reason": m.reason.map(|r| r.name()),
             "state": m.from.map(|s| s.to_string()),
         });
+    }
+    if let Some(event) = log.unreviewed_last(&id)? {
+        described["unreviewed"] = json!({ "commit": event["unreviewed"], "why": event["why"] });
     }
     // Left by a merged unit, whose workspace may be gone by now.
     let left = states::after_merge::outstanding_shown(log, &id)?;

@@ -44,9 +44,10 @@ impl Base {
     }
 }
 
-/// The base the unit's change is judged from in `state`. A recorded base that is no commit of the
-/// base branch is refused, and so is one there is no base branch to check against.
-pub(super) fn judged(ctx: &Context, state: State) -> Result<Base> {
+/// The base the unit's change, now the commit `head`, is judged from in `state`. A recorded base
+/// that is no commit of the base branch is refused, and so is one there is no base branch to check
+/// against.
+pub(super) fn judged(ctx: &Context, state: State, head: &str) -> Result<Base> {
     let dir = &ctx
         .workspace
         .as_ref()
@@ -60,7 +61,7 @@ pub(super) fn judged(ctx: &Context, state: State) -> Result<Base> {
         return Ok(Base::Unchecked(recorded));
     };
     recorded_check(ctx, &root, state, dir, &recorded, &tip)?;
-    let fork = ctx.vcs.workspace_fork_find(dir, &tip)?;
+    let fork = ctx.vcs.fork_find(dir, head, &tip)?;
     Ok(Base::OfBranch { fork, tip })
 }
 

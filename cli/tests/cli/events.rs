@@ -21,6 +21,7 @@ use crate::places::{
 };
 use crate::rebase::{base_rechecked, base_refused, resumed_on_a_moved_base};
 use crate::reservation::waited;
+use crate::reviewed::moved_before_ship;
 use crate::run::{
     codeowners_set, finished_then, forge_mark, gate_on_heartbeat, lines, open_behind,
     out_of_rounds, outstanding, run, run_args, run_with, stuck_unproven_then_answered,
@@ -91,6 +92,7 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
             _ if has("comments_since_stuck") => "comments_since_stuck",
             _ if has("decided") => "decided",
             _ if has("waiting") => "waiting",
+            _ if has("unreviewed") => "unreviewed",
             _ if has("not_merged") => "not_merged",
             _ if has("waits_for") => "waits_for",
             _ if has("waits_for_place") => "waits_for_place",
@@ -255,6 +257,7 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
             ),
         ));
     }
+    all.push(run_out("run", moved_before_ship()));
     // A requirement only the merge can show: listed at the gate after `verify`, and checked once
     // the change has merged, where it fails and a unit is filed.
     let repo = Repo::new();
