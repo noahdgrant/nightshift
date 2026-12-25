@@ -157,6 +157,9 @@ pub trait Forge {
     /// Adds `label` to change request `number`.
     fn change_request_label_add(&self, repo: &Path, number: u64, label: &str) -> Result<()>;
 
+    /// Takes `label` off change request `number`.
+    fn change_request_label_remove(&self, repo: &Path, number: u64, label: &str) -> Result<()>;
+
     /// How the checks on change request `number` stand.
     fn change_request_checks_get(&self, repo: &Path, number: u64) -> Result<Checks>;
 
@@ -650,6 +653,9 @@ mod tests {
         fn change_request_label_add(&self, _: &Path, _: u64, _: &str) -> Result<()> {
             unreachable!()
         }
+        fn change_request_label_remove(&self, _: &Path, _: u64, _: &str) -> Result<()> {
+            unreachable!()
+        }
         fn change_request_checks_get(&self, _: &Path, _: u64) -> Result<Checks> {
             unreachable!()
         }
@@ -793,6 +799,9 @@ mod tests {
             unreachable!()
         }
         fn change_request_label_add(&self, _: &Path, _: u64, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn change_request_label_remove(&self, _: &Path, _: u64, _: &str) -> Result<()> {
             unreachable!()
         }
         fn change_request_checks_get(&self, _: &Path, _: u64) -> Result<Checks> {

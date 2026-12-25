@@ -970,6 +970,9 @@ fn init_writes_a_review_page_that_works_before_a_person_edits_it() {
     init_in(&repo);
     let page = std::fs::read_to_string(repo.path.join("REVIEW.md")).unwrap();
     for part in [
+        "\n## What this is\n\n<!-- ",
+        "\n## Where the risks are\n\n<!-- ",
+        "\n## What is costly to fix\n\n<!-- ",
         "\n## What failure means here\n\n<!-- ",
         "A change fails here when it breaks something that works today, loses or leaks data, or cannot be undone.",
         "names a file and a line, or the screenshot that shows it",

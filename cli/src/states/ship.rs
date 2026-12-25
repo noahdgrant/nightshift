@@ -6,13 +6,16 @@ use serde_json::json;
 
 use super::base::{self, Base};
 use super::merge_queue;
+use super::risk;
 use super::rounds::Rounds;
 use super::{Context, Done, Facts};
 use crate::approvals::{approval_in_force, Approval, Approvals, FileApprovals};
 use crate::artifact;
 use crate::checks;
 use crate::forge::codeowners;
-use crate::forge::{ChangeRequest, ChangeState, Checks, Merge, Rerun, DISCLOSURE};
+use crate::forge::{
+    ChangeRequest, ChangeRequestName, ChangeState, Checks, Merge, Rerun, DISCLOSURE,
+};
 use crate::labels;
 use crate::runlog::{self, Decision, RunLog};
 use crate::state::{Outcome, State};
@@ -43,6 +46,8 @@ pub struct Options {
     /// Run the repository's checks on a branch rebased onto the base branch before it is pushed.
     /// Without it the change request's checks are the only ones the rebased branch gets.
     pub recheck_locally: bool,
+    /// Whether the risk classifier's answer holds a change, or is only recorded.
+    pub risk: risk::Mode,
 }
 
 /// Publishes the unit's branch, opens a change request for it, waits for its checks and, when
@@ -72,7 +77,18 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let id = ctx.unit.to_string();
     let root = ctx.vcs.root_find(&ctx.from)?;
     // Whether a person must merge the unit, as far as the branch before any rebase says.
-    let mut human = hold_find(ctx, &root, &dir, &id)?;
+    let judged = hold_find(ctx, &root, &dir, &id)?;
+    // Asked before the lock is taken, so only the units that wait for a reservation of this one wait
+    // for the session too, which is why it is a short one. Not asked for a unit that waits for a
+    // person anyway.
+    let risk = match &judged {
+        Judged::Free { base, tip } => risk::hold_find(ctx, &root, &dir, base, tip)?,
+        Judged::Held(_) | Judged::NotMerging => None,
+    };
+    let mut human = match &risk {
+        Some(reason) => Some(risk::held_say(reason)),
+        None => judged.held(),
+    };
     // A person's approval of a merge that waits for a person, as it stands now. It is read again
     // once the checks pass, for a person may give one while `ship` waits on them.
     let approval = approval_for(ctx, &root, &human);
@@ -118,6 +134,9 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             }
         }
         let ChangeRequest { number, url, .. } = publish(ctx, &dir, &branch, &id)?;
+        if ctx.ship.merge && human.is_none() {
+            risk_undescribe(ctx, &dir, &branch)?;
+        }
         match checks_wait(ctx, &dir, number, &id)? {
             Waited::Passed => {}
             Waited::Failed(outcome) => return Ok(outcome.into()),
@@ -139,10 +158,14 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         // The base branch may have moved and given a path the change touches an owner: decide again
         // on what is to be merged.
         if human.is_none() {
-            human = hold_find(ctx, &root, &dir, &id)?;
+            human = hold_find(ctx, &root, &dir, &id)?.held();
         }
         let approval = approval_for(ctx, &root, &human);
         if let (Some(why), None) = (&human, &approval) {
+            // Before the label is added, for it says whether the label was there.
+            if let Some(reason) = &risk {
+                risk_describe(ctx, &dir, &branch, reason)?;
+            }
             ctx.forge
                 .change_request_label_add(&dir, number, labels::NEEDS_HUMAN_MERGE)?;
             let event = json!({
@@ -228,6 +251,58 @@ fn approved_merge_note(
     FileApprovals::open(ctx.vcs.as_ref(), root)?.approval_use(ctx.unit, approval)
 }
 
+/// Says in the description of the unit's change request that the risk classifier held it, and why. The
+/// description is read again first, for `publish` may just have written it.
+fn risk_describe(ctx: &Context, dir: &Path, branch: &str, reason: &str) -> Result<()> {
+    let Some(cr) = ctx.forge.change_request_get(dir, branch)? else {
+        return Ok(());
+    };
+    let label = if risk::section_label(&cr.body) == Some(risk::Label::Own)
+        || !labeled(ctx, dir, cr.number)?
+    {
+        risk::Label::Own
+    } else {
+        risk::Label::Other
+    };
+    let shown = risk::section(ctx.unit, reason, label);
+    let (start, end) = (risk::SECTION_START, risk::SECTION_END);
+    let body = section_splice(&cr.body, start, end, Some(&shown));
+    if body != cr.body {
+        ctx.forge.change_request_body_set(dir, cr.number, &body)?;
+    }
+    Ok(())
+}
+
+/// Takes off what [`risk_describe`] put on the unit's change request, now that nothing holds the
+/// change: the section, and the label when it came with the hold.
+fn risk_undescribe(ctx: &Context, dir: &Path, branch: &str) -> Result<()> {
+    let Some(cr) = ctx
+        .forge
+        .change_request_get(dir, branch)?
+        .filter(|cr| cr.state == ChangeState::Open)
+    else {
+        return Ok(());
+    };
+    let Some(label) = risk::section_label(&cr.body) else {
+        return Ok(());
+    };
+    // The section goes last: it is what says that the label is to go.
+    if label == risk::Label::Own && labeled(ctx, dir, cr.number)? {
+        ctx.forge
+            .change_request_label_remove(dir, cr.number, labels::NEEDS_HUMAN_MERGE)?;
+    }
+    let (start, end) = (risk::SECTION_START, risk::SECTION_END);
+    let body = section_splice(&cr.body, start, end, None);
+    ctx.forge.change_request_body_set(dir, cr.number, &body)
+}
+
+/// Whether change request `number` has the label of one that waits for a person.
+fn labeled(ctx: &Context, dir: &Path, number: u64) -> Result<bool> {
+    let name = ChangeRequestName::Given(number.to_string());
+    let labels = ctx.forge.change_request_find(dir, &name)?.labels;
+    Ok(labels.iter().any(|l| l == labels::NEEDS_HUMAN_MERGE))
+}
+
 /// `ship`'s end when the change request at `url` is left for a person to merge.
 fn unmerged(url: String) -> Done {
     Done {
@@ -239,25 +314,48 @@ fn unmerged(url: String) -> Done {
     }
 }
 
+/// Whether a person must merge the unit's change, as far as its base and its paths say.
+enum Judged {
+    /// The run does not merge it, so nobody asks.
+    NotMerging,
+    /// One must, for this reason.
+    Held(String),
+    /// None must. The change is what the branch has since `base`, which is on the base branch, and
+    /// `tip` is that branch's newest commit.
+    Free { base: String, tip: String },
+}
+
+impl Judged {
+    fn held(self) -> Option<String> {
+        match self {
+            Judged::Held(why) => Some(why),
+            Judged::NotMerging | Judged::Free { .. } => None,
+        }
+    }
+}
+
 /// Why a person must merge the unit's change, when it is to be merged: a recorded base of the unit
 /// was refused, there is no base branch to check it against, or the change touches a path that has an
 /// owner on the base branch, as the remote has that branch now.
-fn hold_find(ctx: &Context, root: &Path, dir: &Path, id: &str) -> Result<Option<String>> {
+fn hold_find(ctx: &Context, root: &Path, dir: &Path, id: &str) -> Result<Judged> {
     if !ctx.ship.merge {
-        return Ok(None);
+        return Ok(Judged::NotMerging);
     }
     let vcs = ctx.vcs.as_ref();
     let (base, tip) = match base::judged(ctx, State::Ship)? {
         Base::OfBranch { fork, tip } => (fork, tip),
-        Base::Unchecked(_) => return Ok(Some(base::UNCHECKED_HOLD.to_string())),
+        Base::Unchecked(_) => return Ok(Judged::Held(base::UNCHECKED_HOLD.to_string())),
     };
     let refused = base::refusals_list(vcs, root, dir, id, &base)?;
     if let Some(why) = refused.into_iter().next() {
-        return Ok(Some(why));
+        return Ok(Judged::Held(why));
     }
     let files = vcs.workspace_files_changed(dir, &base)?;
     let holds = codeowners::read(vcs, dir, &tip)?.holds(&files);
-    Ok(holds.into_iter().next())
+    Ok(match holds.into_iter().next() {
+        Some(why) => Judged::Held(why),
+        None => Judged::Free { base, tip },
+    })
 }
 
 /// Writes to the run log every reason a person must merge the unit's change, which `hold_find` gives
@@ -272,6 +370,7 @@ pub fn holds_note(ctx: &Context, root: &Path, dir: &Path, given: Option<&str>) -
             let files = vcs.workspace_files_changed(dir, &fork)?;
             let mut holds = base::refusals_list(vcs, root, dir, id, &fork)?;
             holds.extend(codeowners::read(vcs, dir, &tip)?.holds(&files));
+            holds.extend(risk::hold_recorded(vcs, root, dir, id, &fork)?);
             (holds, given)
         }
         None => (
@@ -300,12 +399,13 @@ pub fn holds_list(vcs: &dyn Vcs, root: &Path, dir: &Path, id: &str) -> Result<Ve
 }
 
 /// Each recorded base of the unit that was refused or could not be checked, as the run log says, then
-/// each path with an owner, as the recorded base says.
+/// each path with an owner and the risk classifier's hold, as the recorded base says.
 fn holds_recorded(vcs: &dyn Vcs, root: &Path, dir: &Path, id: &str) -> Result<Vec<String>> {
     let base = vcs.workspace_base_find(dir)?;
     let files = vcs.workspace_files_changed(dir, &base)?;
     let mut holds = base::refusals_logged(vcs, root, dir, id, &base)?;
     holds.extend(codeowners::read(vcs, dir, &base)?.holds(&files));
+    holds.extend(risk::hold_recorded(vcs, root, dir, id, &base)?);
     Ok(holds)
 }
 
@@ -508,10 +608,15 @@ const SCREENSHOTS_END: &str = "<!-- /ns-screenshots -->";
 /// replaced by `shown`, or removed when there is none. A description with no such section is
 /// given `shown` ahead of the line that closes the unit.
 fn body_splice(body: &str, shown: Option<&str>) -> String {
+    section_splice(body, SCREENSHOTS_START, SCREENSHOTS_END, shown)
+}
+
+/// [`body_splice`] for the section between the lines `start_line` and `end_line`.
+fn section_splice(body: &str, start_line: &str, end_line: &str, shown: Option<&str>) -> String {
     // The last one: the build summary above the section may quote the line.
-    let section = body.rfind(SCREENSHOTS_START).and_then(|start| {
-        let end = body[start..].find(SCREENSHOTS_END)?;
-        Some((start, start + end + SCREENSHOTS_END.len()))
+    let section = body.rfind(start_line).and_then(|start| {
+        let end = body[start..].find(end_line)?;
+        Some((start, start + end + end_line.len()))
     });
     let (before, after) = match (section, shown) {
         (Some((start, end)), _) => (&body[..start], &body[end..]),
@@ -937,6 +1042,7 @@ mod tests {
             reserve_after_conflict: false,
             max_base_moves: 0,
             recheck_locally: true,
+            risk: risk::Mode::Record,
         }
     }
 

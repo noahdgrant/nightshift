@@ -691,6 +691,9 @@ mod tests {
         fn change_request_label_add(&self, _: &Path, _: u64, _: &str) -> Result<()> {
             unreachable!()
         }
+        fn change_request_label_remove(&self, _: &Path, _: u64, _: &str) -> Result<()> {
+            unreachable!()
+        }
         fn change_request_checks_get(&self, _: &Path, _: u64) -> Result<Checks> {
             unreachable!()
         }

@@ -883,6 +883,14 @@ impl Forge for GitHub {
         Ok(())
     }
 
+    fn change_request_label_remove(&self, repo: &Path, number: u64, label: &str) -> Result<()> {
+        self.gh(
+            repo,
+            &["pr", "edit", &number.to_string(), "--remove-label", label],
+        )?;
+        Ok(())
+    }
+
     fn change_request_checks_get(&self, repo: &Path, number: u64) -> Result<Checks> {
         let checks = match self.checks_read(repo, number)? {
             Reported::None => return Ok(Checks::NoneReported),

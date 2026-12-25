@@ -13,6 +13,7 @@ pub(crate) mod resolution;
 pub mod retrospective;
 pub mod review;
 pub mod review_page;
+pub mod risk;
 mod rounds;
 pub(crate) mod scope;
 mod setup;

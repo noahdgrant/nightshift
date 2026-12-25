@@ -1,7 +1,7 @@
 //! A unit a rebase conflict sends from `ship` back to `build` reserves the next merge, and the
 //! others wait for it in `ship`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::Duration;
 
@@ -12,7 +12,7 @@ use crate::run::{
     base_advanced_for_ship, codeowners_set, gh_log, main_published, manifest_set, origin, run_args,
     tools, Ci, Fakes, FAIL,
 };
-use crate::stop::{gone, spawn};
+use crate::stop::{gone, spawn, spawn_env};
 
 const MERGES: &str = "[run]\nmax_running = 3\n";
 /// The `CODEOWNERS` of a repository in which `ns` may merge every change.
@@ -145,7 +145,8 @@ fn overtaken(repo: &Repo, path: &str) -> (Child, Child) {
     assert_eq!(merged(repo), ["6"]);
     let mut args = unit_args("5");
     *args.last_mut().unwrap() = "2";
-    let mut five = spawn(repo, path, &args);
+    let env = [("NS_RISK_LIMIT_SECONDS", Path::new("1"))];
+    let mut five = spawn_env(repo, path, &env, &args);
     let rebuilding = bin(repo).join("rebuilding");
     wait_until(&mut [&mut five], "unit 5 was sent back to build", || {
         rebuilding.exists()
@@ -218,6 +219,36 @@ fn a_unit_that_passed_review_and_met_a_conflict_merges_before_one_that_came_to_s
     let ships = seven.iter().filter(|e| e["from"] == "ship").count();
     assert_eq!(ships, 1);
     assert!(!reservation(&repo, "5").exists());
+}
+
+#[test]
+fn a_risk_session_that_hangs_on_a_reserving_unit_holds_the_others_up_only_for_its_own_limit() {
+    let repo = Repo::new();
+    let path = three_units(&repo, Fakes::passing());
+    let (five, seven) = overtaken(&repo, &path);
+    // Only the session on the resolved change hangs, while unit 5 holds the reservation. The harness
+    // timeout is the default, an hour.
+    let kept = bin(&repo).join("claude.plain");
+    std::fs::rename(bin(&repo).join("claude"), &kept).unwrap();
+    script(
+        &bin(&repo),
+        "claude",
+        &format!(
+            r#"p=$(cat); case "$p" in *"The risk of one change"*resolved*) exec sleep 600;; esac
+printf %s "$p" | "{}" "$@""#,
+            kept.display()
+        ),
+    );
+    mark(&repo, "go");
+    succeeded(five);
+    succeeded(seven);
+    assert_eq!(merged(&repo), ["6", "5", "7"]);
+    let failed: Vec<_> = log(&repo)
+        .into_iter()
+        .filter(|e| e["risk"] == "failed")
+        .map(|e| e["unit"].clone())
+        .collect();
+    assert_eq!(failed, ["5"]);
 }
 
 #[test]

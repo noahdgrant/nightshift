@@ -98,6 +98,7 @@ pub const SETTINGS: &[Setting] = &[
     set("merge", "queue", "true", "Whether ship serializes merges, one unit at a time under a lock; a conflicting change request is rebased either way: true or false."),
     set("merge", "reserve_after_conflict", "true", "Whether a unit that a rebase conflict in ship sent back to build merges next, while the others wait for it in ship: true or false; false lets units merge in the order they are ready. Needs `queue = true`."),
     set("merge", "max_base_moves", "3", "Times the base branch may move while one change request is merged before the unit is stuck: a whole number of at least 1."),
+    set("merge", "risk", "\"record\"", "What the risk classifier's answer on a change `ns` is about to merge does: \"off\" asks no session, \"record\" writes the answer to the run log, \"hold\" also leaves a change it holds for a person."),
     set("ship", "ci_timeout_seconds", "1800", "Seconds ship waits for the change request's checks: a whole number above 0. `--ci-timeout-seconds` wins over it."),
     set("ship", "recheck_locally", "true", "Whether ship runs the checks itself on a branch it rebased before it pushes: true or false; false leaves it to the change request's checks. false can spend CI time on a change that fails; true holds the merge lock for two runs."),
     unset("conventions", "conventional_titles", "true", "nobody has answered, and `ns init` asks", "Whether the title of each commit and change request is a Conventional Commit: true or false. `AGENTS.md` says what each convention asks, and the factory needs all of them."),
@@ -117,12 +118,14 @@ pub const SETTINGS: &[Setting] = &[
     unset("model", "build", "\"<model>\"", "`default`, else the harness's default model", "The model of build sessions: the harness's model name or alias."),
     unset("model", "verify", "\"<model>\"", "`default`, else the harness's default model", "The model of verify sessions: the harness's model name or alias."),
     unset("model", "review", "\"<model>\"", "`default`, else the harness's default model", "The model of review sessions: the harness's model name or alias."),
+    unset("model", "risk", "\"<model>\"", "`default`, else the harness's default model", "The model of the risk classifier, one short session for each unit that `ns` may merge: the harness's model name or alias; the cheapest one that answers well."),
     unset("effort", "default", "\"<effort>\"", "the harness's default effort", "The effort of every session without a key of its own: a level the harness has, for Claude Code low, medium, high, xhigh or max."),
     unset("effort", "triage", "\"<effort>\"", "`default`, else the harness's default effort", "The effort of triage sessions: a level the harness has, for Claude Code low, medium, high, xhigh or max."),
     unset("effort", "troubleshoot", "\"<effort>\"", "`default`, else the harness's default effort", "The effort of troubleshoot sessions: a level the harness has, for Claude Code low, medium, high, xhigh or max."),
     unset("effort", "build", "\"<effort>\"", "`default`, else the harness's default effort", "The effort of build sessions: a level the harness has, for Claude Code low, medium, high, xhigh or max."),
     unset("effort", "verify", "\"<effort>\"", "`default`, else the harness's default effort", "The effort of verify sessions: a level the harness has, for Claude Code low, medium, high, xhigh or max."),
     unset("effort", "review", "\"<effort>\"", "`default`, else the harness's default effort", "The effort of review sessions: a level the harness has, for Claude Code low, medium, high, xhigh or max."),
+    unset("effort", "risk", "\"<effort>\"", "`default`, else the harness's default effort", "The effort of the risk classifier: a level the harness has, for Claude Code low, medium, high, xhigh or max."),
     unset("retrospective", "model", "\"<model>\"", "the harness's default model", "The model of the retrospective's session: the harness's model name or alias."),
     set("retrospective", "enabled", "true", "Whether a merged unit is graded by the retrospective: true or false."),
     set("supervise", "hooks", "true", "Whether `ns init --factory` and `ns repository sync` install the hooks that hold a supervising session to ns-supervise: true or false."),
@@ -867,6 +870,7 @@ mod tests {
             Place::Build,
             Place::Verify,
             Place::Review,
+            Place::Risk,
         ] {
             assert_eq!(manifest::model_read(f, place, None).unwrap(), None);
             let effort =
@@ -876,6 +880,10 @@ mod tests {
         assert_eq!(
             manifest::retrospective_read(e).unwrap(),
             manifest::retrospective_read(f).unwrap()
+        );
+        assert_eq!(
+            manifest::risk_mode_read(e).unwrap(),
+            manifest::risk_mode_read(f).unwrap()
         );
         assert_eq!(
             manifest::supervise_hooks_read(e).unwrap(),

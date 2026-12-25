@@ -24,6 +24,7 @@ pub mod places;
 pub mod plan;
 mod rebase;
 pub mod reservation;
+mod risk;
 pub mod run;
 mod scans;
 pub mod session;

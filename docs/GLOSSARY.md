@@ -76,6 +76,10 @@ _Avoid_: Judge, voter
 A verification that proves again only what a change since an earlier one could affect, and carries the other requirements forward from it. One that proves every requirement is a full verification. `docs/STATES.md` says when each runs.
 _Avoid_: Partial, incremental, delta
 
+**Risk classifier**:
+The session that reads the review page and the diff of a change `ns` is about to merge, which it did not build, and answers whether a person must look at it. It can add a hold and never remove one, and its answer is only recorded unless `[merge] risk` is `hold`.
+_Avoid_: Risk review, gatekeeper
+
 **Attempt**:
 One go at a state. A failed state is tried again until its attempts run out.
 _Avoid_: Retry, try
@@ -151,7 +155,7 @@ A published version of `ns` that a machine can install and a repository can be p
 A measure of a skill on cases whose right answer is known.
 
 **Replay**:
-Running a past unit again on each of some models, and at each of some efforts, to compare how many pass against the tokens they cost.
+Running a past unit again on each of some models, and at each of some efforts, to compare how many pass against the tokens they cost; or, with `--risk`, asking the risk classifier about the past units' merged changes, to see which it would have held.
 
 **Hook**:
 A command a harness runs on an event of a session, such as a session start or a tool call. `ns` owns the hooks whose command starts with `ns hook` or is the sync hook.
