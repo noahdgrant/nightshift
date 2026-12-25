@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.19.1](https://github.com/noahdgrant/nightshift/compare/v0.19.0...v0.19.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **cli:** a push that a hook stops does not say why ([#1336](https://github.com/noahdgrant/nightshift/issues/1336)) ([8252428](https://github.com/noahdgrant/nightshift/commit/8252428318a36503aaf7d4a7d5bce90251fb99f1)), refs [#1332](https://github.com/noahdgrant/nightshift/issues/1332)
+* **cli:** ns check passes without running anything in a subdirectory ([#1340](https://github.com/noahdgrant/nightshift/issues/1340)) ([65601ba](https://github.com/noahdgrant/nightshift/commit/65601badfd2f5a32d8679e89c702bd51958219c9)), refs [#1339](https://github.com/noahdgrant/nightshift/issues/1339)
+* **cli:** ns doctor in a worktree checks the main checkout ([#1338](https://github.com/noahdgrant/nightshift/issues/1338)) ([5a56a9f](https://github.com/noahdgrant/nightshift/commit/5a56a9f2d4331e06643ebde6986daafc88f056c9)), refs [#1337](https://github.com/noahdgrant/nightshift/issues/1337)
+* **cli:** ns init adds no second line for a label AGENTS.md already has ([#1335](https://github.com/noahdgrant/nightshift/issues/1335)) ([d3f1f04](https://github.com/noahdgrant/nightshift/commit/d3f1f04ccea2824e0e4ef610db3061d5c87134e8)), refs [#1330](https://github.com/noahdgrant/nightshift/issues/1330)
+* **repo:** the pre-push hook passes when ns pushes ([#1333](https://github.com/noahdgrant/nightshift/issues/1333)) ([b380270](https://github.com/noahdgrant/nightshift/commit/b3802700f1b6cb56d684131d53e491b7c44dfea1)), refs [#1331](https://github.com/noahdgrant/nightshift/issues/1331)
+
 ## [0.19.0](https://github.com/noahdgrant/nightshift/compare/v0.18.0...v0.19.0) (2026-12-25)
 
 
