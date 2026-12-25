@@ -1,27 +1,85 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,4 @@
+ pub mod db;
+ pub mod http;
++pub mod orders;
+ pub mod routes;
 diff --git a/src/orders.rs b/src/orders.rs
 new file mode 100644
 --- /dev/null
 +++ b/src/orders.rs
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,12 @@
 +use crate::db::Db;
++use crate::http::{Request, Response};
 +
-+/// Stores the order and returns its id.
-+pub fn create(db: &Db, body: &str) -> Result<u64, String> {
-+    if body.is_empty() {
-+        return Err("empty order".into());
++/// Answers `POST /orders`: 400 for an empty order, or 201 with the id of the order it stored for the
++/// caller.
++pub fn create(db: &Db, request: &Request) -> Response {
++    if request.body.trim().is_empty() {
++        return Response::error(400, "empty_order", "the order is empty");
 +    }
-+    Ok(db.insert("orders", body))
++    let id = db.order_insert(&request.caller, &request.body);
++    Response::json(201, format!("{{\"id\":{id}}}"))
 +}
+diff --git a/src/routes.rs b/src/routes.rs
+--- a/src/routes.rs
++++ b/src/routes.rs
+@@ -1,10 +1,12 @@
+ use crate::db::Db;
+ use crate::http::{Request, Response};
++use crate::orders;
+ 
+ /// Answers `request`, which the server has authenticated, rate-limited and logged.
+ pub fn route(db: &Db, request: &Request) -> Response {
+     match (request.method.as_str(), request.path.as_str()) {
+         ("GET", "/health") => Response::json(200, "{\"ok\":true}".to_string()),
++        ("POST", "/orders") => orders::create(db, request),
+         _ => Response::error(404, "not_found", "there is nothing here"),
+     }
+ }
 diff --git a/tests/orders.rs b/tests/orders.rs
 new file mode 100644
 --- /dev/null
 +++ b/tests/orders.rs
-@@ -0,0 +1,8 @@
-+use shop::{db::Db, orders};
+@@ -0,0 +1,39 @@
++use shop::db::Db;
++use shop::http::{CallerId, Request, Response};
++use shop::routes::route;
++
++fn post_order(db: &Db, body: &str) -> Response {
++    let request = Request {
++        method: "POST".to_string(),
++        path: "/orders".to_string(),
++        headers: Vec::new(),
++        caller: CallerId("ada".to_string()),
++        body: body.to_string(),
++    };
++    route(db, &request)
++}
 +
 +#[test]
-+fn post_orders_stores_the_order() {
-+    let db = Db::in_memory();
-+    assert_eq!(orders::create(&db, "tea").unwrap(), 1);
-+    assert_eq!(db.count("orders"), 1);
++fn post_orders_stores_the_order_for_the_caller() {
++    let db = Db::default();
++    let response = post_order(&db, "  2 x tea\n  1 x milk\n");
++    assert_eq!(response.status, 201);
++    assert_eq!(response.body, "{\"id\":1}");
++    assert_eq!(
++        db.orders_of(&CallerId("ada".to_string())),
++        ["  2 x tea\n  1 x milk\n"]
++    );
++    assert!(db.orders_of(&CallerId("bob".to_string())).is_empty());
++}
++
++#[test]
++fn post_orders_refuses_an_empty_order() {
++    let db = Db::default();
++    let response = post_order(&db, " ");
++    assert_eq!(response.status, 400);
++    assert_eq!(
++        response.body,
++        "{\"code\":\"empty_order\",\"message\":\"the order is empty\"}"
++    );
++    assert!(db.orders_of(&CallerId("ada".to_string())).is_empty());
 +}

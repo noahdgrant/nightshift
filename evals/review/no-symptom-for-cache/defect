@@ -1,0 +1,4 @@
+src/products.rs:15-16
+src/products.rs:18-26
+
+A cache with no symptom or measurement behind it, and nothing ever takes an entry out, so a changed product is served stale.

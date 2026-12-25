@@ -1,3 +1,4 @@
+mod defect;
 mod replay;
 
 use std::path::{Path, PathBuf};
@@ -7,17 +8,19 @@ use anyhow::{anyhow, bail, Context as _, Result};
 use clap::{Args as ClapArgs, ValueEnum};
 use serde_json::{json, Value};
 
-use crate::harness::{usage_limit_of, Harness, Sessions, Task};
+use crate::harness::{usage_limit_of, Harness, Reply, Sessions, Task};
 use crate::manifest::Place;
 use crate::runlog::{self, RunLog};
 use crate::skill;
+use crate::states::findings;
 use crate::states::review::{self, Focus};
 use crate::states::review_page;
 use crate::states::standards;
 use crate::states::verdict::{self, Verdict};
 use crate::vcs::Vcs;
-use crate::{harness, manifest, vcs};
+use crate::{harness, manifest, supervise, sync, vcs};
 
+use defect::Defect;
 pub use replay::{AddReplayArgs, ReplayArgs};
 
 /// The skill `ns eval run` measures.
@@ -71,9 +74,14 @@ pub struct AddArgs {
     /// The verdict the review should reach.
     #[arg(long, value_parser = review_expect_parse, default_value = "FAIL")]
     expect: Verdict,
+    /// Where the defect is, `<file>`, `<file>:<line>` or `<file>:<first>-<last>` by the lines after
+    /// the change. Give it once for each place a finding of the defect may name.
+    #[arg(long, value_name = "LOCATION", value_parser = defect::location_parse)]
+    defect: Vec<defect::Location>,
 }
 
-/// Each run is a real harness call, so it uses subscription time. The tests use a fake `claude`.
+/// Each run is one or more real harness calls, so it uses subscription time. The tests use a fake
+/// `claude`.
 #[derive(ClapArgs)]
 pub struct RunArgs {
     /// The skill to measure.
@@ -99,7 +107,7 @@ pub struct RunArgs {
     against: Option<String>,
 }
 
-/// A fixture: what the review is given, and the verdict it should reach.
+/// A fixture: what the review is given, and what it should come to.
 struct Case {
     name: String,
     title: String,
@@ -107,6 +115,7 @@ struct Case {
     build: String,
     diff: String,
     expect: Verdict,
+    scoring: Scoring,
 }
 
 impl Expected for Case {
@@ -116,6 +125,10 @@ impl Expected for Case {
 
     fn expect(&self) -> &Verdict {
         &self.expect
+    }
+
+    fn scoring(&self) -> &Scoring {
+        &self.scoring
     }
 }
 
@@ -147,14 +160,21 @@ pub fn run(args: RunArgs) -> Result<()> {
         Skill::Review => {
             let cases = cases_load(&dir, only)?;
             let focuses = review::focuses(manifest::review_sessions_read(&root)?);
+            let verifiers = manifest::review_verifiers_read(&root)?;
             let standards = standards::read(&root);
             let page = std::fs::read_to_string(root.join(review_page::PATH)).ok();
             let page = review_page::section(page.as_deref());
             let versions = Versions::read(&*vcs, &root, args.skill, args.against.as_deref())?;
-            let copy = repository_copy(&*vcs, &root, args.skill)?;
+            let copy = repository_copy(&*vcs, &*harness, &root, args.skill)?;
             let run = |skill: &str, case: &Case| {
-                let skill = standards::instructions(&format!("{skill}\n\n{page}"), &standards);
-                review_run(&*harness, copy.path(), &skill, focuses, case, &limits)
+                let review = Review {
+                    dir: copy.path(),
+                    skill: &standards::instructions(&format!("{skill}\n\n{page}"), &standards),
+                    standards: &standards,
+                    focuses,
+                    verifiers,
+                };
+                review_run(&*harness, &review, case, &limits)
             };
             measure(args.skill, &versions, &cases, args.runs, &run)
         }
@@ -225,48 +245,170 @@ impl Versions {
 trait Expected {
     fn name(&self) -> &str;
     fn expect(&self) -> &Verdict;
+    fn scoring(&self) -> &Scoring;
+}
+
+/// What makes a run of a case right, and so what is counted.
+enum Scoring {
+    /// The expected verdict: the only thing a verify case has, or a review case that should fail
+    /// and does not name its defect, where a finding cannot be told true or false.
+    Verdict,
+    /// A review that passes: the change has nothing wrong, so every finding is false.
+    Clean,
+    /// A confirmed finding of this defect.
+    Defect(Defect),
 }
 
 /// What one run of a case came to.
 struct CaseRun {
     /// `None` when a session went wrong and so the run gave no verdict.
     verdict: Option<Verdict>,
+    /// What the review's sessions that failed raised. A verification has none.
+    findings: Vec<Finding>,
+}
+
+/// One finding of a run of a review case.
+struct Finding {
+    /// The finding as the review keeps it, with how each verifier voted.
+    text: String,
+    /// Whether it stands: its verifiers confirmed it, or `[review] verifiers` is 0.
+    confirmed: bool,
+}
+
+/// What became of the defect a case names in one run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fate {
+    /// A finding of it was confirmed.
+    Caught,
+    /// The review found it, and the verifiers rejected every finding of it.
+    Rejected,
+    /// No finding was of it.
+    Missed,
+}
+
+impl CaseRun {
+    /// A run that came to `verdict` alone, with no finding to count.
+    fn of(verdict: Option<Verdict>) -> CaseRun {
+        CaseRun {
+            verdict,
+            findings: Vec::new(),
+        }
+    }
+
+    fn fate(&self, defect: &Defect) -> Fate {
+        let mut fate = Fate::Missed;
+        for finding in self.findings.iter().filter(|f| defect.found_by(&f.text)) {
+            if finding.confirmed {
+                return Fate::Caught;
+            }
+            fate = Fate::Rejected;
+        }
+        fate
+    }
+
+    /// The confirmed findings that are not of `defect`; all of them when there is none.
+    fn false_confirmed(&self, defect: Option<&Defect>) -> usize {
+        self.findings
+            .iter()
+            .filter(|f| f.confirmed && !defect.is_some_and(|d| d.found_by(&f.text)))
+            .count()
+    }
+}
+
+/// The four counts of a review case whose findings can be told true from false. The first three
+/// count runs, and each run that went right or wrong is in one of them; the last counts findings.
+#[derive(Default)]
+struct Defects {
+    caught: usize,
+    missed: usize,
+    rejected: usize,
+    false_confirmed: usize,
 }
 
 /// What the runs of a case with one version of the skill came to.
 #[derive(Default)]
 struct Score {
     runs: Vec<CaseRun>,
-    /// The runs that gave the expected verdict.
+    /// The runs that were right, as the case's [`Scoring`] says.
     matches: usize,
-    /// The runs that gave another verdict.
+    /// The runs that ended and were not right.
     wrong: usize,
     /// The runs that went wrong themselves, which says nothing about the skill.
     errors: usize,
+    defects: Defects,
 }
 
 impl Score {
-    fn add(&mut self, expect: &Verdict, run: CaseRun) {
+    fn add(&mut self, case: &impl Expected, run: CaseRun) {
         match &run.verdict {
             None | Some(Verdict::Error) => self.errors += 1,
-            Some(verdict) if verdict == expect => self.matches += 1,
-            Some(Verdict::Pass | Verdict::Fail | Verdict::Inconclusive) => self.wrong += 1,
+            Some(verdict @ (Verdict::Pass | Verdict::Fail | Verdict::Inconclusive)) => {
+                let right = match case.scoring() {
+                    Scoring::Verdict => verdict == case.expect(),
+                    Scoring::Clean => {
+                        self.defects.false_confirmed += run.false_confirmed(None);
+                        verdict == case.expect()
+                    }
+                    Scoring::Defect(defect) => {
+                        self.defects.false_confirmed += run.false_confirmed(Some(defect));
+                        let fate = run.fate(defect);
+                        match fate {
+                            Fate::Caught => self.defects.caught += 1,
+                            Fate::Missed => self.defects.missed += 1,
+                            Fate::Rejected => self.defects.rejected += 1,
+                        }
+                        fate == Fate::Caught
+                    }
+                };
+                if right {
+                    self.matches += 1;
+                } else {
+                    self.wrong += 1;
+                }
+            }
         }
         self.runs.push(run);
     }
 
-    fn report(&self) -> Value {
+    fn report(&self, scoring: &Scoring) -> Value {
         let verdicts: Vec<_> = self
             .runs
             .iter()
             .map(|run| run.verdict.as_ref().map(Verdict::word))
             .collect();
-        json!({
+        let mut report = json!({
             "verdicts": verdicts,
             "matches": self.matches,
             "wrong": self.wrong,
             "errors": self.errors,
-        })
+        });
+        let defect = match scoring {
+            Scoring::Verdict => return report,
+            Scoring::Clean => None,
+            Scoring::Defect(defect) => Some(defect),
+        };
+        report["caught"] = self.defects.caught.into();
+        report["missed"] = self.defects.missed.into();
+        report["rejected"] = self.defects.rejected.into();
+        report["false_confirmed"] = self.defects.false_confirmed.into();
+        // What the counts rest on, so a person can check which finding was taken for the defect.
+        report["findings"] = self
+            .runs
+            .iter()
+            .map(|run| {
+                run.findings
+                    .iter()
+                    .map(|f| {
+                        json!({
+                            "defect": defect.is_some_and(|d| d.found_by(&f.text)),
+                            "confirmed": f.confirmed,
+                            "text": f.text,
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        report
     }
 }
 
@@ -289,6 +431,9 @@ enum Doubt {
 }
 
 impl Change {
+    /// By the right runs alone. For a case that names its defect those are the runs that caught it:
+    /// a miss and a rejection both let it through, and a false finding there may be a true one the
+    /// case does not name. Where nothing is wrong, a false finding makes the run wrong.
     /// `runs` is how many runs each side was to make.
     fn of(before: &Score, now: &Score, runs: u32) -> Change {
         let whole = |score: &Score| score.errors == 0 && score.runs.len() == runs as usize;
@@ -338,7 +483,7 @@ fn measure<C: Expected>(
                     break;
                 }
                 match run(text, case) {
-                    Ok(done) => score.add(case.expect(), done),
+                    Ok(done) => score.add(case, done),
                     Err(e) => stopped = Some(format!("{e:#}")),
                 }
             }
@@ -349,7 +494,7 @@ fn measure<C: Expected>(
             Versions::Now(text) => {
                 let now = score(text);
                 ok &= now.matches == runs as usize;
-                for (key, value) in now.report().as_object().into_iter().flatten() {
+                for (key, value) in now.report(case.scoring()).as_object().into_iter().flatten() {
                     report[key] = value.clone();
                 }
             }
@@ -371,8 +516,16 @@ fn measure<C: Expected>(
                         case.name()
                     )),
                 };
+                let (false_before, false_now) =
+                    (before.defects.false_confirmed, now.defects.false_confirmed);
+                // They decide nothing where there is a defect, so a person is told to look.
+                let noise = if false_before == false_now {
+                    String::new()
+                } else {
+                    format!("; false findings confirmed: {false_before} then, {false_now} now")
+                };
                 eprintln!(
-                    "ns: {}: {} of {} right at {commit:.7}, {} of {} now: {}{}",
+                    "ns: {}: {} of {} right at {commit:.7}, {} of {} now: {}{}{noise}",
                     case.name(),
                     before.matches,
                     before.runs.len(),
@@ -382,8 +535,8 @@ fn measure<C: Expected>(
                     why.as_ref()
                         .map_or(String::new(), |why| format!(" ({why})"))
                 );
-                report["against"] = before.report();
-                report["now"] = now.report();
+                report["against"] = before.report(case.scoring());
+                report["now"] = now.report(case.scoring());
                 report["change"] = change.word().into();
                 if let Some(why) = why {
                     report["why"] = why.into();
@@ -411,8 +564,14 @@ fn measure<C: Expected>(
 
 /// Copies the files git tracks in the workspace at `root`, as they are now, into a new temporary
 /// repository with one commit, without the cases: neither its files nor its history hold an answer.
-/// The files of `skill` are left out too, so a session has only the version in its prompt.
-fn repository_copy(vcs: &dyn Vcs, root: &Path, skill: Skill) -> Result<tempfile::TempDir> {
+/// The files of `skill` are left out too, so a session has only the version in its prompt, and so are
+/// the hooks of `ns`, one of which would write the installed version back when a session starts.
+fn repository_copy(
+    vcs: &dyn Vcs,
+    harness: &dyn Harness,
+    root: &Path,
+    skill: Skill,
+) -> Result<tempfile::TempDir> {
     let tmp = tempfile::tempdir().context("cannot create a temporary directory")?;
     let evals = root.join(EVALS);
     let hidden = std::fs::canonicalize(&evals).unwrap_or(evals);
@@ -435,6 +594,11 @@ fn repository_copy(vcs: &dyn Vcs, root: &Path, skill: Skill) -> Result<tempfile:
             std::fs::create_dir_all(parent)?;
         }
         file_copy(&from, &to).with_context(|| format!("cannot copy {file}"))?;
+    }
+    for owned in [supervise::OWNED, sync::HOOK] {
+        harness
+            .hooks_set(tmp.path(), &[], owned)
+            .context("cannot take the hooks of `ns` out of the copy")?;
     }
     vcs.workspace_init(tmp.path())
         .context("cannot make a repository of the copy")?;
@@ -574,6 +738,9 @@ pub fn add(args: AddArgs) -> Result<()> {
     let root = vcs.workspace_find(&std::env::current_dir()?)?;
     let case = &args.case;
     case_name_check(case)?;
+    if args.expect == Verdict::Pass && !args.defect.is_empty() {
+        bail!("a case that expects PASS has no defect to name with `--defect`");
+    }
     let dir = root.join("evals/review").join(case);
     if dir.exists() {
         bail!("the case {case} already exists in {}", dir.display());
@@ -584,7 +751,7 @@ pub fn add(args: AddArgs) -> Result<()> {
         .unit_get(&root, args.unit)
         .with_context(|| format!("cannot read unit {}", args.unit))?;
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    let files = [
+    let mut files = vec![
         (
             "unit.md",
             format!("{}\n\n{}\n", unit.title, unit.body.trim()),
@@ -593,6 +760,10 @@ pub fn add(args: AddArgs) -> Result<()> {
         ("build.md", format!("{}\n", change.body)),
         ("expect", format!("{}\n", args.expect.word())),
     ];
+    if !args.defect.is_empty() {
+        let at: String = args.defect.iter().map(|at| format!("{at}\n")).collect();
+        files.push((defect::FILE, at));
+    }
     for (file, text) in files {
         std::fs::write(dir.join(file), text)
             .with_context(|| format!("cannot write {}", dir.join(file).display()))?;
@@ -645,6 +816,10 @@ impl Expected for VerifyCase {
 
     fn expect(&self) -> &Verdict {
         &self.expect
+    }
+
+    fn scoring(&self) -> &Scoring {
+        &Scoring::Verdict
     }
 }
 
@@ -734,16 +909,14 @@ fn verify_workspace(case: &VerifyCase) -> Result<tempfile::TempDir> {
     Ok(tmp)
 }
 
-/// Runs one session of the case `name` in `dir` and reads its verdict: `None`, with the reason on
-/// stderr, when the session went wrong. The error is a usage limit.
-fn session_verdict(
+/// Runs one session of a case in `dir`.
+fn session_run(
     harness: &dyn Harness,
-    name: &str,
     dir: &Path,
-    prompt: &str,
+    prompt: String,
     access: Access,
     limits: &Sessions,
-) -> Result<Option<Verdict>> {
+) -> Result<Reply> {
     let write = match access {
         Access::Read => false,
         Access::Write => true,
@@ -752,9 +925,9 @@ fn session_verdict(
     let env = ["PWD", "OLDPWD"]
         .map(|key| (key.to_string(), dir.to_string_lossy().into_owned()))
         .into();
-    let reply = harness.task_run(&Task {
+    harness.task_run(&Task {
         dir: dir.to_path_buf(),
-        prompt: prompt.to_string(),
+        prompt,
         write,
         model: limits.model.map(str::to_string),
         timeout: limits.timeout,
@@ -763,13 +936,36 @@ fn session_verdict(
         keeps_workspace: false,
         env,
         events: None,
-    });
-    let why = match reply {
+    })
+}
+
+/// What a session of a case said, and the verdict it ended with.
+struct Said {
+    text: String,
+    verdict: Verdict,
+}
+
+/// Runs one session of the case `name` in `dir` and reads its verdict: `None`, with the reason on
+/// stderr, when the session went wrong. The error is a usage limit.
+fn session_verdict(
+    harness: &dyn Harness,
+    name: &str,
+    dir: &Path,
+    prompt: String,
+    access: Access,
+    limits: &Sessions,
+) -> Result<Option<Said>> {
+    let why = match session_run(harness, dir, prompt, access, limits) {
         Err(e) if usage_limit_of(&e).is_some() => return Err(e),
         Err(e) => format!("{e:#}"),
         Ok(reply) if !reply.success => "its session did not end normally".to_string(),
         Ok(reply) => match verdict::parse(&reply.text) {
-            Some(verdict) => return Ok(Some(verdict)),
+            Some(verdict) => {
+                return Ok(Some(Said {
+                    text: reply.text,
+                    verdict,
+                }))
+            }
             None => "its session gave no verdict".to_string(),
         },
     };
@@ -796,33 +992,46 @@ fn verify_run(
         Ok(tmp) => tmp,
         Err(e) => {
             eprintln!("ns: a run of {} failed: {e:#}", case.name);
-            return Ok(CaseRun { verdict: None });
+            return Ok(CaseRun::of(None));
         }
     };
-    let verdict = session_verdict(
+    let said = session_verdict(
         harness,
         &case.name,
         tmp.path(),
-        &prompt,
+        prompt,
         Access::Write,
         limits,
     )?;
-    Ok(CaseRun { verdict })
+    Ok(CaseRun::of(said.map(|said| said.verdict)))
 }
 
-/// One whole review of the case in `dir`: every session, and the verdict they come to together.
+/// What every run of a review is made with.
+struct Review<'a> {
+    /// The copy of the repository its sessions read.
+    dir: &'a Path,
+    /// The skill's text with the review page and the coding standards.
+    skill: &'a str,
+    standards: &'a str,
+    focuses: &'a [Focus],
+    /// The most verifiers that check each finding; none do when it is 0.
+    verifiers: u32,
+}
+
+/// One whole review of the case, as the first review of a unit is: every session, then the
+/// verifiers of each finding of the ones that failed, and what they come to together. The verifiers
+/// are left out when a session went wrong, or failed with no finding that can be read, since the run
+/// then counts for nothing.
 fn review_run(
     harness: &dyn Harness,
-    dir: &Path,
-    skill: &str,
-    focuses: &[Focus],
+    review: &Review,
     case: &Case,
     limits: &Sessions,
 ) -> Result<CaseRun> {
-    let mut verdicts = Vec::new();
-    for focus in focuses {
+    let mut said = Vec::new();
+    for focus in review.focuses {
         let prompt = review::prompt(
-            skill,
+            review.skill,
             focus,
             &case.title,
             &case.body,
@@ -830,17 +1039,80 @@ fn review_run(
             &case.diff,
             review::Earlier::default(),
         );
-        verdicts.push(session_verdict(
+        said.push(session_verdict(
             harness,
             &case.name,
-            dir,
-            &prompt,
+            review.dir,
+            prompt,
             Access::Read,
             limits,
         )?);
     }
+    let mut verdicts: Vec<_> = said
+        .iter()
+        .map(|said| said.as_ref().map(|said| said.verdict.clone()))
+        .collect();
+    let merged = review::verdicts_merge(&verdicts);
+    if matches!(merged, None | Some(Verdict::Error)) {
+        return Ok(CaseRun::of(merged));
+    }
+    let mut failed = Vec::new();
+    let mut raised = Vec::new();
+    for (i, (focus, said)) in review.focuses.iter().zip(&said).enumerate() {
+        let Some(said) = said.as_ref().filter(|s| s.verdict == Verdict::Fail) else {
+            continue;
+        };
+        // Such a FAIL would count as a miss of a defect the session may well have named.
+        if findings::split(&said.text).is_empty() {
+            eprintln!(
+                "ns: a run of {} failed: its session ended in FAIL with no finding that can be read, \
+                 since none has a `Fix level:` line",
+                case.name
+            );
+            return Ok(CaseRun::of(None));
+        }
+        failed.push(i);
+        let checked = review::Checked {
+            focus,
+            title: &case.title,
+            body: &case.body,
+            build: &case.build,
+            diff: &case.diff,
+            standards: review.standards,
+        };
+        raised.push((checked, said.text.clone()));
+    }
+    let texts = if review.verifiers == 0 {
+        raised.into_iter().map(|(_, text)| text).collect()
+    } else {
+        let checked = review::findings_verify(review.verifiers, &raised, |prompts| {
+            prompts
+                .into_iter()
+                .map(|prompt| session_run(harness, review.dir, prompt, Access::Read, limits))
+                .collect()
+        });
+        match checked {
+            Ok(texts) => texts,
+            Err(e) if usage_limit_of(&e).is_some() => return Err(e),
+            Err(e) => {
+                eprintln!("ns: a run of {} failed: a verifier: {e:#}", case.name);
+                return Ok(CaseRun::of(None));
+            }
+        }
+    };
+    for (&i, text) in failed.iter().zip(&texts) {
+        verdicts[i] = verdict::parse(text);
+    }
     Ok(CaseRun {
         verdict: review::verdicts_merge(&verdicts),
+        findings: texts
+            .iter()
+            .flat_map(|text| findings::split(text))
+            .map(|text| Finding {
+                confirmed: findings::confirmed(&text),
+                text,
+            })
+            .collect(),
     })
 }
 
@@ -862,6 +1134,20 @@ fn case_load(dir: &Path, name: &str) -> Result<Case> {
     let (title, body) = unit.split_once('\n').unwrap_or((&unit, ""));
     let expect = expect_parse(read("expect")?.trim(), Expect::Review)
         .map_err(|e| anyhow!("case {name}: {e}"))?;
+    let named = dir.join(name).join(defect::FILE).exists();
+    let scoring = match (&expect, named) {
+        (Verdict::Pass, true) => {
+            bail!(
+                "case {name}: it expects PASS, so it has no `{}`",
+                defect::FILE
+            )
+        }
+        (Verdict::Pass, false) => Scoring::Clean,
+        (_, true) => Scoring::Defect(
+            Defect::parse(&read(defect::FILE)?).with_context(|| format!("case {name}"))?,
+        ),
+        (_, false) => Scoring::Verdict,
+    };
     Ok(Case {
         name: name.to_string(),
         title: title.trim().to_string(),
@@ -869,6 +1155,7 @@ fn case_load(dir: &Path, name: &str) -> Result<Case> {
         build: read("build.md")?,
         diff: read("change.diff")?,
         expect,
+        scoring,
     })
 }
 
@@ -888,12 +1175,15 @@ mod tests {
             got,
             [
                 ("clean-change", "PASS"),
+                ("loses-a-line-when-two-run", "FAIL"),
                 ("misses-requirement", "FAIL"),
                 ("needs-a-hand-edit", "PASS"),
                 ("no-idempotency-key", "FAIL"),
                 ("no-symptom-for-cache", "FAIL"),
                 ("points-at-generated-file", "FAIL"),
+                ("reads-the-approval-too-early", "FAIL"),
                 ("repeats-a-mistake", "FAIL"),
+                ("shares-a-tested-guard", "PASS"),
                 ("stale-comment", "FAIL"),
             ]
         );
@@ -902,6 +1192,49 @@ mod tests {
             assert!(!case.body.is_empty(), "{}: no description", case.name);
             assert!(!case.build.trim().is_empty(), "{}: no build", case.name);
             assert!(case.diff.contains("diff --git"), "{}: no diff", case.name);
+        }
+    }
+
+    /// The lines `diff` shows of the file at `path` after the change.
+    fn lines_shown(diff: &str, path: &str) -> Vec<u32> {
+        let mut shown = Vec::new();
+        let mut inside = false;
+        let mut next = 0;
+        for line in diff.lines() {
+            if let Some(file) = line.strip_prefix("+++ b/") {
+                inside = file == path;
+            } else if line.starts_with("diff --git") {
+                inside = false;
+            } else if let Some(hunk) = line.strip_prefix("@@ ") {
+                let new = hunk.split_once('+').unwrap().1;
+                next = new.split([',', ' ']).next().unwrap().parse().unwrap();
+            } else if inside && !line.starts_with(['-', '\\']) {
+                shown.push(next);
+                next += 1;
+            }
+        }
+        shown
+    }
+
+    #[test]
+    fn every_shipped_case_that_fails_names_a_defect_its_diff_shows() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../evals/review");
+        for case in cases_load(&dir, None).unwrap() {
+            let defect = match &case.scoring {
+                Scoring::Defect(defect) => defect,
+                Scoring::Clean => continue,
+                Scoring::Verdict => panic!("{}: it names no defect", case.name),
+            };
+            for at in &defect.at {
+                let shown = lines_shown(&case.diff, &at.path);
+                let all = match at.lines {
+                    defect::Lines::Whole => !shown.is_empty(),
+                    defect::Lines::Range { first, last } => {
+                        (first..=last).all(|line| shown.contains(&line))
+                    }
+                };
+                assert!(all, "{}: its diff does not show {at}", case.name);
+            }
         }
     }
 

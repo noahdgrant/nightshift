@@ -1,0 +1,120 @@
+diff --git a/src/ship.rs b/src/ship.rs
+--- a/src/ship.rs
++++ b/src/ship.rs
+@@ -1,21 +1,37 @@
+ use std::io::Result;
+ 
++use crate::approvals::Approvals;
+ use crate::forge::{Checks, Forge};
+ 
+ /// How `tally ship` left a change.
+ #[derive(Debug, PartialEq, Eq)]
+ pub enum Shipped {
+     Merged,
+     ChecksFailed,
++    /// Its checks passed, and it waits for a person to approve it.
++    WaitsForPerson,
+ }
+ 
+-/// Merges change `number` once its checks pass.
+-pub fn run(forge: &dyn Forge, number: u64) -> Result<Shipped> {
++/// Whether a person must approve a change before it merges.
++#[derive(Clone, Copy, PartialEq, Eq)]
++pub enum Hold {
++    None,
++    Person,
++}
++
++/// Merges change `number` once its checks pass, unless `hold` says a person must approve it and
++/// none has.
++pub fn run(forge: &dyn Forge, approvals: &Approvals, number: u64, hold: Hold) -> Result<Shipped> {
++    let may_merge = match hold {
++        Hold::None => true,
++        Hold::Person => approvals.has(number)?,
++    };
+     match forge.checks_wait(number)? {
+         Checks::Failed => Ok(Shipped::ChecksFailed),
++        Checks::Passed if !may_merge => Ok(Shipped::WaitsForPerson),
+         Checks::Passed => {
+             forge.change_merge(number)?;
+             Ok(Shipped::Merged)
+         }
+     }
+ }
+diff --git a/tests/ship.rs b/tests/ship.rs
+new file mode 100644
+--- /dev/null
++++ b/tests/ship.rs
+@@ -0,0 +1,72 @@
++use std::cell::RefCell;
++use std::io::Result;
++
++use tally::approvals::Approvals;
++use tally::forge::{Checks, Forge};
++use tally::ship::{self, Hold, Shipped};
++
++struct Fake {
++    checks: Checks,
++    merged: RefCell<Vec<u64>>,
++}
++
++impl Forge for Fake {
++    fn checks_wait(&self, _number: u64) -> Result<Checks> {
++        Ok(self.checks)
++    }
++
++    fn change_merge(&self, number: u64) -> Result<()> {
++        self.merged.borrow_mut().push(number);
++        Ok(())
++    }
++}
++
++/// Ships change 7 with `approved` in the approvals file; returns how it was left and what merged.
++fn ship(checks: Checks, approved: &str, hold: Hold) -> (Shipped, Vec<u64>) {
++    let dir = tempfile::tempdir().unwrap();
++    let approvals = Approvals {
++        file: dir.path().join("approvals"),
++    };
++    std::fs::write(&approvals.file, approved).unwrap();
++    let forge = Fake {
++        checks,
++        merged: RefCell::default(),
++    };
++    let shipped = ship::run(&forge, &approvals, 7, hold).unwrap();
++    (shipped, forge.merged.into_inner())
++}
++
++#[test]
++fn a_change_with_no_hold_merges_with_no_approval() {
++    let (shipped, merged) = ship(Checks::Passed, "", Hold::None);
++    assert_eq!(shipped, Shipped::Merged);
++    assert_eq!(merged, [7]);
++}
++
++#[test]
++fn a_held_change_merges_once_approved() {
++    let (shipped, merged) = ship(Checks::Passed, "7\n", Hold::Person);
++    assert_eq!(shipped, Shipped::Merged);
++    assert_eq!(merged, [7]);
++}
++
++#[test]
++fn a_held_change_waits_when_only_another_is_approved() {
++    let (shipped, merged) = ship(Checks::Passed, "77\n", Hold::Person);
++    assert_eq!(shipped, Shipped::WaitsForPerson);
++    assert!(merged.is_empty());
++}
++
++#[test]
++fn an_approved_change_whose_checks_fail_does_not_merge() {
++    let (shipped, merged) = ship(Checks::Failed, "7\n", Hold::Person);
++    assert_eq!(shipped, Shipped::ChecksFailed);
++    assert!(merged.is_empty());
++}
++
++#[test]
++fn a_held_change_nobody_approved_whose_checks_fail_ends_as_failed() {
++    let (shipped, merged) = ship(Checks::Failed, "", Hold::Person);
++    assert_eq!(shipped, Shipped::ChecksFailed);
++    assert!(merged.is_empty());
++}

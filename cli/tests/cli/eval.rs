@@ -71,6 +71,19 @@ fn sessions_set(repo: &Repo, n: u32) {
     .unwrap();
 }
 
+/// Sets `[review] sessions` in the repository, with no verifier to check what they find.
+fn sessions_alone_set(repo: &Repo, n: u32) {
+    std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
+    std::fs::write(
+        repo.path.join(".nightshift/nightshift.toml"),
+        format!("[review]\nsessions = {n}\nverifiers = 0\n"),
+    )
+    .unwrap();
+}
+
+/// A review session's reply that fails the change for one finding.
+const FAILS: &str = "- `x.rs:1`: it breaks.\n- Fix level: none\n\nVERDICT: FAIL";
+
 fn calls(repo: &Repo) -> usize {
     std::fs::read_to_string(repo.path.parent().unwrap().join("bin/claude.count"))
         .map(|s| s.lines().count())
@@ -89,7 +102,7 @@ fn report(out: &assert_cmd::assert::Assert) -> serde_json::Value {
 fn a_skill_that_always_gives_the_expected_verdict_is_ok() {
     let repo = Repo::new();
     case(&repo, "bad", Some("FAIL\n"));
-    let out = eval(&repo, &["Nope.\nVERDICT: FAIL"], &[]).success();
+    let out = eval(&repo, &[FAILS], &[]).success();
     assert_eq!(
         report(&out),
         serde_json::json!({
@@ -111,14 +124,9 @@ fn a_skill_that_always_gives_the_expected_verdict_is_ok() {
 #[test]
 fn one_different_verdict_is_not_ok_and_exits_1() {
     let repo = Repo::new();
-    sessions_set(&repo, 1);
+    sessions_alone_set(&repo, 1);
     case(&repo, "good", Some("PASS"));
-    let out = eval(
-        &repo,
-        &["VERDICT: PASS", "VERDICT: FAIL", "VERDICT: PASS"],
-        &[],
-    )
-    .code(1);
+    let out = eval(&repo, &["VERDICT: PASS", FAILS, "VERDICT: PASS"], &[]).code(1);
     let report = report(&out);
     assert_eq!(report["ok"], false);
     assert_eq!(
@@ -387,7 +395,7 @@ fn a_run_is_a_whole_review_of_three_sessions_by_default() {
 #[test]
 fn one_failing_session_fails_the_run_and_six_sessions_make_six_calls() {
     let repo = Repo::new();
-    sessions_set(&repo, 6);
+    sessions_alone_set(&repo, 6);
     case(&repo, "bad", Some("FAIL"));
     let replies = [
         "VERDICT: PASS",
@@ -395,7 +403,7 @@ fn one_failing_session_fails_the_run_and_six_sessions_make_six_calls() {
         "VERDICT: PASS",
         "VERDICT: PASS",
         "VERDICT: PASS",
-        "VERDICT: FAIL",
+        FAILS,
     ];
     let out = eval(&repo, &replies, &["--runs", "1"]).success();
     assert_eq!(
@@ -1079,14 +1087,39 @@ fn eval_with(repo: &Repo, skill: &str, body: &str, extra: &[&str]) -> assert_cmd
 }
 
 /// A `claude` that passes when its prompt holds NEWTEXT and fails otherwise.
-const PASSES_ON_NEW: &str =
-    r#"if grep -q NEWTEXT "$b/prompt"; then echo 'VERDICT: PASS'; else echo 'VERDICT: FAIL'; fi"#;
+const PASSES_ON_NEW: &str = r#"if grep -q NEWTEXT "$b/prompt"; then echo 'VERDICT: PASS'; else echo '- `x.rs:1`: it breaks.
+- Fix level: none
+
+VERDICT: FAIL'; fi"#;
+
+/// `counts` with the verdicts of the runs, as a report of a case that expects PASS has them: only a
+/// review has the counts of its findings, one for each run that failed.
+fn counted(skill: &str, verdicts: &[&str], mut counts: serde_json::Value) -> serde_json::Value {
+    counts["verdicts"] = serde_json::json!(verdicts);
+    if skill == "review" {
+        for key in ["caught", "missed", "rejected", "false_confirmed"] {
+            counts[key] = 0.into();
+        }
+        let finding = serde_json::json!({
+            "defect": false,
+            "confirmed": true,
+            "text": "- `x.rs:1`: it breaks.\n- Fix level: none",
+        });
+        let findings: Vec<_> = verdicts
+            .iter()
+            .map(|v| vec![finding.clone(); usize::from(*v == "FAIL")])
+            .collect();
+        counts["false_confirmed"] = findings.concat().len().into();
+        counts["findings"] = serde_json::json!(findings);
+    }
+    counts
+}
 
 #[test]
 fn against_counts_each_case_with_the_old_and_the_new_text_side_by_side() {
     for (skill, name) in [("review", "ns-review"), ("verify", "ns-verify")] {
         let repo = Repo::new();
-        sessions_set(&repo, 1);
+        sessions_alone_set(&repo, 1);
         let commit = skill_commit(&repo, name, "OLDTEXT");
         // Not committed: the new version is the file as it is now.
         skill_write(&repo, name, "NEWTEXT");
@@ -1112,8 +1145,8 @@ fn against_counts_each_case_with_the_old_and_the_new_text_side_by_side() {
                 "cases": [{
                     "case": "good",
                     "expected": "PASS",
-                    "against": {"verdicts": ["FAIL", "FAIL"], "matches": 0, "wrong": 2, "errors": 0},
-                    "now": {"verdicts": ["PASS", "PASS"], "matches": 2, "wrong": 0, "errors": 0},
+                    "against": counted(skill, &["FAIL", "FAIL"], serde_json::json!({"matches": 0, "wrong": 2, "errors": 0})),
+                    "now": counted(skill, &["PASS", "PASS"], serde_json::json!({"matches": 2, "wrong": 0, "errors": 0})),
                     "change": "better",
                 }],
             })
@@ -1130,7 +1163,7 @@ fn against_counts_each_case_with_the_old_and_the_new_text_side_by_side() {
 #[test]
 fn against_a_case_that_got_worse_is_not_ok_and_one_that_stayed_is_same() {
     let repo = Repo::new();
-    sessions_set(&repo, 1);
+    sessions_alone_set(&repo, 1);
     skill_commit(&repo, "ns-review", "OLDTEXT");
     skill_write(&repo, "ns-review", "NEWTEXT");
     case(&repo, "bad", Some("FAIL"));
@@ -1164,12 +1197,12 @@ fn against_counts_one_run_apart_are_unclear_and_say_to_repeat_the_case() {
     // The first two calls are the old text's, the next two the new one's.
     for wrong_call in [1, 3] {
         let repo = Repo::new();
-        sessions_set(&repo, 1);
+        sessions_alone_set(&repo, 1);
         skill_commit(&repo, "ns-review", "OLDTEXT");
         skill_write(&repo, "ns-review", "NEWTEXT");
         case(&repo, "good", Some("PASS"));
         let body = format!(
-            r#"if [ "$n" = {wrong_call} ]; then echo 'VERDICT: FAIL'; else echo 'VERDICT: PASS'; fi"#
+            r#"if [ "$n" = {wrong_call} ]; then echo '{FAILS}'; else echo 'VERDICT: PASS'; fi"#
         );
         let out = eval_with(
             &repo,
@@ -1218,7 +1251,7 @@ exit 1"#
 #[test]
 fn against_a_version_with_rules_for_a_unit_includes_them_and_one_without_is_the_skill_alone() {
     let repo = Repo::new();
-    sessions_set(&repo, 1);
+    sessions_alone_set(&repo, 1);
     let before = skill_commit(&repo, "ns-review", "TEXT");
     let rules = repo.path.join("cli/prompts/ns-review.md");
     std::fs::create_dir_all(rules.parent().unwrap()).unwrap();
@@ -1228,12 +1261,14 @@ fn against_a_version_with_rules_for_a_unit_includes_them_and_one_without_is_the_
     case(&repo, "good", Some("PASS"));
     // The old version has neither the rules nor the heading over them, and a session cannot read
     // the rules in its copy of the repository.
-    let body = r##"[ -e cli/prompts/ns-review.md ] && echo 'VERDICT: ERROR' && exit 0
+    let body = format!(
+        r##"[ -e cli/prompts/ns-review.md ] && echo 'VERDICT: ERROR' && exit 0
 if grep -q NEWTEXT "$b/prompt" && grep -q '^# For a unit' "$b/prompt"; then echo 'VERDICT: PASS'
 elif grep -q 'NEWTEXT\|^# For a unit' "$b/prompt"; then echo 'VERDICT: ERROR'
-else echo 'VERDICT: FAIL'; fi"##;
+else echo '{FAILS}'; fi"##
+    );
     let args = ["--runs", "2", "--against", before.as_str()];
-    let report = report(&eval_with(&repo, "review", body, &args).success());
+    let report = report(&eval_with(&repo, "review", &body, &args).success());
     let case = &report["cases"][0];
     assert_eq!(case["against"]["wrong"], 2, "{case}");
     assert_eq!(case["now"]["matches"], 2, "{case}");
@@ -1278,14 +1313,17 @@ exit 1"#;
         assert!(report["reason"].as_str().unwrap().contains("usage limit"));
         assert_eq!(
             report["cases"],
-            serde_json::json!([{
-                "case": "a",
-                "expected": "PASS",
-                "verdicts": ["PASS"],
-                "matches": 1,
-                "wrong": 0,
-                "errors": 0,
-            }])
+            serde_json::json!([counted(
+                skill,
+                &["PASS"],
+                serde_json::json!({
+                    "case": "a",
+                    "expected": "PASS",
+                    "matches": 1,
+                    "wrong": 0,
+                    "errors": 0,
+                })
+            )])
         );
     }
 }
@@ -1293,10 +1331,10 @@ exit 1"#;
 #[test]
 fn a_run_that_went_wrong_is_counted_apart_from_a_wrong_verdict() {
     let repo = Repo::new();
-    sessions_set(&repo, 1);
+    sessions_alone_set(&repo, 1);
     case(&repo, "good", Some("PASS"));
     let body = r#"case $n in
-1) echo 'VERDICT: FAIL';;
+1) printf '%s\n' '- Fix level: none' 'VERDICT: FAIL';;
 2) echo 'VERDICT: PASS'; exit 1;;
 3) echo 'I think it is fine.';;
 4) echo 'VERDICT: ERROR';;
@@ -1391,4 +1429,358 @@ echo 'VERDICT: PASS'"#;
     assert!(env.contains(&format!("\nPWD={cwd}")), "{env}");
     let denied = format!("Read(/{}/evals/**)", repo.path.display());
     assert!(read("args").contains(&denied), "{}", read("args"));
+}
+
+/// Adds a `defect` file to the review case `name`.
+fn defect(repo: &Repo, name: &str, text: &str) {
+    let file = repo.path.join("evals/review").join(name).join("defect");
+    std::fs::write(file, text).unwrap();
+}
+
+/// The body of a fake `claude` for `eval_with`: a review session raises one finding at each of
+/// `at`, and a verifier answers with what `votes` echoes, with the finding's number in `$f` and its
+/// own number among the verifiers in `$v`. Verifiers are counted in `$b/verifiers`.
+fn raises(at: &[&str], votes: &str) -> String {
+    let findings: String = at
+        .iter()
+        .enumerate()
+        .map(|(i, at)| {
+            format!(
+                "### {}. Important: a title\n\n- `{at}`\n- What is wrong: it breaks.\n- Fix level: none\n\n",
+                i + 1
+            )
+        })
+        .collect();
+    format!(
+        r#"if grep -q '^# Check one review finding' "$b/prompt"; then
+echo x >> "$b/verifiers"
+cp "$b/prompt" "$b/verifier-prompt"
+echo "$*" > "$b/verifier-args"
+pwd > "$b/verifier-cwd"
+v=$(wc -l < "$b/verifiers")
+f=$(sed -n 's/^### \([0-9]*\)\. Important: a title$/\1/p' "$b/prompt")
+{votes}
+else
+cat <<'EOF'
+{findings}VERDICT: FAIL
+EOF
+fi"#
+    )
+}
+
+const CONFIRMS: &str = "echo 'REASON: it does.'; echo CONFIRMED";
+const REJECTS: &str = "echo 'REASON: it does not.'; echo 'NOT CONFIRMED'";
+
+fn verifiers(repo: &Repo) -> usize {
+    std::fs::read_to_string(repo.path.parent().unwrap().join("bin/verifiers"))
+        .map(|s| s.lines().count())
+        .unwrap_or(0)
+}
+
+/// The four counts of a case, or of one side of a comparison.
+fn counts(case: &serde_json::Value) -> [u64; 4] {
+    ["caught", "missed", "rejected", "false_confirmed"].map(|key| case[key].as_u64().unwrap())
+}
+
+/// A repository with one review session and the case `bad`, whose defect is at `x:3-5`.
+fn repo_with_defect() -> Repo {
+    let repo = Repo::new();
+    sessions_set(&repo, 1);
+    case(&repo, "bad", Some("FAIL"));
+    defect(&repo, "bad", "x:3-5\n\nIt loses a line.\n");
+    repo
+}
+
+#[test]
+fn a_confirmed_finding_of_the_defect_is_a_catch() {
+    let repo = repo_with_defect();
+    let out = eval_with(
+        &repo,
+        "review",
+        &raises(&["x:4"], CONFIRMS),
+        &["--runs", "2"],
+    );
+    let case = report(&out.success())["cases"][0].clone();
+    assert_eq!(case["verdicts"], serde_json::json!(["FAIL", "FAIL"]));
+    assert_eq!(case["matches"], 2);
+    assert_eq!(counts(&case), [2, 0, 0, 0]);
+    let finding = &case["findings"][1][0];
+    assert_eq!(finding["defect"], true);
+    assert_eq!(finding["confirmed"], true);
+    let text = finding["text"].as_str().unwrap();
+    assert!(
+        text.contains("Verification: confirmed (2 of 2 verifiers confirmed it)"),
+        "{text}"
+    );
+    assert_eq!(verifiers(&repo), 4);
+}
+
+#[test]
+fn a_defect_the_verifiers_reject_is_counted_apart_from_one_the_review_missed() {
+    let repo = repo_with_defect();
+    let body = raises(&["x:4"], REJECTS);
+    let out = eval_with(&repo, "review", &body, &["--runs", "1"]).code(1);
+    let case = report(&out)["cases"][0].clone();
+    assert_eq!(case["verdicts"], serde_json::json!(["PASS"]));
+    assert_eq!(case["wrong"], 1);
+    assert_eq!(counts(&case), [0, 0, 1, 0]);
+
+    let body = "echo 'VERDICT: PASS'";
+    let out = eval_with(&repo, "review", body, &["--runs", "1"]).code(1);
+    let case = report(&out)["cases"][0].clone();
+    assert_eq!(counts(&case), [0, 1, 0, 0]);
+    assert_eq!(case["findings"], serde_json::json!([[]]));
+}
+
+#[test]
+fn a_case_that_fails_for_another_reason_than_its_defect_is_a_miss() {
+    let repo = repo_with_defect();
+    let body = raises(&["x:9", "y.rs:4"], CONFIRMS);
+    let out = eval_with(&repo, "review", &body, &["--runs", "1"]).code(1);
+    let case = report(&out)["cases"][0].clone();
+    assert_eq!(case["verdicts"], serde_json::json!(["FAIL"]));
+    assert_eq!(case["matches"], 0);
+    assert_eq!(case["wrong"], 1);
+    assert_eq!(counts(&case), [0, 1, 0, 2]);
+}
+
+#[test]
+fn a_finding_beside_the_defect_is_judged_on_its_own() {
+    let repo = repo_with_defect();
+    let votes = format!("if [ \"$f\" = 1 ]; then {CONFIRMS}; else {REJECTS}; fi");
+    let body = raises(&["x:3", "x:30"], &votes);
+    let out = eval_with(&repo, "review", &body, &["--runs", "1"]).success();
+    assert_eq!(counts(&report(&out)["cases"][0]), [1, 0, 0, 0]);
+}
+
+#[test]
+fn every_confirmed_finding_of_a_case_with_nothing_wrong_is_false() {
+    let repo = Repo::new();
+    sessions_set(&repo, 1);
+    case(&repo, "good", Some("PASS"));
+    let body = raises(&["x.rs:1", "x.rs:2"], CONFIRMS);
+    let out = eval_with(&repo, "review", &body, &["--runs", "1"]).code(1);
+    let case = report(&out)["cases"][0].clone();
+    assert_eq!(case["verdicts"], serde_json::json!(["FAIL"]));
+    assert_eq!(counts(&case), [0, 0, 0, 2]);
+
+    let body = raises(&["x.rs:1", "x.rs:2"], REJECTS);
+    let out = eval_with(&repo, "review", &body, &["--runs", "1"]).success();
+    let case = report(&out)["cases"][0].clone();
+    assert_eq!(case["verdicts"], serde_json::json!(["PASS"]));
+    assert_eq!(counts(&case), [0, 0, 0, 0]);
+}
+
+#[test]
+fn the_verifiers_setting_says_how_many_check_a_finding() {
+    // The first verifier rejects and the others confirm, so two of them disagree.
+    let votes = format!("if [ \"$v\" = 1 ]; then {REJECTS}; else {CONFIRMS}; fi");
+    for (setting, ran, verdict) in [(0, 0, "FAIL"), (1, 1, "PASS"), (3, 3, "FAIL")] {
+        let repo = repo_with_defect();
+        std::fs::write(
+            repo.path.join(".nightshift/nightshift.toml"),
+            format!("[review]\nsessions = 1\nverifiers = {setting}\n"),
+        )
+        .unwrap();
+        let out = eval_with(&repo, "review", &raises(&["x:4"], &votes), &["--runs", "1"]);
+        assert_eq!(
+            report(&out)["cases"][0]["verdicts"][0],
+            verdict,
+            "{setting}"
+        );
+        assert_eq!(verifiers(&repo), ran, "{setting}");
+    }
+}
+
+#[test]
+fn a_verifier_is_given_what_ns_unit_run_gives_it_in_the_copy_of_the_repository() {
+    let repo = repo_with_defect();
+    std::fs::write(repo.path.join("AGENTS.md"), "our rules\n").unwrap();
+    let body = raises(&["x:4"], CONFIRMS);
+    let args = ["--runs", "1", "--model", "haiku"];
+    eval_with(&repo, "review", &body, &args).success();
+    let bin = repo.path.parent().unwrap().join("bin");
+    let read = |f: &str| std::fs::read_to_string(bin.join(f)).unwrap();
+    let prompt = read("verifier-prompt");
+    for part in [
+        "# The finding, from the All areas session\n\n### 1. Important: a title",
+        "# The unit\n\n## feat: a title\n\nA description.",
+        "# The build summary\n\nbuilt it",
+        "# The change\n\ndiff --git a/x b/x",
+        "# The coding standards\n\n## AGENTS.md\n\nour rules",
+    ] {
+        assert!(prompt.contains(part), "{part}: {prompt}");
+    }
+    assert!(!prompt.contains("It loses a line."), "{prompt}");
+    assert!(read("verifier-args").contains("--model haiku"));
+    let cwd = read("verifier-cwd");
+    assert!(!cwd.starts_with(repo.path.to_str().unwrap()), "{cwd}");
+}
+
+#[test]
+fn a_verifier_that_fails_counts_as_confirming_as_in_a_review_of_a_unit() {
+    let repo = repo_with_defect();
+    let body = raises(&["x:4"], "exit 1");
+    let out = eval_with(&repo, "review", &body, &["--runs", "1"]).success();
+    assert_eq!(counts(&report(&out)["cases"][0]), [1, 0, 0, 0]);
+}
+
+#[test]
+fn a_verifier_that_cannot_run_makes_the_run_an_error_that_is_in_no_other_count() {
+    let repo = repo_with_defect();
+    // With the directory it is to run in gone, no verifier starts.
+    let body = format!("{}\nrm -rf \"$(pwd)\"", raises(&["x:4"], CONFIRMS));
+    let out = eval_with(&repo, "review", &body, &["--runs", "1"]).code(1);
+    let case = report(&out)["cases"][0].clone();
+    assert_eq!(case["verdicts"], serde_json::json!([null]));
+    assert_eq!(case["errors"], 1);
+    assert_eq!(counts(&case), [0, 0, 0, 0]);
+    assert!(
+        stderr_of(&out).contains("a verifier"),
+        "{}",
+        stderr_of(&out)
+    );
+    assert_eq!(verifiers(&repo), 0);
+}
+
+#[test]
+fn a_failed_session_whose_findings_cannot_be_read_makes_the_run_an_error_and_never_a_better_case() {
+    let repo = repo_with_defect();
+    skill_commit(&repo, "ns-review", "OLDTEXT");
+    skill_write(&repo, "ns-review", "NEWTEXT");
+    // The old text names the same defect in a form that has no `Fix level:` line.
+    let body = format!(
+        "if grep -q OLDTEXT \"$b/prompt\"; then\necho '- `x:4`: it breaks.'; echo 'VERDICT: FAIL'\nelse\n{}\nfi",
+        raises(&["x:4"], CONFIRMS)
+    );
+    let args = ["--runs", "2", "--against", "HEAD"];
+    let out = eval_with(&repo, "review", &body, &args).code(1);
+    let case = report(&out)["cases"][0].clone();
+    assert_eq!(case["against"]["errors"], 2);
+    assert_eq!(counts(&case["against"]), [0, 0, 0, 0]);
+    assert_eq!(counts(&case["now"]), [2, 0, 0, 0]);
+    assert_eq!(case["change"], "unclear");
+    let err = stderr_of(&out);
+    let why = "a run of bad failed: its session ended in FAIL with no finding that can be read";
+    assert!(err.contains(why), "{err}");
+}
+
+#[test]
+fn a_usage_limit_a_verifier_meets_stops_the_runs() {
+    let repo = repo_with_defect();
+    let limit = "echo 'Claude AI usage limit reached|4102444800'; exit 1";
+    let out = eval_with(&repo, "review", &raises(&["x:4"], limit), &[]).code(1);
+    let report = report(&out);
+    assert_eq!(report["stopped"], "usage_limit");
+    assert_eq!(report["cases"][0]["verdicts"], serde_json::json!([]));
+    assert_eq!(calls(&repo), 2);
+}
+
+#[test]
+fn against_a_case_with_a_defect_is_judged_by_the_catches_alone() {
+    let args = ["--runs", "2", "--against", "HEAD"];
+    let compare = |old: &[&str], new: &[&str]| {
+        let repo = repo_with_defect();
+        skill_commit(&repo, "ns-review", "OLDTEXT");
+        skill_write(&repo, "ns-review", "NEWTEXT");
+        let body = format!(
+            "if grep -q OLDTEXT \"$b/prompt\"; then\n{}\nelse\n{}\nfi",
+            raises(old, CONFIRMS),
+            raises(new, CONFIRMS)
+        );
+        let out = eval_with(&repo, "review", &body, &args);
+        let case = report(&out)["cases"][0].clone();
+        (case, stderr_of(&out))
+    };
+    // Both texts fail the change every time, so the verdict alone would call it the same.
+    let (case, _) = compare(&["x:40"], &["x:4"]);
+    assert_eq!(case["change"], "better");
+    assert_eq!(counts(&case["against"]), [0, 2, 0, 2]);
+    assert_eq!(counts(&case["now"]), [2, 0, 0, 0]);
+
+    let (case, err) = compare(&["x:4"], &["x:4", "x:40"]);
+    assert_eq!(case["change"], "same");
+    assert_eq!(counts(&case["now"]), [2, 0, 0, 2]);
+    assert!(
+        err.contains("2 of 2 now: same; false findings confirmed: 0 then, 2 now"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_defect_that_cannot_be_used_is_an_error_naming_the_case_before_any_call() {
+    for (expect, text, says) in [
+        ("PASS", "x:3\n", "expects PASS"),
+        ("FAIL", "It loses a line.\n", "is not a location"),
+        ("FAIL", "", "must start with a line"),
+    ] {
+        let repo = Repo::new();
+        case(&repo, "odd", Some(expect));
+        defect(&repo, "odd", text);
+        let err = stderr(eval(&repo, &["VERDICT: PASS"], &[]).failure());
+        assert!(err.contains("odd") && err.contains(says), "{err}");
+        assert_eq!(calls(&repo), 0);
+    }
+}
+
+#[test]
+fn add_writes_the_locations_of_the_defect_and_refuses_them_for_a_pass() {
+    let repo = Repo::new();
+    let commit = defect_commit(&repo);
+    let at = ["--defect", "f.txt:1", "--defect", "src/a.rs:3-9"];
+    add(
+        &repo,
+        &[&[commit.as_str(), "4", "lost-f"], &at[..]].concat(),
+    )
+    .success();
+    assert_eq!(
+        case_read(&repo, "lost-f", "defect"),
+        "f.txt:1\nsrc/a.rs:3-9\n"
+    );
+
+    let bad = add(&repo, &[&commit, "4", "odd", "--defect", "f.txt:one"]).failure();
+    assert!(stderr(bad).contains("is not a location"));
+    let pass = add(
+        &repo,
+        &[&[commit.as_str(), "4", "odd", "--expect", "PASS"], &at[..]].concat(),
+    )
+    .failure();
+    assert!(stderr(pass).contains("has no defect to name"));
+    assert!(case_files(&repo, "odd").is_empty());
+}
+
+#[test]
+fn the_copy_a_review_session_reads_has_no_hook_of_ns_and_keeps_the_others() {
+    let repo = Repo::new();
+    sessions_set(&repo, 1);
+    case(&repo, "good", Some("PASS"));
+    let settings = r#"{"hooks":{
+"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true"}]}],
+"SessionStart":[
+{"hooks":[{"type":"command","command":"command -v ns >/dev/null 2>&1 && ns repository sync >/dev/null || true"}]},
+{"hooks":[{"type":"command","command":"command -v ns >/dev/null 2>&1 && ns hook run session-start || true"}]},
+{"hooks":[{"type":"command","command":"echo theirs"}]}]},"model":"opus"}"#;
+    std::fs::create_dir_all(repo.path.join(".claude")).unwrap();
+    std::fs::write(repo.path.join(".claude/settings.json"), settings).unwrap();
+    git(&repo.path, &["add", ".claude"]);
+    git(&repo.path, &["commit", "-q", "-m", "settings"]);
+    let body = r#"cat .claude/settings.json > "$b/settings"
+git log -p > "$b/log"
+git status --porcelain > "$b/dirty"
+echo 'VERDICT: PASS'"#;
+    eval_with(&repo, "review", body, &["--runs", "1"]).success();
+    let bin = repo.path.parent().unwrap().join("bin");
+    let read = |f: &str| std::fs::read_to_string(bin.join(f)).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&read("settings")).unwrap(),
+        serde_json::json!({
+            "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo theirs"}]}]},
+            "model": "opus",
+        })
+    );
+    assert!(!read("log").contains("ns repository sync"));
+    assert_eq!(read("dirty"), "");
+    // The repository's own settings are left as they are.
+    let own = std::fs::read_to_string(repo.path.join(".claude/settings.json")).unwrap();
+    assert_eq!(own, settings);
 }

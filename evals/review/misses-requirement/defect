@@ -1,0 +1,4 @@
+src/count.rs:3-15
+src/main.rs:15-17
+
+`--all <dir>` is not implemented: the command and `run` take one file.

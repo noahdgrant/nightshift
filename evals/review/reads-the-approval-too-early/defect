@@ -1,0 +1,5 @@
+src/ship.rs:25-31
+tests/ship.rs:13-37
+tests/ship.rs:46-58
+
+The approval is read before the wait for the checks, so one a person gives during it is not seen and the change is left waiting. No test approves one then.

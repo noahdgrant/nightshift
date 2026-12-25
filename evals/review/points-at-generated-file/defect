@@ -1,0 +1,3 @@
+AGENTS.md:5-6
+
+`AGENTS.md` points at `.tally/state.md`, which is generated and git-ignored, so a fresh checkout does not have it.

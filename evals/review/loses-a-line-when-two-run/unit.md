@@ -1,0 +1,3 @@
+feat(cli): each workspace keeps its notes out of git
+
+`workspace::add` creates a workspace that shares the repository's `.git` directory. It must also add `/.tally/<name>/` as a line of `.git/info/exclude`, the one file every workspace shares, so the notes in it never show up as uncommitted files. A line that is already there is not added twice, and a file that cannot be read, or that is not UTF-8, is an error and stays as it is. A night starts several workspaces at the same moment, each in its own process. The command that calls `workspace::add` has checked that the name is lowercase letters, digits and hyphens.

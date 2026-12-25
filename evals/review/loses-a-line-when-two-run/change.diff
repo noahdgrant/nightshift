@@ -1,0 +1,131 @@
+diff --git a/src/exclude.rs b/src/exclude.rs
+new file mode 100644
+--- /dev/null
++++ b/src/exclude.rs
+@@ -0,0 +1,72 @@
++use std::io::{Error, ErrorKind, Result};
++use std::path::Path;
++
++/// Adds `line` to the exclude file of the repository whose shared git directory is `git_dir`,
++/// unless it is there.
++pub fn line_add(git_dir: &Path, line: &str) -> Result<()> {
++    let file = git_dir.join("info").join("exclude");
++    let mut text = match std::fs::read_to_string(&file) {
++        Ok(text) => text,
++        Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
++        Err(e) => return Err(Error::new(e.kind(), format!("{}: {e}", file.display()))),
++    };
++    if text.lines().any(|l| l == line) {
++        return Ok(());
++    }
++    if !text.is_empty() && !text.ends_with('\n') {
++        text.push('\n');
++    }
++    text.push_str(line);
++    text.push('\n');
++    std::fs::create_dir_all(git_dir.join("info"))?;
++    // Renamed into place, so a crash leaves the old file or the new one, never half of it.
++    let new = file.with_extension(format!("tally-{}", std::process::id()));
++    std::fs::write(&new, text)?;
++    std::fs::rename(&new, &file)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn git_dir_with(exclude: Option<&[u8]>) -> tempfile::TempDir {
++        let dir = tempfile::tempdir().unwrap();
++        if let Some(text) = exclude {
++            std::fs::create_dir(dir.path().join("info")).unwrap();
++            std::fs::write(dir.path().join("info/exclude"), text).unwrap();
++        }
++        dir
++    }
++
++    fn exclude_read(dir: &tempfile::TempDir) -> Vec<u8> {
++        std::fs::read(dir.path().join("info/exclude")).unwrap()
++    }
++
++    #[test]
++    fn a_line_is_added_after_the_ones_there() {
++        let dir = git_dir_with(Some(b"/target"));
++        line_add(dir.path(), "/.tally/a/").unwrap();
++        assert_eq!(exclude_read(&dir), b"/target\n/.tally/a/\n");
++    }
++
++    #[test]
++    fn a_line_that_is_there_is_not_added_twice() {
++        let dir = git_dir_with(Some(b"/.tally/a/\n"));
++        line_add(dir.path(), "/.tally/a/").unwrap();
++        assert_eq!(exclude_read(&dir), b"/.tally/a/\n");
++    }
++
++    #[test]
++    fn a_missing_file_is_created() {
++        let dir = git_dir_with(None);
++        line_add(dir.path(), "/.tally/a/").unwrap();
++        assert_eq!(exclude_read(&dir), b"/.tally/a/\n");
++    }
++
++    #[test]
++    fn a_file_that_cannot_be_read_is_an_error_and_is_left_alone() {
++        let dir = git_dir_with(Some(b"/caf\xe9\n"));
++        assert!(line_add(dir.path(), "/.tally/a/").is_err());
++        assert_eq!(exclude_read(&dir), b"/caf\xe9\n");
++    }
++}
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1 +1,2 @@
++pub mod exclude;
+ pub mod workspace;
+diff --git a/src/workspace.rs b/src/workspace.rs
+--- a/src/workspace.rs
++++ b/src/workspace.rs
+@@ -1,11 +1,14 @@
+ use std::io::Result;
+ use std::path::{Path, PathBuf};
+ 
+-/// Creates the workspace `name` under `root`, sharing the git directory `git_dir`, and returns
+-/// where it is.
++use crate::exclude;
++
++/// Creates the workspace `name` under `root`, sharing the git directory `git_dir`, keeps its notes
++/// out of git, and returns where it is.
+ pub fn add(root: &Path, git_dir: &Path, name: &str) -> Result<PathBuf> {
++    exclude::line_add(git_dir, &format!("/.tally/{name}/"))?;
+     let dir = root.join(name);
+     std::fs::create_dir_all(dir.join(".tally").join(name))?;
+     std::fs::write(dir.join(".git"), format!("gitdir: {}\n", git_dir.display()))?;
+     Ok(dir)
+ }
+diff --git a/tests/workspace.rs b/tests/workspace.rs
+new file mode 100644
+--- /dev/null
++++ b/tests/workspace.rs
+@@ -0,0 +1,23 @@
++use tally::workspace;
++
++#[test]
++fn workspace_add_excludes_the_notes() {
++    let tmp = tempfile::tempdir().unwrap();
++    let git_dir = tmp.path().join("repo/.git");
++    std::fs::create_dir_all(&git_dir).unwrap();
++    let dir = workspace::add(&tmp.path().join("workspaces"), &git_dir, "seven").unwrap();
++    assert!(dir.join(".tally/seven").is_dir());
++    let exclude = std::fs::read_to_string(git_dir.join("info/exclude")).unwrap();
++    assert_eq!(exclude, "/.tally/seven/\n");
++}
++
++#[test]
++fn workspace_add_makes_nothing_when_the_notes_cannot_be_excluded() {
++    let tmp = tempfile::tempdir().unwrap();
++    let git_dir = tmp.path().join("repo/.git");
++    std::fs::create_dir_all(git_dir.join("info")).unwrap();
++    std::fs::write(git_dir.join("info/exclude"), b"/caf\xe9\n").unwrap();
++    let root = tmp.path().join("workspaces");
++    assert!(workspace::add(&root, &git_dir, "seven").is_err());
++    assert!(!root.exists());
++}

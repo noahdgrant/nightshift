@@ -1,0 +1,175 @@
+diff --git a/src/areas.rs b/src/areas.rs
+--- a/src/areas.rs
++++ b/src/areas.rs
+@@ -1,11 +1,79 @@
+ /// A unit that has started, and the areas it holds until it merges.
+ pub struct Held {
+     pub unit: u64,
+     pub areas: Vec<String>,
+ }
+ 
+ /// A unit that is ready to start.
+ pub struct Ready {
+     pub unit: u64,
+     pub areas: Vec<String>,
+ }
++
++/// Whether two units that share an area may run at once.
++pub enum Sharing {
++    OneUnitPerArea,
++    Allowed,
++}
++
++/// The units that have started, and whether a ready one may share an area with them.
++pub struct Started {
++    pub units: Vec<Held>,
++    pub sharing: Sharing,
++}
++
++impl Started {
++    /// The units that `ready` waits for: those that hold one of its areas, and none when units may
++    /// share an area. Every command asks here, so none looks at `sharing` itself.
++    pub fn blockers_of(&self, ready: &Ready) -> Vec<u64> {
++        match self.sharing {
++            Sharing::Allowed => Vec::new(),
++            Sharing::OneUnitPerArea => self
++                .units
++                .iter()
++                .filter(|h| h.areas.iter().any(|area| ready.areas.contains(area)))
++                .map(|h| h.unit)
++                .collect(),
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn areas(names: &[&str]) -> Vec<String> {
++        names.iter().map(|name| name.to_string()).collect()
++    }
++
++    /// What unit 7 waits for: it shares its last area with unit 4, two others with unit 6, and none
++    /// with unit 5.
++    fn blockers(sharing: Sharing) -> Vec<u64> {
++        let held = |unit, names| Held {
++            unit,
++            areas: areas(names),
++        };
++        let started = Started {
++            units: vec![
++                held(4, &["cli", "forge"]),
++                held(5, &["cli-docs", "web"]),
++                held(6, &["forge", "web-app", "api"]),
++            ],
++            sharing,
++        };
++        started.blockers_of(&Ready {
++            unit: 7,
++            areas: areas(&["web-app", "api", "cli"]),
++        })
++    }
++
++    #[test]
++    fn a_unit_waits_for_each_unit_that_holds_one_of_its_areas() {
++        assert_eq!(blockers(Sharing::OneUnitPerArea), [4, 6]);
++    }
++
++    #[test]
++    fn a_unit_waits_for_none_when_units_may_share_an_area() {
++        assert!(blockers(Sharing::Allowed).is_empty());
++    }
++}
+diff --git a/src/status.rs b/src/status.rs
+--- a/src/status.rs
++++ b/src/status.rs
+@@ -1,11 +1,31 @@
+-use crate::areas::Ready;
++use crate::areas::{Ready, Started};
+ 
+ /// What `tally list` prints of `ready`, one line for each unit.
+-pub fn list(ready: &[Ready]) -> String {
+-    ready.iter().map(|r| format!("{}\n", r.unit)).collect()
++pub fn list(ready: &[Ready], started: &Started) -> String {
++    ready
++        .iter()
++        .map(|r| match waits_line(r, started) {
++            Some(line) => format!("{} ({line})\n", r.unit),
++            None => format!("{}\n", r.unit),
++        })
++        .collect()
+ }
+ 
+ /// What `tally show` prints of one unit.
+-pub fn show(ready: &Ready) -> String {
+-    format!("unit: {}\nareas: {}\n", ready.unit, ready.areas.join(", "))
++pub fn show(ready: &Ready, started: &Started) -> String {
++    let mut text = format!("unit: {}\nareas: {}\n", ready.unit, ready.areas.join(", "));
++    if let Some(line) = waits_line(ready, started) {
++        text.push_str(&format!("{line}\n"));
++    }
++    text
++}
++
++/// `waits for: 4, 6`, or `None` when `ready` waits for no unit.
++fn waits_line(ready: &Ready, started: &Started) -> Option<String> {
++    let units: Vec<String> = started
++        .blockers_of(ready)
++        .iter()
++        .map(u64::to_string)
++        .collect();
++    (!units.is_empty()).then(|| format!("waits for: {}", units.join(", ")))
+ }
+diff --git a/tests/status.rs b/tests/status.rs
+new file mode 100644
+--- /dev/null
++++ b/tests/status.rs
+@@ -0,0 +1,47 @@
++use tally::areas::{Held, Ready, Sharing, Started};
++use tally::status;
++
++/// Units 4 and 6 have started and hold `cli`.
++fn started(sharing: Sharing) -> Started {
++    let held = |unit| Held {
++        unit,
++        areas: vec!["cli".to_string()],
++    };
++    Started {
++        units: vec![held(4), held(6)],
++        sharing,
++    }
++}
++
++fn ready(unit: u64, areas: &[&str]) -> Ready {
++    Ready {
++        unit,
++        areas: areas.iter().map(|area| area.to_string()).collect(),
++    }
++}
++
++#[test]
++fn list_names_the_units_a_ready_one_waits_for() {
++    let ready = [ready(7, &["cli"]), ready(8, &["docs"])];
++    let text = status::list(&ready, &started(Sharing::OneUnitPerArea));
++    assert_eq!(text, "7 (waits for: 4, 6)\n8\n");
++}
++
++#[test]
++fn list_names_none_when_units_may_share_an_area() {
++    let text = status::list(&[ready(7, &["cli"])], &started(Sharing::Allowed));
++    assert_eq!(text, "7\n");
++}
++
++#[test]
++fn show_names_the_units_a_ready_one_waits_for() {
++    let ready = ready(7, &["web", "cli"]);
++    let text = status::show(&ready, &started(Sharing::OneUnitPerArea));
++    assert_eq!(text, "unit: 7\nareas: web, cli\nwaits for: 4, 6\n");
++}
++
++#[test]
++fn show_says_nothing_of_waiting_for_a_unit_that_waits_for_none() {
++    let text = status::show(&ready(8, &["docs"]), &started(Sharing::OneUnitPerArea));
++    assert_eq!(text, "unit: 8\nareas: docs\n");
++}
