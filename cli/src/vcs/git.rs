@@ -84,13 +84,26 @@ impl Vcs for Git {
         Ok(PathBuf::from(run(from, &["rev-parse", "--show-toplevel"])?))
     }
 
-    fn remote_exists(&self, path: &Path) -> Result<bool> {
+    fn remote_addresses_list(&self, path: &Path) -> Result<Vec<String>> {
         // `git remote` also lists a name that only the user's own settings mention, such as one with
         // `remote.origin.prune`; a remote that exists has an address.
-        Ok(succeeds(
-            path,
-            &["config", "--get-regexp", r"^remote\..*\.url$"],
-        ))
+        let named = [
+            "config",
+            "--name-only",
+            "--get-regexp",
+            r"^remote\..*\.url$",
+        ];
+        if !succeeds(path, &named) {
+            return Ok(Vec::new());
+        }
+        let keys = run(path, &named)?;
+        let names = keys
+            .lines()
+            .filter_map(|key| key.strip_prefix("remote.")?.strip_suffix(".url"));
+        // As git would use it, after the user's `url.<base>.insteadOf`.
+        names
+            .map(|name| run(path, &["remote", "get-url", name]))
+            .collect()
     }
 
     fn workspace_create(
@@ -287,6 +300,24 @@ impl Vcs for Git {
             subject,
             body,
         })
+    }
+
+    fn workspace_commit_reword(&self, path: &Path, message: &str) -> Result<()> {
+        // The hooks passed what the commit holds when it was made, and may take minutes.
+        let args = [
+            "commit",
+            "-q",
+            "--amend",
+            "--only",
+            "--no-verify",
+            "--allow-empty",
+        ];
+        // A line that starts with `#` is text here, whatever the user's own settings say.
+        run(
+            path,
+            &[&args[..], &["--cleanup=whitespace", "-m", message]].concat(),
+        )?;
+        Ok(())
     }
 
     fn workspace_commits_count(&self, path: &Path, base: &str) -> Result<usize> {

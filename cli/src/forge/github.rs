@@ -1,16 +1,17 @@
 use std::ffi::OsString;
-use std::path::Path;
-use std::process::Command;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use serde_json::Value;
+use serde_json::{json, Value};
+use yaml_rust2::{Yaml, YamlLoader};
 
 use super::{
-    BranchProtection, BranchRules, ChangeRequest, ChangeRequestAction, ChangeRequestName,
-    ChangeRequestVerb, ChangeState, Checks, Comment, Forge, HeadAndLabels, Label, Merge, Rerun,
-    Unit,
+    ChangeRequest, ChangeRequestAction, ChangeRequestName, ChangeRequestVerb, ChangeState, Checks,
+    ChecksRequired, Comment, Forge, HeadAndLabels, Label, Merge, NotSetUp, Rerun, Unit,
 };
 use crate::containment::Guarded;
 use crate::{config, retry};
@@ -37,6 +38,82 @@ const TRANSIENT: [&str; 11] = [
     "tls handshake",
     "unexpected eof",
 ];
+
+/// How `gh` exits when it has no login for the host.
+const NO_LOGIN: i32 = 4;
+
+/// The name of the ruleset made for a branch that has no rule about checks.
+const RULESET: &str = "Required checks";
+
+/// The error of a `gh` that did not start.
+fn not_run(e: std::io::Error) -> anyhow::Error {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        return NotSetUp("gh, which ns reaches GitHub with, is not installed; install it from https://cli.github.com and run `gh auth login`".into()).into();
+    }
+    anyhow::Error::new(e).context("cannot run gh")
+}
+
+/// The hosts, besides GitHub's own, that `gh` takes for an Enterprise server: the one `GH_HOST`
+/// names, and those it has a login for.
+fn hosts_known() -> Vec<String> {
+    let dir = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let config = dir("GH_CONFIG_DIR")
+        .or_else(|| Some(dir("XDG_CONFIG_HOME")?.join("gh")))
+        .or_else(|| Some(dir("HOME")?.join(".config/gh")));
+    let text = config.and_then(|dir| std::fs::read_to_string(dir.join("hosts.yml")).ok());
+    let mut hosts = hosts_read(&text.unwrap_or_default());
+    hosts.extend(std::env::var("GH_HOST").ok());
+    hosts
+}
+
+/// The hosts named in `text`, the file in which `gh` keeps its logins.
+fn hosts_read(text: &str) -> Vec<String> {
+    let documents = YamlLoader::load_from_str(text).unwrap_or_default();
+    let hosts = documents.first().and_then(Yaml::as_hash).into_iter();
+    hosts
+        .flat_map(|hosts| hosts.keys().filter_map(Yaml::as_str))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The host that `ssh` connects to for `alias`, which the user's settings of `ssh` may name.
+fn ssh_host(alias: &str) -> Option<String> {
+    let out = Command::new("ssh")
+        .args(["-G", "--", alias])
+        .output()
+        .ok()?;
+    let settings = String::from_utf8_lossy(&out.stdout).into_owned();
+    let host = settings.lines().find_map(|l| l.strip_prefix("hostname "));
+    host.map(str::to_string)
+}
+
+/// Whether the host of the remote `address` is GitHub's or one of `hosts`. `ssh` gives the host an
+/// alias stands for; it is asked only about an address that goes by SSH and is not known otherwise.
+fn address_served(address: &str, hosts: &[String], ssh: &dyn Fn(&str) -> Option<String>) -> bool {
+    let (by_ssh, authority) = match address.split_once("://") {
+        Some((scheme, rest)) => {
+            let authority = rest.split('/').next().unwrap_or_default();
+            (scheme.contains("ssh"), authority)
+        }
+        // `user@host:path`. With a slash before the colon it is a path.
+        None => match address.split_once(':') {
+            Some((host, _)) if !host.contains('/') => (true, host),
+            Some(_) | None => return false,
+        },
+    };
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let host = host.split(':').next().unwrap_or_default().to_lowercase();
+    let known = |host: &str| {
+        host == "github.com"
+            || host.ends_with(".github.com")
+            || host.ends_with(".ghe.com")
+            || hosts.iter().any(|h| h.eq_ignore_ascii_case(host))
+    };
+    if host.is_empty() {
+        return false;
+    }
+    known(&host) || (by_ssh && ssh(&host).is_some_and(|host| known(&host.to_lowercase())))
+}
 
 pub struct GitHub {
     program: OsString,
@@ -72,8 +149,13 @@ impl GitHub {
             };
             let out = Command::new(&self.program)
                 .args(["auth", "token", "--user", &account])
-                .output()
-                .map_err(|e| format!("cannot run gh: {e}"))?;
+                .output();
+            let out = match out {
+                Ok(out) => out,
+                // The call the token is for says that `gh` is not installed.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(format!("cannot run gh: {e}")),
+            };
             if !out.status.success() {
                 return Err(format!(
                     "gh has no login for the account {account} named in the config: {}. A GH_TOKEN already set is used instead.",
@@ -152,18 +234,45 @@ impl GitHub {
 
     /// Runs `gh args` in `repo` once and returns its stdout.
     fn gh_once(&self, repo: &Path, args: &[&str]) -> Result<String> {
+        let mut cmd = self.command(repo, args)?;
+        self.output(args, cmd.output())
+    }
+
+    /// Calls the forge's API at `endpoint` once with `body`, by `method`.
+    fn api_send(&self, repo: &Path, method: &str, endpoint: &str, body: &Value) -> Result<String> {
+        let args = ["api", "--method", method, endpoint, "--input", "-"];
+        let mut child = self
+            .command(repo, &args)?
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(not_run)?;
+        let mut stdin = child.stdin.take().context("gh has no stdin")?;
+        // A `gh` that ends without reading it says why, and that is the error to report.
+        let _ = stdin.write_all(body.to_string().as_bytes());
+        drop(stdin);
+        self.output(&args, child.wait_with_output())
+    }
+
+    fn command(&self, repo: &Path, args: &[&str]) -> Result<Command> {
         let mut cmd = Command::new(&self.program);
         cmd.args(args).current_dir(repo);
         if let Some(token) = self.token()? {
             cmd.env("GH_TOKEN", token);
         }
-        let out = cmd.output().context("cannot run gh")?;
+        Ok(cmd)
+    }
+
+    fn output(&self, args: &[&str], ran: std::io::Result<Output>) -> Result<String> {
+        let out = ran.map_err(not_run)?;
         if !out.status.success() {
-            bail!(
-                "gh {} failed: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
+            let said = String::from_utf8_lossy(&out.stderr);
+            let said = format!("gh {} failed: {}", args.join(" "), said.trim());
+            if out.status.code() == Some(NO_LOGIN) {
+                return Err(NotSetUp(said).into());
+            }
+            bail!(said);
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
@@ -208,63 +317,116 @@ impl Forge for GitHub {
         Ok(login.to_string())
     }
 
-    /// Reads the classic branch protection of the default branch. A branch protected only by
-    /// rulesets reads as unprotected.
-    fn branch_protection_get(&self, repo: &Path) -> Result<BranchProtection> {
+    fn remote_served(&self, address: &str) -> bool {
+        address_served(address, &hosts_known(), &ssh_host)
+    }
+
+    fn merge_queue_exists(&self, repo: &Path, branch: &str) -> Result<bool> {
+        let args = [
+            "api",
+            "graphql",
+            "-F",
+            "owner={owner}",
+            "-F",
+            "name={repo}",
+            "-f",
+            &format!("branch={branch}"),
+            "-f",
+            "query=query($owner:String!,$name:String!,$branch:String!){repository(owner:$owner,name:$name){mergeQueue(branch:$branch){id}}}",
+        ];
+        let json = self.gh(repo, &args)?;
+        let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
+        let repository = v["data"]["repository"].as_object();
+        let queue = repository
+            .and_then(|r| r.get("mergeQueue"))
+            .context("the forge did not say whether there is a merge queue")?;
+        Ok(!queue.is_null())
+    }
+
+    fn default_branch_get(&self, repo: &Path) -> Result<String> {
         let json = self.gh(repo, &["api", "repos/{owner}/{repo}"])?;
         let info: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
         let branch = info["default_branch"]
             .as_str()
-            .context("the forge did not name the default branch")?
-            .to_string();
-        let endpoint = format!("repos/{{owner}}/{{repo}}/branches/{branch}/protection");
-        let (protected, required_checks) = match self.gh(repo, &["api", &endpoint]) {
-            Ok(json) => {
-                let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-                let checks = &v["required_status_checks"];
-                let names = checks.is_object().then(|| {
-                    checks["contexts"]
-                        .as_array()
-                        .map(|names| names.iter().map(text).collect())
-                        .unwrap_or_default()
-                });
-                (true, names)
-            }
-            // `gh` exposes an unprotected branch only as this message of the 404.
-            Err(e) if format!("{e:#}").contains("Branch not protected") => (false, None),
-            Err(e) => return Err(e),
-        };
-        Ok(BranchProtection {
-            branch,
-            protected,
-            required_checks,
-        })
+            .context("the forge did not name the default branch")?;
+        Ok(branch.to_string())
     }
 
-    /// Reads the active rulesets that apply to `branch`, as the forge merges them.
-    fn branch_rules_get(&self, repo: &Path, branch: &str) -> Result<BranchRules> {
-        let endpoint = format!("repos/{{owner}}/{{repo}}/rules/branches/{branch}");
-        let json = self.gh(repo, &["api", &endpoint])?;
-        let rules: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        let rules = rules
-            .as_array()
-            .context("gh printed something that is not a list of rules")?;
-        let required_checks = rules
+    /// Looks in the active rulesets first: anyone who can read the repository can read those, but
+    /// only an administrator can read the classic protection.
+    fn branch_checks_missing(
+        &self,
+        repo: &Path,
+        branch: &str,
+        wanted: &[&str],
+    ) -> Result<Vec<String>> {
+        let rules = self.branch_rules_list(repo, branch)?;
+        let required: Vec<String> = rules.iter().flat_map(contexts).collect();
+        let lacks = |have: &[String], name: &str| !have.iter().any(|h| h == name);
+        let mut missing: Vec<String> = wanted
             .iter()
-            .filter(|r| r["type"] == "required_status_checks")
-            .flat_map(|r| {
-                r["parameters"]["required_status_checks"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-            })
-            .map(|c| text(&c["context"]))
+            .filter(|name| lacks(&required, name))
+            .map(|name| name.to_string())
             .collect();
-        Ok(BranchRules {
-            applies: !rules.is_empty(),
-            required_checks,
-            setting: "the ruleset in the repository settings (Settings, Rules, Rulesets)".into(),
-        })
+        if !missing.is_empty() {
+            if let Protection::Requires(names) = self.protection_get(repo, branch)? {
+                missing.retain(|name| lacks(&names, name));
+            }
+        }
+        Ok(missing)
+    }
+
+    /// Adds to the rule about checks the branch has: to a ruleset, whose update replaces its list of
+    /// rules, by sending back all that was read, or to the classic protection, by the call that only
+    /// adds. With neither it makes a ruleset of its own, which leaves any other rule as it is.
+    fn branch_checks_require(
+        &self,
+        repo: &Path,
+        branch: &str,
+        checks: &[&str],
+    ) -> Result<ChecksRequired> {
+        let rules = self.branch_rules_list(repo, branch)?;
+        let mut left = None;
+        for rule in rules.iter().filter(|r| r["type"] == CHECKS_RULE) {
+            match self.ruleset_find(repo, rule, branch, &rules)? {
+                Ok((endpoint, ruleset)) => {
+                    let required = self.checks_bound(repo, checks)?;
+                    let body = ruleset_with(&ruleset, required);
+                    self.api_send(repo, "PUT", &endpoint, &body)?;
+                    let rule = format!("the ruleset {}", ruleset["name"]);
+                    return Ok(ChecksRequired::Added { rule });
+                }
+                Err(why) => left = left.or(Some(why)),
+            }
+        }
+        if let Some(why) = left {
+            return Ok(ChecksRequired::ByHand { why });
+        }
+        match self.protection_get(repo, branch)? {
+            Protection::Requires(_) => {
+                let endpoint = format!("repos/{{owner}}/{{repo}}/branches/{branch}/protection/required_status_checks/contexts");
+                // By name alone: the call that also binds a check to an app replaces the whole list.
+                self.api_send(repo, "POST", &endpoint, &json!({ "contexts": checks }))?;
+                let rule = format!("the protection of {branch}");
+                Ok(ChecksRequired::Added { rule })
+            }
+            Protection::None | Protection::RequiresNothing => {
+                let required = self.checks_bound(repo, checks)?;
+                let ruleset = json!({
+                    "name": RULESET,
+                    "target": "branch",
+                    "enforcement": "active",
+                    "conditions": { "ref_name": { "include": [DEFAULT_BRANCH], "exclude": [] } },
+                    "rules": [{ "type": CHECKS_RULE, "parameters": {
+                        "strict_required_status_checks_policy": false,
+                        "required_status_checks": required,
+                    }}],
+                });
+                self.api_send(repo, "POST", "repos/{owner}/{repo}/rulesets", &ruleset)?;
+                let rule = format!("the ruleset \"{RULESET}\"");
+                Ok(ChecksRequired::Created { rule })
+            }
+        }
     }
 
     fn labels_list(&self, repo: &Path) -> Result<Vec<Label>> {
@@ -784,6 +946,189 @@ impl Forge for GitHub {
     }
 }
 
+/// The type of the rule of a ruleset that requires checks.
+const CHECKS_RULE: &str = "required_status_checks";
+/// How a ruleset names the default branch.
+const DEFAULT_BRANCH: &str = "~DEFAULT_BRANCH";
+
+/// The classic protection of a branch.
+enum Protection {
+    None,
+    /// It has one, with status checks turned off.
+    RequiresNothing,
+    /// It requires the checks of these names.
+    Requires(Vec<String>),
+}
+
+impl GitHub {
+    fn protection_get(&self, repo: &Path, branch: &str) -> Result<Protection> {
+        let endpoint = format!("repos/{{owner}}/{{repo}}/branches/{branch}/protection");
+        let json = match self.gh(repo, &["api", &endpoint]) {
+            Ok(json) => json,
+            // `gh` exposes an unprotected branch only as this message of the 404.
+            Err(e) if format!("{e:#}").contains("Branch not protected") => {
+                return Ok(Protection::None)
+            }
+            Err(e) => return Err(e),
+        };
+        let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
+        let checks = &v["required_status_checks"];
+        if !checks.is_object() {
+            return Ok(Protection::RequiresNothing);
+        }
+        let names = checks["contexts"].as_array().into_iter().flatten();
+        Ok(Protection::Requires(names.map(text).collect()))
+    }
+
+    /// `checks` as a ruleset lists them, each accepted only from GitHub Actions, which runs the
+    /// workflows: a status of the same name that anything else reports does not count. The id of
+    /// Actions is asked for, since an Enterprise server has one of its own.
+    fn checks_bound(&self, repo: &Path, checks: &[&str]) -> Result<Vec<Value>> {
+        let json = self.gh(repo, &["api", "apps/github-actions"])?;
+        let app: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
+        let id = app["id"]
+            .as_u64()
+            .context("the forge did not give the id of GitHub Actions")?;
+        Ok(checks
+            .iter()
+            .map(|name| json!({ "context": name, "integration_id": id }))
+            .collect())
+    }
+
+    /// The active rules of every ruleset that applies to `branch`.
+    fn branch_rules_list(&self, repo: &Path, branch: &str) -> Result<Vec<Value>> {
+        let endpoint = format!("repos/{{owner}}/{{repo}}/rules/branches/{branch}?per_page=100");
+        let json = self.gh(repo, &["api", "--paginate", "--slurp", &endpoint])?;
+        let pages: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
+        let pages = pages
+            .as_array()
+            .filter(|pages| pages.iter().all(Value::is_array))
+            .context("gh printed something that is not a list of pages of rules")?;
+        Ok(pages
+            .iter()
+            .flat_map(|page| page.as_array().into_iter().flatten())
+            .cloned()
+            .collect())
+    }
+
+    /// The ruleset that holds `rule`, one of the `rules` of `branch`, and its endpoint, or why `ns`
+    /// must not change it.
+    fn ruleset_find(
+        &self,
+        repo: &Path,
+        rule: &Value,
+        branch: &str,
+        rules: &[Value],
+    ) -> Result<std::result::Result<(String, Value), String>> {
+        if rule["ruleset_source_type"] != "Repository" {
+            return Ok(Err(format!(
+                "the ruleset that requires checks belongs to {}, not to this repository",
+                rule["ruleset_source"]
+            )));
+        }
+        let id = rule["ruleset_id"]
+            .as_u64()
+            .context("the forge did not say which ruleset a rule is of")?;
+        let endpoint = format!("repos/{{owner}}/{{repo}}/rulesets/{id}");
+        let json = self.gh(repo, &["api", &endpoint])?;
+        let ruleset: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
+        let of_it: Vec<&Value> = rules
+            .iter()
+            .filter(|r| r["ruleset_id"] == rule["ruleset_id"])
+            .collect();
+        Ok(match ruleset_problem(&ruleset, branch, &of_it) {
+            Some(why) => Err(format!("the ruleset {} {why}", ruleset["name"])),
+            None => Ok((endpoint, ruleset)),
+        })
+    }
+}
+
+/// The settings of a ruleset that an update sends, all of them as they were read.
+const RULESET_SETTINGS: [&str; 6] = [
+    "name",
+    "target",
+    "enforcement",
+    "bypass_actors",
+    "conditions",
+    "rules",
+];
+/// What else the forge says of a ruleset, none of it a setting.
+const RULESET_FACTS: [&str; 8] = [
+    "id",
+    "node_id",
+    "_links",
+    "source",
+    "source_type",
+    "created_at",
+    "updated_at",
+    "current_user_can_bypass",
+];
+
+/// Why `ns` must not update `ruleset`, as the end of a sentence about it: a setting is missing from
+/// what was read or unknown, so an update might drop it, or it is about more than `branch`.
+/// `rules` are those the forge lists of it for the branch.
+fn ruleset_problem(ruleset: &Value, branch: &str, rules: &[&Value]) -> Option<String> {
+    let Some(settings) = ruleset.as_object() else {
+        return Some("was not read as one".into());
+    };
+    let missing = RULESET_SETTINGS
+        .iter()
+        .find(|k| !settings.contains_key(**k));
+    if let Some(key) = missing {
+        // The forge leaves out who may bypass a ruleset for a login that may not change it.
+        return Some(format!("was read without its `{key}`"));
+    }
+    let known = |key: &str| RULESET_SETTINGS.contains(&key) || RULESET_FACTS.contains(&key);
+    if let Some(key) = settings.keys().find(|k| !known(k)) {
+        return Some(format!("has a setting ns does not know, `{key}`"));
+    }
+    let have = ruleset["rules"].as_array().map_or(&[][..], |r| r);
+    if rules
+        .iter()
+        .any(|r| !have.iter().any(|h| h["type"] == r["type"]))
+    {
+        return Some("was read without all of its rules".into());
+    }
+    let checks: Vec<&Value> = have.iter().filter(|r| r["type"] == CHECKS_RULE).collect();
+    if checks.len() != 1 || !checks[0]["parameters"][CHECKS_RULE].is_array() {
+        return Some("does not hold one list of required checks".into());
+    }
+    let ours = [DEFAULT_BRANCH.to_string(), format!("refs/heads/{branch}")];
+    let include = ruleset["conditions"]["ref_name"]["include"].as_array();
+    let only_ours =
+        include.is_some_and(|names| names.iter().all(|n| ours.iter().any(|o| n == o.as_str())));
+    (!only_ours).then(|| format!("is about other branches than {branch} too"))
+}
+
+/// What to send to have `ruleset` require `checks` as well: every setting as it was read.
+fn ruleset_with(ruleset: &Value, checks: Vec<Value>) -> Value {
+    let mut body: serde_json::Map<String, Value> = RULESET_SETTINGS
+        .iter()
+        .map(|key| (key.to_string(), ruleset[*key].clone()))
+        .collect();
+    let rule = body["rules"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .find(|r| r["type"] == CHECKS_RULE);
+    if let Some(list) = rule.and_then(|r| r["parameters"][CHECKS_RULE].as_array_mut()) {
+        list.extend(checks);
+    }
+    Value::Object(body)
+}
+
+/// The names of the checks `rule` requires; none for a rule about something else.
+fn contexts(rule: &Value) -> Vec<String> {
+    if rule["type"] != CHECKS_RULE {
+        return Vec::new();
+    }
+    let list = rule["parameters"][CHECKS_RULE]
+        .as_array()
+        .into_iter()
+        .flatten();
+    list.map(|c| text(&c["context"])).collect()
+}
+
 impl GitHub {
     /// The checks on change request `number` as `gh pr checks` prints them.
     fn checks_read(&self, repo: &Path, number: u64) -> Result<Reported> {
@@ -1105,86 +1450,319 @@ mod tests {
         );
     }
 
+    /// A `gh` that keeps what it is sent, by method, in `sent-<method>`, and answers a read of the
+    /// ruleset 7, the rules of `main`, its classic protection and the repository with the files
+    /// `ruleset`, `rules`, `protection` and `repository`, each an error when there is none.
+    fn rules_fake(dir: &Path, files: &[(&str, Value)]) -> GitHub {
+        for (name, json) in files {
+            std::fs::write(dir.join(name), json.to_string()).unwrap();
+        }
+        let path = dir.join("gh");
+        let script = r#"#!/bin/sh
+if [ "$2" = --method ]; then echo "$4" > "DIR/sent-$3-to"; cat > "DIR/sent-$3"; exit 0; fi
+case "$2" in
+  */rulesets/7) cat DIR/ruleset;;
+  --paginate) echo "[$(cat DIR/rules)]";;
+  apps/github-actions) echo '{"id":99}';;
+  */branches/main/protection) cat DIR/protection 2>/dev/null || { echo "gh: Branch not protected (HTTP 404)" >&2; exit 1; };;
+  *) cat DIR/repository;;
+esac
+"#;
+        let script = script.replace("DIR", &dir.to_string_lossy());
+        crate::testutil::program_write(&path, script);
+        GitHub::with_program(path)
+    }
+
+    fn sent(dir: &Path, method: &str) -> Option<(String, Value)> {
+        let to = std::fs::read_to_string(dir.join(format!("sent-{method}-to"))).ok()?;
+        let body = std::fs::read_to_string(dir.join(format!("sent-{method}"))).unwrap();
+        Some((to.trim().into(), serde_json::from_str(&body).unwrap()))
+    }
+
+    fn sent_nothing(dir: &Path) -> bool {
+        sent(dir, "PUT").is_none() && sent(dir, "POST").is_none()
+    }
+
+    /// A ruleset with settings of every kind, as the forge gives it to a login that may change it.
+    fn ruleset() -> Value {
+        json!({
+            "id": 7, "name": "main", "target": "branch", "source_type": "Repository",
+            "source": "o/r", "enforcement": "active", "node_id": "x", "_links": {},
+            "created_at": "a", "updated_at": "b", "current_user_can_bypass": "never",
+            "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": ["refs/heads/old"] } },
+            "bypass_actors": [{ "actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always" }],
+            "rules": [
+                { "type": "deletion" },
+                { "type": "pull_request", "parameters": { "required_approving_review_count": 2, "new_setting": true } },
+                { "type": "required_status_checks", "parameters": {
+                    "strict_required_status_checks_policy": true,
+                    "do_not_enforce_on_create": true,
+                    "required_status_checks": [{ "context": "build", "integration_id": 15368 }]
+                }}
+            ]
+        })
+    }
+
+    /// The rules of `ruleset` as the forge lists them for a branch.
+    fn rules_of(ruleset: &Value) -> Value {
+        let mut rules = ruleset["rules"].clone();
+        for rule in rules.as_array_mut().unwrap() {
+            rule["ruleset_id"] = json!(7);
+            rule["ruleset_source_type"] = ruleset["source_type"].clone();
+            rule["ruleset_source"] = ruleset["source"].clone();
+        }
+        rules
+    }
+
     #[test]
-    fn a_protected_default_branch_lists_its_required_checks() {
+    fn a_check_is_missing_when_neither_a_ruleset_nor_the_protection_requires_it() {
+        let rules = rules_of(&ruleset());
+        let classic = json!({ "required_status_checks": { "contexts": ["lint"] } });
+        for (rules, protection, missing) in [
+            (&rules, Some(&classic), &["test"][..]),
+            (&rules, None, &["lint", "test"]),
+            (&rules, Some(&json!({})), &["lint", "test"]),
+            (&json!([]), Some(&classic), &["build", "test"]),
+            (&json!([]), None, &["build", "lint", "test"]),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut files = vec![("rules", rules.clone())];
+            files.extend(protection.map(|p| ("protection", p.clone())));
+            let forge = rules_fake(tmp.path(), &files);
+            let wanted = ["build", "lint", "test"];
+            let got = forge.branch_checks_missing(tmp.path(), "main", &wanted);
+            assert_eq!(got.unwrap(), missing);
+        }
+    }
+
+    #[test]
+    fn a_login_that_cannot_read_the_protection_sees_the_checks_a_ruleset_requires() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("gh");
-        crate::testutil::program_write(&path, "#!/bin/sh\ncase \"$2\" in\n  repos/{owner}/{repo}) echo '{\"default_branch\":\"trunk\"}';;\n  repos/{owner}/{repo}/branches/trunk/protection) echo '{\"required_status_checks\":{\"contexts\":[\"a\",\"b\"]}}';;\nesac\n");
-        let got = GitHub::with_program(path)
-            .branch_protection_get(tmp.path())
-            .unwrap();
+        crate::testutil::program_write(&path, "#!/bin/sh\ncase \"$4\" in\n  */rules/branches/main*) echo '[[],[{\"type\":\"required_status_checks\",\"parameters\":{\"required_status_checks\":[{\"context\":\"a\"}]}}]]';;\n  *) echo 'gh: Not Found (HTTP 404)' >&2; exit 1;;\nesac\n");
+        let forge = GitHub::with_program(path);
+        let missing = |wanted: &[&str]| forge.branch_checks_missing(tmp.path(), "main", wanted);
+        assert_eq!(missing(&["a"]).unwrap(), Vec::<String>::new());
+        assert!(missing(&["a", "b"]).is_err());
+    }
+
+    #[test]
+    fn checks_are_added_to_a_ruleset_that_keeps_every_other_setting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = [("ruleset", ruleset()), ("rules", rules_of(&ruleset()))];
+        let forge = rules_fake(tmp.path(), &files);
+        let did = forge.branch_checks_require(tmp.path(), "main", &["One commit"]);
+        let rule = "the ruleset \"main\"".to_string();
+        assert_eq!(did.unwrap(), ChecksRequired::Added { rule });
+        let (to, body) = sent(tmp.path(), "PUT").unwrap();
+        assert_eq!(to, "repos/{owner}/{repo}/rulesets/7");
         assert_eq!(
-            got,
-            BranchProtection {
-                branch: "trunk".into(),
-                protected: true,
-                required_checks: Some(vec!["a".into(), "b".into()]),
+            body,
+            json!({
+                "name": "main", "target": "branch", "enforcement": "active",
+                "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": ["refs/heads/old"] } },
+                "bypass_actors": [{ "actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always" }],
+                "rules": [
+                    { "type": "deletion" },
+                    { "type": "pull_request", "parameters": { "required_approving_review_count": 2, "new_setting": true } },
+                    { "type": "required_status_checks", "parameters": {
+                        "strict_required_status_checks_policy": true,
+                        "do_not_enforce_on_create": true,
+                        "required_status_checks": [
+                            { "context": "build", "integration_id": 15368 },
+                            { "context": "One commit", "integration_id": 99 }
+                        ]
+                    }}
+                ]
+            })
+        );
+        assert_eq!(sent(tmp.path(), "POST"), None);
+    }
+
+    #[test]
+    fn a_ruleset_that_is_not_read_whole_or_not_about_this_branch_alone_is_left_as_it_is() {
+        let without = |key: &str| {
+            let mut ruleset = ruleset();
+            ruleset.as_object_mut().unwrap().remove(key);
+            ruleset
+        };
+        let with = |path: &str, value: Value| {
+            let mut ruleset = ruleset();
+            match ruleset.pointer_mut(path) {
+                Some(at) => *at = value,
+                None => ruleset[&path[1..]] = value,
             }
-        );
+            ruleset
+        };
+        for (read, why) in [
+            (without("bypass_actors"), "`bypass_actors`"),
+            (without("conditions"), "`conditions`"),
+            (with("/new", json!(1)), "does not know, `new`"),
+            (
+                with("/rules", json!([ruleset()["rules"][2]])),
+                "without all of its rules",
+            ),
+            (
+                with("/conditions/ref_name/include", json!(["~ALL"])),
+                "other branches than main",
+            ),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let files = [("ruleset", read), ("rules", rules_of(&ruleset()))];
+            let forge = rules_fake(tmp.path(), &files);
+            let did = forge.branch_checks_require(tmp.path(), "main", &["One commit"]);
+            let ChecksRequired::ByHand { why: said } = did.unwrap() else {
+                panic!("{why}");
+            };
+            assert!(said.contains(why), "{said}");
+            assert!(sent_nothing(tmp.path()), "{why}");
+        }
     }
 
     #[test]
-    fn a_default_branch_the_forge_says_is_not_protected_has_no_required_checks() {
+    fn a_ruleset_of_the_organization_is_left_as_it_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut theirs = ruleset();
+        theirs["source_type"] = json!("Organization");
+        let forge = rules_fake(tmp.path(), &[("rules", rules_of(&theirs))]);
+        let did = forge.branch_checks_require(tmp.path(), "main", &["One commit"]);
+        assert!(matches!(did.unwrap(), ChecksRequired::ByHand { .. }));
+        assert!(sent_nothing(tmp.path()));
+    }
+
+    #[test]
+    fn checks_are_added_to_a_classic_protection_by_the_call_that_only_adds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let protection = json!({ "required_status_checks": { "contexts": ["build"] } });
+        let files = [("rules", json!([])), ("protection", protection)];
+        let forge = rules_fake(tmp.path(), &files);
+        let did = forge.branch_checks_require(tmp.path(), "main", &["a", "b"]);
+        let rule = "the protection of main".to_string();
+        assert_eq!(did.unwrap(), ChecksRequired::Added { rule });
+        let to = "repos/{owner}/{repo}/branches/main/protection/required_status_checks/contexts";
+        let body = json!({ "contexts": ["a", "b"] });
+        assert_eq!(sent(tmp.path(), "POST"), Some((to.into(), body)));
+        assert_eq!(sent(tmp.path(), "PUT"), None);
+    }
+
+    #[test]
+    fn a_branch_with_no_rule_about_checks_gets_a_ruleset_and_any_other_rule_stays() {
+        let other =
+            json!([{ "type": "deletion", "ruleset_id": 7, "ruleset_source_type": "Repository" }]);
+        for (rules, protection) in [
+            (json!([]), None),
+            (other, None),
+            (
+                json!([]),
+                Some(json!({ "required_pull_request_reviews": {} })),
+            ),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut files = vec![("rules", rules)];
+            files.extend(protection.map(|p| ("protection", p)));
+            let forge = rules_fake(tmp.path(), &files);
+            let did = forge.branch_checks_require(tmp.path(), "main", &["a", "b"]);
+            let rule = "the ruleset \"Required checks\"".to_string();
+            assert_eq!(did.unwrap(), ChecksRequired::Created { rule });
+            let body = json!({
+                "name": "Required checks", "target": "branch", "enforcement": "active",
+                "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+                "rules": [{ "type": "required_status_checks", "parameters": {
+                    "strict_required_status_checks_policy": false,
+                    "required_status_checks": [
+                        { "context": "a", "integration_id": 99 },
+                        { "context": "b", "integration_id": 99 }
+                    ]
+                }}]
+            });
+            let to = "repos/{owner}/{repo}/rulesets".to_string();
+            assert_eq!(sent(tmp.path(), "POST"), Some((to, body)));
+            assert_eq!(sent(tmp.path(), "PUT"), None);
+        }
+    }
+
+    #[test]
+    fn rules_the_forge_does_not_print_as_a_list_are_an_error() {
+        for (said, why) in [
+            ("nope", "invalid JSON"),
+            ("{}", "not a list of pages"),
+            ("[{}]", "not a list of pages"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let err = fake(tmp.path(), said)
+                .branch_checks_missing(tmp.path(), "main", &["a"])
+                .unwrap_err();
+            assert!(format!("{err:#}").contains(why), "{err:#}");
+        }
+    }
+
+    #[test]
+    fn a_remote_is_served_when_its_host_is_a_github_that_is_known() {
+        let hosts = ["code.example.com".to_string()];
+        let ssh = |alias: &str| (alias == "work").then(|| "github.com".to_string());
+        let served = |address: &str| address_served(address, &hosts, &ssh);
+        for address in [
+            "https://github.com/o/r.git",
+            "https://user:secret@GitHub.com:443/o/r",
+            "git@github.com:o/r.git",
+            "github.com:o/r",
+            "ssh://git@ssh.github.com:443/o/r.git",
+            "https://acme.ghe.com/o/r",
+            "git@code.example.com:o/r.git",
+            "git@work:o/r.git",
+        ] {
+            assert!(served(address), "{address}");
+        }
+        for address in [
+            "https://gitlab.com/o/r.git",
+            "https://gitlab.com/github.com/r.git",
+            "https://github.com@gitlab.com/o/r",
+            "https://notgithub.com/o/r",
+            "https://work/o/r",
+            "git@bitbucket.org:github.com/r.git",
+            "/srv/github.com/r.git",
+            "./github.com:r",
+            "file:///srv/github.com/r.git",
+            "",
+        ] {
+            assert!(!served(address), "{address}");
+        }
+    }
+
+    #[test]
+    fn the_hosts_gh_has_a_login_for_are_the_keys_of_its_file() {
+        let text = "github.com:\n    user: a\ncode.example.com:\n    user: b\n";
+        assert_eq!(hosts_read(text), ["github.com", "code.example.com"]);
+        assert_eq!(hosts_read("nope"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_gh_that_is_missing_or_has_no_login_is_said_to_need_setting_up() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("gh");
-        crate::testutil::program_write(&path, "#!/bin/sh\ncase \"$2\" in\n  repos/{owner}/{repo}) echo '{\"default_branch\":\"main\"}';;\n  *) echo 'Branch not protected (HTTP 404)' >&2; exit 1;;\nesac\n");
-        let got = GitHub::with_program(path)
-            .branch_protection_get(tmp.path())
-            .unwrap();
-        assert!(!got.protected);
-        assert_eq!(got.required_checks, None);
+        let get = || GitHub::with_program(&path).default_branch_get(tmp.path());
+        let missing = get().unwrap_err();
+        assert!(missing.downcast_ref::<NotSetUp>().is_some(), "{missing:#}");
+        assert!(missing.to_string().contains("install it"), "{missing:#}");
+        for (code, set_up) in [(4, false), (1, true)] {
+            let script = format!("#!/bin/sh\necho no >&2\nexit {code}\n");
+            crate::testutil::program_write(&path, script);
+            let err = get().unwrap_err();
+            assert_eq!(err.downcast_ref::<NotSetUp>().is_none(), set_up, "{err:#}");
+        }
     }
 
     #[test]
-    fn a_protection_without_status_checks_has_no_required_checks() {
+    fn a_merge_queue_is_there_when_the_forge_names_one() {
+        for (queue, there) in [(json!({ "id": "x" }), true), (Value::Null, false)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let said = json!({ "data": { "repository": { "mergeQueue": queue } } });
+            let forge = fake(tmp.path(), &said.to_string());
+            assert_eq!(forge.merge_queue_exists(tmp.path(), "main").unwrap(), there);
+        }
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("gh");
-        crate::testutil::program_write(&path, "#!/bin/sh\ncase \"$2\" in\n  repos/{owner}/{repo}) echo '{\"default_branch\":\"main\"}';;\n  *) echo '{\"required_pull_request_reviews\":{}}';;\nesac\n");
-        let got = GitHub::with_program(path)
-            .branch_protection_get(tmp.path())
-            .unwrap();
-        assert!(got.protected);
-        assert_eq!(got.required_checks, None);
-    }
-
-    #[test]
-    fn the_rules_of_a_branch_list_the_checks_they_require() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("gh");
-        crate::testutil::program_write(&path, "#!/bin/sh\ncase \"$2\" in\n  repos/{owner}/{repo}/rules/branches/trunk) echo '[{\"type\":\"pull_request\"},{\"type\":\"required_status_checks\",\"parameters\":{\"required_status_checks\":[{\"context\":\"a\"},{\"context\":\"b\"}]}}]';;\nesac\n");
-        let got = GitHub::with_program(path)
-            .branch_rules_get(tmp.path(), "trunk")
-            .unwrap();
-        assert!(got.applies);
-        assert_eq!(got.required_checks, vec!["a".to_string(), "b".to_string()]);
-    }
-
-    #[test]
-    fn rules_the_forge_prints_as_invalid_json_are_an_error() {
-        let tmp = tempfile::tempdir().unwrap();
-        let gh = fake(tmp.path(), "nope");
-        let err = gh.branch_rules_get(tmp.path(), "main").unwrap_err();
-        assert!(format!("{err:#}").contains("invalid JSON"), "{err:#}");
-    }
-
-    #[test]
-    fn rules_the_forge_prints_as_something_other_than_a_list_are_an_error() {
-        let tmp = tempfile::tempdir().unwrap();
-        let gh = fake(tmp.path(), "{}");
-        let err = gh.branch_rules_get(tmp.path(), "main").unwrap_err();
-        assert!(
-            format!("{err:#}").contains("not a list of rules"),
-            "{err:#}"
-        );
-    }
-
-    #[test]
-    fn a_branch_no_rule_applies_to_has_no_required_checks() {
-        let tmp = tempfile::tempdir().unwrap();
-        let gh = fake(tmp.path(), "[]");
-        let got = gh.branch_rules_get(tmp.path(), "main").unwrap();
-        assert!(!got.applies);
-        assert!(got.required_checks.is_empty());
+        let forge = fake(tmp.path(), r#"{"data":{"repository":null}}"#);
+        assert!(forge.merge_queue_exists(tmp.path(), "main").is_err());
     }
 
     #[test]

@@ -399,7 +399,7 @@ mod tests {
         fn workspace_find(&self, _: &Path) -> Result<PathBuf> {
             unreachable!()
         }
-        fn remote_exists(&self, _: &Path) -> Result<bool> {
+        fn remote_addresses_list(&self, _: &Path) -> Result<Vec<String>> {
             unreachable!()
         }
         fn workspace_create(&self, _: &Path, _: &Path, _: &str, _: Option<&str>) -> Result<()> {
@@ -450,6 +450,9 @@ mod tests {
             unreachable!()
         }
         fn commit_show(&self, _: &Path, _: &str) -> Result<CommitChange> {
+            unreachable!()
+        }
+        fn workspace_commit_reword(&self, _: &Path, _: &str) -> Result<()> {
             unreachable!()
         }
         fn workspace_commits_count(&self, _: &Path, _: &str) -> Result<usize> {
@@ -567,10 +570,24 @@ mod tests {
         fn login_get(&self, _: &Path) -> Result<String> {
             unreachable!()
         }
-        fn branch_protection_get(&self, _: &Path) -> Result<BranchProtection> {
+        fn remote_served(&self, _: &str) -> bool {
             unreachable!()
         }
-        fn branch_rules_get(&self, _: &Path, _: &str) -> Result<BranchRules> {
+        fn merge_queue_exists(&self, _: &Path, _: &str) -> Result<bool> {
+            unreachable!()
+        }
+        fn default_branch_get(&self, _: &Path) -> Result<String> {
+            unreachable!()
+        }
+        fn branch_checks_missing(&self, _: &Path, _: &str, _: &[&str]) -> Result<Vec<String>> {
+            unreachable!()
+        }
+        fn branch_checks_require(
+            &self,
+            _: &Path,
+            _: &str,
+            _: &[&str],
+        ) -> Result<crate::forge::ChecksRequired> {
             unreachable!()
         }
         fn unit_get(&self, _: &Path, _: u64) -> Result<Unit> {

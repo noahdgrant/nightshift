@@ -1,8 +1,8 @@
 //! The conventions a repository chooses for its commits and change requests. `ns init` asks for
 //! each, keeps the answer in `[conventions]` of `.nightshift/nightshift.toml` and writes the ones
-//! chosen into `AGENTS.md`, where every session reads them.
+//! chosen into `AGENTS.md`, where every session reads them. `enforcement` checks them on the forge.
 //!
-//! A new one is a variant of [`Convention`], a flag in [`Flags`] and a line in
+//! A new one is a variant of [`Convention`], a flag in [`Flags`], a workflow and a line in
 //! `settings::SETTINGS`; the compiler and the tests name what is missing.
 
 use std::path::Path;
@@ -82,8 +82,8 @@ impl Convention {
     /// What `ns` writes of it in `AGENTS.md`, from [`Convention::label`] on.
     fn line(self) -> &'static str {
         match self {
-            Convention::ConventionalTitles => "- **Titles**: the title of a commit and of its change request is a Conventional Commit, `type(scope): subject`.",
-            Convention::ClosesIssue => "- **Issues**: each change closes an issue, and its change request's body ends with `Closes #<number>`. With no issue for the work, open one first. Only a release closes none.",
+            Convention::ConventionalTitles => "- **Titles**: the title of a commit is a Conventional Commit, `type(scope): subject`, and its change request has the same title.",
+            Convention::ClosesIssue => "- **Issues**: each change closes an issue, with the line `Closes #<number>` in its commit's body and at the end of its change request's. With no issue for the work, open one first. Only a release closes none.",
             Convention::OneCommit => "- **One commit**: a change request holds exactly one commit. Amend it for a later change, and rebase onto the base branch instead of merging it in.",
         }
     }
@@ -218,7 +218,11 @@ pub fn settle(
             (true, _, _) => (Choice::Yes, Source::Factory),
             (false, Some(choice), _) => (choice, Source::Flag),
             (false, None, Some(choice)) => (choice, Source::Saved),
-            (false, None, None) => choice_ask(convention, remote, ask)?,
+            (false, None, None) => choice_ask(
+                convention.question(),
+                convention.default_answer(remote),
+                ask,
+            )?,
         };
         conventions.push(Answer {
             convention,
@@ -233,14 +237,14 @@ pub fn settle(
     Ok(Answers { conventions, about })
 }
 
-fn choice_ask(convention: Convention, remote: Remote, ask: Ask) -> Result<(Choice, Source)> {
-    let default = convention.default_answer(remote);
+/// Asks `question` until the answer is a yes or a no. An empty one, or nobody there, is `default`.
+pub fn choice_ask(question: &str, default: Choice, ask: Ask) -> Result<(Choice, Source)> {
     let hint = match default {
         Choice::Yes => "Y/n",
         Choice::No => "y/N",
     };
     loop {
-        let Some(typed) = ask(&format!("{} [{hint}]: ", convention.question()))? else {
+        let Some(typed) = ask(&format!("{question} [{hint}]: "))? else {
             return Ok((default, Source::Default));
         };
         match typed.trim().to_lowercase().as_str() {
@@ -294,6 +298,12 @@ fn about_settle(root: &Path, first: bool, flags: &Flags, ask: Ask) -> Result<Vec
 }
 
 impl Answers {
+    /// The conventions answered with a yes.
+    pub fn chosen(&self) -> Vec<Convention> {
+        let yes = self.conventions.iter().filter(|a| a.choice == Choice::Yes);
+        yes.map(|a| a.convention).collect()
+    }
+
     /// Writes the answers down: the lines of `AGENTS.md` first and then the settings, so a run
     /// that fails in between adds them again. A convention an earlier run already wrote is not
     /// added again, unless `created` says `AGENTS.md` is new: the words there are the repository's,
@@ -338,6 +348,20 @@ impl Answers {
         std::fs::write(&file, document.to_string())
             .with_context(|| format!("cannot write {}", file.display()))
     }
+}
+
+/// The conventions of the repository at `root`, which has `layer`: those its settings say are chosen,
+/// and those the factory needs whatever they say.
+pub fn chosen(root: &Path, layer: Layer) -> Result<Vec<Convention>> {
+    let document = manifest::document_read(root)?;
+    let mut chosen = Vec::new();
+    for convention in Convention::ALL {
+        let needed = layer == Layer::Factory && convention.factory_needs();
+        if needed || saved(&document, convention)? == Some(Choice::Yes) {
+            chosen.push(convention);
+        }
+    }
+    Ok(chosen)
 }
 
 /// The conventions the settings at `root` say are chosen that `text`, the repository's

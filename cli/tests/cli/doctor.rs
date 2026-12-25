@@ -34,6 +34,9 @@ const ALL_LABELS: [&str; 28] = [
     "needs-human-merge",
 ];
 
+/// The check of each convention, which the factory has.
+const CHECKS: [&str; 3] = ["Conventional Commit title", "Closes a unit", "One commit"];
+
 /// Every setting at its default, as the README shows it (a unit test holds the README to the code).
 fn every_setting() -> String {
     let readme = include_str!("../../../README.md");
@@ -57,7 +60,7 @@ impl Setup {
         setup.pin(env!("CARGO_PKG_VERSION"));
         setup.repo.set_check("scripts/ci-local.sh");
         setup.labels(&ALL_LABELS);
-        setup.protection(Some(&["Closes a unit"]));
+        setup.protection(Some(&CHECKS));
         setup.workflow(true);
         setup.standards();
         setup.instructions("the rules\n");
@@ -147,13 +150,17 @@ impl Setup {
         }
     }
 
+    /// The workflow of each convention, or none.
     fn workflow(&self, present: bool) {
-        let path = self.repo.path.join(".github/workflows/closes-unit.yml");
-        if present {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, "name: PR closes a unit\n").unwrap();
-        } else {
-            let _ = std::fs::remove_file(path);
+        let dir = self.repo.path.join(".github/workflows");
+        for (file, check) in ["pr-title", "closes-unit", "one-commit"].iter().zip(CHECKS) {
+            let path = dir.join(format!("{file}.yml"));
+            if present {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(path, format!("on: [pull_request, merge_group]\njobs:\n  a:\n    name: {check}\n    runs-on: x\n    steps: [{{ run: a }}]\n")).unwrap();
+            } else {
+                let _ = std::fs::remove_file(path);
+            }
         }
     }
 
@@ -175,7 +182,7 @@ impl Setup {
             &self.bin(),
             "gh",
             &format!(
-                "case \"$1 $2\" in\n  \"label list\") cat \"{}\";;\n  \"api orgs/{{owner}}/issue-types\") cat \"{}\";;\n  \"api user\") echo '{{\"login\":\"{login}\"}}';;\n  \"api repos/{{owner}}/{{repo}}\") echo '{{\"default_branch\":\"main\"}}';;\n  \"api repos/{{owner}}/{{repo}}/branches/main/protection\") if [ -f \"{p}\" ]; then cat \"{p}\"; else echo 'gh: Branch not protected (HTTP 404)' >&2; exit 1; fi;;\n  \"api repos/{{owner}}/{{repo}}/rules/branches/main\") if [ -f \"{r}\" ]; then cat \"{r}\"; else echo '[]'; fi;;\nesac",
+                "case \"$1 $2\" in\n  \"label list\") cat \"{}\";;\n  \"api orgs/{{owner}}/issue-types\") cat \"{}\";;\n  \"api user\") echo '{{\"login\":\"{login}\"}}';;\n  \"api repos/{{owner}}/{{repo}}\") echo '{{\"default_branch\":\"main\"}}';;\n  \"api repos/{{owner}}/{{repo}}/branches/main/protection\") if [ -f \"{p}\" ]; then cat \"{p}\"; else echo 'gh: Branch not protected (HTTP 404)' >&2; exit 1; fi;;\n  \"api --paginate\") if [ -f \"{r}\" ]; then echo \"[$(cat \"{r}\")]\"; else echo '[[]]'; fi;;\n  \"api graphql\") echo '{{\"data\":{{\"repository\":{{\"mergeQueue\":{{\"id\":\"q\"}}}}}}}}';;\nesac",
                 self.tmp().join("labels.json").display(),
                 self.tmp().join("types.json").display(),
                 p = self.tmp().join("protection.json").display(),
@@ -631,7 +638,7 @@ fn doctor_changes_nothing() {
     let status = crate::common::git(&setup.repo.path, &["status", "--porcelain", "-uall"]);
     assert_eq!(
         status.trim(),
-        "?? .github/workflows/closes-unit.yml\n?? .nightshift/nightshift.toml\n?? AGENTS.md\n?? docs/CODING_STANDARDS.md"
+        "?? .github/workflows/closes-unit.yml\n?? .github/workflows/one-commit.yml\n?? .github/workflows/pr-title.yml\n?? .nightshift/nightshift.toml\n?? AGENTS.md\n?? docs/CODING_STANDARDS.md"
     );
 }
 
@@ -713,7 +720,7 @@ fn labels_that_cannot_be_listed_fail_and_say_to_fix_the_forge_first() {
     script(
         &setup.bin(),
         "gh",
-        "case \"$1 $2\" in\n  \"api user\") echo '{\"login\":\"octo\"}';;\n  \"label list\") echo 'boom' >&2; exit 1;;\n  \"api repos/{owner}/{repo}\") echo '{\"default_branch\":\"main\"}';;\n  \"api repos/{owner}/{repo}/branches/main/protection\") echo '{\"required_status_checks\":{\"contexts\":[\"Closes a unit\"]}}';;\n  \"api repos/{owner}/{repo}/rules/branches/main\") echo '[]';;\n  *) echo 'boom' >&2; exit 1;;\nesac",
+        "case \"$1 $2\" in\n  \"api user\") echo '{\"login\":\"octo\"}';;\n  \"label list\") echo 'boom' >&2; exit 1;;\n  \"api repos/{owner}/{repo}\") echo '{\"default_branch\":\"main\"}';;\n  \"api repos/{owner}/{repo}/branches/main/protection\") echo '{\"required_status_checks\":{\"contexts\":[\"Closes a unit\",\"One commit\",\"Conventional Commit title\"]}}';;\n  \"api --paginate\") echo '[[]]';;\n  *) echo 'boom' >&2; exit 1;;\nesac",
     );
     only_fails(
         &setup,
@@ -728,7 +735,7 @@ fn rules_that_cannot_be_read_fail_the_protection_and_say_to_fix_the_forge_first(
     script(
         &setup.bin(),
         "gh",
-        "case \"$1 $2\" in\n  \"api user\") echo '{\"login\":\"octo\"}';;\n  \"api repos/{owner}/{repo}\") echo '{\"default_branch\":\"main\"}';;\n  \"api repos/{owner}/{repo}/branches/main/protection\") echo '{\"required_status_checks\":{\"contexts\":[\"Closes a unit\"]}}';;\n  *) echo 'boom' >&2; exit 1;;\nesac",
+        "case \"$1 $2\" in\n  \"api user\") echo '{\"login\":\"octo\"}';;\n  \"api repos/{owner}/{repo}\") echo '{\"default_branch\":\"main\"}';;\n  \"api repos/{owner}/{repo}/branches/main/protection\") echo '{\"required_status_checks\":{\"contexts\":[\"Closes a unit\",\"One commit\",\"Conventional Commit title\"]}}';;\n  *) echo 'boom' >&2; exit 1;;\nesac",
     );
     let (_, report) = setup.doctor();
     let detail = check(&report, "protection")["detail"].as_str().unwrap();
@@ -737,7 +744,7 @@ fn rules_that_cannot_be_read_fail_the_protection_and_say_to_fix_the_forge_first(
         detail.contains("the rules of main cannot be read"),
         "{detail}"
     );
-    assert!(detail.contains("fix the forge check first"), "{detail}");
+    assert!(detail.contains("reach the forge first"), "{detail}");
 }
 
 #[test]
@@ -758,106 +765,118 @@ fn every_harness_is_checked_and_the_first_that_fails_is_named() {
 }
 
 #[test]
-fn an_unprotected_default_branch_fails_and_says_the_command_that_protects_it() {
-    let setup = Setup::new();
-    setup.protection(None);
-    only_fails(&setup, "protection", "main is not protected");
-    let (_, report) = setup.doctor();
-    let detail = check(&report, "protection")["detail"].as_str().unwrap();
-    assert!(
-        detail.contains("gh api --method PUT repos/{owner}/{repo}/branches/main/protection"),
-        "{detail}"
-    );
-}
-
-#[test]
-fn a_protection_that_does_not_require_the_closes_unit_check_fails() {
-    let setup = Setup::new();
-    setup.protection(Some(&["build"]));
-    only_fails(
-        &setup,
-        "protection",
-        "does not require the check Closes a unit",
-    );
-    let (_, report) = setup.doctor();
-    let detail = check(&report, "protection")["detail"].as_str().unwrap();
-    assert!(
-        detail.contains(
-            "gh api --method POST repos/{owner}/{repo}/branches/main/protection/required_status_checks/contexts"
+fn a_default_branch_that_does_not_require_each_check_fails_naming_those_it_lacks() {
+    type Required<'a> = Option<&'a [&'a str]>;
+    let cases: [(Required, Required, &str); 4] = [
+        (
+            None,
+            None,
+            "Conventional Commit title, Closes a unit, One commit",
         ),
-        "{detail}"
-    );
-    assert!(detail.contains("contexts[]=Closes a unit"), "{detail}");
+        (
+            Some(&["build"]),
+            Some(&["lint"]),
+            "Conventional Commit title, Closes a unit, One commit",
+        ),
+        (
+            Some(&["Closes a unit"]),
+            None,
+            "Conventional Commit title, One commit",
+        ),
+        (Some(&CHECKS[..1]), Some(&CHECKS[1..2]), "One commit"),
+    ];
+    for (protection, ruleset, missing) in cases {
+        let setup = Setup::new();
+        setup.protection(protection);
+        setup.ruleset(ruleset);
+        only_fails(
+            &setup,
+            "protection",
+            &format!("main does not require the checks {missing}, so a change that breaks those conventions can merge; run `ns init --require-checks yes`"),
+        );
+    }
 }
 
 #[test]
-fn a_protection_that_requires_no_checks_fails() {
-    let setup = Setup::new();
-    std::fs::write(setup.tmp().join("protection.json"), "{}").unwrap();
-    only_fails(&setup, "protection", "does not require status checks");
-    let (_, report) = setup.doctor();
-    let detail = check(&report, "protection")["detail"].as_str().unwrap();
-    assert!(!detail.contains("gh api"), "{detail}");
+fn the_checks_may_be_required_by_a_ruleset_the_classic_protection_or_both() {
+    let with_others = [&["build"][..], &CHECKS].concat();
+    for (protection, ruleset) in [
+        (Some(&with_others[..]), None),
+        (None, Some(&with_others[..])),
+        (Some(&with_others[..2]), Some(&with_others[2..])),
+    ] {
+        let setup = Setup::new();
+        setup.protection(protection);
+        setup.ruleset(ruleset);
+        let (ok, report) = setup.doctor();
+        assert!(ok, "{report}");
+        assert_eq!(check(&report, "protection")["detail"], "main");
+    }
 }
 
 #[test]
-fn a_protection_that_requires_the_closes_unit_check_among_others_passes() {
+fn a_required_check_that_does_not_report_in_the_merge_queue_fails_the_protection() {
     let setup = Setup::new();
-    setup.protection(Some(&["build", "Closes a unit"]));
+    let path = setup.repo.path.join(".github/workflows/one-commit.yml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(path, text.replace(", merge_group", "")).unwrap();
+    only_fails(&setup, "protection", "main has a merge queue");
+}
+
+#[test]
+fn the_framework_alone_is_checked_for_the_conventions_it_chose() {
+    let setup = Setup::new();
+    let manifest = |conventions: &str| {
+        let text = format!(
+            "version = \"{}\"\nlayer = \"framework\"\nharness = [\"claude\"]\n[conventions]\n{conventions}[check]\ntools_timeout_seconds = 30\n",
+            env!("CARGO_PKG_VERSION")
+        );
+        std::fs::write(setup.repo.path.join(".nightshift/nightshift.toml"), text).unwrap();
+    };
+    manifest("conventional_titles = false\ncloses_issue = false\none_commit = true\n");
+    setup.instructions("- **One commit**: one\n");
+    setup.protection(Some(&["One commit"]));
+    let one = ".github/workflows/one-commit.yml";
+    let remote = |address: &str| {
+        let args = ["remote", "set-url", "origin", address];
+        crate::common::git(&setup.repo.path, &args);
+    };
+    remote("git@github.com:o/r.git");
     let (ok, report) = setup.doctor();
     assert!(ok, "{report}");
-    assert_eq!(check(&report, "protection")["detail"], "main");
-}
-
-#[test]
-fn a_ruleset_alone_that_requires_the_closes_unit_check_passes() {
-    let setup = Setup::new();
+    let detail = check(&report, "workflow")["detail"].as_str().unwrap();
+    assert!(detail.contains("one-commit.yml does not call"), "{detail}");
+    std::fs::remove_file(setup.repo.path.join(one)).unwrap();
+    only_fails(&setup, "workflow", "one-commit.yml is missing");
+    setup.workflow(true);
     setup.protection(None);
-    setup.ruleset(Some(&["build", "Closes a unit"]));
+    only_fails(&setup, "protection", "the checks One commit, so");
+    // A machine that cannot call the forge is no fault of the repository's; a forge that fails is.
+    script(&setup.bin(), "gh", "echo 'run gh auth login' >&2; exit 4");
     let (ok, report) = setup.doctor();
     assert!(ok, "{report}");
-    assert_eq!(check(&report, "protection")["detail"], "main");
-}
-
-#[test]
-fn a_ruleset_alone_that_does_not_require_the_closes_unit_check_fails_and_says_to_add_it() {
-    let setup = Setup::new();
-    setup.protection(None);
-    setup.ruleset(Some(&["build"]));
-    only_fails(
-        &setup,
-        "protection",
-        "the rules of main do not require the check Closes a unit; add it to the ruleset",
-    );
-    let (_, report) = setup.doctor();
     let detail = check(&report, "protection")["detail"].as_str().unwrap();
-    assert!(!detail.contains("not protected"), "{detail}");
-}
-
-#[test]
-fn the_closes_unit_check_may_come_from_the_ruleset_while_the_classic_protection_requires_others() {
-    let setup = Setup::new();
-    setup.protection(Some(&["build"]));
-    setup.ruleset(Some(&["Closes a unit"]));
+    assert!(detail.contains("run gh auth login"), "{detail}");
+    setup.gh_down();
+    only_fails(&setup, "protection", "reach the forge first");
+    // With no forge there is nothing to require them, and it is not called.
+    let called = setup.tmp().join("called");
+    script(
+        &setup.bin(),
+        "gh",
+        &format!("touch '{}'; exit 1", called.display()),
+    );
+    remote("https://gitlab.com/o/r.git");
     let (ok, report) = setup.doctor();
     assert!(ok, "{report}");
-}
-
-#[test]
-fn the_closes_unit_check_may_come_from_the_classic_protection_while_the_ruleset_requires_others() {
-    let setup = Setup::new();
-    setup.protection(Some(&["Closes a unit"]));
-    setup.ruleset(Some(&["build"]));
+    let detail = check(&report, "protection")["detail"].as_str().unwrap();
+    assert!(detail.contains("nothing enforces"), "{detail}");
+    assert!(!called.exists());
+    crate::common::git(&setup.repo.path, &["remote", "remove", "origin"]);
     let (ok, report) = setup.doctor();
     assert!(ok, "{report}");
-}
-
-#[test]
-fn a_protection_and_a_ruleset_that_both_lack_the_closes_unit_check_fail() {
-    let setup = Setup::new();
-    setup.protection(Some(&["build"]));
-    setup.ruleset(Some(&["lint"]));
-    only_fails(&setup, "protection", "add it to the ruleset");
+    let detail = check(&report, "protection")["detail"].as_str().unwrap();
+    assert!(detail.contains("nothing enforces"), "{detail}");
 }
 
 #[test]
@@ -870,19 +889,23 @@ fn a_protection_the_forge_cannot_read_fails_and_says_to_fix_the_forge_first() {
     assert!(c["detail"]
         .as_str()
         .unwrap()
-        .contains("fix the forge check first"));
+        .contains("reach the forge first"));
 }
 
 #[test]
-fn a_repository_without_the_closes_unit_workflow_fails_and_says_to_init() {
+fn a_repository_without_the_workflows_fails_and_says_to_init() {
     let setup = Setup::new();
     setup.workflow(false);
-    only_fails(&setup, "workflow", ".github/workflows/closes-unit.yml");
+    only_fails(
+        &setup,
+        "workflow",
+        ".github/workflows/closes-unit.yml is missing",
+    );
     let (_, report) = setup.doctor();
     assert!(check(&report, "workflow")["detail"]
         .as_str()
         .unwrap()
-        .contains("ns init --factory"));
+        .contains("run `ns init`"));
 }
 
 #[test]

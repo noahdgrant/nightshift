@@ -41,9 +41,20 @@ fn init_cmd(repo: &Repo, dir: &std::path::Path) -> Command {
     cmd
 }
 
-/// `ns init` for the framework alone, with a `gh` that logs any call made to it.
+/// Has the remote of `repo`, if it has one, be at `address`.
+fn remote_move(repo: &Repo, address: &str) {
+    // `git remote` also lists one that only the settings of the user running the tests name.
+    let get = ["config", "--local", "--default", "", "remote.origin.url"];
+    if !crate::common::git(&repo.path, &get).trim().is_empty() {
+        crate::common::git(&repo.path, &["remote", "set-url", "origin", address]);
+    }
+}
+
+/// `ns init` for the framework alone in a repository on GitHub, with a `gh` that logs any call made
+/// to it.
 fn framework_cmd(repo: &Repo) -> Command {
     let bin = gh(repo);
+    remote_move(repo, "https://github.com/o/r.git");
     let mut cmd = Command::cargo_bin("ns").unwrap();
     cmd.args(["init", "--check", "true"])
         .env(
@@ -309,7 +320,9 @@ fn the_skills_init_writes_are_not_changes_but_the_manifest_hook_agents_file_stan
         [
             ".claude/settings.json",
             ".github/CODEOWNERS",
+            ".github/scripts/check-conventions.sh",
             ".github/workflows/closes-unit.yml",
+            ".github/workflows/one-commit.yml",
             ".github/workflows/pr-title.yml",
             ".nightshift/check",
             ".nightshift/nightshift.toml",
@@ -324,8 +337,8 @@ fn the_skills_init_writes_are_not_changes_but_the_manifest_hook_agents_file_stan
     );
 }
 
-const TITLES: &str = "- **Titles**: the title of a commit and of its change request is a Conventional Commit, `type(scope): subject`.\n";
-const ISSUES: &str = "- **Issues**: each change closes an issue, and its change request's body ends with `Closes #<number>`. With no issue for the work, open one first. Only a release closes none.\n";
+const TITLES: &str = "- **Titles**: the title of a commit is a Conventional Commit, `type(scope): subject`, and its change request has the same title.\n";
+const ISSUES: &str = "- **Issues**: each change closes an issue, with the line `Closes #<number>` in its commit's body and at the end of its change request's. With no issue for the work, open one first. Only a release closes none.\n";
 const ONE_COMMIT: &str = "- **One commit**: a change request holds exactly one commit. Amend it for a later change, and rebase onto the base branch instead of merging it in.\n";
 const POINTERS: &str = "- **Checks**: `.nightshift/check` holds the command that runs the repository's checks. They pass before a change is done.\n- **Coding standards**: `docs/CODING_STANDARDS.md`.\n- **Project pages**: `docs/agents/` says what the repository is built with and how to run it.\n";
 const HEAD: &str = "# Instructions\n\nWhat every session follows in this repository.\n";
@@ -686,26 +699,223 @@ fn an_agents_file_that_cannot_be_read_fails_init_and_is_left_as_it_is() {
 }
 
 #[test]
-fn init_writes_the_check_that_a_change_request_closes_a_unit() {
-    let repo = Repo::bare();
-    let report = init_in(&repo);
-    let text =
-        std::fs::read_to_string(repo.path.join(".github/workflows/closes-unit.yml")).unwrap();
-    assert!(text.contains("name: PR closes a unit"));
-    assert!(text.contains("closingIssuesReferences"));
-    assert!(text.contains("release-please--branches--"));
-    assert!(!text.contains("skip-closes-unit"));
-    assert_eq!(report["workflows_written"], 2);
-    assert_eq!(init_in(&repo)["workflows_written"], 0);
+fn init_writes_the_check_of_each_chosen_convention_and_no_other() {
+    let workflows = |repo: &Repo| -> Vec<String> {
+        let all = changes(repo).into_iter();
+        all.filter(|f| f.starts_with(".github/")).collect()
+    };
+    const SCRIPT: &str = ".github/scripts/check-conventions.sh";
+    for (flags, written) in [
+        (
+            &["--closes-issue", "no", "--one-commit", "no"][..],
+            &[SCRIPT, ".github/workflows/pr-title.yml"][..],
+        ),
+        (
+            &["--conventional-titles", "no", "--one-commit", "no"],
+            &[SCRIPT, ".github/workflows/closes-unit.yml"],
+        ),
+        (
+            &["--conventional-titles", "no", "--closes-issue", "no"],
+            &[SCRIPT, ".github/workflows/one-commit.yml"],
+        ),
+        (
+            &[
+                "--conventional-titles",
+                "no",
+                "--closes-issue",
+                "no",
+                "--one-commit",
+                "no",
+            ],
+            &[],
+        ),
+    ] {
+        let repo = Repo::bare();
+        let (report, _) = said(framework_cmd(&repo).args(flags));
+        assert_eq!(workflows(&repo), written);
+        assert_eq!(report["workflows_written"], written.len());
+        assert_eq!(framework_in(&repo)["workflows_written"], 0);
+        // Nobody was there to ask, so the forge was not.
+        assert_eq!(gh_log(&repo), "");
+    }
 }
 
 #[test]
-fn init_writes_the_check_that_a_change_request_title_is_a_conventional_commit() {
+fn without_a_remote_init_says_that_nothing_enforces_the_conventions() {
     let repo = Repo::bare();
-    init_in(&repo);
-    let text = std::fs::read_to_string(repo.path.join(".github/workflows/pr-title.yml")).unwrap();
-    assert!(text.contains("name: PR title"));
-    assert!(text.contains("pr-conventional-commits"));
+    crate::common::git(&repo.path, &["remote", "remove", "origin"]);
+    let (report, err) = said(framework_cmd(&repo).args(["--require-checks", "yes"]));
+    assert_eq!(report["checks_required"], "no_forge");
+    assert!(err.contains("nothing enforces its conventions"), "{err}");
+    assert_eq!(gh_log(&repo), "");
+}
+
+#[test]
+fn on_another_forge_init_writes_no_workflow_calls_nothing_and_says_nothing_enforces() {
+    let repo = Repo::bare();
+    let mut cmd = framework_cmd(&repo);
+    remote_move(&repo, "https://gitlab.com/o/r.git");
+    let (report, err) = said(cmd.args(["--require-checks", "yes"]));
+    assert_eq!(report["checks_required"], "no_forge");
+    assert_eq!(report["workflows_written"], 0);
+    assert!(!repo.path.join(".github").exists());
+    assert!(err.contains("nothing enforces its conventions"), "{err}");
+    assert_eq!(gh_log(&repo), "");
+}
+
+#[test]
+fn on_github_without_gh_init_writes_the_workflows_and_says_to_install_it() {
+    let repo = Repo::bare();
+    let mut cmd = framework_cmd(&repo);
+    cmd.env("PATH", crate::common::path_with_git_alone(&repo));
+    let (report, err) = said(cmd.args(["--require-checks", "yes"]));
+    assert_eq!(report["checks_required"], "by_hand");
+    assert_eq!(report["workflows_written"], 4);
+    assert!(err.contains("install it from"), "{err}");
+}
+
+#[test]
+fn init_says_that_a_workflow_it_leaves_alone_does_not_read_the_commit() {
+    let repo = Repo::bare();
+    let dir = repo.path.join(".github/workflows");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("closes-unit.yml"), "mine\n").unwrap();
+    let (_, err) = said(&mut framework_cmd(&repo));
+    assert!(err.contains("closes-unit.yml does not call"), "{err}");
+    assert!(!err.contains("pr-title.yml does not call"), "{err}");
+}
+
+/// A `gh` whose repository has the default branch `main` with no rule, which logs what it is sent.
+fn unruled_gh(repo: &Repo) {
+    let tmp = repo.path.parent().unwrap();
+    script(
+        &tmp.join("bin"),
+        "gh",
+        &format!(
+            r#"echo "$@" >> "{log}"
+case "$*" in
+  *--input*) cat >> "{log}";;
+  *rules/branches/main*) if grep -q -e --input "{log}"; then echo '[[{{"type":"required_status_checks","parameters":{{"required_status_checks":[{{"context":"Conventional Commit title"}},{{"context":"Closes a unit"}},{{"context":"One commit"}}]}}}}]]'; else echo '[[]]'; fi;;
+  *graphql*) echo '{{"data":{{"repository":{{"mergeQueue":{{"id":"q"}}}}}}}}';;
+  "api apps/github-actions") echo '{{"id":15368}}';;
+  */protection) echo 'gh: Branch not protected (HTTP 404)' >&2; exit 1;;
+  "api repos/"*) echo '{{"default_branch":"main"}}';;
+esac"#,
+            log = tmp.join("gh.log").display()
+        ),
+    );
+}
+
+const CREATES: &str = "api --method POST repos/{owner}/{repo}/rulesets --input -";
+
+#[test]
+fn init_has_the_forge_require_the_checks_once_when_told_yes_and_never_when_told_no() {
+    let repo = Repo::bare();
+    let mut cmd = framework_cmd(&repo);
+    unruled_gh(&repo);
+    let (report, _) = said(cmd.args(["--require-checks", "no"]));
+    assert_eq!(report["checks_required"], "declined");
+    assert_eq!(gh_log(&repo), "");
+    let run = |answer: &str| {
+        let mut cmd = framework_cmd(&repo);
+        unruled_gh(&repo);
+        said(cmd.args(["--require-checks", answer]))
+    };
+    let (report, err) = run("yes");
+    assert_eq!(report["checks_required"], "created");
+    assert!(
+        err.contains("`Conventional Commit title`, `Closes a unit`, `One commit` on main"),
+        "{err}"
+    );
+    assert!(gh_log(&repo).contains(CREATES), "{}", gh_log(&repo));
+    assert_eq!(run("yes").0["checks_required"], "already");
+    assert_eq!(gh_log(&repo).matches("--method").count(), 1);
+}
+
+/// `script` gives `ns` a terminal, so a person's answer can be typed.
+#[test]
+fn on_a_terminal_only_a_typed_yes_makes_the_rule() {
+    for (typed, result) in [("", "declined"), ("no", "declined"), ("yes", "created")] {
+        let repo = Repo::bare();
+        framework_in(&repo);
+        unruled_gh(&repo);
+        let ns = assert_cmd::cargo::cargo_bin("ns");
+        let bin = repo.path.parent().unwrap().join("bin");
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let out = Command::new("script")
+            .args(["-qec", &format!("'{}' init", ns.display()), "/dev/null"])
+            .env("PATH", path)
+            .current_dir(&repo.path)
+            .write_stdin(format!("{typed}\n"))
+            .assert()
+            .success();
+        let shown = String::from_utf8_lossy(&out.get_output().stdout).into_owned();
+        assert!(
+            shown.contains("before a change merges into main?"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains(&format!("\"checks_required\":\"{result}\"")),
+            "{shown}"
+        );
+        assert_eq!(gh_log(&repo).contains(CREATES), result == "created");
+    }
+}
+
+#[test]
+fn a_check_whose_workflow_does_not_report_it_is_not_required() {
+    let repo = Repo::bare();
+    let dir = repo.path.join(".github/workflows");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("one-commit.yml"), "mine\n").unwrap();
+    let mut cmd = framework_cmd(&repo);
+    unruled_gh(&repo);
+    let (report, err) = said(cmd.args(["--require-checks", "yes"]));
+    assert_eq!(report["checks_required"], "created");
+    assert!(err.contains("one-commit.yml is not a workflow"), "{err}");
+    let log = gh_log(&repo);
+    assert!(
+        log.contains("\"Closes a unit\"") && !log.contains("One commit"),
+        "{log}"
+    );
+}
+
+/// The forge has a merge queue, which would wait for a check of a workflow that never runs in it.
+#[test]
+fn a_check_that_does_not_report_in_the_merge_queue_there_is_is_not_required() {
+    let repo = Repo::bare();
+    let dir = repo.path.join(".github/workflows");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mine = "on: pull_request\njobs:\n  a:\n    name: One commit\n    runs-on: x\n    steps: [{ run: a }]\n";
+    std::fs::write(dir.join("one-commit.yml"), mine).unwrap();
+    let mut cmd = framework_cmd(&repo);
+    unruled_gh(&repo);
+    let (report, err) = said(cmd.args(["--require-checks", "yes"]));
+    assert_eq!(report["checks_required"], "created");
+    assert!(err.contains("main has a merge queue"), "{err}");
+    let log = gh_log(&repo);
+    assert!(
+        log.contains("\"Closes a unit\"") && !log.contains("\"One commit\""),
+        "{log}"
+    );
+}
+
+#[test]
+fn rules_that_cannot_be_read_are_left_alone_and_init_says_what_to_add() {
+    let repo = Repo::bare();
+    let mut cmd = framework_cmd(&repo);
+    script(
+        &repo.path.parent().unwrap().join("bin"),
+        "gh",
+        "echo 'gh: Must have admin rights (HTTP 403)' >&2; exit 1",
+    );
+    let (report, err) = said(cmd.args(["--require-checks", "yes", "--closes-issue", "no"]));
+    assert_eq!(report["checks_required"], "by_hand");
+    assert!(err.contains("no branch rule was changed"), "{err}");
+    assert!(
+        err.contains("require: `Conventional Commit title`, `One commit`"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -715,7 +925,9 @@ fn an_existing_closes_unit_workflow_is_left_alone() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("closes-unit.yml"), "mine\n").unwrap();
     std::fs::write(dir.join("pr-title.yml"), "mine\n").unwrap();
-    assert_eq!(init_in(&repo)["workflows_written"], 0);
+    std::fs::write(dir.join("one-commit.yml"), "mine\n").unwrap();
+    // The script.
+    assert_eq!(init_in(&repo)["workflows_written"], 1);
     assert_eq!(
         std::fs::read_to_string(dir.join("closes-unit.yml")).unwrap(),
         "mine\n"
@@ -802,7 +1014,7 @@ fn init_with_no_terminal_and_no_checks_command_fails_and_says_what_to_pass() {
 fn the_workflows_init_writes_are_the_ones_this_repository_runs() {
     let repo = Repo::bare();
     init_in(&repo);
-    for name in ["closes-unit.yml", "pr-title.yml"] {
+    for name in ["closes-unit.yml", "one-commit.yml", "pr-title.yml"] {
         let written = std::fs::read(repo.path.join(".github/workflows").join(name)).unwrap();
         let ours = std::fs::read(format!(
             "{}/../.github/workflows/{name}",
