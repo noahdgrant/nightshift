@@ -10,6 +10,7 @@ use super::{
 use crate::artifact;
 use crate::harness::Reply;
 use crate::manifest::{self, Place};
+use crate::policies;
 use crate::runlog::RunLog;
 use crate::skill;
 use crate::state::{Outcome, State};
@@ -164,7 +165,13 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         .vcs
         .workspace_file_read(&dir, &base, review_page::PATH)?;
     let skill = format!("{skill}\n\n{}", review_page::section(page.as_deref()));
-    let standards = standards::read(&root);
+    // With the standards, so a verifier can judge a finding that a policy is broken.
+    let policies = policies::read_at(ctx.vcs.as_ref(), &dir, &base)?;
+    let standards = format!(
+        "{}\n\n{}",
+        standards::read(&root).trim_end(),
+        policies::section(&policies, "review")
+    );
     let skill = standards::instructions(&skill, &standards);
     let id = ctx.unit.to_string();
     let reviews = Rounds::new(&dir, &id, "review");

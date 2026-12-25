@@ -12,7 +12,7 @@ mod grades;
 mod hold;
 mod hook;
 mod improve;
-mod init;
+pub mod init;
 mod log;
 mod new;
 mod plan;

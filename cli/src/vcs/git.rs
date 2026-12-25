@@ -334,6 +334,17 @@ impl Vcs for Git {
         Ok(Some(String::from_utf8_lossy(&out.stdout).into_owned()))
     }
 
+    fn workspace_files_in(&self, path: &Path, rev: &str, dir: &str) -> Result<Vec<String>> {
+        let inside = format!("{dir}/");
+        let entries = run(path, &["ls-tree", "-z", "--full-tree", rev, "--", &inside])?;
+        Ok(entries
+            .split('\0')
+            .filter_map(|entry| entry.split_once('\t'))
+            .filter(|(about, _)| about.starts_with("100"))
+            .map(|(_, name)| name.to_string())
+            .collect())
+    }
+
     fn commit_find(&self, path: &Path, rev: &str) -> Result<String> {
         let spec = format!("{rev}^{{commit}}");
         run(path, &["rev-parse", "--verify", "--end-of-options", &spec])

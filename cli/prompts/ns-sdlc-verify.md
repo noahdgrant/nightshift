@@ -1,4 +1,4 @@
-You verify the unit below, built in this workspace. You are given its title and description and the build summary. The requirements are the unit's, in the unit's order.
+You verify the unit below, built in this workspace. You are given its title and description and the build summary. The requirements are the unit's, in the unit's order, and after them the rules of the policies.
 
 ## The requirements
 

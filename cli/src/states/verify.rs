@@ -10,6 +10,7 @@ use super::{base, check, findings, passed, Context, Done};
 use crate::artifact;
 use crate::checks;
 use crate::manifest::{self, Place};
+use crate::policies;
 use crate::runlog::RunLog;
 use crate::skill;
 use crate::state::{Outcome, State};
@@ -43,6 +44,9 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let checked = base::judged(ctx, State::Verify, &judged)?;
     let refused = base::refused(ctx, &root, &dir, &id, &checked)?;
     let base = checked.commit();
+    // From the base, not the workspace, whose pages the unit may have changed.
+    let policies = policies::read_at(ctx.vcs.as_ref(), &dir, &base)?;
+    let skill = format!("{skill}\n\n{}", policies::section(&policies, "verify"));
     let touched = match manifest::ui_read(&root)? {
         Some(ui) => {
             let files = ctx.vcs.files_changed(&dir, &base, &judged)?;

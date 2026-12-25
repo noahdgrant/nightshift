@@ -36,6 +36,13 @@ const FACTORY_ONLY: [&str; 2] = [TRIAGE, SUPERVISE];
 /// own skills. No repository gets it, or a session there would find it twice.
 const USER_ONLY: [&str; 1] = [SETUP];
 
+/// The stages a change goes through: each has a skill, `ns-sdlc-<stage>`.
+pub fn stages() -> impl Iterator<Item = &'static str> {
+    embedded()
+        .iter()
+        .filter_map(|(name, _)| name.strip_prefix("ns-sdlc-"))
+}
+
 /// What each skill's session is told on top of the skill when it is for a unit. `ns-triage` is only
 /// about units, so its skill says all of it.
 const FOR_UNIT: [(&str, &str); 6] = [

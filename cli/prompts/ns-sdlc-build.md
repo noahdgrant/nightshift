@@ -8,7 +8,7 @@ Stay on the unit's branch. You are done when it holds exactly one commit past it
 
 ## The build summary
 
-End with the build summary. Start that message with a line that is exactly `<!-- ns:summary -->`: ns takes the summary from the last message that has this line, and never from an unmarked one, so a remark you make afterwards, such as on a background task that reported late, replaces nothing. When a later change makes the summary untrue, write the whole summary again, marked the same way. It holds **Changed**, **Tests**, **Assumptions**, **Noticed** and **Introduced by** as above, and then:
+End with the build summary. Start that message with a line that is exactly `<!-- ns:summary -->`: ns takes the summary from the last message that has this line, and never from an unmarked one, so a remark you make afterwards, such as on a background task that reported late, replaces nothing. When a later change makes the summary untrue, write the whole summary again, marked the same way. It holds **Changed**, **Tests**, **Policies**, **Assumptions**, **Noticed** and **Introduced by** as above, and then:
 
 - **`## Defend this`**: the section just before `## Workarounds`. Its reader is a person who may be asked to defend the change and did not read every line, so write it about the change as a whole, not about lines of code. `ns-whiteboard-defence` answers from it later. A section that restates the diff is wrong. Use plain sentences, at most 18 lines in all, covering:
   - **Decisions**: each choice a reader could question, as "X over Y, because Z". At most five. Leave out choices the unit forced.

@@ -1509,3 +1509,51 @@ fn a_missing_or_unreadable_codeowners_fails_and_says_that_every_change_waits() {
     // The file is still there, but nothing reads one that is not committed.
     only_fails(&setup, "codeowners", "run `ns init --factory`");
 }
+
+#[test]
+fn a_policy_page_fails_until_it_is_filled_in_and_names_only_stages_that_exist() {
+    let setup = Setup::new();
+    let (ok, report) = setup.doctor();
+    assert!(ok, "{report}");
+    let checks = report["checks"].as_array().unwrap();
+    assert!(checks.iter().all(|c| c["name"] != "policies"), "{report}");
+
+    let page = setup.repo.path.join("docs/policies/privacy.md");
+    std::fs::create_dir_all(page.parent().unwrap()).unwrap();
+    let text = "# Privacy\n\n**Owner**: Replace this with a person\n\n**Stages**: spec, reveiw\n\n- No personal data in logs.\n";
+    std::fs::write(&page, text).unwrap();
+    only_fails(
+        &setup,
+        "policies",
+        "docs/policies/privacy.md: `reveiw` is not a stage; the stages are ",
+    );
+    only_fails(&setup, "policies", "text to replace is left on line 3");
+    let filled = text
+        .replace("Replace this with a person", "the maintainer")
+        .replace("reveiw", "review");
+    std::fs::write(&page, filled).unwrap();
+    let (ok, report) = setup.doctor();
+    assert!(ok, "{report}");
+    assert_eq!(
+        check(&report, "policies")["detail"],
+        "docs/policies/privacy.md"
+    );
+
+    let link = setup.repo.path.join("docs/policies/brand.md");
+    std::os::unix::fs::symlink(&page, &link).unwrap();
+    only_fails(
+        &setup,
+        "policies",
+        "docs/policies/brand.md is a directory or a link",
+    );
+    std::fs::remove_file(&link).unwrap();
+
+    // `verify` and `review` find no page behind a link to the directory.
+    let policies = page.parent().unwrap();
+    let elsewhere = setup.repo.path.join("docs/rules");
+    std::fs::rename(policies, &elsewhere).unwrap();
+    std::os::unix::fs::symlink("rules", policies).unwrap();
+    only_fails(&setup, "policies", "docs/policies is a link or a file");
+    std::fs::remove_dir_all(&elsewhere).unwrap();
+    only_fails(&setup, "policies", "docs/policies is a link or a file");
+}

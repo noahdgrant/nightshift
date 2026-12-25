@@ -502,6 +502,9 @@ mod tests {
         fn workspace_file_read(&self, _: &Path, _: &str, _: &str) -> Result<Option<String>> {
             unreachable!()
         }
+        fn workspace_files_in(&self, _: &Path, _: &str, _: &str) -> Result<Vec<String>> {
+            unreachable!()
+        }
         fn commit_find(&self, _: &Path, _: &str) -> Result<String> {
             unreachable!()
         }

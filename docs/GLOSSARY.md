@@ -137,7 +137,11 @@ _Avoid_: Pipeline, unit loop
 
 **Convention**:
 A rule for a repository's commits and change requests that `ns init` asks about, such as one commit for each change request. The answer is kept in `[conventions]` of `.nightshift/nightshift.toml`, and one chosen is a line of `AGENTS.md` and a check that runs on the forge.
-_Avoid_: Policy, preference
+_Avoid_: Preference
+
+**Policy**:
+A project's own rules on one subject, such as privacy or dependencies: one page in `docs/policies/` that names its owner and the stages that work to it. It changes only with its owner's word, and most projects have none. It is about what is built, while a convention is about commits and change requests, and `ns init` never asks for one: a person writes it, or a session with `ns-setup`.
+_Avoid_: Guideline, control
 
 **Pin**:
 What a repository says about the version of `ns` it uses, and its harnesses. It is kept in `.nightshift/nightshift.toml`. See `docs/VERSIONING.md`.

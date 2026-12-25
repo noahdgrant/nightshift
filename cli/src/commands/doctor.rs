@@ -19,7 +19,7 @@ use crate::os::{self, Os, Runner, RunnerState};
 use crate::states::review_page;
 use crate::{
     checks, config, conventions, deploy_page, enforcement, forge, harness, instructions, labels,
-    manifest, settings, status, supervise, vcs,
+    manifest, policies, settings, status, supervise, vcs,
 };
 
 #[derive(ClapArgs)]
@@ -69,6 +69,7 @@ pub fn run(_args: Args) -> Result<()> {
         settings_complete(&root, layer),
         hooks(&root),
     ];
+    results.extend(policies(&root));
     let forge = forge::get();
     // An answer that is not true or false fails the instructions check.
     let chosen = conventions::chosen(&root, layer).unwrap_or_default();
@@ -763,4 +764,33 @@ fn pages(root: &Path, layer: Layer) -> Check {
             format!("each is filled in; there is no {DEPLOY}, so if the project deploys or publishes anything, run `ns init --deploys yes`"),
         )
     }
+}
+
+/// Each policy must be filled in and name stages that exist, or no stage works to it. A project with
+/// none gets no check, since most have none.
+fn policies(root: &Path) -> Option<Check> {
+    const NAME: &str = "policies";
+    let pages = match policies::read(root) {
+        Ok(pages) if pages.is_empty() => return None,
+        Ok(pages) => pages,
+        Err(e) => return Some(fail(NAME, format!("{e:#}"))),
+    };
+    let problems: Vec<String> = pages
+        .iter()
+        .map(|page| (&page.path, page.problems()))
+        .filter(|(_, problems)| !problems.is_empty())
+        .map(|(path, problems)| format!("{path}: {}", problems.join(", ")))
+        .collect();
+    Some(if problems.is_empty() {
+        let paths: Vec<&str> = pages.iter().map(|page| page.path.as_str()).collect();
+        pass(NAME, paths.join(", "))
+    } else {
+        fail(
+            NAME,
+            format!(
+                "{}; correct each page with its owner, then commit it, or delete a page the project does not need",
+                problems.join("; ")
+            ),
+        )
+    })
 }

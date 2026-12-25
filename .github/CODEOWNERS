@@ -17,6 +17,7 @@ CODEOWNERS @noahdgrant
 /docs/CODING_STANDARDS.md @noahdgrant
 /docs/agents/how-to-run.md @noahdgrant
 /docs/agents/deploy.md @noahdgrant
+/docs/policies/ @noahdgrant
 /rust-toolchain.toml @noahdgrant
 
 # The source that carries those decisions out: a mistake in one of these files lets a session run,

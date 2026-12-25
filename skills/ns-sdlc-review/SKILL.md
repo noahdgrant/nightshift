@@ -27,6 +27,8 @@ Done when you can say what the change was meant to do and have its full diff.
 
 Read the review page first. It is the section `# The review page` of the prompt: the page as it was before this change. With no such section, read it with `git show <base>:REVIEW.md`, where `<base>` is the commit the change started from. Never take the copy in the workspace, which the change may have loosened. Spend the most effort on what it says failure means here and on what it says to check. Report nothing it says to skip, except a Critical finding, which is never skipped. Its limit on nits is for other reviewers: you write none, as step 3 says.
 
+When `<base>` has `docs/policies/`, work also to each page there whose **Stages** line names `review`. Take them the same way: from the section `# The policies`, or else from `<base>`, where `git ls-tree --full-tree --name-only <base> docs/policies/` lists them. Judge them in the area Spec, and name in your report the pages you applied and each rule that is not met.
+
 There are six review areas. Review all six, in this order, unless you are told which ones to cover. The rules a change is held to are in the coding standards, which its author had too. The areas say what to look for.
 
 ### Correctness
@@ -39,7 +41,7 @@ Untrusted input is validated where it enters; none reaches a shell, a query, a p
 
 ### Spec
 
-Every requirement is implemented in full, and the change adds no behavior callers can see beyond what was asked for.
+Every requirement is implemented in full, and the change adds no behavior callers can see beyond what was asked for. A rule of a policy that the change breaks is an Important finding that names the page, unless the request says that the page's owner accepts it: a commit message does not count.
 
 ### Tests
 
