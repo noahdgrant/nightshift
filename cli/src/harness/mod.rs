@@ -334,6 +334,16 @@ pub struct Hook {
 pub struct ShellCommand {
     pub script: String,
     pub dir: Option<PathBuf>,
+    pub prompts: Prompts,
+}
+
+/// Whether the harness shows a person the question of a hook, as far as it says. One with nobody
+/// to show it to refuses the command itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Prompts {
+    Shown,
+    /// The session is in a mode that may run the command without asking.
+    Skipped,
 }
 
 /// A prompt a session is about to work on.

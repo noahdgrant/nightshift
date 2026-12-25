@@ -16,11 +16,18 @@ use crate::manifest::{self, CheckBeforeFinish, SuperviseHooks};
 use crate::os::Os;
 use crate::runlog::RunLog;
 use crate::vcs::Vcs;
-use crate::{finish, labels, workspace};
+use crate::{deploy_page, finish, labels, workspace};
 
 /// What every command of these hooks and those of `finish` contains, and no other hook's does: how `ns` tells its own
 /// apart from the rest of the settings when it replaces them.
 pub const OWNED: &str = "ns hook ";
+
+/// The hook that holds a session's shell commands to these rules, and to the deploy page of a
+/// repository that has one.
+const PRE_TOOL: Hook = Hook {
+    event: HookEvent::ShellCommand,
+    command: "command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true",
+};
 
 /// The hooks, each a no-op on a machine without `ns`.
 const HOOKS: [Hook; 2] = [
@@ -28,10 +35,7 @@ const HOOKS: [Hook; 2] = [
         event: HookEvent::SessionStart,
         command: "command -v ns >/dev/null 2>&1 && ns hook run session-start || true",
     },
-    Hook {
-        event: HookEvent::ShellCommand,
-        command: "command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true",
-    },
+    PRE_TOOL,
 ];
 
 /// [`HOOKS`] as the versions before `ns <noun> <verb>` spelled them.
@@ -47,8 +51,8 @@ const HOOKS_OLD: [Hook; 2] = [
 ];
 
 /// The hooks with [`OWNED`] in their command that the repository at `root` wants: [`HOOKS`], when it
-/// has the factory and did not turn them off, and those of `finish`, unless it turned those off. One
-/// that was never set up wants none.
+/// has the factory and did not turn them off, those of `finish`, unless it turned those off, and
+/// [`PRE_TOOL`] when it has a deploy page. One that was never set up wants none.
 pub fn hooks_wanted(root: &Path) -> Result<Vec<Hook>> {
     let supervised = match layer::read(root)? {
         Recorded::NotSetUp => return Ok(Vec::new()),
@@ -60,6 +64,7 @@ pub fn hooks_wanted(root: &Path) -> Result<Vec<Hook>> {
     let mut wanted = Vec::new();
     match supervised {
         SuperviseHooks::On => wanted.extend(HOOKS),
+        SuperviseHooks::Off if deploy_page::exists(root) => wanted.push(PRE_TOOL),
         SuperviseHooks::Off => {}
     }
     match manifest::check_before_finish_read(root)? {
@@ -71,18 +76,38 @@ pub fn hooks_wanted(root: &Path) -> Result<Vec<Hook>> {
 
 /// What `hooks`, of [`hooks_wanted`], are for, as the end of "the hooks that".
 pub fn hooks_describe(hooks: &[Hook]) -> String {
+    let holds = |these: &[Hook]| these.iter().all(|h| hooks.contains(h));
     [
-        (&HOOKS, "hold a session supervising ns to ns-supervise"),
         (
-            &finish::HOOKS,
+            holds(&HOOKS),
+            "hold a session supervising ns to ns-supervise",
+        ),
+        (
+            holds(&[PRE_TOOL]) && !holds(&HOOKS),
+            "ask before a command the deploy page guards",
+        ),
+        (
+            holds(&finish::HOOKS),
             "tell a session to run the checks before it finishes",
         ),
     ]
     .into_iter()
-    .filter(|(these, _)| these.iter().all(|h| hooks.contains(h)))
+    .filter(|(there, _)| *there)
     .map(|(_, what)| what)
     .collect::<Vec<_>>()
     .join(" or ")
+}
+
+/// Whether a session at `root` is held to the rules of `ns-supervise`. One without the factory, or
+/// that turned the hooks off, can still have [`PRE_TOOL`] for its deploy page. Settings that cannot
+/// be read turn nothing off.
+pub fn rules_wanted(root: &Path) -> SuperviseHooks {
+    match layer::read(root) {
+        Ok(Recorded::Named(Layer::Framework)) => SuperviseHooks::Off,
+        Ok(Recorded::Named(Layer::Factory) | Recorded::Unnamed | Recorded::NotSetUp) | Err(_) => {
+            manifest::supervise_hooks_read(root).unwrap_or(SuperviseHooks::On)
+        }
+    }
 }
 
 /// Whether installing the hooks wrote the settings of one harness.
@@ -108,14 +133,17 @@ pub fn install(root: &Path, kinds: &[Kind]) -> Result<Vec<Installed>> {
 
 /// Rewrites the hooks of each of `kinds` at `root`, when they are this `ns`'s or an earlier one's
 /// exactly, to the spelling the `ns` of `version` runs. Settings that hold other hooks, or none,
-/// are left as they are, so a version that has no hooks is given none. Those of `finish` go when the
-/// version is an old one, which has none.
+/// are left as they are, so a version that has no hooks is given none. Those of `finish`, and
+/// [`PRE_TOOL`] alone, go when the version is an old one: it has none of the first, and knows no
+/// deploy page, so the second would hold the session to the rules of `ns-supervise`.
 pub fn respell(root: &Path, kinds: &[Kind], version: &str) -> Result<()> {
     let respelled: &[(Vec<Hook>, &[Hook])] = if crate::dispatch::spelled_old(version) {
         &[
             (HOOKS.to_vec(), &HOOKS_OLD),
             ([HOOKS, finish::HOOKS].concat(), &HOOKS_OLD),
             (finish::HOOKS.to_vec(), &[]),
+            (vec![PRE_TOOL], &[]),
+            ([&[PRE_TOOL], &finish::HOOKS[..]].concat(), &[]),
         ]
     } else {
         &[(HOOKS_OLD.to_vec(), &HOOKS)]

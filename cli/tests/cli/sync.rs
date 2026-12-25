@@ -792,6 +792,30 @@ fn sync_leaves_the_layer_of_a_repository_from_before_the_layers_unnamed_and_keep
 }
 
 #[test]
+fn a_repository_has_the_release_skill_and_its_hook_only_while_it_has_a_deploy_page() {
+    let repo = Repo::bare();
+    manifest_write(&repo, "layer = \"framework\"\n");
+    let page = repo.path.join("docs/agents/deploy.md");
+    std::fs::create_dir_all(page.parent().unwrap()).unwrap();
+    std::fs::write(&page, "# Deploy\n").unwrap();
+    assert_eq!(sync_in(&repo.path)["hooks"][0]["written"], true);
+    assert_eq!(
+        settings(&repo)["hooks"]["PreToolUse"],
+        serde_json::json!([
+            { "matcher": "Bash", "hooks": [{ "type": "command", "command": PRE_TOOL }] }
+        ])
+    );
+    let skill = skill_file(&repo, "ns-sdlc-release");
+    assert!(skill.is_file());
+    std::fs::remove_file(&page).unwrap();
+    let report = sync_in(&repo.path);
+    assert_eq!(report["hooks"][0]["written"], true);
+    assert_eq!(report["synced"][0]["removed"], 1);
+    assert!(!skill.exists());
+    assert!(settings(&repo)["hooks"]["PreToolUse"].is_null());
+}
+
+#[test]
 fn a_repository_has_the_factorys_skills_only_while_it_has_the_factory() {
     let repo = Repo::new();
     let has = |name| skill_file(&repo, name).is_file();

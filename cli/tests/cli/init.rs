@@ -1036,7 +1036,7 @@ fn init_leaves_an_existing_review_page_as_it_was() {
     assert_eq!(std::fs::read_to_string(&page).unwrap(), "mine\n");
 }
 
-const DEPLOY: &str = "- **Deploy**: `docs/agents/deploy.md` says how the project is deployed, checked and rolled back. Never deploy or publish without the authorization it names.\n";
+const DEPLOY: &str = "- **Deploy**: `docs/agents/deploy.md` says how the project is deployed, checked and rolled back, and the skill `ns-sdlc-release` makes a release by it. Never deploy or publish without the authorization it names.\n";
 
 #[test]
 fn a_project_that_deploys_gets_the_page_once_with_a_line_that_leads_to_it() {
@@ -1055,11 +1055,17 @@ fn a_project_that_deploys_gets_the_page_once_with_a_line_that_leads_to_it() {
         "\n## Deploy\n\nReplace this with the command",
         "\n## Healthy\n\nReplace this with ",
         "\n## Roll back\n\nReplace this with ",
+        "\n```guarded\nReplace this with ",
         "Where there is no way back, as with some firmware or a published version, say so, and say what is checked before the deploy instead.",
     ] {
         assert!(text.contains(part), "{part}: {text}");
     }
     assert!(agents(&repo).ends_with(DEPLOY), "{}", agents(&repo));
+    // The same run gives it the skill, and the hook that asks before a guarded command.
+    let skill = ".claude/skills/ns-sdlc-release/SKILL.md";
+    assert!(repo.path.join(skill).is_file());
+    let settings = std::fs::read_to_string(repo.path.join(".claude/settings.json")).unwrap();
+    assert!(settings.contains("ns hook run pre-tool"), "{settings}");
 
     std::fs::write(&page, "mine\n").unwrap();
     let linked = agents(&repo);

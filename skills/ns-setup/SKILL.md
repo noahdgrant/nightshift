@@ -21,7 +21,7 @@ Read the README, the build files, the CI workflows, `AGENTS.md`, `CLAUDE.md`, th
 - the command that runs its format, lint and test checks. Where documents and CI disagree, CI is right;
 - how a person starts it and uses it;
 - how commits are titled, whether they close issues, and whether a change request holds one commit;
-- whether it deploys or publishes anything, and how.
+- whether it deploys or publishes anything, how, and which command, tag or merge starts it.
 
 Done when each point has an answer with its source, or is a question for the user.
 
@@ -38,7 +38,7 @@ Send one message: what you found, then your questions, each with the answer you 
 
 ## 3. Draft it
 
-Run `ns init` at the top of the repository. Nobody can type an answer there, so give each one with its flag, which `ns init --help` lists. Pass `--require-checks no`: a yes changes the branch rules. Pass `--deploys yes` when the project deploys or publishes: only a yes writes `docs/agents/deploy.md`, or links one that is there from `AGENTS.md`. Leave out `--factory` unless the user asked for it.
+Run `ns init` at the top of the repository. Nobody can type an answer there, so give each one with its flag, which `ns init --help` lists. Pass `--require-checks no`: a yes changes the branch rules. Pass `--deploys yes` when the project deploys or publishes: only a yes writes `docs/agents/deploy.md`, or links one that is there from `AGENTS.md`. With that page the repository also gets the skill `ns-sdlc-release`, and a hook that asks a person before a command the page guards: offer both to a project that deploys, and do not mention them to another. Leave out `--factory` unless the user asked for it.
 
 Then fill in the files from what you found and were told, never from a guess:
 
@@ -49,7 +49,7 @@ Then fill in the files from what you found and were told, never from a guess:
 - `REVIEW.md`: what the product is, where its risks are, what is costly to fix, and what failure means here, each in place of the comment that asks for it.
 - `docs/CODING_STANDARDS.md`: change it only where the project does otherwise.
 - `.github/CODEOWNERS`, when the repository is on GitHub. With `--factory`, `ns init` writes a first one: correct that. Otherwise, when there is none, give an owner to everything that decides whether a change passes or that a session acts on: the checks and each script and workflow they use, the settings of `ns` and the harness, the rules and pages in this list, the file itself, and any file that accepts a scanner's findings.
-- `docs/agents/deploy.md`, when the project deploys or publishes. A `(not proven)` below a command stays until a log or a person shows that it was run.
+- `docs/agents/deploy.md`, when the project deploys or publishes. A `(not proven)` below a command stays until a log or a person shows that it was run. In the block of guarded commands, list each command, script, tag push and merge that deploys, publishes or rolls back, in the spellings a session would use, such as `cargo publish` or `merge: release-please--*`. Leave out what the page lets a session do alone. Tell the user what the hook does not see: a command inside a script, and a tool that is no shell.
 - `docs/policies/<policy>.md`, one short page for each policy the user named. With "none", write no page, no directory and no line about it. The user may name any stage that has a skill: a rule that shapes what is built names `spec`, one that shapes the code names `build`, and one a change is judged by names `review`. For a rule that must always hold, find the check or hook that enforces it, and when there is none, say so in the page and offer to add one. Leave `**Always**` out of the other rules. Add to `AGENTS.md`: ``- **Policies**: `docs/policies/` holds the project's policies, and each page names the stages that read it. One changes only with its owner's word.`` Give the directory an owner in `CODEOWNERS` when the repository has that file.
 
   ```markdown

@@ -6,8 +6,10 @@ use clap::{Args as ClapArgs, ValueEnum};
 
 use crate::approvals::{Approvals, FileApprovals, NoApprovals};
 use crate::containment::{place_find, Place};
+use crate::harness::Decision;
+use crate::manifest::SuperviseHooks;
 use crate::runlog::RunLog;
-use crate::{finish, forge, harness, os, supervise, vcs};
+use crate::{deploy_guard, finish, forge, harness, os, supervise, vcs};
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -29,26 +31,44 @@ enum Event {
 }
 
 /// What the hooks `ns init` and `ns repository sync` install run, in a session a person drives. None
-/// changes anything in the workspace. In a session `ns` started for a unit, they print nothing: the
-/// rules are for the session that supervises `ns`, and the checks run after a unit's session.
+/// changes anything in the workspace. In a session `ns` started for a unit, they only refuse what
+/// the deploy page guards: the other rules are for the session that supervises `ns`, and the checks
+/// run after a unit's session.
 pub fn run(args: Args) -> Result<()> {
-    if place_find() == Place::Session {
-        return Ok(());
-    }
-    match args.event {
-        Event::SessionStart => {
+    let place = place_find();
+    match (args.event, place) {
+        (Event::SessionStart | Event::Prompt | Event::Finish, Place::Session) => {}
+        (Event::SessionStart, Place::Outside) => {
             let units = vcs::get()
                 .root_find(&std::env::current_dir()?)
                 .and_then(|root| super::status::units_list(&root));
             print!("{}", supervise::orientation(units));
         }
-        Event::PreTool => {
+        (Event::PreTool, _) => {
             let harness = harness::get();
             let Some(call) = harness.hook_shell_command_read(&input_read()?) else {
                 return Ok(());
             };
-            let dir = dir_or_here(call.dir)?;
+            let dir = dir_or_here(call.dir.clone())?;
             let vcs = vcs::get();
+            let os = os::get();
+            let forge = forge::get();
+            // Outside a repository there is no page and no setting.
+            let checkout = vcs.workspace_find(&dir).ok();
+            let guarded = checkout.as_ref().and_then(|root| {
+                deploy_guard::decide(os.as_ref(), forge.as_ref(), &call, &dir, root, place)
+            });
+            let rules = match (place, &checkout) {
+                (Place::Session, _) => SuperviseHooks::Off,
+                (Place::Outside, Some(root)) => supervise::rules_wanted(root),
+                (Place::Outside, None) => SuperviseHooks::On,
+            };
+            if rules == SuperviseHooks::Off || matches!(guarded, Some(Decision::Refuse(_))) {
+                if let Some(decision) = guarded {
+                    println!("{}", harness.hook_decision_write(&decision));
+                }
+                return Ok(());
+            }
             // Outside a repository there is nothing to approve or log: no merge is allowed.
             let state = vcs.root_find(&dir).and_then(|root| {
                 Ok((
@@ -56,24 +76,29 @@ pub fn run(args: Args) -> Result<()> {
                     RunLog::open(vcs.as_ref(), &root)?,
                 ))
             });
-            let (approvals, log): (&dyn Approvals, Option<&RunLog>) = match &state {
-                Ok((approvals, log)) => (approvals, Some(log)),
-                Err(_) => (&NoApprovals, None),
+            // An approval is for a unit's merge, not for what the deploy page guards.
+            let (approvals, log): (&dyn Approvals, Option<&RunLog>) = match (&state, &guarded) {
+                (Ok((approvals, log)), None) => (approvals, Some(log)),
+                (Ok(_), Some(_)) | (Err(_), _) => (&NoApprovals, None),
             };
-            let decision = supervise::shell_command_decide(
-                os::get().as_ref(),
+            let ruled = supervise::shell_command_decide(
+                os.as_ref(),
                 vcs.as_ref(),
-                forge::get().as_ref(),
+                forge.as_ref(),
                 approvals,
                 log,
                 &call.script,
                 &dir,
             );
+            let decision = match ruled {
+                Some(Decision::Refuse(why)) => Some(Decision::Refuse(why)),
+                Some(Decision::Ask(_) | Decision::Allow(_)) | None => guarded.or(ruled),
+            };
             if let Some(decision) = decision {
                 println!("{}", harness.hook_decision_write(&decision));
             }
         }
-        Event::Prompt => {
+        (Event::Prompt, Place::Outside) => {
             let harness = harness::get();
             let Some(prompt) = harness.hook_prompt_read(&input_read()?) else {
                 return Ok(());
@@ -87,7 +112,7 @@ pub fn run(args: Args) -> Result<()> {
                 &dir,
             )?;
         }
-        Event::Finish => {
+        (Event::Finish, Place::Outside) => {
             let harness = harness::get();
             let Some(finish) = harness.hook_finish_read(&input_read()?) else {
                 return Ok(());

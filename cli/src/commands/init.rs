@@ -209,7 +209,7 @@ fn labels_failed(recorded: Recorded) -> &'static str {
 /// else proposed from what the repository holds and confirmed by the user), `AGENTS.md` and
 /// `CLAUDE.md` when the repository has neither, the conventions it asks for (see `conventions`),
 /// the coding standards, `REVIEW.md` and the pages of `docs/agents/`, the one about deploys only for
-/// a project that does (see `deploy_page`). With a remote on the forge it writes the
+/// a project that does (see `deploy_page`), with the hook that asks before a command it guards. With a remote on the forge it writes the
 /// workflows that check the conventions chosen, and offers to have the forge require them (see
 /// `enforcement`): the only thing it asks the forge for, so the framework needs none.
 ///
@@ -252,10 +252,11 @@ pub fn run(args: Args) -> Result<()> {
     layer::write(&root, layer)?;
     settings::file_complete(&root, layer)?;
     finish::write(&root, before_finish)?;
-    let synced = sync::run(&root, &pin.harness)?;
     let instruction_files = instructions::files_write(&root)?;
     answers.write(&root, !instruction_files.is_empty())?;
+    // Before the skills and the hooks, which a repository with the page gets one more of.
     deploy_page_write(&root, deploy_page)?;
+    let synced = sync::run(&root, &pin.harness)?;
     let instructions_linked = instructions_link(&root, &pin.harness)?;
     files_write(&root, &FRAMEWORK_PAGES)?;
     let synced_hooks = sync::hook_install(&root, &pin.harness)?;
@@ -712,7 +713,7 @@ mod tests {
             ("REVIEW.md", vec![7, 11, 15, 19]),
         ];
         let labels = [("docs/agents/labels.md", vec![5])];
-        let deploys = [("docs/agents/deploy.md", vec![13, 17, 22, 27])];
+        let deploys = [("docs/agents/deploy.md", vec![13, 17, 22, 27, 37])];
         assert_eq!(
             unfilled(Layer::Framework),
             [&framework[..], &deploys].concat()

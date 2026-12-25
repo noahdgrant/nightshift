@@ -447,3 +447,292 @@ fn ns_supervise_tells_a_session_to_record_an_approval_and_not_to_work_round_the_
     assert!(glossary.contains("**Approval**"));
     assert!(glossary.contains("`approve`"));
 }
+
+/// Gives `repo` only the framework, and a deploy page that guards `lines`.
+fn guard(repo: &Repo, lines: &str) {
+    std::fs::write(
+        repo.path.join(".nightshift/nightshift.toml"),
+        "layer = \"framework\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(repo.path.join("docs/agents")).unwrap();
+    std::fs::write(
+        repo.path.join("docs/agents/deploy.md"),
+        format!("# Deploy\n\n```sh\nmake ship\n```\n\n```guarded\n{lines}\n```\n"),
+    )
+    .unwrap();
+}
+
+/// Each held before the text of here-documents was left out.
+#[test]
+fn a_here_document_a_shell_may_run_is_held_to_the_rules() {
+    let repo = Repo::new();
+    change_request(&repo, "ns/12", &["needs-human-merge"]);
+    for (opening, command, expected) in [
+        ("cat <<'EOF' | bash", "gh pr merge 34", "ask"),
+        ("timeout 600 bash <<'EOF'", "gh pr merge 34", "ask"),
+        ("env X=1 bash <<'EOF'", "gh pr merge 34", "ask"),
+        ("cat <<'EOF' | sh", "git push origin ns/12", "deny"),
+        ("sudo bash <<EOF", "git push origin ns/12", "deny"),
+        ("cat <<EOF", "$(gh pr merge 34)", "ask"),
+        ("nix develop <<'EOF'", "git push origin ns/12", "deny"),
+        ("nix-shell <<'EOF'", "git push origin ns/12", "deny"),
+        ("sudo -i <<'EOF'", "gh pr merge 34", "ask"),
+        ("sudo -s <<'EOF'", "gh pr merge 34", "ask"),
+        ("sudo -iu deploy <<'EOF'", "gh pr merge 34", "ask"),
+        ("${SHELL:-bash} <<'EOF'", "gh pr merge 34", "ask"),
+        ("$BASH <<'EOF'", "gh pr merge 34", "ask"),
+    ] {
+        let script = format!("{opening}\n{command}\nEOF");
+        assert_eq!(
+            verdict(&repo, &script).as_deref(),
+            Some(expected),
+            "{script}"
+        );
+    }
+    for (file, run) in [
+        ("/tmp/merge", "chmod +x /tmp/merge && /tmp/merge"),
+        ("script.bash", "chmod +x script.bash && ./script.bash"),
+        ("run", "chmod +x run && ./run"),
+    ] {
+        let script =
+            format!("cat > {file} <<'EOF'\n#!/usr/bin/env bash\ngh pr merge 34\nEOF\n{run}");
+        assert_eq!(verdict(&repo, &script).as_deref(), Some("ask"), "{script}");
+    }
+    let written = "cat > notes.md <<'EOF'\ngit push origin ns/12\nEOF";
+    assert_eq!(verdict(&repo, written), None);
+}
+
+#[test]
+fn merging_a_held_change_request_asks_however_the_forges_tool_is_spelled() {
+    let repo = Repo::new();
+    change_request(&repo, "ns/12", &["needs-human-merge"]);
+    for command in [
+        "gh pr -R o/r merge 34",
+        "gh -R o/r pr merge 34",
+        "/usr/bin/gh pr merge 34",
+    ] {
+        assert_eq!(verdict(&repo, command).as_deref(), Some("ask"), "{command}");
+    }
+}
+
+#[test]
+fn a_command_the_deploy_page_guards_asks_a_person_with_only_the_framework() {
+    let repo = Repo::bare();
+    std::fs::create_dir(repo.path.join(".nightshift")).unwrap();
+    guard(
+        &repo,
+        "cargo publish\n./scripts/deploy.sh production\ngit push origin v*",
+    );
+    let (decision, reason) = decide(&repo, "cargo publish -p a").unwrap();
+    assert_eq!(decision, "ask");
+    assert!(
+        reason.contains("docs/agents/deploy.md guards `cargo publish`"),
+        "{reason}"
+    );
+    for command in [
+        "cd cli && cargo publish",
+        "TOKEN=x cargo +stable publish",
+        "sudo -u me cargo publish",
+        "if cargo publish; then echo ok; fi",
+        "bash -c 'cd cli && cargo publish'",
+        "bash scripts/deploy.sh production",
+        "git push origin v1.0",
+        "cat <<'EOF' | bash\ncargo publish\nEOF",
+    ] {
+        assert_eq!(verdict(&repo, command).as_deref(), Some("ask"), "{command}");
+    }
+    for command in [
+        "cargo test publish",
+        "make ship",
+        "./scripts/deploy.sh staging",
+        "git push origin main",
+        "git commit -m 'cargo publish'",
+        "find . | xargs grep 'cargo publish'",
+        "if grep -q 'cargo publish' f; then echo; fi",
+        "timeout 5 rg 'cargo publish'",
+        "if ! git commit -m 'cargo publish'; then echo; fi",
+        "git commit -F - <<'EOF'\ncargo publish\nEOF",
+        "cat > notes.md <<'EOF'\ncargo publish\nEOF",
+        "gh pr merge 34",
+        // The rules of `ns-supervise` are for the factory.
+        "git push origin ns/12",
+    ] {
+        assert_eq!(verdict(&repo, command), None, "{command}");
+    }
+    // No line guards a merge, so the forge is not asked.
+    assert_eq!(gh_log(&repo), "");
+}
+
+#[test]
+fn a_quote_in_a_here_document_hides_no_guarded_command_after_it() {
+    let repo = Repo::new();
+    guard(
+        &repo,
+        "./scripts/deploy.sh production\ncargo publish\ngit push origin v*",
+    );
+    for (opening, text, command) in [
+        (
+            "cat > n.md <<'EOF'",
+            "What's new",
+            "./scripts/deploy.sh production",
+        ),
+        (
+            "cat > n.md <<'EOF'",
+            "What's new",
+            "./scripts/check.sh && cargo publish",
+        ),
+        (
+            "git commit -F - <<'EOF'",
+            "fix: it doesn't stop",
+            "bash scripts/ci.sh && git push origin v1.0",
+        ),
+        (
+            "git tag v1.0 -F - <<EOF",
+            "What's new in $(date +%F)",
+            "git push origin v1.0",
+        ),
+    ] {
+        let script = format!("{opening}\n{text}\nEOF\n{command}");
+        assert_eq!(verdict(&repo, &script).as_deref(), Some("ask"), "{script}");
+    }
+    let staged = "git add scripts/deploy.sh && git commit -F - <<'EOF'\ncargo publish\nEOF";
+    assert_eq!(verdict(&repo, staged), None);
+}
+
+#[test]
+fn merging_the_release_change_request_asks_and_merging_another_does_not() {
+    let repo = Repo::new();
+    guard(&repo, "merge: release-please--*");
+    change_request(&repo, "release-please--branches--main", &[]);
+    for command in [
+        "gh pr merge 34 --squash",
+        "gh pr merge --auto",
+        "gh api -X PUT repos/o/r/pulls/34/merge",
+        "gh pr -R o/r merge 34",
+        "gh pr --repo o/r merge 34",
+        "gh -R o/r pr merge 34",
+        "gh --repo=o/r pr merge 34",
+        "/usr/bin/gh pr merge 34",
+    ] {
+        let (decision, reason) = decide(&repo, command).unwrap();
+        assert_eq!(decision, "ask", "{command}");
+        assert!(
+            reason.contains("the change request of `release-please--branches--main`"),
+            "{reason}"
+        );
+    }
+    assert_eq!(verdict(&repo, "gh pr close 34"), None);
+    change_request(&repo, "fix-typo", &[]);
+    assert_eq!(verdict(&repo, "gh pr merge 34 --squash"), None);
+    // The branch the merge will be on is not the one the forge can be asked about now.
+    for command in [
+        "gh pr checkout 34 && gh pr merge",
+        "git switch release && gh pr merge --squash",
+    ] {
+        assert_eq!(verdict(&repo, command).as_deref(), Some("ask"), "{command}");
+    }
+    assert_eq!(
+        verdict(&repo, "git checkout main && gh pr merge 34 && git switch x"),
+        None
+    );
+}
+
+#[test]
+fn a_merge_the_forge_says_nothing_of_asks_when_a_merge_is_guarded() {
+    let repo = Repo::new();
+    guard(&repo, "merge: release-please--*");
+    let (decision, reason) = decide(&repo, "gh pr merge 34").unwrap();
+    assert_eq!(decision, "ask");
+    assert!(
+        reason.contains("not known which branch this merges"),
+        "{reason}"
+    );
+    assert_eq!(verdict(&repo, "gh pr view 34"), None);
+}
+
+#[test]
+fn a_guarded_command_is_refused_where_nobody_is_asked() {
+    let repo = Repo::new();
+    guard(&repo, "cargo publish");
+    let input = |command: &str, mode: &str| {
+        json!({
+            "tool_name": "Bash",
+            "tool_input": { "command": command },
+            "cwd": repo.path,
+            "permission_mode": mode,
+        })
+        .to_string()
+    };
+    let refused = |cmd: &mut Command| {
+        let out = cmd.assert().success();
+        let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
+    };
+    refused(&mut hook(
+        &repo,
+        "pre-tool",
+        &input("cargo publish", "bypassPermissions"),
+    ));
+    refused(hook(&repo, "pre-tool", &input("cargo publish", "default")).env("NS_SESSION", "1"));
+    hook(&repo, "pre-tool", &input("cargo test", "bypassPermissions"))
+        .assert()
+        .success()
+        .stdout("");
+}
+
+#[test]
+fn a_guarded_command_a_session_watches_in_the_background_asks_too() {
+    let repo = Repo::new();
+    guard(&repo, "cargo publish");
+    let input = json!({ "tool_name": "Monitor", "tool_input": { "command": "cargo publish" }, "cwd": repo.path });
+    let out = hook(&repo, "pre-tool", &input.to_string())
+        .assert()
+        .success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "ask");
+}
+
+#[test]
+fn a_page_or_an_input_the_hook_cannot_read_stops_no_command() {
+    let repo = Repo::new();
+    guard(&repo, "");
+    assert_eq!(verdict(&repo, "cargo publish"), None);
+    let page = repo.path.join("docs/agents/deploy.md");
+    std::fs::write(&page, "# Deploy\n\n`cargo publish`\n").unwrap();
+    assert_eq!(verdict(&repo, "cargo publish"), None);
+    std::fs::write(&page, b"\xff\n```guarded\ncargo publish\n").unwrap();
+    assert_eq!(verdict(&repo, "cargo publish").as_deref(), Some("ask"));
+    std::fs::remove_file(&page).unwrap();
+    std::fs::create_dir(&page).unwrap();
+    assert_eq!(verdict(&repo, "cargo publish"), None);
+    hook(&repo, "pre-tool", "not json")
+        .assert()
+        .success()
+        .stdout("");
+}
+
+#[test]
+fn with_the_factory_the_deploy_page_and_the_rules_hold_together() {
+    let repo = Repo::new();
+    let manifest = repo.path.join(".nightshift/nightshift.toml");
+    let factory = std::fs::read_to_string(&manifest).unwrap();
+    guard(&repo, "cargo publish\nmerge: ns/*");
+    std::fs::write(&manifest, factory).unwrap();
+    change_request(&repo, "ns/12", &["needs-human-merge"]);
+    approve(&repo, &["12"]).success();
+    // An approval is for a unit's merge, not for what the page guards.
+    assert_eq!(verdict(&repo, "gh pr merge 34").as_deref(), Some("ask"));
+    assert_eq!(merges_logged(&repo), Vec::<Value>::new());
+    assert_eq!(
+        verdict(&repo, "cargo publish; git push origin ns/12").as_deref(),
+        Some("deny")
+    );
+    std::fs::write(
+        &manifest,
+        "layer = \"factory\"\n[supervise]\nhooks = false\n",
+    )
+    .unwrap();
+    assert_eq!(verdict(&repo, "git push origin ns/12"), None);
+    assert_eq!(verdict(&repo, "cargo publish").as_deref(), Some("ask"));
+}

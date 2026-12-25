@@ -4,10 +4,12 @@
 
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use crate::conventions::{self, Ask, Choice, Source};
+use crate::deploy_guard;
 use crate::instructions::{self, Added};
+use crate::os;
 
 /// Where the page is, from the repository root.
 pub const PATH: &str = "docs/agents/deploy.md";
@@ -43,10 +45,64 @@ Replace this with what to look at after a deploy, such as a health address, a lo
 
 Replace this with the command that brings the version before back. Where there is no way back, as with some firmware or a published version, say so, and say what is checked before the deploy instead.
 (not proven)
+
+## Guarded commands
+
+A session runs none of these before a person has said yes to it. A hook of `ns` has the harness ask, and refuses where nobody can be asked. It knows a command by its text alone, so it does not see one that a script or another tool runs.
+
+One to a line: how the command starts, with `*` for any text, or `merge: <branch>` for merging the change request of a branch. An empty block guards nothing.
+
+```guarded
+Replace this with each command, tag push and merge of this page that needs a person's word, such as `cargo publish`, `./scripts/deploy.sh production` or `merge: release-please--*`.
+```
 ";
 
+/// How the block of the page starts that lists the guarded commands.
+const GUARDED: &str = "```guarded";
+
+/// The lines of the page's list of guarded commands, or `None` when it has no such list. A line that
+/// starts with `#` is a comment.
+pub fn guarded_lines(page: &str) -> Option<Vec<&str>> {
+    let mut lines = page.lines().map(str::trim);
+    lines.find(|line| *line == GUARDED)?;
+    Some(
+        lines
+            .take_while(|line| !line.starts_with("```"))
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .collect(),
+    )
+}
+
+/// Whether the repository at `root` has the page, so that sessions there release by it.
+pub fn exists(root: &Path) -> bool {
+    root.join(PATH).is_file()
+}
+
+/// What keeps the page at `root`, which it has, from guarding the commands it should, or `None`.
+pub fn guard_fault(root: &Path) -> Result<Option<String>> {
+    let bytes = std::fs::read(root.join(PATH)).with_context(|| format!("cannot read {PATH}"))?;
+    let page = String::from_utf8_lossy(&bytes);
+    let Some(lines) = guarded_lines(&page) else {
+        return Ok(Some(format!(
+            "{PATH} does not list the commands a person must authorize, so nothing asks before a session runs one; add a block that starts with a line {GUARDED} and ends with a line ```, with one command to a line, such as `cargo publish`, or `merge: <branch>` for the merge of a change request, and leave it empty when a session may run them all"
+        )));
+    };
+    if page.lines().filter(|line| line.trim() == GUARDED).count() > 1 {
+        return Ok(Some(format!(
+            "{PATH} has more than one block that starts with {GUARDED}, and only the first is read; put every line in that one"
+        )));
+    }
+    let os = os::get();
+    Ok(lines.iter().find_map(|line| {
+        let fault = deploy_guard::line_fault(os.as_ref(), line)?;
+        Some(format!(
+            "`{line}` in the guarded commands of {PATH} {fault}"
+        ))
+    }))
+}
+
 /// The line of the repository's instructions that leads to the page.
-const POINTER: &str = "- **Deploy**: `docs/agents/deploy.md` says how the project is deployed, checked and rolled back. Never deploy or publish without the authorization it names.";
+const POINTER: &str = "- **Deploy**: `docs/agents/deploy.md` says how the project is deployed, checked and rolled back, and the skill `ns-sdlc-release` makes a release by it. Never deploy or publish without the authorization it names.";
 
 const QUESTION: &str = "Does the project deploy or publish anything?";
 
@@ -138,6 +194,17 @@ mod tests {
             let said = settled(first, given, typed);
             assert_eq!(said, (page, asked), "{first} {given:?} {typed:?}");
         }
+    }
+
+    #[test]
+    fn the_guarded_commands_are_the_lines_of_their_block() {
+        let page = "# Deploy\n```sh\nmake ship\n```\n```guarded\n\n# a comment\n  cargo publish\r\nmerge: r--*\n```\nmake x\n";
+        assert_eq!(
+            guarded_lines(page),
+            Some(vec!["cargo publish", "merge: r--*"])
+        );
+        assert_eq!(guarded_lines("```guarded\n```\n"), Some(vec![]));
+        assert_eq!(guarded_lines("# Deploy\n```\ncargo publish\n```\n"), None);
     }
 
     #[test]
