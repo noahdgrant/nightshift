@@ -3,6 +3,7 @@ pub mod auto;
 mod check;
 mod common;
 mod config;
+mod conventions;
 mod define;
 mod doctor;
 mod eval;

@@ -9,6 +9,7 @@ use super::{review, standards};
 use super::{session_run, Context, Done, BUILT_SNAPSHOT};
 use crate::artifact;
 use crate::checks;
+use crate::closing_line;
 use crate::forge::Unit;
 use crate::harness::{unclaimed_of, usage_limit_of, Reply, Task, TimedOut};
 use crate::manifest::Place;
@@ -35,7 +36,8 @@ const CHECKS_FIXES: usize = 2;
 /// and keeps the summary the harness marked as `build.md` and a snapshot of the result, for `verify` to
 /// hold the workspace to. The harness owns the commit and its message. `build` only makes sure
 /// nothing is left uncommitted and the branch holds one commit; a build that did not goes wrong,
-/// and its next run is told what.
+/// and its next run is told what. A message that does not close the unit is given the line that
+/// does.
 pub fn run(ctx: &mut Context) -> Result<Done> {
     let dir = ctx
         .workspace
@@ -133,6 +135,11 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         if let Some(problem) = what_is_left(ctx, &dir, &base)? {
             artifact::write(&dir, &id, PROBLEM, &problem)?;
             bail!("{problem}");
+        }
+        // Here, so the checks and the states after them see the commit that ships.
+        let said = ctx.vcs.commit_show(&dir, "HEAD")?;
+        if let Some(message) = closing_line::add(&said.subject, &said.body, ctx.unit) {
+            ctx.vcs.workspace_commit_reword(&dir, &message)?;
         }
         let report = checks::run(
             ctx.vcs.as_ref(),

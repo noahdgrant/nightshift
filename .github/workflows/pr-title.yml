@@ -1,22 +1,36 @@
 name: PR title
 
-# PRs squash-merge, so the title becomes the commit on main. It must be a
-# Conventional Commit (AGENTS.md).
+# The title of a commit is a Conventional Commit, and its change request has the same title
+# (AGENTS.md).
 
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
+  # A merge queue waits for the required checks too. The script passes there: a change request
+  # enters the queue only once this check, which the branch rule requires, has passed on it.
+  merge_group:
+
+# No run is ever stopped for a newer one: GitHub counts a stopped run of a required check as a
+# failure, so this file has no setting for it. The check keeps no state and takes seconds.
 
 permissions:
+  contents: read
   pull-requests: read
 
 jobs:
   conventional-title:
+    # The branch rule requires this name.
     name: Conventional Commit title
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: ytanikin/pr-conventional-commits@6ac1cea04190fc076b0e539025501d7e7d241ac1 # 1.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          task_types: '["build","chore","ci","docs","feat","fix","perf","refactor","style","test","revert"]'
-          add_label: 'false'
+          persist-credentials: false
+      - name: Conventional Commit title
+        env:
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: bash .github/scripts/check-conventions.sh title

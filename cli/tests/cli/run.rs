@@ -4354,6 +4354,8 @@ fn a_build_that_leaves_two_commits_is_squashed_by_its_own_session_without_an_att
     assert_eq!(commits.trim(), "1");
     let subject = common::git(&repo.path, &["log", "-1", "--format=%s", "ns/5"]);
     assert_eq!(subject.trim(), "feat: add a thing");
+    let body = common::git(&repo.path, &["log", "-1", "--format=%b", "ns/5"]);
+    assert_eq!(body.trim(), "Closes #5");
     let calls =
         std::fs::read_to_string(repo.path.parent().unwrap().join("bin/claude.calls")).unwrap();
     assert!(
@@ -6163,6 +6165,29 @@ fn a_base_that_moved_in_other_files_is_rebased_onto_and_the_result_checked() {
         "thing.txt"
     );
     assert_eq!(git(&origin(&repo), &["rev-parse", "ns/5~1"]).trim(), tip);
+    // The build named no unit, so `ns` did, and the rebase kept it.
+    assert_eq!(
+        git(&origin(&repo), &["log", "-1", "--format=%B", "ns/5"]).trim(),
+        "feat: add a thing\n\nCloses #5"
+    );
+}
+
+#[test]
+fn a_build_that_closes_its_unit_keeps_its_message_and_what_it_left_out_of_the_commit() {
+    let repo = Repo::new();
+    let path = tools(&repo, &Fakes::passing());
+    script(
+        &repo.path.parent().unwrap().join("bin"),
+        "on-build",
+        r#"echo thing > thing.txt; git add -A
+git -c user.name=t -c user.email=t@t commit -q -m "fix: a thing" -m "Why.
+# a line git would take for a comment" -m "Fixes #5" -m "Co-Authored-By: a <a@b>""#,
+    );
+    run(&repo, &path).success();
+    assert_eq!(
+        git(&repo.path, &["log", "-1", "--format=%B", "ns/5"]).trim(),
+        "fix: a thing\n\nWhy.\n# a line git would take for a comment\n\nFixes #5\n\nCo-Authored-By: a <a@b>"
+    );
 }
 
 #[test]

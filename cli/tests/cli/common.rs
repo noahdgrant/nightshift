@@ -339,3 +339,15 @@ fn a_child_that_hangs_is_killed_and_what_it_printed_is_told() {
         limit *= 2;
     }
 }
+
+/// A `PATH` on which `git` is the only program, for a machine that lacks the others.
+pub fn path_with_git_alone(repo: &Repo) -> PathBuf {
+    let dir = repo.path.parent().unwrap().join("git-alone");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let git = std::env::split_paths(&path)
+        .map(|d| d.join("git"))
+        .find(|p| p.is_file());
+    std::os::unix::fs::symlink(git.unwrap(), dir.join("git")).unwrap();
+    dir
+}

@@ -116,7 +116,7 @@ What takes a unit to a merged change: the states, the runner, and the labels, wo
 _Avoid_: Pipeline, unit loop
 
 **Convention**:
-A rule for a repository's commits and change requests that `ns init` asks about, such as one commit for each change request. The answer is kept in `[conventions]` of `.nightshift/nightshift.toml`, and one chosen is a line of `AGENTS.md`.
+A rule for a repository's commits and change requests that `ns init` asks about, such as one commit for each change request. The answer is kept in `[conventions]` of `.nightshift/nightshift.toml`, and one chosen is a line of `AGENTS.md` and a check that runs on the forge.
 _Avoid_: Policy, preference
 
 **Pin**:

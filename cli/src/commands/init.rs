@@ -1,26 +1,19 @@
+use std::io::IsTerminal;
+
 use anyhow::{Context, Result};
 use clap::Args as ClapArgs;
 use serde_json::json;
 
 use crate::checks::{self, COMMAND_FILE};
+use crate::conventions::Ask;
+use crate::enforcement::Hosting;
 use crate::forge::codeowners;
 use crate::harness::Link;
 use crate::layer::{self, Layer, Recorded};
 use crate::{
-    conventions, forge, harness, instructions, labels, manifest, settings, status, supervise, sync,
-    vcs,
+    conventions, enforcement, forge, harness, instructions, labels, manifest, settings, status,
+    supervise, sync, vcs,
 };
-
-/// The check that fails a change request which closes no unit.
-const CLOSES_UNIT: &str = include_str!("../../../.github/workflows/closes-unit.yml");
-pub(crate) const CLOSES_UNIT_PATH: &str = ".github/workflows/closes-unit.yml";
-/// The check that fails a change request whose title is not a Conventional Commit.
-const PR_TITLE: &str = include_str!("../../../.github/workflows/pr-title.yml");
-const PR_TITLE_PATH: &str = ".github/workflows/pr-title.yml";
-/// The workflows of the factory: path from the repository root, and text.
-const WORKFLOWS: [(&str, &str); 2] = [(CLOSES_UNIT_PATH, CLOSES_UNIT), (PR_TITLE_PATH, PR_TITLE)];
-/// The name the workflow's check reports, which the branch protection must require.
-pub(crate) const CLOSES_UNIT_CHECK: &str = "Closes a unit";
 
 /// The pages of the framework: path from the repository root, and text. Each is a first version for
 /// a person to change: the coding standards, and templates to fill in.
@@ -73,6 +66,11 @@ pub struct Args {
     factory: bool,
     #[command(flatten)]
     conventions: conventions::Flags,
+    /// Whether the forge requires the checks of those conventions before a change merges into the
+    /// default branch. `yes` adds them to the branch's rule, or makes one; without it a terminal is
+    /// asked.
+    #[arg(long, value_name = "ANSWER")]
+    require_checks: Option<conventions::Choice>,
 }
 
 /// The layer to set the repository up with. `--factory` adds the factory; without it the
@@ -135,10 +133,11 @@ fn labels_failed(recorded: Recorded) -> &'static str {
 /// the skills and the hook that keeps them current, `.nightshift/check` (given by `--check`, or
 /// else proposed from what the repository holds and confirmed by the user), `AGENTS.md` and
 /// `CLAUDE.md` when the repository has neither, the conventions it asks for (see `conventions`),
-/// the coding standards, `REVIEW.md` and the pages of `docs/agents/`. It never asks the forge for
-/// anything, so it needs none.
+/// the coding standards, `REVIEW.md` and the pages of `docs/agents/`. With a remote on the forge it writes the
+/// workflows that check the conventions chosen, and offers to have the forge require them (see
+/// `enforcement`): the only thing it asks the forge for, so the framework needs none.
 ///
-/// The factory adds its page and workflows, a first `.github/CODEOWNERS`, which says what a person
+/// The factory adds its page, a first `.github/CODEOWNERS`, which says what a person
 /// must merge, when the repository has none, the hooks that hold a session that supervises `ns` to
 /// the rules of `ns-supervise` (unless `[supervise] hooks` turns that off), and the labels the
 /// forge lacks.
@@ -150,10 +149,10 @@ pub fn run(args: Args) -> Result<()> {
         manifest::human_review_refuse(&root)?;
     }
     check_write(&root, args.check, &mut check_ask)?;
-    let remote = if vcs::get().remote_exists(&root)? {
-        conventions::Remote::Present
-    } else {
-        conventions::Remote::Absent
+    let hosting = enforcement::hosting(vcs::get().as_ref(), forge::get().as_ref(), &root, layer)?;
+    let remote = match hosting {
+        Hosting::NoRemote => conventions::Remote::Absent,
+        Hosting::Elsewhere | Hosting::Served => conventions::Remote::Present,
     };
     let answers = conventions::settle(&root, layer, remote, &args.conventions, &mut line_ask)?;
     // Before the layer is saved: a forge that refuses leaves the repository with the layer it had,
@@ -186,13 +185,36 @@ pub fn run(args: Args) -> Result<()> {
         .zip(synced_hooks)
         .map(|(s, wrote)| json!({ "harness": s.harness.name(), "written": wrote || s.written }))
         .collect();
-    let workflows_written = match layer {
-        Layer::Framework => 0,
-        Layer::Factory => {
-            files_write(&root, &FACTORY_PAGES)?;
-            files_write(&root, &WORKFLOWS)?
+    let workflows_written = match (layer, hosting) {
+        // No forge would run them.
+        (Layer::Framework, Hosting::NoRemote | Hosting::Elsewhere) => 0,
+        (Layer::Framework, Hosting::Served) | (Layer::Factory, _) => {
+            let chosen = answers.chosen();
+            for other in chosen
+                .iter()
+                .filter_map(|c| enforcement::workflow_other(&root, *c))
+            {
+                eprintln!("ns: {other}");
+            }
+            files_write(&root, &enforcement::files(&chosen))?
         }
     };
+    match layer {
+        Layer::Framework => {}
+        Layer::Factory => {
+            files_write(&root, &FACTORY_PAGES)?;
+        }
+    }
+    let mut line_ask = line_ask;
+    let ask: Option<Ask> = std::io::stdin().is_terminal().then_some(&mut line_ask);
+    let offer = enforcement::offer(
+        forge::get().as_ref(),
+        &root,
+        hosting,
+        &answers.chosen(),
+        args.require_checks,
+        ask,
+    );
     let conventions: serde_json::Map<_, _> = answers
         .conventions
         .iter()
@@ -224,6 +246,7 @@ pub fn run(args: Args) -> Result<()> {
             "instruction_files": instruction_files,
             "instructions_linked": instructions_linked,
             "conventions": conventions,
+            "checks_required": offer.name(),
             "labels_created": ensured.created,
             "labels_described": ensured.described.len(),
             "labels_renamed": ensured.renamed,
@@ -263,7 +286,7 @@ fn check_detect(root: &std::path::Path) -> Option<&'static str> {
 /// Asks `question` on the terminal and returns the line typed, trimmed. `None` when there is no
 /// terminal to ask, or the input ended (Ctrl-D), which is not an answer.
 fn line_ask(question: &str) -> Result<Option<String>> {
-    use std::io::{BufRead, IsTerminal, Write};
+    use std::io::{BufRead, Write};
     if !std::io::stdin().is_terminal() {
         return Ok(None);
     }
@@ -678,32 +701,5 @@ mod tests {
             let text = labels_failed(recorded);
             assert!(text.contains(said), "{recorded:?}: {text}");
         }
-    }
-
-    #[test]
-    fn the_workflow_reports_the_check_the_protection_requires() {
-        assert!(CLOSES_UNIT.contains(&format!("name: {CLOSES_UNIT_CHECK}\n")));
-    }
-
-    #[test]
-    fn the_title_workflow_pins_its_action_to_a_commit_and_never_cancels_a_run() {
-        assert!(!PR_TITLE.contains("concurrency"));
-        assert!(!PR_TITLE.contains("cancel-in-progress"));
-        for line in PR_TITLE.lines().filter(|l| l.contains("uses:")) {
-            let (_, version) = line.split_once('@').unwrap();
-            let sha = version.split_whitespace().next().unwrap();
-            assert!(
-                sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()),
-                "{line}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_workflow_never_cancels_a_run_and_ignores_label_changes() {
-        assert!(!CLOSES_UNIT.contains("labeled"));
-        assert!(!CLOSES_UNIT.contains("cancel-in-progress"));
-        assert!(!CLOSES_UNIT.contains("concurrency"));
-        assert!(CLOSES_UNIT.contains("types: [opened, synchronize, reopened, edited]"));
     }
 }

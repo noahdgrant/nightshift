@@ -27,8 +27,8 @@ pub trait Vcs {
     /// The top of the checkout `from` is in, which is a workspace's own directory inside one.
     fn workspace_find(&self, from: &Path) -> Result<PathBuf>;
 
-    /// Whether the repository `path` is in has a remote, without which it has no forge either.
-    fn remote_exists(&self, path: &Path) -> Result<bool>;
+    /// The address of each remote of the repository `path` is in. With none it has no forge either.
+    fn remote_addresses_list(&self, path: &Path) -> Result<Vec<String>>;
 
     /// Adds a workspace at `path` on `branch` for the repository at `root`. A branch that
     /// exists is checked out; otherwise it is created from `base`, or from the current
@@ -94,6 +94,10 @@ pub trait Vcs {
 
     /// What the commit changed and said.
     fn commit_show(&self, path: &Path, commit: &str) -> Result<CommitChange>;
+
+    /// Gives the last commit of the workspace's branch the message `message`. What it changed stays,
+    /// and so does what is not committed.
+    fn workspace_commit_reword(&self, path: &Path, message: &str) -> Result<()>;
 
     /// How many commits the workspace's branch holds past `base`.
     fn workspace_commits_count(&self, path: &Path, base: &str) -> Result<usize>;

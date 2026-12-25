@@ -3,6 +3,7 @@
 
 pub mod codeowners;
 mod github;
+pub mod workflow;
 
 use std::path::Path;
 
@@ -13,11 +14,33 @@ pub trait Forge {
     /// when the forge answers with a login other than the account the config names.
     fn login_get(&self, repo: &Path) -> Result<String>;
 
-    /// How the default branch of the repository at `repo` is protected.
-    fn branch_protection_get(&self, repo: &Path) -> Result<BranchProtection>;
-    /// The active rules that apply to `branch` of the repository at `repo`, besides its
-    /// protection.
-    fn branch_rules_get(&self, repo: &Path, branch: &str) -> Result<BranchRules>;
+    /// Whether this forge serves the remote at `address`, known without calling the forge.
+    fn remote_served(&self, address: &str) -> bool;
+
+    /// The default branch of the repository at `repo`.
+    fn default_branch_get(&self, repo: &Path) -> Result<String>;
+
+    /// Whether changes reach `branch` through a merge queue of the forge.
+    fn merge_queue_exists(&self, repo: &Path, branch: &str) -> Result<bool>;
+
+    /// Those of the checks `wanted` that nothing on the forge requires of a change request before it
+    /// merges into `branch`.
+    fn branch_checks_missing(
+        &self,
+        repo: &Path,
+        branch: &str,
+        wanted: &[&str],
+    ) -> Result<Vec<String>>;
+
+    /// Has the forge require each of `checks`, which `branch_checks_missing` returned, of a change
+    /// request before it merges into `branch`. A rule the branch has keeps every other setting, and
+    /// one that cannot be read whole is left as it is.
+    fn branch_checks_require(
+        &self,
+        repo: &Path,
+        branch: &str,
+        checks: &[&str],
+    ) -> Result<ChecksRequired>;
 
     /// The unit `number` of the repository at `repo`.
     fn unit_get(&self, repo: &Path, number: u64) -> Result<Unit>;
@@ -252,26 +275,27 @@ pub struct Label {
     pub description: String,
 }
 
-/// The default branch of a repository, and the checks its protection requires of a change
-/// request before it merges.
-#[derive(Debug, PartialEq, Eq)]
-pub struct BranchProtection {
-    pub branch: String,
-    /// Whether the branch has classic protection at all.
-    pub protected: bool,
-    /// The names of the required checks; none when the protection does not enable status checks.
-    pub required_checks: Option<Vec<String>>,
+/// The error of a forge that this machine is not set up to call, with what to do about it.
+#[derive(Debug)]
+pub struct NotSetUp(pub String);
+
+impl std::fmt::Display for NotSetUp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
-/// The rules that apply to a branch, which count as protection beside the classic kind.
+impl std::error::Error for NotSetUp {}
+
+/// What asking the forge to require checks did.
 #[derive(Debug, PartialEq, Eq)]
-pub struct BranchRules {
-    /// Whether any active rule applies to the branch.
-    pub applies: bool,
-    /// The names of the checks the rules require.
-    pub required_checks: Vec<String>,
-    /// Where a person adds a required check to these rules, in the forge's own words.
-    pub setting: String,
+pub enum ChecksRequired {
+    /// The branch had no rule about checks, so one was made, by this name.
+    Created { rule: String },
+    /// The checks were added to this rule, which the branch had.
+    Added { rule: String },
+    /// Nothing was changed, for this reason: a person adds the checks.
+    ByHand { why: String },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -523,10 +547,19 @@ mod tests {
         fn login_get(&self, _: &Path) -> Result<String> {
             unreachable!()
         }
-        fn branch_protection_get(&self, _: &Path) -> Result<BranchProtection> {
+        fn remote_served(&self, _: &str) -> bool {
             unreachable!()
         }
-        fn branch_rules_get(&self, _: &Path, _: &str) -> Result<BranchRules> {
+        fn merge_queue_exists(&self, _: &Path, _: &str) -> Result<bool> {
+            unreachable!()
+        }
+        fn default_branch_get(&self, _: &Path) -> Result<String> {
+            unreachable!()
+        }
+        fn branch_checks_missing(&self, _: &Path, _: &str, _: &[&str]) -> Result<Vec<String>> {
+            unreachable!()
+        }
+        fn branch_checks_require(&self, _: &Path, _: &str, _: &[&str]) -> Result<ChecksRequired> {
             unreachable!()
         }
         fn unit_get(&self, _: &Path, _: u64) -> Result<Unit> {
@@ -646,10 +679,19 @@ mod tests {
         fn login_get(&self, _: &Path) -> Result<String> {
             unreachable!()
         }
-        fn branch_protection_get(&self, _: &Path) -> Result<BranchProtection> {
+        fn remote_served(&self, _: &str) -> bool {
             unreachable!()
         }
-        fn branch_rules_get(&self, _: &Path, _: &str) -> Result<BranchRules> {
+        fn merge_queue_exists(&self, _: &Path, _: &str) -> Result<bool> {
+            unreachable!()
+        }
+        fn default_branch_get(&self, _: &Path) -> Result<String> {
+            unreachable!()
+        }
+        fn branch_checks_missing(&self, _: &Path, _: &str, _: &[&str]) -> Result<Vec<String>> {
+            unreachable!()
+        }
+        fn branch_checks_require(&self, _: &Path, _: &str, _: &[&str]) -> Result<ChecksRequired> {
             unreachable!()
         }
         fn unit_blocker_add(&self, _: &Path, _: u64, _: u64) -> Result<()> {

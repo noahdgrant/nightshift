@@ -9,15 +9,15 @@ use anyhow::{bail, Result};
 use clap::Args as ClapArgs;
 use serde_json::json;
 
-use crate::commands::init::{CLOSES_UNIT_CHECK, CLOSES_UNIT_PATH};
+use crate::conventions::Convention;
 use crate::forge::codeowners::{self, Owners};
-use crate::forge::Forge;
+use crate::forge::{Forge, NotSetUp};
 use crate::layer::{self, Layer, Recorded};
 use crate::os::{self, Os, RunnerState};
 use crate::states::review_page;
 use crate::{
-    checks, config, conventions, forge, harness, instructions, labels, manifest, settings, status,
-    supervise, vcs,
+    checks, config, conventions, enforcement, forge, harness, instructions, labels, manifest,
+    settings, status, supervise, vcs,
 };
 
 #[derive(ClapArgs)]
@@ -63,16 +63,28 @@ pub fn run(_args: Args) -> Result<()> {
         tools(&root),
         settings_complete(&root, layer),
     ];
+    let forge = forge::get();
+    // An answer that is not true or false fails the instructions check.
+    let chosen = conventions::chosen(&root, layer).unwrap_or_default();
     match layer {
-        Layer::Framework => {}
+        Layer::Framework if chosen.is_empty() => {}
+        Layer::Framework => {
+            let hosting = enforcement::hosting(vcs::get().as_ref(), forge.as_ref(), &root, layer)?;
+            match hosting.unenforced() {
+                Some(why) => results.push(pass("protection", why)),
+                None => results.extend([
+                    protection(&root, forge.as_ref(), &chosen, layer),
+                    workflow(&root, &chosen),
+                ]),
+            }
+        }
         Layer::Factory => {
-            let forge = forge::get();
             results.extend([
                 containment(&root),
                 forge_login(&root, forge.as_ref()),
                 labels_present(&root, forge.as_ref()),
-                protection(&root, forge.as_ref()),
-                workflow(&root),
+                protection(&root, forge.as_ref(), &chosen, layer),
+                workflow(&root, &chosen),
                 owners(&root),
                 hooks(&root),
                 runner(&root),
@@ -433,80 +445,69 @@ fn labels_present(root: &Path, forge: &dyn Forge) -> Check {
     }
 }
 
-fn protection(root: &Path, forge: &dyn Forge) -> Check {
-    let got = match forge.branch_protection_get(root) {
-        Ok(got) => got,
-        Err(e) => {
-            return fail(
-                "protection",
-                format!("the branch protection cannot be read: {e:#}; fix the forge check first"),
-            )
-        }
+/// The forge must require the check of each convention in `chosen` of a change request before it
+/// merges into the default branch. The framework works on a machine that cannot call the forge, so
+/// that is no fault there.
+fn protection(root: &Path, forge: &dyn Forge, chosen: &[Convention], layer: Layer) -> Check {
+    const NAME: &str = "protection";
+    let unread = |what: &str, e: anyhow::Error| match layer {
+        Layer::Framework if e.downcast_ref::<NotSetUp>().is_some() => pass(
+            NAME,
+            format!("not checked, since {what} cannot be read: {e:#}"),
+        ),
+        Layer::Framework | Layer::Factory => fail(
+            NAME,
+            format!("{what} cannot be read: {e:#}; fix what ns uses to reach the forge first"),
+        ),
     };
-    let branch = got.branch;
-    let rules = match forge.branch_rules_get(root, &branch) {
-        Ok(rules) => rules,
-        Err(e) => {
-            return fail(
-                "protection",
-                format!("the rules of {branch} cannot be read: {e:#}; fix the forge check first"),
-            )
-        }
+    let branch = match forge.default_branch_get(root) {
+        Ok(branch) => branch,
+        Err(e) => return unread("the default branch", e),
     };
-    let required = got.required_checks.clone().unwrap_or_default();
-    if required
+    let checks: Vec<&str> = chosen
         .iter()
-        .chain(&rules.required_checks)
-        .any(|c| c == CLOSES_UNIT_CHECK)
-    {
-        return pass("protection", branch);
-    }
-    if rules.applies {
-        return fail(
-            "protection",
+        .map(|c| enforcement::workflow_of(*c).check)
+        .collect();
+    match forge.branch_checks_missing(root, &branch, &checks) {
+        Ok(missing) if missing.is_empty() => {
+            match enforcement::queue_problems(forge, root, &branch, chosen) {
+                Ok(problems) if problems.is_empty() => pass(NAME, branch),
+                Ok(problems) => {
+                    let problems: Vec<String> = problems.into_iter().map(|(_, p)| p).collect();
+                    fail(NAME, problems.join("; "))
+                }
+                Err(e) => unread(&format!("the merge queue of {branch}"), e),
+            }
+        }
+        Ok(missing) => fail(
+            NAME,
             format!(
-                "the rules of {branch} do not require the check {CLOSES_UNIT_CHECK}; add it to {}",
-                rules.setting
-            ),
-        );
-    }
-    match got.required_checks {
-        None if got.protected => fail(
-            "protection",
-            format!(
-                "the protection of {branch} does not require status checks, so it cannot require the check {CLOSES_UNIT_CHECK}; edit the protection in the repository settings to require it, which keeps the other rules"
-            ),
-        ),
-        None => fail(
-            "protection",
-            format!(
-                "{branch} is not protected; run `gh api --method PUT repos/{{owner}}/{{repo}}/branches/{branch}/protection -F 'required_status_checks[strict]=false' -f 'required_status_checks[contexts][]={CLOSES_UNIT_CHECK}' -F enforce_admins=false -F required_pull_request_reviews=null -F restrictions=null`"
+                "{branch} does not require the checks {}, so a change that breaks those conventions can merge; run `ns init --require-checks yes`, which keeps every other setting, or add them to the rules of {branch} in the forge's settings",
+                missing.join(", ")
             ),
         ),
-        Some(_) => fail(
-            "protection",
-            format!(
-                "the protection of {branch} does not require the check {CLOSES_UNIT_CHECK}; run `gh api --method POST repos/{{owner}}/{{repo}}/branches/{branch}/protection/required_status_checks/contexts -f 'contexts[]={CLOSES_UNIT_CHECK}'`"
-            ),
-        ),
+        Err(e) => unread(&format!("the rules of {branch}"), e),
     }
 }
 
-fn workflow(root: &Path) -> Check {
-    const PATH: &str = CLOSES_UNIT_PATH;
-    let Ok(text) = std::fs::read_to_string(root.join(PATH)) else {
-        return fail(
-            "workflow",
-            format!("{PATH} is missing; run `ns init --factory`, then commit it"),
-        );
-    };
-    if text.contains("labeled") || text.contains("cancel-in-progress") {
-        fail(
-            "workflow",
-            format!("{PATH} still has `labeled` or `cancel-in-progress`, which block a merge once its check is required; remove `labeled` and `unlabeled` from the pull_request types and remove the `concurrency` block"),
-        )
+/// The workflow of each convention in `chosen` must be there and report its check.
+fn workflow(root: &Path, chosen: &[Convention]) -> Check {
+    let problems: Vec<String> = chosen
+        .iter()
+        .filter_map(|c| enforcement::workflow_problem(root, *c))
+        .collect();
+    if problems.is_empty() {
+        let paths: Vec<&str> = chosen
+            .iter()
+            .map(|c| enforcement::workflow_of(*c).path)
+            .collect();
+        let others = chosen
+            .iter()
+            .filter_map(|c| enforcement::workflow_other(root, *c));
+        let said: Vec<String> = std::iter::once(paths.join(", ")).chain(others).collect();
+        pass("workflow", said.join("; "))
     } else {
-        pass("workflow", PATH)
+        fail("workflow", problems.join("; "))
     }
 }
 

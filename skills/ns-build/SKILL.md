@@ -49,7 +49,7 @@ Done when all you ran passes on the tree you will commit.
 
 ## 4. Leave one commit
 
-Commit your work as one commit, on a branch of its own: on the default branch, make one first. The subject says what changed in the repository's commit style, and the body says why. When you made more than one commit, squash yours into one. When the user asked for no commit, leave the work uncommitted and say so.
+Commit your work as one commit, on a branch of its own: on the default branch, make one first. The subject says what changed in the repository's commit style, and the body says why. With an issue, the body also has the line that closes it, `Closes #<number>`. When you made more than one commit, squash yours into one. When the user asked for no commit, leave the work uncommitted and say so.
 
 Done when your work is exactly one commit and none of it is uncommitted, or the user asked for none.
 

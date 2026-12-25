@@ -1382,10 +1382,24 @@ mod tests {
         ) -> Result<crate::forge::HeadAndLabels> {
             unreachable!()
         }
-        fn branch_protection_get(&self, _: &Path) -> Result<crate::forge::BranchProtection> {
+        fn remote_served(&self, _: &str) -> bool {
             unreachable!()
         }
-        fn branch_rules_get(&self, _: &Path, _: &str) -> Result<crate::forge::BranchRules> {
+        fn merge_queue_exists(&self, _: &Path, _: &str) -> Result<bool> {
+            unreachable!()
+        }
+        fn default_branch_get(&self, _: &Path) -> Result<String> {
+            unreachable!()
+        }
+        fn branch_checks_missing(&self, _: &Path, _: &str, _: &[&str]) -> Result<Vec<String>> {
+            unreachable!()
+        }
+        fn branch_checks_require(
+            &self,
+            _: &Path,
+            _: &str,
+            _: &[&str],
+        ) -> Result<crate::forge::ChecksRequired> {
             unreachable!()
         }
         fn login_get(&self, _: &Path) -> Result<String> {
