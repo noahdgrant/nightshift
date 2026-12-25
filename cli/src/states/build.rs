@@ -381,7 +381,7 @@ fn prompt_inputs(dir: &Path, root: &Path) -> Result<(String, Option<String>)> {
     // The build tells the harness to follow the test-driven loop, so the loop goes with it.
     let skill = format!(
         "{}\n\n{}",
-        skill::load(skill::BUILD)?,
+        skill::load_for_unit(skill::BUILD)?,
         skill::load(skill::TDD)?
     );
     let skill = standards::instructions(&skill, standards::read(root).trim_end());

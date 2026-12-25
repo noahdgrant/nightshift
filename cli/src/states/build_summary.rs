@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn every_text_that_asks_for_a_summary_names_the_marker() {
-        let build = crate::skill::load(crate::skill::BUILD).unwrap();
+        let build = crate::skill::load_for_unit(crate::skill::BUILD).unwrap();
         let ask = ask(Missing::Rewrite { told: "" }, "");
         for text in [build.as_str(), ask.as_str(), review::SUMMARY_RULES] {
             assert!(text.lines().any(|line| line.contains(MARKER)), "{text}");

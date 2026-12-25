@@ -5,13 +5,16 @@
 //! With `NS_DEV` set, in a repository that has a `skills` directory of its own (nightshift's), a
 //! skill is a link to that directory's copy instead, so an edit to a skill shows in a session
 //! without a rebuild.
+//!
+//! A repository with only the framework gets no skill that is only about the factory.
 
 use std::path::Path;
 
 use anyhow::{Context, Result};
 
 use crate::harness::Kind;
-use crate::{harness, skill, vcs};
+use crate::skill::Checkout;
+use crate::{harness, layer, skill, vcs, workspace};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Synced {
@@ -19,7 +22,7 @@ pub struct Synced {
     pub dir: String,
     /// Skills written because they were missing or differed.
     pub written: usize,
-    /// Skills `ns` once wrote that this version no longer has.
+    /// Skills `ns` once wrote that this version no longer has, or that are not for this repository.
     pub removed: usize,
 }
 
@@ -69,13 +72,17 @@ fn one(root: &Path, kind: Kind) -> Result<Synced> {
     if let Some(target) = through {
         vcs::get().ignore_add(root, &format!("/{target}/ns-*"))?;
     }
+    let checkout = workspace::checkout_find(vcs::get().as_ref(), root)?;
+    let skills: Vec<_> = skill::embedded_for(layer::read(root)?.layer()).collect();
     let source = root.join("skills");
     let linked = std::env::var_os("NS_DEV").is_some() && source.is_dir();
     let mut written = 0;
-    for (name, text) in skill::embedded() {
+    for (name, text) in &skills {
         let at = base.join(name);
         let is_link = at.symlink_metadata().is_ok_and(|m| m.is_symlink());
-        if linked && source.join(name).is_dir() {
+        // A link cannot carry the line that keeps the skill from starting by itself in a unit.
+        let held = checkout == Checkout::Unit && skill::typed_only(name, checkout);
+        if linked && !held && source.join(name).is_dir() {
             if is_link && std::fs::read_link(&at)? == Path::new("../../skills").join(name) {
                 continue;
             }
@@ -91,7 +98,7 @@ fn one(root: &Path, kind: Kind) -> Result<Synced> {
             remove(&at)?;
         }
         let file = at.join("SKILL.md");
-        let wanted = skill::file_for_session(name, text);
+        let wanted = skill::file_for_session(name, text, checkout);
         if std::fs::read_to_string(&file).ok().as_deref() == Some(wanted.as_str()) {
             continue;
         }
@@ -104,7 +111,7 @@ fn one(root: &Path, kind: Kind) -> Result<Synced> {
     for entry in std::fs::read_dir(&base)? {
         let path = entry?.path();
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if name.starts_with("ns-") && !skill::embedded().iter().any(|(n, _)| *n == name) {
+        if name.starts_with("ns-") && !skills.iter().any(|(n, _)| *n == name) {
             remove(&path)?;
             removed += 1;
         }

@@ -1,9 +1,15 @@
 //! The skills the states hand the harness. A state's prompt starts with its skill's text, so the
 //! harness always gets the same instructions, whether or not it would have found the skill.
 //!
+//! A skill holds in any session, with a unit or without. What holds only for a unit, such as the
+//! format of a reply `ns` reads, is in `cli/prompts/` under the skill's name, and a state's prompt
+//! has it right after the skill.
+//!
 //! The skills are in the binary, so every install runs the skills that came with it.
 
 use anyhow::{bail, Result};
+
+use crate::layer::Layer;
 
 include!(concat!(env!("OUT_DIR"), "/skills.rs"));
 
@@ -16,15 +22,56 @@ pub const GRILLING: &str = "ns-grilling";
 pub const REQUIREMENTS: &str = "ns-requirements";
 pub const DESIGN_DOC: &str = "ns-design-doc";
 pub const TROUBLESHOOT: &str = "ns-troubleshoot";
+pub const SUPERVISE: &str = "ns-supervise";
 
-/// The skills whose output the CLI parses, such as a route or a verdict line. In a session they
-/// run only when the user types their name.
-const STATE_ONLY: [&str; 3] = [TRIAGE, VERIFY, REVIEW];
+/// The skills `ns` runs as sessions of its own for a unit. One that started by itself in the
+/// session of another would do that one's work twice, or answer in its place.
+const STATES: [&str; 7] = [
+    TRIAGE,
+    BUILD,
+    VERIFY,
+    REVIEW,
+    REQUIREMENTS,
+    DESIGN_DOC,
+    TROUBLESHOOT,
+];
 
-/// The file of skill `name` as a harness's session should find it: the embedded file, and for a
-/// state skill the frontmatter line that keeps the harness from starting it on its own.
-pub fn file_for_session(name: &str, text: &str) -> String {
-    if !STATE_ONLY.contains(&name) {
+/// The skills that are only about the factory.
+const FACTORY_ONLY: [&str; 2] = [TRIAGE, SUPERVISE];
+
+/// What each skill's session is told on top of the skill when it is for a unit. `ns-triage` is only
+/// about units, so its skill says all of it.
+const FOR_UNIT: [(&str, &str); 6] = [
+    (BUILD, include_str!("../prompts/ns-build.md")),
+    (VERIFY, include_str!("../prompts/ns-verify.md")),
+    (REVIEW, include_str!("../prompts/ns-review.md")),
+    (REQUIREMENTS, include_str!("../prompts/ns-requirements.md")),
+    (DESIGN_DOC, include_str!("../prompts/ns-design-doc.md")),
+    (TROUBLESHOOT, include_str!("../prompts/ns-troubleshoot.md")),
+];
+
+/// Where a session finds the skills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Checkout {
+    /// A checkout a person works in.
+    Own,
+    /// A unit's workspace, whose sessions `ns` starts, each for one state.
+    Unit,
+}
+
+/// Whether skill `name` runs in `checkout` only when the user types its name: the skill of any
+/// state in a unit's workspace, and everywhere `ns-triage`, whose answer only `ns` reads.
+pub fn typed_only(name: &str, checkout: Checkout) -> bool {
+    match checkout {
+        Checkout::Own => name == TRIAGE,
+        Checkout::Unit => STATES.contains(&name),
+    }
+}
+
+/// The file of skill `name` as a session in `checkout` should find it: the embedded file, and for
+/// one that is [`typed_only`] the frontmatter line that keeps the harness from starting it.
+pub fn file_for_session(name: &str, text: &str, checkout: Checkout) -> String {
+    if !typed_only(name, checkout) {
         return text.to_string();
     }
     match text
@@ -39,6 +86,48 @@ pub fn file_for_session(name: &str, text: &str) -> String {
 /// Every skill that came with this `ns`, as its name and its file's text.
 pub fn embedded() -> &'static [(&'static str, &'static str)] {
     EMBEDDED
+}
+
+/// The skills a repository with `layer` gets.
+pub fn embedded_for(layer: Layer) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    embedded().iter().filter(move |(name, _)| match layer {
+        Layer::Framework => !FACTORY_ONLY.contains(name),
+        Layer::Factory => true,
+    })
+}
+
+/// What a session that does the work of skill `name` for a unit starts with: the skill, then what
+/// holds only for a unit.
+pub fn load_for_unit(name: &str) -> Result<String> {
+    let rules = FOR_UNIT
+        .iter()
+        .find(|(skill, _)| *skill == name)
+        .map_or("", |(_, rules)| rules);
+    Ok(for_unit(name, &load(name)?, rules))
+}
+
+/// Where the repository that owns skill `name` keeps what holds only for a unit.
+pub fn unit_rules_path(name: &str) -> String {
+    format!("cli/prompts/{name}.md")
+}
+
+/// The `text` of skill `name` with the `rules` that hold only for a unit after it.
+pub fn for_unit(name: &str, text: &str, rules: &str) -> String {
+    let others: Vec<String> = STATES
+        .iter()
+        .filter(|state| **state != name)
+        .map(|state| format!("`{state}`"))
+        .collect();
+    format!(
+        "{}\n\n# For a unit\n\n`ns` started this session, for one unit. The repository is the checkout this session runs in. Where this section and the \
+         text above differ, follow this section. Do only what this prompt asks: `ns` runs the \
+         unit's other steps in sessions of their own, so never start their skills here ({}).\n\n{}",
+        text.trim_end(),
+        others.join(", "),
+        rules.trim_end()
+    )
+    .trim_end()
+    .to_string()
 }
 
 /// The text of skill `name`, without its frontmatter.
@@ -101,12 +190,14 @@ mod tests {
                 faults.push(e.to_string());
                 continue;
             }
-            let synced = frontmatter(name, &file_for_session(name, text)).unwrap();
-            assert_eq!(
-                synced["disable-model-invocation"].as_bool(),
-                STATE_ONLY.contains(name).then_some(true),
-                "{name}"
-            );
+            for checkout in [Checkout::Own, Checkout::Unit] {
+                let synced = frontmatter(name, &file_for_session(name, text, checkout)).unwrap();
+                assert_eq!(
+                    synced["disable-model-invocation"].as_bool(),
+                    typed_only(name, checkout).then_some(true),
+                    "{name}"
+                );
+            }
         }
         assert!(faults.is_empty(), "{}", faults.join("\n"));
     }
@@ -167,37 +258,146 @@ mod tests {
     }
 
     #[test]
-    fn only_a_state_skill_is_kept_from_starting_on_its_own_in_a_session() {
-        let text = "---\nname: x\ndescription: y\n---\n# X\n";
-        assert_eq!(file_for_session("ns-grilling", text), text);
+    fn in_a_persons_checkout_only_triage_waits_for_its_name_and_in_a_units_every_states_skill_does()
+    {
+        let typed = |checkout| -> Vec<&str> {
+            embedded()
+                .iter()
+                .map(|(name, _)| *name)
+                .filter(|name| typed_only(name, checkout))
+                .collect()
+        };
+        assert_eq!(typed(Checkout::Own), ["ns-triage"]);
         assert_eq!(
-            file_for_session(TRIAGE, text),
+            typed(Checkout::Unit),
+            [
+                "ns-build",
+                "ns-design-doc",
+                "ns-requirements",
+                "ns-review",
+                "ns-triage",
+                "ns-troubleshoot",
+                "ns-verify"
+            ]
+        );
+        let text = "---\nname: x\ndescription: y\n---\n# X\n";
+        assert_eq!(file_for_session(VERIFY, text, Checkout::Own), text);
+        assert_eq!(
+            file_for_session(VERIFY, text, Checkout::Unit),
             "---\nname: x\ndescription: y\ndisable-model-invocation: true\n---\n# X\n"
         );
     }
 
     #[test]
-    fn every_state_skill_is_embedded_and_has_frontmatter_to_add_to() {
-        for name in STATE_ONLY {
+    fn a_repository_with_only_the_framework_gets_no_factory_skill() {
+        let framework: Vec<&str> = embedded_for(Layer::Framework).map(|(n, _)| *n).collect();
+        let left: Vec<&str> = embedded_for(Layer::Factory)
+            .map(|(n, _)| *n)
+            .filter(|n| !framework.contains(n))
+            .collect();
+        assert_eq!(left, ["ns-supervise", "ns-triage"]);
+        assert_eq!(embedded_for(Layer::Factory).count(), embedded().len());
+    }
+
+    /// What only a unit's session can do or be given, in the words the prompts of `ns` use.
+    const UNIT_WORDS: [&str; 17] = [
+        "VERDICT:",
+        "ROUTE:",
+        "## Slices",
+        "ns:summary",
+        "`Fix level:`",
+        "`Fix in:`",
+        "AFTER MERGE",
+        "CHECK `",
+        "Proven by:",
+        "Judged commit",
+        "NO PAGE",
+        "`ship`",
+        "the unit",
+        "a unit",
+        "build summary",
+        "ns runs them",
+        "outside the workspace",
+    ];
+
+    #[test]
+    fn the_skills_a_person_can_use_ask_for_nothing_that_only_a_unit_has() {
+        for (name, rules) in FOR_UNIT {
+            let skill = load(name).unwrap();
+            for word in UNIT_WORDS {
+                assert!(!skill.contains(word), "{name}: {word}");
+            }
+            assert!(!rules.trim().is_empty(), "{name}");
+            assert_eq!(rules.lines().find(|l| l.starts_with("# ")), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_units_session_gets_the_skill_then_its_rules_and_is_told_to_start_no_other_states_skill() {
+        for (name, rules) in FOR_UNIT {
+            let told = load_for_unit(name).unwrap();
+            assert!(told.starts_with(load(name).unwrap().trim_end()), "{name}");
+            assert!(told.ends_with(rules.trim_end()), "{name}");
+        }
+        for name in STATES {
+            let told = load_for_unit(name).unwrap();
+            let (_, held) = told.split_once("never start their skills here (").unwrap();
+            let (held, _) = held.split_once(')').unwrap();
+            for state in STATES {
+                assert_eq!(
+                    held.contains(&format!("`{state}`")),
+                    state != name,
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn verify_without_a_unit_starts_the_project_and_ends_with_a_table() {
+        let skill = load(VERIFY).unwrap();
+        let start = skill.find("## 2. Start the project").unwrap();
+        assert!(skill[start..].contains("`docs/agents/how-to-run.md`"));
+        assert!(skill.contains("| Requirement | Verdict | Command | What it showed |"));
+        assert!(load_for_unit(VERIFY).unwrap().contains("Write no table."));
+    }
+
+    #[test]
+    fn verify_and_review_say_when_the_harnesss_own_way_is_the_right_one() {
+        for (name, needed) in [
+            (
+                VERIFY,
+                "Not for the tests and quick runs you do while you build",
+            ),
+            (
+                REVIEW,
+                "use the harness's own review, such as `/code-review`",
+            ),
+        ] {
             let text = embedded().iter().find(|(n, _)| *n == name).unwrap().1;
-            assert!(file_for_session(name, text).contains("\ndisable-model-invocation: true\n"));
+            let front = frontmatter(name, text).unwrap();
+            let description = front["description"].as_str().unwrap();
+            assert!(description.contains(needed), "{name}");
+            assert!(description.contains("in a session `ns` started"), "{name}");
         }
     }
 
     #[test]
     fn the_verify_skill_reads_the_how_to_run_page() {
-        assert!(load(VERIFY).unwrap().contains("docs/agents/how-to-run.md"));
+        assert!(load_for_unit(VERIFY)
+            .unwrap()
+            .contains("docs/agents/how-to-run.md"));
     }
 
     #[test]
     fn the_review_skill_never_leaves_out_a_critical_finding() {
-        let text = load(REVIEW).unwrap();
+        let text = load_for_unit(REVIEW).unwrap();
         assert!(text.contains("except a Critical finding"));
     }
 
     #[test]
     fn the_review_skill_asks_where_each_fix_belongs_and_how_to_tell() {
-        let text = load(REVIEW).unwrap();
+        let text = load_for_unit(REVIEW).unwrap();
         assert!(text.contains("- `Fix in:` `repository` or `summary`"));
         assert!(text.contains("`summary` only when"));
         assert!(text.contains("`## Defend this`"));
@@ -213,8 +413,7 @@ mod tests {
     fn the_checking_skills_ask_for_the_verdict_lines_the_cli_reads() {
         use crate::states::verdict::{FAIL_LINE, INCONCLUSIVE_LINE, PASS_LINE};
         for name in [VERIFY, REVIEW] {
-            let file = format!("{}/../skills/{name}/SKILL.md", env!("CARGO_MANIFEST_DIR"));
-            let skill = std::fs::read_to_string(file).unwrap();
+            let skill = load_for_unit(name).unwrap();
             assert!(
                 skill.contains(PASS_LINE) && skill.contains(FAIL_LINE),
                 "{name}"
@@ -224,18 +423,17 @@ mod tests {
     }
 
     #[test]
-    fn the_verify_skill_keeps_a_copys_build_output_out_of_the_workspace() {
-        let skill = load(VERIFY).unwrap();
-        assert!(skill.contains("keep the build's output outside the workspace too"));
+    fn the_verify_skill_keeps_a_copys_build_output_out_of_the_repository() {
+        let skill = load_for_unit(VERIFY).unwrap();
+        assert!(skill.contains("keep the build's output outside the repository too"));
         assert!(skill.contains("Never point a build's output directory"));
         assert!(skill.contains("`CARGO_TARGET_DIR`"));
-        assert!(skill.contains("breaks the workspace's next build"));
+        assert!(skill.contains("breaks the repository's next build"));
     }
 
     #[test]
     fn the_verify_skill_reruns_the_earlier_failed_requirements_and_carries_a_pass_only_on_proof() {
-        let file = format!("{}/../skills/{VERIFY}/SKILL.md", env!("CARGO_MANIFEST_DIR"));
-        let skill = std::fs::read_to_string(file).unwrap();
+        let skill = load_for_unit(VERIFY).unwrap();
         assert!(skill.contains("Findings from the previous verification"));
         assert!(skill.contains("re-run each requirement that was FAIL or INCONCLUSIVE"));
         // The diff is taken from the commit ns names on the earlier report's first line.
@@ -254,11 +452,11 @@ mod tests {
     }
 
     #[test]
-    fn build_verify_and_review_search_the_workspace_and_path_never_the_whole_filesystem() {
+    fn build_verify_and_review_search_the_repository_and_path_never_the_whole_filesystem() {
         for name in [BUILD, VERIFY, REVIEW] {
-            let skill = load(name).unwrap();
+            let skill = load_for_unit(name).unwrap();
             assert!(
-                skill.contains("search the workspace and `PATH` (`command -v <tool>`)"),
+                skill.contains("search the repository and `PATH` (`command -v <tool>`)"),
                 "{name}"
             );
             assert!(
@@ -270,7 +468,7 @@ mod tests {
 
     #[test]
     fn the_verify_skill_reuses_the_evidence_for_what_has_not_changed() {
-        let skill = load(VERIFY).unwrap();
+        let skill = load_for_unit(VERIFY).unwrap();
         // Carrying forward is what the session does, not a choice it may skip.
         assert!(skill.contains("An earlier PASS is carried forward instead of proven again"));
         assert!(!skill.contains("An earlier PASS may be carried forward"));
@@ -282,14 +480,13 @@ mod tests {
 
     #[test]
     fn the_review_skill_does_not_read_an_unchanged_diff_again() {
-        let skill = load(REVIEW).unwrap();
+        let skill = load_for_unit(REVIEW).unwrap();
         assert!(skill.contains("When that diff is empty and you are given earlier findings"));
     }
 
     #[test]
     fn the_review_skill_names_the_three_statuses() {
-        let file = format!("{}/../skills/{REVIEW}/SKILL.md", env!("CARGO_MANIFEST_DIR"));
-        let skill = std::fs::read_to_string(file).unwrap();
+        let skill = load_for_unit(REVIEW).unwrap();
         for status in ["**Fixed**", "**Still open**", "**Withdrawn**"] {
             assert!(skill.contains(status), "{status}");
         }
@@ -303,11 +500,12 @@ mod tests {
             .unwrap()
             .1;
         assert!(text.lines().count() <= 60);
-        assert!(!file_for_session("ns-service-design", text).contains("disable-model-invocation"));
+        assert!(!file_for_session("ns-service-design", text, Checkout::Own)
+            .contains("disable-model-invocation"));
         assert!(text.contains("`AGENTS.md` and the documents it names"));
     }
 
-    /// The prompts are in the sources, where only the constant may spell such a path.
+    /// The prompts are in `prompts/` and in the sources, where only the constant may spell such a path.
     #[test]
     fn no_skill_or_prompt_names_a_file_ns_no_longer_writes() {
         fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
@@ -320,9 +518,11 @@ mod tests {
                 }
             }
         }
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let cli = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let src = cli.join("src");
         let mut files = Vec::new();
         sources(&src, &mut files);
+        sources(&cli.join("prompts"), &mut files);
         for (retired, defined_in) in [
             (
                 crate::instructions::STANDARDS_RETIRED_PATH,
@@ -352,7 +552,8 @@ mod tests {
             .unwrap()
             .1;
         assert!(text.lines().count() <= 60);
-        assert!(!file_for_session("ns-ci-design", text).contains("disable-model-invocation"));
+        assert!(!file_for_session("ns-ci-design", text, Checkout::Own)
+            .contains("disable-model-invocation"));
         for needed in [
             "`.nightshift/check`",
             "Conventional Commit",
@@ -382,8 +583,7 @@ mod tests {
     #[test]
     fn build_and_review_name_the_ci_design_skill() {
         for name in [BUILD, REVIEW] {
-            let file = format!("{}/../skills/{name}/SKILL.md", env!("CARGO_MANIFEST_DIR"));
-            let skill = std::fs::read_to_string(file).unwrap();
+            let skill = load_for_unit(name).unwrap();
             assert!(skill.contains("`ns-ci-design`"), "{name}");
         }
     }
@@ -397,7 +597,8 @@ mod tests {
             .1;
         assert!(text.lines().count() <= 60);
         assert!(
-            !file_for_session("ns-architecture-design", text).contains("disable-model-invocation")
+            !file_for_session("ns-architecture-design", text, Checkout::Own)
+                .contains("disable-model-invocation")
         );
         for needed in [
             "## Trodden path",
@@ -423,8 +624,7 @@ mod tests {
     #[test]
     fn design_build_and_review_name_the_architecture_design_skill() {
         for name in [DESIGN_DOC, BUILD, REVIEW] {
-            let file = format!("{}/../skills/{name}/SKILL.md", env!("CARGO_MANIFEST_DIR"));
-            let skill = std::fs::read_to_string(file).unwrap();
+            let skill = load_for_unit(name).unwrap();
             assert!(skill.contains("`ns-architecture-design`"), "{name}");
         }
     }
@@ -437,7 +637,8 @@ mod tests {
             .unwrap()
             .1;
         assert!(text.lines().count() <= 60);
-        assert!(!file_for_session("ns-api-design", text).contains("disable-model-invocation"));
+        assert!(!file_for_session("ns-api-design", text, Checkout::Own)
+            .contains("disable-model-invocation"));
         for needed in [
             "## Contract first",
             "## One way, everywhere",
@@ -458,8 +659,7 @@ mod tests {
     #[test]
     fn design_build_and_review_name_the_api_design_skill() {
         for name in [DESIGN_DOC, BUILD, REVIEW] {
-            let file = format!("{}/../skills/{name}/SKILL.md", env!("CARGO_MANIFEST_DIR"));
-            let skill = std::fs::read_to_string(file).unwrap();
+            let skill = load_for_unit(name).unwrap();
             assert!(skill.contains("`ns-api-design`"), "{name}");
         }
     }
@@ -467,7 +667,7 @@ mod tests {
     #[test]
     fn whether_a_list_is_bounded_is_settled_at_triage_and_define() {
         for name in [TRIAGE, REQUIREMENTS, "ns-api-design"] {
-            let skill = load(name).unwrap();
+            let skill = load_for_unit(name).unwrap();
             assert!(skill.contains("can grow without bound"), "{name}");
         }
     }
@@ -480,7 +680,8 @@ mod tests {
             .unwrap()
             .1;
         assert!(text.lines().count() <= 60);
-        assert!(!file_for_session("ns-cli-design", text).contains("disable-model-invocation"));
+        assert!(!file_for_session("ns-cli-design", text, Checkout::Own)
+            .contains("disable-model-invocation"));
         for needed in [
             "## Architecture",
             "## Shape: noun verb",
@@ -502,8 +703,7 @@ mod tests {
     #[test]
     fn build_and_review_name_the_cli_design_skill() {
         for name in [BUILD, REVIEW] {
-            let file = format!("{}/../skills/{name}/SKILL.md", env!("CARGO_MANIFEST_DIR"));
-            let skill = std::fs::read_to_string(file).unwrap();
+            let skill = load_for_unit(name).unwrap();
             assert!(skill.contains("`ns-cli-design`"), "{name}");
         }
     }
@@ -518,7 +718,8 @@ mod tests {
         assert!(text.lines().count() <= 60);
         assert!(text.contains("Use when the user asks why"));
         assert!(
-            !file_for_session("ns-whiteboard-defence", text).contains("disable-model-invocation")
+            !file_for_session("ns-whiteboard-defence", text, Checkout::Own)
+                .contains("disable-model-invocation")
         );
         for needed in [
             "git blame",
@@ -554,8 +755,7 @@ mod tests {
     #[test]
     fn build_and_review_name_the_whiteboard_defence_skill() {
         for name in [BUILD, REVIEW] {
-            let file = format!("{}/../skills/{name}/SKILL.md", env!("CARGO_MANIFEST_DIR"));
-            let skill = std::fs::read_to_string(file).unwrap();
+            let skill = load_for_unit(name).unwrap();
             assert!(skill.contains("`ns-whiteboard-defence`"), "{name}");
         }
     }
@@ -563,8 +763,7 @@ mod tests {
     #[test]
     fn design_build_and_review_name_the_service_design_skill() {
         for name in [DESIGN_DOC, BUILD, REVIEW] {
-            let file = format!("{}/../skills/{name}/SKILL.md", env!("CARGO_MANIFEST_DIR"));
-            let skill = std::fs::read_to_string(file).unwrap();
+            let skill = load_for_unit(name).unwrap();
             assert!(skill.contains("`ns-service-design`"), "{name}");
         }
     }
@@ -572,16 +771,14 @@ mod tests {
     #[test]
     fn design_build_and_review_name_the_permission_design_skill() {
         for name in [DESIGN_DOC, BUILD, REVIEW] {
-            let file = format!("{}/../skills/{name}/SKILL.md", env!("CARGO_MANIFEST_DIR"));
-            let skill = std::fs::read_to_string(file).unwrap();
+            let skill = load_for_unit(name).unwrap();
             assert!(skill.contains("`ns-permission-design`"), "{name}");
         }
     }
 
     #[test]
     fn the_triage_skill_names_every_route_and_asks_for_the_lines_the_cli_reads() {
-        let file = format!("{}/../skills/{TRIAGE}/SKILL.md", env!("CARGO_MANIFEST_DIR"));
-        let skill = std::fs::read_to_string(file).unwrap();
+        let skill = load_for_unit(TRIAGE).unwrap();
         assert!(skill.contains("\nLABELS: ") && skill.contains("\nROUTE: "));
         for route in crate::triage::Route::ALL {
             assert!(
@@ -593,8 +790,7 @@ mod tests {
 
     #[test]
     fn the_triage_skill_says_that_areas_decide_which_units_run_at_once() {
-        let file = format!("{}/../skills/{TRIAGE}/SKILL.md", env!("CARGO_MANIFEST_DIR"));
-        let skill = std::fs::read_to_string(file).unwrap();
+        let skill = load_for_unit(TRIAGE).unwrap();
         assert!(skill.contains("`area:` labels decide which units run at once"));
         assert!(skill.contains("every area the unit is about, and no more"));
     }
@@ -658,7 +854,7 @@ mod tests {
         let name = "ns-idea-to-units";
         let text = embedded().iter().find(|(n, _)| *n == name).unwrap().1;
         assert!(text.lines().count() <= 80);
-        assert!(!file_for_session(name, text).contains("disable-model-invocation"));
+        assert!(!file_for_session(name, text, Checkout::Own).contains("disable-model-invocation"));
         assert_eq!(unknown_ns_names(text), Vec::<String>::new());
         for needed in [
             "until the user has approved the titles, the cut and the order",
@@ -688,7 +884,8 @@ mod tests {
             .unwrap()
             .1;
         assert!(text.lines().count() <= 70);
-        assert!(!file_for_session("ns-supervise", text).contains("disable-model-invocation"));
+        assert!(!file_for_session("ns-supervise", text, Checkout::Own)
+            .contains("disable-model-invocation"));
         let front = frontmatter("ns-supervise", text).unwrap();
         let description = front["description"].as_str().unwrap();
         assert!(description.contains("driving `ns`"));

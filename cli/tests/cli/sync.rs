@@ -35,19 +35,74 @@ fn sync_writes_every_skill_where_claude_finds_it() {
     );
 }
 
+const HELD: &str = "\ndisable-model-invocation: true\n";
+
+/// The skills of the checkout at `dir` that run only when the user types their name.
+fn held_in(dir: &std::path::Path) -> Vec<String> {
+    let mut held: Vec<String> = std::fs::read_dir(dir.join(".claude/skills"))
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| {
+            let text = std::fs::read_to_string(e.path().join("SKILL.md")).unwrap();
+            text.contains(HELD)
+        })
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    held.sort();
+    held
+}
+
 #[test]
-fn a_state_skill_runs_only_when_the_user_types_its_name() {
+fn in_a_persons_checkout_a_session_may_start_verify_and_review_itself() {
     let repo = Repo::new();
     sync_in(&repo.path);
-    for name in ["ns-triage", "ns-verify", "ns-review"] {
-        let text = std::fs::read_to_string(skill_file(&repo, name)).unwrap();
-        assert!(
-            text.contains("\ndisable-model-invocation: true\n"),
-            "{name}"
+    assert_eq!(held_in(&repo.path), ["ns-triage"]);
+    for name in ["ns-verify", "ns-review"] {
+        assert_eq!(
+            std::fs::read_to_string(skill_file(&repo, name)).unwrap(),
+            shipped(name)
         );
     }
-    let build = std::fs::read_to_string(skill_file(&repo, "ns-build")).unwrap();
-    assert!(!build.contains("disable-model-invocation"));
+}
+
+/// A workspace of unit 7, where `ns` makes them.
+fn unit_workspace(repo: &Repo) -> std::path::PathBuf {
+    let workspace = repo.workspace("7");
+    let path = workspace.to_string_lossy();
+    git(&repo.path, &["worktree", "add", "-q", "-b", "ns/7", &path]);
+    workspace
+}
+
+const STATE_SKILLS: [&str; 7] = [
+    "ns-build",
+    "ns-design-doc",
+    "ns-requirements",
+    "ns-review",
+    "ns-triage",
+    "ns-troubleshoot",
+    "ns-verify",
+];
+
+#[test]
+fn in_a_units_workspace_no_states_skill_starts_by_itself() {
+    let repo = Repo::new();
+    let workspace = unit_workspace(&repo);
+    sync_in(&workspace);
+    assert_eq!(held_in(&workspace), STATE_SKILLS);
+}
+
+#[test]
+fn in_development_a_units_workspace_holds_the_states_skills_too() {
+    let repo = Repo::new();
+    source_skill(&repo, "ns-review", "SOURCE\n");
+    source_skill(&repo, "ns-tdd", "SOURCE\n");
+    git(&repo.path, &["add", "skills"]);
+    git(&repo.path, &["commit", "-q", "-m", "skills"]);
+    let workspace = unit_workspace(&repo);
+    sync_dev_in(&workspace);
+    assert_eq!(held_in(&workspace), STATE_SKILLS);
+    let linked = workspace.join(".claude/skills/ns-tdd");
+    assert!(linked.symlink_metadata().unwrap().is_symlink());
 }
 
 #[test]
@@ -285,11 +340,15 @@ fn sync_in_a_units_session_leaves_the_supervise_hooks_alone() {
 }
 
 fn sync_dev(repo: &Repo) {
+    sync_dev_in(&repo.path);
+}
+
+fn sync_dev_in(dir: &std::path::Path) {
     Command::cargo_bin("ns")
         .unwrap()
         .args(["repository", "sync"])
         .env("NS_DEV", "1")
-        .current_dir(&repo.path)
+        .current_dir(dir)
         .assert()
         .success();
 }
@@ -556,7 +615,7 @@ fn sync_in_a_repository_with_only_the_framework_writes_nothing_of_the_factory() 
     let repo = Repo::bare();
     manifest_write(&repo, "layer = \"framework\"\n");
     let report = sync_in(&repo.path);
-    assert_eq!(report["synced"][0]["written"], 19);
+    assert_eq!(report["synced"][0]["written"], 17);
     assert_eq!(report["hooks"][0]["written"], false);
     assert!(!repo.path.join(".claude/settings.json").exists());
     let text = manifest(&repo);
@@ -573,4 +632,19 @@ fn sync_leaves_the_layer_of_a_repository_from_before_the_layers_unnamed_and_keep
     let text = manifest(&repo);
     assert!(!text.contains("layer ="), "{text}");
     assert!(text.contains("\n[runner]\n"), "{text}");
+}
+
+#[test]
+fn a_repository_has_the_factorys_skills_only_while_it_has_the_factory() {
+    let repo = Repo::new();
+    let has = |name| skill_file(&repo, name).is_file();
+    manifest_write(&repo, "layer = \"framework\"\n");
+    sync_in(&repo.path);
+    assert!(has("ns-verify") && !has("ns-supervise") && !has("ns-triage"));
+    manifest_write(&repo, "layer = \"factory\"\n");
+    assert_eq!(sync_in(&repo.path)["synced"][0]["written"], 2);
+    assert!(has("ns-supervise") && has("ns-triage"));
+    manifest_write(&repo, "layer = \"framework\"\n");
+    assert_eq!(sync_in(&repo.path)["synced"][0]["removed"], 2);
+    assert!(!has("ns-supervise") && !has("ns-triage"));
 }

@@ -1,0 +1,9 @@
+You define the unit below, with the user. You are given its title and description, and the path of the file to write. The instructions of `ns-grilling` are above.
+
+## How a requirement is proven
+
+A requirement only a check on the change request can prove, such as how a CI job reports on the forge, ends with `Proven by: check <name>`. A requirement that can only be seen once the change has merged, such as a run on the base branch of a workflow the unit changes, what the forge lists only for files on the default branch, or a cache the base branch saves, ends with `Proven by: after merge`. Mark only that: what a test, a local run or the change request's own checks can show is proven before the merge.
+
+## Where the spec goes
+
+Write the approved spec to the file you were given, then stop; `ns` records it on the unit. Do not ask where to keep it, never edit the issue yourself, and never write a file anywhere else.

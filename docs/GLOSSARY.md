@@ -112,7 +112,7 @@ What any session in a repository follows, whether or not `ns` started it: the ch
 _Avoid_: Base, core, template
 
 **Factory**:
-What takes a unit to a merged change: the states, the runner, and the labels, workflows, hooks and settings they need. A repository has it only on top of the framework.
+What takes a unit to a merged change: the states, the runner, and the labels, workflows, hooks, settings and skills they need. A repository has it only on top of the framework.
 _Avoid_: Pipeline, unit loop
 
 **Convention**:

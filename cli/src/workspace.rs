@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
+use crate::skill::Checkout;
 use crate::vcs::Vcs;
 use crate::{manifest, sync};
 
@@ -80,6 +81,16 @@ pub(crate) fn dir_find(root: &Path) -> Result<PathBuf> {
         .parent()
         .context("repository has no parent directory")?;
     Ok(parent.join(dir))
+}
+
+/// Whether the checkout at `top` is a unit's workspace or one a person works in.
+pub fn checkout_find(vcs: &dyn Vcs, top: &Path) -> Result<Checkout> {
+    let workspaces = dir_find(&vcs.root_find(top)?)?;
+    Ok(if top.parent() == Some(workspaces.as_path()) {
+        Checkout::Unit
+    } else {
+        Checkout::Own
+    })
 }
 
 /// The units with a workspace of the repository at `root`, in order. A directory there whose name

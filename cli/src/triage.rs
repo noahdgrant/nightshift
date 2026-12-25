@@ -148,7 +148,7 @@ pub fn run(
     let reply = harness
         .task_run(&Task {
             dir: root.to_path_buf(),
-            prompt: prompt(&skill::load(skill::TRIAGE)?, &unit),
+            prompt: prompt(&skill::load_for_unit(skill::TRIAGE)?, &unit),
             write: false,
             model: model.map(str::to_string),
             timeout,

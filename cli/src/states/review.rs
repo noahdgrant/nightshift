@@ -154,7 +154,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let build = artifact::read(&dir, &ctx.unit.to_string(), "build.md")?;
     let base = ctx.vcs.workspace_base_find(&dir)?;
     let diff = ctx.vcs.workspace_diff(&dir, &base)?;
-    let skill = skill::load(skill::REVIEW)?;
+    let skill = skill::load_for_unit(skill::REVIEW)?;
     // From the base, not the workspace, whose copy the unit may have changed.
     let page = ctx
         .vcs
@@ -1058,11 +1058,7 @@ mod tests {
 
     #[test]
     fn the_review_skill_reads_the_screenshots_section_of_its_prompt() {
-        let file = format!(
-            "{}/../skills/ns-review/SKILL.md",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let skill = std::fs::read_to_string(file).unwrap();
+        let skill = skill::load_for_unit(skill::REVIEW).unwrap();
         assert!(skill.contains("a section `# Screenshots`"));
     }
 
@@ -1269,7 +1265,7 @@ mod tests {
 
     #[test]
     fn the_skill_asks_for_one_finding_per_class_and_limits_later_rounds() {
-        let skill = crate::skill::load(crate::skill::REVIEW).unwrap();
+        let skill = crate::skill::load_for_unit(crate::skill::REVIEW).unwrap();
         assert!(skill.contains("report one finding that names the class and lists every instance"));
         assert!(skill.contains("`# Changed since the last review`"));
         assert!(

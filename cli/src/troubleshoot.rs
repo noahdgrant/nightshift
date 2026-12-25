@@ -69,7 +69,7 @@ pub fn run(
     let made = workspace::ensure(vcs, root, &scratch, None)?;
     let reply = harness.task_run(&Task {
         dir: made.path,
-        prompt: prompt(&skill::load(skill::TROUBLESHOOT)?, &unit),
+        prompt: prompt(&skill::load_for_unit(skill::TROUBLESHOOT)?, &unit),
         write: true,
         model: model.map(str::to_string),
         timeout,
