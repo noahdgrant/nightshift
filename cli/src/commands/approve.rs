@@ -69,7 +69,7 @@ fn approve(
                 bail!("--until goes with --all: an approval of one unit ends when its change request merges");
             }
             for unit in units {
-                approvals.approval_unit_add(*unit, note)?;
+                approvals.approval_unit_add(*unit, note, now)?;
                 println!(
                     "{}",
                     json!({ "unit": unit, "approved": "unit", "note": note })

@@ -12,7 +12,7 @@ use clap::Args as ClapArgs;
 use serde_json::json;
 
 use super::{run as unit_run, triage, troubleshoot};
-use crate::approvals::{Approvals, FileApprovals};
+use crate::approvals::{approval_in_force, FileApprovals};
 use crate::areas::{self, Areas, Sharing, Taken};
 use crate::auto::Streak;
 use crate::filter::{self, Filter};
@@ -732,7 +732,7 @@ fn approved_waiting_find(
                 .change_request_get(root, &wanted.branch)?
                 .is_some_and(|cr| cr.state == ChangeState::Open);
             Ok(open
-                && approvals.approval_find(number, os.time_now())?.is_some()
+                && approval_in_force(&approvals, log, number, os.time_now())?.is_some()
                 && (filter.is_empty() || filter.miss(&forge.unit_get(root, number)?).is_none()))
         });
         match found {

@@ -4,7 +4,7 @@ use super::build_summary::{self, BuildSummary, Missing};
 use super::resolution::{self, Lap};
 use super::rounds::Rounds;
 use super::verdict::{self, Verdict, FAIL_LINE, PASS_LINE};
-use super::{check, findings, review_page, standards, Context, Done, Facts, SessionVerdict};
+use super::{base, check, findings, review_page, standards, Context, Done, Facts, SessionVerdict};
 use crate::artifact;
 use crate::harness::Reply;
 use crate::manifest::{self, Place};
@@ -153,7 +153,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let max_rounds = manifest::review_max_rounds_read(&root)?;
     let unit = crate::forge::unit_described_get(ctx.forge.as_ref(), &dir, ctx.unit)?;
     let build = artifact::read(&dir, &ctx.unit.to_string(), "build.md")?;
-    let base = ctx.vcs.workspace_base_find(&dir)?;
+    let base = base::judged(ctx, State::Review)?.commit();
     let diff = ctx.vcs.workspace_diff(&dir, &base)?;
     let skill = skill::load_for_unit(skill::REVIEW)?;
     // From the base, not the workspace, whose copy the unit may have changed.

@@ -207,6 +207,16 @@ impl Repo {
         Repo { _tmp: tmp, path }
     }
 
+    /// Publishes `main` as a repository on a forge has it, before the first unit runs. Not once a
+    /// unit has a workspace, so a test may leave the remote without it from then on.
+    pub fn main_publish_first(&self) {
+        let dir = self.path.parent().unwrap();
+        let published = dir.join("origin.git/refs/heads/main").exists();
+        if !published && !dir.join("repo.workspaces").exists() {
+            git(&self.path, &["push", "-q", "origin", "main"]);
+        }
+    }
+
     pub fn workspace(&self, unit: &str) -> PathBuf {
         self.path
             .parent()

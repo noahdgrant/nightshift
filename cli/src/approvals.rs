@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Local};
 use serde_json::{json, Value};
 
+use crate::runlog::RunLog;
 use crate::vcs::Vcs;
 
 /// What an approval covers.
@@ -35,6 +36,8 @@ pub struct Approval {
     /// When an all-units approval ends. `None` for a unit's, which ends when its change request
     /// merges.
     pub until: Option<DateTime<Local>>,
+    /// When the person gave it. `None` when the approval does not say.
+    pub given: Option<DateTime<Local>>,
     /// The person's words, when they gave any.
     pub note: Option<String>,
 }
@@ -50,10 +53,35 @@ impl Approval {
     }
 }
 
+/// The approval that lets `unit`'s change request merge at `now`. Once a recorded base of the unit
+/// was refused, as `log` says, only one that names the unit and was given later does: whoever gave
+/// an earlier one, or one of every unit, did not know of the refusal.
+pub fn approval_in_force(
+    approvals: &dyn Approvals,
+    log: &RunLog,
+    unit: u64,
+    now: DateTime<Local>,
+) -> Result<Option<Approval>> {
+    let Some(approval) = approvals.approval_find(unit, now)? else {
+        return Ok(None);
+    };
+    let Some(refused) = log.base_refused_last(&unit.to_string())? else {
+        return Ok(Some(approval));
+    };
+    let later = approval
+        .given
+        .and_then(|given| u64::try_from(given.timestamp()).ok())
+        .is_some_and(|given| given > refused);
+    Ok(match approval.covers {
+        Covers::Unit if later => Some(approval),
+        Covers::Unit | Covers::All => None,
+    })
+}
+
 /// Where approvals are kept.
 pub trait Approvals {
-    /// Approves the merge of `unit`'s change request, replacing an approval it had.
-    fn approval_unit_add(&self, unit: u64, note: Option<&str>) -> Result<()>;
+    /// Approves the merge of `unit`'s change request, at `now`, replacing an approval it had.
+    fn approval_unit_add(&self, unit: u64, note: Option<&str>, now: DateTime<Local>) -> Result<()>;
 
     /// Approves the merge of every unit's change request until `until`, replacing the one before.
     fn approval_all_add(&self, until: DateTime<Local>, note: Option<&str>) -> Result<()>;
@@ -81,7 +109,7 @@ pub trait Approvals {
 pub struct NoApprovals;
 
 impl Approvals for NoApprovals {
-    fn approval_unit_add(&self, _: u64, _: Option<&str>) -> Result<()> {
+    fn approval_unit_add(&self, _: u64, _: Option<&str>, _: DateTime<Local>) -> Result<()> {
         anyhow::bail!("there is no repository to keep an approval in")
     }
     fn approval_all_add(&self, _: DateTime<Local>, _: Option<&str>) -> Result<()> {
@@ -131,14 +159,19 @@ impl FileApprovals {
     }
 }
 
+fn time_of(time: &Value) -> Option<DateTime<Local>> {
+    let time = DateTime::parse_from_rfc3339(time.as_str()?).ok()?;
+    Some(time.with_timezone(&Local))
+}
+
 fn note_of(note: &Value) -> Option<String> {
     note.as_str().map(String::from)
 }
 
 impl Approvals for FileApprovals {
-    fn approval_unit_add(&self, unit: u64, note: Option<&str>) -> Result<()> {
+    fn approval_unit_add(&self, unit: u64, note: Option<&str>, now: DateTime<Local>) -> Result<()> {
         let mut all = self.read()?;
-        all["units"][unit.to_string()] = json!({ "note": note });
+        all["units"][unit.to_string()] = json!({ "note": note, "given": now.to_rfc3339() });
         self.write(&all)
     }
 
@@ -166,20 +199,17 @@ impl Approvals for FileApprovals {
             return Ok(Some(Approval {
                 covers: Covers::Unit,
                 until: None,
+                given: time_of(&own["given"]),
                 note: note_of(&own["note"]),
             }));
         }
-        let Some(until) = all["all"]["until"]
-            .as_str()
-            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
-            .map(|t| t.with_timezone(&Local))
-            .filter(|until| *until > now)
-        else {
+        let Some(until) = time_of(&all["all"]["until"]).filter(|until| *until > now) else {
             return Ok(None);
         };
         Ok(Some(Approval {
             covers: Covers::All,
             until: Some(until),
+            given: None,
             note: note_of(&all["all"]["note"]),
         }))
     }
@@ -207,12 +237,14 @@ pub mod tests {
     fn a_unit_approval_covers_that_unit_with_its_note_until_revoked() {
         let tmp = tempfile::tempdir().unwrap();
         let s = store(tmp.path());
-        s.approval_unit_add(142, Some("142 is good")).unwrap();
+        s.approval_unit_add(142, Some("142 is good"), at(1, 8))
+            .unwrap();
         assert_eq!(
             s.approval_find(142, at(1, 9)).unwrap(),
             Some(Approval {
                 covers: Covers::Unit,
                 until: None,
+                given: Some(at(1, 8)),
                 note: Some("142 is good".into())
             })
         );
@@ -229,7 +261,7 @@ pub mod tests {
         let found = s.approval_find(7, at(1, 23)).unwrap().unwrap();
         assert_eq!((found.covers, found.until), (Covers::All, Some(at(2, 6))));
         assert_eq!(s.approval_find(7, at(2, 6)).unwrap(), None);
-        s.approval_unit_add(7, Some("mine")).unwrap();
+        s.approval_unit_add(7, Some("mine"), at(1, 8)).unwrap();
         let found = s.approval_find(7, at(1, 23)).unwrap().unwrap();
         assert_eq!(found.covers, Covers::Unit);
     }
@@ -238,7 +270,7 @@ pub mod tests {
     fn a_unit_approval_covers_one_merge_and_an_all_approval_covers_every_merge_until_its_time() {
         let tmp = tempfile::tempdir().unwrap();
         let s = store(tmp.path());
-        s.approval_unit_add(7, None).unwrap();
+        s.approval_unit_add(7, None, at(1, 8)).unwrap();
         s.approval_all_add(at(2, 6), None).unwrap();
         let own = s.approval_find(7, at(1, 9)).unwrap().unwrap();
         assert_eq!(own.covers, Covers::Unit);
@@ -254,10 +286,42 @@ pub mod tests {
     }
 
     #[test]
+    fn after_a_refusal_only_a_later_approval_that_names_the_unit_is_in_force() {
+        let refused = u64::try_from(at(1, 9).timestamp()).unwrap();
+        for (given, log, in_force) in [
+            (Some(at(1, 8)), true, false),
+            (Some(at(1, 9)), true, false),
+            (Some(at(1, 10)), true, true),
+            (None, true, false),
+            (None, false, true),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let s = store(tmp.path());
+            let runs = tmp.path().join("runs.jsonl");
+            // Another unit's refusal says nothing of this one.
+            let unit = if log { "7" } else { "8" };
+            let line = json!({"unit": unit, "base_refused": "abc", "at": refused});
+            std::fs::write(&runs, format!("{line}\n")).unwrap();
+            let log = RunLog::at(runs);
+            s.approval_all_add(at(2, 6), None).unwrap();
+            let found = |s: &FileApprovals| {
+                approval_in_force(s, &log, 7, at(1, 11))
+                    .unwrap()
+                    .map(|a| a.covers)
+            };
+            let all = (unit == "8").then_some(Covers::All);
+            assert_eq!(found(&s), all, "one of every unit");
+            let own = json!({"units": {"7": {"given": given.map(|t| t.to_rfc3339())}}});
+            s.write(&own).unwrap();
+            assert_eq!(found(&s), in_force.then_some(Covers::Unit), "{given:?}");
+        }
+    }
+
+    #[test]
     fn revoking_all_clears_unit_and_all_approvals() {
         let tmp = tempfile::tempdir().unwrap();
         let s = store(tmp.path());
-        s.approval_unit_add(7, None).unwrap();
+        s.approval_unit_add(7, None, at(1, 8)).unwrap();
         s.approval_all_add(at(2, 6), None).unwrap();
         s.approval_revoke_all().unwrap();
         assert_eq!(s.approval_find(7, at(1, 9)).unwrap(), None);

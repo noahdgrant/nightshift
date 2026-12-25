@@ -239,6 +239,57 @@ impl RunLog {
             .and_then(|e| e["base_tested"].as_str().map(String::from)))
     }
 
+    /// The recorded bases of the unit that were refused, as no commit of the base branch.
+    pub fn bases_refused(&self, unit: &str) -> Result<Vec<String>> {
+        Ok(self
+            .events()?
+            .iter()
+            .filter(|e| e["unit"] == unit)
+            .filter_map(|e| e["base_refused"].as_str().map(String::from))
+            .collect())
+    }
+
+    /// Whether the last check of `commit`, a recorded base of the unit, that the log tells of refused
+    /// it. `None` when none ever did.
+    pub fn base_refusal_stands(&self, unit: &str, commit: &str) -> Result<Option<bool>> {
+        Ok(self
+            .events()?
+            .iter()
+            .filter(|e| e["unit"] == unit)
+            .rfind(|e| e["base_refused"] == commit || e["base_rechecked"] == commit)
+            .map(|e| e["passed"] != true))
+    }
+
+    /// Notes every reason a person must merge the unit's change request, as `ship` found them.
+    pub fn holds_append(&self, unit: &str, holds: &[String]) -> Result<()> {
+        self.append(&serde_json::json!({ "unit": unit, "state": "ship", "holds": holds }))
+    }
+
+    /// What the last `holds_append` noted for the unit. `None` when none did since it last went to
+    /// `build`, for the change it was about may be another now.
+    pub fn holds_last(&self, unit: &str) -> Result<Option<Vec<String>>> {
+        let mut last = None;
+        for event in self.events()?.iter().filter(|e| e["unit"] == unit) {
+            if event["to"] == State::Build.to_string() {
+                last = None;
+            } else if let Some(holds) = event["holds"].as_array() {
+                let sentences = holds.iter().filter_map(|h| h.as_str().map(String::from));
+                last = Some(sentences.collect());
+            }
+        }
+        Ok(last)
+    }
+
+    /// When a recorded base of the unit was last refused, in seconds since the epoch, if ever.
+    pub fn base_refused_last(&self, unit: &str) -> Result<Option<u64>> {
+        Ok(self
+            .events()?
+            .iter()
+            .filter(|e| e["unit"] == unit && e.get("base_refused").is_some())
+            .filter_map(|e| e["at"].as_u64())
+            .max())
+    }
+
     /// Every event in the file, none when it does not exist; a line that is not JSON is left out.
     pub fn events(&self) -> Result<Vec<Value>> {
         let text = match std::fs::read_to_string(&self.path) {

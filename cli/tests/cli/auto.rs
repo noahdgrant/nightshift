@@ -256,6 +256,7 @@ fn auto_run(
     env: &[(&str, &str)],
 ) -> assert_cmd::assert::Assert {
     let path = tools(repo, fakes);
+    repo.main_publish_first();
     let mut cmd = Command::cargo_bin("ns").unwrap();
     if let Some(guard) = hang_guard {
         cmd.timeout(guard);

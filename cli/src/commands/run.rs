@@ -1025,13 +1025,23 @@ fn open_refresh(
     }
     let dir = wanted.path.clone();
     ctx.workspace = Some(wanted);
-    let Some(tip) = ship::base_behind(ctx.vcs.as_ref(), log, root, &dir, unit)? else {
+    let refresh = match ship::base_behind(ctx.vcs.as_ref(), log, root, &dir, unit)? {
         // A refresh that did not see the checks pass left the branch current.
-        return ship::open_recheck(ctx, number).map(Some);
+        None => ship::open_recheck(ctx, number)?,
+        Some(tip) => {
+            let refresh = ship::open_refresh(ctx, &tip)?;
+            if refresh == Refresh::Refreshed {
+                log.base_tested_append(unit, &tip)?;
+            }
+            refresh
+        }
     };
-    let refresh = ship::open_refresh(ctx, &tip)?;
-    if refresh == Refresh::Refreshed {
-        log.base_tested_append(unit, &tip)?;
+    // The base branch may have moved, and with it what holds the change.
+    if matches!(
+        refresh,
+        Refresh::Current | Refresh::Refreshed | Refresh::Rechecked
+    ) {
+        ship::holds_note(ctx, root, &dir, None)?;
     }
     Ok(Some(refresh))
 }

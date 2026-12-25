@@ -12,11 +12,11 @@ A test (`cli/tests/cli/events.rs`) runs the commands through the fakes and compa
 - The types are JSON types. A field is present when its row says nothing else; one that is printed only sometimes says when.
 - `unit` is a number on every event, as on every other line `ns` prints, so a script matches a unit across commands without converting it. The events of a run's states once printed it as a string; that changed as a deliberate break.
 
-The `areas`, `squash`, `read`, `scope`, `skipped`, `lap`, `notified`, `notify` and `attention` entries that `ns unit run` and `ns runner start` append to the run log are not printed by them, so they are not events here. `notified` and `notify` are described under Notify in the README; `ns unit wait` prints an `attention` entry as described under `ns unit wait`. The supervisor hook writes one more `attention` entry, `merge_approved`, for each merge an approval let through, and `ship` writes it, and does not print it, for a merge it made under `--merge` that an approval allowed (with the branch as `change_request`): `{"attention":"merge_approved","unit":"<unit>","change_request":"<name as the command gave it>","approval":"unit"|"all","note":<string or null>}`; `ns unit wait` ignores it. `ns unit approve` prints one JSON line for each approval it changes: `{"unit":<n>,"approved":"unit","note":..}`, `{"approved":"all","until":<RFC 3339>,"note":..}`, `{"unit":<n>,"revoked":true}` or `{"revoked":"all"}`.
+The `areas`, `squash`, `read`, `scope`, `skipped`, `lap`, `notified`, `notify`, `holds` and `attention` entries that `ns unit run` and `ns runner start` append to the run log are not printed by them, so they are not events here. `notified` and `notify` are described under Notify in the README; `ns unit wait` prints an `attention` entry as described under `ns unit wait`. `ship` writes `holds`, every reason a person must merge the change request, when it leaves one open, with `--merge` or without it, and `ns unit run` when it brings the change request up to date, each only when they differ from the last ones written since the last build: `{"unit":"<unit>","state":"ship","holds":[<sentence>,..]}`, with an empty list when there is no reason. The supervisor hook writes one more `attention` entry, `merge_approved`, for each merge an approval let through, and `ship` writes it, and does not print it, for a merge it made under `--merge` that an approval allowed (with the branch as `change_request`): `{"attention":"merge_approved","unit":"<unit>","change_request":"<name as the command gave it>","approval":"unit"|"all","note":<string or null>}`; `ns unit wait` ignores it. `ns unit approve` prints one JSON line for each approval it changes: `{"unit":<n>,"approved":"unit","note":..}`, `{"approved":"all","until":<RFC 3339>,"note":..}`, `{"unit":<n>,"revoked":true}` or `{"revoked":"all"}`.
 
 ## `ns unit run`
 
-`ns unit run <unit>` prints one event for each thing it does, in order, as it does it. A reader tells the events apart by the field they have: `blocked_by`, `waits_for_areas`, `took_over`, `merged`, `comments_since_stuck`, `decided`, `waiting`, `not_merged`, `waits_for`, `waits_for_place`, `waits_for_disk`, `rerun`, `rebase`, `stopped`, `offer`, `session`, `heartbeat`, `from`, or else `state`. `ns runner start` prints the events of the units it runs in the same way, among its own. Events of units that run at once are interleaved, each a whole line that carries its `unit`.
+`ns unit run <unit>` prints one event for each thing it does, in order, as it does it. A reader tells the events apart by the field they have: `blocked_by`, `waits_for_areas`, `took_over`, `merged`, `comments_since_stuck`, `decided`, `waiting`, `not_merged`, `waits_for`, `waits_for_place`, `waits_for_disk`, `rerun`, `rebase`, `base_refused`, `base_rechecked`, `stopped`, `offer`, `session`, `heartbeat`, `from`, or else `state`. `ns runner start` prints the events of the units it runs in the same way, among its own. Events of units that run at once are interleaved, each a whole line that carries its `unit`.
 
 ### `ns unit run: state`
 
@@ -191,7 +191,7 @@ Printed, and nothing else runs, when other units have taken an area of a unit th
 
 ### `ns unit run: not_merged`
 
-Printed when `ship` does not merge the change request, so a person does: the change touches a path that has an owner in `CODEOWNERS`, or the base branch kept moving. Also written to the run log, except when the base branch kept moving.
+Printed when `ship` does not merge the change request, so a person does: the change touches a path that has an owner in `CODEOWNERS`, the unit's recorded base was refused or could not be checked (`base_refused`, below), or the base branch kept moving. Also written to the run log, except when the base branch kept moving.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -252,6 +252,29 @@ Printed before `build`, `verify` or `review` runs when the unit's base branch ha
 | `onto` | `string` | The base branch's newest commit, or, for a rebase left unfinished that conflicts, the commit it is onto. It is now the unit's recorded base, unless `skipped`. |
 | `base` | `string` | The unit's recorded base before. |
 | `why` | `string` | Only with `skipped`: `uncommitted` (the workspace holds work not committed in the middle of a merge, a cherry-pick or a revert). |
+
+### `ns unit run: base_refused`
+
+Printed when the unit's recorded base is not a commit of the base branch as the remote has it, or there is no base branch to check it against, because the remote has none or the main checkout is on no branch: before `verify`, `review` or `ship` judges the change, before `build` when the unit is resumed there, and after a `build` that resolved a rebase conflict. The change is judged from where the branch leaves the base branch instead, when there is one, and `ship` leaves the unit for a person to merge ([`STATES.md`](STATES.md) has the rules). Printed once for each commit refused. Also written to the run log.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | The unit's number. |
+| `state` | `string` | The state about to run, or `build` after one that resolved a conflict. |
+| `base_refused` | `string` | The recorded base that was refused. |
+| `why` | `string` | What it means, in a sentence. |
+
+### `ns unit run: base_rechecked`
+
+Printed when a check of a recorded base refused earlier (`base_refused`, above) comes out other than the last one did: it passes, because the commit has reached the base branch since, or it is refused again. It decides whether `ns unit show` and `ns unit list --attention` still give the refusal as a reason a person must merge. It does not change what `ship` holds the unit for, or which approval counts. Also written to the run log.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | The unit's number. |
+| `state` | `string` | The state about to run, or `build` after one that resolved a conflict. |
+| `base_rechecked` | `string` | The recorded base that was checked again. |
+| `passed` | `boolean` | Whether it is a commit of the base branch now. |
+| `why` | `string` | Only when `passed` is `false`: what it means, in a sentence. |
 
 ### `ns unit run: stopped`
 
@@ -373,7 +396,7 @@ The last line: what became of grading the unit.
 
 ### `ns unit wait: unit`
 
-A unit moved: `stuck`, `waiting_for_human`, `merged`, `stopped`, `not_merged` or `waits_for_unit`. Its fields are the facts a `[notify]` command gets. `stopped` is a run that ended without moving the unit, for a usage limit, `ns unit stop` or the runner's stop; the unit sits in its state with no run, and `ns unit run` resumes it there. `not_merged` is `ship` leaving the change request to a person because the change touches a path that has an owner in `CODEOWNERS`, with the reason `ship` gave; it comes just before `waiting_for_human` for the same unit, which a supervisor that listens for both reads second. A merge that the base branch kept moving from leaves the unit `stuck` with `base_moved` and has no `not_merged` move. `waits_for_unit` is a unit that waits in `ship` for another that merges next; it goes on by itself, and no `[notify]` command is run for it.
+A unit moved: `stuck`, `waiting_for_human`, `merged`, `stopped`, `not_merged` or `waits_for_unit`. Its fields are the facts a `[notify]` command gets. `stopped` is a run that ended without moving the unit, for a usage limit, `ns unit stop` or the runner's stop; the unit sits in its state with no run, and `ns unit run` resumes it there. `not_merged` is `ship` leaving the change request to a person because the change touches a path that has an owner in `CODEOWNERS` or the unit's recorded base was refused, with the reason `ship` gave; it comes just before `waiting_for_human` for the same unit, which a supervisor that listens for both reads second. A merge that the base branch kept moving from leaves the unit `stuck` with `base_moved` and has no `not_merged` move. `waits_for_unit` is a unit that waits in `ship` for another that merges next; it goes on by itself, and no `[notify]` command is run for it.
 
 | Field | Type | Meaning |
 |---|---|---|

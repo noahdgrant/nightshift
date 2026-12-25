@@ -16,6 +16,7 @@ use crate::run::{
 
 /// `ns` with `args`, run in the repository with `path`, its stdout and stderr piped.
 pub fn ns(repo: &Repo, path: &str, args: &[&str]) -> Command {
+    repo.main_publish_first();
     let mut cmd = Command::new(cargo_bin("ns"));
     cmd.args(args)
         .env("PATH", path)

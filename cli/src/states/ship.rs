@@ -4,17 +4,18 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context as _, Result};
 use serde_json::json;
 
+use super::base::{self, Base};
 use super::merge_queue;
 use super::rounds::Rounds;
 use super::{Context, Done, Facts};
-use crate::approvals::{Approval, Approvals, FileApprovals};
+use crate::approvals::{approval_in_force, Approval, Approvals, FileApprovals};
 use crate::artifact;
 use crate::checks;
 use crate::forge::codeowners;
 use crate::forge::{ChangeRequest, ChangeState, Checks, Merge, Rerun, DISCLOSURE};
 use crate::labels;
 use crate::runlog::{self, Decision, RunLog};
-use crate::state::Outcome;
+use crate::state::{Outcome, State};
 use crate::ui;
 use crate::vcs::{Conflict, OnConflict, Rebase, Vcs};
 
@@ -71,7 +72,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let id = ctx.unit.to_string();
     let root = ctx.vcs.root_find(&ctx.from)?;
     // Whether a person must merge the unit, as far as the branch before any rebase says.
-    let mut human = hold_find(ctx, &root, &dir)?;
+    let mut human = hold_find(ctx, &root, &dir, &id)?;
     // A person's approval of a merge that waits for a person, as it stands now. It is read again
     // once the checks pass, for a person may give one while `ship` waits on them.
     let approval = approval_for(ctx, &root, &human);
@@ -132,12 +133,13 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             }
         }
         if !ctx.ship.merge {
+            holds_note(ctx, &root, &dir, None)?;
             return Ok(unmerged(url));
         }
         // The base branch may have moved and given a path the change touches an owner: decide again
         // on what is to be merged.
         if human.is_none() {
-            human = hold_find(ctx, &root, &dir)?;
+            human = hold_find(ctx, &root, &dir, &id)?;
         }
         let approval = approval_for(ctx, &root, &human);
         if let (Some(why), None) = (&human, &approval) {
@@ -150,6 +152,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             });
             println!("{}", runlog::event_printed(&event));
             RunLog::open(ctx.vcs.as_ref(), &root)?.append(&event)?;
+            holds_note(ctx, &root, &dir, Some(why))?;
             return Ok(unmerged(url));
         }
         // An approval given while the checks ran: the merge goes in line, and the base branch is
@@ -197,7 +200,9 @@ fn approval_for(ctx: &Context, root: &Path, human: &Option<String>) -> Option<Ap
 
 /// The approval that covers the unit now, whether or not its change request waits for a person.
 pub fn approval_find(ctx: &Context, root: &Path) -> Result<Option<Approval>> {
-    FileApprovals::open(ctx.vcs.as_ref(), root)?.approval_find(ctx.unit, ctx.os.time_now())
+    let approvals = FileApprovals::open(ctx.vcs.as_ref(), root)?;
+    let log = RunLog::open(ctx.vcs.as_ref(), root)?;
+    approval_in_force(&approvals, &log, ctx.unit, ctx.os.time_now())
 }
 
 /// Writes the merge `approval` allowed to the run log as the `attention` entry the supervisor hook
@@ -234,28 +239,74 @@ fn unmerged(url: String) -> Done {
     }
 }
 
-/// Why a person must merge the unit's change, when it is to be merged: it touches a path that has an
-/// owner on the base branch, as the remote has that branch now. The recorded base is asked when the
-/// remote has no base branch.
-fn hold_find(ctx: &Context, root: &Path, dir: &Path) -> Result<Option<String>> {
+/// Why a person must merge the unit's change, when it is to be merged: a recorded base of the unit
+/// was refused, there is no base branch to check it against, or the change touches a path that has an
+/// owner on the base branch, as the remote has that branch now.
+fn hold_find(ctx: &Context, root: &Path, dir: &Path, id: &str) -> Result<Option<String>> {
     if !ctx.ship.merge {
         return Ok(None);
     }
     let vcs = ctx.vcs.as_ref();
-    let base = vcs.workspace_base_find(dir)?;
+    let (base, tip) = match base::judged(ctx, State::Ship)? {
+        Base::OfBranch { fork, tip } => (fork, tip),
+        Base::Unchecked(_) => return Ok(Some(base::UNCHECKED_HOLD.to_string())),
+    };
+    let refused = base::refusals_list(vcs, root, dir, id, &base)?;
+    if let Some(why) = refused.into_iter().next() {
+        return Ok(Some(why));
+    }
     let files = vcs.workspace_files_changed(dir, &base)?;
-    let tip = vcs.base_fetch(root)?.unwrap_or(base);
     let holds = codeowners::read(vcs, dir, &tip)?.holds(&files);
     Ok(holds.into_iter().next())
 }
 
-/// Every reason a person must merge the change in `dir`, which `hold_find` gives the first of, as
-/// the recorded base says. It asks only questions of the workspace and moves nothing, so `ns unit
-/// list` may call it.
-pub fn holds_list(vcs: &dyn Vcs, dir: &Path) -> Result<Vec<String>> {
+/// Writes to the run log every reason a person must merge the unit's change, which `hold_find` gives
+/// the first of, as the base branch is on the remote now: [`holds_list`] then shows them whatever a
+/// session does to the recorded base. `given` is the reason `ship` gave, if any.
+pub fn holds_note(ctx: &Context, root: &Path, dir: &Path, given: Option<&str>) -> Result<()> {
+    let vcs = ctx.vcs.as_ref();
+    let id = &ctx.unit.to_string();
+    let (mut holds, given) = match vcs.base_fetch(root)? {
+        Some(tip) => {
+            let fork = vcs.workspace_fork_find(dir, &tip)?;
+            let files = vcs.workspace_files_changed(dir, &fork)?;
+            let mut holds = base::refusals_list(vcs, root, dir, id, &fork)?;
+            holds.extend(codeowners::read(vcs, dir, &tip)?.holds(&files));
+            (holds, given)
+        }
+        None => (
+            holds_recorded(vcs, root, dir, id)?,
+            given.or(Some(base::UNCHECKED_HOLD)),
+        ),
+    };
+    if let Some(given) = given.filter(|given| !holds.iter().any(|h| h == given)) {
+        holds.insert(0, given.to_string());
+    }
+    let log = RunLog::open(vcs, root)?;
+    if log.holds_last(id)?.as_ref() == Some(&holds) {
+        return Ok(());
+    }
+    log.holds_append(id, &holds)
+}
+
+/// Every reason a person must merge the change of the unit `id` in `dir`: those `ship` found when it
+/// left the change request, or, when it has not since the last build, what the recorded base says.
+/// It asks nothing of the remote and moves nothing, so `ns unit list` may call it.
+pub fn holds_list(vcs: &dyn Vcs, root: &Path, dir: &Path, id: &str) -> Result<Vec<String>> {
+    match RunLog::open(vcs, root)?.holds_last(id)? {
+        Some(holds) => Ok(holds),
+        None => holds_recorded(vcs, root, dir, id),
+    }
+}
+
+/// Each recorded base of the unit that was refused or could not be checked, as the run log says, then
+/// each path with an owner, as the recorded base says.
+fn holds_recorded(vcs: &dyn Vcs, root: &Path, dir: &Path, id: &str) -> Result<Vec<String>> {
     let base = vcs.workspace_base_find(dir)?;
     let files = vcs.workspace_files_changed(dir, &base)?;
-    Ok(codeowners::read(vcs, dir, &base)?.holds(&files))
+    let mut holds = base::refusals_logged(vcs, root, dir, id, &base)?;
+    holds.extend(codeowners::read(vcs, dir, &base)?.holds(&files));
+    Ok(holds)
 }
 
 /// What bringing a branch up to date with the base branch did.

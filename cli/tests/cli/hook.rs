@@ -252,6 +252,27 @@ fn a_merge_of_a_unit_nobody_approved_still_asks_and_logs_nothing() {
 }
 
 #[test]
+fn a_refused_base_asks_unless_the_unit_was_approved_after_it() {
+    let repo = Repo::new();
+    change_request(&repo, "ns/12", &["needs-human-merge"]);
+    let refused_at = |at: i64| {
+        let event = json!({"unit": "12", "state": "verify", "base_refused": "abc", "at": at});
+        std::fs::create_dir_all(repo.path.join(".git/ns")).unwrap();
+        std::fs::write(repo.path.join(".git/ns/runs.jsonl"), format!("{event}\n")).unwrap();
+    };
+    let now = chrono::Local::now().timestamp();
+    approve(&repo, &["12"]).success();
+    refused_at(now + 3600);
+    assert_eq!(verdict(&repo, "gh pr merge 34").as_deref(), Some("ask"));
+    refused_at(now - 3600);
+    assert_eq!(verdict(&repo, "gh pr merge 34").as_deref(), Some("allow"));
+    approve(&repo, &["--revoke", "12"]).success();
+    approve(&repo, &["--all", "--until", "06:30"]).success();
+    refused_at(now - 3600);
+    assert_eq!(verdict(&repo, "gh pr merge 34").as_deref(), Some("ask"));
+}
+
+#[test]
 fn an_approval_lifts_neither_a_push_nor_a_close() {
     let repo = Repo::new();
     change_request(&repo, "ns/12", &["needs-human-merge"]);

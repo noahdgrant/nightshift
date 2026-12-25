@@ -835,6 +835,32 @@ fn a_change_request_waiting_for_a_merge_says_merge_it_with_its_checks() {
 }
 
 #[test]
+fn a_workspace_that_cannot_be_read_fails_no_list_of_units() {
+    let detach: &[&str] = &["checkout", "-q", "--detach"];
+    let unrecord: &[&str] = &["update-ref", "-d", "refs/ns/base/ns/7"];
+    for broken in [detach, unrecord] {
+        let repo = workspace_with(&[("src/a.rs", "fn a() {}\n")]);
+        git(&repo.workspace("7"), broken);
+        let issues = [
+            unit_at(7, &["status:waiting-for-human"], ""),
+            unit_at(8, &["status:needs-info"], ""),
+        ];
+        let list = |args: &[&str]| {
+            let out = run_ns(&repo, &issues, &[(7, "OPEN")], "", "[]", args).success();
+            String::from_utf8(out.get_output().stdout.clone()).unwrap()
+        };
+        let out = list(&["unit", "list", "--attention"]);
+        assert!(
+            out.contains("#7 unit 7") && out.contains("its reasons could not be read"),
+            "{out}"
+        );
+        assert!(out.contains("#8 unit 8"), "{out}");
+        let all: Value = serde_json::from_str(&list(&["unit", "list"])).unwrap();
+        assert_eq!(all["units"].as_array().unwrap().len(), 2, "{all}");
+    }
+}
+
+#[test]
 fn a_stuck_unit_says_read_why_with_its_reason_and_state() {
     let runs = r#"{"unit":"4","from":"verify","to":"stuck","reason":"inconclusive","at":3}"#;
     let out = attention(&[unit_at(4, &["status:stuck"], "")], &[], runs, "[]");

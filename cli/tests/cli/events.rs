@@ -19,7 +19,7 @@ use crate::night::{two_units, unclaimed_night};
 use crate::places::{
     night_waited_for_a_place, night_waited_for_disk, waited_for_disk, waited_for_place,
 };
-use crate::rebase::resumed_on_a_moved_base;
+use crate::rebase::{base_rechecked, base_refused, resumed_on_a_moved_base};
 use crate::reservation::waited;
 use crate::run::{
     codeowners_set, finished_then, forge_mark, gate_on_heartbeat, lines, open_behind,
@@ -97,6 +97,8 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
             _ if has("waits_for_disk") => "waits_for_disk",
             _ if has("rerun") => "rerun",
             _ if has("rebase") => "rebase",
+            _ if has("base_refused") => "base_refused",
+            _ if has("base_rechecked") => "base_rechecked",
             _ if has("stopped") => return Some("ns unit run: stopped".to_string()),
             _ if has("offer") => "offer",
             _ if line["session"] == "start" => "session start",
@@ -313,6 +315,10 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
     for out in resumed_on_a_moved_base() {
         all.push(tagged("run", &out));
     }
+    // A build that moved the unit's recorded base.
+    all.push(tagged("run", &base_refused()));
+    // A base refused, pushed, and refused again.
+    all.extend(base_rechecked().iter().map(|out| tagged("run", out)));
     // Blocked by an open unit.
     let repo = Repo::new();
     let blocked = Fakes {

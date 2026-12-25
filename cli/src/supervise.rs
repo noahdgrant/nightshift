@@ -8,7 +8,7 @@ use anyhow::Result;
 use chrono::{DateTime, Local};
 use serde_json::{json, Value};
 
-use crate::approvals::{Approval, Approvals};
+use crate::approvals::{approval_in_force, Approval, Approvals};
 use crate::forge::{ChangeRequestName, ChangeRequestVerb, Forge};
 use crate::harness::{self, Decision, Hook, HookEvent, Kind};
 use crate::layer::{self, Layer};
@@ -146,7 +146,7 @@ pub fn shell_command_decide(
             ChangeRequestVerb::Merge
                 if found.labels.iter().any(|l| l == labels::NEEDS_HUMAN_MERGE) =>
             {
-                match approval_find(approvals, os.time_now(), &found.branch) {
+                match approval_find(approvals, log, os.time_now(), &found.branch) {
                     Some((unit, approval)) => {
                         let change_request = match &action.name {
                             ChangeRequestName::Given(name) => name.clone(),
@@ -206,9 +206,10 @@ fn script_is_plain(script: &str) -> bool {
 }
 
 /// The unit of a `ns/<unit>` branch and the approval that covers it now. `None` when the branch
-/// is not a unit's or the approvals cannot be read: then the merge is asked, as without one.
+/// is not a unit's, or the approvals or the run log cannot be read: then the merge is asked, as without one.
 fn approval_find(
     approvals: &dyn Approvals,
+    log: Option<&RunLog>,
     now: DateTime<Local>,
     branch: &str,
 ) -> Option<(u64, Approval)> {
@@ -216,7 +217,11 @@ fn approval_find(
         .strip_prefix(workspace::BRANCH_PREFIX)?
         .parse()
         .ok()?;
-    match approvals.approval_find(unit, now) {
+    let found = match log {
+        Some(log) => approval_in_force(approvals, log, unit, now),
+        None => approvals.approval_find(unit, now),
+    };
+    match found {
         Ok(found) => found.map(|approval| (unit, approval)),
         Err(e) => {
             eprintln!("ns: cannot read the approvals, so the merge is asked: {e:#}");
@@ -479,6 +484,9 @@ mod tests {
         fn change_base_find(&self, _: &Path, _: &str, _: &str) -> Result<String> {
             unreachable!()
         }
+        fn workspace_fork_find(&self, _: &Path, _: &str) -> Result<String> {
+            unreachable!()
+        }
         fn workspace_rebasing(&self, _: &Path) -> Result<Option<Unfinished>> {
             unreachable!()
         }
@@ -699,7 +707,7 @@ mod tests {
     }
 
     impl Approvals for Held {
-        fn approval_unit_add(&self, _: u64, _: Option<&str>) -> Result<()> {
+        fn approval_unit_add(&self, _: u64, _: Option<&str>, _: DateTime<Local>) -> Result<()> {
             unreachable!()
         }
         fn approval_all_add(&self, _: DateTime<Local>, _: Option<&str>) -> Result<()> {
@@ -717,12 +725,14 @@ mod tests {
                 return Ok(Some(Approval {
                     covers: Covers::Unit,
                     until: None,
+                    given: None,
                     note: note.clone(),
                 }));
             }
             Ok(self.all.filter(|until| *until > now).map(|until| Approval {
                 covers: Covers::All,
                 until: Some(until),
+                given: None,
                 note: Some("away".into()),
             }))
         }
@@ -923,15 +933,23 @@ mod tests {
     }
 
     #[test]
+    fn a_run_log_that_cannot_be_read_asks_for_it_may_hold_a_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("runs.jsonl")).unwrap();
+        assert_eq!(
+            decide(at(10, 9), &unit_12(), Some(&log_in(&dir)), "merge 12").as_deref(),
+            Some("ask")
+        );
+    }
+
+    #[test]
     fn a_merge_is_allowed_without_a_log_and_when_the_log_cannot_be_written() {
         assert_eq!(
             decide(at(10, 9), &unit_12(), None, "merge 12").as_deref(),
             Some("allow")
         );
-        let dir = tempfile::tempdir().unwrap();
-        // A directory where the log file should be makes every append fail.
-        std::fs::create_dir(dir.path().join("runs.jsonl")).unwrap();
-        let log = log_in(&dir);
+        // No one can make a directory in `/proc`, so the log reads as empty and takes no line.
+        let log = RunLog::at("/proc/ns/runs.jsonl".into());
         assert_eq!(
             decide(at(10, 9), &unit_12(), Some(&log), "merge 12").as_deref(),
             Some("allow")

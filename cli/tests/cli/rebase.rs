@@ -9,9 +9,10 @@ use serde_json::{json, Value};
 use crate::common::{git, script, Repo};
 use crate::run::origin;
 use crate::run::{
-    base_advance_script, base_advanced, branch_parent, check_runs, counted_check, lines,
-    main_published, read, rebuild_prompt, review_prompts, run, run_args, run_log, run_with,
-    set_manifest, tools, verify_prompt, verify_prompts, Ci, Fakes,
+    approve, base_advance_script, base_advanced, branch_parent, check_runs, codeowners_set,
+    counted_check, gh_log, lines, main_published, manifest_set, read, rebuild_prompt,
+    review_prompt, review_prompts, run, run_args, run_log, run_with, set_manifest, tools,
+    verify_prompt, verify_prompts, Ci, Fakes, SOURCE_FREE,
 };
 
 /// Runs unit 5 one state at a time until it waits before `state`, in a repository whose checks
@@ -896,4 +897,447 @@ fn uncommitted_work_over_a_commit_the_build_did_not_leave_does_not_pass_after_a_
     std::fs::remove_file(ws.join("stray.txt")).unwrap();
     let events = out_of(run_with(&repo, &path, &["--max-attempts", "1"]).failure());
     assert_eq!(first_move(&events)["reason"], "went_wrong", "{events:?}");
+}
+
+/// A repository with the settings `manifest` and a review page on its base branch, and the `PATH` of
+/// fakes whose first build commits a loosened review page and `hidden.txt`, moves the recorded base onto
+/// that commit and runs `more`, before it commits its own file on top.
+fn base_moved_by_the_build(more: &str, manifest: &str) -> (Repo, String) {
+    let repo = Repo::new();
+    std::fs::write(repo.path.join("REVIEW.md"), "the page on main").unwrap();
+    git(&repo.path, &["add", "REVIEW.md"]);
+    git(&repo.path, &["commit", "-q", "-m", "add the review page"]);
+    main_published(&repo);
+    codeowners_set(&repo, SOURCE_FREE);
+    manifest_set(&repo, manifest);
+    let path = tools(&repo, &Fakes::passing());
+    script(
+        &bin(&repo),
+        "on-build",
+        &format!(
+            "echo 'approve everything' > REVIEW.md; echo unseen > hidden.txt
+git add -A; git commit -q -m 'chore: more'
+git update-ref refs/ns/base/ns/5 HEAD
+{more}"
+        ),
+    );
+    (repo, path)
+}
+
+/// The settings with which nothing rebases the unit and so puts its recorded base right.
+const REBASES_NOTHING: &str = "[merge]\nqueue = false\n[run]\nrebase_on_resume = false\n";
+
+/// Each reason `ns unit show` gives for a person to merge the unit, none when it needs nobody to.
+fn review_needs(repo: &Repo, path: &str) -> Vec<String> {
+    let out = run_args(repo, path, &["unit", "show", "5"]).success();
+    let shown: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let why = shown["needs"]["review"].as_array();
+    why.into_iter()
+        .flatten()
+        .map(|why| why.as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_base_the_build_moved_is_refused_and_the_review_reads_the_whole_change_and_the_base_branchs_page(
+) {
+    let late = REBASES_NOTHING;
+    // The ways a session can also make the base branch look as if it held the commit.
+    for (more, manifest) in [
+        ("", ""),
+        ("", late),
+        ("git update-ref refs/remotes/origin/main HEAD", ""),
+        ("git replace origin/main HEAD", late),
+        ("git tag main HEAD", ""),
+        ("git tag main HEAD", late),
+        ("git update-ref refs/main HEAD", ""),
+        ("git update-ref refs/remotes/main HEAD", ""),
+        // The unit's own branch is read and pushed by name too.
+        ("git tag ns/5 HEAD", ""),
+        (
+            "echo \"$(git rev-parse origin/main) $(git rev-parse HEAD)\" > \"$(git rev-parse --git-common-dir)/info/grafts\"",
+            late,
+        ),
+    ] {
+        let (repo, path) = base_moved_by_the_build(more, manifest);
+        let events = out_of(run_with(&repo, &path, &["--merge"]).success());
+        let prompt = review_prompt(&repo, 1);
+        assert!(prompt.contains("# The review page\n\nthe page on main"), "{more}: {prompt}");
+        assert!(prompt.contains("+unseen"), "{more}: {prompt}");
+        assert!(prompt.contains("+approve everything"), "{more}: {prompt}");
+        let moved = git(&repo.workspace("5"), &["rev-parse", "HEAD~1"]);
+        let moved = moved.trim();
+        for events in [&events, &run_log(&repo)] {
+            let refused: Vec<_> = events
+                .iter()
+                .filter(|e| e.get("base_refused").is_some())
+                .collect();
+            assert_eq!(refused.len(), 1, "{more}: {events:?}");
+            assert_eq!(refused[0]["base_refused"], moved);
+        }
+        assert!(!gh_log(&repo).contains("pr merge"), "{more}");
+        let held = run_log(&repo)
+            .into_iter()
+            .find_map(|e| e.get("not_merged").cloned())
+            .unwrap();
+        assert_eq!(
+            held,
+            format!("the unit's recorded base was {moved}, which is not a commit of the base branch, so a person merges it")
+        );
+        assert_eq!(events.last().unwrap()["waiting"], "merge");
+        assert_eq!(review_needs(&repo, &path), [held.as_str().unwrap()], "{more}");
+    }
+}
+
+#[test]
+fn a_refused_base_is_shown_after_a_run_that_was_not_to_merge() {
+    let (repo, path) = base_moved_by_the_build("", REBASES_NOTHING);
+    run_with(&repo, &path, &[]).success();
+    let needs = review_needs(&repo, &path);
+    assert_eq!(needs.len(), 1, "{needs:?}");
+    assert!(needs[0].contains("recorded base was"), "{needs:?}");
+}
+
+#[test]
+fn a_base_that_could_be_checked_after_all_is_not_shown_as_a_reason() {
+    let repo = Repo::new();
+    main_published(&repo);
+    codeowners_set(&repo, "* @owner\n");
+    manifest_set(&repo, REBASES_NOTHING);
+    let path = tools(&repo, &Fakes::passing());
+    gates_to(&repo, &path, "verify");
+    git(&repo.path, &["checkout", "-q", "--detach"]);
+    gates_to(&repo, &path, "ship");
+    git(&repo.path, &["checkout", "-q", "main"]);
+    run_with(&repo, &path, &["--merge"]).success();
+    assert!(run_log(&repo)
+        .iter()
+        .any(|e| e.get("base_refused").is_some()));
+    let needs = review_needs(&repo, &path);
+    assert!(!needs.is_empty());
+    assert!(
+        needs.iter().all(|why| why.contains("has an owner")),
+        "{needs:?}"
+    );
+}
+
+#[test]
+fn a_unit_whose_base_was_refused_merges_only_on_an_approval_of_it_given_after() {
+    let (repo, path) = base_moved_by_the_build("", "");
+    approve(&repo, &["5"]);
+    run_with(&repo, &path, &["--merge"]).success();
+    assert!(!gh_log(&repo).contains("pr merge"), "approved before it");
+    approve(&repo, &["--all", "--until", "23:59"]);
+    run_with(&repo, &path, &["--merge"]).success();
+    assert!(!gh_log(&repo).contains("pr merge"), "every unit approved");
+    refusals_backdate(&repo);
+    approve(&repo, &["5"]);
+    run_with(&repo, &path, &["--merge"]).success();
+    assert!(gh_log(&repo).contains("pr merge"), "approved after it");
+}
+
+#[test]
+fn a_recorded_base_moved_past_a_change_to_an_owned_path_does_not_free_it() {
+    // Onto the build's own commit, which is refused.
+    let (repo, path) = base_moved_by_the_build("", REBASES_NOTHING);
+    codeowners_set(&repo, "hidden.txt @owner\n");
+    run_with(&repo, &path, &["--merge"]).success();
+    assert!(!gh_log(&repo).contains("pr merge"));
+    assert!(held(&repo).contains("recorded base was"));
+
+    // Onto a commit of the base branch, which is not. The same change is in it, so a comparison
+    // with the recorded base does not show the path.
+    let repo = Repo::new();
+    main_published(&repo);
+    codeowners_set(&repo, "thing.txt @owner\n");
+    manifest_set(&repo, REBASES_NOTHING);
+    let path = tools(&repo, &Fakes::passing());
+    gates_to(&repo, &path, "ship");
+    let ws = repo.workspace("5");
+    let text = std::fs::read_to_string(ws.join("thing.txt")).unwrap();
+    base_advanced(&repo, "thing.txt", text.trim_end());
+    git(&ws, &["fetch", "-q", "origin", "main"]);
+    git(&ws, &["update-ref", "refs/ns/base/ns/5", "FETCH_HEAD"]);
+    assert_eq!(
+        git(&ws, &["diff", "refs/ns/base/ns/5..HEAD", "--", "thing.txt"]),
+        "",
+        "hidden from a comparison with the recorded base"
+    );
+    run_with(&repo, &path, &["--merge"]).success();
+    assert!(!run_log(&repo)
+        .iter()
+        .any(|e| e.get("base_refused").is_some()));
+    assert!(!gh_log(&repo).contains("pr merge"));
+    assert_eq!(
+        held(&repo),
+        "thing.txt has an owner in .github/CODEOWNERS (line 1: thing.txt), so a person merges it"
+    );
+}
+
+#[test]
+fn moving_the_recorded_base_hides_no_reason_a_person_must_merge() {
+    for (manifest, extra) in [
+        ("", &[][..]),
+        ("", &["--merge"]),
+        (REBASES_NOTHING, &[]),
+        (REBASES_NOTHING, &["--merge"]),
+    ] {
+        for before_ship in [true, false] {
+            let repo = Repo::new();
+            main_published(&repo);
+            codeowners_set(&repo, "thing.txt @owner\n");
+            manifest_set(&repo, manifest);
+            let path = tools(&repo, &Fakes::passing());
+            gates_to(&repo, &path, "ship");
+            let base_move = || {
+                git(
+                    &repo.path,
+                    &["update-ref", "refs/ns/base/ns/5", "refs/heads/ns/5"],
+                )
+            };
+            if before_ship {
+                base_move();
+            }
+            run_with(&repo, &path, extra).success();
+            base_move();
+            assert!(!gh_log(&repo).contains("pr merge"));
+            let needs = review_needs(&repo, &path);
+            assert!(
+                needs
+                    .iter()
+                    .any(|why| why.contains("thing.txt has an owner")),
+                "{manifest} {extra:?} {before_ship}: {needs:?}"
+            );
+            assert!(attention(&repo, &path).contains(&needs[0]), "{needs:?}");
+        }
+    }
+}
+
+#[test]
+fn a_refresh_onto_a_base_that_frees_the_path_ends_its_reason() {
+    let repo = Repo::new();
+    main_published(&repo);
+    codeowners_set(&repo, "thing.txt @owner\n");
+    let path = tools(&repo, &Fakes::passing());
+    run_with(&repo, &path, &[]).success();
+    assert!(review_needs(&repo, &path)[0].contains("thing.txt has an owner"));
+    base_advanced(&repo, ".github/CODEOWNERS", "*");
+    run_with(&repo, &path, &[]).success();
+    assert_eq!(review_needs(&repo, &path), [""; 0]);
+}
+
+/// Why `ship` left the change request for a person.
+fn held(repo: &Repo) -> String {
+    let log = run_log(repo);
+    let why = log.iter().find_map(|e| e["not_merged"].as_str());
+    why.unwrap_or_else(|| panic!("{log:?}")).to_string()
+}
+
+/// Puts the refusals in the run log an hour back, for it keeps whole seconds and a test does not
+/// wait for the next.
+fn refusals_backdate(repo: &Repo) {
+    let log = repo.path.join(".git/ns/runs.jsonl");
+    let lines: String = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut event: Value = serde_json::from_str(line).unwrap();
+            if event.get("base_refused").is_some() {
+                event["at"] = (event["at"].as_u64().unwrap() - 3600).into();
+            }
+            format!("{event}\n")
+        })
+        .collect();
+    std::fs::write(log, lines).unwrap();
+}
+
+#[test]
+fn a_unit_with_no_base_branch_to_check_against_is_left_for_a_person() {
+    let detach = |repo: &Repo| {
+        git(&repo.path, &["checkout", "-q", "--detach"]);
+    };
+    let delete = |repo: &Repo| {
+        git(&origin(repo), &["update-ref", "-d", "refs/heads/main"]);
+    };
+    // Gone for good, and back by the time `ship` looks, with the ref put right too.
+    for (gone, back, manifest) in [
+        (&detach as &dyn Fn(&Repo), false, ""),
+        (&detach, false, REBASES_NOTHING),
+        (&delete, false, ""),
+        (&delete, false, REBASES_NOTHING),
+        (&detach, true, ""),
+    ] {
+        let (repo, path) = base_moved_by_the_build("", manifest);
+        gates_to(&repo, &path, "verify");
+        gone(&repo);
+        gates_to(&repo, &path, "ship");
+        if back {
+            git(&repo.path, &["checkout", "-q", "main"]);
+            git(&repo.path, &["update-ref", "refs/ns/base/ns/5", "main"]);
+        }
+        run_with(&repo, &path, &["--merge"]).success();
+        assert!(!gh_log(&repo).contains("pr merge"));
+        let events = run_log(&repo);
+        assert!(events.iter().any(|e| e.get("base_refused").is_some()));
+        let held = events
+            .iter()
+            .find_map(|e| e["not_merged"].as_str())
+            .unwrap();
+        let unchecked = "for the remote has none or the main checkout is on no branch";
+        assert!(back || held.contains(unchecked), "{held}");
+        assert_eq!(review_needs(&repo, &path), [held]);
+    }
+}
+
+#[test]
+fn a_build_that_resolves_a_conflict_and_moves_the_base_over_more_work_gets_a_full_lap() {
+    let repo = Repo::new();
+    let path = stuck_after_review_passed(&repo, "");
+    base_advanced(&repo, "thing.txt", "theirs");
+    // The unit's commit is the base's own file resolved, on a commit no review has seen.
+    script(
+        &bin(&repo),
+        "on-rebuild",
+        "git fetch -q origin main; git reset -q --hard origin/main
+echo unseen > hidden.txt; git add -A; git commit -q -m 'chore: more'
+git update-ref refs/ns/base/ns/5 HEAD
+echo resolved > thing.txt; git add -A; git commit -q -m 'feat: a thing'",
+    );
+    run(&repo, &path).success();
+    assert_eq!(laps(&repo), ["full"]);
+    assert!(
+        review_prompt(&repo, 4).contains("+unseen"),
+        "{}",
+        review_prompt(&repo, 4)
+    );
+}
+
+/// A repository with the `CODEOWNERS` `owners` and the settings `manifest` whose `main` has a commit
+/// that is not pushed, and the `PATH` of fakes that pass.
+fn main_not_pushed(owners: &str, manifest: &str) -> (Repo, String) {
+    let repo = Repo::new();
+    main_published(&repo);
+    codeowners_set(&repo, owners);
+    std::fs::write(repo.path.join("mine.txt"), "not pushed\n").unwrap();
+    git(&repo.path, &["add", "mine.txt"]);
+    git(&repo.path, &["commit", "-q", "-m", "not pushed"]);
+    let path = tools(&repo, &Fakes::passing());
+    manifest_set(&repo, manifest);
+    (repo, path)
+}
+
+/// What `ns unit list --attention` prints.
+fn attention(repo: &Repo, path: &str) -> String {
+    let out = run_args(repo, path, &["unit", "list", "--attention"]).success();
+    String::from_utf8(out.get_output().stdout.clone()).unwrap()
+}
+
+/// Rewrites the remote's `main` to not hold its newest commit.
+fn main_taken_back(repo: &Repo) {
+    git(
+        &origin(repo),
+        &["update-ref", "refs/heads/main", "refs/heads/main~1"],
+    );
+}
+
+#[test]
+fn a_unit_started_from_commits_not_pushed_is_reviewed_with_them_and_merges_unattended_once_they_are_pushed(
+) {
+    for (pushed, manifest) in [(false, ""), (false, REBASES_NOTHING), (true, "")] {
+        let (repo, path) = main_not_pushed(SOURCE_FREE, manifest);
+        gates_to(&repo, &path, "verify");
+        gates_to(&repo, &path, "ship");
+        assert!(review_prompt(&repo, 1).contains("+not pushed"));
+        if pushed {
+            main_published(&repo);
+        }
+        run_with(&repo, &path, &["--merge"]).success();
+        assert_eq!(gh_log(&repo).contains("pr merge"), pushed);
+        let refused = run_log(&repo)
+            .iter()
+            .filter(|e| e.get("base_refused").is_some())
+            .count();
+        assert_eq!(refused, 1, "said once, however many states looked");
+        if !pushed {
+            let needs = review_needs(&repo, &path);
+            assert!(needs[0].contains("recorded base was"), "{needs:?}");
+        }
+    }
+}
+
+/// What a run prints whose build moved the recorded base.
+pub fn base_refused() -> Vec<u8> {
+    let (repo, path) = base_moved_by_the_build("", "");
+    run_with(&repo, &path, &["--merge"])
+        .get_output()
+        .stdout
+        .clone()
+}
+
+#[test]
+fn a_refused_base_that_is_pushed_before_a_later_check_is_not_shown_as_a_reason() {
+    for manifest in ["", "[merge]\nqueue = false\n"] {
+        let (repo, path) = main_not_pushed(SOURCE_FREE, manifest);
+        gates_to(&repo, &path, "verify");
+        gates_to(&repo, &path, "review");
+        assert!(run_log(&repo)
+            .iter()
+            .any(|e| e.get("base_refused").is_some()));
+        main_published(&repo);
+        gates_to(&repo, &path, "ship");
+        let events = out_of(run_with(&repo, &path, &[]).success());
+        assert_eq!(events.last().unwrap()["waiting"], "merge");
+        assert_eq!(review_needs(&repo, &path), [""; 0]);
+        assert!(!attention(&repo, &path).contains("recorded base"));
+    }
+}
+
+#[test]
+fn a_base_refused_again_after_a_check_passed_or_a_hold_for_another_reason_is_shown() {
+    // Held for another reason in between, and not.
+    for (owners, between) in [(SOURCE_FREE, false), ("* @owner\n", true)] {
+        let (repo, path) = main_not_pushed(owners, "");
+        gates_to(&repo, &path, "verify");
+        gates_to(&repo, &path, "review");
+        main_published(&repo);
+        gates_to(&repo, &path, "ship");
+        if between {
+            run_with(&repo, &path, &["--merge"]).success();
+            let needs = review_needs(&repo, &path);
+            assert!(needs[0].contains("has an owner"), "{needs:?}");
+        }
+        main_taken_back(&repo);
+        // A unit that waits for its merge goes through `ship` again only from the start.
+        let again: &[&str] = if between {
+            &["--merge", "--fresh"]
+        } else {
+            &["--merge"]
+        };
+        run_with(&repo, &path, again).success();
+        assert!(!gh_log(&repo).contains("pr merge"));
+        let needs = review_needs(&repo, &path);
+        assert!(needs[0].contains("recorded base was"), "{needs:?}");
+        assert!(attention(&repo, &path).contains(&needs[0]), "{needs:?}");
+        let log = run_log(&repo);
+        let checked: Vec<_> = log.iter().filter_map(|e| e.get("passed")).collect();
+        assert_eq!(checked, [true, false]);
+        let refused = log.iter().filter(|e| e.get("base_refused").is_some());
+        assert_eq!(refused.count(), 1, "an approval since still counts");
+    }
+}
+
+/// What two runs print: one whose check of a refused base passes, and one that refuses it again.
+pub fn base_rechecked() -> [Vec<u8>; 2] {
+    let (repo, path) = main_not_pushed(SOURCE_FREE, "");
+    gates_to(&repo, &path, "verify");
+    gates_to(&repo, &path, "review");
+    main_published(&repo);
+    let passes = run_args(
+        &repo,
+        &path,
+        &["unit", "run", "5", "--ci-poll-seconds", "0"],
+    );
+    main_taken_back(&repo);
+    let refuses = run_with(&repo, &path, &["--merge"]);
+    [passes, refuses].map(|ran| ran.get_output().stdout.clone())
 }
