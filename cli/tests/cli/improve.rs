@@ -245,7 +245,7 @@ fn grades_older_than_since_are_left_out() {
 fn a_cause_in_a_skill_is_filed_as_a_note_to_the_skills_owner() {
     let repo = Repo::new();
     three_fail(&repo);
-    let brief = "## Goal\n\n### For the skill's owner\n\nns-build asks for long summaries.";
+    let brief = "## Goal\n\n### For the skill's owner\n\nns-sdlc-build asks for long summaries.";
     let reply = proposal(
         "docs: tell the skill's owner",
         "skill-length",
@@ -264,7 +264,7 @@ fn a_cause_in_a_skill_is_filed_as_a_note_to_the_skills_owner() {
 fn a_repository_with_its_own_skills_may_have_them_changed() {
     let repo = Repo::new();
     three_fail(&repo);
-    std::fs::create_dir_all(repo.path.join("skills/ns-build")).unwrap();
+    std::fs::create_dir_all(repo.path.join("skills/ns-sdlc-build")).unwrap();
     fakes(&repo, "NOTHING", OTHER_UNIT, 0, false);
     improve(&repo, &[]).success();
     let prompt = std::fs::read_to_string(bin(&repo).join("claude.prompt")).unwrap();
@@ -276,14 +276,18 @@ fn a_repository_with_its_own_skills_may_have_them_changed() {
 fn a_unit_that_names_one_of_the_repositorys_skills_carries_the_rule_for_a_skill() {
     const RULE: &str = "bring a case that fails on the old text and passes on the new";
     for (own, brief, carries) in [
-        (true, "## Goal\n\nChange skills/ns-build/SKILL.md.", true),
+        (
+            true,
+            "## Goal\n\nChange skills/ns-sdlc-build/SKILL.md.",
+            true,
+        ),
         (true, "## Goal\n\nA lint.", false),
-        (false, "## Goal\n\nns-build is long.", false),
+        (false, "## Goal\n\nns-sdlc-build is long.", false),
     ] {
         let repo = Repo::new();
         three_fail(&repo);
         if own {
-            std::fs::create_dir_all(repo.path.join("skills/ns-build")).unwrap();
+            std::fs::create_dir_all(repo.path.join("skills/ns-sdlc-build")).unwrap();
         }
         let reply = proposal("fix: a", "a", "prose", brief);
         fakes(&repo, &reply, OTHER_UNIT, 0, false);

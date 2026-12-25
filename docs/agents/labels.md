@@ -1,6 +1,6 @@
 # Labels
 
-What the repository's labels mean. Read by `ns-triage` and `ns-idea-to-units`.
+What the repository's labels mean. Read by `ns-triage` and `ns-sdlc-intent`.
 
 - **`area:`**: what a unit is about. A unit gets every area it is about and no more, because `ns` keeps two units that share an `area:` label from running at once (`[run] one_unit_per_area`). The `ns` Rust CLI is split into:
   - `area:runner`: `ns runner`, the night loop, its summary and filters.

@@ -1,6 +1,6 @@
 # Stack
 
-What the repository is built with. Read by `ns-triage` and `ns-design-doc`.
+What the repository is built with. Read by `ns-triage` and `ns-sdlc-plan`.
 
 - **Language**: Rust, edition 2021, on the toolchain `rust-toolchain.toml` pins (1.95.0, with `clippy` and `rustfmt`).
 - **Crate**: one crate, `nightshift`, in `cli/`. It builds the `ns` binary (`cli/src/main.rs`). Dependencies are few: `clap` for the command line, `anyhow` for errors, `serde_json` for the JSON `ns` prints, `toml_edit` for `nightshift.toml`, `globset`, `sha2` and `chrono`.

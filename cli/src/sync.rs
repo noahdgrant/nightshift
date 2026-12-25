@@ -8,13 +8,13 @@
 //!
 //! A repository with only the framework gets no skill that is only about the factory.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
 use crate::harness::Kind;
 use crate::skill::Checkout;
-use crate::{harness, layer, skill, vcs, workspace};
+use crate::{harness, layer, retired_skill, skill, vcs, workspace};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Synced {
@@ -22,7 +22,8 @@ pub struct Synced {
     pub dir: String,
     /// Skills written because they were missing or differed.
     pub written: usize,
-    /// Skills `ns` once wrote that this version no longer has, or that are not for this repository.
+    /// Copies `ns` once wrote of skills this version no longer has, or that are not for this
+    /// repository.
     pub removed: usize,
 }
 
@@ -83,12 +84,12 @@ fn one(root: &Path, kind: Kind) -> Result<Synced> {
         // A link cannot carry the line that keeps the skill from starting by itself in a unit.
         let held = checkout == Checkout::Unit && skill::typed_only(name, checkout);
         if linked && !held && source.join(name).is_dir() {
-            if is_link && std::fs::read_link(&at)? == Path::new("../../skills").join(name) {
+            if is_link && std::fs::read_link(&at)? == source_link(name) {
                 continue;
             }
             std::fs::create_dir_all(&base)?;
             remove(&at)?;
-            std::os::unix::fs::symlink(Path::new("../../skills").join(name), &at)
+            std::os::unix::fs::symlink(source_link(name), &at)
                 .with_context(|| format!("cannot link {}", at.display()))?;
             written += 1;
             continue;
@@ -107,20 +108,35 @@ fn one(root: &Path, kind: Kind) -> Result<Synced> {
             .with_context(|| format!("cannot write {}", file.display()))?;
         written += 1;
     }
-    let mut removed = 0;
+    let mut stale = Vec::new();
     for entry in std::fs::read_dir(&base)? {
         let path = entry?.path();
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if name.starts_with("ns-") && !skills.iter().any(|(n, _)| *n == name) {
-            remove(&path)?;
-            removed += 1;
+        if !skills.iter().any(|(n, _)| *n == name) && written_by_ns(&path, &name)? {
+            stale.push((name.into_owned(), path));
         }
+    }
+    if !stale.is_empty() {
+        // Asked where the folder really is, which a link or a submodule can put outside `root`'s own
+        // list of files.
+        match vcs::get().workspace_files_list(&base.canonicalize()?) {
+            Ok(committed) => {
+                stale.retain(|(name, _)| !committed.iter().any(|f| Path::new(f).starts_with(name)))
+            }
+            Err(e) => {
+                eprintln!("ns: left the skills of an earlier ns in {dir}, for it is not known whether they are committed: {e:#}");
+                stale.clear();
+            }
+        }
+    }
+    for (_, path) in &stale {
+        remove(path)?;
     }
     Ok(Synced {
         harness: kind,
         dir: dir.to_string(),
         written,
-        removed,
+        removed: stale.len(),
     })
 }
 
@@ -159,6 +175,51 @@ fn link_target(root: &Path, dir: &str) -> Result<Option<String>> {
     }
     let target: std::path::PathBuf = parts.iter().collect();
     Ok(Some(target.to_string_lossy().into_owned()))
+}
+
+/// The coding standards of its own that an earlier `ns` wrote beside the skills.
+const STANDARDS_RETIRED: &str = "ns-coding-standards.md";
+
+/// Whether the entry `path` of a skills directory is what `ns` wrote for skill `name`, which it does
+/// not write here now. A copy of a skill it still has is known by its name alone, and one of a
+/// skill it renamed by its text, for its old name is anyone's to use.
+fn written_by_ns(path: &Path, name: &str) -> Result<bool> {
+    let kind = path.symlink_metadata()?.file_type();
+    if name == STANDARDS_RETIRED {
+        return Ok(kind.is_file());
+    }
+    let retired = retired_skill::name_is(name);
+    if !retired && !skill::embedded().iter().any(|(n, _)| *n == name) {
+        return Ok(false);
+    }
+    if kind.is_symlink() {
+        // The folder went when the skill was renamed. One that is there is the repository's own.
+        return Ok(std::fs::read_link(path)? == source_link(name) && !(retired && path.exists()));
+    }
+    if !kind.is_dir() {
+        return Ok(false);
+    }
+    for entry in std::fs::read_dir(path)? {
+        if entry?.file_name() != "SKILL.md" {
+            return Ok(false);
+        }
+    }
+    if !retired {
+        return Ok(true);
+    }
+    match std::fs::read(path.join("SKILL.md")) {
+        Ok(text) => Ok(retired_skill::text_is(
+            name,
+            &String::from_utf8_lossy(&text),
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+    }
+}
+
+/// Where the link a development run makes for skill `name` points.
+fn source_link(name: &str) -> PathBuf {
+    Path::new("../../skills").join(name)
 }
 
 /// Removes a skill directory, or the link that stands for it, without touching what it links to.

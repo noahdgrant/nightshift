@@ -16,9 +16,9 @@ pub const STANDARDS_RETIRED_PATH: &str = ".nightshift/coding-standards.md";
 const AGENTS_MD: &str = "# Instructions\n\nWhat every session follows in this repository.\n";
 const CLAUDE_MD: &str = "@AGENTS.md\n";
 
-/// The lines every repository gets, each with its label and the path it points to. A file that
-/// already names the path, or has a line with the label, has its own words for it and is given none.
-const POINTERS: [(&str, &str, &str); 3] = [
+/// The lines every repository gets, each with its label and what it points to. A file that
+/// already names that, or has a line with the label, has its own words for it and is given none.
+const POINTERS: [(&str, &str, &str); 4] = [
     (
         "- **Checks**",
         crate::checks::COMMAND_FILE,
@@ -33,6 +33,11 @@ const POINTERS: [(&str, &str, &str); 3] = [
         "- **Project pages**",
         "docs/agents/",
         "- **Project pages**: `docs/agents/` says what the repository is built with and how to run it.",
+    ),
+    (
+        "- **Stages**",
+        "`ns-sdlc-<stage>`",
+        "- **Stages**: a change goes from intent to spec, plan, build, verify and review. Each stage has a skill, `ns-sdlc-<stage>`, and a small change can start at build.",
     ),
 ];
 
@@ -193,7 +198,7 @@ mod tests {
     #[test]
     fn a_pointer_is_added_only_when_its_path_is_not_named_and_the_list_goes_on() {
         let dir = tempfile::tempdir().unwrap();
-        let mine = "# Mine\n\nRun `.nightshift/check`. See `docs/CODING_STANDARDS.md`.\n";
+        let mine = "# Mine\n\nRun `.nightshift/check`. See `docs/CODING_STANDARDS.md` and each `ns-sdlc-<stage>`.\n";
         std::fs::write(dir.path().join("AGENTS.md"), mine).unwrap();
         for line in ["- **A**: one.", "- **B**: two."] {
             let added = lines_add(dir.path(), &[line.to_string()]).unwrap();
@@ -221,7 +226,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_to_string(dir.path().join("AGENTS.md")).unwrap(),
-            format!("{mine}- **Project pages**: `docs/agents/` says what the repository is built with and how to run it.\n")
+            format!("{mine}- **Project pages**: `docs/agents/` says what the repository is built with and how to run it.\n- **Stages**: a change goes from intent to spec, plan, build, verify and review. Each stage has a skill, `ns-sdlc-<stage>`, and a small change can start at build.\n")
         );
     }
 

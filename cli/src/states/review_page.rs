@@ -9,10 +9,10 @@ pub const PATH: &str = "REVIEW.md";
 pub const OLD_PATH: &str = "docs/agents/review.md";
 
 /// The first version `ns init` writes. A review can use it as it is, and `ns doctor` fails until a
-/// person has made it specific. How to review is in `ns-review` and not here.
+/// person has made it specific. How to review is in `ns-sdlc-review` and not here.
 pub const TEMPLATE: &str = "# Review
 
-What a review of a change here must know. Read by `ns-review`, by the risk classifier that says whether a person must look at a change before it merges, and by Claude Code's `/code-review`.
+What a review of a change here must know. Read by `ns-sdlc-review`, by the risk classifier that says whether a person must look at a change before it merges, and by Claude Code's `/code-review`.
 
 ## What this is
 

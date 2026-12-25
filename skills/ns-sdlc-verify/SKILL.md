@@ -1,5 +1,5 @@
 ---
-name: ns-verify
+name: ns-sdlc-verify
 description: Prove that a finished change meets each requirement it was asked for, by running the real thing the way a user would and changing nothing, and end with a table of evidence. Use when the user asks to verify a change or to prove that it works, or before a change with several requirements is called done. Not for the tests and quick runs you do while you build, which stay part of building, and never on your own in a session `ns` started.
 metadata:
   upstream:
@@ -7,6 +7,8 @@ metadata:
 ---
 
 # Verify
+
+**Stage**: verify, after build. **Reads**: the requirements and the change. **Leaves**: the evidence for each requirement, as your report. **Next**: `ns-sdlc-review`, or back to `ns-sdlc-build` for what failed.
 
 "It compiles" is not evidence, and neither is "the tests pass". Prove it works against the real artifact, with the real command or request, not a proxy. Run the real thing and record what you saw. Report what fails and do not fix it.
 

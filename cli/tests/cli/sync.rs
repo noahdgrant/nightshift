@@ -59,7 +59,7 @@ fn in_a_persons_checkout_a_session_may_start_verify_and_review_itself() {
     let repo = Repo::new();
     sync_in(&repo.path);
     assert_eq!(held_in(&repo.path), ["ns-triage"]);
-    for name in ["ns-verify", "ns-review"] {
+    for name in ["ns-sdlc-verify", "ns-sdlc-review"] {
         assert_eq!(
             std::fs::read_to_string(skill_file(&repo, name)).unwrap(),
             shipped(name)
@@ -76,13 +76,13 @@ fn unit_workspace(repo: &Repo) -> std::path::PathBuf {
 }
 
 const STATE_SKILLS: [&str; 7] = [
-    "ns-build",
-    "ns-design-doc",
-    "ns-requirements",
-    "ns-review",
+    "ns-sdlc-build",
+    "ns-sdlc-plan",
+    "ns-sdlc-review",
+    "ns-sdlc-spec",
+    "ns-sdlc-verify",
     "ns-triage",
     "ns-troubleshoot",
-    "ns-verify",
 ];
 
 #[test]
@@ -96,7 +96,7 @@ fn in_a_units_workspace_no_states_skill_starts_by_itself() {
 #[test]
 fn in_development_a_units_workspace_holds_the_states_skills_too() {
     let repo = Repo::new();
-    source_skill(&repo, "ns-review", "SOURCE\n");
+    source_skill(&repo, "ns-sdlc-review", "SOURCE\n");
     source_skill(&repo, "ns-tdd", "SOURCE\n");
     git(&repo.path, &["add", "skills"]);
     git(&repo.path, &["commit", "-q", "-m", "skills"]);
@@ -275,20 +275,134 @@ fn the_skills_are_not_changes_to_the_repository() {
     assert_eq!(git(&repo.path, &["status", "--porcelain"]), "");
 }
 
+/// `ns-design-doc` as 0.19.1 shipped it. The skill has another name now.
+const RELEASED: &str = include_str!("../fixtures/retired_skills/ns-design-doc.md");
+
+fn skill_put(dir: &std::path::Path, name: &str, text: &str) -> std::path::PathBuf {
+    let skill = dir.join(name);
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), text).unwrap();
+    skill
+}
+
 #[test]
-fn a_skill_of_the_users_own_is_left_alone_and_one_this_version_lacks_is_removed() {
+fn sync_takes_away_a_released_copy_of_a_renamed_skill_as_written_in_any_checkout() {
     let repo = Repo::new();
-    sync_in(&repo.path);
-    let mine = repo.path.join(".claude/skills/my-skill");
-    std::fs::create_dir_all(&mine).unwrap();
-    std::fs::write(mine.join("SKILL.md"), "MINE\n").unwrap();
-    let old = repo.path.join(".claude/skills/ns-gone");
-    std::fs::create_dir_all(&old).unwrap();
-    std::fs::write(old.join("SKILL.md"), "OLD\n").unwrap();
-    let report = sync_in(&repo.path);
-    assert_eq!(report["synced"][0]["removed"], 1);
-    assert!(mine.join("SKILL.md").is_file());
-    assert!(!old.exists());
+    let skills = repo.path.join(".claude/skills");
+    let held = RELEASED.replacen("\n---\n", &format!("{HELD}---\n"), 1);
+    for text in [RELEASED, &held] {
+        let old = skill_put(&skills, "ns-design-doc", text);
+        assert_eq!(sync_in(&repo.path)["synced"][0]["removed"], 1);
+        assert!(!old.exists());
+    }
+    assert!(skill_file(&repo, "ns-sdlc-plan").is_file());
+}
+
+#[test]
+fn sync_takes_away_a_development_link_to_a_renamed_skill_once_it_leads_nowhere() {
+    let repo = Repo::new();
+    let link = repo.path.join(".claude/skills/ns-build");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("../../skills/ns-build", &link).unwrap();
+    let own = skill_put(&repo.path.join("skills"), "ns-build", "MINE\n");
+    assert_eq!(sync_in(&repo.path)["synced"][0]["removed"], 0);
+    std::fs::remove_dir_all(own).unwrap();
+    assert_eq!(sync_in(&repo.path)["synced"][0]["removed"], 1);
+    assert!(link.symlink_metadata().is_err());
+}
+
+#[test]
+fn sync_takes_away_no_skill_that_a_person_wrote_or_changed() {
+    let repo = Repo::new();
+    let skills = repo.path.join(".claude/skills");
+    let edited = format!("{RELEASED}\nOur own rule.\n");
+    let with_a_script = skill_put(&skills, "ns-design-doc", RELEASED);
+    std::fs::write(with_a_script.join("run.sh"), "mine\n").unwrap();
+    let elsewhere = skill_put(&repo.path.join("tools"), "build", RELEASED);
+    let link = skills.join("ns-build");
+    std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+    let kept = [
+        (skill_put(&skills, "ns-mine", "MINE\n"), "MINE\n"),
+        (skill_put(&skills, "my-skill", "MINE\n"), "MINE\n"),
+        (skill_put(&skills, "ns-review", "MINE\n"), "MINE\n"),
+        (skill_put(&skills, "ns-verify", &edited), &edited),
+        (with_a_script, RELEASED),
+        (link, RELEASED),
+    ];
+    assert_eq!(sync_in(&repo.path)["synced"][0]["removed"], 0);
+    // An edit is what keeps this one: its name and the rest of its text are those of a release.
+    let changed = skill_put(&skills, "ns-design-doc", &edited);
+    std::fs::remove_file(changed.join("run.sh")).unwrap();
+    assert_eq!(sync_in(&repo.path)["synced"][0]["removed"], 0);
+    assert!(changed.join("SKILL.md").is_file());
+    for (skill, text) in &kept[..4] {
+        let have = std::fs::read_to_string(skill.join("SKILL.md")).unwrap();
+        assert_eq!(have, *text, "{}", skill.display());
+    }
+    assert!(kept[5].0.join("SKILL.md").is_file());
+}
+
+/// Commits a copy a release wrote at `at` in the repository at `top`, and syncs `repo`.
+fn committed_copy_is_kept(repo: &Repo, top: &std::path::Path, at: &str) {
+    let copy = skill_put(&top.join(at), "ns-design-doc", RELEASED);
+    git(top, &["add", "-f", "."]);
+    git(top, &["commit", "-q", "-m", "our own"]);
+    assert_eq!(sync_in(&repo.path)["synced"][0]["removed"], 0);
+    assert!(copy.join("SKILL.md").is_file());
+    // Out of git it is one that `ns` wrote, so what kept it is the commit.
+    git(top, &["rm", "-q", "-r", "--cached", "."]);
+    assert_eq!(sync_in(&repo.path)["synced"][0]["removed"], 1);
+    assert!(!copy.exists());
+}
+
+#[test]
+fn a_committed_copy_is_kept_wherever_the_skills_folder_really_is() {
+    let link = |to: &str, at: std::path::PathBuf| {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(to, at).unwrap();
+    };
+
+    let plain = Repo::bare();
+    committed_copy_is_kept(&plain, &plain.path, ".claude/skills");
+
+    let linked_parent = Repo::bare();
+    link("agents", linked_parent.path.join(".claude"));
+    committed_copy_is_kept(&linked_parent, &linked_parent.path, "agents/skills");
+
+    let chain = Repo::bare();
+    link("../shared/skills", chain.path.join(".claude/skills"));
+    link("real", chain.path.join("shared/skills"));
+    committed_copy_is_kept(&chain, &chain.path, "shared/real");
+
+    // A repository inside the repository, which is what a submodule is on disk.
+    let nested = Repo::bare();
+    let inner = nested.path.join(".claude/skills");
+    std::fs::create_dir_all(&inner).unwrap();
+    git(&inner, &["init", "-q"]);
+    git(&inner, &["config", "user.email", "t@example.com"]);
+    git(&inner, &["config", "user.name", "t"]);
+    committed_copy_is_kept(&nested, &inner, "");
+}
+
+#[test]
+fn an_old_copy_whose_folder_is_in_no_repository_is_left_and_said() {
+    let repo = Repo::new();
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), repo.path.join(".claude")).unwrap();
+    let old = skill_put(&outside.path().join("skills"), "ns-design-doc", RELEASED);
+    let out = Command::cargo_bin("ns")
+        .unwrap()
+        .args(["repository", "sync"])
+        .env_remove("NS_DEV")
+        .current_dir(&repo.path)
+        .assert()
+        .success();
+    let said = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+    assert!(
+        said.contains("left the skills of an earlier ns in .claude/skills"),
+        "{said}"
+    );
+    assert!(old.exists());
 }
 
 #[test]
@@ -308,7 +422,9 @@ fn a_workspace_of_the_repository_ignores_the_skills_too() {
         ],
     );
     sync_in(&workspace);
-    assert!(workspace.join(".claude/skills/ns-build/SKILL.md").is_file());
+    assert!(workspace
+        .join(".claude/skills/ns-sdlc-build/SKILL.md")
+        .is_file());
     assert_eq!(git(&workspace, &["status", "--porcelain"]), "");
 }
 
@@ -337,7 +453,9 @@ fn sync_in_a_units_session_leaves_the_supervise_hooks_alone() {
         .success();
     let report: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
     assert_eq!(report["hooks"], serde_json::json!([]));
-    assert!(workspace.join(".claude/skills/ns-build/SKILL.md").is_file());
+    assert!(workspace
+        .join(".claude/skills/ns-sdlc-build/SKILL.md")
+        .is_file());
     assert_eq!(git(&workspace, &["status", "--porcelain"]), "");
 }
 
@@ -364,29 +482,29 @@ fn source_skill(repo: &Repo, name: &str, text: &str) {
 #[test]
 fn in_development_a_skill_is_a_link_to_the_repositorys_own_so_an_edit_shows_at_once() {
     let repo = Repo::bare();
-    source_skill(&repo, "ns-build", "FIRST\n");
+    source_skill(&repo, "ns-sdlc-build", "FIRST\n");
     sync_dev(&repo);
-    let link = repo.path.join(".claude/skills/ns-build");
+    let link = repo.path.join(".claude/skills/ns-sdlc-build");
     assert!(link.symlink_metadata().unwrap().is_symlink());
     assert_eq!(
         std::fs::read_to_string(link.join("SKILL.md")).unwrap(),
         "FIRST\n"
     );
-    source_skill(&repo, "ns-build", "SECOND\n");
+    source_skill(&repo, "ns-sdlc-build", "SECOND\n");
     assert_eq!(
         std::fs::read_to_string(link.join("SKILL.md")).unwrap(),
         "SECOND\n"
     );
     assert_eq!(
         git(&repo.path, &["status", "--porcelain", "-uall"]).trim(),
-        "?? skills/ns-build/SKILL.md"
+        "?? skills/ns-sdlc-build/SKILL.md"
     );
 }
 
 #[test]
 fn a_skill_the_repository_has_no_source_for_is_still_written_in_development() {
     let repo = Repo::new();
-    source_skill(&repo, "ns-build", "FIRST\n");
+    source_skill(&repo, "ns-sdlc-build", "FIRST\n");
     sync_dev(&repo);
     let tdd = repo.path.join(".claude/skills/ns-tdd");
     assert!(!tdd.symlink_metadata().unwrap().is_symlink());
@@ -418,7 +536,7 @@ fn leaving_development_replaces_the_links_and_never_writes_through_them() {
 fn without_a_skills_directory_ns_dev_changes_nothing() {
     let repo = Repo::new();
     sync_dev(&repo);
-    let build = repo.path.join(".claude/skills/ns-build");
+    let build = repo.path.join(".claude/skills/ns-sdlc-build");
     assert!(!build.symlink_metadata().unwrap().is_symlink());
 }
 
@@ -476,9 +594,9 @@ fn skills_written_through_a_symlinked_skills_folder_are_not_changes_to_the_repos
     );
     assert_eq!(sync_in(&repo.path)["synced"][0]["written"], 0);
 
-    std::fs::create_dir_all(repo.path.join(".agents/skills/ns-gone")).unwrap();
+    skill_put(&repo.path.join(".agents/skills"), "ns-design-doc", RELEASED);
     assert_eq!(sync_in(&repo.path)["synced"][0]["removed"], 1);
-    assert!(!repo.path.join(".agents/skills/ns-gone").exists());
+    assert!(!repo.path.join(".agents/skills/ns-design-doc").exists());
 }
 
 fn exclude(repo: &Repo) -> String {
@@ -642,7 +760,7 @@ fn a_repository_has_the_factorys_skills_only_while_it_has_the_factory() {
     let has = |name| skill_file(&repo, name).is_file();
     manifest_write(&repo, "layer = \"framework\"\n");
     sync_in(&repo.path);
-    assert!(has("ns-verify") && !has("ns-supervise") && !has("ns-triage"));
+    assert!(has("ns-sdlc-verify") && !has("ns-supervise") && !has("ns-triage"));
     manifest_write(&repo, "layer = \"factory\"\n");
     assert_eq!(sync_in(&repo.path)["synced"][0]["written"], 2);
     assert!(has("ns-supervise") && has("ns-triage"));

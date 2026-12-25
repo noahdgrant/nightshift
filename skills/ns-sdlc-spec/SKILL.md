@@ -1,9 +1,11 @@
 ---
-name: ns-requirements
+name: ns-sdlc-spec
 description: Turn a vague idea or issue into a spec a builder can work from, by asking the user until the goal and the edges are settled, and show it in the conversation for them to approve. Use when the user asks for a spec or requirements, or wants something built that is too vague to pass or fail.
 ---
 
-# Requirements
+# Spec
+
+**Stage**: spec, after intent. **Reads**: the request and the code it touches. **Leaves**: the spec the user approved, where they want it kept. **Next**: `ns-sdlc-plan`, or `ns-sdlc-build` when there is nothing to cut.
 
 You turn one vague request into a spec: the text you are given, the issue the user names, or the idea in the conversation. The user is in this session with you and reads the spec here, in the conversation, never in a file.
 

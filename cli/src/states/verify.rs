@@ -953,8 +953,8 @@ mod tests {
 
     #[test]
     fn the_requirements_skill_says_when_to_leave_a_requirement_to_the_merge() {
-        let skill = skill::load_for_unit(skill::REQUIREMENTS).unwrap();
-        // The mark `ns-verify` reads in a requirement.
+        let skill = skill::load_for_unit(skill::SPEC).unwrap();
+        // The mark `ns-sdlc-verify` reads in a requirement.
         assert!(skill.contains("ends with `Proven by: after merge`"));
         assert!(skill.contains("can only be seen once the change has merged"));
     }

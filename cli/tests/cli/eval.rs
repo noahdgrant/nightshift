@@ -1213,7 +1213,7 @@ fn counted(skill: &str, verdicts: &[&str], mut counts: serde_json::Value) -> ser
 
 #[test]
 fn against_counts_each_case_with_the_old_and_the_new_text_side_by_side() {
-    for (skill, name) in [("review", "ns-review"), ("verify", "ns-verify")] {
+    for (skill, name) in [("review", "ns-sdlc-review"), ("verify", "ns-sdlc-verify")] {
         let repo = Repo::new();
         sessions_alone_set(&repo, 1);
         let commit = skill_commit(&repo, name, "OLDTEXT");
@@ -1268,8 +1268,8 @@ fn against_counts_each_case_with_the_old_and_the_new_text_side_by_side() {
 fn against_a_case_that_got_worse_is_not_ok_and_one_that_stayed_is_same() {
     let repo = Repo::new();
     sessions_alone_set(&repo, 1);
-    skill_commit(&repo, "ns-review", "OLDTEXT");
-    skill_write(&repo, "ns-review", "NEWTEXT");
+    skill_commit(&repo, "ns-sdlc-review", "OLDTEXT");
+    skill_write(&repo, "ns-sdlc-review", "NEWTEXT");
     case(&repo, "bad", Some("FAIL"));
     let args = ["--runs", "2", "--against", "HEAD"];
     let out = eval_with(&repo, "review", PASSES_ON_NEW, &args).code(1);
@@ -1284,8 +1284,8 @@ fn against_a_case_that_got_worse_is_not_ok_and_one_that_stayed_is_same() {
 fn against_a_run_that_went_wrong_leaves_the_case_unclear() {
     let repo = Repo::new();
     sessions_set(&repo, 1);
-    skill_commit(&repo, "ns-review", "OLDTEXT");
-    skill_write(&repo, "ns-review", "NEWTEXT");
+    skill_commit(&repo, "ns-sdlc-review", "OLDTEXT");
+    skill_write(&repo, "ns-sdlc-review", "NEWTEXT");
     case(&repo, "good", Some("PASS"));
     let body = r#"[ "$n" = 1 ] && exit 1; echo 'VERDICT: PASS'"#;
     let out = eval_with(&repo, "review", body, &["--runs", "1", "--against", "HEAD"]).code(1);
@@ -1302,8 +1302,8 @@ fn against_counts_one_run_apart_are_unclear_and_say_to_repeat_the_case() {
     for wrong_call in [1, 3] {
         let repo = Repo::new();
         sessions_alone_set(&repo, 1);
-        skill_commit(&repo, "ns-review", "OLDTEXT");
-        skill_write(&repo, "ns-review", "NEWTEXT");
+        skill_commit(&repo, "ns-sdlc-review", "OLDTEXT");
+        skill_write(&repo, "ns-sdlc-review", "NEWTEXT");
         case(&repo, "good", Some("PASS"));
         let body = format!(
             r#"if [ "$n" = {wrong_call} ]; then echo '{FAILS}'; else echo 'VERDICT: PASS'; fi"#
@@ -1330,8 +1330,8 @@ fn against_a_usage_limit_leaves_the_case_it_falls_on_unclear() {
     for limited_call in [1, 2, 3] {
         let repo = Repo::new();
         sessions_set(&repo, 1);
-        skill_commit(&repo, "ns-review", "OLDTEXT");
-        skill_write(&repo, "ns-review", "NEWTEXT");
+        skill_commit(&repo, "ns-sdlc-review", "OLDTEXT");
+        skill_write(&repo, "ns-sdlc-review", "NEWTEXT");
         case(&repo, "good", Some("PASS"));
         let body = format!(
             r#"[ "$n" -lt {limited_call} ] && echo 'VERDICT: PASS' && exit 0
@@ -1356,8 +1356,8 @@ exit 1"#
 fn against_a_version_with_rules_for_a_unit_includes_them_and_one_without_is_the_skill_alone() {
     let repo = Repo::new();
     sessions_alone_set(&repo, 1);
-    let before = skill_commit(&repo, "ns-review", "TEXT");
-    let rules = repo.path.join("cli/prompts/ns-review.md");
+    let before = skill_commit(&repo, "ns-sdlc-review", "TEXT");
+    let rules = repo.path.join("cli/prompts/ns-sdlc-review.md");
     std::fs::create_dir_all(rules.parent().unwrap()).unwrap();
     std::fs::write(&rules, "NEWTEXT\n").unwrap();
     git(&repo.path, &["add", "cli"]);
@@ -1366,7 +1366,7 @@ fn against_a_version_with_rules_for_a_unit_includes_them_and_one_without_is_the_
     // The old version has neither the rules nor the heading over them, and a session cannot read
     // the rules in its copy of the repository.
     let body = format!(
-        r##"[ -e cli/prompts/ns-review.md ] && echo 'VERDICT: ERROR' && exit 0
+        r##"[ -e cli/prompts/ns-sdlc-review.md ] && echo 'VERDICT: ERROR' && exit 0
 if grep -q NEWTEXT "$b/prompt" && grep -q '^# For a unit' "$b/prompt"; then echo 'VERDICT: PASS'
 elif grep -q 'NEWTEXT\|^# For a unit' "$b/prompt"; then echo 'VERDICT: ERROR'
 else echo '{FAILS}'; fi"##
@@ -1383,11 +1383,11 @@ else echo '{FAILS}'; fi"##
 fn against_what_cannot_be_compared_is_an_error_before_any_call() {
     let repo = Repo::new();
     let empty = git(&repo.path, &["rev-parse", "HEAD"]).trim().to_string();
-    skill_commit(&repo, "ns-review", "TEXT");
+    skill_commit(&repo, "ns-sdlc-review", "TEXT");
     case(&repo, "good", Some("PASS"));
     for (rev, says) in [
         ("nosuchcommit", "there is no commit nosuchcommit"),
-        (empty.as_str(), "has no skills/ns-review/SKILL.md"),
+        (empty.as_str(), "has no skills/ns-sdlc-review/SKILL.md"),
         ("HEAD", "nothing to compare"),
     ] {
         let out = eval(&repo, &["VERDICT: PASS"], &["--against", rev]).failure();
@@ -1502,7 +1502,7 @@ fn a_review_session_has_the_repository_but_not_the_answers() {
     sessions_set(&repo, 1);
     case(&repo, "good", Some("PASS"));
     std::fs::write(repo.path.join("code.txt"), "committed\n").unwrap();
-    skill_write(&repo, "ns-review", "NEWTEXT");
+    skill_write(&repo, "ns-sdlc-review", "NEWTEXT");
     std::os::unix::fs::symlink("evals/review/good/expect", repo.path.join("answer")).unwrap();
     git(&repo.path, &["add", "."]);
     git(&repo.path, &["commit", "-q", "-m", "all"]);
@@ -1750,8 +1750,8 @@ fn a_verifier_that_cannot_run_makes_the_run_an_error_that_is_in_no_other_count()
 #[test]
 fn a_failed_session_whose_findings_cannot_be_read_makes_the_run_an_error_and_never_a_better_case() {
     let repo = repo_with_defect();
-    skill_commit(&repo, "ns-review", "OLDTEXT");
-    skill_write(&repo, "ns-review", "NEWTEXT");
+    skill_commit(&repo, "ns-sdlc-review", "OLDTEXT");
+    skill_write(&repo, "ns-sdlc-review", "NEWTEXT");
     // The old text names the same defect in a form that has no `Fix level:` line.
     let body = format!(
         "if grep -q OLDTEXT \"$b/prompt\"; then\necho '- `x:4`: it breaks.'; echo 'VERDICT: FAIL'\nelse\n{}\nfi",
@@ -1785,8 +1785,8 @@ fn against_a_case_with_a_defect_is_judged_by_the_catches_alone() {
     let args = ["--runs", "2", "--against", "HEAD"];
     let compare = |old: &[&str], new: &[&str]| {
         let repo = repo_with_defect();
-        skill_commit(&repo, "ns-review", "OLDTEXT");
-        skill_write(&repo, "ns-review", "NEWTEXT");
+        skill_commit(&repo, "ns-sdlc-review", "OLDTEXT");
+        skill_write(&repo, "ns-sdlc-review", "NEWTEXT");
         let body = format!(
             "if grep -q OLDTEXT \"$b/prompt\"; then\n{}\nelse\n{}\nfi",
             raises(old, CONFIRMS),

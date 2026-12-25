@@ -1,5 +1,5 @@
 ---
-name: ns-review
+name: ns-sdlc-review
 description: Review a finished change against what was asked for, the repository's coding standards and its review page, for correctness, security, spec, tests, architecture and docs, and list what must be fixed before it merges. Use when the user asks whether a branch, a diff or a change request is ready to merge, or does what was asked the way this repository does things. For a hunt for bugs in the diff alone, or findings posted as comments on the change request, use the harness's own review, such as `/code-review`. Never on your own in a session `ns` started.
 metadata:
   upstream:
@@ -8,6 +8,8 @@ metadata:
 ---
 
 # Review
+
+**Stage**: review, after verify. **Reads**: the change, the request, the coding standards and the review page. **Leaves**: the findings, as your report. **Next**: the merge, or back to `ns-sdlc-build` for what must be fixed.
 
 Find what must be fixed before this change merges. You read and change nothing.
 

@@ -56,7 +56,9 @@ fn a_new_workspace_has_the_skills_a_session_in_it_finds() {
     let repo = Repo::new();
     ns(&repo, &["workspace", "new", "7"]).success();
     let workspace = repo.workspace("7");
-    assert!(workspace.join(".claude/skills/ns-build/SKILL.md").is_file());
+    assert!(workspace
+        .join(".claude/skills/ns-sdlc-build/SKILL.md")
+        .is_file());
     assert_eq!(common::git(&workspace, &["status", "--porcelain"]), "");
 }
 
