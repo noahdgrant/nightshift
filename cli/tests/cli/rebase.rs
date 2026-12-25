@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use assert_cmd::Command;
 use serde_json::{json, Value};
 
 use crate::common::{git, script, Repo};
@@ -187,6 +188,23 @@ fn a_change_that_breaks_only_on_the_new_base_goes_back_to_build_before_it_is_jud
         assert_eq!(review_prompts(&repo), 3, "{state}");
         assert_eq!(events.last().unwrap()["waiting"], "merge");
         assert_eq!(branch_parent(&repo), tip);
+        let grades = Command::cargo_bin("ns")
+            .unwrap()
+            .args(["grade", "list", "--json"])
+            .current_dir(&repo.path)
+            .output()
+            .unwrap();
+        let rounds = String::from_utf8(grades.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .find(|l| l["kind"] == "review_rounds")
+            .unwrap();
+        assert_eq!(
+            (&rounds["passed_first"], &rounds["median_rounds"]),
+            (&1.into(), &1.0.into()),
+            "a review that never started is no round, {state}: {rounds}"
+        );
     }
 }
 

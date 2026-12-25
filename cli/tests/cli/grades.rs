@@ -203,3 +203,40 @@ fn a_retrospective_share_outside_0_to_100_is_an_error() {
     let stderr = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
     assert!(stderr.contains("grades.retrospective_share"), "{stderr}");
 }
+
+#[test]
+fn review_rounds_are_shown_from_the_run_log_also_with_no_grades() {
+    let repo = Repo::new();
+    let dir = repo.path.join(".git/ns");
+    std::fs::create_dir_all(&dir).unwrap();
+    let at = now();
+    std::fs::write(
+        dir.join("runs.jsonl"),
+        format!(
+            "{{\"unit\":\"1\",\"from\":\"review\",\"to\":\"ship\",\"at\":{at}}}\n\
+             {{\"unit\":\"2\",\"from\":\"review\",\"to\":\"build\",\"reason\":\"failed\",\"verdict\":\"FAIL\",\"findings\":3,\"not_confirmed\":1,\"at\":{at}}}\n"
+        ),
+    )
+    .unwrap();
+    let week = chrono::DateTime::from_timestamp(at as i64, 0)
+        .unwrap()
+        .iso_week();
+    let week = format!("{}-W{:02}", week.year(), week.week());
+    let table = format!(
+        "\nReview rounds\n\
+         week      units  passed first  passed by second  median rounds  not confirmed\n\
+         {week}  2      50%           50%               1.0            25% (4)\n\
+         not confirmed: share of the findings raised (their number in brackets), only from reviews that logged their verifiers' counts\n"
+    );
+    assert_eq!(
+        grades(&repo, &[]),
+        format!("There are no grades yet.\n{table}")
+    );
+    let json = grades(&repo, &["--json"]);
+    let line: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(line["kind"], "review_rounds");
+    keep(&repo, "efficiency", true, 0, "1.0.0");
+    let graded = grades(&repo, &[]);
+    assert!(graded.starts_with("week "), "{graded}");
+    assert!(graded.ends_with(&table), "{graded}");
+}
