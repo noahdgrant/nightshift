@@ -111,10 +111,19 @@ impl Proposal {
         marker(&self.rubric, &self.cause)
     }
 
-    /// The unit's description: the disclosure, the marker, the layer and its rule, then the brief.
-    fn body(&self) -> String {
+    /// The unit's description: the disclosure, the marker, the layer and its rule, then the brief,
+    /// and the rule for a skill when it names one of the repository's `own_skills`.
+    fn body(&self, own_skills: &[String]) -> String {
+        let names_skill = own_skills
+            .iter()
+            .any(|skill| self.title.contains(skill) || self.brief.contains(skill));
+        let skill_rule = if names_skill {
+            format!("\n\n{SKILL_RULE}")
+        } else {
+            String::new()
+        };
         format!(
-            "{DISCLOSURE}\n\n{}\n\nLayer to fix: {}. Choose the highest layer that removes the whole category (code, then check, then prose), and prose only when neither fits.\n\n{}",
+            "{DISCLOSURE}\n\n{}\n\nLayer to fix: {}. Choose the highest layer that removes the whole category (code, then check, then prose), and prose only when neither fits.\n\n{}{skill_rule}",
             self.marker(),
             self.layer.name(),
             self.brief
@@ -260,23 +269,33 @@ titled \"For the skill's owner\" and propose no change to the skill.";
 
 const OWN_SKILLS_SCOPE: &str = "This repository has its own `skills/ns-*`, so a proposal may \
 change them besides `docs/agents/*`, `AGENTS.md`, the coding standards in force, \
-`.nightshift/check`, lint rules, tests and code.";
+`.nightshift/check`, lint rules, tests and code. A brief that changes a skill names its file, \
+`skills/<name>/SKILL.md`.";
 
-/// Whether the repository at `root` has skills of its own, as the nightshift repository does.
-fn has_own_skills(root: &Path) -> bool {
+/// What a unit that names a skill says about proving the change. It is a condition, because a
+/// brief can name a skill it does not change.
+const SKILL_RULE: &str = "If this changes the behaviour of a skill that has cases under \
+`evals/`, bring a case that fails on the old text and passes on the new, and show with \
+`ns eval run <skill> --against <commit>` that no older case gets worse.";
+
+/// The names of the skills the repository at `root` has of its own, as the nightshift repository
+/// does.
+fn own_skills(root: &Path) -> Vec<String> {
     std::fs::read_dir(root.join("skills"))
         .into_iter()
         .flatten()
         .flatten()
-        .any(|e| e.file_name().to_string_lossy().starts_with("ns-"))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("ns-"))
+        .collect()
 }
 
 /// What the improve session is given.
 fn prompt(root: &Path, failures: &[Failure], open: &[Unit]) -> String {
-    let scope = if has_own_skills(root) {
-        OWN_SKILLS_SCOPE
-    } else {
+    let scope = if own_skills(root).is_empty() {
         ORDINARY_SCOPE
+    } else {
+        OWN_SKILLS_SCOPE
     };
     let mut text = format!("{INSTRUCTIONS}\n\n{scope}\n\n# The grades that did not pass\n\n");
     for f in failures {
@@ -399,7 +418,12 @@ fn file(
         .filter(|l| have.contains(l))
         .collect();
     labels.push(NEEDS_TRIAGE.to_string());
-    let number = forge.unit_create(root, &proposal.title, &proposal.body(), &labels)?;
+    let number = forge.unit_create(
+        root,
+        &proposal.title,
+        &proposal.body(&own_skills(root)),
+        &labels,
+    )?;
     if let Some(name) = split.native {
         forge
             .unit_type_set(root, number, &name)

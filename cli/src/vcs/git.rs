@@ -106,6 +106,7 @@ impl Vcs for Git {
                 "commit",
                 "-q",
                 "--no-verify",
+                "--allow-empty",
                 "-m",
                 "the first commit",
             ],

@@ -101,6 +101,8 @@ fn a_skill_that_always_gives_the_expected_verdict_is_ok() {
                 "expected": "FAIL",
                 "verdicts": ["FAIL", "FAIL", "FAIL"],
                 "matches": 3,
+                "wrong": 0,
+                "errors": 0,
             }],
         })
     );
@@ -690,6 +692,8 @@ fn verify_a_right_verdict_is_ok_and_the_run_sees_a_one_commit_repository() {
                 "expected": "INCONCLUSIVE",
                 "verdicts": ["INCONCLUSIVE", "INCONCLUSIVE"],
                 "matches": 2,
+                "wrong": 0,
+                "errors": 0,
             }],
         })
     );
@@ -990,4 +994,293 @@ fn the_model_flag_help_of_eval_run_names_both_model_keys() {
         ),
         "{help}"
     );
+}
+
+/// Commits `text` as the skill `name` of the repository; returns the commit's id.
+fn skill_commit(repo: &Repo, name: &str, text: &str) -> String {
+    skill_write(repo, name, text);
+    git(&repo.path, &["add", "skills"]);
+    git(&repo.path, &["commit", "-q", "-m", "skill"]);
+    git(&repo.path, &["rev-parse", "HEAD"]).trim().to_string()
+}
+
+fn skill_write(repo: &Repo, name: &str, text: &str) {
+    let dir = repo.path.join("skills").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        format!("---\nname: {name}\n---\n{text}\n"),
+    )
+    .unwrap();
+}
+
+/// Runs `ns eval run <skill>` with `extra` arguments and a fake `claude` that runs `body` with its
+/// prompt in the file `$b/prompt`, `$b` being the directory it is in, and its call's number in `$n`.
+fn eval_with(repo: &Repo, skill: &str, body: &str, extra: &[&str]) -> assert_cmd::assert::Assert {
+    let bin = repo.path.parent().unwrap().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    script(
+        &bin,
+        "claude",
+        &format!(
+            "b='{}'\ncat > \"$b/prompt\"\necho x >> \"$b/claude.count\"\nn=$(wc -l < \"$b/claude.count\")\n{body}",
+            bin.display()
+        ),
+    );
+    Command::cargo_bin("ns")
+        .unwrap()
+        .args(["eval", "run", skill])
+        .args(extra)
+        .env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        )
+        .env("PWD", &repo.path)
+        .current_dir(&repo.path)
+        .assert()
+}
+
+/// A `claude` that passes when its prompt holds NEWTEXT and fails otherwise.
+const PASSES_ON_NEW: &str =
+    r#"if grep -q NEWTEXT "$b/prompt"; then echo 'VERDICT: PASS'; else echo 'VERDICT: FAIL'; fi"#;
+
+#[test]
+fn against_counts_each_case_with_the_old_and_the_new_text_side_by_side() {
+    for (skill, name) in [("review", "ns-review"), ("verify", "ns-verify")] {
+        let repo = Repo::new();
+        sessions_set(&repo, 1);
+        let commit = skill_commit(&repo, name, "OLDTEXT");
+        // Not committed: the new version is the file as it is now.
+        skill_write(&repo, name, "NEWTEXT");
+        if skill == "review" {
+            case(&repo, "good", Some("PASS"));
+        } else {
+            vcase(&repo, "good", "PASS\n");
+        }
+        let out = eval_with(
+            &repo,
+            skill,
+            PASSES_ON_NEW,
+            &["--runs", "2", "--against", "HEAD"],
+        )
+        .success();
+        assert_eq!(
+            report(&out),
+            serde_json::json!({
+                "skill": skill,
+                "runs": 2,
+                "ok": true,
+                "against": commit,
+                "cases": [{
+                    "case": "good",
+                    "expected": "PASS",
+                    "against": {"verdicts": ["FAIL", "FAIL"], "matches": 0, "wrong": 2, "errors": 0},
+                    "now": {"verdicts": ["PASS", "PASS"], "matches": 2, "wrong": 0, "errors": 0},
+                    "change": "better",
+                }],
+            })
+        );
+        let err = stderr_of(&out);
+        let line = format!(
+            "ns: good: 0 of 2 right at {}, 2 of 2 now: better",
+            &commit[..7]
+        );
+        assert!(err.contains(&line), "{err}");
+    }
+}
+
+#[test]
+fn against_a_case_that_got_worse_is_not_ok_and_one_that_stayed_is_same() {
+    let repo = Repo::new();
+    sessions_set(&repo, 1);
+    skill_commit(&repo, "ns-review", "OLDTEXT");
+    skill_write(&repo, "ns-review", "NEWTEXT");
+    case(&repo, "bad", Some("FAIL"));
+    let args = ["--runs", "2", "--against", "HEAD"];
+    let out = eval_with(&repo, "review", PASSES_ON_NEW, &args).code(1);
+    assert_eq!(report(&out)["cases"][0]["change"], "worse");
+    assert_eq!(report(&out)["ok"], false);
+
+    let out = eval_with(&repo, "review", "echo 'VERDICT: PASS'", &args).success();
+    assert_eq!(report(&out)["cases"][0]["change"], "same");
+}
+
+#[test]
+fn against_a_run_that_went_wrong_leaves_the_case_unclear() {
+    let repo = Repo::new();
+    sessions_set(&repo, 1);
+    skill_commit(&repo, "ns-review", "OLDTEXT");
+    skill_write(&repo, "ns-review", "NEWTEXT");
+    case(&repo, "good", Some("PASS"));
+    let body = r#"[ "$n" = 1 ] && exit 1; echo 'VERDICT: PASS'"#;
+    let out = eval_with(&repo, "review", body, &["--runs", "1", "--against", "HEAD"]).code(1);
+    let case = &report(&out)["cases"][0];
+    assert_eq!(case["against"]["errors"], 1);
+    assert_eq!(case["against"]["wrong"], 0);
+    assert_eq!(case["change"], "unclear");
+    assert_eq!(case["why"], "a run went wrong or was not made");
+}
+
+#[test]
+fn against_counts_one_run_apart_are_unclear_and_say_to_repeat_the_case() {
+    // The first two calls are the old text's, the next two the new one's.
+    for wrong_call in [1, 3] {
+        let repo = Repo::new();
+        sessions_set(&repo, 1);
+        skill_commit(&repo, "ns-review", "OLDTEXT");
+        skill_write(&repo, "ns-review", "NEWTEXT");
+        case(&repo, "good", Some("PASS"));
+        let body = format!(
+            r#"if [ "$n" = {wrong_call} ]; then echo 'VERDICT: FAIL'; else echo 'VERDICT: PASS'; fi"#
+        );
+        let out = eval_with(
+            &repo,
+            "review",
+            &body,
+            &["--runs", "2", "--against", "HEAD"],
+        )
+        .code(1);
+        let case = &report(&out)["cases"][0];
+        assert_eq!(case["change"], "unclear");
+        let why =
+            "one run apart can be chance; repeat it with `--case good` and more `--runs` than 2";
+        assert_eq!(case["why"], why);
+        assert!(stderr_of(&out).contains(why));
+    }
+}
+
+#[test]
+fn against_a_usage_limit_leaves_the_case_it_falls_on_unclear() {
+    // At the case's first run, at the old text's second and at the new text's first.
+    for limited_call in [1, 2, 3] {
+        let repo = Repo::new();
+        sessions_set(&repo, 1);
+        skill_commit(&repo, "ns-review", "OLDTEXT");
+        skill_write(&repo, "ns-review", "NEWTEXT");
+        case(&repo, "good", Some("PASS"));
+        let body = format!(
+            r#"[ "$n" -lt {limited_call} ] && echo 'VERDICT: PASS' && exit 0
+echo 'Claude AI usage limit reached|4102444800'
+exit 1"#
+        );
+        let out = eval_with(
+            &repo,
+            "review",
+            &body,
+            &["--runs", "2", "--against", "HEAD"],
+        )
+        .code(1);
+        assert_eq!(calls(&repo), limited_call);
+        let report = report(&out);
+        assert_eq!(report["stopped"], "usage_limit");
+        assert_eq!(report["cases"][0]["change"], "unclear");
+    }
+}
+
+#[test]
+fn against_what_cannot_be_compared_is_an_error_before_any_call() {
+    let repo = Repo::new();
+    let empty = git(&repo.path, &["rev-parse", "HEAD"]).trim().to_string();
+    skill_commit(&repo, "ns-review", "TEXT");
+    case(&repo, "good", Some("PASS"));
+    for (rev, says) in [
+        ("nosuchcommit", "there is no commit nosuchcommit"),
+        (empty.as_str(), "has no skills/ns-review/SKILL.md"),
+        ("HEAD", "nothing to compare"),
+    ] {
+        let out = eval(&repo, &["VERDICT: PASS"], &["--against", rev]).failure();
+        let err = stderr(out);
+        assert!(err.contains(says), "{err}");
+    }
+    assert_eq!(calls(&repo), 0);
+}
+
+#[test]
+fn a_usage_limit_stops_the_runs_and_is_in_no_count() {
+    for skill in ["review", "verify"] {
+        let repo = Repo::new();
+        sessions_set(&repo, 1);
+        for name in ["a", "b"] {
+            case(&repo, name, Some("PASS"));
+            vcase(&repo, name, "PASS\n");
+        }
+        let body = r#"[ "$n" = 1 ] && echo 'VERDICT: PASS' && exit 0
+echo 'Claude AI usage limit reached|4102444800'
+exit 1"#;
+        let out = eval_with(&repo, skill, body, &[]).code(1);
+        assert_eq!(calls(&repo), 2, "{skill}");
+        let report = report(&out);
+        assert_eq!(report["ok"], false);
+        assert_eq!(report["stopped"], "usage_limit");
+        assert!(report["reason"].as_str().unwrap().contains("usage limit"));
+        assert_eq!(
+            report["cases"],
+            serde_json::json!([{
+                "case": "a",
+                "expected": "PASS",
+                "verdicts": ["PASS"],
+                "matches": 1,
+                "wrong": 0,
+                "errors": 0,
+            }])
+        );
+    }
+}
+
+#[test]
+fn a_run_that_went_wrong_is_counted_apart_from_a_wrong_verdict() {
+    let repo = Repo::new();
+    sessions_set(&repo, 1);
+    case(&repo, "good", Some("PASS"));
+    let body = r#"case $n in
+1) echo 'VERDICT: FAIL';;
+2) echo 'VERDICT: PASS'; exit 1;;
+3) echo 'I think it is fine.';;
+4) echo 'VERDICT: ERROR';;
+*) echo 'VERDICT: PASS';;
+esac"#;
+    let out = eval_with(&repo, "review", body, &["--runs", "5"]).code(1);
+    let case = &report(&out)["cases"][0];
+    assert_eq!(case["matches"], 1);
+    assert_eq!(case["wrong"], 1);
+    assert_eq!(case["errors"], 3);
+}
+
+#[test]
+fn a_review_session_has_the_repository_but_not_the_answers() {
+    let repo = Repo::new();
+    sessions_set(&repo, 1);
+    case(&repo, "good", Some("PASS"));
+    std::fs::write(repo.path.join("code.txt"), "committed\n").unwrap();
+    skill_write(&repo, "ns-review", "NEWTEXT");
+    std::os::unix::fs::symlink("evals/review/good/expect", repo.path.join("answer")).unwrap();
+    git(&repo.path, &["add", "."]);
+    git(&repo.path, &["commit", "-q", "-m", "all"]);
+    std::fs::write(repo.path.join("code.txt"), "edited\n").unwrap();
+    let body = r#"pwd > "$b/cwd"
+ls > "$b/files"
+cat code.txt > "$b/code"
+git log --all --name-only --format=%s > "$b/log"
+env > "$b/env"
+echo "$*" > "$b/args"
+echo 'VERDICT: PASS'"#;
+    eval_with(&repo, "review", body, &["--runs", "1"]).success();
+    let bin = repo.path.parent().unwrap().join("bin");
+    let read = |f: &str| std::fs::read_to_string(bin.join(f)).unwrap();
+    assert_eq!(read("files"), "code.txt\n");
+    assert_eq!(read("code"), "edited\n");
+    let log = read("log");
+    assert!(
+        log.contains("code.txt") && !log.contains("evals") && !log.contains("answer"),
+        "{log}"
+    );
+    let cwd = read("cwd");
+    assert!(
+        !std::path::Path::new(cwd.trim()).exists(),
+        "the copy is left"
+    );
+    let env = read("env");
+    assert!(env.contains(&format!("\nPWD={cwd}")), "{env}");
+    let denied = format!("Read(/{}/evals/**)", repo.path.display());
+    assert!(read("args").contains(&denied), "{}", read("args"));
 }

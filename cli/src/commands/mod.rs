@@ -179,6 +179,10 @@ pub enum Grade {
 pub enum Eval {
     /// Run the review or verify skill on its cases and report whether it reaches the right
     /// verdict each time. Every run is a real harness call and costs subscription time.
+    ///
+    /// Prints one JSON object. Exits 0 when every run gave the expected verdict or, with
+    /// `--against`, when no case is `worse` or `unclear`, and 1 otherwise. A run that went wrong
+    /// itself counts under `errors`, not `wrong`. A usage limit ends the runs and is in no count.
     Run(eval::RunArgs),
     /// Write the change a commit made, and the unit it was for, as a case in evals/review. Use
     /// it after a defect got past review, so the change that carried it is a case.

@@ -55,7 +55,7 @@ pub fn load(name: &str) -> Result<String> {
 }
 
 /// A skill's text without its frontmatter.
-fn body(skill: &str) -> &str {
+pub fn body(skill: &str) -> &str {
     skill
         .strip_prefix("---\n")
         .and_then(|rest| rest.split_once("\n---\n"))
