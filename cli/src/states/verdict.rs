@@ -121,14 +121,23 @@ pub fn proved_all(text: &str) -> Option<&str> {
     declared(text, proved_all_words!())
 }
 
+/// What `line` says after `label`, when it starts with it, however it is bulleted, bolded or quoted.
+/// The colon a label ends in may be inside its bold or code marks or right after them.
+pub fn after_label<'a>(line: &'a str, label: &str) -> Option<&'a str> {
+    let line = line.trim_start_matches(|c: char| c.is_whitespace() || "-*`".contains(c));
+    line.strip_prefix(label).or_else(|| {
+        line.strip_prefix(label.strip_suffix(':')?)?
+            .trim_start_matches(['*', '`'])
+            .strip_prefix(':')
+    })
+}
+
 /// What the first line of `text` that starts with `words` says after them, however it is bulleted
 /// or bolded. `None` when no line says anything after them.
 fn declared<'a>(text: &'a str, words: &str) -> Option<&'a str> {
     text.lines().find_map(|line| {
-        let why = line
-            .trim_start_matches(|c: char| c.is_whitespace() || "-*`".contains(c))
-            .strip_prefix(words)?
-            .trim_matches(|c: char| c.is_whitespace() || "*`".contains(c));
+        let why =
+            after_label(line, words)?.trim_matches(|c: char| c.is_whitespace() || "*`".contains(c));
         (!why.is_empty()).then_some(why)
     })
 }
@@ -150,9 +159,7 @@ pub fn missing_screenshots(section: &str) -> Vec<String> {
     section
         .lines()
         .filter_map(|line| {
-            let step = line
-                .trim_start_matches(|c: char| c.is_whitespace() || "-*`".contains(c))
-                .strip_prefix(missing_screenshot_words!())?
+            let step = after_label(line, missing_screenshot_words!())?
                 .trim_matches(|c: char| c.is_whitespace() || c == '*');
             (!step.is_empty()).then(|| step.to_string())
         })
@@ -489,6 +496,8 @@ mod tests {
                 true,
             ),
             ("`NO PAGE: a test file`", true),
+            ("**NO PAGE**: a test file", true),
+            ("**NO PAGE**:", false),
             ("NO PAGE:", false),
             ("**NO PAGE:**  ", false),
             ("NO PAGE only a README changed", false),
@@ -504,6 +513,17 @@ mod tests {
         assert_eq!(proved_all(text), Some("every test loads the changed file"));
         assert_eq!(proved_all("PROVED ALL:\nVERDICT: PASS\n"), None);
         assert_eq!(proved_all("### R1\nPASS: I PROVED ALL: of it\n"), None);
+    }
+
+    #[test]
+    fn a_missing_screenshot_is_read_with_its_colon_inside_or_outside_the_marks() {
+        let section = "### R1\nINCONCLUSIVE: no image\n- **MISSING SCREENSHOT:** the form\n\
+                       - **MISSING SCREENSHOT**: the list in `Fields`\n\
+                       A **MISSING SCREENSHOT**: line names a step.";
+        assert_eq!(
+            missing_screenshots(section),
+            ["the form", "the list in `Fields`"]
+        );
     }
 
     #[test]

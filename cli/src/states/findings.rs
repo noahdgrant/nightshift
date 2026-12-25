@@ -4,6 +4,8 @@
 //! requirement section (`### R<n>`) that is FAIL or INCONCLUSIVE; a review's is as
 //! [`spans`] reads it. A review keeps a section per session, headed `# Review session: <name>`.
 
+use super::verdict::after_label;
+
 /// What a review session found: its name, the text of each finding that stands and of each one its
 /// verifiers did not confirm.
 #[derive(Debug, PartialEq, Eq)]
@@ -43,8 +45,7 @@ const FIX_IN: &str = "Fix in:";
 pub fn summary_only(finding: &str) -> bool {
     let says = |label: &str, words: &[&str]| {
         finding.lines().any(|line| {
-            let line = line.trim_start_matches(|c: char| c.is_whitespace() || "-*`".contains(c));
-            line.strip_prefix(label).is_some_and(|rest| {
+            after_label(line, label).is_some_and(|rest| {
                 let rest = rest
                     .trim_start_matches(|c: char| c.is_whitespace() || "*`".contains(c))
                     .to_lowercase();
@@ -158,10 +159,9 @@ fn joined(like: &str, lines: &[&str]) -> String {
     text
 }
 
-/// Whether `line` starts with `label`, however it is bulleted or quoted.
+/// Whether `line` starts with `label`, as [`after_label`] reads it.
 fn labelled(line: &str, label: &str) -> bool {
-    line.trim_start_matches(|c: char| c.is_whitespace() || "-*`".contains(c))
-        .starts_with(label)
+    after_label(line, label).is_some()
 }
 
 /// Whether `line` titles a finding: a heading below the top level, or a bold title that starts
@@ -521,6 +521,37 @@ VERDICT: FAIL
         assert!(!summary_only(
             "- `a.rs:3` the summary is wrong\n- Fix level: code"
         ));
+    }
+
+    #[test]
+    fn a_finding_whose_labels_have_their_colon_outside_the_marks_is_read_whole() {
+        for finding in [
+            "**a.rs:3** wrong\n\n**Fix level**: code\n\n**Fix in**: repository\n\n**Durable fix**: a type",
+            "- `a.rs:3` wrong\n- `Fix level`: code\n- `Fix in`: repository\n- `Durable fix`: a type",
+        ] {
+            let text = format!("{finding}\n\nVERDICT: FAIL\n");
+            assert_eq!(split(&text), [finding]);
+        }
+        assert!(summary_only(
+            "- `build.md` wrong\n- **Fix level**: prose\n- **Fix in**: summary"
+        ));
+        assert!(!summary_only(
+            "- `a.rs:3` wrong\n- **Fix level**: code\n- **Fix in**: summary"
+        ));
+    }
+
+    #[test]
+    fn text_that_only_mentions_a_label_is_not_a_finding() {
+        for line in [
+            "Each finding has a **Fix level**: code, check, prose or none.",
+            "**Fix levels**: code and prose were both used.",
+            "**Fix level of the first**: code",
+            "**Fix level** is missing: the session gave none.",
+            "Fix level code",
+        ] {
+            let text = format!("- `a.rs:3` looked at\n{line}\n\nVERDICT: PASS\n");
+            assert!(split(&text).is_empty(), "{line}");
+        }
     }
 
     #[test]
