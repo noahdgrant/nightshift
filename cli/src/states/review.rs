@@ -532,44 +532,86 @@ struct Checked<'a> {
     standards: &'a str,
 }
 
-/// Has `verifiers` sessions, none of them the one that raised it, check each finding of each of
-/// `failed`, what a review session said with the `Checked` it raised it under, all in one batch,
-/// and returns each marked. See [`verified`].
+/// Has up to `verifiers` sessions, none of them the one that raised it, check each finding of each
+/// of `failed`, what a review session said with the `Checked` it raised it under, and returns each
+/// marked. See [`votes_collect`] and [`verified`].
 fn findings_verify(
     ctx: &mut Context,
     verifiers: u32,
     failed: &[(Checked, String)],
 ) -> Result<Vec<String>> {
-    let mut prompts = Vec::new();
-    let mut each_finding = Vec::new();
-    for (checked, found) in failed {
-        let findings = findings::split(found);
-        for finding in &findings {
-            for _ in 0..verifiers {
-                prompts.push(verifier_prompt(checked, finding));
-            }
-        }
-        each_finding.push(findings.len());
-    }
-    let mut replies = check::sessions_look(ctx, State::Review, Place::Review, false, prompts)?
-        .into_iter()
-        .map(|reply| {
-            if reply.success {
-                vote_parse(&reply.text)
-            } else {
-                Vote::unanswered()
-            }
-        });
+    let each: Vec<Vec<String>> = failed
+        .iter()
+        .map(|(_, found)| findings::split(found))
+        .collect();
+    let prompts: Vec<String> = failed
+        .iter()
+        .zip(&each)
+        .flat_map(|((checked, _), findings)| findings.iter().map(|f| verifier_prompt(checked, f)))
+        .collect();
+    let votes = votes_collect(prompts.len(), verifiers, |batch| {
+        let prompts = batch.iter().map(|&i| prompts[i].clone()).collect();
+        let replies = check::sessions_look(ctx, State::Review, Place::Review, false, prompts)?;
+        Ok(replies
+            .into_iter()
+            .map(|reply| {
+                if reply.success {
+                    vote_parse(&reply.text)
+                } else {
+                    Vote::Unanswered
+                }
+            })
+            .collect())
+    })?;
+    let mut votes = votes.into_iter();
     Ok(failed
         .iter()
-        .zip(each_finding)
-        .map(|((_, found), count)| {
-            let votes: Vec<Vec<Vote>> = (0..count)
-                .map(|_| replies.by_ref().take(verifiers as usize).collect())
-                .collect();
+        .zip(&each)
+        .map(|((_, found), findings)| {
+            let votes: Vec<Vec<Vote>> = votes.by_ref().take(findings.len()).collect();
             verified(found, &votes)
         })
         .collect())
+}
+
+/// The votes on each of `findings` findings, by up to `verifiers` verifiers each. `ask` is given
+/// the finding of each verifier to run, by its index, and returns their votes in that order. It is
+/// called with the next verifiers of every finding at once, until no finding needs another.
+fn votes_collect(
+    findings: usize,
+    verifiers: u32,
+    mut ask: impl FnMut(&[usize]) -> Result<Vec<Vote>>,
+) -> Result<Vec<Vec<Vote>>> {
+    let mut votes = vec![Vec::new(); findings];
+    loop {
+        let batch: Vec<usize> = votes
+            .iter()
+            .enumerate()
+            .flat_map(|(i, votes)| std::iter::repeat_n(i, verifiers_next(votes, verifiers)))
+            .collect();
+        if batch.is_empty() {
+            return Ok(votes);
+        }
+        for (&i, vote) in batch.iter().zip(ask(&batch)?) {
+            votes[i].push(vote);
+        }
+    }
+}
+
+/// How many more of `verifiers` verifiers to run on a finding with these `votes`: the fewest that
+/// could settle it, and none once the votes left cannot change what the majority of all
+/// `verifiers` says. A verifier that gave no answer settles nothing, so another runs in its place
+/// while there is one.
+fn verifiers_next(votes: &[Vote], verifiers: u32) -> usize {
+    let all = verifiers as usize;
+    let confirming = votes.iter().filter(|v| matches!(v, Vote::Confirmed(_)));
+    let rejecting = votes.iter().filter(|v| matches!(v, Vote::NotConfirmed(_)));
+    let to_confirm = (all / 2 + 1).saturating_sub(confirming.count());
+    // A tie does not confirm, so half is enough.
+    let to_reject = all.div_ceil(2).saturating_sub(rejecting.count());
+    to_confirm
+        .min(to_reject)
+        .min(all.saturating_sub(votes.len()))
 }
 
 /// What a verifier is told: what to judge and how to answer, then the finding and what it needs to
@@ -600,35 +642,47 @@ fn verifier_prompt(checked: &Checked, finding: &str) -> String {
     )
 }
 
-/// How one verifier answered.
+/// How one verifier answered, with its reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Vote {
-    confirmed: bool,
-    reason: String,
+enum Vote {
+    Confirmed(String),
+    NotConfirmed(String),
+    /// It gave no answer, so it counts as confirming: the finding stands, as it would with no
+    /// check.
+    Unanswered,
 }
 
 impl Vote {
-    /// The vote of a verifier that gave no answer: the finding stands, as it would with no check.
-    fn unanswered() -> Vote {
-        Vote {
-            confirmed: true,
-            reason: "no answer, so it counts as confirmed".to_string(),
+    fn confirms(&self) -> bool {
+        match self {
+            Vote::Confirmed(_) | Vote::Unanswered => true,
+            Vote::NotConfirmed(_) => false,
+        }
+    }
+}
+
+impl std::fmt::Display for Vote {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Vote::Confirmed(reason) => write!(f, "confirmed, {reason}"),
+            Vote::NotConfirmed(reason) => write!(f, "not confirmed, {reason}"),
+            Vote::Unanswered => write!(f, "no answer, so it counts as confirmed"),
         }
     }
 }
 
 /// The vote in a verifier's `reply`: its last line `CONFIRMED` or `NOT CONFIRMED`, and its reason
-/// on one line. A reply that ends in neither is [`Vote::unanswered`].
+/// on one line. A reply that ends in neither is [`Vote::Unanswered`].
 fn vote_parse(reply: &str) -> Vote {
-    let confirmed = match reply
+    let vote = match reply
         .lines()
         .rev()
         .find(|l| !l.trim().is_empty())
         .map(str::trim)
     {
-        Some("CONFIRMED") => true,
-        Some("NOT CONFIRMED") => false,
-        _ => return Vote::unanswered(),
+        Some("CONFIRMED") => Vote::Confirmed,
+        Some("NOT CONFIRMED") => Vote::NotConfirmed,
+        _ => return Vote::Unanswered,
     };
     let reason = reply
         .lines()
@@ -637,22 +691,28 @@ fn vote_parse(reply: &str) -> Vote {
         .map(|r| r.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|r| !r.is_empty())
         .unwrap_or_else(|| "no reason given".to_string());
-    Vote { confirmed, reason }
+    vote(reason)
+}
+
+/// Whether a majority of `votes` confirms the finding; a tie does not. The votes
+/// [`verifiers_next`] stops at give the same answer as those of every verifier would.
+fn majority_confirms(votes: &[Vote]) -> bool {
+    votes.iter().filter(|v| v.confirms()).count() * 2 > votes.len()
 }
 
 /// `found`, what one review session said, with a `Verification:` line under each finding that
-/// says whether a majority of its `votes` confirmed it, and why each verifier voted as it did. A
+/// says whether a majority of its `votes` confirmed it, and how each verifier voted and why. A
 /// session that failed and none of whose findings were confirmed passes, unless it holds an earlier
 /// finding still open, which its verifiers do not judge. Any other verdict, such as ERROR, stays.
 fn verified(found: &str, votes: &[Vec<Vote>]) -> String {
     let mut marks = Vec::new();
     let mut any = false;
     for each in votes {
-        let yes = each.iter().filter(|v| v.confirmed).count();
-        let confirmed = yes * 2 > each.len();
+        let yes = each.iter().filter(|v| v.confirms()).count();
+        let confirmed = majority_confirms(each);
         any |= confirmed;
-        let reasons: Vec<&str> = each.iter().map(|v| v.reason.as_str()).collect();
-        marks.push(findings::verification_line(confirmed, yes, &reasons));
+        let said: Vec<String> = each.iter().map(Vote::to_string).collect();
+        marks.push(findings::verification_line(confirmed, yes, &said));
     }
     let text = findings::mark(found, &marks);
     let failed = verdict::parse(found) == Some(Verdict::Fail);
@@ -1577,9 +1637,11 @@ mod tests {
     }
 
     fn vote(confirmed: bool, reason: &str) -> Vote {
-        Vote {
-            confirmed,
-            reason: reason.to_string(),
+        let reason = reason.to_string();
+        if confirmed {
+            Vote::Confirmed(reason)
+        } else {
+            Vote::NotConfirmed(reason)
         }
     }
 
@@ -1599,12 +1661,87 @@ mod tests {
     #[test]
     fn a_verifier_that_gives_no_answer_counts_as_confirming() {
         for reply in ["", "REASON: unsure\nMAYBE\n", "CONFIRMED.\n"] {
-            assert_eq!(
-                vote_parse(reply),
-                vote(true, "no answer, so it counts as confirmed"),
-                "{reply}"
-            );
+            let vote = vote_parse(reply);
+            assert_eq!(vote, Vote::Unanswered, "{reply}");
+            assert!(vote.confirms());
+            assert_eq!(vote.to_string(), "no answer, so it counts as confirmed");
         }
+    }
+
+    /// The votes on one finding when its verifiers would answer `answers`, in order, and how many
+    /// verifiers ran in each batch.
+    fn asked(answers: &[Vote]) -> (Vec<Vote>, Vec<usize>) {
+        let mut answers_left = answers.iter().cloned();
+        let mut batches = Vec::new();
+        let votes = votes_collect(1, answers.len() as u32, |batch| {
+            batches.push(batch.len());
+            Ok(answers_left.by_ref().take(batch.len()).collect())
+        })
+        .unwrap();
+        (votes.into_iter().next().unwrap(), batches)
+    }
+
+    #[test]
+    fn a_verifier_is_left_out_only_when_every_verifier_would_give_the_same_result() {
+        let kinds = [vote(true, "y"), vote(false, "n"), Vote::Unanswered];
+        for verifiers in 1..=5 {
+            for pattern in 0..3_usize.pow(verifiers) {
+                let answers: Vec<Vote> = (0..verifiers)
+                    .map(|i| kinds[pattern / 3_usize.pow(i) % 3].clone())
+                    .collect();
+                let (votes, _) = asked(&answers);
+                // What the votes of every verifier say, counted here on its own.
+                let yes = answers.iter().filter(|v| **v != kinds[1]).count();
+                assert_eq!(
+                    majority_confirms(&votes),
+                    yes * 2 > answers.len(),
+                    "{answers:?} stopped at {votes:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_third_verifier_runs_only_when_the_first_two_disagree_or_one_gives_no_answer() {
+        let (y, n, none) = (vote(true, "y"), vote(false, "n"), Vote::Unanswered);
+        for (first, second, batches) in [
+            (&y, &y, vec![2]),
+            (&n, &n, vec![2]),
+            (&y, &n, vec![2, 1]),
+            (&n, &y, vec![2, 1]),
+            (&none, &y, vec![2, 1]),
+            (&n, &none, vec![2, 1]),
+            (&none, &none, vec![2, 1]),
+        ] {
+            for third in [&y, &n, &none] {
+                let answers = [first.clone(), second.clone(), third.clone()];
+                assert_eq!(asked(&answers).1, batches, "{answers:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_next_verifiers_of_every_finding_run_at_once_and_each_vote_goes_to_its_finding() {
+        let mut batches = Vec::new();
+        let votes = votes_collect(3, 3, |batch| {
+            batches.push(batch.to_vec());
+            // The first finding is confirmed at once; the verifiers of the others disagree.
+            Ok(batch
+                .iter()
+                .enumerate()
+                .map(|(at, &i)| vote(i == 0 || at % 2 == 0, &format!("{i}")))
+                .collect())
+        })
+        .unwrap();
+        assert_eq!(batches, [vec![0, 0, 1, 1, 2, 2], vec![1, 2]]);
+        assert_eq!(
+            votes,
+            [
+                vec![vote(true, "0"), vote(true, "0")],
+                vec![vote(true, "1"), vote(false, "1"), vote(true, "1")],
+                vec![vote(true, "2"), vote(false, "2"), vote(false, "2")],
+            ]
+        );
     }
 
     const TWO: &str = "Looked hard.\n\n- `a.rs:3` wrong\n- Fix level: code\n\n\
@@ -1622,9 +1759,11 @@ mod tests {
         assert_eq!(
             got,
             "Looked hard.\n\n- `a.rs:3` wrong\n- Fix level: code\n\
-             - Verification: confirmed (2 of 3 verifiers confirmed it): r1 | r2 | r3\n\n\
+             - Verification: confirmed (2 of 3 verifiers confirmed it): \
+             confirmed, r1 | confirmed, r2 | not confirmed, r3\n\n\
              - `b.rs:9` a guess\n- Fix level: none\n\
-             - Verification: not confirmed (1 of 3 verifiers confirmed it): s1 | s2 | s3\n\n\
+             - Verification: not confirmed (1 of 3 verifiers confirmed it): \
+             confirmed, s1 | not confirmed, s2 | not confirmed, s3\n\n\
              VERDICT: FAIL\n"
         );
     }
@@ -1638,9 +1777,9 @@ mod tests {
         assert_eq!(
             got,
             "Looked hard.\n\n- `a.rs:3` wrong\n- Fix level: code\n\
-             - Verification: not confirmed (0 of 1 verifiers confirmed it): no\n\n\
+             - Verification: not confirmed (0 of 1 verifiers confirmed it): not confirmed, no\n\n\
              - `b.rs:9` a guess\n- Fix level: none\n\
-             - Verification: not confirmed (0 of 1 verifiers confirmed it): nor this\n\n\
+             - Verification: not confirmed (0 of 1 verifiers confirmed it): not confirmed, nor this\n\n\
              No finding of this session was confirmed, so it passes.\nVERDICT: PASS\n"
         );
         let sessions = findings::review(&format!("{SECTION}Behavior\n\n{got}"));
@@ -1680,7 +1819,7 @@ mod tests {
         assert_eq!(
             got,
             "- `a.rs:3` wrong\n- Fix level: code\n\
-             - Verification: not confirmed (0 of 1 verifiers confirmed it): no\n\n\
+             - Verification: not confirmed (0 of 1 verifiers confirmed it): not confirmed, no\n\n\
              broke\nVERDICT: ERROR\n"
         );
     }
@@ -1702,9 +1841,9 @@ mod tests {
         assert_eq!(
             got,
             "### 1. one\n\n**Fix level:** `code`\n\
-             - Verification: not confirmed (0 of 1 verifiers confirmed it): a\n\n\
+             - Verification: not confirmed (0 of 1 verifiers confirmed it): not confirmed, a\n\n\
              ### 1. one\n\n**Fix level:** `code`\n\
-             - Verification: not confirmed (0 of 1 verifiers confirmed it): b\n\n\
+             - Verification: not confirmed (0 of 1 verifiers confirmed it): not confirmed, b\n\n\
              No finding of this session was confirmed, so it passes.\nVERDICT: PASS\n"
         );
         let kept = [Section {
@@ -1745,7 +1884,7 @@ mod tests {
              counts them, so this unit stops here for a person to decide. These findings are open:\n\n\
              ## Behavior\n\nLooked hard.\n\n\
              - `a.rs:3` wrong\n- Fix level: code\n\
-             - Verification: confirmed (1 of 1 verifiers confirmed it): y\n\n\
+             - Verification: confirmed (1 of 1 verifiers confirmed it): confirmed, y\n\n\
              Decide with one of:\n\n\
              - `ns unit run 7 --decide accept`: ship the change as it is. Its change request is labeled \
              `accepted-with-findings`.\n\

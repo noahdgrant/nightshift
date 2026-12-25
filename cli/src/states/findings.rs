@@ -23,13 +23,13 @@ const NOT_CONFIRMED: &str = "Verification: not confirmed";
 const CONFIRMED: &str = "Verification: confirmed";
 
 /// The line the verifiers of a finding leave under it: whether it is `confirmed`, how many of
-/// them (`yes` of `reasons.len()`) confirmed it, and each one's reason.
-pub fn verification_line(confirmed: bool, yes: usize, reasons: &[&str]) -> String {
+/// those that ran (`yes` of `votes.len()`) confirmed it, and how each one voted and why.
+pub fn verification_line(confirmed: bool, yes: usize, votes: &[String]) -> String {
     format!(
         "- {} ({yes} of {} verifiers confirmed it): {}",
         if confirmed { CONFIRMED } else { NOT_CONFIRMED },
-        reasons.len(),
-        reasons.join(" | ")
+        votes.len(),
+        votes.join(" | ")
     )
 }
 
@@ -354,11 +354,11 @@ VERDICT: FAIL
 
 - `a.rs:3` wrong
 - Fix level: code
-- Verification: confirmed (2 of 3 verifiers confirmed it): yes | yes | no
+- Verification: confirmed (2 of 3 verifiers confirmed it): confirmed, a | not confirmed, b | confirmed, c
 
 - `b.rs:9` a guess
 - Fix level: none
-- Verification: not confirmed (0 of 3 verifiers confirmed it): no | no | no
+- Verification: not confirmed (0 of 2 verifiers confirmed it): not confirmed, d | not confirmed, e
 
 VERDICT: FAIL
 
@@ -373,10 +373,10 @@ VERDICT: FAIL
             [Session {
                 name: "Behavior".to_string(),
                 findings: vec!["- `a.rs:3` wrong\n- Fix level: code\n\
-                    - Verification: confirmed (2 of 3 verifiers confirmed it): yes | yes | no"
+                    - Verification: confirmed (2 of 3 verifiers confirmed it): confirmed, a | not confirmed, b | confirmed, c"
                     .to_string()],
                 not_confirmed: vec!["- `b.rs:9` a guess\n- Fix level: none\n\
-                    - Verification: not confirmed (0 of 3 verifiers confirmed it): no | no | no"
+                    - Verification: not confirmed (0 of 2 verifiers confirmed it): not confirmed, d | not confirmed, e"
                     .to_string()],
             }]
         );
@@ -390,7 +390,7 @@ VERDICT: FAIL
 
 - `a.rs:3` wrong
 - Fix level: code
-- Verification: confirmed (2 of 3 verifiers confirmed it): yes | yes | no
+- Verification: confirmed (2 of 3 verifiers confirmed it): confirmed, a | not confirmed, b | confirmed, c
 
 
 VERDICT: FAIL
