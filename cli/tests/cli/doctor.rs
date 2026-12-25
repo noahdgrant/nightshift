@@ -215,6 +215,16 @@ impl Setup {
         .unwrap();
     }
 
+    /// Commits the whole setup and checks it out a second time, on a branch of its own.
+    fn checkout_add(&self) -> std::path::PathBuf {
+        let (main, dir) = (&self.repo.path, self.tmp().join("elsewhere"));
+        crate::common::git(main, &["add", "-A"]);
+        crate::common::git(main, &["commit", "-q", "-m", "set up"]);
+        let at = dir.to_string_lossy();
+        crate::common::git(main, &["worktree", "add", "-q", "-b", "other", &at]);
+        dir
+    }
+
     fn doctor(&self) -> (bool, Value) {
         self.doctor_in(&self.repo.path)
     }
@@ -232,6 +242,7 @@ impl Setup {
                 ),
             )
             .env("NS_CONFIG", self.tmp().join("config.toml"))
+            .env("XDG_CONFIG_HOME", self.tmp().join("xdg"))
             .env_remove("GH_TOKEN")
             .current_dir(dir)
             .output()
@@ -248,6 +259,15 @@ fn check<'a>(report: &'a Value, name: &str) -> &'a Value {
         .iter()
         .find(|c| c["name"] == name)
         .unwrap()
+}
+
+/// The names of the checks that failed.
+fn failed(report: &Value) -> Vec<&str> {
+    let checks = report["checks"].as_array().unwrap().iter();
+    checks
+        .filter(|c| c["ok"] == false)
+        .map(|c| c["name"].as_str().unwrap())
+        .collect()
 }
 
 /// Asserts that only the check `name` failed, and that its detail contains `fix`.
@@ -694,6 +714,101 @@ fn doctor_changes_nothing() {
         status.trim(),
         "?? .github/workflows/closes-unit.yml\n?? .github/workflows/one-commit.yml\n?? .github/workflows/pr-title.yml\n?? .nightshift/nightshift.toml\n?? AGENTS.md\n?? docs/CODING_STANDARDS.md"
     );
+}
+
+#[test]
+fn a_setup_only_a_linked_worktree_has_passes_there_and_not_in_the_main_checkout() {
+    let setup = Setup::new();
+    let dir = setup.checkout_add();
+    let main = &setup.repo.path;
+    crate::common::git(main, &["rm", "-q", "-r", "."]);
+    crate::common::git(main, &["commit", "-q", "-m", "drop the setup"]);
+    let (ok, report) = setup.doctor_in(&dir);
+    assert!(ok, "{report}");
+    assert_eq!(check(&report, "layer")["detail"], "factory");
+    let (ok, report) = setup.doctor();
+    assert!(!ok, "{report}");
+    assert_eq!(
+        failed(&report),
+        [
+            "pin",
+            "layer",
+            "checks",
+            "instructions",
+            "standards",
+            "settings"
+        ]
+    );
+}
+
+#[test]
+fn a_setup_broken_only_in_a_linked_worktree_fails_there_and_not_in_the_main_checkout() {
+    let setup = Setup::new();
+    let dir = setup.checkout_add();
+    let file = dir.join(".nightshift/nightshift.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let broken = text
+        .replace(env!("CARGO_PKG_VERSION"), "9.9.9")
+        .replace("start = \"22:00\"", "start = \"late\"")
+        + "\n[run.env]\nA = \"{unknown}\"\n";
+    std::fs::write(&file, broken).unwrap();
+    std::fs::write(dir.join(".nightshift/check"), "").unwrap();
+    std::fs::write(dir.join(".claude/settings.json"), "{}").unwrap();
+    std::fs::remove_file(dir.join("AGENTS.md")).unwrap();
+    std::fs::remove_file(dir.join("docs/CODING_STANDARDS.md")).unwrap();
+    std::fs::remove_file(dir.join(".github/workflows/pr-title.yml")).unwrap();
+    crate::common::git(&dir, &["rm", "-q", ".github/CODEOWNERS"]);
+    crate::common::git(&dir, &["commit", "-q", "-m", "drop the owners"]);
+    let (ok, report) = setup.doctor_in(&dir);
+    assert!(!ok, "{report}");
+    assert_eq!(
+        failed(&report),
+        [
+            "pin",
+            "checks",
+            "instructions",
+            "standards",
+            "workflow",
+            "codeowners",
+            "hooks",
+            "runner",
+            "env"
+        ],
+        "{report}"
+    );
+    let (ok, report) = setup.doctor();
+    assert!(ok, "{report}");
+}
+
+#[test]
+fn an_installed_runner_is_compared_with_the_main_checkout_from_a_linked_worktree() {
+    let setup = Setup::new();
+    let dir = setup.checkout_add();
+    setup.manifest_edit("start = \"22:00\"", "start = \"late\"");
+    let (ok, report) = setup.doctor_in(&dir);
+    assert!(ok, "{report}");
+    assert_eq!(check(&report, "runner")["detail"], "not installed");
+    setup.manifest_edit("start = \"late\"", "start = \"22:00\"");
+    script(&setup.bin(), "systemctl", "exit 0");
+    let path = std::env::var("PATH").unwrap();
+    Command::cargo_bin("ns")
+        .unwrap()
+        .args(["runner", "install"])
+        .env("PATH", format!("{}:{path}", setup.bin().display()))
+        .env("XDG_CONFIG_HOME", setup.tmp().join("xdg"))
+        .env("NS_DEV", "1")
+        .current_dir(&setup.repo.path)
+        .assert()
+        .success();
+    let (ok, report) = setup.doctor_in(&dir);
+    assert!(ok, "{report}");
+    assert_eq!(check(&report, "runner")["detail"], "installed");
+    setup.manifest_edit("start = \"22:00\"", "start = \"23:00\"");
+    let (_, report) = setup.doctor_in(&dir);
+    assert_eq!(failed(&report), ["runner"], "{report}");
+    setup.manifest_edit("start = \"23:00\"", "start = \"late\"");
+    let (_, report) = setup.doctor_in(&dir);
+    assert_eq!(failed(&report), ["runner"], "{report}");
 }
 
 #[test]
