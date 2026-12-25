@@ -1,4 +1,4 @@
-version = "0.19.0"
+version = "0.19.1"
 # What ns set up here: "framework" for the checks, standards, pages and skills alone, or "factory" to also take units to a merged change; `ns init --factory` adds the factory.
 layer = "factory"
 # The harnesses that run the sessions: a list of harness names; only "claude" is supported.
