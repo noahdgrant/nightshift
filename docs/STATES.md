@@ -6,6 +6,8 @@ What `ns unit run`, `ns runner start`, `ns unit grade` and `ns unit log --json` 
 
 A unit's `status:` label on the forge says where it is, and only `ns` changes it, except that `ns unit hold <unit>...` labels a ready unit `status:wait` and `ns unit release <unit>...` labels it `status:ready-for-agent` again. `ns runner start` skips a unit that is held, and `ns unit list --attention` does not list it. Each prints one line of JSON for every unit, `{"unit":..,"status":..,"changed":..}`, with `changed` false for a unit that already had the status; a unit in any other status is refused with its status named and left as it is, the others go on, and the exit is 1.
 
+`ns unit new` files a unit as `status:needs-triage`. With `--parent <unit>` it also makes that unit `status:split`, in place of the status it had; a parent that is `status:in-progress` is refused. Neither `ns runner start` nor triage takes a split unit, and `ns` does not close it when its child units are done.
+
 `ns runner start` holds a per-repository lock, so a second one refuses at once, and every run that took it ends by writing the night's summary file (see the README, "Run it overnight"). The file gives the night's tokens by kind and, on a `Tokens:` line under each unit, the unit's, over the sessions that unit's run kept, not earlier nights'. It never resumes a unit. A unit that is `stuck` is labeled `status:stuck`, so a human looks at it first and resumes it with `ns unit run <unit>`.
 
 A unit starts only when it has a place, and a repository has `[run] max_running` of them. A unit has one while some process holds its lock (see `ns unit list` below), so units count however they were started, and `ns unit grade` counts too. An `ns unit run` that finds no place free takes a ticket, a lock `place-<n>-<unit>.ticket` in the `ns` state directory, and the lowest ticket gets the next place; the operating system lets go of both locks when a process dies. Nothing of a unit that waits has changed, and `ns unit stop` ends its wait. `ns runner start` takes no ticket: it starts a unit when a place is free that no ticket is ahead for. Below the free space `[run] min_free_disk` asks for, no unit starts, in the same order. The events each prints are in `docs/EVENTS.md`.
@@ -17,7 +19,7 @@ A unit takes the areas its `area:` labels name when its run first starts, under 
 ```mermaid
 stateDiagram
     state "in-progress: ns unit run (see below)" as run
-    [*] --> triage
+    [*] --> triage : ns unit new, or filed by hand
     triage --> define : needs-define
     triage --> repro : needs-repro
     triage --> info : needs-info

@@ -159,7 +159,7 @@ fn settings(repo: &Repo) -> serde_json::Value {
 fn init_writes_the_skills_and_a_hook_that_keeps_them_current_in_a_session() {
     let repo = Repo::bare();
     let report = init_in(&repo);
-    assert_eq!(report["skills_written"], 19);
+    assert_eq!(report["skills_written"], 20);
     assert!(repo.path.join(".claude/skills/ns-build/SKILL.md").is_file());
     let hook = &settings(&repo)["hooks"]["SessionStart"][0]["hooks"][0];
     assert_eq!(hook["type"], "command");
@@ -350,10 +350,10 @@ fn init_creates_the_labels_the_forge_lacks_and_only_those() {
     .unwrap();
     let report = init_in(&repo);
     let created = report["labels_created"].as_array().unwrap();
-    assert_eq!(created.len(), 27 - 2);
+    assert_eq!(created.len(), 28 - 2);
     assert!(!created.iter().any(|l| l == "status:wontfix"));
     let log = gh_log(&repo);
-    assert_eq!(log.matches("label create").count(), 25, "{log}");
+    assert_eq!(log.matches("label create").count(), 26, "{log}");
     assert!(
         log.contains("label create status:ready-for-agent --description"),
         "{log}"
@@ -381,7 +381,7 @@ fn on_a_repository_with_native_types_init_skips_the_feat_and_fix_labels() {
     )
     .unwrap();
     let report = init_in(&repo);
-    assert_eq!(report["labels_created"].as_array().unwrap().len(), 27 - 2);
+    assert_eq!(report["labels_created"].as_array().unwrap().len(), 28 - 2);
     let log = gh_log(&repo);
     assert!(!log.contains("label create type:feat"), "{log}");
     assert!(!log.contains("label create type:fix"), "{log}");
@@ -742,7 +742,7 @@ fn init_with_the_factory_adds_to_the_framework_what_is_missing() {
     std::fs::write(upgraded.path.join("docs/agents/stack.md"), "mine\n").unwrap();
     let report = init_in(&upgraded);
     assert_eq!(report["layer"], "factory");
-    assert_eq!(report["labels_created"].as_array().unwrap().len(), 27);
+    assert_eq!(report["labels_created"].as_array().unwrap().len(), 28);
     assert_eq!(
         std::fs::read_to_string(upgraded.path.join("docs/agents/stack.md")).unwrap(),
         "mine\n"

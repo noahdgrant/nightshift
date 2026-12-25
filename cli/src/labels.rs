@@ -26,6 +26,9 @@ const TYPES: [(&str, &str); 11] = [
 /// On a change request that `ns` left for a person to merge, though its checks passed.
 pub const NEEDS_HUMAN_MERGE: &str = "needs-human-merge";
 
+/// On a unit whose change is a breaking one. The repository creates it when it wants it.
+pub const BREAKING_CHANGE: &str = "breaking change";
+
 /// On a change request a person let ship though its last review left findings open.
 pub const ACCEPTED_WITH_FINDINGS: &str = "accepted-with-findings";
 
@@ -82,6 +85,32 @@ pub fn types_split(native: &[String], labels: &[String]) -> TypeSplit {
 /// The names of the Conventional Commit types.
 pub fn type_names() -> impl Iterator<Item = &'static str> {
     TYPES.iter().map(|(name, _)| *name)
+}
+
+/// What a Conventional Commit title says of its change.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TitleType<'a> {
+    /// The word before the scope, whether or not it is one of [`type_names`].
+    pub name: &'a str,
+    /// Whether a `!` marks the change as breaking.
+    pub breaking: bool,
+}
+
+/// The type `title` gives, when it is a Conventional Commit title: `type(scope): subject`, the
+/// scope and a `!` being optional.
+pub fn title_type(title: &str) -> Option<TitleType<'_>> {
+    let (head, subject) = title.split_once(": ")?;
+    let (head, breaking) = match head.strip_suffix('!') {
+        Some(head) => (head, true),
+        None => (head, false),
+    };
+    let name = match head.split_once('(') {
+        Some((name, scope)) if scope.ends_with(')') && scope.len() > 1 => name,
+        Some(_) => return None,
+        None => head,
+    };
+    let is_type = !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase());
+    (is_type && !subject.trim().is_empty()).then_some(TitleType { name, breaking })
 }
 
 /// The Conventional Commit types `unit` is already marked as: those of its `type:` labels, and the
@@ -193,7 +222,7 @@ mod tests {
     #[test]
     fn every_label_is_there_once() {
         let names: Vec<String> = all(&[]).into_iter().map(|(name, _)| name).collect();
-        assert_eq!(names.len(), 10 + 11 + 4 + 2);
+        assert_eq!(names.len(), 11 + 11 + 4 + 2);
         assert!(names.contains(&"accepted-with-findings".to_string()));
         let mut sorted = names.clone();
         sorted.sort();
@@ -219,6 +248,24 @@ mod tests {
 
     fn native(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn a_title_gives_its_type_only_when_it_is_conventional() {
+        let found = |title| title_type(title).map(|t| (t.name, t.breaking));
+        assert_eq!(found("fix(cli): stop the loop"), Some(("fix", false)));
+        assert_eq!(found("feat!: drop it"), Some(("feat", true)));
+        assert_eq!(found("feat(cli)!: drop it"), Some(("feat", true)));
+        for bad in [
+            "Stop the loop",
+            "fix(cli:) x",
+            "fix(cli: x",
+            "fix(): x",
+            "fix: ",
+            "Fix: x",
+        ] {
+            assert_eq!(found(bad), None, "{bad}");
+        }
     }
 
     #[test]
@@ -262,7 +309,7 @@ mod tests {
             .into_iter()
             .map(|(name, _)| name)
             .collect();
-        assert_eq!(names.len(), 10 + 9 + 4 + 2);
+        assert_eq!(names.len(), 11 + 9 + 4 + 2);
         assert!(!names.contains(&"type:feat".to_string()));
         assert!(!names.contains(&"type:fix".to_string()));
         assert!(names.contains(&"type:refactor".to_string()));

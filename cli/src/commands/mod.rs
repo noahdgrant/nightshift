@@ -14,6 +14,7 @@ mod hook;
 mod improve;
 mod init;
 mod log;
+mod new;
 mod plan;
 mod retro;
 mod run;
@@ -87,6 +88,8 @@ pub enum Command {
 
 #[derive(Subcommand)]
 pub enum Unit {
+    /// File a new unit on the forge with the labels, the parent and the blockers it needs.
+    New(new::Args),
     /// Decide what a unit needs next and record it on the forge.
     Triage(triage::Args),
     /// Work out a spec for a vague unit with you, then plan it.
@@ -258,6 +261,7 @@ pub fn run(command: Command) -> Result<()> {
     match command {
         Command::Init(args) => init::run(args),
         Command::Unit(verb) => match verb {
+            Unit::New(args) => new::run(args),
             Unit::Triage(args) => triage::run(args),
             Unit::Define(args) => define::run(args),
             Unit::Plan(args) => plan::run(args),

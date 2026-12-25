@@ -8,6 +8,10 @@ Nightshift takes a unit of work to a merged change with coding agents. This is t
 One piece of work, tracked on the forge and named by its number there. A unit owns one workspace and one branch, and moves through its lifecycle until its change merges.
 _Avoid_: Job, task, run
 
+**Parent**:
+A unit too large for one change, split into child units that carry the work. It carries `status:split`, and nothing builds it. `ns unit new --parent` files a child and makes the unit it names a parent.
+_Avoid_: Epic, story, umbrella
+
 **State**:
 A step of a unit's lifecycle: `setup`, `build`, `verify`, `review`, `ship`, `retrospective`, `clean_up`, then `done` or `stuck`. `ns unit run` moves a unit from one state to the next.
 _Avoid_: Phase, stage

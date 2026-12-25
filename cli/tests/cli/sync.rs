@@ -28,7 +28,7 @@ fn sync_writes_every_skill_where_claude_finds_it() {
     let report = sync_in(&repo.path);
     assert_eq!(report["synced"][0]["harness"], "claude");
     assert_eq!(report["synced"][0]["dir"], ".claude/skills");
-    assert_eq!(report["synced"][0]["written"], 19);
+    assert_eq!(report["synced"][0]["written"], 20);
     assert_eq!(
         std::fs::read_to_string(skill_file(&repo, "ns-grilling")).unwrap(),
         shipped("ns-grilling")
@@ -586,7 +586,7 @@ fn sync_in_a_repository_with_only_the_framework_writes_nothing_of_the_factory() 
     let repo = Repo::bare();
     manifest_write(&repo, "layer = \"framework\"\n");
     let report = sync_in(&repo.path);
-    assert_eq!(report["synced"][0]["written"], 19);
+    assert_eq!(report["synced"][0]["written"], 20);
     assert_eq!(report["hooks"][0]["written"], false);
     assert!(!repo.path.join(".claude/settings.json").exists());
     let text = manifest(&repo);

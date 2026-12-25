@@ -9,7 +9,7 @@ use tempfile::TempDir;
 
 /// Every label `ns` owns with the description this version gives it, as literals.
 #[allow(dead_code)]
-pub const LABEL_DESCRIPTIONS: [(&str, &str); 27] = [
+pub const LABEL_DESCRIPTIONS: [(&str, &str); 28] = [
     ("status:needs-triage", "Nobody has looked at this yet"),
     (
         "status:needs-define",
@@ -30,6 +30,10 @@ pub const LABEL_DESCRIPTIONS: [(&str, &str); 27] = [
     (
         "status:waiting-for-human",
         "Waiting for a person: a merge, hardware, credentials or a decision",
+    ),
+    (
+        "status:split",
+        "Split into child units; close it when they are done",
     ),
     ("status:wontfix", "Will not be done"),
     ("type:feat", "A new capability"),

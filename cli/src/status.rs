@@ -25,11 +25,13 @@ pub const STUCK: &str = "status:stuck";
 pub const WAIT: &str = "status:wait";
 /// The unit waits for a person and is not stuck: a merge, hardware, credentials or a decision.
 pub const WAITING_FOR_HUMAN: &str = "status:waiting-for-human";
+/// The unit is a parent: its child units carry the work, so nothing takes it.
+pub const SPLIT: &str = "status:split";
 /// The name `WAITING_FOR_HUMAN` had before it was told apart from `STUCK`. `ns` never sets it.
 pub const LEGACY_READY_FOR_HUMAN: &str = "status:ready-for-human";
 
 /// Every status label `ns` sets, with what it tells a reader of the forge.
-pub fn all() -> [(&'static str, &'static str); 10] {
+pub fn all() -> [(&'static str, &'static str); 11] {
     [
         (crate::auto::NEEDS_TRIAGE, "Nobody has looked at this yet"),
         (NEEDS_DEFINE, "Too vague to build; waits for a spec"),
@@ -46,6 +48,7 @@ pub fn all() -> [(&'static str, &'static str); 10] {
             WAITING_FOR_HUMAN,
             "Waiting for a person: a merge, hardware, credentials or a decision",
         ),
+        (SPLIT, "Split into child units; close it when they are done"),
         (WONTFIX, "Will not be done"),
     ]
 }
