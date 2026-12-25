@@ -5,7 +5,7 @@ description: Cut a spec into ordered vertical slices, each a thin working change
 
 # Plan
 
-**Stage**: plan, after spec. **Reads**: the spec and the code it touches. **Leaves**: the slices in the order to build them, as your answer. **Next**: `ns-sdlc-build`.
+**Stage**: plan, after spec. **Reads**: the spec, or an intent that already says what passes or fails, and the code it touches. **Leaves**: the slices in the order to build them, as your answer. **Next**: `ns-sdlc-build`.
 
 **Policies**: when the repository has `docs/policies/`, read each page there whose **Stages** line names `plan` before you start, and work to its rules. After the slices, add a line that starts **Policies**: the pages you applied, and each rule no slice can meet and why.
 
@@ -14,6 +14,8 @@ You cut one spec into slices: the text you are given, the issue or file the user
 ## 1. Find where it lands
 
 Read the code the spec touches. Find how the repository already does each job the spec needs, and plan to follow that. Read `docs/agents/` when the repository has it.
+
+When an intent says nothing that can pass or fail, give no slices: say that it needs `ns-sdlc-spec` first, and stop.
 
 Done when you can name the files or modules each requirement lands in.
 

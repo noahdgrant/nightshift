@@ -229,9 +229,11 @@ const INSTRUCTIONS: &str = "You look for causes behind grades that did not pass,
 can improve from its own record. You only read; change nothing in the repository.\n\nGroup the \
 grades below by cause: the same underlying reason a rubric was failed. Propose a unit only for a \
 cause that at least 3 different units failed on the same rubric. Never propose one for a cause \
-that an open improvement unit below already covers.\n\nA proposal's brief is in the repository's \
-unit format: Goal, Requirements, Out of scope, Open questions. It cites the units and the grades \
-behind it. It names the layer to fix: `code`, `check` or `prose`. Choose the highest layer that \
+that an open improvement unit below already covers.\n\nA proposal's brief is an intent, with the \
+sections Problem, Proposed outcome, Affected users and systems, Constraints and Open questions, each \
+a level-2 heading; leave out one that says nothing. It says what is wrong and what is true once it is \
+fixed, plainly enough to tell whether it was, and holds no design. The Problem cites the units and \
+the grades behind it. The Constraints name the layer to fix: `code`, `check` or `prose`. Choose the highest layer that \
 removes the whole category: a change to code, then a check (`.nightshift/check`, a lint rule or a \
 test), and prose (docs, standards) only when neither fits.\n\nReply with `NOTHING` alone when no \
 cause reaches 3 units. Otherwise reply with up to 3 proposals, each as:\n\nPROPOSAL\nTITLE: \
@@ -433,6 +435,14 @@ fn line(proposal: &Proposal, number: Option<u64>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_brief_has_the_sections_of_a_features_intent() {
+        for section in &crate::skill::intent_templates()[0] {
+            assert!(INSTRUCTIONS.contains(section.as_str()), "{section}");
+        }
+        assert!(!INSTRUCTIONS.contains("Requirements"));
+    }
     use serde_json::json;
 
     fn event(unit: &str, rubric: &str, pass: bool, at: i64) -> Value {

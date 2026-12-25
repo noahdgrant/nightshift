@@ -20,6 +20,10 @@ _Avoid_: Phase, stage
 A part of the way from an idea to a reviewed change that has a skill of its own, `ns-sdlc-<stage>`: intent, spec, plan, build, verify and review. Each leaves a record that the next one reads. Any session can work through a stage, with a unit or without, while a state is where `ns unit run` has a unit. `build`, `verify` and `review` are both, and the session of such a state works by the stage's skill. Intent, spec and plan come before the first state, and the other states are no stages.
 _Avoid_: Phase, state
 
+**Intent**:
+What is wanted and why, in the words of the person who asked: a unit's description before anyone writes requirements. It holds no requirements and no design. `ns-sdlc-intent` has its two templates, one for a feature and one for a bug.
+_Avoid_: Proto-spec
+
 **Session**:
 One run of a harness on a state's work, from a prompt to a final reply. `ns` starts it headless, or, in a supervised run, a supervisor runs it from an offer. Its transcript is kept under the state's name and its number.
 _Avoid_: Conversation, job

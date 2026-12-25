@@ -9980,7 +9980,22 @@ fn after_the_merge_a_requirement_that_does_not_hold_becomes_a_new_unit() {
         gh.contains("issue create --title fix: R2 of unit 5 does not hold after merge --body"),
         "{gh}"
     );
-    assert!(gh.contains("--label status:needs-triage"), "{gh}");
+    // The sections of a bug's intent, in their order.
+    let filed = gh.split_once("issue create").unwrap().1;
+    let mut rest = filed.split_once("--label status:needs-triage").unwrap().0;
+    for section in [
+        "## What happens",
+        "the forge lists nothing",
+        "## What should happen",
+        "## How to reproduce it",
+        "## Impact",
+        "## Evidence",
+        "AFTER MERGE: ",
+        "## Since when",
+    ] {
+        let (_, after) = rest.split_once(section).expect(section);
+        rest = after;
+    }
     assert!(gh.contains("Filed as #12."), "{gh}");
     assert_eq!(
         merged_reason(&repo),

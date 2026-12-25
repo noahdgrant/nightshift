@@ -505,6 +505,9 @@ mod tests {
         fn workspace_files_in(&self, _: &Path, _: &str, _: &str) -> Result<Vec<String>> {
             unreachable!()
         }
+        fn workspace_file_known(&self, _: &Path, _: &str) -> Result<bool> {
+            unreachable!()
+        }
         fn commit_find(&self, _: &Path, _: &str) -> Result<String> {
             unreachable!()
         }

@@ -17,7 +17,7 @@ Turn one request into one commit. The request is the text you are given, the iss
 
 ## 1. Read the request
 
-Read the files you will change, their tests, and one example of the pattern you will follow. Map each requirement to a place a test can observe it.
+Read the files you will change, their tests, and one example of the pattern you will follow. Map each requirement to a place a test can observe it. An intent with no spec lists none: take them from its outcome, or from what should happen, and from its constraints.
 
 When the request leaves something open, take the simplest reading and name it under **Assumptions** in your summary. When the request, the code, the docs or a test disagree, or a fact is missing, do not guess silently: take the reading that changes least and say what you assumed.
 

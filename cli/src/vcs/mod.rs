@@ -124,6 +124,10 @@ pub trait Vcs {
     /// the repository, by name. Empty when the commit has no such directory.
     fn workspace_files_in(&self, path: &Path, rev: &str, dir: &str) -> Result<Vec<String>>;
 
+    /// Whether a commit the workspace at `path` stands on ever held or removed `file`, as far as its
+    /// history is there.
+    fn workspace_file_known(&self, path: &Path, file: &str) -> Result<bool>;
+
     /// The full id of the commit `rev` names in the repository at `path`; an error when it names
     /// no commit.
     fn commit_find(&self, path: &Path, rev: &str) -> Result<String>;
