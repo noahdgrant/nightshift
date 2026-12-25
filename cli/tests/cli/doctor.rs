@@ -1016,6 +1016,21 @@ fn instructions_a_session_does_not_read_fail_and_say_to_init() {
 }
 
 #[test]
+fn instructions_linked_out_of_the_repository_fail_when_init_wrote_no_convention() {
+    let setup = Setup::new();
+    let theirs = setup.tmp().join("shared.md");
+    std::fs::write(&theirs, "theirs\n").unwrap();
+    for name in ["AGENTS.md", "CLAUDE.md"] {
+        let _ = std::fs::remove_file(setup.repo.path.join(name));
+    }
+    std::os::unix::fs::symlink(&theirs, setup.repo.path.join("CLAUDE.md")).unwrap();
+    only_fails(&setup, "instructions", "outside the repository");
+    // One who answered has decided what holds here.
+    setup.manifest_edit("# one_commit = true", "one_commit = false");
+    assert!(setup.doctor().0);
+}
+
+#[test]
 fn a_chosen_convention_with_no_line_fails_and_a_reworded_line_passes() {
     let setup = Setup::new();
     setup.manifest_edit("# one_commit = true", "one_commit = true");

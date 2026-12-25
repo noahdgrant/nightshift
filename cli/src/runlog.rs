@@ -12,6 +12,30 @@ use serde_json::Value;
 use crate::state::State;
 use crate::vcs::Vcs;
 
+/// What `ship` did, for the risk classifier's hold, to the label of a change request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RiskLabel {
+    /// It put on a label that was not there.
+    Added,
+    /// It took that one off, or found it gone.
+    Removed,
+}
+
+impl RiskLabel {
+    fn name(self) -> &'static str {
+        match self {
+            RiskLabel::Added => "added",
+            RiskLabel::Removed => "removed",
+        }
+    }
+
+    fn parse(name: &str) -> Option<RiskLabel> {
+        [RiskLabel::Added, RiskLabel::Removed]
+            .into_iter()
+            .find(|label| label.name() == name)
+    }
+}
+
 pub struct RunLog {
     path: PathBuf,
 }
@@ -365,6 +389,29 @@ impl RunLog {
             }
         }
         Ok(last)
+    }
+
+    /// Notes what `ship` did, for the risk classifier's hold, to the label of `change_request` that says
+    /// it waits for a person.
+    pub fn risk_label_append(
+        &self,
+        unit: &str,
+        change_request: u64,
+        label: RiskLabel,
+    ) -> Result<()> {
+        self.append(&serde_json::json!({
+            "unit": unit, "state": "ship", "change_request": change_request, "risk_label": label.name(),
+        }))
+    }
+
+    /// The last `risk_label_append` for `change_request`. `None` when the label is not `ns`'s.
+    pub fn risk_label_last(&self, unit: &str, change_request: u64) -> Result<Option<RiskLabel>> {
+        let events = self.events()?;
+        let mut noted = events
+            .iter()
+            .rev()
+            .filter(|e| e["unit"] == unit && e["change_request"] == change_request);
+        Ok(noted.find_map(|e| RiskLabel::parse(e["risk_label"].as_str()?)))
     }
 
     /// Notes every reason a person must merge the unit's change request, as `ship` found them.

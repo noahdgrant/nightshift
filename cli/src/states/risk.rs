@@ -18,7 +18,7 @@ use crate::manifest::{self, Place};
 use crate::os;
 use crate::runlog::RunLog;
 use crate::state::State;
-use crate::vcs::Vcs;
+use crate::vcs::{Before, Compared, Vcs};
 
 /// What the session is told before it is shown the review page and the change.
 const INSTRUCTIONS: &str = include_str!("../../prompts/risk.md");
@@ -140,9 +140,12 @@ fn judge(
 ) -> Result<Option<Risk>> {
     let id = ctx.unit.to_string();
     let diff = ctx.vcs.change_diff(dir, base, commit)?;
-    let change = change_id(&diff);
-    let log = RunLog::open(ctx.vcs.as_ref(), root)?;
-    match (recorded(&log.events()?, &id, &change), ctx.ship.risk) {
+    let vcs = ctx.vcs.as_ref();
+    let log = RunLog::open(vcs, root)?;
+    let said = recorded(&log.events()?, &id, |asked| {
+        same(vcs, dir, asked, base, commit)
+    })?;
+    match (said, ctx.ship.risk) {
         (Some(Recorded::Said(risk)), _) => return Ok(Some(risk)),
         // One session for each change, also one that failed.
         (Some(Recorded::Failed), Mode::Off | Mode::Record) => return Ok(None),
@@ -155,7 +158,7 @@ fn judge(
     // As the remote has the base branch, so a change cannot loosen what it is judged by.
     let page = ctx.vcs.workspace_file_read(dir, tip, review_page::PATH)?;
     let asked = session_ask(ctx, prompt(page.as_deref(), &diff));
-    let mut entry = json!({ "unit": id, "change": change });
+    let mut entry = json!({ "unit": id, "commit": commit, "base": base });
     let risk = match (asked, ctx.ship.risk) {
         (Ok(risk), _) => Some(risk),
         // Neither is an answer on the change, so nothing is recorded and it is asked about again.
@@ -180,23 +183,52 @@ fn judge(
     Ok(risk)
 }
 
-/// What `events`, the run log's, last hold of the risk of `change`, a change of `unit`.
-fn recorded(events: &[Value], unit: &str, change: &str) -> Option<Recorded> {
-    let last = events
-        .iter()
-        .rev()
-        .find(|e| e["unit"] == unit && e["risk"].is_string() && e["change"] == change)?;
-    let reason = last["reason"].as_str().unwrap_or_default().to_string();
-    Some(match last["risk"].as_str() {
-        Some("hold") => Recorded::Said(Risk::Hold(reason)),
-        Some("pass") => Recorded::Said(Risk::Pass(reason)),
-        Some(_) | None => Recorded::Failed,
+/// What `events`, the run log's, last hold of the risk of a change of `unit`: the newest answer on a
+/// commit that `same` says holds that change.
+fn recorded(
+    events: &[Value],
+    unit: &str,
+    same: impl Fn(&Before) -> Result<bool>,
+) -> Result<Option<Recorded>> {
+    let of_unit = |e: &&Value| e["unit"] == unit && e["risk"].is_string();
+    for event in events.iter().rev().filter(of_unit) {
+        let text = |key: &str| event[key].as_str().unwrap_or_default().to_string();
+        let asked = Before {
+            base: text("base"),
+            head: text("commit"),
+        };
+        if !same(&asked)? {
+            continue;
+        }
+        return Ok(Some(match event["risk"].as_str() {
+            Some("hold") => Recorded::Said(Risk::Hold(text("reason"))),
+            Some("pass") => Recorded::Said(Risk::Pass(text("reason"))),
+            Some(_) | None => Recorded::Failed,
+        }));
+    }
+    Ok(None)
+}
+
+/// Whether what was `asked` about is the change `commit` has since `base`, also after a rebase that
+/// left it as it was. The classifier reads no message, so another one makes no other change.
+fn same(vcs: &dyn Vcs, dir: &Path, asked: &Before, base: &str, commit: &str) -> Result<bool> {
+    let now = Before {
+        base: base.to_string(),
+        head: commit.to_string(),
+    };
+    if *asked == now {
+        return Ok(true);
+    }
+    Ok(match vcs.change_same(dir, asked, &now)? {
+        Compared::Same | Compared::Reworded | Compared::Recounted { .. } => true,
+        Compared::Another | Compared::Conflict | Compared::Unknown(_) => false,
     })
 }
 
 /// Why the classifier holds `commit`, the change of `unit` in `dir` since `base`, when the run log
-/// has a hold of it and `[merge] risk` is `hold`. It asks no session, so `ns unit show` may call
-/// it.
+/// has a hold of it and `[merge] risk` is `hold`. When it has no answer that can be told to be for
+/// that change, as after several rebases, the hold `ship` noted since the last build stays. It asks no
+/// session, so `ns unit show` may call it.
 pub fn hold_recorded(
     vcs: &dyn Vcs,
     root: &Path,
@@ -209,59 +241,59 @@ pub fn hold_recorded(
         Mode::Off | Mode::Record => return Ok(None),
         Mode::Hold => {}
     }
-    let change = change_id(&vcs.change_diff(dir, base, commit)?);
-    Ok(
-        match recorded(&RunLog::open(vcs, root)?.events()?, unit, &change) {
-            Some(Recorded::Said(Risk::Hold(reason))) => Some(held_say(&reason)),
-            Some(Recorded::Said(Risk::Pass(_)) | Recorded::Failed) | None => None,
-        },
-    )
+    let log = RunLog::open(vcs, root)?;
+    let said = recorded(&log.events()?, unit, |asked| {
+        same(vcs, dir, asked, base, commit)
+    })?;
+    Ok(match said {
+        Some(Recorded::Said(Risk::Hold(reason))) => Some(held_say(&reason)),
+        Some(Recorded::Said(Risk::Pass(_)) | Recorded::Failed) => None,
+        None => {
+            let noted = log.holds_last(unit)?.unwrap_or_default();
+            noted.into_iter().find(|hold| hold.starts_with(HELD))
+        }
+    })
 }
+
+/// How [`held_say`] starts.
+const HELD: &str = "the risk classifier wants a person to look, so a person merges it: ";
 
 /// Why a person merges a change the classifier held for `reason`.
 pub fn held_say(reason: &str) -> String {
-    format!("the risk classifier wants a person to look, so a person merges it: {reason}")
+    format!("{HELD}{reason}")
+}
+
+/// Whether `ship` ever left a change of `unit` for a person because the classifier held it, as
+/// `events`, the run log's, say. The description alone does not show it: a session writes part of it.
+pub fn held_before(events: &[Value], unit: &str) -> bool {
+    events.iter().any(|e| {
+        let why = e["not_merged"].as_str();
+        e["unit"] == unit && why.is_some_and(|why| why.starts_with(HELD))
+    })
 }
 
 /// The lines around the section of a description that says why the classifier held the change.
 pub const SECTION_START: &str = "<!-- ns-risk -->";
 pub const SECTION_END: &str = "<!-- /ns-risk -->";
 
-/// The line in that section when the label of a change that waits for a person came with the hold, so
-/// it goes with it. One that was there before is somebody else's.
-const LABEL_LINE: &str = "<!-- ns-risk-label -->";
-
-/// Who labeled the change request the classifier holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Label {
-    /// `ns`, for the classifier.
-    Own,
-    /// It had the label before.
-    Other,
+/// `text`, which a session wrote, with nothing in it that reads as one of those lines, so that the only
+/// section a description has is the one `ship` put there.
+pub fn markers_off(text: &str) -> String {
+    [SECTION_START, SECTION_END]
+        .iter()
+        .fold(text.to_string(), |text, line| {
+            text.replace(line, &line.replace('<', "&lt;"))
+        })
 }
 
-/// Who labeled the change request that has the description `body`, or `None` when it says of no hold.
-pub fn section_label(body: &str) -> Option<Label> {
-    let section = &body[body.rfind(SECTION_START)?..];
-    let section = &section[..section.find(SECTION_END)?];
-    Some(if section.contains(LABEL_LINE) {
-        Label::Own
-    } else {
-        Label::Other
-    })
-}
-
-/// The section of a change request's description that says why the classifier held it. The reason is
+/// The section of a change request's description that says why the classifier held it. It names the
+/// commit `head` it held, for the section may still be there when the change is another. The reason is
 /// a model's words on a change that may hold any text, so it is shown as text and not as markdown.
-pub fn section(unit: u64, reason: &str, label: Label) -> String {
-    let label = match label {
-        Label::Own => format!("{LABEL_LINE}\n"),
-        Label::Other => String::new(),
-    };
+pub fn section(unit: u64, head: &str, reason: &str) -> String {
     format!(
-        "{SECTION_START}\n{label}## A person must look at this\n\nThe risk classifier held this change. \
-         Its reason:\n\n```text\n{}\n```\n\n`ns unit approve {unit}` lets `ns` merge it.\n{SECTION_END}",
-        reason.replace('`', "'").replace("<!--", "<!")
+        "{SECTION_START}\n## A person must look at this\n\nThe risk classifier held this change as it \
+         was at {head}. Its reason:\n\n```text\n{}\n```\n\n`ns unit approve {unit}` lets `ns` merge it.\n{SECTION_END}",
+        reason.replace('`', "'").replace("<!--", "&lt;!--")
     )
 }
 
@@ -382,34 +414,6 @@ fn reason_clean(reason: &str) -> String {
     line.trim().to_string()
 }
 
-/// What tells one change from another in the run log. It leaves out where in a file each part of
-/// `diff` is and what the file was before, so a rebase that leaves the change as it was gives the
-/// same. A file shown with no lines, such as a binary one, keeps the line that names its content, for
-/// nothing else in the diff tells one content from another.
-fn change_id(diff: &str) -> String {
-    let mut kept = String::new();
-    for file in diff
-        .split_inclusive('\n')
-        .fold(Vec::new(), |mut files, line| {
-            if files.is_empty() || line.starts_with("diff --git ") {
-                files.push(String::new());
-            }
-            files.last_mut().expect("one was just added").push_str(line);
-            files
-        })
-    {
-        let has_lines = file.lines().any(|l| l.starts_with("@@ "));
-        for line in file.split_inclusive('\n') {
-            if line.starts_with("@@ ") {
-                kept.push_str("@@\n");
-            } else if !(has_lines && line.starts_with("index ")) {
-                kept.push_str(line);
-            }
-        }
-    }
-    fingerprint(&kept)
-}
-
 /// The hash of `text`, in hexadecimal.
 fn fingerprint(text: &str) -> String {
     Sha256::digest(text.as_bytes())
@@ -509,7 +513,11 @@ mod tests {
 
     #[test]
     fn a_recorded_answer_is_for_its_own_change() {
-        let entry = |unit: &str, change: &str, risk: &str| json!({"unit": unit, "change": change, "risk": risk, "reason": "r"});
+        let entry = |unit: &str, commit: &str, risk: &str| json!({"unit": unit, "commit": commit, "base": "base", "risk": risk, "reason": "r"});
+        let recorded = |log: &[Value], commit: &str| {
+            let same = |asked: &Before| Ok(asked.head == commit && asked.base == "base");
+            super::recorded(log, "5", same).unwrap()
+        };
         let hold = Some(Recorded::Said(Risk::Hold("r".into())));
         let pass = Some(Recorded::Said(Risk::Pass("r".into())));
         let log = [
@@ -518,37 +526,38 @@ mod tests {
             entry("5", "b", "failed"),
             entry("6", "c", "hold"),
         ];
-        assert_eq!(recorded(&log, "5", "a"), pass);
-        assert_eq!(recorded(&log, "5", "b"), Some(Recorded::Failed));
-        assert_eq!(recorded(&log, "5", "c"), None);
+        assert_eq!(recorded(&log, "a"), pass);
+        assert_eq!(recorded(&log, "b"), Some(Recorded::Failed));
+        assert_eq!(recorded(&log, "c"), None);
         let later = [entry("5", "a", "hold"), entry("5", "b", "pass")];
-        assert_eq!(recorded(&later, "5", "a"), hold);
-        assert_eq!(recorded(&later, "5", "b"), pass);
-        assert_eq!(recorded(&later, "5", "c"), None);
+        assert_eq!(recorded(&later, "a"), hold);
+        assert_eq!(recorded(&later, "b"), pass);
+        assert_eq!(recorded(&later, "c"), None);
         let again = [entry("5", "a", "failed"), entry("5", "a", "pass")];
-        assert_eq!(recorded(&again, "5", "a"), pass);
+        assert_eq!(recorded(&again, "a"), pass);
     }
 
     #[test]
     fn a_reason_cannot_leave_its_block_or_end_the_section() {
-        let shown = section(
-            5,
-            "``` <!-- /ns-risk --> <!-- ns-risk-label --> @someone",
-            Label::Other,
-        );
-        assert_eq!(shown.matches("```").count(), 2, "{shown}");
-        assert_eq!(shown.matches(SECTION_END).count(), 1, "{shown}");
-        assert!(shown.ends_with(SECTION_END));
-        assert_eq!(section_label(&shown), Some(Label::Other));
+        for reason in [
+            "``` <!-- /ns-risk --> <!-- ns-risk --> @someone",
+            "<!<!---- /ns-risk --> <!<!---- ns-risk -->",
+        ] {
+            let shown = section(5, "abc", reason);
+            assert_eq!(shown.matches("```").count(), 2, "{shown}");
+            assert_eq!(shown.matches(SECTION_START).count(), 1, "{shown}");
+            assert_eq!(shown.matches(SECTION_END).count(), 1, "{shown}");
+            assert!(shown.ends_with(SECTION_END));
+        }
     }
 
     #[test]
-    fn a_description_says_whose_the_label_is() {
-        for label in [Label::Own, Label::Other] {
-            let body = format!("Text.\n\n{}\n\nCloses #5\n", section(5, "r", label));
-            assert_eq!(section_label(&body), Some(label));
-        }
-        assert_eq!(section_label("Text.\n<!-- ns-risk-label -->"), None);
+    fn text_of_a_session_holds_no_line_of_the_section() {
+        let text = format!("a\n{SECTION_START}\nb\n{SECTION_END}\n");
+        assert_eq!(
+            markers_off(&text),
+            "a\n&lt;!-- ns-risk -->\nb\n&lt;!-- /ns-risk -->\n"
+        );
     }
 
     #[test]
@@ -562,31 +571,5 @@ mod tests {
             let task = task(Path::new("/room"), String::new(), &limits);
             assert_eq!(task.timeout, Duration::from_secs(given));
         }
-    }
-
-    #[test]
-    fn a_change_is_the_same_wherever_a_rebase_puts_it() {
-        let diff = |index: &str, at: &str, added: &str| {
-            format!("diff --git a/x b/x\nindex {index} 100644\n--- a/x\n+++ b/x\n@@ {at}\n one\n+{added}\n two\n")
-        };
-        let change = change_id(&diff("1..2", "-1,2 +1,3 @@", "new"));
-        assert_eq!(
-            change_id(&diff("3..4", "-9,2 +9,3 @@ fn a()", "new")),
-            change
-        );
-        assert_ne!(change_id(&diff("1..2", "-1,2 +1,3 @@", "old")), change);
-        // Lines of a file that look like the ones left out are part of the change.
-        assert_ne!(
-            change_id(&diff("1..2", "-1,2 +1,3 @@", "index 1..2")),
-            change_id(&diff("1..2", "-1,2 +1,3 @@", "index 1..3"))
-        );
-        // Nothing else tells two contents of a binary file apart.
-        let binary = |index: &str| {
-            format!(
-                "diff --git a/b b/b\nindex {index} 100644\nBinary files a/b and b/b differ\n{}",
-                diff("1..2", "-1 +1 @@", "new")
-            )
-        };
-        assert_ne!(change_id(&binary("1..2")), change_id(&binary("1..3")));
     }
 }

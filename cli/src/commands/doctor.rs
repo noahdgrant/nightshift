@@ -620,9 +620,15 @@ fn instructions_reach(root: &Path) -> Check {
         if !harness::of(kind).instructions_read(root, &file) {
             return fail(
                 NAME,
-                format!("a {} session does not read {shown}, so it follows none of the repository's rules; run `ns init`, which adds the line that leads to it, then commit that", kind.name()),
+                format!("a {} session does not read {shown}, so it follows none of the repository's rules; run `ns init`, which adds the line that leads to it or names the line to add by hand, then commit that", kind.name()),
             );
         }
+    }
+    // `ns init` writes and saves nothing then, so nothing below would say that it did not.
+    match instructions::links_away(root, &file).and_then(|away| Ok(away && conventions::unanswered(root)?)) {
+        Ok(false) => {}
+        Ok(true) => return fail(NAME, format!("{shown} is a link to a file outside the repository, so `ns init` wrote no convention; repair the link and run `ns init` again")),
+        Err(e) => return fail(NAME, format!("{e:#}")),
     }
     match conventions::unwritten(root, &text) {
         Ok(missing) if missing.is_empty() => pass(NAME, shown.to_string()),
@@ -656,7 +662,7 @@ fn standards(root: &Path) -> Check {
     if root.join(OLD).symlink_metadata().is_ok() {
         return fail(
             "standards",
-            format!("ns no longer keeps {OLD}; run `ns init` for a first {PATH}, move what you want to keep there, point AGENTS.md to it instead of {OLD}, then delete {OLD}"),
+            format!("ns no longer keeps {OLD}; run `ns init` for a first {PATH}, move what you want to keep there, point AGENTS.md to it instead of {OLD}, then delete {OLD} and give {PATH} an owner in `CODEOWNERS`"),
         );
     }
     if root.join(PATH).is_file() {

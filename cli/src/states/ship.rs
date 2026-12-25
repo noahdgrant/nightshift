@@ -18,7 +18,7 @@ use crate::forge::{
     ChangeRequest, ChangeRequestName, ChangeState, Checks, Merge, Rerun, DISCLOSURE,
 };
 use crate::labels;
-use crate::runlog::{self, Decision, RunLog};
+use crate::runlog::{self, Decision, RiskLabel, RunLog};
 use crate::state::{Outcome, State};
 use crate::ui;
 use crate::vcs::{Conflict, OnConflict, Rebase, Vcs};
@@ -47,7 +47,7 @@ pub struct Options {
     /// Run the repository's checks on a branch rebased onto the base branch before it is pushed.
     /// Without it the change request's checks are the only ones the rebased branch gets.
     pub recheck_locally: bool,
-    /// Whether the risk classifier's answer holds a change, or is only recorded.
+    /// Whether the risk classifier's answer holds a change or is only recorded, or it is not asked.
     pub risk: risk::Mode,
 }
 
@@ -154,7 +154,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         }
         let ChangeRequest { number, url, .. } = publish(ctx, &dir, &branch, &id, &commit)?;
         if ctx.ship.merge && human.is_none() {
-            risk_undescribe(ctx, &dir, &branch)?;
+            risk_undescribe(ctx, &root, &dir, &branch)?;
         }
         match checks_wait(ctx, &dir, number, &id)? {
             Waited::Passed => {}
@@ -181,19 +181,24 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         }
         let approval = approval_for(ctx, &root, &human);
         if let (Some(why), None) = (&human, &approval) {
-            // Before the label is added, for it says whether the label was there.
+            let mut label_is_new = false;
             if let Some(reason) = &risk {
-                risk_describe(ctx, &dir, &branch, reason)?;
+                risk_describe(ctx, &dir, &branch, &commit, reason)?;
+                label_is_new = !labeled(ctx, &dir, number)?;
             }
             ctx.forge
                 .change_request_label_add(&dir, number, labels::NEEDS_HUMAN_MERGE)?;
+            let log = RunLog::open(ctx.vcs.as_ref(), &root)?;
+            if label_is_new {
+                log.risk_label_append(&id, number, RiskLabel::Added)?;
+            }
             let event = json!({
                 "unit": id,
                 "state": "ship",
                 "not_merged": why,
             });
             println!("{}", runlog::event_printed(&event));
-            RunLog::open(ctx.vcs.as_ref(), &root)?.append(&event)?;
+            log.append(&event)?;
             holds_note(ctx, &root, &dir, &commit, Some(why))?;
             return Ok(unmerged(url));
         }
@@ -271,18 +276,17 @@ fn approved_merge_note(
 
 /// Says in the description of the unit's change request that the risk classifier held it, and why. The
 /// description is read again first, for `publish` may just have written it.
-fn risk_describe(ctx: &Context, dir: &Path, branch: &str, reason: &str) -> Result<()> {
+fn risk_describe(
+    ctx: &Context,
+    dir: &Path,
+    branch: &str,
+    commit: &str,
+    reason: &str,
+) -> Result<()> {
     let Some(cr) = ctx.forge.change_request_get(dir, branch)? else {
         return Ok(());
     };
-    let label = if risk::section_label(&cr.body) == Some(risk::Label::Own)
-        || !labeled(ctx, dir, cr.number)?
-    {
-        risk::Label::Own
-    } else {
-        risk::Label::Other
-    };
-    let shown = risk::section(ctx.unit, reason, label);
+    let shown = risk::section(ctx.unit, commit, reason);
     let (start, end) = (risk::SECTION_START, risk::SECTION_END);
     let body = section_splice(&cr.body, start, end, Some(&shown));
     if body != cr.body {
@@ -291,9 +295,12 @@ fn risk_describe(ctx: &Context, dir: &Path, branch: &str, reason: &str) -> Resul
     Ok(())
 }
 
-/// Takes off what [`risk_describe`] put on the unit's change request, now that nothing holds the
-/// change: the section, and the label when it came with the hold.
-fn risk_undescribe(ctx: &Context, dir: &Path, branch: &str) -> Result<()> {
+/// Takes off what the classifier's hold put on the unit's change request, now that nothing holds the
+/// change: the section, and the label when the run log says it came with the hold.
+fn risk_undescribe(ctx: &Context, root: &Path, dir: &Path, branch: &str) -> Result<()> {
+    if !risk_held_before(ctx, root)? {
+        return Ok(());
+    }
     let Some(cr) = ctx
         .forge
         .change_request_get(dir, branch)?
@@ -301,17 +308,27 @@ fn risk_undescribe(ctx: &Context, dir: &Path, branch: &str) -> Result<()> {
     else {
         return Ok(());
     };
-    let Some(label) = risk::section_label(&cr.body) else {
-        return Ok(());
-    };
-    // The section goes last: it is what says that the label is to go.
-    if label == risk::Label::Own && labeled(ctx, dir, cr.number)? {
-        ctx.forge
-            .change_request_label_remove(dir, cr.number, labels::NEEDS_HUMAN_MERGE)?;
+    let log = RunLog::open(ctx.vcs.as_ref(), root)?;
+    let id = ctx.unit.to_string();
+    if log.risk_label_last(&id, cr.number)? == Some(RiskLabel::Added) {
+        if labeled(ctx, dir, cr.number)? {
+            ctx.forge
+                .change_request_label_remove(dir, cr.number, labels::NEEDS_HUMAN_MERGE)?;
+        }
+        log.risk_label_append(&id, cr.number, RiskLabel::Removed)?;
     }
     let (start, end) = (risk::SECTION_START, risk::SECTION_END);
     let body = section_splice(&cr.body, start, end, None);
-    ctx.forge.change_request_body_set(dir, cr.number, &body)
+    if body != cr.body {
+        ctx.forge.change_request_body_set(dir, cr.number, &body)?;
+    }
+    Ok(())
+}
+
+/// Whether the run log says that the risk classifier held a change of the unit.
+fn risk_held_before(ctx: &Context, root: &Path) -> Result<bool> {
+    let log = RunLog::open(ctx.vcs.as_ref(), root)?;
+    Ok(risk::held_before(&log.events()?, &ctx.unit.to_string()))
 }
 
 /// Whether change request `number` has the label of one that waits for a person.
@@ -725,7 +742,8 @@ fn section_splice(body: &str, start_line: &str, end_line: &str, shown: Option<&s
 /// change touches the UI, the section that shows its screenshots.
 fn body_write(build: &str, shown: Option<&str>) -> String {
     let shown = shown.map(|s| format!("\n\n{s}")).unwrap_or_default();
-    format!("{DISCLOSURE}\n\n{}{shown}", build.trim_end())
+    // A session wrote the summary, and named the files the screenshots' section shows.
+    risk::markers_off(&format!("{DISCLOSURE}\n\n{}{shown}", build.trim_end()))
 }
 
 /// Publishes the screenshots the last verification took, and returns the section of the change
@@ -839,7 +857,7 @@ fn publish(
             // the description shows are of pages as an earlier build left them. A merged one's
             // are not published again: that would drop the commit its description shows.
             if open {
-                let shown = screenshots_publish(ctx, dir, id)?;
+                let shown = screenshots_publish(ctx, dir, id)?.map(|s| risk::markers_off(&s));
                 let body = body_splice(&existing.body, shown.as_deref());
                 if body != existing.body {
                     ctx.forge

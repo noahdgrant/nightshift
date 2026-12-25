@@ -18,14 +18,27 @@ const HOPS: u32 = 4;
 
 /// Whether a session started at `root` reads `file`, a file at the top of the repository.
 pub(super) fn read(root: &Path, file: &Path) -> bool {
-    let present = |name: &&str| root.join(name).symlink_metadata().is_ok();
-    let shared: Vec<&str> = SHARED.iter().map(|(name, _)| *name).collect();
-    let mut files: Vec<&str> = shared.into_iter().filter(present).collect();
-    // A person's own file leads only them to it, so it counts only when it is all there is.
+    let present = |path: &PathBuf| path.symlink_metadata().is_ok();
+    let shared = |dir: &Path| SHARED.map(|(name, _)| dir.join(name));
+    let mut files: Vec<PathBuf> = shared(root).into_iter().filter(present).collect();
+    // A person's own file, or one above the repository, leads only them to it, so it counts only when
+    // it is all there is.
     if files.is_empty() {
-        files.extend([OWN].iter().filter(|name| present(name)));
+        // The one a person has for every project keeps no session from `AGENTS.md`.
+        let config = super::config_dir(
+            std::env::var_os("CLAUDE_CONFIG_DIR"),
+            std::env::var_os("HOME"),
+        );
+        let everywhere = config.map(|dir| dir.join("CLAUDE.md"));
+        let above = root.ancestors().skip(1).flat_map(shared);
+        files = root
+            .ancestors()
+            .map(|dir| dir.join(OWN))
+            .chain(above)
+            .filter(|path| present(path) && Some(path) != everywhere.as_ref())
+            .collect();
     }
-    files.is_empty() || files.iter().any(|name| leads(&root.join(name), file, HOPS))
+    files.is_empty() || files.iter().any(|path| leads(path, file, HOPS))
 }
 
 /// Makes a session started at `root` read `file`, by an import at the end of the `CLAUDE.md` the
@@ -226,6 +239,18 @@ mod tests {
         let text = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
         assert_eq!(text("CLAUDE.md"), "@AGENTS.md\n");
         assert_eq!(text("CLAUDE.local.md"), "mine\n");
+    }
+
+    #[test]
+    fn a_file_above_the_repository_keeps_a_session_from_agents_md() {
+        for above in ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"] {
+            let dir = repository(&[(above, "mine\n"), ("repo/AGENTS.md", "rules\n")]);
+            let root = dir.path().join("repo");
+            assert!(!agents_read(&root), "{above}");
+            link(&root, &root.join("AGENTS.md")).unwrap();
+            let shared = std::fs::read_to_string(root.join("CLAUDE.md")).unwrap();
+            assert_eq!(shared, "@AGENTS.md\n");
+        }
     }
 
     #[test]

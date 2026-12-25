@@ -1,8 +1,9 @@
 #!/bin/bash
 # Fails when a commit HEAD reaches holds a secret, in a file or in its message. With
-# --revision <rev> it reads the commits that one reaches, and with --staged the staged change. It never prints the secret or sends it anywhere. A finding that is not a secret, or
-# one already revoked, is accepted in .betterleaksignore with its reason,
-# and nowhere else: a comment that tells the scanner to skip its line is not obeyed.
+# --revision <rev> it reads the commits that one reaches, and with --staged the staged change.
+# It never prints the secret or sends it anywhere. A finding that is not a secret, or one
+# already revoked, is accepted in .betterleaksignore with its reason, and nowhere else: a
+# comment that tells the scanner to skip its line is not obeyed.
 # --if-installed is for the hooks: with no scanner it says so and passes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -24,7 +25,9 @@ if ! scanner=$(scripts/scanner.sh path betterleaks); then
   exit 0
 fi
 
-flags=(--redact --no-banner --no-color --log-level=warn --ignore-file=.betterleaksignore --no-allow-signatures)
+# The scanner exits 1 for its own errors, so a finding gets a code of its own.
+found=3
+flags=(--exit-code="$found" --redact --no-banner --no-color --log-level=warn --ignore-file=.betterleaksignore --no-allow-signatures)
 rc=0
 if [ "$staged" = yes ]; then
   # A pipe and not the scanner's own reading of git: it cannot read the index. The options
@@ -36,7 +39,9 @@ else
   # Merges too: a secret can enter while a conflict is resolved.
   "$scanner" git . --revision="$revision" --include=merges,commit-messages "${flags[@]}" || rc=$?
 fi
-if [ "$rc" = 1 ]; then
+if [ "$rc" = "$found" ]; then
   echo "scan-secrets.sh: found what looks like a secret. Remove it, and if it was ever pushed, revoke it first. When it is not a secret, accept it in .betterleaksignore, which says how." >&2
+elif [ "$rc" != 0 ]; then
+  echo "scan-secrets.sh: the scanner failed, so nothing is known about secrets here." >&2
 fi
 exit "$rc"

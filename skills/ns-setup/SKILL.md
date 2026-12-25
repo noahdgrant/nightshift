@@ -45,7 +45,7 @@ Then fill in the files from what you found and were told, never from a guess:
 - `AGENTS.md`: only what a session would get wrong without it.
 - `docs/agents/stack.md`: languages, frameworks and tools, and where the main parts are.
 - `docs/agents/how-to-run.md`: from a fresh clone, what to install, how to start it and tell that it is ready, one real use and what it shows, how to run one test, how to stop it, and what never to touch. Name each file it needs that git does not hold, such as `.env`, and how to make one with safe values.
-- `REVIEW.md`: what failure means in this product.
+- `REVIEW.md`: what the product is, where its risks are, what is costly to fix, and what failure means here, each in place of the comment that asks for it.
 - `docs/CODING_STANDARDS.md`: change it only where the project does otherwise.
 - `.github/CODEOWNERS`, when the repository is on GitHub. With `--factory`, `ns init` writes a first one: correct that. Otherwise, when there is none, give an owner to everything that decides whether a change passes or that a session acts on: the checks and each script and workflow they use, the settings of `ns` and the harness, the rules and pages in this list, the file itself, and any file that accepts a scanner's findings.
 - `docs/agents/deploy.md`, when the project deploys or publishes. A `(not proven)` below a command stays until a log or a person shows that it was run.

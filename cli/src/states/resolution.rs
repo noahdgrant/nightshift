@@ -157,7 +157,8 @@ pub(crate) fn conflict_pending(dir: &Path, id: &str) -> bool {
 
 /// Decides the lap after a build that finished, now on the commit `base` finds, and keeps it: one of a
 /// conflict after a build that resolved one, one of a fix after a failed review, and none otherwise.
-/// Returns it.
+/// It is a full one when `base` finds none, as with no network: the build is done, and `verify` asks
+/// again. Returns it.
 pub(crate) fn lap_decide(
     vcs: &dyn Vcs,
     dir: &Path,
@@ -166,7 +167,12 @@ pub(crate) fn lap_decide(
 ) -> Result<Option<Lap>> {
     artifact::remove(dir, id, LAP)?;
     let lap = match artifact::read(dir, id, CONFLICT) {
-        Ok(kept) => Some(decide(vcs, dir, id, &base()?, &kept)),
+        Ok(kept) => Some(match base() {
+            Ok(base) => decide(vcs, dir, id, &base, &kept),
+            Err(e) => Lap::Full {
+                why: no_base_why(&e),
+            },
+        }),
         Err(_) => fix_decide(vcs, dir, id, base)?,
     };
     if let Some(lap) = &lap {
@@ -227,6 +233,10 @@ fn round_passed(dir: &Path, id: &str, kind: &str) -> Option<usize> {
     (rounds.nth(n).as_deref().and_then(verdict::parse) == Some(Verdict::Pass)).then_some(n)
 }
 
+fn no_base_why(e: &anyhow::Error) -> String {
+    format!("ns could not find the base of the change after the build: {e:#}")
+}
+
 /// The lap after a build that fixed what the last review found in a change whose last verification
 /// passed; `None` after any other build.
 fn fix_decide(
@@ -241,7 +251,12 @@ fn fix_decide(
     let Some(verified) = round_passed(dir, id, "verify") else {
         return Ok(None);
     };
-    Ok(Some(fix_compare(vcs, dir, id, &base()?, verified)))
+    Ok(Some(match base() {
+        Ok(base) => fix_compare(vcs, dir, id, &base, verified),
+        Err(e) => Lap::FixFull {
+            why: no_base_why(&e),
+        },
+    }))
 }
 
 /// The lap after a review fix, from what the branch, now on `base`, changed since the verification
@@ -569,6 +584,25 @@ mod tests {
             lap,
             full("ns could not read where the change was before the rebase: no `head`")
         );
+    }
+
+    #[test]
+    fn a_base_that_cannot_be_found_gets_a_full_lap_and_not_another_build() {
+        let vcs = crate::vcs::get();
+        let why = "ns could not find the base of the change after the build: no network";
+        let decided =
+            |dir: &Path| lap_decide(vcs.as_ref(), dir, "5", || anyhow::bail!("no network"));
+        let tmp = kept(r#"{"base":"a","head":"b","files":["x"]}"#, true);
+        assert_eq!(decided(tmp.path()).unwrap(), full(why));
+        assert_eq!(lap_read(vcs.as_ref(), tmp.path(), "5", "c"), full(why));
+
+        let tmp = tempfile::tempdir().unwrap();
+        for (kind, said) in [("verify", "VERDICT: PASS\n"), ("review", "VERDICT: FAIL\n")] {
+            Rounds::new(tmp.path(), "5", kind).keep(said).unwrap();
+        }
+        let fix = Some(Lap::FixFull { why: why.into() });
+        assert_eq!(decided(tmp.path()).unwrap(), fix);
+        assert_eq!(lap_read(vcs.as_ref(), tmp.path(), "5", "c"), fix);
     }
 
     #[test]

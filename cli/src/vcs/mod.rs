@@ -212,8 +212,9 @@ pub trait Vcs {
     fn workspace_head_restore(&self, path: &Path) -> Result<()>;
 
     /// Moves the workspace's branch from the commit `from` to `to`, with the files the two differ
-    /// in. Every other file stays as it is, also one git does not track. An error that says why, with
-    /// nothing changed, when the branch is not at `from` or work that is not committed is in the way.
+    /// in. Every other file stays as it is, also one git does not track, but a file git ignores that is
+    /// where `to` has one is overwritten. An error that says why, with nothing changed, when the
+    /// branch is not at `from` or work that is not committed is in the way.
     fn workspace_head_move(&self, path: &Path, from: &str, to: &str) -> Result<()>;
 
     /// Records the base the workspace's branch is judged against: the commit count

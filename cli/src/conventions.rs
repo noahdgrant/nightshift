@@ -369,6 +369,17 @@ pub fn chosen(root: &Path, layer: Layer) -> Result<Vec<Convention>> {
     Ok(chosen)
 }
 
+/// Whether the settings at `root` hold no answer on any convention.
+pub fn unanswered(root: &Path) -> Result<bool> {
+    let document = manifest::document_read(root)?;
+    for convention in Convention::ALL {
+        if saved(&document, convention)?.is_some() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The conventions the settings at `root` say are chosen that `text`, the repository's
 /// instructions, has no line for: the key of each and how its line starts.
 pub fn unwritten(root: &Path, text: &str) -> Result<Vec<(&'static str, &'static str)>> {

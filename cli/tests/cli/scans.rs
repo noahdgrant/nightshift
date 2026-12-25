@@ -124,7 +124,7 @@ fn a_scan_asked_for_by_name_fails_with_no_scanner() {
 #[test]
 fn a_staged_secret_stops_the_commit() {
     let scratch = Scratch::new();
-    scratch.scanner_install("betterleaks", "if grep -q '^+a-secret'; then exit 1; fi\n");
+    scratch.scanner_install("betterleaks", "if grep -q '^+a-secret'; then exit 3; fi\n");
     let out = scratch.commit("notes.md", "a-secret\n");
     let said = stderr(&out);
     assert!(!out.status.success(), "{said}");
@@ -167,11 +167,69 @@ fn a_push_scans_the_commit_it_pushes_and_not_head() {
 }
 
 #[test]
+fn a_push_scans_the_dependencies_of_the_commit_it_pushes_and_not_of_the_checkout() {
+    let scratch = Scratch::new();
+    scratch.ok("git", &["init", "-q", "--bare", "../remote"]);
+    scratch.ok("git", &["update-ref", "refs/remotes/origin/main", "main"]);
+    scratch.ok("git", &["switch", "-q", "-c", "other"]);
+    let out = scratch.commit("cli/Cargo.lock", "vulnerable\n");
+    assert!(out.status.success(), "{}", stderr(&out));
+    scratch.ok("git", &["switch", "-q", "main"]);
+    scratch.scanner_install(
+        "osv-scanner",
+        "for file; do :; done; if grep -q vulnerable \"$file\"; then exit 1; fi\n",
+    );
+    let out = scratch.run("git", &["push", "-q", "../remote", "other"]);
+    let said = stderr(&out);
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("known vulnerability"), "{said}");
+    scratch.ok("git", &["push", "-q", "../remote", "main"]);
+}
+
+#[test]
+fn a_push_of_a_commit_with_no_lockfile_scans_no_dependency() {
+    let scratch = Scratch::new();
+    scratch.ok("git", &["init", "-q", "--bare", "../remote"]);
+    scratch.ok("git", &["update-ref", "refs/remotes/origin/main", "main"]);
+    scratch.scanner_install("osv-scanner", "for file; do :; done; [ -e \"$file\" ]\n");
+    let tree = scratch.ok("git", &["rev-parse", "HEAD:scripts"]);
+    let alone = scratch.ok("git", &["commit-tree", "-m", "alone", tree.trim()]);
+    let to = format!("{}:refs/heads/alone", alone.trim());
+    let out = scratch.run("git", &["push", "-q", "../remote", &to]);
+    let said = stderr(&out);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("has no cli/Cargo.lock"), "{said}");
+}
+
+#[test]
+fn a_lockfile_git_cannot_read_is_not_a_missing_one() {
+    for unread in ["HEAD:cli/Cargo.lock", "HEAD:cli"] {
+        let scratch = Scratch::new();
+        scratch.scanner_install("osv-scanner", "exit 0\n");
+        let out = scratch.commit("cli/Cargo.lock", "another\n");
+        assert!(out.status.success(), "{}", stderr(&out));
+        let id = scratch.ok("git", &["rev-parse", unread]);
+        let (start, rest) = id.trim().split_at(2);
+        let object = format!(".git/objects/{start}/{rest}");
+        std::fs::remove_file(scratch.repo().join(object)).unwrap();
+        let args = ["--if-installed", "--revision", "HEAD"];
+        let out = scratch.run("scripts/scan-dependencies.sh", &args);
+        let said = stderr(&out);
+        assert!(!out.status.success(), "{said}");
+        assert!(!said.contains("has no cli/Cargo.lock"), "{said}");
+    }
+}
+
+#[test]
 fn a_scanner_that_breaks_stops_the_commit() {
     let scratch = Scratch::new();
-    scratch.scanner_install("betterleaks", "cat >/dev/null\nexit 2\n");
+    // Which it says with the 1 that it would also give for a finding, were it not told another.
+    scratch.scanner_install("betterleaks", "cat >/dev/null\nexit 1\n");
     let out = scratch.commit("notes.md", "two\n");
-    assert!(!out.status.success(), "{}", stderr(&out));
+    let said = stderr(&out);
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("the scanner failed"), "{said}");
+    assert!(!said.contains("looks like a secret"), "{said}");
 }
 
 #[test]

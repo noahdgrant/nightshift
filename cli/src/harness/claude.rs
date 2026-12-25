@@ -100,7 +100,8 @@ const EFFORT_ENV: &str = "CLAUDE_CODE_EFFORT_LEVEL";
 /// The models documented not to take every effort, with those each takes. Every other name passes,
 /// so a model this list does not know is never refused, and `claude` decides what it runs at. From
 /// Claude Code's pages on models (`model-config`) and variables (`env-vars`) and the API's page on
-/// effort. Opus 4 and 4.1 take none, but `claude` runs their names on a later Opus.
+/// effort. Opus 4 and 4.1 take none, but `claude` runs their names on a later Opus on
+/// the Anthropic API.
 const EFFORTS_LIMITED: [(&str, &[&str]); 5] = [
     ("claude-opus-4-6", &["low", "medium", "high", "max"]),
     ("claude-sonnet-4-6", &["low", "medium", "high", "max"]),
