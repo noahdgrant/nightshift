@@ -8,7 +8,7 @@ Nightshift is a set of skills and a command-line tool, `ns`, that takes a unit o
 
 ## Where the risks are
 
-The risk is in what `ns` does by itself with a person's rights. It merges into the main branch, pushes branches, edits issues, starts agents that run commands, and deletes workspaces and branches. So the parts that matter most are the ones that decide whether a change may merge or waits for a person, those that choose what a session is told and what it may do, those that delete or overwrite something, those that handle a login, and those that write to GitHub. The workflows and scripts that build a release matter as much, for everyone installs what they make.
+The risk is in what `ns` does by itself with a person's rights. It merges into the main branch, pushes branches, edits issues, starts agents that run commands, and deletes workspaces and branches. So the parts that matter most are the ones that decide whether a change may merge or waits for a person, those that choose what a session is told and what it may do, those that delete or overwrite something, those that handle a login, and those that write to GitHub. A change that gives one of these parts a new caller, or makes it run at another time, matters as much as a change to the part itself. The workflows and scripts that build a release matter as much, for everyone installs what they make.
 
 ## What is costly to fix
 
