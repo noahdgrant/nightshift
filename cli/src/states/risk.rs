@@ -2,7 +2,7 @@
 //! read-only session that did not build it reads the repository's review page and the diff, and says
 //! whether a person must look. It can add a hold and never remove one. `[merge] risk` says what its
 //! answer does. While it is only recorded, nothing the session does or fails to do changes what the
-//! unit does.
+//! unit does, except that a harness no session can run on stops the run, as in any state.
 
 use std::path::Path;
 use std::time::Duration;
@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::{review_page, session_run, Context};
-use crate::harness::{unclaimed_of, usage_limit_of, Needs, Sessions, Task};
+use crate::harness::{unclaimed_of, unfit_of, usage_limit_of, Needs, Sessions, Task};
 use crate::manifest::{self, Place};
 use crate::os;
 use crate::runlog::RunLog;
@@ -97,9 +97,9 @@ enum Recorded {
 /// merge and that no path holds. An answer the run log has for the same change is used again,
 /// also after a rebase that left the change as it was.
 ///
-/// While it only records, the one error is a stop asked of the run. When it holds, a session that
-/// gives no answer is a hold, but a usage limit, or an offer no one claimed, stops the run as in any
-/// state.
+/// While it only records, the only errors are a stop asked of the run and an unfit harness. When it
+/// holds, a session that gives no answer is a hold, but either of these, a usage limit or an offer no
+/// one claimed stops the run as in any state.
 pub fn hold_find(
     ctx: &mut Context,
     root: &Path,
@@ -114,7 +114,11 @@ pub fn hold_find(
         (Ok(Some(Risk::Hold(reason))), Mode::Hold) => Ok(Some(reason)),
         (Ok(_), _) => Ok(None),
         (Err(e), Mode::Hold) => Err(e),
-        (Err(e), Mode::Off | Mode::Record) if os::stop_requested().is_some() => Err(e),
+        (Err(e), Mode::Off | Mode::Record)
+            if os::stop_requested().is_some() || unfit_of(&e).is_some() =>
+        {
+            Err(e)
+        }
         (Err(e), Mode::Off | Mode::Record) => {
             eprintln!("ns: the risk of the change is not recorded: {e:#}");
             Ok(None)
@@ -151,7 +155,8 @@ fn judge(
     let mut entry = json!({ "unit": id, "change": change });
     let risk = match (asked, ctx.ship.risk) {
         (Ok(risk), _) => Some(risk),
-        (Err(e), _) if os::stop_requested().is_some() => return Err(e),
+        // Neither is an answer on the change, so nothing is recorded and it is asked about again.
+        (Err(e), _) if os::stop_requested().is_some() || unfit_of(&e).is_some() => return Err(e),
         (Err(e), Mode::Hold) if usage_limit_of(&e).is_some() || unclaimed_of(&e).is_some() => {
             return Err(e)
         }

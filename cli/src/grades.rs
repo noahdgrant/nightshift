@@ -1360,6 +1360,9 @@ mod tests {
         fn containment_get(&self) -> String {
             unreachable!()
         }
+        fn session_probe(&self, _: &std::path::Path) -> anyhow::Result<crate::harness::Start> {
+            unreachable!()
+        }
         fn version_get(&self) -> anyhow::Result<String> {
             unreachable!()
         }

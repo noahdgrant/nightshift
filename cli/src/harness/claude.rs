@@ -1,8 +1,10 @@
 use std::cell::RefCell;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::SystemTime;
 use std::time::{Duration, Instant};
 
@@ -10,8 +12,8 @@ use anyhow::{bail, Context, Result};
 use chrono::{Local, TimeZone};
 
 use super::{
-    Decision, Found, Harness, Hook, HookEvent, KeptModel, Link, Message, Reply, ShellCommand, Task,
-    TimedOut, Usage, UsageLimit, SESSION_ENV,
+    Decision, Found, Harness, Hook, HookEvent, KeptModel, Link, Message, Reply, ShellCommand,
+    Start, Task, TimedOut, Unfit, Usage, UsageLimit, SESSION_ENV,
 };
 use crate::containment::{self, Guarded};
 use crate::os::{Os, Streamed};
@@ -119,6 +121,81 @@ fn efforts_of(model: &str) -> &'static [&'static str] {
         .iter()
         .find(|(name, _)| named(name))
         .map_or(&EFFORTS, |(_, takes)| takes)
+}
+
+/// The tools of a session in the bare mode of `claude`, as its documentation lists them. Such a
+/// session gets no hooks, no skills and no `CLAUDE.md`, and does not use the subscription's login.
+/// No event names the mode, and `claude` has no flag that asks for the full one, though it says
+/// bare mode will become the default of `-p`.
+const BARE_TOOLS: [&str; 3] = ["Bash", "Edit", "Read"];
+
+/// What a probe sends: a command `claude` answers itself, so that it asks no model even when it is
+/// not ended in time.
+const PROBE_PROMPT: &str = "/context";
+
+/// How long a probe waits for the opening of the session.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How a session that opened with `opening` started. Only both signs of bare mode, no more tools
+/// than it has and no auto memory, are taken for it: an `agent` setting or deny rules can leave a
+/// full session as few tools, and a setting can turn its memory off. A later `claude` may say its
+/// tools in another way, which is unclear too.
+fn start_of(opening: &transcript::Opening) -> Start {
+    let tools =
+        match opening.tools.as_deref() {
+            None | Some([]) => return Start::Unclear(
+                "claude does not list the tools of the session, so ns cannot tell whether it is \
+                 in bare mode, without the repository's instructions, hooks and skills; look for \
+                 an ns that knows this version of claude"
+                    .to_string(),
+            ),
+            Some(tools) => tools,
+        };
+    let few = tools.iter().all(|t| BARE_TOOLS.contains(&t.as_str()));
+    match (few, opening.remembers) {
+        (true, false) => Start::Reduced(format!(
+            "claude started a headless session in what looks like bare mode, without the \
+             repository's instructions, hooks and skills and without the subscription's login: its \
+             only tools are {} and it has no auto memory. Unset CLAUDE_CODE_SIMPLE if your \
+             environment or a settings file sets it. If an `agent` setting or deny rules leave \
+             your sessions only these tools, allow more or turn auto memory on. Otherwise this \
+             version of claude does so by default: install an older one with `claude install \
+             <version>`, and set DISABLE_AUTOUPDATER to \"1\" in the `env` key of your \
+             settings.json so that it is not updated again",
+            tools.join(", ")
+        )),
+        (true, true) => Start::Unclear(format!(
+            "claude gave the session only the tools {}, as in bare mode, but also auto memory, \
+             which bare mode has not, so ns takes it to be a full one; an `agent` setting or deny \
+             rules may leave it so few",
+            tools.join(", ")
+        )),
+        (false, false) => Start::Unclear(
+            "claude gave the session no auto memory, as in bare mode, but more tools than bare \
+             mode has, so ns takes it to be a full one; a setting may turn auto memory off"
+                .to_string(),
+        ),
+        (false, true) => Start::Full,
+    }
+}
+
+/// Prints a warning, once in this process: what gives one session cause for it gives every other.
+fn warn_once(why: String) {
+    static SAID: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if !said.contains(&why) {
+        eprintln!("ns: {why}");
+        said.insert(why);
+    }
+}
+
+/// The permission mode `ns` asks for.
+fn mode_of(write: bool) -> &'static str {
+    if write {
+        WRITE_MODE
+    } else {
+        READ_MODE
+    }
 }
 
 /// The file in its configuration directory where `claude` keeps its own login.
@@ -267,22 +344,89 @@ impl Claude {
         deny
     }
 
-    /// Runs session number `n` of the task, telling `task.events` when it starts, while it runs
-    /// and when it ends, however it ends.
-    fn session_run(&self, task: &Task, n: usize) -> Result<Reply> {
+    /// The command of a headless session, which reads its prompt from stdin.
+    fn headless(&self, write: bool, settings: &serde_json::Value) -> Result<Command> {
         let mut cmd = self.command()?;
-        cmd.envs(&task.env);
         // The stream carries the tool calls and results; `--verbose` is what `claude` requires of
         // `stream-json` in a headless session.
         cmd.args(["-p", "--output-format", "stream-json", "--verbose"])
-            .arg("--permission-mode");
-        let mode = if task.write { WRITE_MODE } else { READ_MODE };
-        cmd.arg(mode);
-        if task.write {
+            .args(["--permission-mode", mode_of(write)]);
+        if write {
             cmd.args(["--permission-prompts", "none"]);
         }
+        cmd.arg("--settings")
+            .arg(settings.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        Ok(cmd)
+    }
+
+    /// The directory of the saved sessions, those of each project in it and their memories.
+    fn memory_dirs(&self) -> HashSet<PathBuf> {
+        let Some(projects) = self.projects.as_ref().filter(|dir| dir.is_dir()) else {
+            return HashSet::new();
+        };
+        let mut dirs = HashSet::from([projects.clone()]);
+        for project in std::fs::read_dir(projects).into_iter().flatten().flatten() {
+            let memory = project.path().join("memory");
+            if memory.is_dir() {
+                dirs.insert(memory);
+            }
+            dirs.insert(project.path());
+        }
+        dirs
+    }
+
+    /// Removes what `claude` leaves of a probe it had no time to clear: the directory it makes for
+    /// the project's memory and the file that lists the session as running. A directory in `there`,
+    /// the ones from before the probe, stays, and so does one that is not empty. What cannot be
+    /// removed is left, for it harms nothing.
+    fn probe_clear(&self, opening: &transcript::Opening, there: &HashSet<PathBuf>) {
+        if let (Some(projects), Some(memory)) = (&self.projects, &opening.memory) {
+            for dir in memory.ancestors().take_while(|d| d.starts_with(projects)) {
+                if there.contains(dir) || std::fs::remove_dir(dir).is_err() {
+                    break;
+                }
+            }
+        }
+        let (Some(config), Some(session)) = (&self.config, &opening.session) else {
+            return;
+        };
+        let running = std::fs::read_dir(config.join("sessions"));
+        let files: Vec<PathBuf> = running
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
+        let ours = files.iter().find(|file| {
+            file.extension().is_some_and(|e| e == "json")
+                && std::fs::read(file)
+                    .ok()
+                    .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+                    .is_some_and(|said| said["sessionId"] == session.as_str())
+        });
+        // The file is `<pid>.json`, and its key `<pid>.<hash>.key`.
+        let Some(pid) = ours.and_then(|file| file.file_stem()) else {
+            return;
+        };
+        let start = format!("{}.", pid.to_string_lossy());
+        for file in &files {
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            if name.starts_with(&start) {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+    }
+
+    /// Runs session number `n` of the task, telling `task.events` when it starts, while it runs
+    /// and when it ends, however it ends.
+    fn session_run(&self, task: &Task, n: usize) -> Result<Reply> {
+        let mode = mode_of(task.write);
         let settings = session_settings(task.write, &self.deny_get());
-        cmd.arg("--settings").arg(settings.to_string());
+        let mut cmd = self.headless(task.write, &settings)?;
+        cmd.envs(&task.env);
         if let Some(session) = &task.resume {
             cmd.arg("--resume").arg(session);
         }
@@ -295,16 +439,13 @@ impl Claude {
             // effort than the run log says.
             cmd.env_remove(EFFORT_ENV);
         }
-        cmd.current_dir(&task.dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
+        cmd.current_dir(&task.dir);
         let started = Instant::now();
         if let Some(ev) = &task.events {
             ev.session_start(n, task.runs_on());
         }
-        // Set when `claude` started the session in another mode, which ends it there.
-        let mut other_mode: Option<String> = None;
+        // Why `ns` ended the session as it opened, when it did.
+        let mut refused: Option<String> = None;
         let last_tool: RefCell<Option<String>> = RefCell::new(None);
         let tick = task
             .events
@@ -317,10 +458,25 @@ impl Claude {
             tick,
             &mut |event| match (event, &task.events) {
                 (Streamed::Line(line), _) => {
-                    // `claude` says the mode before it asks the model anything, so no tool has run.
-                    if let Some(other) = transcript::mode_find(line).filter(|m| m != mode) {
-                        other_mode = Some(other);
-                        return ControlFlow::Break(());
+                    // `claude` says this before it asks the model anything, so no tool has run.
+                    if let Some(opening) = transcript::opening_find(line) {
+                        match start_of(&opening) {
+                            Start::Reduced(why) => {
+                                refused = Some(format!("ns ended the session as it started: {why}"))
+                            }
+                            Start::Unclear(why) => warn_once(why),
+                            Start::Full => {}
+                        }
+                        if let Some(other) = opening.mode.filter(|m| m != mode) {
+                            refused.get_or_insert(format!(
+                                "claude started the session in its {other} mode and not in {mode} \
+                                 mode, so ns ended it before it did anything; use a model that has \
+                                 {mode} mode, and check that no setting turns it off"
+                            ));
+                        }
+                        if refused.is_some() {
+                            return ControlFlow::Break(());
+                        }
                     }
                     if let Some(tool) = transcript::tool_name(line) {
                         *last_tool.borrow_mut() = Some(tool);
@@ -356,12 +512,8 @@ impl Claude {
             }
             .into());
         }
-        if let Some(other) = other_mode {
-            bail!(
-                "claude started the session in its {other} mode and not in {mode} mode, so ns \
-                 ended it before it did anything; use a model that has {mode} mode, and check that \
-                 no setting turns it off"
-            );
+        if let Some(why) = refused {
+            return Err(Unfit { why }.into());
         }
         let raw = String::from_utf8_lossy(&done.stdout).into_owned();
         let session = transcript::session_find(&raw);
@@ -424,6 +576,41 @@ impl Harness for Claude {
              instead",
             self.deny_get().len()
         )
+    }
+
+    fn session_probe(&self, root: &Path) -> Result<Start> {
+        let mut settings = session_settings(false, &self.deny_get());
+        settings["disableAllHooks"] = serde_json::json!(true);
+        let mut cmd = self.headless(false, &settings)?;
+        cmd.arg("--no-session-persistence").current_dir(root);
+        let there = self.memory_dirs();
+        let mut opening = None;
+        self.os
+            .process_stream(
+                cmd,
+                PROBE_PROMPT.as_bytes(),
+                PROBE_TIMEOUT,
+                Duration::ZERO,
+                &mut |event| {
+                    if let Streamed::Line(line) = event {
+                        opening = opening.take().or_else(|| transcript::opening_find(line));
+                    }
+                    match opening {
+                        Some(_) => ControlFlow::Break(()),
+                        None => ControlFlow::Continue(()),
+                    }
+                },
+            )
+            .context("cannot run claude")?;
+        let Some(opening) = opening else {
+            return Ok(Start::Unclear(
+                "claude did not say how a headless session starts, so ns cannot tell whether it \
+                 is in bare mode; run `claude -p /context` to see why"
+                    .to_string(),
+            ));
+        };
+        self.probe_clear(&opening, &there);
+        Ok(start_of(&opening))
     }
 
     fn skills_dir(&self) -> &'static str {
@@ -753,6 +940,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::harness::halt_of;
     use crate::harness::Events;
 
     /// A stand-in for `claude` that prints its arguments, then the prompt it was sent.
@@ -937,11 +1125,7 @@ mod tests {
     #[test]
     fn a_session_that_starts_in_another_mode_is_ended_there_and_the_error_names_the_mode() {
         let tmp = tempfile::tempdir().unwrap();
-        // It would end by itself only when this file appears, which it never does.
-        let tail = format!(
-            "while [ ! -e '{}' ]; do sleep 0.05; done",
-            tmp.path().join("never").display()
-        );
+        let tail = endless(tmp.path());
         let init = MANUAL.lines().next().unwrap();
         for write in [true, false] {
             let mut late = task(tmp.path(), write);
@@ -949,7 +1133,179 @@ mod tests {
             let claude = streaming(tmp.path(), init, &tail);
             let err = claude.task_run(&late).unwrap_err();
             assert!(err.to_string().contains("in its default mode"), "{err}");
+            assert_eq!(halt_of(&err).unwrap().name, "harness_unfit");
         }
+    }
+
+    /// The opening of a session of claude 2.1.346 with and without `--bare`, cut to what is read
+    /// and to what differs. The bare one had no login, and still said this first.
+    const FULL: &str = r#"{"type":"system","subtype":"init","tools":["Task","Bash","Edit","Read","Skill","Write"],"permissionMode":"plan","apiKeySource":"none","claude_code_version":"2.1.346","memory_paths":{"auto":"/m/"}}"#;
+    const BARE: &str = r#"{"type":"system","subtype":"init","tools":["Bash","Edit","Read"],"permissionMode":"plan","apiKeySource":"none","claude_code_version":"2.1.346"}"#;
+    /// The opening without `--bare` where the `agent` setting names an agent with these tools.
+    const AGENT: &str = r#"{"type":"system","subtype":"init","tools":["Read","Edit","Bash"],"permissionMode":"plan","agents":["claude","narrow"],"claude_code_version":"2.1.346","memory_paths":{"auto":"/m/"}}"#;
+
+    /// A tail that ends by itself only when a file appears, which it never does.
+    fn endless(dir: &Path) -> String {
+        format!(
+            "while [ ! -e '{}' ]; do sleep 0.05; done",
+            dir.join("never").display()
+        )
+    }
+
+    #[test]
+    fn a_bare_session_is_ended_as_it_starts_and_the_error_says_what_to_do() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut late = task(tmp.path(), false);
+        late.timeout = Duration::from_secs(300);
+        let err = streaming(tmp.path(), BARE, &endless(tmp.path()))
+            .task_run(&late)
+            .unwrap_err();
+        let halt = halt_of(&err).unwrap();
+        assert_eq!(halt.name, "harness_unfit");
+        for part in [
+            "bare mode",
+            "Bash, Edit, Read",
+            "CLAUDE_CODE_SIMPLE",
+            "`agent` setting or deny rules",
+            "claude install",
+            "DISABLE_AUTOUPDATER",
+        ] {
+            assert!(halt.reason.contains(part), "no {part} in {}", halt.reason);
+        }
+    }
+
+    #[test]
+    fn a_session_in_full_or_whose_tools_are_missing_or_unknown_goes_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tools = r#"["Task","Bash","Edit","Read","Skill","Write"]"#;
+        let mut openings: Vec<String> = [tools, "null", "[]", r#"{"n":3}"#, r#"[{"name":"Bash"}]"#]
+            .map(|said| FULL.replace(tools, said))
+            .into();
+        // One sign of bare mode without the other.
+        openings.push(AGENT.to_string());
+        openings.push(FULL.replace("memory_paths", "forgets"));
+        for opening in openings {
+            let reply = streaming(tmp.path(), &format!("{opening}\n{STREAM}"), "")
+                .task_run(&task(tmp.path(), false))
+                .unwrap();
+            assert_eq!(reply.text, "All done.", "{opening}");
+        }
+    }
+
+    #[test]
+    fn a_probe_reads_how_a_session_starts_past_other_events_and_ends_it_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let probe = |opening: &str| {
+            let stream = format!(
+                "{}\n{opening}",
+                r#"{"type":"system","subtype":"hook_started"}"#
+            );
+            streaming(tmp.path(), &stream, &endless(tmp.path()))
+                .session_probe(tmp.path())
+                .unwrap()
+        };
+        assert_eq!(probe(FULL), Start::Full);
+        assert!(matches!(probe(BARE), Start::Reduced(_)));
+        for unclear in [
+            AGENT.to_string(),
+            FULL.replace("memory_paths", "forgets"),
+            FULL.replace("tools", "toolbox"),
+        ] {
+            let start = probe(&unclear);
+            assert!(matches!(start, Start::Unclear(_)), "{unclear}: {start:?}");
+        }
+    }
+
+    /// Probes with a `claude` that keeps its state in `config`, where it makes the memory of the
+    /// project `-r` and lists its session and another as running. `before` prepares `config`.
+    fn probe_in(config: &Path, before: impl FnOnce(&Path)) {
+        let memory = config.join("projects/-r/memory");
+        before(&memory);
+        let bin = tempfile::tempdir().unwrap();
+        let opening = FULL
+            .replace("/m/", &format!("{}/", memory.display()))
+            .replace(r#""subtype""#, r#""session_id":"ours","subtype""#);
+        let path = bin.path().join("claude");
+        crate::testutil::program_write(
+            &path,
+            format!(
+                "#!/bin/sh\ncat >/dev/null\ncd '{}'\nmkdir -p '{}' sessions\n\
+                 echo '{{\"sessionId\":\"ours\"}}' >sessions/12.json\n: >sessions/12.ab.key\n\
+                 echo '{{\"sessionId\":\"other\"}}' >sessions/123.json\n: >sessions/123.ab.key\n\
+                 echo '{opening}'\n{}\n",
+                config.display(),
+                memory.display(),
+                endless(bin.path()),
+            ),
+        );
+        let mut claude =
+            Claude::with_program(path, crate::os::get()).with_projects(config.join("projects"));
+        claude.config = Some(config.to_path_buf());
+        assert_eq!(claude.session_probe(bin.path()).unwrap(), Start::Full);
+        let mut left: Vec<_> = std::fs::read_dir(config.join("sessions"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["123.ab.key", "123.json"]);
+    }
+
+    #[test]
+    fn a_probe_leaves_none_of_what_it_made_where_claude_keeps_its_state() {
+        let config = tempfile::tempdir().unwrap();
+        probe_in(config.path(), |_| {});
+        assert!(!config.path().join("projects").exists());
+    }
+
+    #[test]
+    fn a_probe_leaves_a_directory_that_was_there_or_holds_a_file() {
+        let config = tempfile::tempdir().unwrap();
+        probe_in(config.path(), |memory| {
+            std::fs::create_dir_all(memory).unwrap();
+        });
+        assert!(config.path().join("projects/-r/memory").is_dir());
+
+        let config = tempfile::tempdir().unwrap();
+        probe_in(config.path(), |memory| {
+            std::fs::create_dir_all(memory.parent().unwrap()).unwrap();
+        });
+        assert!(config.path().join("projects/-r").is_dir());
+        assert!(!config.path().join("projects/-r/memory").exists());
+
+        // Another session saves its transcript there while the probe runs.
+        let config = tempfile::tempdir().unwrap();
+        let claude = Claude::new(crate::os::get()).with_projects(config.path().join("projects"));
+        let there = claude.memory_dirs();
+        let project = config.path().join("projects/-r");
+        std::fs::create_dir_all(project.join("memory")).unwrap();
+        std::fs::write(project.join("one.jsonl"), "").unwrap();
+        let line = FULL.replace("/m/", &project.join("memory/").to_string_lossy());
+        let opening = transcript::opening_find(line.as_bytes()).unwrap();
+        claude.probe_clear(&opening, &there);
+        assert!(project.join("one.jsonl").is_file());
+    }
+
+    #[test]
+    fn a_probe_starts_a_session_as_ns_does_without_hooks_and_with_a_prompt_no_model_answers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("claude");
+        let said = tmp.path().join("said");
+        crate::testutil::program_write(
+            &path,
+            format!("#!/bin/sh\n{{ echo \"$@\"; cat; }} >'{}'\n", said.display()),
+        );
+        let claude = Claude::with_program(path, crate::os::get());
+        let start = claude.session_probe(tmp.path()).unwrap();
+        assert!(matches!(start, Start::Unclear(_)));
+        let mut settings = session_settings(false, &claude.deny_get());
+        settings["disableAllHooks"] = true.into();
+        assert_eq!(
+            std::fs::read_to_string(said).unwrap(),
+            format!(
+                "-p --output-format stream-json --verbose --permission-mode plan \
+                 --settings {settings} --no-session-persistence\n/context"
+            )
+        );
     }
 
     #[test]

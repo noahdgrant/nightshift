@@ -58,7 +58,7 @@ pub fn day_pass(repo: &Repo) {
 }
 
 /// What the night wrote for a person to read in the morning.
-fn night_summary(repo: &Repo) -> String {
+pub fn night_summary(repo: &Repo) -> String {
     let file = std::fs::read_dir(repo.path.join(".git/ns"))
         .unwrap()
         .map(|e| e.unwrap().path())

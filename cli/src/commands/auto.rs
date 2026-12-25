@@ -155,7 +155,7 @@ pub fn run(args: Args) -> Result<()> {
     let approved = summary::approved_merges(&log.events().unwrap_or_default(), started);
     // Written even when the night went wrong, which is when a person most needs it.
     let stopped = stopped_find(
-        streak.usage_limit(),
+        streak.halt().map(|halt| halt.reason.as_str()),
         streak.reached(),
         streak.units().len(),
         runner_stop,
@@ -185,9 +185,13 @@ pub fn run(args: Args) -> Result<()> {
         },
     );
     let failed = ran?;
-    if let Some(reason) = streak.usage_limit() {
+    if let Some(halt) = streak.halt() {
+        let reason = &halt.reason;
+        println!("{}", json!({ "stopped": halt.name, "reason": reason }));
+        if !halt.clears {
+            bail!("stopped: {reason}");
+        }
         // Every unit is as it was, so this is a clean stop and not a failure.
-        println!("{}", json!({ "stopped": "usage_limit", "reason": reason }));
         eprintln!("ns: stopped: {reason}");
         return Ok(());
     }
@@ -232,18 +236,18 @@ fn runner_stop_text(stop: os::RunnerStop) -> &'static str {
     }
 }
 
-/// Why the night ended before the units ran out, if it did, for the summary. A usage limit comes
+/// Why the night ended before the units ran out, if it did, for the summary. A halt comes
 /// first, then too many units in a row going wrong, then a stop asked of the runner, then an error
 /// that cut the night short.
 fn stopped_find(
-    usage_limit: Option<&str>,
+    halt: Option<&str>,
     streak_reached: bool,
     streak_units: usize,
     runner_stop: Option<os::RunnerStop>,
     ran: &Result<usize>,
 ) -> Option<String> {
-    if let Some(limit) = usage_limit {
-        return Some(limit.to_string());
+    if let Some(reason) = halt {
+        return Some(reason.to_string());
     }
     if streak_reached {
         return Some(went_wrong_text(streak_units));
@@ -642,7 +646,7 @@ fn later_checks(
             if harness::unclaimed_of(&e).is_some() {
                 break;
             }
-            if harness::usage_limit_of(&e).is_some() {
+            if harness::halt_of(&e).is_some() {
                 streak.error_record(unit, &e, false);
             } else {
                 failed += 1;
@@ -894,6 +898,7 @@ impl<F> Threads<'_, '_, F> {
             Err(e) => match (os::stopped_of(e), harness::unclaimed_of(e)) {
                 (Some(by), _) => summary::Run::Stopped(by),
                 (None, Some(unclaimed)) => summary::Run::Unclaimed(unclaimed.offer.clone()),
+                (None, None) if harness::halt_of(e).is_some() => summary::Run::Halted,
                 (None, None) => summary::Run::Failed(format!("{e:#}")),
             },
         };
@@ -2824,7 +2829,7 @@ mod tests {
         .unwrap();
         assert_eq!(started.into_inner(), [1]);
         assert!(streak.units().is_empty());
-        assert!(streak.usage_limit().is_some());
+        assert!(streak.halt().is_some());
     }
 
     fn moved(to: State, reason: Option<Reason>, at: u64) -> Option<Move> {

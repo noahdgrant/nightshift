@@ -11,7 +11,7 @@ use crate::artifact;
 use crate::checks;
 use crate::closing_line;
 use crate::forge::Unit;
-use crate::harness::{unclaimed_of, usage_limit_of, Reply, Task, TimedOut};
+use crate::harness::{halt_of, unclaimed_of, Reply, Task, TimedOut};
 use crate::manifest::Place;
 use crate::runlog::RunLog;
 use crate::skill;
@@ -285,7 +285,7 @@ fn checks_fix(
 }
 
 /// Resumes the build's `session` with `prompt`. `None` when there is no session to resume, or it
-/// did not finish. A time limit, a usage limit or an unclaimed offer is an error, as for any
+/// did not finish. A time limit, a halt or an unclaimed offer is an error, as for any
 /// session, for the run to handle.
 fn resume(
     ctx: &Context,
@@ -318,7 +318,7 @@ fn resume(
         Ok(_) => Ok(None),
         Err(e)
             if e.downcast_ref::<TimedOut>().is_some()
-                || usage_limit_of(&e).is_some()
+                || halt_of(&e).is_some()
                 || unclaimed_of(&e).is_some() =>
         {
             Err(e)

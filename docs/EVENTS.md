@@ -278,13 +278,13 @@ Printed when a check of a recorded base refused earlier (`base_refused`, above) 
 
 ### `ns unit run: stopped`
 
-Printed when the harness has reached its usage limit, when `ns unit stop` stopped the unit, or when `ns runner stop --now`, an interrupt or a request to terminate stopped the `ns runner start` running it, or when a supervised night ended with its offer unclaimed. With a usage limit, the runner's stop or an unclaimed offer the unit is left as it was, with its status as before; stopped by request it is labeled `status:waiting-for-human`. Either way nothing is logged for the state it was in, so the unit resumes there: with `usage_limit` or `by_request`, `ns unit run <unit>` resumes it and the exit status is not zero; with `until`, the next `ns runner start` offers it again and the exit status is not zero; with `runner_stop`, the next `ns runner start` resumes it and the exit status is that of `ns runner start: stopped`. Also written to the run log.
+Printed when the harness has reached its usage limit or does not start sessions as `ns` asks, when `ns unit stop` stopped the unit, or when `ns runner stop --now`, an interrupt or a request to terminate stopped the `ns runner start` running it, or when a supervised night ended with its offer unclaimed. With a usage limit, an unfit harness, the runner's stop or an unclaimed offer the unit is left as it was, with its status as before; stopped by request it is labeled `status:waiting-for-human`. Either way nothing is logged for the state it was in, so the unit resumes there: with `usage_limit`, `harness_unfit` or `by_request`, `ns unit run <unit>` resumes it and the exit status is not zero; with `until`, the next `ns runner start` offers it again and the exit status is not zero; with `runner_stop`, the next `ns runner start` resumes it and the exit status is that of `ns runner start: stopped`. Also written to the run log.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `unit` | `number` | The unit's number. |
-| `stopped` | `string` | `usage_limit`, `by_request` when `ns unit stop` stopped it, `runner_stop` when the runner's stop did, or `until` when, under `--supervised` in `ns runner start`, no one claimed its offer before the time `--until` gives. |
-| `reason` | `string` | Only with `usage_limit`: the limit, in a sentence, with when it resets when the harness says. |
+| `stopped` | `string` | `usage_limit`, `harness_unfit` when the harness started a session in another way than `ns` asked and `ns` ended it there, `by_request` when `ns unit stop` stopped it, `runner_stop` when the runner's stop did, or `until` when, under `--supervised` in `ns runner start`, no one claimed its offer before the time `--until` gives. |
+| `reason` | `string` | Only with `usage_limit`, the limit, in a sentence, with when it resets when the harness says, and with `harness_unfit`, what is wrong and what to do. |
 | `offer` | `string` | Only with `until`: the offer no one claimed, which is removed; the unit is left as it was and `ns runner start` offers it again the next night. |
 | `state` | `string` | Only with `by_request` and `runner_stop`: the state the unit was stopped in, where it resumes. |
 
@@ -324,12 +324,12 @@ Printed when a night could start a unit and the filesystem that holds the worksp
 
 ### `ns runner start: stopped`
 
-Printed when the night ends before the units run out. `usage_limit` and `until` end it with a zero exit status; `went_wrong` with a non-zero one; `runner_stop` with a zero one unless a unit of the night did not finish.
+Printed when the night ends before the units run out. `usage_limit` and `until` end it with a zero exit status; `went_wrong` and `harness_unfit` with a non-zero one; `runner_stop` with a zero one unless a unit of the night did not finish.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `stopped` | `string` | Why: `usage_limit` when the harness's limit resets after the time `--until` gives or is not known, `went_wrong` when units in a row went wrong in the harness, `until` when the time given to `--until` has come, `runner_stop` when `ns runner stop`, an interrupt or a request to terminate stopped it. |
-| `reason` | `string` | Only with `usage_limit`, `went_wrong` and `runner_stop`: the cause, in a sentence. |
+| `stopped` | `string` | Why: `usage_limit` when the harness's limit resets after the time `--until` gives or is not known, `harness_unfit` when the harness does not start sessions as `ns` asks, `went_wrong` when units in a row went wrong in the harness, `until` when the time given to `--until` has come, `runner_stop` when `ns runner stop`, an interrupt or a request to terminate stopped it. |
+| `reason` | `string` | Only with `usage_limit`, `harness_unfit`, `went_wrong` and `runner_stop`: the cause, in a sentence. |
 | `offer` | `string` | Only with `until` under `--supervised`: the offer no one claimed before the time `--until` gives, which is removed. The unit keeps its state for the next night. |
 | `units` | `array` | Only with `went_wrong`: the numbers of the units that went wrong, in order. |
 
@@ -396,7 +396,7 @@ The last line: what became of grading the unit.
 
 ### `ns unit wait: unit`
 
-A unit moved: `stuck`, `waiting_for_human`, `merged`, `stopped`, `not_merged` or `waits_for_unit`. Its fields are the facts a `[notify]` command gets. `stopped` is a run that ended without moving the unit, for a usage limit, `ns unit stop` or the runner's stop; the unit sits in its state with no run, and `ns unit run` resumes it there. `not_merged` is `ship` leaving the change request to a person because the change touches a path that has an owner in `CODEOWNERS`, the risk classifier held it or the unit's recorded base was refused, with the reason `ship` gave; it comes just before `waiting_for_human` for the same unit, which a supervisor that listens for both reads second. A merge that the base branch kept moving from leaves the unit `stuck` with `base_moved` and has no `not_merged` move. `waits_for_unit` is a unit that waits in `ship` for another that merges next; it goes on by itself, and no `[notify]` command is run for it.
+A unit moved: `stuck`, `waiting_for_human`, `merged`, `stopped`, `not_merged` or `waits_for_unit`. Its fields are the facts a `[notify]` command gets. `stopped` is a run that ended without moving the unit, for a usage limit, an unfit harness, `ns unit stop` or the runner's stop; the unit sits in its state with no run, and `ns unit run` resumes it there. `not_merged` is `ship` leaving the change request to a person because the change touches a path that has an owner in `CODEOWNERS`, the risk classifier held it or the unit's recorded base was refused, with the reason `ship` gave; it comes just before `waiting_for_human` for the same unit, which a supervisor that listens for both reads second. A merge that the base branch kept moving from leaves the unit `stuck` with `base_moved` and has no `not_merged` move. `waits_for_unit` is a unit that waits in `ship` for another that merges next; it goes on by itself, and no `[notify]` command is run for it.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -404,7 +404,7 @@ A unit moved: `stuck`, `waiting_for_human`, `merged`, `stopped`, `not_merged` or
 | `unit` | `number` | The unit's number. |
 | `title` | `string` | The unit's title; empty when the forge could not say. |
 | `state` | `string` | The state the unit is in: `stuck`, the state it waits before, `done`, `ship` for `waits_for_unit`, or for `stopped` the state it was stopped in, where it resumes. |
-| `reason` | `string` | Why: the reason of the move to `stuck`, `gate`, `merge`, for `stopped` the `stopped` value of `ns unit run: stopped` (`usage_limit`, `by_request`, `runner_stop` or `until`), for `not_merged` the sentence of `ns unit run: not_merged`, for `waits_for_unit` a sentence that names the unit it waits for, or empty. |
+| `reason` | `string` | Why: the reason of the move to `stuck`, `gate`, `merge`, for `stopped` the `stopped` value of `ns unit run: stopped` (`usage_limit`, `harness_unfit`, `by_request`, `runner_stop` or `until`), for `not_merged` the sentence of `ns unit run: not_merged`, for `waits_for_unit` a sentence that names the unit it waits for, or empty. |
 | `url` | `string` | The address of the unit's change request, or of the unit before it has one; empty when the forge could not say. |
 | `at` | `number` | When the move was logged, in seconds since the epoch. |
 

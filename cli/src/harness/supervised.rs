@@ -10,7 +10,7 @@ use chrono::{DateTime, Local};
 
 use super::{
     Decision, Events, Found, Harness, Hook, KeptModel, Kinds, Link, Message, Reply, ShellCommand,
-    Task, TimedOut, Tokens, Unclaimed, Usage, UsageLimit,
+    Start, Task, TimedOut, Tokens, Unclaimed, Usage, UsageLimit,
 };
 use crate::offers::{Offer, Offers, Status};
 use crate::os::Os;
@@ -279,6 +279,10 @@ impl Harness for Supervised {
 
     fn containment_get(&self) -> String {
         self.inner.containment_get()
+    }
+
+    fn session_probe(&self, root: &Path) -> Result<Start> {
+        self.inner.session_probe(root)
     }
 
     fn version_get(&self) -> Result<String> {

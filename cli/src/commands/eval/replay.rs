@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use super::{case_name_check, case_names_list};
 use crate::grades::{self, Entry};
-use crate::harness::{usage_limit_of, Harness, Reply, RunsOn, Task, TimedOut};
+use crate::harness::{halt_of, Harness, Reply, RunsOn, Task, TimedOut};
 use crate::runlog::RunLog;
 use crate::states::build_summary::BuildSummary;
 use crate::states::{build, retrospective};
@@ -185,7 +185,7 @@ struct Env<'a> {
     timeout: Duration,
 }
 
-/// Runs one session. `None` when it failed or timed out; a usage limit is an error, for a pass
+/// Runs one session. `None` when it failed or timed out; a halt is an error, for a pass
 /// rate that counts it as a miss would be a lie. Its tokens are added to `tokens` either way.
 fn session(env: &Env, task: &Task, tokens: &mut Option<u64>) -> Result<Option<Reply>> {
     let count = |tokens: &mut Option<u64>, raws: &[&Vec<u8>]| {
@@ -202,7 +202,7 @@ fn session(env: &Env, task: &Task, tokens: &mut Option<u64>) -> Result<Option<Re
             count(tokens, &all);
             Ok(reply.success.then_some(reply))
         }
-        Err(e) if usage_limit_of(&e).is_some() => Err(e),
+        Err(e) if halt_of(&e).is_some() => Err(e),
         Err(e) => {
             if let Some(t) = e.downcast_ref::<TimedOut>() {
                 let all: Vec<_> = t.earlier.iter().chain([&t.transcript]).collect();

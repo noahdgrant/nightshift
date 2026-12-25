@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use crate::areas::{self, Taken};
 use crate::filter::Filter;
 use crate::forge::Unit;
+use crate::harness::{self, Halt};
 
 /// A unit that is ready for the agent.
 pub const READY: &str = "status:ready-for-agent";
@@ -26,8 +27,9 @@ pub struct Streak {
     /// `None` never stops.
     limit: Option<usize>,
     units: Vec<u64>,
-    /// Why the night stopped on a usage limit it could not wait out. Not a failure of any unit.
-    usage_limit: Option<String>,
+    /// Why the night stopped when no session could run, such as on a usage limit it could not wait
+    /// out. Not a failure of any unit.
+    halt: Option<Halt>,
 }
 
 impl Streak {
@@ -36,26 +38,25 @@ impl Streak {
         Streak {
             limit: (limit > 0).then_some(limit),
             units: Vec::new(),
-            usage_limit: None,
+            halt: None,
         }
     }
 
-    /// Notes that unit `unit` ended with `error`. A usage limit stops the night without adding to
+    /// Notes that unit `unit` ended with `error`. A halt stops the night without adding to
     /// the streak or ending it; anything else is `record`ed, with `session_failed` as given.
     pub fn error_record(&mut self, unit: u64, error: &anyhow::Error, session_failed: bool) {
         if self.reached() {
             return;
         }
-        if crate::harness::usage_limit_of(error).is_some() {
-            self.usage_limit = Some(format!("{error:#}"));
-        } else {
-            self.record(unit, session_failed);
+        match harness::halt_of(error) {
+            Some(halt) => self.halt = Some(halt),
+            None => self.record(unit, session_failed),
         }
     }
 
-    /// Why the night stopped on a usage limit, if it did.
-    pub fn usage_limit(&self) -> Option<&str> {
-        self.usage_limit.as_deref()
+    /// Why the night stopped because no session could run, if it did.
+    pub fn halt(&self) -> Option<&Halt> {
+        self.halt.as_ref()
     }
 
     /// Notes how unit `unit` ended: a failed session adds to the streak, anything else ends it. A
@@ -71,10 +72,10 @@ impl Streak {
         }
     }
 
-    /// Whether no more units should be started: enough in a row failed, or a usage limit stopped
-    /// the night.
+    /// Whether no more units should be started: enough in a row failed, or a halt stopped the
+    /// night.
     pub fn reached(&self) -> bool {
-        self.usage_limit.is_some() || self.limit.is_some_and(|n| self.units.len() >= n)
+        self.halt.is_some() || self.limit.is_some_and(|n| self.units.len() >= n)
     }
 
     /// The units in the streak, in the order they failed.
@@ -280,7 +281,7 @@ mod tests {
         assert!(streak.reached());
         assert_eq!(streak.units(), [1]);
         assert_eq!(
-            streak.usage_limit(),
+            streak.halt().map(|halt| halt.reason.as_str()),
             Some("the harness usage limit is reached and it does not say when it resets")
         );
         let mut other = Streak::new(2);

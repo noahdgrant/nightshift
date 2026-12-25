@@ -288,6 +288,7 @@ fn a_complete_setup_passes_every_check() {
             "tools",
             "settings",
             "containment",
+            "sessions",
             "forge",
             "labels",
             "protection",
@@ -526,6 +527,42 @@ fn a_harness_that_cannot_be_started_fails() {
     let setup = Setup::new();
     setup.claude("exit 1");
     only_fails(&setup, "harness", "claude cannot be started");
+}
+
+/// A `claude` that opens each session with `tools` and `memory`.
+fn claude_opening(setup: &Setup, tools: &str, memory: &str) {
+    setup.claude(&format!(
+        r#"[ "$1" = --version ] && echo 2.0.0 && exit
+cat >/dev/null
+echo '{{"type":"system","subtype":"init","tools":{tools},"memory_paths":{memory},"permissionMode":"plan"}}'"#
+    ));
+}
+
+#[test]
+fn a_claude_whose_headless_sessions_are_bare_fails_and_says_what_to_do() {
+    let setup = Setup::new();
+    claude_opening(&setup, r#"["Bash","Edit","Read"]"#, "null");
+    only_fails(&setup, "sessions", "Unset CLAUDE_CODE_SIMPLE");
+}
+
+#[test]
+fn a_claude_that_starts_sessions_in_full_or_does_not_say_passes() {
+    let setup = Setup::new();
+    for (tools, detail) in [
+        (
+            r#"["Bash","Edit","Read","Skill","Write"]"#,
+            "claude: a headless session gets",
+        ),
+        ("null", "claude: not checked: "),
+        // A full session whose `agent` setting names an agent with these tools.
+        (r#"["Read","Edit","Bash"]"#, "claude: not checked: "),
+    ] {
+        claude_opening(&setup, tools, r#"{"auto":"/m/"}"#);
+        let (ok, report) = setup.doctor();
+        assert!(ok, "{report}");
+        let said = check(&report, "sessions")["detail"].as_str().unwrap();
+        assert!(said.starts_with(detail), "{said}");
+    }
 }
 
 #[test]

@@ -61,6 +61,59 @@ pub fn usage_limit_of(error: &anyhow::Error) -> Option<&UsageLimit> {
     error.downcast_ref::<UsageLimit>()
 }
 
+/// The error of a session `ns` ended as it started, because the harness did not start it as `ns`
+/// asked. It is a fault of the machine's harness or settings, which every session would meet and no
+/// repeat mends, so it never costs a unit an attempt.
+#[derive(Debug)]
+pub struct Unfit {
+    /// What is wrong and what to do, in a sentence for a person.
+    pub why: String,
+}
+
+impl std::fmt::Display for Unfit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+impl std::error::Error for Unfit {}
+
+/// The unfit harness `error` is of, however much context is on top of it.
+pub fn unfit_of(error: &anyhow::Error) -> Option<&Unfit> {
+    error.downcast_ref::<Unfit>()
+}
+
+/// Why no session can run now, through no fault of the work.
+#[derive(Debug, PartialEq)]
+pub struct Halt {
+    /// The `stopped` value of the events that say it.
+    pub name: &'static str,
+    /// When to run again what it stopped, for a person.
+    pub again: &'static str,
+    /// Whether it ends by itself. A night stopped by one that does not has failed.
+    pub clears: bool,
+    /// The error, in a sentence.
+    pub reason: String,
+}
+
+/// The halt `error` is, however much context is on top of it. The unit it falls on is left as it
+/// was, and no other is started.
+pub fn halt_of(error: &anyhow::Error) -> Option<Halt> {
+    let (name, again, clears) = if usage_limit_of(error).is_some() {
+        ("usage_limit", "run it again after the limit resets", true)
+    } else if unfit_of(error).is_some() {
+        ("harness_unfit", "run it again once that is fixed", false)
+    } else {
+        return None;
+    };
+    Some(Halt {
+        name,
+        again,
+        clears,
+        reason: format!("{error:#}"),
+    })
+}
+
 /// The longest `ns` sleeps for a reset that is already past, so a limit that still holds is not
 /// asked again in a tight loop.
 const MIN_WAIT: Duration = Duration::from_secs(60);
@@ -94,6 +147,17 @@ pub fn usage_limit_wait<T>(
     }
 }
 
+/// How a headless session starts.
+#[derive(Debug, PartialEq)]
+pub enum Start {
+    /// With the repository's instructions, hooks and skills.
+    Full,
+    /// Without them; the text says why `ns` takes it so and what to do.
+    Reduced(String),
+    /// The harness does not say; the text says what is missing.
+    Unclear(String),
+}
+
 pub trait Harness {
     /// The version the harness reports. An error when it cannot be started.
     fn version_get(&self) -> Result<String>;
@@ -105,6 +169,10 @@ pub trait Harness {
 
     /// What holds a headless session that writes, in a sentence for a person.
     fn containment_get(&self) -> String;
+
+    /// How a headless session `ns` starts at `root` would start. It starts one, without the hooks,
+    /// and ends it before it asks a model anything, so it costs no usage and changes nothing.
+    fn session_probe(&self, root: &Path) -> Result<Start>;
 
     /// Where, relative to a repository's top, this harness looks for skills.
     fn skills_dir(&self) -> &'static str;
@@ -729,6 +797,9 @@ mod tests {
             unreachable!()
         }
         fn containment_get(&self) -> String {
+            unreachable!()
+        }
+        fn session_probe(&self, _: &std::path::Path) -> Result<Start> {
             unreachable!()
         }
         fn version_get(&self) -> Result<String> {

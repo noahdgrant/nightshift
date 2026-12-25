@@ -10,7 +10,7 @@ use crate::artifact::{self, DIR};
 use crate::escapes;
 use crate::forge::{ChangeRequest, ChangeState, Forge};
 use crate::grades;
-use crate::harness::{unclaimed_of, usage_limit_of, Task};
+use crate::harness::{halt_of, unclaimed_of, Task};
 use crate::manifest::{self, Retrospective};
 use crate::os;
 use crate::rubric::{self, Rubric};
@@ -52,7 +52,7 @@ pub fn run(ctx: &mut Context) -> Result<Outcome> {
         eprintln!("ns: cannot keep the commit unit {id} merged as: {e:#}");
     }
     if let Err(e) = after_merge::run(ctx, &root) {
-        if usage_limit_of(&e).is_some() || unclaimed_of(&e).is_some() {
+        if halt_of(&e).is_some() || unclaimed_of(&e).is_some() {
             return Err(e);
         }
         eprintln!("ns: cannot check what only the merge shows of unit {id}: {e:#}");
@@ -83,10 +83,10 @@ pub fn run(ctx: &mut Context) -> Result<Outcome> {
     if !setting.enabled {
         skips.push("disabled".to_string());
     } else if let Err(e) = grade(ctx, &root, &setting, &mut skips) {
-        // A usage limit is not the retrospective's failure: the run stops and the grading runs
-        // again once the limit has reset, for the grades cannot be had later. An offer no one
+        // A halt is not the retrospective's failure: the run stops and the grading runs again once
+        // sessions can, for the grades cannot be had later. An offer no one
         // claimed is the same: the night ended, and the grading runs again the next one.
-        if usage_limit_of(&e).is_some() || unclaimed_of(&e).is_some() {
+        if halt_of(&e).is_some() || unclaimed_of(&e).is_some() {
             return Err(e);
         }
         skips.push(format!("{e:#}"));

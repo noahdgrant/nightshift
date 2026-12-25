@@ -8,7 +8,7 @@ use anyhow::{anyhow, bail, Context as _, Result};
 use clap::{Args as ClapArgs, ValueEnum};
 use serde_json::{json, Value};
 
-use crate::harness::{usage_limit_of, Harness, Reply, Sessions, Task};
+use crate::harness::{halt_of, Harness, Reply, Sessions, Task};
 use crate::manifest::Place;
 use crate::runlog::{self, RunLog};
 use crate::skill;
@@ -487,7 +487,7 @@ impl Change {
 }
 
 /// Runs every case `runs` times with each version of the skill, and reports the counts. `run` makes
-/// one run with the skill's text it is given; its error is a usage limit, which ends the runs.
+/// one run with the skill's text it is given; its error is a halt, which ends the runs.
 fn measure<C: Expected>(
     skill: Skill,
     versions: &Versions,
@@ -496,7 +496,7 @@ fn measure<C: Expected>(
     run: &dyn Fn(&str, &C) -> Result<CaseRun>,
 ) -> Value {
     let mut ok = true;
-    let mut stopped: Option<String> = None;
+    let mut stopped: Option<anyhow::Error> = None;
     let mut reports = Vec::new();
     for case in cases {
         if stopped.is_some() {
@@ -510,7 +510,7 @@ fn measure<C: Expected>(
                 }
                 match run(text, case) {
                     Ok(done) => score.add(case, done),
-                    Err(e) => stopped = Some(format!("{e:#}")),
+                    Err(e) => stopped = Some(e),
                 }
             }
             score
@@ -580,10 +580,10 @@ fn measure<C: Expected>(
     if let Versions::Against { commit, .. } = versions {
         report["against"] = commit.as_str().into();
     }
-    if let Some(reason) = stopped {
-        eprintln!("ns: the eval stopped: {reason}");
-        report["stopped"] = "usage_limit".into();
-        report["reason"] = reason.into();
+    if let Some(e) = stopped {
+        eprintln!("ns: the eval stopped: {e:#}");
+        report["stopped"] = halt_of(&e).map_or("usage_limit", |halt| halt.name).into();
+        report["reason"] = format!("{e:#}").into();
     }
     report
 }
@@ -993,7 +993,7 @@ struct Said {
 }
 
 /// Runs one session of the case `name` in `dir` and reads its verdict: `None`, with the reason on
-/// stderr, when the session went wrong. The error is a usage limit.
+/// stderr, when the session went wrong. The error is a halt.
 fn session_verdict(
     harness: &dyn Harness,
     name: &str,
@@ -1003,7 +1003,7 @@ fn session_verdict(
     limits: &Sessions,
 ) -> Result<Option<Said>> {
     let why = match session_run(harness, dir, prompt, access, limits) {
-        Err(e) if usage_limit_of(&e).is_some() => return Err(e),
+        Err(e) if halt_of(&e).is_some() => return Err(e),
         Err(e) => format!("{e:#}"),
         Ok(reply) if !reply.success => "its session did not end normally".to_string(),
         Ok(reply) => match verdict::parse(&reply.text) {
@@ -1145,7 +1145,7 @@ fn review_run(
         });
         match checked {
             Ok(texts) => texts,
-            Err(e) if usage_limit_of(&e).is_some() => return Err(e),
+            Err(e) if halt_of(&e).is_some() => return Err(e),
             Err(e) => {
                 eprintln!("ns: a run of {} failed: a verifier: {e:#}", case.name);
                 return Ok(CaseRun::of(None));

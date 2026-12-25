@@ -1,5 +1,7 @@
 //! The event stream a headless `claude` session prints, one JSON event per line.
 
+use std::path::PathBuf;
+
 use serde_json::Value;
 
 use crate::harness::{Kinds, Message, Tokens, Usage};
@@ -25,11 +27,36 @@ pub fn result_errored(raw: &str) -> bool {
         .is_some_and(|event| event["is_error"] == true)
 }
 
-/// The permission mode the session started in, when `line` is the event that says it.
-pub fn mode_find(line: &[u8]) -> Option<String> {
+/// What the event that opens a session says of it.
+pub struct Opening {
+    /// The permission mode it started in, `None` when the event does not say.
+    pub mode: Option<String>,
+    /// The tools it was given, `None` when the event does not say.
+    pub tools: Option<Vec<String>>,
+    /// Whether it has the auto memory of the repository.
+    pub remembers: bool,
+    /// Where that memory is, when the event says.
+    pub memory: Option<PathBuf>,
+    /// The session's id.
+    pub session: Option<String>,
+}
+
+/// The opening of the session, when `line` is the event that says it. Events of the hooks that run
+/// as a session starts come before it.
+pub fn opening_find(line: &[u8]) -> Option<Opening> {
     let event: Value = serde_json::from_slice(line).ok()?;
-    (event["type"] == "system" && event["subtype"] == "init")
-        .then(|| event["permissionMode"].as_str().map(String::from))?
+    (event["type"] == "system" && event["subtype"] == "init").then(|| Opening {
+        mode: event["permissionMode"].as_str().map(String::from),
+        tools: event["tools"].as_array().and_then(|tools| {
+            tools
+                .iter()
+                .map(|tool| tool.as_str().map(String::from))
+                .collect()
+        }),
+        remembers: !event["memory_paths"].is_null(),
+        memory: event["memory_paths"]["auto"].as_str().map(PathBuf::from),
+        session: event["session_id"].as_str().map(String::from),
+    })
 }
 
 /// The id of the session the stream belongs to. `None` when no event names one.

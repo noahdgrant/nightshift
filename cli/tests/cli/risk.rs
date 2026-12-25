@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+use crate::auto::{auto, events};
 use crate::common::{git, output_wait, script, Repo};
 use crate::run::{
     approve, approved_merges, base_advanced, codeowners_set, gh_log, lines, main_published,
@@ -127,6 +128,38 @@ fn a_session_that_runs_out_of_its_own_time_while_it_records_does_not_stop_the_me
     assert!(out.status.success());
     merged_check(&repo);
     assert_eq!(recorded(&repo)[0]["risk"], "failed");
+}
+
+#[test]
+fn a_night_whose_first_unfit_session_is_the_classifiers_stops_before_the_merge() {
+    const BARE: &str = r#"{"type":"system","subtype":"init","tools":["Bash","Edit","Read"],"permissionMode":"plan"}"#;
+    for manifest in ["", ON] {
+        let repo = free(manifest);
+        let out = auto(&repo, &answering(BARE), &["--merge"]).failure();
+        let stops: Vec<Value> = events(&out)
+            .into_iter()
+            .filter(|e| e["stopped"] == "harness_unfit")
+            .collect();
+        assert_eq!(stops.len(), 2, "the unit's and the night's: {stops:?}");
+        assert_eq!(models_used(&repo, "risk").len(), 1);
+        assert!(recorded(&repo).is_empty(), "{:?}", recorded(&repo));
+        let log = gh_log(&repo);
+        assert!(!log.contains("pr merge"), "{log}");
+        assert!(!log.contains("status:stuck"), "{log}");
+        assert!(!log.contains("needs-human-merge"), "{log}");
+
+        // Once the harness is fixed, the unit goes on in `ship`, where it was, and is asked about.
+        let builds = models_used(&repo, "build").len();
+        run_with(
+            &repo,
+            &tools(&repo, &answering("RISK: PASS fine")),
+            &["--merge"],
+        )
+        .success();
+        assert_eq!(models_used(&repo, "build").len(), builds);
+        assert_eq!(recorded(&repo)[0]["risk"], "pass");
+        merged_check(&repo);
+    }
 }
 
 #[test]
