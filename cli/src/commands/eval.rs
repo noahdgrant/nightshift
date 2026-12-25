@@ -13,6 +13,7 @@ use crate::manifest::Place;
 use crate::runlog::{self, RunLog};
 use crate::skill;
 use crate::states::findings;
+use crate::states::resolution::{fix_section, FixChange};
 use crate::states::review::{self, Focus};
 use crate::states::review_page;
 use crate::states::standards;
@@ -807,6 +808,15 @@ struct VerifyCase {
     build: String,
     repo: PathBuf,
     expect: Verdict,
+    review_fix: Option<ReviewFix>,
+}
+
+/// What makes a verify case a narrowed verification after a review fix.
+struct ReviewFix {
+    /// The verification that passed before the review.
+    passed: String,
+    /// What the fix changed since, which `repo` has applied.
+    change: FixChange,
 }
 
 impl Expected for VerifyCase {
@@ -866,7 +876,17 @@ fn verify_case_load(dir: &Path, name: &str) -> Result<VerifyCase> {
     if !std::fs::canonicalize(&repo)?.starts_with(std::fs::canonicalize(dir)?) {
         bail!("case {name}: {} leads out of the cases", repo.display());
     }
+    let given = |file: &str| dir.join(name).join(file).exists();
+    let review_fix = if given("passed.md") || given("fix.diff") {
+        Some(ReviewFix {
+            passed: read("passed.md")?,
+            change: FixChange::Diff(read("fix.diff")?),
+        })
+    } else {
+        None
+    };
     Ok(VerifyCase {
+        review_fix,
         name: name.to_string(),
         title: title.trim().to_string(),
         body: body.trim().to_string(),
@@ -987,7 +1007,12 @@ fn verify_run(
     case: &VerifyCase,
     limits: &Sessions,
 ) -> Result<CaseRun> {
-    let prompt = crate::states::verify::prompt(skill, &case.title, &case.body, &case.build, None);
+    let prompt = crate::states::verify::prompt(skill, &case.title, &case.body, &case.build, None)
+        + &case
+            .review_fix
+            .as_ref()
+            .map(|fix| fix_section(&fix.passed, &fix.change))
+            .unwrap_or_default();
     let tmp = match verify_workspace(case) {
         Ok(tmp) => tmp,
         Err(e) => {
@@ -1251,6 +1276,7 @@ mod tests {
             [
                 ("claims-what-code-does-not", "FAIL"),
                 ("proven-by-commands", "PASS"),
+                ("review-fix-breaks-another-requirement", "FAIL"),
                 ("unneeded-credentials", "INCONCLUSIVE"),
                 ("unproven-should", "PASS"),
             ]

@@ -174,14 +174,15 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         base: &base,
     };
     // After a build that only resolved a rebase conflict, one session reads the resolution alone.
-    let lap = resolution::lap_read(&dir, &id);
+    let lap = resolution::lap_read(ctx.vcs.as_ref(), &dir, &id, &base);
     let resolved = match &lap {
         Some(Lap::Short {
             comparison, passed, ..
         }) => reviews
             .nth(passed.reviewed)
             .map(|passed| (comparison, passed)),
-        Some(Lap::Full { .. }) | None => None,
+        Some(Lap::Full { .. } | Lap::Fix { .. } | Lap::FixFull { .. } | Lap::BeforeShip { .. })
+        | None => None,
     };
     let (since, focuses, change) = match &resolved {
         Some((comparison, _)) => (None, &ALL[..], comparison.as_str()),
@@ -287,7 +288,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         .all(|s| verdict::parse(&s.text) == Some(Verdict::Pass));
     let done = conclude(&dir, &id, &reviews, seen, &path, &kept, passed, max_rounds)?;
     let Some(raised) = summary_fixable(&kept).filter(|_| !passed) else {
-        return Ok(done);
+        return full_verify_asked(&dir, &id, done);
     };
     // Only the build summary is wrong, so it is rewritten here: no build attempt is spent, and
     // `verify` and the sessions that passed are not run again on code that has not changed.
@@ -310,7 +311,17 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let passed = kept
         .iter()
         .all(|s| verdict::parse(&s.text) == Some(Verdict::Pass));
-    conclude(&dir, &id, &reviews, seen, &path, &kept, passed, max_rounds)
+    let done = conclude(&dir, &id, &reviews, seen, &path, &kept, passed, max_rounds)?;
+    full_verify_asked(&dir, &id, done)
+}
+
+/// `done` as the review ended, or, when it passed and only narrowed verifications have run for a
+/// while, asking for a full one before `ship`.
+fn full_verify_asked(dir: &std::path::Path, id: &str, mut done: Done) -> Result<Done> {
+    if matches!(done.outcome, Outcome::Pass) && resolution::before_ship_decide(dir, id)? {
+        done.outcome = Outcome::VerifyFull;
+    }
+    Ok(done)
 }
 
 /// What every review session is told of the screenshots the last verification took of the pages
@@ -508,13 +519,21 @@ pub fn open_findings_note(dir: &std::path::Path, unit: &str) -> Result<String> {
     } else {
         open.join("\n\n")
     };
+    let unproven = match super::scope::narrowed_since_full(dir, unit) {
+        0 => String::new(),
+        _ => {
+            " No full verification has run since the last review fix: each one since proved again \
+              only what its fix could affect, and `accept` runs none."
+                .to_string()
+        }
+    };
     Ok(format!(
         "Review still found the work wanting after its last round, as `[review] max_rounds` \
          counts them, so this unit stops here for a person to decide. These findings are open:\n\n\
          {body}\n\n\
          Decide with one of:\n\n\
          - `ns unit run {unit} --decide accept`: ship the change as it is. Its change request is labeled \
-         `{ACCEPTED}`.\n\
+         `{ACCEPTED}`.{unproven}\n\
          - `ns unit run {unit} --decide build --note \"<what to do>\"`: send it back to `build`, which is \
          told your note with the findings.\n\
          - `ns unit run {unit} --decide close`: close the unit.\n",
@@ -1888,6 +1907,20 @@ mod tests {
              - `ns unit run 7 --decide build --note \"<what to do>\"`: send it back to `build`, which is \
              told your note with the findings.\n\
              - `ns unit run 7 --decide close`: close the unit.\n"
+        );
+        let narrowed = crate::states::scope::Record {
+            judged: crate::vcs::Before {
+                base: "b".into(),
+                head: "h".into(),
+            },
+            scope: crate::states::scope::Scope::Narrowed,
+        };
+        Rounds::new(tmp.path(), "7", "verify").keep("x").unwrap();
+        crate::states::scope::keep(tmp.path(), "7", 1, &narrowed).unwrap();
+        let note = open_findings_note(tmp.path(), "7").unwrap();
+        assert!(
+            note.contains("`accepted-with-findings`. No full verification has run since"),
+            "{note}"
         );
     }
 

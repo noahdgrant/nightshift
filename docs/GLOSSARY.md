@@ -64,6 +64,10 @@ _Avoid_: Axis, aspect, dimension
 A session that checks one finding of a review that it did not raise, and answers confirmed or not confirmed. A finding fails the review only when a majority of its verifiers confirm it.
 _Avoid_: Judge, voter
 
+**Narrowed verification**:
+A verification that proves again only what a change since an earlier one could affect, and carries the other requirements forward from it. One that proves every requirement is a full verification. `docs/STATES.md` says when each runs.
+_Avoid_: Partial, incremental, delta
+
 **Attempt**:
 One go at a state. A failed state is tried again until its attempts run out.
 _Avoid_: Retry, try

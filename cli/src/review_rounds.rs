@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Value};
 
 use crate::grades::{grid, quantile, week_of, weeks_back};
-use crate::runlog::Reason;
+use crate::runlog::{Reason, VERIFY_FULL};
 
 /// One ISO week's reviews. The units are those whose first review ended in the week, whenever
 /// their later ones did; the findings are those of the reviews that ended in it.
@@ -130,6 +130,9 @@ fn judged(event: &Value) -> Option<Judged> {
     let Some(reason) = event["reason"].as_str() else {
         return Some(Judged::Passed);
     };
+    if reason == VERIFY_FULL {
+        return Some(Judged::Passed);
+    }
     // A rebase conflict (`conflict`, which is no `Reason`) is found before the review starts.
     match Reason::parse(reason)? {
         Reason::Failed | Reason::MaxRounds | Reason::Inconclusive => Some(Judged::Failed),
@@ -355,6 +358,14 @@ mod tests {
     #[test]
     fn a_review_after_the_first_pass_adds_no_round() {
         let row = only(&[passed("1", NOW), failed("1", NOW), passed("1", NOW)]);
+        assert_eq!((row.passed_first, row.median_rounds), (1, Some(1.0)));
+    }
+
+    #[test]
+    fn a_review_that_passed_and_asked_for_a_full_verification_passed() {
+        let row = only(&[
+            json!({"unit": "1", "from": "review", "to": "verify", "reason": "verify_full", "at": NOW}),
+        ]);
         assert_eq!((row.passed_first, row.median_rounds), (1, Some(1.0)));
     }
 

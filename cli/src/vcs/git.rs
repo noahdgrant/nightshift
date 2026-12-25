@@ -221,25 +221,21 @@ impl Vcs for Git {
             .collect();
         files.sort();
         files.dedup();
-        Ok(Rework { comparison, files })
+        let outside = files
+            .iter()
+            .filter(|file| !was.contains_key(*file))
+            .cloned()
+            .collect();
+        Ok(Rework {
+            comparison,
+            files,
+            outside,
+            brought: files_changed(path, &before.base, base)?,
+        })
     }
 
     fn workspace_files_changed(&self, path: &Path, base: &str) -> Result<Vec<String>> {
-        let names = run(
-            path,
-            &[
-                "diff",
-                "--name-only",
-                "-z",
-                "--no-renames",
-                &format!("{base}..HEAD"),
-            ],
-        )?;
-        Ok(names
-            .split('\0')
-            .filter(|name| !name.is_empty())
-            .map(String::from)
-            .collect())
+        files_changed(path, base, "HEAD")
     }
 
     fn workspace_file_kind(&self, path: &Path, rev: &str, file: &str) -> Result<FileKind> {
@@ -887,6 +883,17 @@ fn push_read(words: &[String]) -> Option<Push> {
     // The first is the remote; the rest are refspecs.
     let refspecs = positional.into_iter().skip(1).collect();
     Some(Push { dir, refspecs })
+}
+
+/// The files that differ between the commits `from` and `to`, both names of one that moved.
+fn files_changed(path: &Path, from: &str, to: &str) -> Result<Vec<String>> {
+    let range = format!("{from}..{to}");
+    let names = run(path, &["diff", "--name-only", "-z", "--no-renames", &range])?;
+    Ok(names
+        .split('\0')
+        .filter(|name| !name.is_empty())
+        .map(String::from)
+        .collect())
 }
 
 /// Each file of `patch`, a plain `git diff` with no renames, with the lines of its change. The

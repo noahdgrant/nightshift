@@ -182,11 +182,13 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     }
     artifact::remove(&dir, &id, PROBLEM)?;
     let base = ctx.vcs.workspace_base_find(&dir)?;
-    if let Some(lap) = resolution::lap_decide(ctx.vcs.as_ref(), &dir, &id, &base)? {
-        let (kind, why) = match &lap {
-            Lap::Short { why, .. } => ("short", why),
-            Lap::Full { why } => ("full", why),
-        };
+    let resolved = match resolution::lap_decide(ctx.vcs.as_ref(), &dir, &id, &base)? {
+        Some(Lap::Short { why, .. }) => Some(("short", why)),
+        Some(Lap::Full { why }) => Some(("full", why)),
+        // `verify` logs what it does with these.
+        Some(Lap::Fix { .. } | Lap::FixFull { .. } | Lap::BeforeShip { .. }) | None => None,
+    };
+    if let Some((kind, why)) = resolved {
         log.append(&serde_json::json!({
             "unit": id, "state": "build", "lap": kind, "why": why,
         }))?;
@@ -196,6 +198,10 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     // After `ship` sent the unit back for a reason that was not the code, the code may be what the
     // last review passed: `verify` and `review` would judge it again for nothing.
     if let Some(seen) = review::passed_unchanged(ctx, &dir, &id)? {
+        if !resolution::verified_for_ship(&dir, &id) {
+            resolution::before_ship_keep(&dir, &id)?;
+            return Ok(done(Outcome::Pass, summary));
+        }
         RunLog::open(ctx.vcs.as_ref(), &root)?.append(&serde_json::json!({
             "unit": id, "state": "build", "skipped": ["verify", "review"],
             "why": format!("the code is the code the last review passed, at {seen}"),

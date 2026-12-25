@@ -265,6 +265,10 @@ pub struct Rework {
     pub comparison: String,
     /// The files whose change differs, relative to the top of the repository.
     pub files: Vec<String>,
+    /// Those of `files` that the change before did not touch at all.
+    pub outside: Vec<String>,
+    /// The files the base branch changed between the two bases.
+    pub brought: Vec<String>,
 }
 
 /// The version control `ns` uses. The only place a tool is chosen.

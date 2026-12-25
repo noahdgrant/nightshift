@@ -73,6 +73,10 @@ impl Decision {
     }
 }
 
+/// The `reason` of a move from `review` to `verify`: the review passed, and a full verification runs
+/// before `ship`. It is no [`Reason`], for nothing failed.
+pub const VERIFY_FULL: &str = "verify_full";
+
 /// Why a unit went back to a state or got stuck.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Reason {
