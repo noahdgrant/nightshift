@@ -7,6 +7,8 @@ description: Turn an idea from the conversation into linked units (issues) ready
 
 **Stage**: intent, the first. **Reads**: the idea in the conversation and the code it touches. **Leaves**: units, as issues or in a file. **Next**: `ns-sdlc-spec` for a unit too vague to pass or fail, `ns-sdlc-plan` for one to cut into slices, else `ns-sdlc-build`.
 
+**Policies**: when the repository has `docs/policies/`, read each page there whose **Stages** line names `intent` before you start, and work to its rules. End each description it bears on with a line that starts **Policies**: the pages you applied, and each rule the unit cannot meet and why.
+
 A unit is one piece of work, an issue on the forge. File and write nothing until the user has approved the titles, the cut and the order.
 
 ## 1. Settle the idea

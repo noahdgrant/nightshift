@@ -345,7 +345,7 @@ fn name_matches(pattern: &[char], name: &[char]) -> bool {
 
 /// What the first version of the file gives an owner, whatever the repository holds: what decides
 /// that a change passes, and what a session acts on.
-const FIRST: [&str; 13] = [
+const FIRST: [&str; 14] = [
     "/.github/",
     "/.nightshift/",
     ".claude/",
@@ -356,6 +356,7 @@ const FIRST: [&str; 13] = [
     "/docs/CODING_STANDARDS.md",
     "/docs/agents/how-to-run.md",
     "/docs/agents/deploy.md",
+    "/docs/policies/",
     ".betterleaksignore",
     ".gitleaksignore",
     "osv-scanner.toml",
@@ -677,6 +678,7 @@ apps/ @octocat
             "docs/CODING_STANDARDS.md",
             "docs/agents/how-to-run.md",
             "docs/agents/deploy.md",
+            "docs/policies/privacy.md",
             ".betterleaksignore",
             "cli/osv-scanner.toml",
         ] {
@@ -790,6 +792,7 @@ apps/ @octocat
             "docs/CODING_STANDARDS.md",
             "docs/agents/how-to-run.md",
             "docs/agents/deploy.md",
+            "docs/policies/privacy.md",
             "release-please-config.json",
             "rust-toolchain.toml",
             "scripts/ci-local.sh",

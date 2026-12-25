@@ -21,7 +21,7 @@ Most other things are cheap. Wrong wording, a doc, a test, a report that prints 
 `ns` takes units to merged changes on a person's own machine, often overnight with nobody watching. A change fails here when it lets one of these happen:
 
 - A change merges that was not reviewed, was not proven, or was to wait for a person.
-- A unit loosens what judges it: its checks, its review, or `CODEOWNERS`, which lists the files a person must merge.
+- A unit loosens what judges it: its checks, its review, a policy, or `CODEOWNERS`, which lists the files a person must merge.
 - A unit's work is lost. `clean_up` deletes its workspace and branch, so they must hold nothing the merged change lacks.
 - Text from the forge or from a change reaches a shell, or text from someone outside the team reaches a session as instructions. Sessions run commands on the machine of the person who runs `ns`, with nobody there to ask.
 - `ns` overwrites a file that belongs to the repository it is run in.

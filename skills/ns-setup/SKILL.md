@@ -33,6 +33,7 @@ Send one message: what you found, then your questions, each with the answer you 
 - the three conventions about commits, where the history does not settle them;
 - who must approve a change to the checks and rules, and what a session must never touch;
 - who may authorize a deploy, when it deploys;
+- whether the project has policies: rules of its own on security, privacy, design and brand, compliance, or dependencies. Propose the rules you found, each with the file it comes from, or else "none", which is the usual answer. For each rule, ask who owns it and whether it must always hold. Never propose a rule that the repository does not state;
 - whether the project deploys, when there is a `docs/agents/deploy.md` that `AGENTS.md` does not name. `ns init` does not mention such a page.
 
 ## 3. Draft it
@@ -49,10 +50,22 @@ Then fill in the files from what you found and were told, never from a guess:
 - `docs/CODING_STANDARDS.md`: change it only where the project does otherwise.
 - `.github/CODEOWNERS`, when the repository is on GitHub. With `--factory`, `ns init` writes a first one: correct that. Otherwise, when there is none, give an owner to everything that decides whether a change passes or that a session acts on: the checks and each script and workflow they use, the settings of `ns` and the harness, the rules and pages in this list, the file itself, and any file that accepts a scanner's findings.
 - `docs/agents/deploy.md`, when the project deploys or publishes. A `(not proven)` below a command stays until a log or a person shows that it was run.
+- `docs/policies/<policy>.md`, one short page for each policy the user named. With "none", write no page, no directory and no line about it. The user may name any stage that has a skill: a rule that shapes what is built names `spec`, one that shapes the code names `build`, and one a change is judged by names `review`. For a rule that must always hold, find the check or hook that enforces it, and when there is none, say so in the page and offer to add one. Leave `**Always**` out of the other rules. Add to `AGENTS.md`: ``- **Policies**: `docs/policies/` holds the project's policies, and each page names the stages that read it. One changes only with its owner's word.`` Give the directory an owner in `CODEOWNERS` when the repository has that file.
+
+  ```markdown
+  # Replace this with the subject, such as Privacy
+
+  **Owner**: Replace this with the person or role who decides what the page says
+
+  **Stages**: spec, build, review
+
+  - Replace this with a rule that a change can pass or fail.
+  - Replace this with a rule that must always hold. **Always**: Replace this with the check or hook that enforces it, or "nothing enforces it yet".
+  ```
 
 Run `ns doctor` and fix what it names in these files.
 
-Show the user the files and the text of each page, and change them until they agree. Then ask to commit, on a new branch, by the conventions just chosen. Name the files, so that nothing the user has staged goes in: `git add <files>`, then `git commit -- <files>`. When one of them also holds changes of the user's, ask what to do. The proofs need this commit, which stays on this machine.
+Show the user the files and the text of each page, with where each rule of a policy came from, and change them until they agree. Then ask to commit, on a new branch, by the conventions just chosen. Name the files, so that nothing the user has staged goes in: `git add <files>`, then `git commit -- <files>`. When one of them also holds changes of the user's, ask what to do. The proofs need this commit, which stays on this machine.
 
 Done when the setup is one commit, and `ns doctor` fails nothing that these files can fix.
 

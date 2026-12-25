@@ -11,6 +11,8 @@ metadata:
 
 **Stage**: build, after plan, or the first for a small change. **Reads**: the request, with its spec and plan when it has them. **Leaves**: one commit and a summary of it. **Next**: `ns-sdlc-verify`.
 
+**Policies**: when the repository has `docs/policies/`, read each page there whose **Stages** line names `build` before you start, and work to its rules. Name in your summary, under **Policies**, the pages you applied, and each rule you could not meet and why.
+
 Turn one request into one commit. The request is the text you are given, the issue the user names, or what you settled with the user in the conversation. Work to the repository's coding standards: when they are not in front of you, read `AGENTS.md` and the documents it names, or `CLAUDE.md` when there is no `AGENTS.md`. You end with a summary of the change (step 5).
 
 ## 1. Read the request
@@ -49,6 +51,7 @@ End with a short summary:
 
 - **Changed**: what the commit does.
 - **Tests**: each requirement and the test that covers it.
+- **Policies**, when a page names this stage.
 - **Assumptions** and **Noticed**, when you have any.
 - **Introduced by**, when the change fixes a defect: the commit that brought the defect in, found with `git log -S` or `git blame`, and what shows it. A commit that only moved the wrong line did not bring it in. When no change did, or when you cannot tell, say that and why: never guess a commit.
 

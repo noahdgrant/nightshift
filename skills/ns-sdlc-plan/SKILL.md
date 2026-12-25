@@ -7,6 +7,8 @@ description: Cut a spec into ordered vertical slices, each a thin working change
 
 **Stage**: plan, after spec. **Reads**: the spec and the code it touches. **Leaves**: the slices in the order to build them, as your answer. **Next**: `ns-sdlc-build`.
 
+**Policies**: when the repository has `docs/policies/`, read each page there whose **Stages** line names `plan` before you start, and work to its rules. After the slices, add a line that starts **Policies**: the pages you applied, and each rule no slice can meet and why.
+
 You cut one spec into slices: the text you are given, the issue or file the user names, or what was settled in the conversation. Read the code it touches and change nothing.
 
 ## 1. Find where it lands

@@ -120,6 +120,10 @@ pub trait Vcs {
     /// The text of `file` at commit `rev`, or `None` when the commit has no such file.
     fn workspace_file_read(&self, path: &Path, rev: &str, file: &str) -> Result<Option<String>>;
 
+    /// The plain files directly in the directory `dir` at commit `rev`, both relative to the top of
+    /// the repository, by name. Empty when the commit has no such directory.
+    fn workspace_files_in(&self, path: &Path, rev: &str, dir: &str) -> Result<Vec<String>>;
+
     /// The full id of the commit `rev` names in the repository at `path`; an error when it names
     /// no commit.
     fn commit_find(&self, path: &Path, rev: &str) -> Result<String>;

@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 
 use crate::harness::{halt_of, Harness, Reply, Sessions, Task};
 use crate::manifest::Place;
+use crate::policies;
 use crate::runlog::{self, RunLog};
 use crate::skill;
 use crate::states::findings;
@@ -175,7 +176,11 @@ pub fn run(args: RunArgs) -> Result<()> {
             let cases = cases_load(&dir, only)?;
             let focuses = review::focuses(manifest::review_sessions_read(&root)?);
             let verifiers = manifest::review_verifiers_read(&root)?;
-            let standards = standards::read(&root);
+            let standards = format!(
+                "{}\n\n{}",
+                standards::read(&root).trim_end(),
+                policies::section(&policies::read(&root)?, "review")
+            );
             let page = std::fs::read_to_string(root.join(review_page::PATH)).ok();
             let page = review_page::section(page.as_deref());
             let versions = Versions::read(&*vcs, &root, args.skill, args.against.as_deref())?;

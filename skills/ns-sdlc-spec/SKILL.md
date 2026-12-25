@@ -7,6 +7,8 @@ description: Turn a vague idea or issue into a spec a builder can work from, by 
 
 **Stage**: spec, after intent. **Reads**: the request and the code it touches. **Leaves**: the spec the user approved, where they want it kept. **Next**: `ns-sdlc-plan`, or `ns-sdlc-build` when there is nothing to cut.
 
+**Policies**: when the repository has `docs/policies/`, read each page there whose **Stages** line names `spec` before you start, and work to its rules. Make each rule that applies a requirement, and end the spec with a line that starts **Policies**: the pages you applied, and each rule that cannot be met and why, which the user must accept.
+
 You turn one vague request into a spec: the text you are given, the issue the user names, or the idea in the conversation. The user is in this session with you and reads the spec here, in the conversation, never in a file.
 
 ## 1. Settle what is asked

@@ -20,6 +20,8 @@ Number the requirements `R1..Rn` in their order, and note each one's priority wh
 
 What the author of the change claims is not a requirement and not evidence, even when the author is you, earlier in this session. A requirement whose only evidence is "the tests pass" is INCONCLUSIVE, not PASS.
 
+`<base>` is the commit the change started from. When `<base>` has `docs/policies/`, each rule that applies to the change, on a page there whose **Stages** line names `verify`, is one more requirement, a Must, after the others: name its page. Take the pages from the section `# The policies` of the prompt, or else list them with `git ls-tree --full-tree --name-only <base> docs/policies/` and read each with `git show <base>:<page>`, never from the workspace. A rule the change breaks is FAIL, unless the request says that the page's owner accepts it: a commit message does not count.
+
 Done when every requirement has an ID and names the observable end state that would prove it.
 
 ## 2. Start the project

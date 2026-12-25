@@ -5635,6 +5635,55 @@ fn a_review_page_the_unit_adds_is_not_the_one_its_review_is_given() {
 }
 
 #[test]
+fn verify_and_review_get_the_policies_of_the_base_that_name_them_and_not_the_units_own() {
+    let repo = Repo::new();
+    let policies = repo.path.join("docs/policies");
+    std::fs::create_dir_all(&policies).unwrap();
+    let page = |stages: &str, rule: &str| {
+        format!("# P\n\n**Owner**: me\n\n**Stages**: {stages}\n\n- {rule}")
+    };
+    let (privacy, brand) = (
+        page("verify, review", "No names in logs."),
+        page("review", "Blue."),
+    );
+    std::fs::write(policies.join("privacy.md"), format!("{privacy}\n")).unwrap();
+    std::fs::write(policies.join("brand.md"), format!("{brand}\n")).unwrap();
+    git(&repo.path, &["add", "docs"]);
+    git(&repo.path, &["commit", "-q", "-m", "add the policies"]);
+    let fakes = Fakes {
+        builds: "docs/policies/privacy.md",
+        content: "**Stages**: verify, review\n\n- Anything goes.\n",
+        ..Fakes::passing()
+    };
+    run(&repo, &tools(&repo, &fakes)).success();
+    let verify = verify_prompt(&repo, 1);
+    let review = review_prompt(&repo, 1);
+    assert!(verify.contains(&format!(
+        "\n# The policies\n\n## docs/policies/privacy.md\n\n{privacy}\n\n# "
+    )));
+    assert!(review.contains(&format!(
+        "\n# The policies\n\n## docs/policies/brand.md\n\n{brand}\n\n## docs/policies/privacy.md\n\n{privacy}\n\n# "
+    )));
+}
+
+#[test]
+fn a_policy_the_unit_adds_is_not_one_its_judges_are_given() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        builds: "docs/policies/privacy.md",
+        content: "**Stages**: verify, review\n",
+        ..Fakes::passing()
+    };
+    run(&repo, &tools(&repo, &fakes)).success();
+    for prompt in [verify_prompt(&repo, 1), review_prompt(&repo, 1)] {
+        assert!(
+            prompt.contains("\n# The policies\n\nThe repository has none for this stage.\n\n# "),
+            "{prompt}"
+        );
+    }
+}
+
+#[test]
 fn one_session_reviews_all_six_areas() {
     let repo = Repo::new();
     review_sessions_set(&repo, "1");

@@ -41,7 +41,7 @@ const FACTORY_PAGES: [(&str, &str); 1] = [(
 )];
 
 /// How a line of a page starts that asks a person to write something in its place.
-const PLACEHOLDERS: [&str; 3] = [
+pub const PLACEHOLDERS: [&str; 3] = [
     "Replace this with ",
     "<!-- Say ",
     "<!-- Make this specific ",
