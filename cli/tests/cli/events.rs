@@ -22,8 +22,8 @@ use crate::places::{
 use crate::rebase::resumed_on_a_moved_base;
 use crate::reservation::waited;
 use crate::run::{
-    finished_then, forge_mark, gate_on_heartbeat, lines, manifest_set, open_behind, out_of_rounds,
-    outstanding, run, run_args, run_with, stuck_unproven_then_answered,
+    codeowners_set, finished_then, forge_mark, gate_on_heartbeat, lines, open_behind,
+    out_of_rounds, outstanding, run, run_args, run_with, stuck_unproven_then_answered,
     stuck_with_person_opened_change_request, tools, BuildCommits, Ci, Fakes, FAIL, OPEN_BLOCKER,
 };
 use crate::session::offered;
@@ -269,14 +269,14 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
         ));
     }
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     all.push(run_out(
         "run",
         run_with(&repo, &tools(&repo, &fakes), &["--merge"]),
     ));
     // A requirement that depends on a later change request is left unchecked, with its section.
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     let unchecked = outstanding("OUTSTANDING: R2 UNCHECKED the next change request restores them");
     all.push(run_out(
         "run",
@@ -284,7 +284,7 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
     ));
     // Taken over once a person has opened the change request; and once it has merged.
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     let path = stuck_with_person_opened_change_request(&repo);
     all.push(run_out("run", run_with(&repo, &path, &["--merge"])));
     let repo = Repo::new();
@@ -339,7 +339,7 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
     all.push(run_out("run", run(&repo, &tools(&repo, &flaky))));
     // A change a person must merge.
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    codeowners_set(&repo, "*.txt @owner\n");
     all.push(run_out(
         "run",
         run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"]),

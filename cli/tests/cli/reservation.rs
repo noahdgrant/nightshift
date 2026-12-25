@@ -9,14 +9,17 @@ use serde_json::{json, Value};
 
 use crate::common::{git, lock_wait_seen, output_wait, script, wait_until, Repo};
 use crate::run::{
-    base_advanced_for_ship, gh_log, main_published, manifest_set, origin, run_args, tools, Ci,
-    Fakes, FAIL,
+    base_advanced_for_ship, codeowners_set, gh_log, main_published, manifest_set, origin, run_args,
+    tools, Ci, Fakes, FAIL,
 };
 use crate::stop::{gone, spawn};
 
-const MERGES: &str = "[run]\nmax_running = 3\n[merge]\nhuman_review = []\n";
-const OFF: &str =
-    "[run]\nmax_running = 3\n[merge]\nhuman_review = []\nreserve_after_conflict = false\n";
+const MERGES: &str = "[run]\nmax_running = 3\n";
+/// The `CODEOWNERS` of a repository in which `ns` may merge every change.
+const NOBODY: &str = "*\n";
+/// One that leaves the change of each unit here for a person.
+const TEXT: &str = "*.txt @owner\n";
+const OFF: &str = "[run]\nmax_running = 3\n[merge]\nreserve_after_conflict = false\n";
 
 fn bin(repo: &Repo) -> PathBuf {
     repo.path.parent().unwrap().join("bin")
@@ -93,6 +96,7 @@ fn reservation(repo: &Repo, unit: &str) -> PathBuf {
 /// its process id to `rebuilding`, waits for `go`, and resolves the conflict unless `gives-up` is there.
 fn three_units(repo: &Repo, fakes: Fakes) -> String {
     manifest_set(repo, MERGES);
+    codeowners_set(repo, NOBODY);
     main_published(repo);
     let fakes = Fakes {
         builds: "thing-UNIT.txt",
@@ -444,6 +448,7 @@ fn reserving(repo: &Repo, kept: &Value) -> Reserving {
 
 fn plain(repo: &Repo, fakes: &Fakes) -> String {
     manifest_set(repo, MERGES);
+    codeowners_set(repo, NOBODY);
     main_published(repo);
     tools(repo, fakes)
 }
@@ -530,10 +535,7 @@ fn a_merge_approved_while_the_checks_ran_waits_for_the_reservation_too() {
         ..Fakes::passing()
     };
     let path = plain(&repo, &fakes);
-    manifest_set(
-        &repo,
-        "[run]\nmax_running = 3\n[merge]\nhuman_review = [\"*.txt\"]\n",
-    );
+    codeowners_set(&repo, TEXT);
     crate::run::approve_while_checks_pending(&repo, "5");
     let six = reserving(&repo, &json!({"order": 1}));
     let mut five = start(&repo, &path, "5");
@@ -570,21 +572,20 @@ fn a_unit_stopped_while_it_waits_ends_at_once_and_stays_in_ship() {
 
 #[test]
 fn a_unit_waits_for_no_reservation_when_this_run_does_not_merge_it_or_they_are_off() {
-    for (manifest, merge) in [
+    for (manifest, owners, merge) in [
         (
-            "[run]\nmax_running = 3\n[merge]\nhuman_review = []\nqueue = false\n",
+            "[run]\nmax_running = 3\n[merge]\nqueue = false\n",
+            NOBODY,
             true,
         ),
-        (OFF, true),
-        (MERGES, false),
-        (
-            "[run]\nmax_running = 3\n[merge]\nhuman_review = [\"*.txt\"]\n",
-            true,
-        ),
+        (OFF, NOBODY, true),
+        (MERGES, NOBODY, false),
+        (MERGES, TEXT, true),
     ] {
         let repo = Repo::new();
         let path = plain(&repo, &Fakes::passing());
         manifest_set(&repo, manifest);
+        codeowners_set(&repo, owners);
         let _six = reserving(&repo, &json!({"order": 1}));
         let mut args = unit_args("5");
         args.retain(|a| *a != "--merge" || merge);
@@ -595,14 +596,15 @@ fn a_unit_waits_for_no_reservation_when_this_run_does_not_merge_it_or_they_are_o
 
 #[test]
 fn a_conflict_reserves_nothing_when_ns_was_not_about_to_merge_the_unit_or_reservations_are_off() {
-    for (manifest, merge) in [
-        (OFF, true),
-        (MERGES, false),
-        ("[merge]\nhuman_review = [\"*.txt\"]\n", true),
+    for (manifest, owners, merge) in [
+        (OFF, NOBODY, true),
+        (MERGES, NOBODY, false),
+        (MERGES, TEXT, true),
     ] {
         let repo = Repo::new();
         let path = plain(&repo, &Fakes::passing());
         manifest_set(&repo, manifest);
+        codeowners_set(&repo, owners);
         base_advanced_for_ship(&repo, "thing.txt", "theirs");
         script(
             &bin(&repo),

@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 
-use super::{Before, CommitChange, Conflict, Hunk, OnConflict, Rebase, Rework, Unfinished, Vcs};
+use super::{
+    Before, CommitChange, Conflict, FileKind, OnConflict, Rebase, Rework, Unfinished, Vcs,
+};
 use crate::{lock, retry};
 
 /// What git says when a call to the remote failed for a reason that can pass.
@@ -216,20 +218,13 @@ impl Vcs for Git {
             .collect())
     }
 
-    fn workspace_hunks(&self, path: &Path, base: &str, file: &str) -> Result<Vec<Hunk>> {
-        let diff = run(
-            path,
-            &[
-                "diff",
-                "-U0",
-                "--no-color",
-                "--no-renames",
-                &format!("{base}..HEAD"),
-                "--",
-                file,
-            ],
-        )?;
-        Ok(diff.lines().filter_map(hunk_read).collect())
+    fn workspace_file_kind(&self, path: &Path, rev: &str, file: &str) -> Result<FileKind> {
+        let entry = run(path, &["ls-tree", "-z", "--full-tree", rev, "--", file])?;
+        Ok(match entry.split(' ').next() {
+            Some("") | None => FileKind::Missing,
+            Some("100644" | "100755") => FileKind::Plain,
+            Some(_) => FileKind::Other,
+        })
     }
 
     fn workspace_file_read(&self, path: &Path, rev: &str, file: &str) -> Result<Option<String>> {
@@ -801,26 +796,6 @@ fn exclude(root: &Path, pattern: &str) -> Result<()> {
     let new = file.with_extension("ns-new");
     std::fs::write(&new, text).with_context(|| format!("cannot write {}", new.display()))?;
     std::fs::rename(&new, &file).with_context(|| format!("cannot write {}", file.display()))
-}
-
-/// The hunk a `@@ -a,b +c,d @@` line of a patch names, or `None` for any other line.
-fn hunk_read(line: &str) -> Option<Hunk> {
-    let rest = line.strip_prefix("@@ -")?;
-    let (old, rest) = rest.split_once(" +")?;
-    let (new, _) = rest.split_once(" @@")?;
-    let range = |spec: &str| -> Option<std::ops::Range<usize>> {
-        let (start, count) = match spec.split_once(',') {
-            Some((s, c)) => (s.parse().ok()?, c.parse().ok()?),
-            None => (spec.parse().ok()?, 1),
-        };
-        // With a count of 0, git names the line the lines would come after.
-        let start = if count == 0 { start + 1 } else { start };
-        Some(start..start + count)
-    };
-    Some(Hunk {
-        old: range(old)?,
-        new: range(new)?,
-    })
 }
 
 /// Runs `git args` in `dir` and returns its trimmed stdout.
@@ -1571,31 +1546,32 @@ mod tests {
     }
 
     #[test]
-    fn hunks_name_the_lines_each_side_of_a_change() {
+    fn a_file_of_a_commit_is_read_as_the_commit_has_it() {
         let repo = tempfile::tempdir().unwrap();
         let dir = repo.path();
         git(dir, &["init", "-q"]);
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        commit_file(dir, "sub/a", "x\n");
+        std::os::unix::fs::symlink("sub/a", dir.join("link")).unwrap();
+        git(dir, &["add", "link"]);
         let base = commit_file(dir, "f", "1\n2\n3\n4\n5\n");
         commit_file(dir, "f", "1\nx\n3\n5\n6\n");
         let vcs = Git::new();
 
-        assert_eq!(
-            vcs.workspace_hunks(dir, &base, "f").unwrap(),
-            vec![
-                Hunk {
-                    old: 2..3,
-                    new: 2..3
-                },
-                Hunk {
-                    old: 4..5,
-                    new: 4..4
-                },
-                Hunk {
-                    old: 6..6,
-                    new: 5..6
-                },
-            ]
-        );
+        for (file, kind) in [
+            ("f", FileKind::Plain),
+            ("sub/a", FileKind::Plain),
+            ("sub", FileKind::Other),
+            ("link", FileKind::Other),
+            ("g", FileKind::Missing),
+        ] {
+            assert_eq!(
+                vcs.workspace_file_kind(dir, &base, file).unwrap(),
+                kind,
+                "{file}"
+            );
+        }
+        assert!(vcs.workspace_file_kind(dir, "no-such-commit", "f").is_err());
         assert_eq!(
             vcs.workspace_file_read(dir, &base, "f").unwrap().as_deref(),
             Some("1\n2\n3\n4\n5\n")

@@ -1,7 +1,7 @@
 use crate::common::{script, wait_until, Repo};
 use crate::run::{
-    base_advanced, check_runs, counted_check, gate_on_heartbeat, gh_log, main_published,
-    manifest_set, models_used, origin, run_with, set_manifest, tools, transcript_keep,
+    base_advanced, check_runs, codeowners_set, counted_check, gate_on_heartbeat, gh_log,
+    main_published, models_used, origin, run_with, set_manifest, tools, transcript_keep,
     BuildCommits, Fakes, FAIL,
 };
 
@@ -295,7 +295,7 @@ fn label_edits(repo: &Repo) -> Vec<String> {
 #[test]
 fn auto_triages_the_untriaged_unit_then_runs_it() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     let fakes = Fakes {
         labels: UNTRIAGED,
         ..Fakes::passing()
@@ -661,7 +661,7 @@ fn a_forge_error_on_a_merged_unit_does_not_stop_the_night() {
 #[test]
 fn auto_reports_why_a_change_was_not_merged() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     let fakes = Fakes {
         builds: ".github/workflows/ci.yml",
         ..Fakes::passing()
@@ -674,7 +674,7 @@ fn auto_reports_why_a_change_was_not_merged() {
         .expect("a not_merged event");
     assert_eq!(
         reason,
-        ".github/workflows/ci.yml matches .github/** in merge.human_review, so a person merges it"
+        ".github/workflows/ci.yml has an owner in .github/CODEOWNERS (line 1: /.github/), so a person merges it"
     );
     assert_eq!(
         events.last().unwrap()["status"],

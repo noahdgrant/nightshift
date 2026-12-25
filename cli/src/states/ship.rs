@@ -10,10 +10,9 @@ use super::{Context, Done, Facts};
 use crate::approvals::{Approval, Approvals, FileApprovals};
 use crate::artifact;
 use crate::checks;
+use crate::forge::codeowners;
 use crate::forge::{ChangeRequest, ChangeState, Checks, Merge, Rerun, DISCLOSURE};
 use crate::labels;
-use crate::manifest;
-use crate::merge::{self, Verdict};
 use crate::runlog::{self, Decision, RunLog};
 use crate::state::Outcome;
 use crate::ui;
@@ -135,8 +134,8 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         if !ctx.ship.merge {
             return Ok(unmerged(url));
         }
-        // A rebase brings in the base's markers, so a change that was outside every region may
-        // now be inside one: decide again on the tree that is to be merged.
+        // The base branch may have moved and given a path the change touches an owner: decide again
+        // on what is to be merged.
         if human.is_none() {
             human = hold_find(ctx, &root, &dir)?;
         }
@@ -235,67 +234,28 @@ fn unmerged(url: String) -> Done {
     }
 }
 
-/// Why a person must merge the unit's change, when it is to be merged: it touches a path of
-/// `merge.human_review` or a human-review region, compared with the unit's recorded base.
+/// Why a person must merge the unit's change, when it is to be merged: it touches a path that has an
+/// owner on the base branch, as the remote has that branch now. The recorded base is asked when the
+/// remote has no base branch.
 fn hold_find(ctx: &Context, root: &Path, dir: &Path) -> Result<Option<String>> {
     if !ctx.ship.merge {
         return Ok(None);
     }
-    let base = ctx.vcs.workspace_base_find(dir)?;
-    let files = ctx.vcs.workspace_files_changed(dir, &base)?;
-    Ok(match manifest::human_review_read(root)?.verdict(&files)? {
-        Verdict::NeedsHuman { file, glob } => Some(glob_hold(&file, &glob)),
-        _ => region_hold_find(ctx.vcs.as_ref(), dir, &base, &files)?,
-    })
-}
-
-/// The sentence for a changed file that matches a path of `merge.human_review`.
-fn glob_hold(file: &str, glob: &str) -> String {
-    format!("{file} matches {glob} in merge.human_review, so a person merges it")
-}
-
-/// Every reason a person must merge the change in `dir`, which `hold_find` gives the first of: each
-/// changed file that matches a path of `merge.human_review`, then each that touches a
-/// human-review region, in the sentences `hold_find` gives. It asks only questions of the
-/// workspace and moves nothing, so `ns unit list` may call it.
-pub fn holds_list(vcs: &dyn Vcs, root: &Path, dir: &Path) -> Result<Vec<String>> {
+    let vcs = ctx.vcs.as_ref();
     let base = vcs.workspace_base_find(dir)?;
     let files = vcs.workspace_files_changed(dir, &base)?;
-    let policy = manifest::human_review_read(root)?;
-    let mut holds = Vec::new();
-    for file in &files {
-        if let Verdict::NeedsHuman { file, glob } = policy.verdict(std::slice::from_ref(file))? {
-            holds.push(glob_hold(&file, &glob));
-        }
-    }
-    for file in &files {
-        holds.extend(region_hold_find(
-            vcs,
-            dir,
-            &base,
-            std::slice::from_ref(file),
-        )?);
-    }
-    Ok(holds)
+    let tip = vcs.base_fetch(root)?.unwrap_or(base);
+    let holds = codeowners::read(vcs, dir, &tip)?.holds(&files);
+    Ok(holds.into_iter().next())
 }
 
-/// Why a person must merge the change, when it touches a human-review region of one of `files`:
-/// the first file that does.
-fn region_hold_find(
-    vcs: &dyn Vcs,
-    dir: &Path,
-    base: &str,
-    files: &[String],
-) -> Result<Option<String>> {
-    for file in files {
-        let hunks = vcs.workspace_hunks(dir, base, file)?;
-        let old = vcs.workspace_file_read(dir, base, file)?;
-        let new = vcs.workspace_file_read(dir, "HEAD", file)?;
-        if let Some(why) = merge::region_hold(file, old.as_deref(), new.as_deref(), &hunks) {
-            return Ok(Some(why));
-        }
-    }
-    Ok(None)
+/// Every reason a person must merge the change in `dir`, which `hold_find` gives the first of, as
+/// the recorded base says. It asks only questions of the workspace and moves nothing, so `ns unit
+/// list` may call it.
+pub fn holds_list(vcs: &dyn Vcs, dir: &Path) -> Result<Vec<String>> {
+    let base = vcs.workspace_base_find(dir)?;
+    let files = vcs.workspace_files_changed(dir, &base)?;
+    Ok(codeowners::read(vcs, dir, &base)?.holds(&files))
 }
 
 /// What bringing a branch up to date with the base branch did.

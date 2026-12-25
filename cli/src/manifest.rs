@@ -9,7 +9,6 @@ use chrono::NaiveTime;
 use toml_edit::{value, Array, DocumentMut, Item};
 
 use crate::harness::Kind;
-use crate::merge::HumanReview;
 use crate::ui::{App, Ui};
 
 pub(crate) fn file_find(root: &Path) -> PathBuf {
@@ -69,24 +68,26 @@ pub fn harness_read(root: &Path) -> Result<Vec<Kind>> {
     }
 }
 
-/// The files whose change a person must merge: `[merge] human_review`, or the built-in default
-/// when the key is missing. An empty list means every change may be merged.
-pub fn human_review_read(root: &Path) -> Result<HumanReview> {
+/// An error when the file still holds `[merge] human_review`, which `ns` read before `CODEOWNERS`
+/// replaced it. The key is refused and not removed, so the list in it is moved and not lost.
+pub fn human_review_refuse(root: &Path) -> Result<()> {
     let document = document_read(root)?;
-    let Some(item) = document.get("merge").and_then(|m| m.get("human_review")) else {
-        return Ok(HumanReview::default_globs());
-    };
-    let globs = item
-        .as_array()
-        .context("`merge.human_review` in nightshift.toml is not a list")?
-        .iter()
-        .map(|g| {
-            g.as_str()
-                .map(str::to_string)
-                .context("a `merge.human_review` glob is not a string")
-        })
-        .collect::<Result<_>>()?;
-    Ok(HumanReview::new(globs))
+    if document
+        .get("merge")
+        .and_then(|m| m.get("human_review"))
+        .is_none()
+    {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "`[merge] human_review` in {} is no longer read: `CODEOWNERS` replaced it. Give each of its \
+         paths an owner in `.github/CODEOWNERS` on the base branch, as in `/scripts/ @you`, and \
+         delete the key. Its patterns mean something else there: `*` stops at a `/`, so write \
+         `/docs/` for `docs/*` and `/src/**/*.rs` for `src/*.rs`, and `{{a,b}}` is no choice, so write \
+         a line for each. If there is no such file, `ns init --factory` writes a first one once the \
+         key is gone; until the base branch has one, every change waits for a person",
+        file_find(root).display()
+    )
 }
 
 /// The commands the repository's check and its agents' instructions need: `[check] tools`, or
@@ -1140,58 +1141,21 @@ mod tests {
     }
 
     #[test]
-    fn human_review_is_the_default_unless_the_key_is_set() {
+    fn a_file_that_still_holds_human_review_is_refused_and_told_what_replaced_it() {
         let tmp = tempfile::tempdir().unwrap();
-        assert_eq!(
-            human_review_read(tmp.path()).unwrap(),
-            HumanReview::default_globs()
-        );
+        human_review_refuse(tmp.path()).unwrap();
         std::fs::create_dir_all(tmp.path().join(".nightshift")).unwrap();
-        std::fs::write(
-            file_find(tmp.path()),
+        std::fs::write(file_find(tmp.path()), "[merge]\nqueue = true\n").unwrap();
+        human_review_refuse(tmp.path()).unwrap();
+        for text in [
             "[merge]\nhuman_review = [\"a/**\"]\n",
-        )
-        .unwrap();
-        assert_eq!(
-            human_review_read(tmp.path()).unwrap(),
-            HumanReview::new(vec!["a/**".into()])
-        );
-        std::fs::write(file_find(tmp.path()), "[merge]\nhuman_review = []\n").unwrap();
-        assert_eq!(
-            human_review_read(tmp.path()).unwrap(),
-            HumanReview::new(Vec::new())
-        );
-    }
-
-    #[test]
-    fn this_repository_holds_what_judges_a_unit_for_a_person() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let policy = human_review_read(&root).unwrap();
-        for file in [
-            ".nightshift/check",
-            "scripts/ci-local.sh",
-            ".githooks/pre-push",
-            crate::states::review_page::PATH,
-        ] {
-            assert_ne!(
-                policy.verdict(&[file.to_string()]).unwrap(),
-                crate::merge::Verdict::Merge,
-                "{file}"
-            );
-        }
-    }
-
-    #[test]
-    fn human_review_that_is_not_a_list_of_strings_is_an_error() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(tmp.path().join(".nightshift")).unwrap();
-        for (text, message) in [
-            ("[merge]\nhuman_review = \"a\"\n", "is not a list"),
-            ("[merge]\nhuman_review = [1]\n", "is not a string"),
+            "[merge]\nhuman_review = []\n",
+            "merge = { human_review = 1 }\n",
         ] {
             std::fs::write(file_find(tmp.path()), text).unwrap();
-            let err = human_review_read(tmp.path()).unwrap_err();
-            assert!(err.to_string().contains(message), "{err}");
+            let err = human_review_refuse(tmp.path()).unwrap_err().to_string();
+            assert!(err.contains("`.github/CODEOWNERS`"), "{err}");
+            assert!(err.contains("`*` stops at a `/`") && err.contains("`{a,b}` is no choice"));
         }
     }
 
@@ -1271,7 +1235,7 @@ mod tests {
         assert_eq!(max_attempts_read(tmp.path()).unwrap(), 5);
         std::fs::write(file_find(tmp.path()), "[run]\nmax_attempts = 1\n").unwrap();
         assert_eq!(max_attempts_read(tmp.path()).unwrap(), 1);
-        std::fs::write(file_find(tmp.path()), "[merge]\nhuman_review = []\n").unwrap();
+        std::fs::write(file_find(tmp.path()), "[merge]\nqueue = true\n").unwrap();
         assert_eq!(max_attempts_read(tmp.path()).unwrap(), 3);
     }
 
@@ -1487,7 +1451,7 @@ mod tests {
         for (text, queue) in [
             ("[merge]\nqueue = false\n", false),
             ("[merge]\nqueue = true\n", true),
-            ("[merge]\nhuman_review = []\n", true),
+            ("[merge]\nmax_base_moves = 2\n", true),
         ] {
             std::fs::write(file_find(tmp.path()), text).unwrap();
             assert_eq!(merge_queue_read(tmp.path()).unwrap(), queue, "{text}");

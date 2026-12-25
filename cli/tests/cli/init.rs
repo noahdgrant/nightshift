@@ -15,7 +15,7 @@ fn gh(repo: &Repo) -> std::path::PathBuf {
         &bin,
         "gh",
         &format!(
-            "echo \"$@\" >> \"{log}\"\ncase \"$1 $2\" in\n  \"label list\") cat \"{have}\";;\n  \"api orgs/{{owner}}/issue-types\") cat \"{types}\";;\n  \"label create\") if [ -e \"{fail}\" ]; then echo denied >&2; exit 1; fi;;\nesac\nexit 0",
+            "echo \"$@\" >> \"{log}\"\ncase \"$1 $2\" in\n  \"label list\") cat \"{have}\";;\n  \"api orgs/{{owner}}/issue-types\") cat \"{types}\";;\n  \"api user\") echo '{{\"login\":\"me\"}}';;\n  \"label create\") if [ -e \"{fail}\" ]; then echo denied >&2; exit 1; fi;;\nesac\nexit 0",
             log = tmp.join("gh.log").display(),
             have = have.display(),
             fail = tmp.join("gh-fails").display(),
@@ -116,6 +116,41 @@ fn init_run_again_changes_nothing() {
     let once = manifest(&repo);
     init_in(&repo);
     assert_eq!(manifest(&repo), once);
+}
+
+#[test]
+fn the_factory_gets_a_first_codeowners_owned_by_the_login_and_the_framework_none() {
+    let repo = Repo::bare();
+    framework_in(&repo);
+    assert!(!repo.path.join(".github/CODEOWNERS").exists());
+    let script = repo.path.join("scripts/ci.sh");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    std::fs::write(script, "").unwrap();
+    std::fs::write(repo.path.join(".nightshift/check"), "scripts/ci.sh\n").unwrap();
+    let out = init_cmd(&repo, &repo.path).assert().success();
+    let said = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+    assert!(
+        said.contains("wrote .github/CODEOWNERS") && said.contains("runs: scripts/ci.sh."),
+        "{said}"
+    );
+    let file = repo.path.join(".github/CODEOWNERS");
+    let text = std::fs::read_to_string(&file).unwrap();
+    for line in ["/.github/ @me", "/.nightshift/ @me", "/scripts/ci.sh @me"] {
+        assert!(text.lines().any(|l| l == line), "{line}: {text}");
+    }
+    std::fs::write(&file, "/.github/* @team\n").unwrap();
+    std::fs::write(repo.path.join(".nightshift/check"), "bash $TOP/ci.sh\n").unwrap();
+    let out = init_cmd(&repo, &repo.path).assert().success();
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "/.github/* @team\n"
+    );
+    let said = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+    assert!(
+        said.contains("does not give an owner to all of .github/, .nightshift/, .claude/")
+            && said.contains(".nightshift/check names $TOP/ci.sh, which ns did not find"),
+        "{said}"
+    );
 }
 
 #[test]
@@ -273,6 +308,7 @@ fn the_skills_init_writes_are_not_changes_but_the_manifest_hook_agents_file_stan
         status.lines().map(|l| &l[3..]).collect::<Vec<_>>(),
         [
             ".claude/settings.json",
+            ".github/CODEOWNERS",
             ".github/workflows/closes-unit.yml",
             ".github/workflows/pr-title.yml",
             ".nightshift/check",

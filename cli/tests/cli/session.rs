@@ -10,7 +10,8 @@ use serde_json::{json, Value};
 
 use crate::common::Repo;
 use crate::run::{
-    grades, lines, manifest_set, run_args, run_with, tools, BuildCommits, Fakes, Summary,
+    codeowners_set, grades, lines, manifest_set, run_args, run_with, tools, BuildCommits, Fakes,
+    Summary,
 };
 
 /// `ns` with `args`, run in the repository with `path`, its stdout and stderr piped.
@@ -210,7 +211,7 @@ fn offers_dir(repo: &Repo) -> PathBuf {
 #[test]
 fn a_supervised_unit_runs_to_done_through_offers_and_starts_no_harness() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = []\n");
+    codeowners_set(&repo, "*\n");
     let path = tools(&repo, &Fakes::passing());
     let run = supervised_spawn(&repo, &path, &["--gates", "auto", "--merge"]);
     let (seen, ok) = supervise(&repo, &path, run);
@@ -305,7 +306,7 @@ fn transcripts_kept_check(repo: &Repo, path: &str, seen: &[Value], known: u64, u
 #[test]
 fn a_session_whose_transcript_is_not_found_still_counts_with_the_model_it_was_ended_with() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = []\n");
+    codeowners_set(&repo, "*\n");
     let path = tools(&repo, &Fakes::passing());
     let run = supervised_spawn(&repo, &path, &["--gates", "auto", "--merge"]);
     let (seen, ok) = supervise_ending(&repo, &path, run, Some("sub-model"), Saves::Nothing);
@@ -340,7 +341,7 @@ fn a_session_whose_transcript_is_not_found_still_counts_with_the_model_it_was_en
 #[test]
 fn a_session_ended_without_a_model_is_kept_with_none() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = []\n");
+    codeowners_set(&repo, "*\n");
     let path = tools(&repo, &Fakes::passing());
     // Every task asks for `fable`, so a fallback to the task's model would show.
     let run = supervised_spawn(
@@ -720,7 +721,8 @@ fn at_verify(fakes: &Fakes, extra: &[&str]) -> (Repo, String, Watched) {
 /// [`at_verify`] in a repository whose `nightshift.toml` also holds `manifest`.
 fn at_verify_with(fakes: &Fakes, extra: &[&str], manifest: &str) -> (Repo, String, Watched) {
     let repo = Repo::new();
-    manifest_set(&repo, &format!("[merge]\nhuman_review = []\n{manifest}"));
+    manifest_set(&repo, manifest);
+    codeowners_set(&repo, "*\n");
     let path = tools(&repo, fakes);
     let mut args = vec!["--gates", "auto", "--merge"];
     args.extend(extra);
@@ -802,7 +804,7 @@ fn a_check_reply_turned_down_three_times_fails_the_session_and_verify_goes_wrong
 #[test]
 fn a_build_that_left_two_commits_gets_a_squash_offer_and_passes() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = []\n");
+    codeowners_set(&repo, "*\n");
     let fakes = Fakes {
         build_commits: BuildCommits::TwoUntilTold,
         ..Fakes::passing()
@@ -1397,10 +1399,8 @@ fn the_verifiers_of_two_failing_sessions_are_offered_together_and_the_review_is_
     run.kill();
 
     let headless_repo = Repo::new();
-    manifest_set(
-        &headless_repo,
-        "[merge]\nhuman_review = []\n[review]\nverifiers = 2\n",
-    );
+    manifest_set(&headless_repo, "[review]\nverifiers = 2\n");
+    codeowners_set(&repo, "*\n");
     let tools = tools(&headless_repo, &two_failing_sessions());
     let out = run_with(&headless_repo, &tools, &["--merge"])
         .get_output()

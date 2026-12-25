@@ -604,65 +604,22 @@ fn a_unit_that_is_running_or_done_has_no_stopped() {
     }
 }
 
+/// Commits `text` as the `CODEOWNERS` of the base branch and moves unit 7 onto it.
+fn owners_on_base(repo: &Repo, text: &str) {
+    crate::run::codeowners_set(repo, text);
+    git(&repo.workspace("7"), &["rebase", "-q", "main"]);
+    git(&repo.path, &["update-ref", "refs/ns/base/ns/7", "main"]);
+}
+
 #[test]
-fn a_change_held_for_review_names_its_files_and_regions() {
+fn a_change_held_for_review_names_its_files() {
     let repo = workspace_with(&[("src/a.rs", "fn a() {}\n")]);
-    std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
-    std::fs::write(
-        repo.path.join(".nightshift/nightshift.toml"),
-        "[merge]\nhuman_review = [\"src/**\"]\n",
-    )
-    .unwrap();
+    owners_on_base(&repo, "/src/ @owner\n");
     let issues = [unit(7, &["status:waiting-for-human"])];
     let out = detail_in(&repo, &issues, &[(7, "OPEN")], "", "[]");
     assert_eq!(
         out["needs"],
-        json!({"review": ["src/a.rs matches src/** in merge.human_review, so a person merges it"]})
-    );
-}
-
-#[test]
-fn a_change_in_a_human_review_region_is_named_with_its_lines() {
-    let marker = |s: &str| format!("// ns:human-{s}\n");
-    let before = format!(
-        "{}secret\n{}",
-        marker("review start: money"),
-        marker("review end")
-    );
-    let repo = Repo::new();
-    git(&repo.path, &["push", "-q", "origin", "main"]);
-    std::fs::write(repo.path.join("pay.rs"), &before).unwrap();
-    git(&repo.path, &["add", "pay.rs"]);
-    git(&repo.path, &["commit", "-q", "-m", "pay"]);
-    git(
-        &repo.path,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "ns/7",
-            &repo.workspace("7").to_string_lossy(),
-        ],
-    );
-    git(&repo.path, &["update-ref", "refs/ns/base/ns/7", "main"]);
-    let ws = repo.workspace("7");
-    std::fs::write(ws.join("pay.rs"), before.replace("secret", "changed")).unwrap();
-    git(&ws, &["commit", "-q", "-am", "edit"]);
-    std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
-    std::fs::write(
-        repo.path.join(".nightshift/nightshift.toml"),
-        "[merge]\nhuman_review = []\n",
-    )
-    .unwrap();
-    let issues = [unit(7, &["status:waiting-for-human"])];
-    let out = detail_in(&repo, &issues, &[(7, "OPEN")], "", "[]");
-    let holds = out["needs"]["review"].as_array().unwrap();
-    assert_eq!(holds.len(), 1, "{out}");
-    let why = holds[0].as_str().unwrap();
-    assert!(
-        why.contains("pay.rs changes lines 1-3") && why.contains("money"),
-        "{why}"
+        json!({"review": ["src/a.rs has an owner in .github/CODEOWNERS (line 1: /src/), so a person merges it"]})
     );
 }
 
@@ -701,12 +658,7 @@ fn a_unit_waiting_for_a_person_for_another_reason_has_no_needs() {
     let out = detail_in(&repo, &issues, &[], "", "[]");
     assert!(out.get("needs").is_none(), "{out}");
     // An open request that touches nothing a person must review.
-    std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
-    std::fs::write(
-        repo.path.join(".nightshift/nightshift.toml"),
-        "[merge]\nhuman_review = []\n",
-    )
-    .unwrap();
+    owners_on_base(&repo, "*\n");
     let out = detail_in(&repo, &issues, &[(7, "OPEN")], "", "[]");
     assert!(out.get("needs").is_none(), "{out}");
 }

@@ -25,6 +25,10 @@ pub fn run(args: Args) -> Result<()> {
     let own = env!("CARGO_PKG_VERSION");
     let version = args.version.unwrap_or_else(|| own.to_string());
     let mut pin = manifest::pin_read(&root)?;
+    // Before the pin is written. The `ns` of another version may still read the key.
+    if version == own && layer::read(&root)?.layer() == Layer::Factory {
+        manifest::human_review_refuse(&root)?;
+    }
     let old = pin.version.replace(version.clone());
     manifest::pin_write(&root, &pin)?;
     let synced = version == own;

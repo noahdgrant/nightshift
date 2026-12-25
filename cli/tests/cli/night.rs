@@ -10,8 +10,8 @@ use serde_json::{json, Value};
 use crate::auto::{auto, events};
 use crate::common::Repo;
 use crate::run::{
-    after_merge_results, approve, approved_merges, gh_log, lines, manifest_append, manifest_set,
-    outstanding, run_with, tools, Fakes,
+    after_merge_results, approve, approved_merges, codeowners_set, gh_log, lines, outstanding,
+    run_with, tools, Fakes,
 };
 use crate::session::{ns, ns_out, offer_run};
 
@@ -111,7 +111,7 @@ fn night_supervise(repo: &Repo, path: &str, mut night: Child) -> (Vec<Value>, bo
 #[test]
 fn a_supervised_night_runs_two_units_through_offers_and_starts_no_harness() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = []\n");
+    codeowners_set(&repo, "*\n");
     let path = tools(&repo, &two_units());
     let night = night_spawn(&repo, &path, &["--merge"]);
     let (seen, ok) = night_supervise(&repo, &path, night);
@@ -312,7 +312,7 @@ fn a_stop_ends_a_night_once_the_unit_it_runs_has_ended_and_leaves_no_offer() {
 #[test]
 fn one_background_wait_after_another_reports_every_offer_and_then_the_night_ending() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = []\n");
+    codeowners_set(&repo, "*\n");
     let path = tools(&repo, &two_units());
     // Each started before the offer it learns of is run, so no offer is made while none waits. The
     // timeout is only a hang guard.
@@ -359,7 +359,7 @@ fn one_background_wait_after_another_reports_every_offer_and_then_the_night_endi
 #[test]
 fn a_night_of_two_units_waits_out_a_usage_limit_and_ends_on_an_offer_no_one_claims() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = []\n");
+    codeowners_set(&repo, "*\n");
     let path = tools(&repo, &two_units());
     // The time to stop comes when the test moves the clock, once unit 6 is offered.
     let mut night = ns(
@@ -447,7 +447,7 @@ fn chained_units() -> Fakes {
 #[test]
 fn a_night_with_merge_merges_an_approved_change_request_and_runs_the_unit_it_blocked() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\"thing-5.txt\"]\n");
+    codeowners_set(&repo, "thing-5.txt @owner\n");
     approve(&repo, &["5", "--note", "5 is good"]);
     let out = auto(&repo, &chained_units(), &["--merge"]).success();
     let ended: Vec<_> = events(&out)
@@ -474,7 +474,7 @@ fn a_night_with_merge_merges_an_approved_change_request_and_runs_the_unit_it_blo
 #[test]
 fn a_unit_approval_is_used_up_so_a_second_held_change_request_waits() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\"thing-*.txt\"]\n");
+    codeowners_set(&repo, "thing-*.txt @owner\n");
     approve(&repo, &["5"]);
     let out = auto(&repo, &chained_units(), &["--merge"]).success();
     let ran: Vec<u64> = events(&out)
@@ -495,7 +495,7 @@ fn a_unit_approval_is_used_up_so_a_second_held_change_request_waits() {
 #[test]
 fn a_night_without_the_approval_leaves_the_change_request_waiting_and_never_starts_the_next_unit() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\"thing-5.txt\"]\n");
+    codeowners_set(&repo, "thing-5.txt @owner\n");
     let out = auto(&repo, &chained_units(), &["--merge"]).success();
     let ran: Vec<u64> = events(&out)
         .into_iter()
@@ -515,7 +515,7 @@ fn a_night_without_the_approval_leaves_the_change_request_waiting_and_never_star
 #[test]
 fn the_next_night_with_merge_merges_a_waiting_unit_approved_since_and_runs_what_it_blocked() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\"thing-5.txt\"]\n");
+    codeowners_set(&repo, "thing-5.txt @owner\n");
     auto(&repo, &chained_units(), &["--merge"]).success();
     assert!(!gh_log(&repo).contains("pr merge"));
     approve(&repo, &["5"]);
@@ -535,7 +535,7 @@ fn the_next_night_with_merge_merges_a_waiting_unit_approved_since_and_runs_what_
 #[test]
 fn an_unclaimed_after_merge_offer_records_nothing_and_the_next_run_checks() {
     let repo = Repo::new();
-    manifest_append(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     // A usage limit leaves the merged unit in `retrospective`, so the night's first offer is the
     // after-merge check.
     let limited = Fakes {

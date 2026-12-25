@@ -1096,7 +1096,7 @@ fn a_title_check_passes_on_the_first_ship_and_spends_no_build_attempt() {
 #[test]
 fn ship_opens_a_new_change_request_when_the_only_one_for_the_branch_is_closed() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     let path = tools(&repo, &Fakes::passing());
     forge_mark(&repo, "opened", "");
     forge_mark(&repo, "closed", "");
@@ -1213,7 +1213,7 @@ fn left_to(check: &str) -> &'static str {
 #[test]
 fn a_requirement_left_to_a_check_merges_once_that_check_passes() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     let fakes = Fakes {
         first_verdict: left_to("ci"),
         verdict: left_to("ci"),
@@ -1491,7 +1491,7 @@ fn a_check_a_requirement_was_left_to_is_waited_for_no_longer_than_the_checks() {
 #[test]
 fn a_failed_check_a_requirement_was_left_to_sends_the_unit_back_to_build_with_it() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     let fakes = Fakes {
         first_verdict: left_to("lint"),
         verdict: left_to("lint"),
@@ -2627,39 +2627,6 @@ fn checks_that_never_pass_stick_the_unit_before_verify() {
     assert!(log.contains(r#""checks_fix":"limit""#), "{log}");
 }
 
-/// A repository with no checks command whose files hold an end marker with no start (`a.rs`) and a
-/// nested start (`b.py`), for the build, which reads what the checks print from the report.
-#[test]
-fn unreadable_markers_stick_the_build_even_with_no_checks_command() {
-    const START: &str = concat!("ns:human-", "review start");
-    const END: &str = concat!("ns:human-", "review end");
-    let repo = Repo::new();
-    std::fs::write(repo.path.join("a.rs"), format!("x\n// {END}\n")).unwrap();
-    std::fs::write(
-        repo.path.join("b.py"),
-        format!("# {START}\n# {START}\n# {END}\n"),
-    )
-    .unwrap();
-    git(&repo.path, &["add", "."]);
-    git(&repo.path, &["commit", "-q", "-m", "files"]);
-    let out = run(&repo, &tools(&repo, &Fakes::passing()))
-        .failure()
-        .get_output()
-        .stdout
-        .clone();
-    let moves = moves(out);
-    assert_eq!(&moves[moves.len() - 2..], ["build>build", "build>stuck"]);
-    let problem = read(&repo, "build.problem");
-    assert!(
-        problem.contains(&format!("a.rs:2: `{END}` has no `{START}`")),
-        "{problem}"
-    );
-    assert!(
-        problem.contains("b.py:2: ") && problem.contains("inside the region started on line 1"),
-        "{problem}"
-    );
-}
-
 fn build_prompt(repo: &Repo) -> String {
     std::fs::read_to_string(repo.path.parent().unwrap().join("bin/build.prompt")).unwrap()
 }
@@ -2715,9 +2682,35 @@ fn ship_stops_at_ready_to_merge_unless_asked_to_merge() {
 #[test]
 fn ship_merges_once_the_checks_pass_when_asked() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"]).success();
     assert_eq!(gh_log(&repo).matches("pr merge 9 --squash").count(), 1);
+}
+
+/// A `CODEOWNERS` that lets `ns` merge a change to the source.
+const SOURCE_FREE: &str = "/.github/ @owner\n";
+
+/// Commits `text` as the repository's `.github/CODEOWNERS`, before a unit starts.
+pub fn codeowners_set(repo: &Repo, text: &str) {
+    codeowners_at(repo, ".github/CODEOWNERS", text);
+}
+
+/// Commits `text` as the `CODEOWNERS` at `place`, also to the origin's `main` when it has one.
+fn codeowners_at(repo: &Repo, place: &str, text: &str) {
+    let file = repo.path.join(place);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    if std::fs::read_to_string(&file).is_ok_and(|have| have == text) {
+        return;
+    }
+    std::fs::write(file, text).unwrap();
+    git(&repo.path, &["add", place]);
+    git(
+        &repo.path,
+        &["commit", "-q", "-m", "name the owners", "--", place],
+    );
+    if !git(&repo.path, &["ls-remote", "origin", "refs/heads/main"]).is_empty() {
+        main_published(repo);
+    }
 }
 
 /// Commits `.nightshift/nightshift.toml` with `text` to the repository, before a unit starts.
@@ -2727,9 +2720,9 @@ pub fn manifest_set(repo: &Repo, text: &str) {
 }
 
 #[test]
-fn a_change_touching_a_human_review_file_is_not_merged_and_is_labeled() {
+fn a_change_touching_a_path_with_an_owner_is_not_merged_and_is_labeled() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    codeowners_set(&repo, "*.txt @owner\n");
     let out = run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"])
         .success()
         .get_output()
@@ -2745,7 +2738,7 @@ fn a_change_touching_a_human_review_file_is_not_merged_and_is_labeled() {
     );
     let out = String::from_utf8(out).unwrap();
     assert!(
-        out.contains("thing.txt matches *.txt in merge.human_review"),
+        out.contains("thing.txt has an owner in .github/CODEOWNERS (line 1: *.txt)"),
         "{out}"
     );
     assert!(
@@ -2760,41 +2753,10 @@ fn a_change_touching_a_human_review_file_is_not_merged_and_is_labeled() {
     assert_eq!(logged[0]["unit"], "5");
     assert_eq!(
         logged[0]["not_merged"],
-        "thing.txt matches *.txt in merge.human_review, so a person merges it"
+        "thing.txt has an owner in .github/CODEOWNERS (line 1: *.txt), so a person merges it"
     );
     assert!(logged[0]["at"].is_u64());
 }
-
-/// `text` with `@start` and `@end` written as the human-review markers, which this repository's
-/// own files must not hold.
-fn marked(text: &str) -> String {
-    text.replace("@start", concat!("ns:human-", "review start"))
-        .replace("@end", concat!("ns:human-", "review end"))
-}
-
-/// Commits `region.txt` as `before` to the repository, builds `after` over it, and runs the unit
-/// to the merge. Returns what `ns` printed and what `gh` was asked.
-fn region_run(before: &str, after: &str) -> (String, String) {
-    let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = []\n");
-    std::fs::write(repo.path.join("region.txt"), marked(before)).unwrap();
-    git(&repo.path, &["add", "region.txt"]);
-    git(&repo.path, &["commit", "-q", "-m", "add region.txt"]);
-    let after = marked(after);
-    let fakes = Fakes {
-        builds: "region.txt",
-        content: Box::leak(after.into_boxed_str()),
-        ..Fakes::passing()
-    };
-    let out = run_with(&repo, &tools(&repo, &fakes), &["--merge"])
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-    (String::from_utf8(out).unwrap(), gh_log(&repo))
-}
-
-const REGION_BEFORE: &str = "a\n@start: the retry limit\nMAX = 3\n@end\nz\n";
 
 fn assert_merged(out: &str, log: &str) {
     assert_eq!(log.matches("pr merge 9 --squash").count(), 1, "{log}");
@@ -2817,60 +2779,13 @@ fn assert_held(out: &str, log: &str, said: &str) {
 }
 
 #[test]
-fn a_change_outside_every_region_is_merged() {
-    let (out, log) = region_run(REGION_BEFORE, &REGION_BEFORE.replace("z\n", "y\n"));
-    assert_merged(&out, &log);
-}
-
-#[test]
-fn a_change_inside_a_region_is_held_and_names_the_file_lines_and_reason() {
-    let (out, log) = region_run(REGION_BEFORE, &REGION_BEFORE.replace("MAX = 3", "MAX = 9"));
-    assert_held(
-        &out,
-        &log,
-        "region.txt changes lines 2-4 of its old version, a human-review region: the retry limit, so a person merges it",
-    );
-}
-
-#[test]
-fn a_change_that_deletes_lines_that_were_in_a_region_is_held() {
-    let (out, log) = region_run(REGION_BEFORE, "a\nz\n");
-    assert_held(
-        &out,
-        &log,
-        "region.txt changes lines 2-4 of its old version",
-    );
-}
-
-#[test]
-fn a_change_that_moves_a_marker_is_held() {
-    let (out, log) = region_run(
-        REGION_BEFORE,
-        "a\nMAX = 3\n@start: the retry limit\n@end\nz\n",
-    );
-    assert_held(&out, &log, "region.txt changes lines");
-}
-
-#[test]
-fn a_base_that_gains_a_region_around_the_change_while_it_is_rebased_holds_it() {
+fn a_base_that_gives_the_change_an_owner_while_it_is_rebased_holds_it() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = []\n");
-    std::fs::write(repo.path.join("region.txt"), "l1\nl2\nl3\nl4\nl5\nl6\nl7\n").unwrap();
-    git(&repo.path, &["add", "region.txt"]);
-    git(&repo.path, &["commit", "-q", "-m", "add region.txt"]);
+    codeowners_set(&repo, "/.github/ @owner\n");
     main_published(&repo);
-    // Another unit wraps l3 to l5 in a region after this one started, leaving l4 as it was.
-    base_advanced_for_ship(
-        &repo,
-        "region.txt",
-        &marked("l1\nl2\n@start: the retry limit\nl3\nl4\nl5\n@end\nl6\nl7"),
-    );
-    let fakes = Fakes {
-        builds: "region.txt",
-        content: "l1\nl2\nl3\nX\nl5\nl6\nl7\n",
-        ..Fakes::passing()
-    };
-    let out = run_with(&repo, &tools(&repo, &fakes), &["--merge"])
+    // Another unit's change gives every text file an owner after this one started.
+    base_advanced_for_ship(&repo, ".github/CODEOWNERS", "*.txt @owner");
+    let out = run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"])
         .success()
         .get_output()
         .stdout
@@ -2878,18 +2793,89 @@ fn a_base_that_gains_a_region_around_the_change_while_it_is_rebased_holds_it() {
     assert_held(
         &String::from_utf8(out).unwrap(),
         &gh_log(&repo),
-        "region.txt changes lines",
+        "thing.txt has an owner in .github/CODEOWNERS (line 1: *.txt)",
     );
 }
 
 #[test]
-fn a_change_to_a_file_without_markers_is_merged() {
-    let (out, log) = region_run("a\nb\n", "a\nc\n");
-    assert_merged(&out, &log);
+fn a_change_that_adds_or_loosens_the_file_does_not_free_itself() {
+    // On the base branch: no file, one a file in an earlier place would hide, and one that owns
+    // nothing.
+    for (base, builds) in [
+        (None, ".github/CODEOWNERS"),
+        (Some(("CODEOWNERS", "* @owner\n")), ".github/CODEOWNERS"),
+        (Some((".github/CODEOWNERS", "*\n")), ".github/CODEOWNERS"),
+    ] {
+        let repo = Repo::new();
+        if let Some((place, text)) = base {
+            codeowners_at(&repo, place, text);
+        }
+        let fakes = Fakes {
+            builds,
+            content: "/.github/\n",
+            ..Fakes::passing()
+        };
+        let out = run_with(&repo, &tools(&repo, &fakes), &["--merge"])
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        assert_held(
+            &String::from_utf8(out).unwrap(),
+            &gh_log(&repo),
+            "so a person merges",
+        );
+    }
 }
 
 #[test]
-fn a_change_is_not_merged_under_the_default_list() {
+fn the_file_in_the_first_place_is_the_only_one_read() {
+    let repo = Repo::new();
+    codeowners_at(&repo, "docs/CODEOWNERS", "* @owner\n");
+    codeowners_at(&repo, "CODEOWNERS", "*\n");
+    let out = run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_merged(&String::from_utf8(out).unwrap(), &gh_log(&repo));
+}
+
+#[test]
+fn a_file_that_cannot_be_read_holds_every_change_and_says_why() {
+    let repo = Repo::new();
+    codeowners_set(&repo, "*\n/scripts/ owner\n");
+    let out = run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_held(
+        &String::from_utf8(out).unwrap(),
+        &gh_log(&repo),
+        "line 2 of .github/CODEOWNERS cannot be read: `owner` is not an owner, so a person merges every change",
+    );
+
+    // A link is not followed, as its text would be read for the file's.
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.path.join(".github")).unwrap();
+    std::os::unix::fs::symlink("owners", repo.path.join(".github/CODEOWNERS")).unwrap();
+    git(&repo.path, &["add", ".github/CODEOWNERS"]);
+    git(&repo.path, &["commit", "-q", "-m", "link the owners"]);
+    let out = run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_held(
+        &String::from_utf8(out).unwrap(),
+        &gh_log(&repo),
+        ".github/CODEOWNERS is not a plain file",
+    );
+}
+
+#[test]
+fn a_change_is_not_merged_when_no_file_names_owners() {
     let repo = Repo::new();
     let fakes = Fakes {
         builds: "cli/src/x.rs",
@@ -2905,19 +2891,20 @@ fn a_change_is_not_merged_under_the_default_list() {
     assert!(log.contains("--add-label needs-human-merge"), "{log}");
     let out = String::from_utf8(out).unwrap();
     assert!(
-        out.contains("cli/src/x.rs matches ** in merge.human_review"),
+        out.contains("the base branch has no CODEOWNERS file, so a person merges every change"),
         "{out}"
     );
 }
 
 #[test]
-fn a_configured_list_replaces_the_default_and_an_empty_one_merges_everything() {
+fn a_change_to_a_path_with_no_owner_is_merged() {
     for text in [
-        "[merge]\nhuman_review = [\".github/**\"]\n",
-        "[merge]\nhuman_review = []\n",
+        "/.github/ @owner\n",
+        "*\n",
+        "* @owner\n/thing.txt # anyone\n",
     ] {
         let repo = Repo::new();
-        manifest_set(&repo, text);
+        codeowners_set(&repo, text);
         run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"]).success();
         let log = gh_log(&repo);
         assert_eq!(log.matches("pr merge 9 --squash").count(), 1, "{log}");
@@ -2926,9 +2913,9 @@ fn a_configured_list_replaces_the_default_and_an_empty_one_merges_everything() {
 }
 
 #[test]
-fn a_change_touching_only_source_is_merged_under_a_list_that_names_other_files() {
+fn a_change_touching_only_source_is_merged_when_other_files_have_an_owner() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     let fakes = Fakes {
         builds: "cli/src/x.rs",
         ..Fakes::passing()
@@ -2940,19 +2927,33 @@ fn a_change_touching_only_source_is_merged_under_a_list_that_names_other_files()
 }
 
 #[test]
-fn a_human_review_list_that_cannot_be_read_stops_the_unit_before_any_merge() {
+fn a_repository_that_still_has_human_review_is_told_what_replaced_it_before_anything_runs() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = \"a\"\n");
-    run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"]);
-    let log = gh_log(&repo);
-    assert!(!log.contains("pr merge"), "{log}");
-    assert!(!log.contains("needs-human-merge"), "{log}");
+    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    let path = tools(&repo, &Fakes::passing());
+    for args in [
+        &["unit", "run", "5", "--merge"][..],
+        &["runner", "start", "--merge"],
+        &["repository", "sync"],
+        &["pin", "set"],
+        &["init", "--factory", "--check", "true"],
+    ] {
+        let out = run_args(&repo, &path, args).failure();
+        let said = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+        assert!(
+            said.contains("`[merge] human_review`") && said.contains("`.github/CODEOWNERS`"),
+            "{args:?}: {said}"
+        );
+    }
+    let kept = std::fs::read_to_string(repo.path.join(".nightshift/nightshift.toml")).unwrap();
+    assert_eq!(kept, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    assert!(!repo.workspace("5").exists());
 }
 
 #[test]
-fn without_merge_nothing_is_labeled_even_for_a_human_review_file() {
+fn without_merge_nothing_is_labeled_even_for_a_path_with_an_owner() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    codeowners_set(&repo, "*.txt @owner\n");
     run(&repo, &tools(&repo, &Fakes::passing())).success();
     assert!(!gh_log(&repo).contains("needs-human-merge"));
 }
@@ -2960,7 +2961,7 @@ fn without_merge_nothing_is_labeled_even_for_a_human_review_file() {
 #[test]
 fn clean_up_removes_the_workspace_and_branch_of_a_merged_unit() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     let out = run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"])
         .success()
         .get_output()
@@ -2974,7 +2975,7 @@ fn clean_up_removes_the_workspace_and_branch_of_a_merged_unit() {
 #[test]
 fn clean_up_prunes_the_record_of_a_workspace_whose_directory_is_gone() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     let gone = repo.path.parent().unwrap().join("gone");
     git(
         &repo.path,
@@ -2996,7 +2997,7 @@ fn clean_up_prunes_the_record_of_a_workspace_whose_directory_is_gone() {
 #[test]
 fn clean_up_brings_the_main_checkout_up_to_date() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     git(
         &repo.path,
         &["push", "-q", "--set-upstream", "origin", "main"],
@@ -3055,7 +3056,7 @@ pub fn forge_ahead_during_retrospective(repo: &Repo) {
 #[test]
 fn clean_up_removes_a_workspace_the_forge_moved_the_change_request_past() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     let path = tools(&repo, &Fakes::passing());
     forge_ahead_during_retrospective(&repo);
     let out = run_with(&repo, &path, &["--merge"]).success();
@@ -3080,7 +3081,7 @@ fn a_merged_unit_the_forge_moved_past_its_workspace_is_cleaned_up_and_done() {
 #[test]
 fn clean_up_keeps_a_workspace_with_a_commit_the_change_request_does_not_hold() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     let path = tools(&repo, &Fakes::passing());
     commit_during_retrospective(&repo);
     let out = run_with(&repo, &path, &["--merge"]).get_output().clone();
@@ -3125,7 +3126,7 @@ fn clean_up_leaves_the_workspace_of_a_change_request_still_open() {
 #[test]
 fn ship_waits_for_pending_checks() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     let fakes = Fakes {
         ci: Ci::PendingOnce,
         ..Fakes::passing()
@@ -3160,7 +3161,7 @@ fn checks_that_never_finish_go_wrong_and_nothing_is_merged() {
 #[test]
 fn a_repository_with_no_checks_has_none_to_wait_for() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     let fakes = Fakes {
         ci: Ci::NoneReported,
         ..Fakes::passing()
@@ -3498,7 +3499,7 @@ pub fn forge_mark(repo: &Repo, name: &str, content: &str) {
 #[test]
 fn a_stuck_unit_with_a_change_request_a_person_opened_goes_to_ship_and_is_cleaned_up() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     let path = stuck_with_person_opened_change_request(&repo);
     let sessions = || {
         std::fs::read_to_string(repo.path.parent().unwrap().join("bin/claude.calls"))
@@ -3613,7 +3614,8 @@ fn a_stuck_unit_is_not_taken_over_when_the_workspace_is_not_the_change_requests_
 /// stuck in `verify` with a workspace ahead of its own change request. Returns the commit the change
 /// request is at and the `PATH` of fakes that pass.
 fn stuck_after_a_conflict_build(repo: &Repo) -> (String, String) {
-    manifest_set(repo, "[merge]\nhuman_review = []\nqueue = false\n");
+    codeowners_set(repo, "*\n");
+    manifest_set(repo, "[merge]\nqueue = false\n");
     main_published(repo);
     let failing_later = Fakes {
         verdict: FAIL,
@@ -3735,7 +3737,7 @@ fn a_unit_stuck_in_ship_whose_change_request_a_person_merged_goes_to_clean_up() 
 #[test]
 fn a_unit_stuck_in_verify_with_a_change_request_a_person_opened_is_taken_over() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     let path = stuck_in(&repo, "verify");
     forge_mark(&repo, "opened", "");
     let sessions = || {
@@ -3920,7 +3922,7 @@ fn fresh_deletes_the_workspace_and_branch_and_starts_over_from_setup() {
 #[test]
 fn a_finished_unit_is_not_run_again() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"]).success();
     let before = run_log(&repo).len();
     let out = run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"])
@@ -4000,7 +4002,7 @@ fn a_unit_waiting_for_a_merge_that_merged_since_is_done_in_one_run_with_the_defa
 #[test]
 fn a_change_request_left_for_a_person_ends_the_run_waiting_and_the_unit_is_not_shown_done() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    codeowners_set(&repo, "*.txt @owner\n");
     let path = tools(&repo, &Fakes::passing());
     let out = run_with(&repo, &path, &["--merge"])
         .success()
@@ -4851,7 +4853,7 @@ const TO_STUCK: &str = "issue edit 5 --add-label status:stuck --remove-label sta
 #[test]
 fn a_unit_is_in_progress_from_the_start_and_its_label_goes_when_its_change_merges() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"]).success();
     let edits: Vec<_> = gh_log(&repo)
         .lines()
@@ -4898,7 +4900,7 @@ fn a_unit_waiting_at_a_gate_is_left_for_a_human() {
 #[test]
 fn a_human_resuming_a_unit_marks_it_in_progress_again() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     let broken = Fakes {
         exit: 1,
         ..Fakes::passing()
@@ -6650,7 +6652,8 @@ fn a_build_that_fixes_a_finding_is_given_the_summary_the_earlier_build_left() {
 fn with_the_queue_off_nothing_is_rebased_no_lock_is_taken_and_the_merge_names_the_head() {
     let repo = Repo::new();
     counted_check(&repo, false);
-    manifest_set(&repo, "[merge]\nhuman_review = []\nqueue = false\n");
+    codeowners_set(&repo, "*\n");
+    manifest_set(&repo, "[merge]\nqueue = false\n");
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
     let old = base_advanced_for_ship(&repo, "other.txt", "other");
@@ -6691,7 +6694,8 @@ exit 1"#,
 /// A repository with the merge queue off whose forge refuses the first merge, saying `why`, and
 /// the `PATH` to run it with.
 fn queue_off_refused(repo: &Repo, why: &str) -> String {
-    manifest_set(repo, "[merge]\nhuman_review = []\nqueue = false\n");
+    codeowners_set(repo, "*\n");
+    manifest_set(repo, "[merge]\nqueue = false\n");
     main_published(repo);
     let path = tools(repo, &Fakes::passing());
     merge_refused(repo, 1, why);
@@ -6783,10 +6787,8 @@ fn a_refused_merge_that_a_rebase_cannot_fix_goes_wrong() {
 /// A repository whose `verify` leaves a requirement to the check `e2e`, with the merge queue as
 /// `queue` says, and the `PATH` to run it with. The forge reports only `ci` until a test says more.
 fn left_to_e2e(repo: &Repo, queue: bool) -> String {
-    manifest_set(
-        repo,
-        &format!("[merge]\nhuman_review = []\nqueue = {queue}\n"),
-    );
+    manifest_set(repo, &format!("[merge]\nqueue = {queue}\n"));
+    codeowners_set(repo, "*\n");
     main_published(repo);
     let fakes = Fakes {
         first_verdict: left_to("e2e"),
@@ -6869,10 +6871,8 @@ fn a_missing_check_that_a_rebase_cannot_bring_goes_back_to_build_saying_so() {
 fn with_the_queue_off_a_base_that_keeps_moving_under_a_missing_check_sticks_the_unit() {
     let repo = Repo::new();
     let path = left_to_e2e(&repo, false);
-    manifest_set(
-        &repo,
-        "[merge]\nhuman_review = []\nqueue = false\nmax_base_moves = 1\n",
-    );
+    codeowners_set(&repo, "*\n");
+    manifest_set(&repo, "[merge]\nqueue = false\nmax_base_moves = 1\n");
     base_moves_on_checks(&repo, 99);
     let back = unstarted_move(&repo, &path, &["--merge"]);
     assert_eq!(back["to"], "stuck", "{back}");
@@ -6910,7 +6910,7 @@ fn a_refresh_whose_change_request_misses_a_check_puts_the_unit_back_at_build_nam
 #[test]
 fn with_the_queue_on_a_merge_refused_as_conflicting_goes_wrong() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = []\n");
+    codeowners_set(&repo, "*\n");
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
     merge_refused(&repo, 1, CONFLICTING);
@@ -6928,10 +6928,8 @@ fn with_the_queue_on_a_merge_refused_as_conflicting_goes_wrong() {
 #[test]
 fn with_the_queue_off_a_base_that_keeps_conflicting_sticks_the_unit_saying_so() {
     let repo = Repo::new();
-    manifest_set(
-        &repo,
-        "[merge]\nhuman_review = []\nqueue = false\nmax_base_moves = 1\n",
-    );
+    codeowners_set(&repo, "*\n");
+    manifest_set(&repo, "[merge]\nqueue = false\nmax_base_moves = 1\n");
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
     merge_refused(&repo, 9, CONFLICTING);
@@ -6949,7 +6947,7 @@ fn with_the_queue_off_a_base_that_keeps_conflicting_sticks_the_unit_saying_so() 
 #[test]
 fn a_base_that_moves_after_the_checks_passed_sends_the_unit_round_again_and_the_new_head_merges() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     counted_check(&repo, false);
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
@@ -6975,7 +6973,7 @@ fn a_base_that_moves_after_the_checks_passed_sends_the_unit_round_again_and_the_
 #[test]
 fn a_base_that_keeps_moving_sticks_the_unit_saying_so() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
     base_moves_on_checks(&repo, 99);
@@ -7002,7 +7000,8 @@ fn a_base_that_keeps_moving_sticks_the_unit_saying_so() {
 #[test]
 fn a_setting_of_one_move_sticks_the_unit_at_the_second() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = []\nmax_base_moves = 1\n");
+    codeowners_set(&repo, "*\n");
+    manifest_set(&repo, "[merge]\nmax_base_moves = 1\n");
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
     base_moves_on_checks(&repo, 99);
@@ -7022,7 +7021,7 @@ fn a_setting_of_one_move_sticks_the_unit_at_the_second() {
 fn a_unit_left_for_a_person_is_also_brought_up_to_date_and_checked() {
     let repo = Repo::new();
     counted_check(&repo, false);
-    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    codeowners_set(&repo, "*.txt @owner\n");
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
     let tip = base_advanced_for_ship(&repo, "other.txt", "other");
@@ -7043,7 +7042,7 @@ fn merge_spawn(repo: &Repo, path: &str) -> std::process::Child {
 #[test]
 fn the_merge_waits_for_the_lock_another_unit_holds() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
     let lock = repo.path.join(".git/ns/merge.lock");
@@ -7093,7 +7092,7 @@ fn lock_log(repo: &Repo) -> Vec<String> {
 #[test]
 fn a_unit_to_be_merged_does_not_rebase_until_the_lock_is_free_and_then_rebases_onto_the_new_base() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     counted_check(&repo, false);
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
@@ -7136,7 +7135,7 @@ fn a_unit_sent_back_to_build_by_a_conflict_lets_go_of_the_lock() {
 #[test]
 fn a_failing_check_on_the_rebase_lets_go_of_the_lock() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     lock_watching_check(&repo, true);
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
@@ -7168,7 +7167,7 @@ fn failing_checks_on_the_change_request_let_go_of_the_lock() {
 #[test]
 fn a_unit_that_needs_a_human_merge_never_waits_for_the_lock() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    codeowners_set(&repo, "*.txt @owner\n");
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
     let lock = repo.path.join(".git/ns/merge.lock");
@@ -7635,7 +7634,7 @@ fn a_done_unit_whose_open_change_request_has_lost_its_workspace_is_reported() {
 
 /// Runs `ns unit run 5 --merge` for a unit whose change may merge.
 pub fn run_merged(repo: &Repo, fakes: &Fakes, extra: &[&str]) -> assert_cmd::assert::Assert {
-    manifest_append(repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(repo, SOURCE_FREE);
     let mut args = vec!["--merge"];
     args.extend(extra);
     run_with(repo, &tools(repo, fakes), &args)
@@ -7708,6 +7707,8 @@ fn a_grade_line_is_kept_in_grades_jsonl_with_every_field() {
         &repo.path,
         &["push", "-q", "--set-upstream", "origin", "main"],
     );
+    // Now, so that it is part of the commit the unit starts from.
+    codeowners_set(&repo, SOURCE_FREE);
     let main = git(&repo.path, &["rev-parse", "main"]).trim().to_string();
     run_merged(&repo, &Fakes::passing(), &["--model", "opus"]).success();
     let kept = grades(&repo);
@@ -7767,6 +7768,8 @@ fn a_unit_graded_after_its_merge_gives_a_replay_case_without_its_change() {
         &repo.path,
         &["push", "-q", "--set-upstream", "origin", "main"],
     );
+    // Now, so that it is part of the commit the unit starts from.
+    codeowners_set(&repo, SOURCE_FREE);
     let before = git(&repo.path, &["rev-parse", "main"]).trim().to_string();
     squash_merges(&repo);
     run_merged(&repo, &Fakes::passing(), &[]).success();
@@ -8554,7 +8557,7 @@ pub fn approved_merges(repo: &Repo) -> Vec<serde_json::Value> {
 #[test]
 fn an_approved_change_request_that_needs_a_person_is_merged_with_merge_and_logged() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    codeowners_set(&repo, "*.txt @owner\n");
     approve(&repo, &["5", "--note", "5 is good"]);
     run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"]).success();
     let log = gh_log(&repo);
@@ -8571,7 +8574,7 @@ fn an_approved_change_request_that_needs_a_person_is_merged_with_merge_and_logge
 #[test]
 fn a_change_request_that_needs_a_person_without_an_approval_waits_with_merge() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    codeowners_set(&repo, "*.txt @owner\n");
     run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"]).success();
     let log = gh_log(&repo);
     assert!(!log.contains("pr merge"), "{log}");
@@ -8582,7 +8585,7 @@ fn a_change_request_that_needs_a_person_without_an_approval_waits_with_merge() {
 #[test]
 fn an_approval_changes_nothing_without_merge() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    codeowners_set(&repo, "*.txt @owner\n");
     approve(&repo, &["5"]);
     let out = run_with(&repo, &tools(&repo, &Fakes::passing()), &[])
         .success()
@@ -8597,7 +8600,7 @@ fn an_approval_changes_nothing_without_merge() {
 #[test]
 fn a_change_request_failing_its_checks_is_not_merged_whatever_the_approval() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    codeowners_set(&repo, "*.txt @owner\n");
     approve(&repo, &["--all", "--until", "23:59"]);
     let fakes = Fakes {
         ci: Ci::Cancelled,
@@ -8611,7 +8614,7 @@ fn a_change_request_failing_its_checks_is_not_merged_whatever_the_approval() {
 #[test]
 fn a_unit_approval_is_used_up_by_its_merge() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    codeowners_set(&repo, "*.txt @owner\n");
     approve(&repo, &["5"]);
     run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"]).success();
     let approvals = std::fs::read_to_string(repo.path.join(".git/ns/approvals.json")).unwrap();
@@ -8621,7 +8624,7 @@ fn a_unit_approval_is_used_up_by_its_merge() {
 #[test]
 fn an_all_units_approval_stays_after_a_merge_it_allowed() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    codeowners_set(&repo, "*.txt @owner\n");
     approve(&repo, &["--all", "--until", "23:59"]);
     run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"]).success();
     let merges = approved_merges(&repo);
@@ -8650,7 +8653,7 @@ pub fn approve_while_checks_pending(repo: &Repo, args: &str) {
 #[test]
 fn a_unit_approved_while_its_checks_are_pending_merges_with_merge() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    codeowners_set(&repo, "*.txt @owner\n");
     let fakes = Fakes {
         ci: Ci::PendingOnce,
         ..Fakes::passing()
@@ -8670,7 +8673,7 @@ fn a_unit_approved_while_its_checks_are_pending_merges_with_merge() {
 #[test]
 fn an_all_units_approval_given_while_the_checks_are_pending_merges_with_merge() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    codeowners_set(&repo, "*.txt @owner\n");
     let fakes = Fakes {
         ci: Ci::PendingOnce,
         ..Fakes::passing()
@@ -8688,7 +8691,7 @@ fn an_all_units_approval_given_while_the_checks_are_pending_merges_with_merge() 
 #[test]
 fn a_waiting_unit_whose_change_request_is_approved_later_merges_on_its_next_run_with_merge() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    codeowners_set(&repo, "*.txt @owner\n");
     let path = tools(&repo, &Fakes::passing());
     run_with(&repo, &path, &["--merge"]).success();
     let again = run_with(&repo, &path, &["--merge"])
@@ -9285,7 +9288,7 @@ fn a_follow_up_that_cannot_be_filed_is_left_to_a_person_and_the_unit_goes_on() {
         "",
     )
     .unwrap();
-    manifest_append(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     run_with(&repo, &path, &["--merge"]).success();
     assert!(after_merge_results(&repo)[0].get("follow_up").is_none());
     assert_eq!(
@@ -9310,7 +9313,7 @@ fn a_persons_merge_has_the_outstanding_requirement_checked_once() {
 #[test]
 fn a_usage_limit_on_the_after_merge_check_records_nothing_and_the_next_run_checks() {
     let repo = Repo::new();
-    manifest_append(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     run_with(&repo, &tools(&repo, &outstanding("limit")), &["--merge"]).failure();
     assert!(after_merge_results(&repo).is_empty());
     let path = tools(&repo, &outstanding("OUTSTANDING: R2 CONFIRMED listed"));
@@ -9337,7 +9340,7 @@ fn a_check_that_changes_the_workspace_does_not_stick_the_merged_unit() {
         "on-after-merge",
         "echo log > run.log; echo changed > README.md",
     );
-    manifest_append(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     let out = run_with(&repo, &path, &["--merge"]).success();
     let stderr = String::from_utf8_lossy(&out.get_output().stderr);
     assert!(

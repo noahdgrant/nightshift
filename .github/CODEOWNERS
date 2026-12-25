@@ -1,0 +1,28 @@
+# What a person must merge: `ns` leaves a change to a path that has an owner here for a person.
+# The last line that matches a path wins, and a line with no owner frees its paths. Who the owner
+# is does not matter to `ns`. It reads this file on the base branch.
+
+# What decides that a change passes, and what a session acts on.
+/.github/ @noahdgrant
+/.githooks/ @noahdgrant
+/.nightshift/ @noahdgrant
+.claude/ @noahdgrant
+/scripts/ @noahdgrant
+/skills/ @noahdgrant
+/cli/prompts/ @noahdgrant
+AGENTS.md @noahdgrant
+CLAUDE.md @noahdgrant
+REVIEW.md @noahdgrant
+CODEOWNERS @noahdgrant
+/docs/CODING_STANDARDS.md @noahdgrant
+/docs/agents/how-to-run.md @noahdgrant
+/rust-toolchain.toml @noahdgrant
+
+# The findings of the scanners that are accepted.
+.betterleaksignore @noahdgrant
+.gitleaksignore @noahdgrant
+osv-scanner.toml @noahdgrant
+
+# What is released.
+/release-please-config.json @noahdgrant
+/.release-please-manifest.json @noahdgrant

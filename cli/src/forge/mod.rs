@@ -1,6 +1,7 @@
 //! Code forges (units and change requests) behind one trait. Everything specific to one lives
 //! in its own file.
 
+pub mod codeowners;
 mod github;
 
 use std::path::Path;

@@ -1,5 +1,5 @@
 use crate::common::Repo;
-use crate::run::{manifest_set, run_merged, run_with, tools, Fakes};
+use crate::run::{codeowners_set, run_merged, run_with, tools, Fakes};
 
 use assert_cmd::Command;
 use serde_json::{json, Value};
@@ -154,7 +154,7 @@ fn wait_reports_a_unit_a_usage_limit_stopped_in_the_state_it_is_left_in() {
 #[test]
 fn wait_reports_a_held_merge_as_not_merged_with_why() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    codeowners_set(&repo, "*.txt @owner\n");
     run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"]).success();
     let found = waited(&repo, "not_merged");
     assert_eq!(found["move"], "not_merged");
@@ -162,7 +162,7 @@ fn wait_reports_a_held_merge_as_not_merged_with_why() {
     assert_eq!(found["state"], "clean_up");
     assert_eq!(
         found["reason"],
-        "thing.txt matches *.txt in merge.human_review, so a person merges it"
+        "thing.txt has an owner in .github/CODEOWNERS (line 1: *.txt), so a person merges it"
     );
 }
 

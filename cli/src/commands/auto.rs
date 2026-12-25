@@ -399,6 +399,7 @@ fn night_run(
     });
     let keep = manifest::transcript_days_read(root)?;
     // Read here so a bad value stops `ns` before it runs anything.
+    manifest::human_review_refuse(root)?;
     manifest::review_sessions_read(root)?;
     manifest::review_verifiers_read(root)?;
     manifest::review_max_rounds_read(root)?;

@@ -10,6 +10,7 @@ use clap::Args as ClapArgs;
 use serde_json::json;
 
 use crate::commands::init::{CLOSES_UNIT_CHECK, CLOSES_UNIT_PATH};
+use crate::forge::codeowners::{self, Owners};
 use crate::forge::Forge;
 use crate::layer::{self, Layer, Recorded};
 use crate::os::{self, Os, RunnerState};
@@ -71,6 +72,7 @@ pub fn run(_args: Args) -> Result<()> {
                 labels_present(&root, forge.as_ref()),
                 protection(&root, forge.as_ref()),
                 workflow(&root),
+                owners(&root),
                 hooks(&root),
                 runner(&root),
                 notify(),
@@ -114,6 +116,11 @@ fn settings_complete(root: &Path, layer: Layer) -> Check {
         Ok(document) => document,
         Err(e) => return fail("settings", format!("{e:#}")),
     };
+    if layer == Layer::Factory {
+        if let Err(e) = manifest::human_review_refuse(root) {
+            return fail("settings", format!("{e:#}"));
+        }
+    }
     let found = settings::audit(&document, layer);
     if found == settings::Completed::default() {
         return pass("settings", format!("every setting ns reads is in {FILE}"));
@@ -486,6 +493,27 @@ fn workflow(root: &Path) -> Check {
     }
 }
 
+/// What a person must merge must be named, in a file that is committed and that `ns` can read:
+/// without one, every change waits for a person.
+fn owners(root: &Path) -> Check {
+    match codeowners::read(vcs::get().as_ref(), root, "HEAD") {
+        Ok(Owners::Read { place, .. }) => pass("codeowners", place),
+        Ok(Owners::Missing) => fail(
+            "codeowners",
+            format!(
+                "no {} is committed, so every change waits for a person; run `ns init --factory` to write a first {}, then commit it",
+                codeowners::NAME,
+                codeowners::PLACES[0]
+            ),
+        ),
+        Ok(Owners::Unreadable { why }) => fail(
+            "codeowners",
+            format!("{why}, so every change waits for a person; fix it, then commit it"),
+        ),
+        Err(e) => fail("codeowners", format!("{e:#}")),
+    }
+}
+
 /// The settings of each harness must hold exactly this version's hooks for a session that
 /// supervises `ns`, or none when `[supervise] hooks` turns them off.
 fn hooks(root: &Path) -> Check {
@@ -612,15 +640,20 @@ fn review(root: &Path) -> Check {
         .iter()
         .find(|f| f.as_str() != PATH && f.eq_ignore_ascii_case(PATH));
     if let Some(name) = miscased {
+        let fix = if tracked.iter().any(|f| f == PATH) {
+            format!("move what it says to {PATH}, delete {name}, then commit")
+        } else {
+            format!("rename it to {PATH}, then commit it")
+        };
         return fail(
             "review",
-            format!("{name} is not read under that name; rename it to {PATH}, then commit it"),
+            format!("{name} is not read under that name; {fix}"),
         );
     }
     if has(OLD) {
         fail(
             "review",
-            format!("{OLD} is no longer read; move what it says to {PATH}, delete {OLD}, name {PATH} in `[merge] human_review` if that names {OLD}, then commit"),
+            format!("{OLD} is no longer read; move what it says to {PATH}, delete {OLD}, give {PATH} an owner in `CODEOWNERS`, then commit"),
         )
     } else if has(PATH) {
         pass("review", PATH)

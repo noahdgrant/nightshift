@@ -22,8 +22,6 @@ mod labels;
 mod layer;
 mod lock;
 mod manifest;
-mod markers;
-mod merge;
 mod notify;
 mod offers;
 mod os;

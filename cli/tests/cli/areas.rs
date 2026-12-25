@@ -4,12 +4,11 @@ use serde_json::{json, Value};
 
 use crate::common::Repo;
 use crate::places::{building, builds, builds_gate, go, night as night_spawn};
-use crate::run::{lines, manifest_set, run_args, run_log, tools, Fakes};
+use crate::run::{codeowners_set, lines, manifest_set, run_args, run_log, tools, Fakes};
 
 const CLI: &str = r#"[{"name":"status:ready-for-agent"},{"name":"area:cli"}]"#;
 const WEB: &str = r#"[{"name":"status:ready-for-agent"},{"name":"area:web"}]"#;
 const NONE: &str = r#"[{"name":"status:ready-for-agent"}]"#;
-const MERGES: &str = "[merge]\nhuman_review = []\n";
 
 /// Tools for the ready units 5 and 6 of `area:cli`, 7 of `area:web` and 8 of no area.
 fn four(repo: &Repo) -> String {
@@ -113,7 +112,7 @@ fn same_area_starts_a_unit_anyway_and_it_is_not_refused_again() {
 #[test]
 fn a_unit_starts_once_the_change_of_the_one_it_waited_for_has_merged() {
     let repo = Repo::new();
-    manifest_set(&repo, MERGES);
+    codeowners_set(&repo, "*\n");
     let path = four(&repo);
     let auto = ["--gates", "auto", "--ci-poll-seconds", "0"];
     unit_run(&repo, &path, "5", &auto).success();
@@ -227,7 +226,7 @@ fn a_night_with_room_for_three_does_not_start_two_units_of_one_area() {
 #[test]
 fn a_night_that_merges_one_unit_at_a_time_runs_every_unit_in_its_usual_order() {
     let repo = Repo::new();
-    manifest_set(&repo, MERGES);
+    codeowners_set(&repo, "*\n");
     let path = four(&repo);
     let (seen, stderr) = night(&repo, &path, &["--merge"]);
     assert_eq!(ran(&seen), [5, 6, 7, 8], "{stderr}");

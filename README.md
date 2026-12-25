@@ -84,6 +84,7 @@ Then, in each project you want to run the factory on:
    - `docs/agents/labels.md`, a page for a person to fill in, read by `ns-triage` and `ns-idea-to-units`.
    - The skills that are only about the factory, `ns-triage` and `ns-supervise`. Like the other skills they are not committed.
    - Hooks in `.claude/settings.json` that hold a session that supervises `ns` to the rules of `ns-supervise` (see below).
+   - `.github/CODEOWNERS`, which says what a person must merge (see "Which changes wait for a person"), when the repository has no `CODEOWNERS`.
    - The factory's settings in `.nightshift/nightshift.toml`, and `layer = "factory"`.
 
    It also creates the labels `ns` uses on the forge, if they are missing, and sets the description of each one it owns when that differs from this version's (`ns doctor` fails on a label whose description differs, and says to run `ns init --factory`; labels outside its set are left alone): the `status:` labels it sets, the `type:` labels (the Conventional Commit types) and the `priority:` labels (`critical`, `high`, `medium`, `low`) that order the queue.
@@ -93,15 +94,7 @@ A command that works on units, such as `ns unit run`, stops when the main checko
 
 A unit's type is set by the repository's kind. Where the owner is an organization with native issue types, `ns unit triage` sets Feature for `feat` and Bug for `fix` and adds no `type:` label for them (`ns init --factory` does not create `type:feat` or `type:fix` there); every other type is set as Task and also keeps its `type:` label, which records the exact type. `ns init --factory` never creates or changes a native type, since that is an organization setting. If the organization has renamed or removed Feature, Bug or Task, or the repository is a personal one with no native types, the `type:` labels carry the type, as before.
 
-A file can fence lines a person must review with a start marker and an end marker, each a line of a comment in any syntax. The start marker may give a reason after a colon. Regions do not nest. `ns check` runs before the repository's checks and fails, naming the file and line, on a start with no end, an end with no start, or a start inside another region. It reads the text files git tracks; a file with no markers is fine. This is what a region looks like:
-
-```
-# ns:human-review start: the retry limit is a business rule
-MAX_RETRIES = 3
-# ns:human-review end
-```
-
-Run `ns doctor` to confirm the setup. It prints a JSON object with one check each for the pin, the `layer`, the harness, `.nightshift/check`, the `instructions` (a session you start must read `AGENTS.md`, and it must hold a line for each convention chosen), the coding standards (`docs/CODING_STANDARDS.md` must exist, and `.nightshift/coding-standards.md`, which an earlier `ns` kept, must be gone; `ns` never deletes it), the `review` page (not left at its old path, `docs/agents/review.md`, nor named in another case), the `tools`, and the `settings` (`.nightshift/nightshift.toml` must hold every setting the layer reads and none `ns` no longer reads). In a repository with the factory it also checks the forge login, the labels, the protection of the default branch (classic branch protection or an active ruleset, which together must require the `Closes a unit` check), the `closes-unit` workflow, the `hooks` (the settings of each harness must hold this version's hooks for a supervising session, or none when they are turned off), the `runner` (when one is installed, its unit must match `[runner]` in the settings and the running `ns`), the `notify` command's program and the `env` values. It says how to fix any that fails, and exits 1 when one does. It changes nothing.
+Run `ns doctor` to confirm the setup. It prints a JSON object with one check each for the pin, the `layer`, the harness, `.nightshift/check`, the `instructions` (a session you start must read `AGENTS.md`, and it must hold a line for each convention chosen), the coding standards (`docs/CODING_STANDARDS.md` must exist, and `.nightshift/coding-standards.md`, which an earlier `ns` kept, must be gone; `ns` never deletes it), the `review` page (not left at its old path, `docs/agents/review.md`, nor named in another case), the `tools`, and the `settings` (`.nightshift/nightshift.toml` must hold every setting the layer reads and none `ns` no longer reads). In a repository with the factory it also checks the forge login, the labels, the protection of the default branch (classic branch protection or an active ruleset, which together must require the `Closes a unit` check), the `closes-unit` workflow, the `codeowners` file, the `hooks` (the settings of each harness must hold this version's hooks for a supervising session, or none when they are turned off), the `runner` (when one is installed, its unit must match `[runner]` in the settings and the running `ns`), the `notify` command's program and the `env` values. It says how to fix any that fails, and exits 1 when one does. It changes nothing.
 
 Harness sessions get the environment `ns` runs with, so where `ns` runs without a login shell (a runner, `systemd-run`, `nohup`, cron) a tool the check needs, such as `cargo` in `~/.cargo/bin`, may be missing from `PATH`, and every session would rediscover it. List those tools in `.nightshift/nightshift.toml`:
 
@@ -180,8 +173,6 @@ queue = true
 reserve_after_conflict = true
 # Times the base branch may move while one change request is merged before the unit is stuck: a whole number of at least 1.
 max_base_moves = 3
-# Globs of the files whose change a person must merge: a list of globs; [] lets every change merge. Include the scripts `.nightshift/check` calls, or a unit can loosen its own checks and merge.
-human_review = ["**"]
 
 [ship]
 # Seconds ship waits for the change request's checks: a whole number above 0. `--ci-timeout-seconds` wins over it.
@@ -319,20 +310,43 @@ until = "06:00"
 
 Both keys are optional and those are the defaults, a first guess. Only Linux with systemd is supported.
 
-With `--merge`, `ns unit run` and `ns runner start` merge a change request once its checks pass, unless it touches a file matching `[merge] human_review` in `.nightshift/nightshift.toml`. Then it is left ready to merge, labeled `needs-human-merge`, and the unit is `status:waiting-for-human`. Without the key every change is held for a person; setting it replaces that, and an empty list lets every change merge.
+With `--merge`, `ns unit run` and `ns runner start` merge a change request once its checks pass, unless it touches a path that has an owner in `CODEOWNERS`. Then it is left ready to merge, labeled `needs-human-merge`, and the unit is `status:waiting-for-human`.
 
 A held change request that a person approved with `ns unit approve` is merged by `--merge` too, once its checks pass, as one that is not held: `ns unit run --merge` merges a unit already waiting for a merge as soon as its change request is approved, and `ns runner start --merge` runs such a unit first, so the units it blocks run the same night. A unit's approval is used up by its merge; an all-units approval stays until its time. Each such merge is written to the run log as an `attention` entry of `merge_approved` and listed in the night's summary under "Merged with an approval". Without `--merge` an approval changes nothing, and a change request whose checks fail is never merged, approval or not.
 
-A file that matches `human_review` is held whole. Besides that, before it merges, `ns` compares the change with its merge base and holds it for a person when a changed line falls inside a human-review region (the lines from a start marker to its end marker, both included), in either version of the file, or when a marker line is added, removed or edited. A marker `ns` cannot read, in either version of a changed file, holds it too. A held change request is handled as one that matches `human_review`: it is left ready to merge, labeled `needs-human-merge`, and the unit is `status:waiting-for-human`. The message names the file, the lines of the region and its reason.
+### Which changes wait for a person
 
-```toml
-[merge]
-human_review = [".github/**", ".nightshift/**", "AGENTS.md", "CLAUDE.md", "REVIEW.md", "docs/CODING_STANDARDS.md", "scripts/**", "skills/**"]
+`CODEOWNERS` is read as GitHub reads it. `ns` takes the first of `.github/CODEOWNERS`, `CODEOWNERS` and `docs/CODEOWNERS` that the base branch has, as the remote has that branch, so a change cannot free itself. The last line that matches a path wins, and a line with no owner frees its paths:
+
+```
+/.github/ @you
+/.nightshift/ @you
+/scripts/ @you
+/scripts/README.md
 ```
 
-A list you narrow has to hold what judges a unit: `.nightshift/**`, the scripts `.nightshift/check` calls (`scripts/**` in this example), the CI workflows and `REVIEW.md`. Otherwise a unit can loosen its own checks and merge without a person.
+`ns` does the holding, not GitHub, and who the owner is does not matter to it. GitHub's own "Require review from Code Owners" is not needed, and it locks a repository with one owner: `ns` opens change requests as you, and nobody can approve their own. A team can turn it on as well.
 
-Before it pushes, `ns` rebases the unit's branch onto the base branch when that has moved, and, unless `[ship] recheck_locally` is `false` (below), runs the checks on the result (the human-review markers first, then `.nightshift/check`). A conflict or a failing check sends the unit back to `build`; `verify` and `review` do not run again for a clean rebase. A unit that is going to merge (`--merge`, and no file in the change matches `human_review` or changes a human-review region) takes a lock on the repository before it fetches the base branch and holds it until it is merged or leaves `ship`, so units merge one at a time, each rebased onto a base branch that holds the one before. A unit that passed review and that a conflict there sends back to `build` merges next: the others wait for it in `ship`, without the lock, until it merges, is stuck, is stopped or is closed, and `ns unit show` and `ns unit wait` say which unit they wait for ([`docs/STATES.md`](docs/STATES.md) has the rules). `[merge] reserve_after_conflict = false` (default `true`) turns that off: units then merge in the order they are ready, and a unit a conflict sent back can be overtaken again. A unit waits for the lock without a limit; the wait for the change request's checks under it is bounded by the timeout for checks. It fetches the base branch again before the merge, and if a merge from outside `ns` moved it, the unit goes round again; the merge names the head commit the checks passed. `[merge] queue` serializes merges (default `true`); set it `false` for a repository with GitHub's own merge queue or one that wants units to ship in parallel. Then `ns` takes no lock, no unit waits for another, and nothing is rebased until the forge refuses a merge because the change request conflicts with the base branch, or a check that `verify` left a requirement to does not run and the base branch has moved: it rebases then, and handles the result as above, a clean rebase being pushed and its checks waited for again before the merge. `[merge] max_base_moves` is how many times the base branch may move, by merges from outside `ns`, while one change request is merged before the unit is stuck (default 3, a whole number of at least 1). A value of the wrong type or range is an error, and `ns` stops before it runs anything.
+When in doubt, `ns` holds:
+
+- With no `CODEOWNERS` on the base branch, every change waits for a person. To let every change merge, write one that holds the line `*`, with no owner.
+- GitHub skips a line it cannot read, such as one with `!`, `[ ]` or an owner without an `@`. `ns` holds every change until the line is fixed, and says which one it is. It also does so for a pattern with `{` or `}`, or with a character that cannot be seen, which GitHub takes as it is written. It does the same for a file of 3 MB or more, and for one that is a link.
+- A change to `CODEOWNERS` itself, in any of the three places, always waits for a person.
+
+The file `ns init --factory` writes holds what decides that a change passes: `.github/`, `.nightshift/`, `.claude/`, the scripts `.nightshift/check` calls, `AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, `CODEOWNERS`, the coding standards, `docs/agents/how-to-run.md` and the files that accept a scanner's findings. It is yours to change. Add the scripts those scripts call, or a unit can loosen its own checks and merge without a person. When the repository already has a `CODEOWNERS`, `ns init --factory` leaves it alone and names what of that list it does not give an owner. It also names the scripts of `.nightshift/check` it could not find, for you to add. `ns doctor` fails when no `CODEOWNERS` is committed or `ns` cannot read it.
+
+`CODEOWNERS` replaced `[merge] human_review`, and `ns` stops at a repository that still has the key. The patterns differ, so do not copy them as they are:
+
+| In `human_review` | In `CODEOWNERS` |
+| --- | --- |
+| `docs/*`, where `*` crossed `/` | `/docs/ @you`; `/docs/*` holds only the files right in `docs/` |
+| `src/*.rs` | `/src/**/*.rs @you` |
+| `*.{js,ts}` | `*.js @you` and `*.ts @you`, a line each |
+| `[]`, which held nothing | `*`, with no owner |
+
+### How `ns` merges
+
+Before it pushes, `ns` rebases the unit's branch onto the base branch when that has moved, and, unless `[ship] recheck_locally` is `false` (below), runs `.nightshift/check` on the result. A conflict or a failing check sends the unit back to `build`; `verify` and `review` do not run again for a clean rebase. A unit that is going to merge (`--merge`, and no file in the change has an owner) takes a lock on the repository before it fetches the base branch and holds it until it is merged or leaves `ship`, so units merge one at a time, each rebased onto a base branch that holds the one before. A unit that passed review and that a conflict there sends back to `build` merges next: the others wait for it in `ship`, without the lock, until it merges, is stuck, is stopped or is closed, and `ns unit show` and `ns unit wait` say which unit they wait for ([`docs/STATES.md`](docs/STATES.md) has the rules). `[merge] reserve_after_conflict = false` (default `true`) turns that off: units then merge in the order they are ready, and a unit a conflict sent back can be overtaken again. A unit waits for the lock without a limit; the wait for the change request's checks under it is bounded by the timeout for checks. It fetches the base branch again before the merge, and if a merge from outside `ns` moved it, the unit goes round again; the merge names the head commit the checks passed. `[merge] queue` serializes merges (default `true`); set it `false` for a repository with GitHub's own merge queue or one that wants units to ship in parallel. Then `ns` takes no lock, no unit waits for another, and nothing is rebased until the forge refuses a merge because the change request conflicts with the base branch, or a check that `verify` left a requirement to does not run and the base branch has moved: it rebases then, and handles the result as above, a clean rebase being pushed and its checks waited for again before the merge. `[merge] max_base_moves` is how many times the base branch may move, by merges from outside `ns`, while one change request is merged before the unit is stuck (default 3, a whole number of at least 1). A value of the wrong type or range is an error, and `ns` stops before it runs anything.
 
 ```toml
 [merge]
@@ -447,7 +461,7 @@ on = ["stuck", "waiting_for_human", "merged", "night_ended"]
 - `merged`: a unit's change request merged.
 - `night_ended`: `ns runner start` finished writing its summary, whether by hand or from the runner. A dry run tells nothing.
 - `stopped`: a unit's run ended without moving it, for a usage limit, `ns unit stop` or the runner's stop. The unit sits in its state with no run, and `ns unit run` resumes it. The reason says which.
-- `not_merged`: `ship` did not merge the change request, because the change falls under `[merge] human_review`. The reason is why.
+- `not_merged`: `ship` did not merge the change request, because the change touches a path that has an owner in `CODEOWNERS`. The reason is why.
 
 The command gets the move and its facts in its environment, and never on its command line, so the text of a unit cannot become part of it: `NS_NOTIFY_MOVE`, `NS_NOTIFY_UNIT`, `NS_NOTIFY_TITLE`, `NS_NOTIFY_STATE`, `NS_NOTIFY_REASON` and `NS_NOTIFY_URL` (the change request's address, or the unit's before it has one). For `merged`, the reason is empty unless something only the merge could show failed or is left for you to check. `night_ended` has `NS_NOTIFY_SUMMARY`, the path of the summary file, and no unit. Its input and output are discarded.
 
