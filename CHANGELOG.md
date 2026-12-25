@@ -1,5 +1,67 @@
 # Changelog
 
+## [0.19.0](https://github.com/noahdgrant/nightshift/compare/v0.18.0...v0.19.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* **cli:** `[merge] human_review` in `.nightshift/nightshift.toml` is an error. Give its paths an owner in `.github/CODEOWNERS` on the base branch and delete the key. Patterns differ there: `*` stops at a `/`, and `{a,b}` is no choice. The human-review markers in files are no longer read.
+* **cli:** `ns repository init` is gone. Run `ns init --factory` for what it did, or `ns init` for the framework alone. A repository set up before this names its layer by running `ns init --factory`; until then the `layer` check of `ns doctor` fails. Commands that work on units stop in a repository that was never set up with the factory.
+
+### Features
+
+* **cli:** [effort] sets the effort of each state's sessions ([#1313](https://github.com/noahdgrant/nightshift/issues/1313)) ([e09d55d](https://github.com/noahdgrant/nightshift/commit/e09d55db17487b6977e64c04303578d799a42d6e)), refs [#1275](https://github.com/noahdgrant/nightshift/issues/1275)
+* **cli:** a risk classifier can hold a change for a person ([#1312](https://github.com/noahdgrant/nightshift/issues/1312)) ([6a07bee](https://github.com/noahdgrant/nightshift/commit/6a07beeeb840b4c0617d93e19cb89ff9d3b89af0)), refs [#1273](https://github.com/noahdgrant/nightshift/issues/1273)
+* **cli:** checks for the commit title, its closing line and one commit ([#1309](https://github.com/noahdgrant/nightshift/issues/1309)) ([98a2ca5](https://github.com/noahdgrant/nightshift/commit/98a2ca500a8d85c4270d31eef2c04f357c29b69f)), refs [#1266](https://github.com/noahdgrant/nightshift/issues/1266)
+* **cli:** CODEOWNERS replaces [merge] human_review ([#1307](https://github.com/noahdgrant/nightshift/issues/1307)) ([c1e9324](https://github.com/noahdgrant/nightshift/commit/c1e93249ae609b9776f59cf6d6e54943a435b280)), refs [#1268](https://github.com/noahdgrant/nightshift/issues/1268)
+* **cli:** ns does not run two units that share an area label at once ([#1253](https://github.com/noahdgrant/nightshift/issues/1253)) ([a1ccf9b](https://github.com/noahdgrant/nightshift/commit/a1ccf9bc7894c5e7014e589d159be90f399d2e89))
+* **cli:** ns eval run compares a skill with an earlier version ([#1297](https://github.com/noahdgrant/nightshift/issues/1297)) ([a1b14bd](https://github.com/noahdgrant/nightshift/commit/a1b14bdb9406ac490cc0316d7015dc86b6eeab4c)), refs [#1276](https://github.com/noahdgrant/nightshift/issues/1276)
+* **cli:** ns grade list shows review rounds by week ([#1292](https://github.com/noahdgrant/nightshift/issues/1292)) ([87c0eba](https://github.com/noahdgrant/nightshift/commit/87c0eba9ed423a568ee34066e89697920617e6d1)), refs [#1280](https://github.com/noahdgrant/nightshift/issues/1280)
+* **cli:** ns init sets up the framework, and --factory adds the factory ([#1289](https://github.com/noahdgrant/nightshift/issues/1289)) ([c355dd3](https://github.com/noahdgrant/nightshift/commit/c355dd3b8b5e36534c6469d5d404bf2393927b15)), refs [#1264](https://github.com/noahdgrant/nightshift/issues/1264)
+* **cli:** rebase a unit with uncommitted work, and before each verify and review ([#1254](https://github.com/noahdgrant/nightshift/issues/1254)) ([e4390df](https://github.com/noahdgrant/nightshift/commit/e4390dffbdb090627bd0ad5bcd9ef1d44adcf89c))
+* **cli:** REVIEW.md replaces docs/agents/review.md ([#1298](https://github.com/noahdgrant/nightshift/issues/1298)) ([6afdb50](https://github.com/noahdgrant/nightshift/commit/6afdb50c75fe29fb4e8ba21daa4c7191c42b5306)), refs [#1267](https://github.com/noahdgrant/nightshift/issues/1267)
+* **cli:** setup writes a deploy page for a project that deploys ([#1314](https://github.com/noahdgrant/nightshift/issues/1314)) ([de7fc96](https://github.com/noahdgrant/nightshift/commit/de7fc9645ac53419d9e0c70866858e4b7b7a3fbd)), refs [#1284](https://github.com/noahdgrant/nightshift/issues/1284)
+* **cli:** setup writes the chosen conventions into files the repository owns ([#1301](https://github.com/noahdgrant/nightshift/issues/1301)) ([c5dcfa9](https://github.com/noahdgrant/nightshift/commit/c5dcfa914dbd055fd7b4f3cb59df5c429d67c330)), refs [#1265](https://github.com/noahdgrant/nightshift/issues/1265)
+* **cli:** several units run at once in a repository, up to [run] max_running ([#1252](https://github.com/noahdgrant/nightshift/issues/1252)) ([8df98f9](https://github.com/noahdgrant/nightshift/commit/8df98f9ee274bc27ba988719659123577b009437))
+* **cli:** the review eval runs the verifiers and scores the defect found ([#1305](https://github.com/noahdgrant/nightshift/issues/1305)) ([ad1d950](https://github.com/noahdgrant/nightshift/commit/ad1d950e556eebc29286ae93c788a43b9014bc5d)), refs [#1277](https://github.com/noahdgrant/nightshift/issues/1277)
+* **cli:** trace an escaped defect to the change that introduced it ([#1310](https://github.com/noahdgrant/nightshift/issues/1310)) ([8f9c6b4](https://github.com/noahdgrant/nightshift/commit/8f9c6b490ad6318d96b83bf3f115d8afd971c053)), refs [#1279](https://github.com/noahdgrant/nightshift/issues/1279)
+* **skills:** ns-setup sets a repository up and proves it ([#1315](https://github.com/noahdgrant/nightshift/issues/1315)) ([3a3723b](https://github.com/noahdgrant/nightshift/commit/3a3723b55d6c061da87f086a31d03925c9e3c0f3)), refs [#1270](https://github.com/noahdgrant/nightshift/issues/1270)
+* **skills:** scan for secrets and vulnerable dependencies ([#1290](https://github.com/noahdgrant/nightshift/issues/1290)) ([e4771a4](https://github.com/noahdgrant/nightshift/commit/e4771a4a5948cec650b6ddf968c3e7c6e2edc997)), refs [#1282](https://github.com/noahdgrant/nightshift/issues/1282)
+* **skills:** the skills work without a unit ([#1302](https://github.com/noahdgrant/nightshift/issues/1302)) ([89e1ba8](https://github.com/noahdgrant/nightshift/commit/89e1ba85bf3461ac3cdf8d8c4d3a586c0deaa571)), refs [#1269](https://github.com/noahdgrant/nightshift/issues/1269)
+* **skills:** turn an idea into linked issues ([#1304](https://github.com/noahdgrant/nightshift/issues/1304)) ([c4563ea](https://github.com/noahdgrant/nightshift/commit/c4563eae07c1b6206e9d3f858e09c0db5fff4e1e)), refs [#1281](https://github.com/noahdgrant/nightshift/issues/1281)
+
+
+### Bug Fixes
+
+* **cli:** a finding's label is read with its colon outside the bold ([#1326](https://github.com/noahdgrant/nightshift/issues/1326)) ([ec97dea](https://github.com/noahdgrant/nightshift/commit/ec97dea4b638b56bf25498451569ea90e7893781)), refs [#1325](https://github.com/noahdgrant/nightshift/issues/1325)
+* **cli:** a replay case starts from the commit before the unit's work, not after its merge ([#1287](https://github.com/noahdgrant/nightshift/issues/1287)) ([4420f3f](https://github.com/noahdgrant/nightshift/commit/4420f3f0268a9574bbc3a86c5114f64d4b4afa4b)), refs [#1260](https://github.com/noahdgrant/nightshift/issues/1260)
+* **cli:** a session cannot choose the base its unit is reviewed against ([#1295](https://github.com/noahdgrant/nightshift/issues/1295)) ([541ad86](https://github.com/noahdgrant/nightshift/commit/541ad8600c97e94b903bb9b21d12f06b053daf55)), refs [#1288](https://github.com/noahdgrant/nightshift/issues/1288)
+* **cli:** ns doctor catches claude -p running in bare mode ([#1311](https://github.com/noahdgrant/nightshift/issues/1311)) ([2310a7e](https://github.com/noahdgrant/nightshift/commit/2310a7e9ef602102b576f78b669203f028f8caca)), refs [#1262](https://github.com/noahdgrant/nightshift/issues/1262)
+* **cli:** ns merges only the commit the review passed ([#1316](https://github.com/noahdgrant/nightshift/issues/1316)) ([03fb871](https://github.com/noahdgrant/nightshift/commit/03fb871165db682c8c04a2c39dae054399abc9f2)), refs [#1306](https://github.com/noahdgrant/nightshift/issues/1306)
+* **cli:** ns unit stop is not lost when a waiting unit takes its place ([#1257](https://github.com/noahdgrant/nightshift/issues/1257)) ([afc7bcb](https://github.com/noahdgrant/nightshift/commit/afc7bcbfc7170551a5edc99f87179d3a224a42b4))
+* **cli:** unattended writing sessions run contained, not with bypassPermissions on the host ([#1291](https://github.com/noahdgrant/nightshift/issues/1291)) ([e91f3cf](https://github.com/noahdgrant/nightshift/commit/e91f3cf9ce131afc2cfaf973c0e17f99386130d5)), refs [#1258](https://github.com/noahdgrant/nightshift/issues/1258)
+* **cli:** units that start together do not lose lines of the shared exclude file ([#1299](https://github.com/noahdgrant/nightshift/issues/1299)) ([b0a06c2](https://github.com/noahdgrant/nightshift/commit/b0a06c2eb9b78f5fafcba5e764ccf43c02b5358a)), refs [#1296](https://github.com/noahdgrant/nightshift/issues/1296)
+* **repo:** a unit cannot loosen its own checks or review and merge unattended ([#1286](https://github.com/noahdgrant/nightshift/issues/1286)) ([a44e946](https://github.com/noahdgrant/nightshift/commit/a44e94680ab8d6d73e63f8ae52315b0a65a1c0dc)), refs [#1259](https://github.com/noahdgrant/nightshift/issues/1259)
+* **repo:** fix the small findings the reviews left open ([#1318](https://github.com/noahdgrant/nightshift/issues/1318)) ([ca9e72f](https://github.com/noahdgrant/nightshift/commit/ca9e72f03e6c6c31a95c58ab22c64e45042de56d)), refs [#1317](https://github.com/noahdgrant/nightshift/issues/1317)
+* **skills:** skill frontmatter is valid YAML, and a test keeps it so ([#1285](https://github.com/noahdgrant/nightshift/issues/1285)) ([47631d3](https://github.com/noahdgrant/nightshift/commit/47631d37e1490329a5a4864cf6ca1fb08b03e6d5)), refs [#1261](https://github.com/noahdgrant/nightshift/issues/1261)
+
+
+### Performance
+
+* **cli:** a third verifier runs only when the first two disagree ([#1303](https://github.com/noahdgrant/nightshift/issues/1303)) ([4e90789](https://github.com/noahdgrant/nightshift/commit/4e90789ace93274b5c0368db770d74da0821c634)), refs [#1274](https://github.com/noahdgrant/nightshift/issues/1274)
+* **cli:** verify after a review fix proves again only what the fix could affect ([#1308](https://github.com/noahdgrant/nightshift/issues/1308)) ([44921fc](https://github.com/noahdgrant/nightshift/commit/44921fcd25ebf63b3e58162abda8be89cc5465d7)), refs [#1283](https://github.com/noahdgrant/nightshift/issues/1283)
+
+
+### Refactoring
+
+* **skills:** cut what a current model does not need to be told ([#1323](https://github.com/noahdgrant/nightshift/issues/1323)) ([e23ac9a](https://github.com/noahdgrant/nightshift/commit/e23ac9a7b4690da793453ad7611a90fec4b32d70)), refs [#1278](https://github.com/noahdgrant/nightshift/issues/1278)
+
+
+### Documentation
+
+* **repo:** labels.md names the areas that replaced area:cli ([#1250](https://github.com/noahdgrant/nightshift/issues/1250)) ([e2554da](https://github.com/noahdgrant/nightshift/commit/e2554da4a7ddf269fd72885d0778e613c0328be3)), refs [#1249](https://github.com/noahdgrant/nightshift/issues/1249)
+* **repo:** REVIEW.md says a new use of a risky part is a risk ([#1324](https://github.com/noahdgrant/nightshift/issues/1324)) ([eeb32b5](https://github.com/noahdgrant/nightshift/commit/eeb32b59c73e09a01a6f5213bc3dd5fce16b074e)), refs [#1322](https://github.com/noahdgrant/nightshift/issues/1322)
+
 ## [0.18.0](https://github.com/noahdgrant/nightshift/compare/v0.17.0...v0.18.0) (2026-12-13)
 
 
