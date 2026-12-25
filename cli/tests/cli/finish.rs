@@ -235,6 +235,112 @@ fn a_commit_that_changes_no_file_of_the_sessions_holds_nobody() {
 }
 
 #[test]
+fn a_rebase_that_leaves_every_file_as_it_was_at_the_prompt_holds_nobody() {
+    let (repo, _) = with_remote();
+    for file in ["one", "two"] {
+        write(&repo.path, file);
+        git(&repo.path, &["add", file]);
+        git(&repo.path, &["commit", "-q", "-m", file]);
+    }
+    let rebase = |exec: &str| {
+        let args = ["rebase", "-q", "--autostash", "--exec", exec, "HEAD~2"];
+        git(&repo.path, &args);
+    };
+    prompt(&repo, &repo.path);
+    rebase("git commit -q --amend -m reworded");
+    assert_eq!(finish(&repo.path), Value::Null, "reworded");
+
+    prompt(&repo, &repo.path);
+    rebase("echo more >> one && git commit -q -a --amend -m changed");
+    held(finish(&repo.path));
+    told(finish(&repo.path));
+
+    prompt(&repo, &repo.path);
+    git(&repo.path, &["reset", "-q", "--soft", "HEAD~2"]);
+    git(&repo.path, &["commit", "-q", "-m", "squashed"]);
+    rebase("git commit -q --amend -m again");
+    assert_eq!(finish(&repo.path), Value::Null, "squashed");
+
+    prompt(&repo, &repo.path);
+    rebase("git commit -q --amend -m reworded");
+    write(&repo.path, "new");
+    held(finish(&repo.path));
+}
+
+#[test]
+fn work_that_passed_and_is_rebased_with_no_change_or_had_a_file_moved_holds_nobody() {
+    let repo = repo();
+    std::fs::create_dir(repo.path.join("src")).unwrap();
+    write(&repo.path, "src/old");
+    write(&repo.path, "src/other");
+    write_text(&repo.path, ".gitignore", "ignored\n");
+    commit(&repo.path, "old");
+    prompt(&repo, &repo.path);
+    git(&repo.path, &["mv", "src/old", "src/new"]);
+    check(&repo.path).success();
+    commit(&repo.path, "moved");
+    write(&repo.path, "src/ignored");
+    assert_eq!(finish(&repo.path), Value::Null, "an ignored file beside it");
+
+    prompt(&repo, &repo.path);
+    write(&repo.path, "src/more");
+    commit(&repo.path, "more");
+    check(&repo.path).success();
+    let reword = "git commit -q --amend -m reworded";
+    git(&repo.path, &["rebase", "-q", "--exec", reword, "HEAD~2"]);
+    assert_eq!(finish(&repo.path), Value::Null, "rebased");
+
+    prompt(&repo, &repo.path);
+    std::fs::remove_file(repo.path.join("src/other")).unwrap();
+    held(finish(&repo.path));
+    told(finish(&repo.path));
+
+    prompt(&repo, &repo.path);
+    git(&repo.path, &["mv", "src/more", "src/most"]);
+    check(&repo.path).success();
+    write(&repo.path, "src/unchecked");
+    held(finish(&repo.path));
+}
+
+#[test]
+fn a_worktree_inside_the_checkout_does_not_hold_the_session_of_the_checkout() {
+    let repo = repo();
+    prompt(&repo, &repo.path);
+    let inside = repo.path.join(".claude/worktrees/x");
+    git(
+        &repo.path,
+        &["worktree", "add", "-q", &inside.to_string_lossy()],
+    );
+    write(&inside, "new");
+    check(&inside).success();
+    commit(&inside, "new");
+    assert_eq!(finish(&repo.path), Value::Null);
+
+    prompt(&repo, &repo.path);
+    write(&inside, "newer");
+    held(finish(&inside));
+    told(finish(&inside));
+
+    prompt(&repo, &repo.path);
+    write(&repo.path, ".claude/worktrees/beside");
+    held(finish(&repo.path));
+}
+
+#[test]
+fn a_status_that_shows_the_stash_holds_nobody() {
+    let repo = repo();
+    git(&repo.path, &["config", "status.showStash", "true"]);
+    write(&repo.path, "work");
+    prompt(&repo, &repo.path);
+    git(&repo.path, &["stash", "-q", "-u"]);
+    assert_eq!(finish(&repo.path), Value::Null);
+
+    prompt(&repo, &repo.path);
+    write(&repo.path, "new");
+    held(finish(&repo.path));
+}
+
+#[test]
 fn a_file_too_large_to_read_goes_by_its_size() {
     let repo = repo();
     let large = |size: u64| {

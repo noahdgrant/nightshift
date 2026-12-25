@@ -436,9 +436,10 @@ impl Vcs for Git {
             let out = printed(args, cmd.output().context("cannot run git")?)?;
             Ok::<_, anyhow::Error>(String::from_utf8_lossy(&out).trim().to_string())
         };
-        // A scratch index, so the workspace's own index is left alone.
+        // A scratch index, so the workspace's own index is left alone. Each process has its own, for
+        // a hook can look while the checks start.
         let git_dir = git(&["rev-parse", "--absolute-git-dir"], None)?;
-        let index = Path::new(&git_dir).join("ns-snapshot-index");
+        let index = Path::new(&git_dir).join(format!("ns-snapshot-index-{}", std::process::id()));
         let _ = std::fs::remove_file(&index);
         let tree = (|| {
             git(&["read-tree", "HEAD"], Some(&index))?;
@@ -459,10 +460,13 @@ impl Vcs for Git {
                 "--porcelain=v2",
                 "-z",
                 "--no-renames",
+                "--no-show-stash",
                 "--untracked-files=all",
             ],
         )?;
-        let paths = entries.into_iter().map(|entry| {
+        // An untracked directory is another checkout, whose files are its own.
+        let files = entries.into_iter().filter(|entry| !entry.ends_with(b"/"));
+        let paths = files.map(|entry| {
             // The fields before the path, by the kind of the entry.
             let fields = match entry[0] {
                 b'1' => 8,

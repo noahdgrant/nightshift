@@ -63,7 +63,7 @@ pub trait Vcs {
     fn workspace_snapshot(&self, path: &Path) -> Result<String>;
 
     /// The paths in the workspace at `path` of the files that differ from its commit, gone and
-    /// untracked ones too.
+    /// untracked ones too. A checkout inside it that is not part of it is none.
     fn workspace_uncommitted_list(&self, path: &Path) -> Result<Vec<PathBuf>>;
 
     /// The files of the workspace at `path` that were written since `since`, in nanoseconds since
