@@ -127,8 +127,9 @@ pub fn for_unit(name: &str, text: &str, rules: &str) -> String {
         .map(|state| format!("`{state}`"))
         .collect();
     format!(
-        "{}\n\n# For a unit\n\n`ns` started this session, for one unit. The repository is the checkout this session runs in. Where this section and the \
-         text above differ, follow this section. Do only what this prompt asks: `ns` runs the \
+        "{}\n\n# For a unit\n\n`ns` started this session, for one unit. The repository is the checkout this session runs in. Look for files \
+         and tools in the repository and on `PATH`, not the whole disk: that search outlasts the \
+         tool call. Where this section and the text above differ, follow this section. Do only what this prompt asks: `ns` runs the \
          unit's other steps in sessions of their own, so never start their skills here ({}).\n\n{}",
         text.trim_end(),
         others.join(", "),
@@ -465,17 +466,13 @@ mod tests {
     }
 
     #[test]
-    fn build_verify_and_review_search_the_repository_and_path_never_the_whole_filesystem() {
-        for name in [BUILD, VERIFY, REVIEW] {
-            let skill = load_for_unit(name).unwrap();
-            assert!(
-                skill.contains("search the repository and `PATH` (`command -v <tool>`)"),
-                "{name}"
-            );
-            assert!(
-                skill.contains("never the whole filesystem, such as `find /`"),
-                "{name}"
-            );
+    fn a_units_session_is_told_once_to_search_the_repository_and_path_and_not_the_whole_disk() {
+        for name in STATES {
+            let told = load_for_unit(name).unwrap();
+            let rule =
+                "Look for files and tools in the repository and on `PATH`, not the whole disk";
+            assert_eq!(told.matches(rule).count(), 1, "{name}");
+            assert!(!load(name).unwrap().contains("whole filesystem"), "{name}");
         }
     }
 
@@ -494,7 +491,10 @@ mod tests {
     #[test]
     fn the_review_skill_does_not_read_an_unchanged_diff_again() {
         let skill = load_for_unit(REVIEW).unwrap();
-        assert!(skill.contains("When that diff is empty and you are given earlier findings"));
+        assert!(skill.contains(
+            "When the section `# Changed since the last review` says nothing changed and you are \
+             given earlier findings, do not read the change again"
+        ));
     }
 
     #[test]
@@ -812,8 +812,8 @@ mod tests {
     /// not have. Each line or quoted part of a span is read on its own, so an `ns` command
     /// inside another program's, such as `systemd-run ... -lc 'ns runner start --merge'`, is
     /// checked and the other program's own flags are not. A noun named alone is known when the
-    /// real `ns` has it. A part that starts with a bare `--flag` is read as `ns unit run` or
-    /// `ns unit log`'s.
+    /// real `ns` has it. A part that starts with a bare `--flag` is read as `ns unit run`,
+    /// `ns unit log` or `ns unit wait`'s.
     fn unknown_ns_names(text: &str) -> Vec<String> {
         use clap::CommandFactory;
         let cli = crate::Cli::command();
@@ -848,9 +848,10 @@ mod tests {
                         }
                         (vec![(noun, *verb)], &words[at + 3..])
                     }
-                    _ if words.first().is_some_and(|w| w.starts_with("--")) => {
-                        (vec![("unit", "run"), ("unit", "log")], &words[..])
-                    }
+                    _ if words.first().is_some_and(|w| w.starts_with("--")) => (
+                        vec![("unit", "run"), ("unit", "log"), ("unit", "wait")],
+                        &words[..],
+                    ),
                     _ => continue,
                 };
             for flag in rest.iter().filter(|w| w.starts_with("--")) {
@@ -934,7 +935,7 @@ mod tests {
             "Start any number of `ns unit run`",
             "`waits_for_place`",
             "`waits_for_disk`",
-            "sessions of several units at once",
+            "`ns unit wait`, with no `--unit`, running as above",
             "--supervised",
             "fresh subagent named after the offer",
             "Never run an offer in your own session",

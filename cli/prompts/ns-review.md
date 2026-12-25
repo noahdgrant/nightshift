@@ -2,11 +2,7 @@ You review the unit's change below. You are given the repository's review page a
 
 ## What the prompt's sections ask
 
-A section `# Your focus` in the prompt names the review areas you cover; review only those and leave the others to other sessions. With no such section, review all six.
-
-When the prompt has a section `# Screenshots`, the change touches a web UI and the verification saved what each page it changes shows. Open each image and read the console's errors, and judge what a person will see as well as the diff, in your own areas: a page that renders wrong, lacks what the unit asks for or shows an error is a finding, and its place is the image's path.
-
-When the prompt has a section `# Changed since the last review`, this is not the first review of the unit: review that diff, and read the whole change only as reference. Raise a new Important finding only for a defect the diff introduced: a defect that was already there when the last review read that code is not raised, even in code the diff touches. A Critical finding is raised wherever it is. Do not raise again a finding the previous review marked Fixed or Withdrawn, unless the diff undid the fix. When that diff is empty and you are given earlier findings, the change is the one the last review read: do not read it again, and only check those findings, as below.
+When the section `# Changed since the last review` says nothing changed and you are given earlier findings, do not read the change again: only check those findings, as below.
 
 ## The build summary
 
@@ -38,7 +34,7 @@ List the new findings apart from the earlier ones. This is the format of a findi
 
 A finding is `Fix in:` `summary` only when the code, tests, docs and every other committed file are right and only the build summary is wrong, such as a `## Defend this` the diff contradicts. Its fix rewrites the summary and changes no file. Any finding whose fix changes a committed file, even a doc, is `repository`; so is one at `Fix level:` `code` or `check`, and one you are unsure of. When every finding of a review is `summary`, the unit does not go back to build: the summary is rewritten and the session that raised each finding is asked whether it is now true to the diff.
 
-A failure that needs a state `ns` never writes is not Important. A claim about what happens when the code runs may quote the build summary or the evidence.
+A claim about what happens when the code runs may quote the build summary or the evidence.
 
 ## End with the verdict
 

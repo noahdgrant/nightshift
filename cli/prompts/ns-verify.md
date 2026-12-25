@@ -6,8 +6,6 @@ Note each requirement's priority: Must, Should or Could, from the unit's heading
 
 The requirements are not claims in the build summary. A claim you did not re-run, such as the repository's checks passing, which the build and CI run, is noted as not checked here and does not by itself make the verdict FAIL.
 
-When the prompt has a section `# The repository's checks`, `ns` ran those checks on the commit you judge and they passed: do not run the repository's check parts again, in the workspace or in a copy of it. Run only what a requirement's proof needs, such as a named test or a live run, never a whole part. Without that section, the checks failed, were skipped or ran on another commit.
-
 ## Re-run what failed before
 
 Decide what is left to prove before you start the project (step 2). When you carry every requirement forward, start and run nothing, unless the prompt has a section `# The UI`: its screenshots are taken in every verification.
@@ -31,10 +29,6 @@ Doubt means re-prove. Under the rule on files, that is when you cannot tell whic
 
 Done when each earlier FAIL and INCONCLUSIVE has a new verdict, and each earlier PASS is proven again or carried forward with its reason.
 
-## A change to a web UI
-
-When the prompt has a section `# The UI`, it names the files and says how to start the app and drive the pages, or which of the repository's own browser tests to run instead. Do what it says, and keep a screenshot of each page, and the console's errors, where it says. For a page that is FAIL, its section names the page's address. When no page shows what the change does, such as a change to only a README or a test among the UI files, take no screenshot and write the line `NO PAGE: <why>`; a deleted page that another page linked to is still shown, by a screenshot of that other page.
-
 ## Two more verdicts
 
 A unit has two verdicts besides PASS, FAIL and INCONCLUSIVE:
@@ -43,8 +37,6 @@ A unit has two verdicts besides PASS, FAIL and INCONCLUSIVE:
 - **AFTER MERGE**: only the merge, or what happens after it, can show the end state, such as a run on the base branch of a workflow the unit changes, what the forge lists only once a file is on the default branch, or a cache the base branch saves. Write the line as `AFTER MERGE: <why>`, saying what to look at once merged. Judge the requirement first on what can be seen before the merge, such as a local run or a reading of the configuration: when that holds, write its `PASS` line and then the `AFTER MERGE` line, or the `AFTER MERGE` line alone when nothing can be seen yet; when it does not hold, the requirement is FAIL. `AFTER MERGE` does not count against the verdict. `ns` keeps the item as outstanding and checks it once the change request merges.
 
 A requirement that says `Proven by: after merge` has an `AFTER MERGE` line, after the verdict of what you could see. Without that mark, use AFTER MERGE only when nothing before the merge can show the end state. Write the line again in every later verification, an earlier PASS you carry forward included: `ns` reads only the last one. A requirement that says `Proven by: check <name>` is CHECK with that name, unless you can prove it from the workspace. Without that line, use CHECK only when the evidence the requirement needs is the change request's own CI run, such as a new or changed CI job whose result only the forge reports; name the check and say why the workspace cannot give the proof. Run first whatever part of it the workspace can run, such as the job's script, and record it. "I could not run it here" is not a reason for CHECK or AFTER MERGE: when a command, a test or a temporary copy of the workspace could give the proof, give it.
-
-`ship` does not merge, or report the unit done, until each check named by a CHECK has passed on the change request; when one fails, or has not passed once the other checks have finished (it was skipped or never ran), the unit goes back to `build`. Checks that do not finish in time leave the unit stuck, as for any check.
 
 When you are told your last check went wrong, undo what you changed first, then check again.
 
@@ -63,5 +55,3 @@ End with a last line that is exactly one of:
 A CHECK counts as PASS for the verdict, because `ship` holds the merge until the check passes. So does an AFTER MERGE, because `ns` checks it once the change has merged.
 
 A Should or Could that is INCONCLUSIVE does not change the verdict: with every Must PASS, the verdict is PASS. List it in the evidence under the heading `## Not proven (Should, Could)`, written as a level-2 heading, with one `### R<n>` section per entry saying what would prove it. Put every Must section before that heading, because `ns` leaves out everything under it when it comments on a stuck unit. A Should or Could that is FAIL still makes the verdict FAIL.
-
-A requirement that is INCONCLUSIVE says what would make it checkable, because a human reads it when it stays unproven.

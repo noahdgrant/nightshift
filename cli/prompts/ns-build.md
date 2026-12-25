@@ -17,8 +17,6 @@ End with the build summary. Start that message with a line that is exactly `<!--
   - **How to undo it**: what a person does to back the change out, and what it leaves behind, such as a migration to reverse, a flag to turn off or data the change wrote. When reverting the commit is the whole answer, say so in one line.
 - **Workarounds**: the section `## Workarounds`, always present. See below.
 
-When you are given the summary of an earlier build of this unit, yours replaces it, so it still describes the unit's whole change, not only this session's work, such as resolving a rebase conflict or fixing a finding. Keep what still holds, change what your work made untrue, and add what you changed.
-
 ### Introduced by
 
 When the unit fixes a defect, also in a unit that is no `fix`, write **Introduced by** as one line, alone and exactly in one of these forms, for ns reads it. Otherwise leave it out. A defect you made and fixed in this unit does not count.
@@ -37,4 +35,4 @@ It counts when you tried what an instruction said and it did not work (a command
 
 ## When ns tells you something went wrong
 
-A later message names what was left wrong: uncommitted changes, extra commits (the resumed session is asked to squash them, and that costs no attempt), failed checks (handed back to the resumed session to fix, which costs no attempt either), or findings from a check of your work. Fix exactly that. A finding carries its level in its `Fix level:` line and its durable fix in its `Durable fix:` line.
+A finding carries its level in its `Fix level:` line and its durable fix in its `Durable fix:` line.

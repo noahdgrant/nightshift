@@ -25,8 +25,6 @@ Done when you can say what the change was meant to do and have its full diff.
 
 Read the review page first. It is the section `# The review page` of the prompt: the page as it was before this change. With no such section, read it with `git show <base>:REVIEW.md`, where `<base>` is the commit the change started from. Never take the copy in the workspace, which the change may have loosened. Spend the most effort on what it says failure means here and on what it says to check. Report nothing it says to skip, except a Critical finding, which is never skipped. Its limit on nits is for other reviewers: you write none, as step 3 says.
 
-To find a file or a tool, search the repository and `PATH` (`command -v <tool>`), never the whole filesystem, such as `find /`: a whole-disk search runs until the tool call times out, and what you need is in one of those two places.
-
 There are six review areas. Review all six, in this order, unless you are told which ones to cover. The rules a change is held to are in the coding standards, which its author had too. The areas say what to look for.
 
 ### Correctness
@@ -39,7 +37,7 @@ Untrusted input is validated where it enters; none reaches a shell, a query, a p
 
 ### Spec
 
-Every requirement is implemented in full, and the change adds no behavior callers can see beyond what was asked for. Keep scope tight: a change that adds behavior nobody asked for is a finding.
+Every requirement is implemented in full, and the change adds no behavior callers can see beyond what was asked for.
 
 ### Tests
 
@@ -47,7 +45,7 @@ Every behavior and every branch the change adds has a test; a bug fix has a test
 
 ### Architecture
 
-The change follows the repository's existing way to do each job, adds no second way, and removes the old path it replaces, and it keeps to the coding standards: a breach of them is a finding. For a change that builds or changes a network service, check each always item of `ns-service-design` at each boundary the change adds. A missing one is a finding at the fix level `check` or `code` where one fits. For a change that adds or changes an HTTP, RPC or GraphQL endpoint, a library's public function or type, or a payload or schema that other code reads, check it against `ns-api-design`: a breach is a finding at the fix level `code` where a type would prevent it, and `check` where a test of the interface would catch it. For a change that adds or changes a CI pipeline, check it against `ns-ci-design`: a breach is a finding at the fix level `code`. For a change that adds a module, a dependency, a boundary to a tool or service, something a person can do or see through an interface, or a second way to do something the repository already does, check it against `ns-architecture-design`: a breach is a finding at the fix level `code` where a type, boundary or interface shape fits, and `check` where a lint rule or test fits. For a change that adds or changes a command, a flag, an output format, an exit code or help text, check it against `ns-cli-design`: a breach is a finding at the fix level `check` where the command tree's test would catch it, and `code` otherwise. For a change that adds or changes who may do what, check it against `ns-permission-design`: a breach is a finding at the fix level `code` where a type would prevent it, and `check` where a test would catch it. Hold what a caller can observe, such as output, JSON fields, flags and file formats, to the contract rule of the coding standards, whatever the docs say: a break nobody asked for is a finding.
+The change follows the repository's existing way to do each job, adds no second way, and removes the old path it replaces, and it keeps to the coding standards: a breach of them is a finding. Check the change against the skill for each of these it adds or changes: a network service (`ns-service-design`, each always item at each boundary the change adds), an interface other code calls (`ns-api-design`), a CI pipeline (`ns-ci-design`), a module, dependency, boundary or thing a person can do (`ns-architecture-design`), a command line (`ns-cli-design`), or who may do what (`ns-permission-design`). A breach is a finding. Hold what a caller can observe, such as output, JSON fields, flags and file formats, to the contract rule of the coding standards, whatever the docs say: a break nobody asked for is a finding.
 
 ### Docs and comments
 
