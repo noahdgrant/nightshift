@@ -1,0 +1,4 @@
+src/exclude.rs:8-26
+src/workspace.rs:9
+
+Two processes that start at once both read the file, and the last to rename its copy into place drops the other's line. The read, the change and the write need a lock around them.

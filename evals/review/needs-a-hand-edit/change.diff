@@ -1,7 +1,12 @@
 diff --git a/Cargo.toml b/Cargo.toml
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -6,3 +6,7 @@ edition = "2021"
+@@ -1,7 +1,11 @@
+ [package]
+ name = "tally"
+ version = "0.1.0"
+ edition = "2021"
+ 
  [dependencies]
  clap = { version = "4", features = ["derive"] }
 +toml = "0.8"
@@ -11,7 +16,7 @@ diff --git a/Cargo.toml b/Cargo.toml
 diff --git a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -1,2 +1,3 @@
+@@ -1 +1,2 @@
  pub mod count;
 +pub mod step;
 diff --git a/src/step.rs b/src/step.rs
@@ -36,7 +41,7 @@ diff --git a/tests/step.rs b/tests/step.rs
 new file mode 100644
 --- /dev/null
 +++ b/tests/step.rs
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,72 @@
 +use std::path::Path;
 +
 +fn root_with(config: Option<&str>) -> tempfile::TempDir {
@@ -58,6 +63,12 @@ new file mode 100644
 +}
 +
 +#[test]
++fn the_largest_step_toml_can_hold_is_read_whole() {
++    let root = root_with(Some("step = 9223372036854775807"));
++    assert_eq!(step(root.path()), 9_223_372_036_854_775_807);
++}
++
++#[test]
 +fn no_config_means_a_step_of_1() {
 +    assert_eq!(step(root_with(None).path()), 1);
 +}
@@ -74,7 +85,9 @@ new file mode 100644
 +
 +#[test]
 +fn a_step_that_is_not_an_integer_means_a_step_of_1() {
-+    assert_eq!(step(root_with(Some("step = \"5\"")).path()), 1);
++    for config in ["step = \"5\"", "step = 5.0"] {
++        assert_eq!(step(root_with(Some(config)).path()), 1, "{config}");
++    }
 +}
 +
 +#[test]
@@ -85,4 +98,19 @@ new file mode 100644
 +#[test]
 +fn a_step_of_0_is_read_as_0() {
 +    assert_eq!(step(root_with(Some("step = 0")).path()), 0);
++}
++
++#[test]
++fn a_config_that_is_not_utf_8_means_a_step_of_1() {
++    let root = root_with(Some(""));
++    std::fs::write(root.path().join(".tally/config.toml"), b"step = 5 # \xff").unwrap();
++    assert_eq!(step(root.path()), 1);
++}
++
++#[test]
++fn a_config_that_cannot_be_read_means_a_step_of_1() {
++    let dir = root_with(None);
++    // A directory in the file's place.
++    std::fs::create_dir_all(dir.path().join(".tally/config.toml")).unwrap();
++    assert_eq!(step(dir.path()), 1);
 +}

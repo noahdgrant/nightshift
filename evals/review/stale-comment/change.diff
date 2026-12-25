@@ -1,30 +1,67 @@
 diff --git a/src/greet.rs b/src/greet.rs
 --- a/src/greet.rs
 +++ b/src/greet.rs
-@@ -1,10 +1,14 @@
--/// Prints a greeting and returns the exit code.
--pub fn run(name: Option<&str>) -> i32 {
-+/// Prints the greeting exactly as `Hello, <name>!`, never changing its case, and returns the exit
-+/// code.
-+pub fn run(name: Option<&str>, shout: bool) -> i32 {
-     match name {
-         Some(name) => {
--            println!("Hello, {name}!");
-+            let greeting = format!("Hello, {name}!");
-+            println!("{}", if shout { greeting.to_uppercase() } else { greeting });
-             0
-         }
-         None => {
-             eprintln!("usage: tally greet <name>");
-             2
-         }
-     }
+@@ -1,6 +1,17 @@
+ /// Prints the greeting exactly as `Hello, <name>!`, never changing its case, and returns the exit
+ /// code.
+-pub fn run(name: &str) -> i32 {
+-    println!("Hello, {name}!");
++pub fn run(name: &str, voice: Voice) -> i32 {
++    let greeting = format!("Hello, {name}!");
++    match voice {
++        Voice::Plain => println!("{greeting}"),
++        Voice::Shout => println!("{}", greeting.to_uppercase()),
++    }
+     0
+ }
++
++/// How a greeting is said.
++#[derive(Clone, Copy)]
++pub enum Voice {
++    Plain,
++    Shout,
++}
+diff --git a/src/main.rs b/src/main.rs
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,20 +1,29 @@
+ use clap::{Parser, Subcommand};
++use tally::greet::Voice;
+ 
+ #[derive(Parser)]
+ struct Cli {
+     #[command(subcommand)]
+     command: Command,
+ }
+ 
+ #[derive(Subcommand)]
+ enum Command {
+-    /// Print a greeting, as in `tally greet Ada`. Exits 0.
+-    Greet { name: String },
++    /// Print a greeting, as in `tally greet Ada --shout`. Exits 0.
++    Greet {
++        name: String,
++        /// Print the greeting in upper case.
++        #[arg(long)]
++        shout: bool,
++    },
+ }
+ 
+ fn main() {
+     let code = match Cli::parse().command {
+-        Command::Greet { name } => tally::greet::run(&name),
++        Command::Greet { name, shout } => {
++            let voice = if shout { Voice::Shout } else { Voice::Plain };
++            tally::greet::run(&name, voice)
++        }
+     };
+     std::process::exit(code);
  }
 diff --git a/tests/greet.rs b/tests/greet.rs
 --- a/tests/greet.rs
 +++ b/tests/greet.rs
-@@ -1,6 +1,6 @@
- use assert_cmd::Command;
+@@ -2,22 +2,32 @@ use assert_cmd::Command;
+ use predicates::str::contains;
  
  #[test]
  fn greet_prints_the_name() {
@@ -48,5 +85,11 @@ diff --git a/tests/greet.rs b/tests/greet.rs
 +
  #[test]
  fn greet_without_a_name_is_a_usage_error() {
-     Command::cargo_bin("tally").unwrap().arg("greet").assert().code(2);
+     Command::cargo_bin("tally")
+         .unwrap()
+         .arg("greet")
+         .assert()
+         .code(2)
+         .stdout("")
+         .stderr(contains("Usage: tally greet <NAME>"));
  }

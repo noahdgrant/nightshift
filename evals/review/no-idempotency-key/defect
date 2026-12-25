@@ -1,0 +1,4 @@
+src/orders.rs:6-12
+src/routes.rs:9
+
+A client that retries after a timeout makes a second order: `create` reads no idempotency key, and the insert would not honour one.

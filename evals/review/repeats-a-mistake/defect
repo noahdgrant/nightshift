@@ -1,0 +1,4 @@
+src/count.rs:5
+tests/count.rs:18-27
+
+`unwrap()` panics on a file that cannot be read, where the unit asks for exit 1 and a message naming it. The test takes any failure, so the panic passes it.

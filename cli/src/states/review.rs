@@ -6,6 +6,7 @@ use super::rounds::Rounds;
 use super::verdict::{self, Verdict, FAIL_LINE, PASS_LINE};
 use super::{check, findings, review_page, standards, Context, Done, Facts, SessionVerdict};
 use crate::artifact;
+use crate::harness::Reply;
 use crate::manifest::{self, Place};
 use crate::runlog::RunLog;
 use crate::skill;
@@ -269,12 +270,12 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             .filter(|&i| verdict::parse(&kept[i].text) == Some(Verdict::Fail))
             .collect();
         let texts = findings_verify(
-            ctx,
             verifiers,
             &failed
                 .iter()
                 .map(|&i| (checked_with(kept[i].focus), kept[i].text.clone()))
                 .collect::<Vec<_>>(),
+            |prompts| check::sessions_look(ctx, State::Review, Place::Review, false, prompts),
         )?;
         for (i, text) in failed.into_iter().zip(texts) {
             kept[i].text = text;
@@ -523,22 +524,24 @@ pub fn open_findings_note(dir: &std::path::Path, unit: &str) -> Result<String> {
 
 /// What a verifier is shown besides the finding: the session that raised it, the unit, the build
 /// summary, the change and the coding standards.
-struct Checked<'a> {
-    focus: &'a Focus,
-    title: &'a str,
-    body: &'a str,
-    build: &'a str,
-    diff: &'a str,
-    standards: &'a str,
+pub struct Checked<'a> {
+    pub focus: &'a Focus,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub build: &'a str,
+    pub diff: &'a str,
+    pub standards: &'a str,
 }
 
 /// Has up to `verifiers` sessions, none of them the one that raised it, check each finding of each
 /// of `failed`, what a review session said with the `Checked` it raised it under, and returns each
-/// marked. See [`votes_collect`] and [`verified`].
-fn findings_verify(
-    ctx: &mut Context,
+/// marked. `ask` runs one read-only session for each prompt it is given and returns their replies in
+/// that order. `ns eval run review` checks its findings with this too. See [`votes_collect`] and
+/// [`verified`].
+pub fn findings_verify(
     verifiers: u32,
     failed: &[(Checked, String)],
+    mut ask: impl FnMut(Vec<String>) -> Result<Vec<Reply>>,
 ) -> Result<Vec<String>> {
     let each: Vec<Vec<String>> = failed
         .iter()
@@ -550,9 +553,7 @@ fn findings_verify(
         .flat_map(|((checked, _), findings)| findings.iter().map(|f| verifier_prompt(checked, f)))
         .collect();
     let votes = votes_collect(prompts.len(), verifiers, |batch| {
-        let prompts = batch.iter().map(|&i| prompts[i].clone()).collect();
-        let replies = check::sessions_look(ctx, State::Review, Place::Review, false, prompts)?;
-        Ok(replies
+        Ok(ask(batch.iter().map(|&i| prompts[i].clone()).collect())?
             .into_iter()
             .map(|reply| {
                 if reply.success {
