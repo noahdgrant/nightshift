@@ -3785,7 +3785,7 @@ fn a_stuck_unit_with_no_change_request_resumes_as_before() {
 fn stuck_in_review_as_before(repo: &Repo, path: &str) {
     set_manifest(repo, "[review]\nmax_rounds = 1\n");
     run(repo, path).failure();
-    std::fs::remove_file(repo.path.join(".nightshift/nightshift.toml")).unwrap();
+    set_manifest(repo, "layer = \"factory\"\n");
     let log = repo.path.join(".git/ns/runs.jsonl");
     let text = std::fs::read_to_string(&log).unwrap();
     assert!(text.contains(r#""reason":"max_rounds""#), "{text}");

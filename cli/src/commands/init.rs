@@ -3,6 +3,7 @@ use clap::Args as ClapArgs;
 use serde_json::json;
 
 use crate::checks::COMMAND_FILE;
+use crate::layer::{self, Layer, Recorded};
 use crate::{forge, labels, manifest, settings, skill, status, supervise, sync, vcs};
 
 /// The check that fails a change request which closes no unit.
@@ -11,14 +12,14 @@ pub(crate) const CLOSES_UNIT_PATH: &str = ".github/workflows/closes-unit.yml";
 /// The check that fails a change request whose title is not a Conventional Commit.
 const PR_TITLE: &str = include_str!("../../../.github/workflows/pr-title.yml");
 const PR_TITLE_PATH: &str = ".github/workflows/pr-title.yml";
-/// The workflows `ns repository init` writes: path from the repository root, and text.
+/// The workflows of the factory: path from the repository root, and text.
 const WORKFLOWS: [(&str, &str); 2] = [(CLOSES_UNIT_PATH, CLOSES_UNIT), (PR_TITLE_PATH, PR_TITLE)];
 /// The name the workflow's check reports, which the branch protection must require.
 pub(crate) const CLOSES_UNIT_CHECK: &str = "Closes a unit";
 
-/// The pages of `docs/agents/` that `ns repository init` writes: path from the repository root, and text.
-/// Each is a fixed template for a person to fill in.
-const AGENT_PAGES: [(&str, &str); 4] = [
+/// The pages of `docs/agents/` in the framework: path from the repository root, and text. Each is
+/// a fixed template for a person to fill in.
+const FRAMEWORK_PAGES: [(&str, &str); 3] = [
     (
         "docs/agents/stack.md",
         "# Stack\n\nWhat the repository is built with. Read by `ns-triage` and `ns-design-doc`.\n\nReplace this with the languages, frameworks and tools the repository uses.\n",
@@ -28,26 +29,31 @@ const AGENT_PAGES: [(&str, &str); 4] = [
         "# How to run\n\nHow to run and verify the repository. Read by `ns-verify`.\n\nThe checks are in `.nightshift/check`.\n\nReplace this with how to start the app and use it the way a user would.\n",
     ),
     (
-        "docs/agents/labels.md",
-        "# Labels\n\nWhat the repository's labels mean. Read by `ns-triage`.\n\nReplace this with the labels the repository uses and when each applies.\n",
-    ),
-    (
         crate::states::review_page::PATH,
         "# Review\n\nWhat review reads hardest and leaves out. Read by `ns-review`.\n\n## Where review looks hardest\n\n<!-- Paths or kinds of change that need the closest read, and why. -->\n\n## What to leave out\n\n<!-- Kinds of finding the repository does not want, such as style a linter already owns. -->\n",
     ),
 ];
 
-/// Writes each page of `docs/agents/` that is missing; an existing page is left alone.
-fn agent_pages_write(root: &std::path::Path) -> Result<()> {
-    for (rel, text) in AGENT_PAGES {
+/// The page the factory adds, for its labels.
+const FACTORY_PAGES: [(&str, &str); 1] = [(
+    "docs/agents/labels.md",
+    "# Labels\n\nWhat the repository's labels mean. Read by `ns-triage`.\n\nReplace this with the labels the repository uses and when each applies.\n",
+)];
+
+/// Writes each of `files`, a path from the repository root and its text, that is missing, and
+/// returns how many it wrote. An existing file is the repository's and is left alone.
+fn files_write(root: &std::path::Path, files: &[(&str, &str)]) -> Result<usize> {
+    let mut written = 0;
+    for (rel, text) in files {
         let path = root.join(rel);
         if path.symlink_metadata().is_ok() {
             continue;
         }
-        std::fs::create_dir_all(path.parent().context("a page has no directory")?)?;
+        std::fs::create_dir_all(path.parent().context("a file has no directory")?)?;
         std::fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))?;
+        written += 1;
     }
-    Ok(())
+    Ok(written)
 }
 
 #[derive(ClapArgs)]
@@ -55,30 +61,59 @@ pub struct Args {
     /// The command that runs the repository's checks, written to `.nightshift/check` without asking.
     #[arg(long, value_name = "COMMAND")]
     check: Option<String>,
+    /// Also set up the factory, which takes a unit from the forge to a merged change: its labels,
+    /// workflows, hooks and settings. A repository with only the framework gets what is missing.
+    #[arg(long)]
+    factory: bool,
 }
 
-/// Pins the repository to this `ns`: records its version in `.nightshift/nightshift.toml`, along
-/// with the harnesses the repository uses and every setting `ns` reads with its default, writes their skills, and makes a session start with
-/// the skills up to date and holds a session that supervises `ns` to the rules of `ns-supervise`
-/// (unless `[supervise] hooks` turns that off), and creates the labels the forge lacks. When the repository has neither
-/// `AGENTS.md` nor `CLAUDE.md`, writes both. Either way `AGENTS.md`, or `CLAUDE.md` when that is
-/// all there is, is given a pointer to the coding standards. The files it leaves to commit are the
-/// manifest, the hook, those files and the workflows that check a change request closes a unit and has a Conventional Commit title.
-/// It also writes `.nightshift/check`, the command that runs the repository's checks: given by
-/// `--check`, or else proposed from what the repository holds and confirmed by the user. An
-/// existing file is left alone. It writes the pages of `docs/agents/` that are missing. Run again, it changes only what is missing, and it never
-/// overwrites an existing workflow.
+/// The layer to set the repository up with. `--factory` adds the factory; without it the
+/// repository keeps the layer it has, so running `ns init` again never takes the factory away.
+fn layer_choose(recorded: Recorded, factory: bool) -> Result<Layer> {
+    match recorded {
+        _ if factory => Ok(Layer::Factory),
+        Recorded::NotSetUp => Ok(Layer::Framework),
+        Recorded::Named(layer) => Ok(layer),
+        Recorded::Unnamed => anyhow::bail!(
+            "nightshift.toml names no layer, so an ns from before the layers wrote it; run `ns init --factory` to keep the factory, or add `layer = \"framework\"` above its first table and run `ns init` again. Nothing was changed"
+        ),
+    }
+}
+
+/// Sets the repository up with the framework, and with the factory too when `--factory` asks for it
+/// or the repository has it. Run again, it changes only what is missing.
+///
+/// The framework pins the repository to this `ns` in `.nightshift/nightshift.toml`, which also
+/// records the layer, the harnesses and every setting the layer reads with its default. It writes
+/// the skills and the hook that keeps them current, `.nightshift/check` (given by `--check`, or
+/// else proposed from what the repository holds and confirmed by the user), `AGENTS.md` and
+/// `CLAUDE.md` when the repository has neither, a pointer to the coding standards, and the pages of
+/// `docs/agents/`. It never asks the forge for anything, so it needs none.
+///
+/// The factory adds its page and workflows, the hooks that hold a session that supervises `ns` to
+/// the rules of `ns-supervise` (unless `[supervise] hooks` turns that off), and the labels the
+/// forge lacks.
 pub fn run(args: Args) -> Result<()> {
     let root = vcs::get().workspace_find(&std::env::current_dir()?)?;
+    let layer = layer_choose(layer::read(&root)?, args.factory)?;
     check_write(&root, args.check, &mut prompt_terminal)?;
+    // Before the layer is saved: a forge that refuses leaves the repository with the layer it had,
+    // so plain `ns init` still works.
+    let ensured = match layer {
+        Layer::Framework => labels::Ensured::default(),
+        Layer::Factory => labels::ensure(forge::get().as_ref(), &root).context(
+            "the labels were not created, so the factory was not set up; run `ns init --factory` again",
+        )?,
+    };
     let mut pin = manifest::pin_read(&root)?;
     pin.version = Some(env!("CARGO_PKG_VERSION").to_string());
     manifest::pin_write(&root, &pin)?;
-    settings::file_complete(&root)?;
+    layer::write(&root, layer)?;
+    settings::file_complete(&root, layer)?;
     let synced = sync::run(&root, &pin.harness)?;
     let instruction_files = sync::instruction_files_write(&root)?;
     agents_point(&root)?;
-    agent_pages_write(&root)?;
+    files_write(&root, &FRAMEWORK_PAGES)?;
     let synced_hooks = sync::hook_install(&root, &pin.harness)?;
     // After the `ns repository sync` hook, so a session syncs before it is told where the units stand.
     let supervised = supervise::install(&root, &pin.harness)?;
@@ -87,19 +122,13 @@ pub fn run(args: Args) -> Result<()> {
         .zip(synced_hooks)
         .map(|(s, wrote)| json!({ "harness": s.harness.name(), "written": wrote || s.written }))
         .collect();
-    let mut workflows_written = 0;
-    for (path, text) in WORKFLOWS {
-        let workflow = root.join(path);
-        if workflow.exists() {
-            continue;
+    let workflows_written = match layer {
+        Layer::Framework => 0,
+        Layer::Factory => {
+            files_write(&root, &FACTORY_PAGES)?;
+            files_write(&root, &WORKFLOWS)?
         }
-        std::fs::create_dir_all(workflow.parent().context("a workflow has no directory")?)?;
-        std::fs::write(&workflow, text)
-            .with_context(|| format!("cannot write {}", workflow.display()))?;
-        workflows_written += 1;
-    }
-    let ensured = labels::ensure(forge::get().as_ref(), &root)
-        .context("the labels were not created; run `ns repository init` again")?;
+    };
     if ensured.both_left {
         eprintln!(
             "ns: the repository has both {} and {}; left both alone. Move the units from the old one and delete it",
@@ -112,6 +141,7 @@ pub fn run(args: Args) -> Result<()> {
         json!({
             "checkout": root,
             "version": pin.version,
+            "layer": layer.name(),
             "harness": pin.harness.iter().map(|k| k.name()).collect::<Vec<_>>(),
             "skills_written": synced.iter().map(|s| s.written).sum::<usize>(),
             "hooks": hooks,
@@ -361,11 +391,27 @@ mod tests {
         let d = dir();
         std::fs::create_dir_all(d.path().join("docs/agents")).unwrap();
         std::fs::write(d.path().join("docs/agents/stack.md"), "mine\n").unwrap();
-        agent_pages_write(d.path()).unwrap();
+        assert_eq!(files_write(d.path(), &FRAMEWORK_PAGES).unwrap(), 2);
         let read = |n: &str| std::fs::read_to_string(d.path().join("docs/agents").join(n)).unwrap();
         assert_eq!(read("stack.md"), "mine\n");
         assert!(read("how-to-run.md").contains("`.nightshift/check`"));
-        assert!(read("labels.md").starts_with("# Labels\n"));
+    }
+
+    #[test]
+    fn a_layer_is_added_and_never_taken_away_or_guessed() {
+        let named = Recorded::Named;
+        for (recorded, factory, layer) in [
+            (Recorded::NotSetUp, false, Layer::Framework),
+            (Recorded::NotSetUp, true, Layer::Factory),
+            (named(Layer::Framework), false, Layer::Framework),
+            (named(Layer::Framework), true, Layer::Factory),
+            (named(Layer::Factory), false, Layer::Factory),
+            (Recorded::Unnamed, true, Layer::Factory),
+        ] {
+            assert_eq!(layer_choose(recorded, factory).unwrap(), layer);
+        }
+        let error = layer_choose(Recorded::Unnamed, false).unwrap_err();
+        assert!(error.to_string().contains("`ns init --factory`"), "{error}");
     }
 
     #[test]

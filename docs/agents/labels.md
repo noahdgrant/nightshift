@@ -10,7 +10,7 @@ What the repository's labels mean. Read by `ns-triage`.
   - `area:workspace`: workspaces, branches, the version control and `clean_up`.
   - `area:harness`: harnesses, sessions, supervised offers, transcripts and tokens.
   - `area:observe`: `ns unit list`, `show`, `log` and `wait`, events, status and the run log.
-  - `area:config`: `nightshift.toml`, settings, `ns repository init`, `ns doctor`, upgrade and notify.
+  - `area:config`: `nightshift.toml`, settings, `ns init`, `ns doctor`, upgrade and notify.
 
   Outside the CLI, `area:skills` is the `ns-*` skills, `area:evals` the skill evals, and `area:repo` repo-wide docs, conventions and config.
 - **`type:`**: the kind of change, named as the Conventional Commit types are (`type:feat`, `type:fix`, `type:refactor`, `type:docs`, `type:test`, `type:chore` and so on). It becomes the type in the change request's title.

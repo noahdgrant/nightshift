@@ -11,6 +11,7 @@ use serde_json::json;
 
 use crate::commands::init::{CLOSES_UNIT_CHECK, CLOSES_UNIT_PATH};
 use crate::forge::Forge;
+use crate::layer::{self, Layer, Recorded};
 use crate::os::{self, Os, RunnerState};
 use crate::{
     checks, config, forge, harness, labels, manifest, settings, skill, status, supervise, vcs,
@@ -41,27 +42,38 @@ fn fail(name: &'static str, detail: impl Into<String>) -> Check {
     }
 }
 
-/// Checks the setup of the repository this is run in and prints what it found. It changes
-/// nothing, and fails when any check does.
+/// Checks the setup of the repository this is run in and prints what it found: the framework, and
+/// the factory only when the repository has it. It changes nothing, and fails when any check does.
 pub fn run(_args: Args) -> Result<()> {
     let root = vcs::get().root_find(&std::env::current_dir()?)?;
-    let forge = forge::get();
-    let results = [
+    let recorded = layer::read(&root);
+    // A layer that cannot be read fails its own check; the framework is what every repository has.
+    let layer = recorded.as_ref().map_or(Layer::Framework, |r| r.layer());
+    let mut results = vec![
         pin(&root),
+        layer_named(recorded),
         harness(&root),
-        forge_login(&root, forge.as_ref()),
         checks_command(&root),
-        labels_present(&root, forge.as_ref()),
-        protection(&root, forge.as_ref()),
-        workflow(&root),
         standards(&root),
-        hooks(&root),
-        runner(&root),
-        notify(),
         tools(&root),
-        settings_complete(&root),
-        unit_env(&root),
+        settings_complete(&root, layer),
     ];
+    match layer {
+        Layer::Framework => {}
+        Layer::Factory => {
+            let forge = forge::get();
+            results.extend([
+                forge_login(&root, forge.as_ref()),
+                labels_present(&root, forge.as_ref()),
+                protection(&root, forge.as_ref()),
+                workflow(&root),
+                hooks(&root),
+                runner(&root),
+                notify(),
+                unit_env(&root),
+            ]);
+        }
+    }
     let ok = results.iter().all(|c| c.ok);
     let list: Vec<_> = results
         .iter()
@@ -74,15 +86,31 @@ pub fn run(_args: Args) -> Result<()> {
     Ok(())
 }
 
-/// `.nightshift/nightshift.toml` must hold every setting `ns` reads, and none of its tables a key
-/// `ns` no longer reads.
-fn settings_complete(root: &Path) -> Check {
+/// `.nightshift/nightshift.toml` must name the layer the repository has.
+fn layer_named(recorded: Result<Recorded>) -> Check {
+    match recorded {
+        Ok(Recorded::Named(layer)) => pass("layer", layer.name()),
+        Ok(Recorded::NotSetUp) => fail(
+            "layer",
+            "the repository is not set up; run `ns init` for the framework, or `ns init --factory` for the factory too",
+        ),
+        Ok(Recorded::Unnamed) => fail(
+            "layer",
+            "nightshift.toml names no layer, so ns takes the repository to have the factory; run `ns init --factory` to record that, or add `layer = \"framework\"` above its first table when it uses only the framework, then commit .nightshift/nightshift.toml",
+        ),
+        Err(e) => fail("layer", format!("{e:#}")),
+    }
+}
+
+/// `.nightshift/nightshift.toml` must hold every setting `layer` reads, and none of the layer's
+/// tables a key `ns` no longer reads.
+fn settings_complete(root: &Path, layer: Layer) -> Check {
     const FILE: &str = ".nightshift/nightshift.toml";
     let document = match manifest::document_read(root) {
         Ok(document) => document,
         Err(e) => return fail("settings", format!("{e:#}")),
     };
-    let found = settings::audit(&document);
+    let found = settings::audit(&document, layer);
     if found == settings::Completed::default() {
         return pass("settings", format!("every setting ns reads is in {FILE}"));
     }
@@ -268,9 +296,9 @@ fn runner(root: &Path) -> Check {
 fn pin(root: &Path) -> Check {
     let own = env!("CARGO_PKG_VERSION");
     match manifest::version_read(root) {
-        Err(e) => fail("pin", format!("{e:#}; run `ns repository init`")),
+        Err(e) => fail("pin", format!("{e:#}; run `ns init`")),
         Ok(version) => match version {
-            None => fail("pin", "the repository is not pinned; run `ns repository init`"),
+            None => fail("pin", "the repository is not pinned; run `ns init`"),
             Some(version) if version == own => pass("pin", version),
             Some(version) => fail(
                 "pin",
@@ -283,7 +311,7 @@ fn pin(root: &Path) -> Check {
 fn harness(root: &Path) -> Check {
     let kinds = match manifest::harness_read(root) {
         Ok(kinds) => kinds,
-        Err(e) => return fail("harness", format!("{e:#}; run `ns repository init`")),
+        Err(e) => return fail("harness", format!("{e:#}; run `ns init`")),
     };
     let mut seen = Vec::new();
     for kind in kinds {
@@ -329,7 +357,7 @@ fn labels_present(root: &Path, forge: &dyn Forge) -> Check {
             return fail(
                 "labels",
                 format!(
-                "the labels cannot be listed: {e:#}; fix the forge check first, then run `ns repository init`"
+                "the labels cannot be listed: {e:#}; fix the forge check first, then run `ns init --factory`"
             ),
             )
         }
@@ -372,7 +400,7 @@ fn labels_present(root: &Path, forge: &dyn Forge) -> Check {
     } else {
         fail(
             "labels",
-            format!("{}; run `ns repository init`", problems.join("; ")),
+            format!("{}; run `ns init --factory`", problems.join("; ")),
         )
     }
 }
@@ -441,7 +469,7 @@ fn workflow(root: &Path) -> Check {
     let Ok(text) = std::fs::read_to_string(root.join(PATH)) else {
         return fail(
             "workflow",
-            format!("{PATH} is missing; run `ns repository init`, then commit it"),
+            format!("{PATH} is missing; run `ns init --factory`, then commit it"),
         );
     };
     if text.contains("labeled") || text.contains("cancel-in-progress") {

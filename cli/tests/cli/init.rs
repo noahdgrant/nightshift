@@ -32,13 +32,39 @@ fn gh_log(repo: &Repo) -> String {
 fn init_cmd(repo: &Repo, dir: &std::path::Path) -> Command {
     let bin = gh(repo);
     let mut cmd = Command::cargo_bin("ns").unwrap();
-    cmd.args(["repository", "init", "--check", "true"])
+    cmd.args(["init", "--factory", "--check", "true"])
         .env(
             "PATH",
             format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
         )
         .current_dir(dir);
     cmd
+}
+
+/// `ns init` for the framework alone, with a `gh` that logs any call made to it.
+fn framework_cmd(repo: &Repo) -> Command {
+    let bin = gh(repo);
+    let mut cmd = Command::cargo_bin("ns").unwrap();
+    cmd.args(["init", "--check", "true"])
+        .env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        )
+        .current_dir(&repo.path);
+    cmd
+}
+
+fn framework_in(repo: &Repo) -> serde_json::Value {
+    let out = framework_cmd(repo).assert().success();
+    serde_json::from_slice(&out.get_output().stdout).unwrap()
+}
+
+/// The paths of the files `git` sees as changes.
+fn changes(repo: &Repo) -> Vec<String> {
+    crate::common::git(&repo.path, &["status", "--porcelain", "-uall"])
+        .lines()
+        .map(|l| l[3..].to_string())
+        .collect()
 }
 
 fn init_at(repo: &Repo, dir: &std::path::Path) -> serde_json::Value {
@@ -56,7 +82,7 @@ fn manifest(repo: &Repo) -> String {
 
 #[test]
 fn init_pins_the_repository_to_this_version_with_the_claude_harness() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let report = init_in(&repo);
     assert_eq!(report["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(report["harness"], serde_json::json!(["claude"]));
@@ -67,7 +93,7 @@ fn init_pins_the_repository_to_this_version_with_the_claude_harness() {
 
 #[test]
 fn init_writes_every_setting_with_its_default_and_comment() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     init_in(&repo);
     let text = manifest(&repo);
     assert!(
@@ -85,7 +111,7 @@ fn init_writes_every_setting_with_its_default_and_comment() {
 
 #[test]
 fn init_run_again_changes_nothing() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     init_in(&repo);
     let once = manifest(&repo);
     init_in(&repo);
@@ -94,7 +120,7 @@ fn init_run_again_changes_nothing() {
 
 #[test]
 fn init_works_from_inside_the_repository() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let inner = repo.path.join("a/b");
     std::fs::create_dir_all(&inner).unwrap();
     init_at(&repo, &inner);
@@ -104,7 +130,7 @@ fn init_works_from_inside_the_repository() {
 
 #[test]
 fn the_rest_of_the_manifest_is_left_as_it_was() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
     let mine = "# my factory\nname = \"mine\"\n";
     std::fs::write(repo.path.join(".nightshift/nightshift.toml"), mine).unwrap();
@@ -114,7 +140,7 @@ fn the_rest_of_the_manifest_is_left_as_it_was() {
 
 #[test]
 fn the_harnesses_a_repository_names_are_kept() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
     std::fs::write(
         repo.path.join(".nightshift/nightshift.toml"),
@@ -131,7 +157,7 @@ fn settings(repo: &Repo) -> serde_json::Value {
 
 #[test]
 fn init_writes_the_skills_and_a_hook_that_keeps_them_current_in_a_session() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let report = init_in(&repo);
     assert_eq!(report["skills_written"], 19);
     assert!(repo.path.join(".claude/skills/ns-build/SKILL.md").is_file());
@@ -145,7 +171,7 @@ fn init_writes_the_skills_and_a_hook_that_keeps_them_current_in_a_session() {
 
 #[test]
 fn the_hook_is_added_once_and_the_rest_of_the_settings_stay() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     std::fs::create_dir_all(repo.path.join(".claude")).unwrap();
     std::fs::write(
         repo.path.join(".claude/settings.json"),
@@ -164,7 +190,7 @@ fn the_hook_is_added_once_and_the_rest_of_the_settings_stay() {
 
 #[test]
 fn init_respells_the_sync_hook_an_older_ns_wrote_and_adds_no_second_one() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     std::fs::create_dir_all(repo.path.join(".claude")).unwrap();
     std::fs::write(
         repo.path.join(".claude/settings.json"),
@@ -190,7 +216,7 @@ fn init_respells_the_sync_hook_an_older_ns_wrote_and_adds_no_second_one() {
 
 #[test]
 fn init_installs_the_hooks_that_hold_a_supervising_session_to_the_rules() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     init_in(&repo);
     let command = |hook: &serde_json::Value| hook["hooks"][0]["command"].clone();
     let settings = settings(&repo);
@@ -221,7 +247,7 @@ fn init_installs_the_hooks_that_hold_a_supervising_session_to_the_rules() {
 
 #[test]
 fn init_installs_no_supervise_hook_when_the_repository_turned_them_off() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
     std::fs::write(
         repo.path.join(".nightshift/nightshift.toml"),
@@ -240,7 +266,7 @@ fn init_installs_no_supervise_hook_when_the_repository_turned_them_off() {
 #[test]
 fn the_skills_init_writes_are_not_changes_but_the_manifest_hook_agents_file_standards_and_workflow_are(
 ) {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     init_in(&repo);
     let status = crate::common::git(&repo.path, &["status", "--porcelain", "-uall"]);
     assert_eq!(
@@ -264,7 +290,7 @@ fn the_skills_init_writes_are_not_changes_but_the_manifest_hook_agents_file_stan
 
 #[test]
 fn a_repository_with_neither_gets_a_minimal_agents_md_and_a_claude_md_that_holds_it() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let report = init_in(&repo);
     let agents = std::fs::read_to_string(repo.path.join("AGENTS.md")).unwrap();
     assert!(
@@ -285,7 +311,7 @@ fn a_repository_with_neither_gets_a_minimal_agents_md_and_a_claude_md_that_holds
 #[test]
 fn a_repository_with_either_file_keeps_its_text_gets_the_pointer_and_no_other_file() {
     for have in ["AGENTS.md", "CLAUDE.md"] {
-        let repo = Repo::new();
+        let repo = Repo::bare();
         std::fs::write(repo.path.join(have), "mine\n").unwrap();
         let report = init_in(&repo);
         assert_eq!(report["instruction_files"], serde_json::json!([]));
@@ -304,7 +330,7 @@ fn a_repository_with_either_file_keeps_its_text_gets_the_pointer_and_no_other_fi
 #[cfg(unix)]
 #[test]
 fn a_dangling_symlink_counts_as_a_file_and_is_not_written_through() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let outside = repo.path.join("outside-new-file");
     std::os::unix::fs::symlink(&outside, repo.path.join("CLAUDE.md")).unwrap();
     let report = init_in(&repo);
@@ -315,7 +341,7 @@ fn a_dangling_symlink_counts_as_a_file_and_is_not_written_through() {
 
 #[test]
 fn init_creates_the_labels_the_forge_lacks_and_only_those() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     gh(&repo);
     std::fs::write(
         repo.path.parent().unwrap().join("labels.json"),
@@ -347,7 +373,7 @@ fn init_creates_the_labels_the_forge_lacks_and_only_those() {
 
 #[test]
 fn on_a_repository_with_native_types_init_skips_the_feat_and_fix_labels() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     gh(&repo);
     std::fs::write(
         repo.path.parent().unwrap().join("types.json"),
@@ -368,7 +394,7 @@ fn on_a_repository_with_native_types_init_skips_the_feat_and_fix_labels() {
 
 #[test]
 fn init_run_again_with_every_label_there_creates_none() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let all: Vec<&str> = LABEL_DESCRIPTIONS.iter().map(|(name, _)| *name).collect();
     gh(&repo);
     std::fs::write(
@@ -385,8 +411,10 @@ fn init_run_again_with_every_label_there_creates_none() {
 }
 
 #[test]
-fn labels_that_cannot_be_created_fail_init_after_it_wrote_the_rest() {
-    let repo = Repo::new();
+fn labels_that_cannot_be_created_fail_init_and_leave_the_layer_so_plain_init_still_works() {
+    let repo = Repo::bare();
+    framework_in(&repo);
+    let before = manifest(&repo);
     gh(&repo);
     std::fs::write(repo.path.parent().unwrap().join("gh-fails"), "").unwrap();
     let assert = init_cmd(&repo, &repo.path).assert().failure();
@@ -395,12 +423,15 @@ fn labels_that_cannot_be_created_fail_init_after_it_wrote_the_rest() {
         err.contains("labels were not created") && err.contains("denied"),
         "{err}"
     );
-    assert!(repo.path.join(".nightshift/nightshift.toml").is_file());
+    assert_eq!(manifest(&repo), before);
+    assert_eq!(framework_in(&repo)["layer"], "framework");
+    std::fs::remove_file(repo.path.parent().unwrap().join("gh-fails")).unwrap();
+    assert_eq!(init_in(&repo)["layer"], "factory");
 }
 
 #[test]
 fn init_writes_an_agents_file_that_points_to_the_shipped_coding_standards() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     init_in(&repo);
     let agents = std::fs::read_to_string(repo.path.join("AGENTS.md")).unwrap();
     assert!(
@@ -412,7 +443,7 @@ fn init_writes_an_agents_file_that_points_to_the_shipped_coding_standards() {
 
 #[test]
 fn init_adds_the_pointer_once_to_an_agents_file_the_repository_has() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     std::fs::write(repo.path.join("AGENTS.md"), "# Mine\n\n- Be kind.\n").unwrap();
     init_in(&repo);
     init_in(&repo);
@@ -423,7 +454,7 @@ fn init_adds_the_pointer_once_to_an_agents_file_the_repository_has() {
 
 #[test]
 fn an_agents_file_that_cannot_be_read_fails_init_and_is_left_as_it_is() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let bytes = [0xff, 0xfe, b'#', 0x00];
     std::fs::write(repo.path.join("AGENTS.md"), bytes).unwrap();
     let assert = init_cmd(&repo, &repo.path).assert().failure();
@@ -434,7 +465,7 @@ fn an_agents_file_that_cannot_be_read_fails_init_and_is_left_as_it_is() {
 
 #[test]
 fn init_writes_the_check_that_a_change_request_closes_a_unit() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let report = init_in(&repo);
     let text =
         std::fs::read_to_string(repo.path.join(".github/workflows/closes-unit.yml")).unwrap();
@@ -448,7 +479,7 @@ fn init_writes_the_check_that_a_change_request_closes_a_unit() {
 
 #[test]
 fn init_writes_the_check_that_a_change_request_title_is_a_conventional_commit() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     init_in(&repo);
     let text = std::fs::read_to_string(repo.path.join(".github/workflows/pr-title.yml")).unwrap();
     assert!(text.contains("name: PR title"));
@@ -457,7 +488,7 @@ fn init_writes_the_check_that_a_change_request_title_is_a_conventional_commit() 
 
 #[test]
 fn an_existing_closes_unit_workflow_is_left_alone() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let dir = repo.path.join(".github/workflows");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("closes-unit.yml"), "mine\n").unwrap();
@@ -471,7 +502,7 @@ fn an_existing_closes_unit_workflow_is_left_alone() {
 
 #[test]
 fn init_writes_the_given_check_command_and_leaves_an_existing_file_alone() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     init_in(&repo);
     let file = repo.path.join(".nightshift/check");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "true\n");
@@ -482,7 +513,7 @@ fn init_writes_the_given_check_command_and_leaves_an_existing_file_alone() {
 
 #[test]
 fn init_writes_the_agent_pages_and_leaves_an_existing_one_alone() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let dir = repo.path.join("docs/agents");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("labels.md"), "mine\n").unwrap();
@@ -505,7 +536,7 @@ fn init_writes_the_agent_pages_and_leaves_an_existing_one_alone() {
 
 #[test]
 fn init_leaves_an_existing_review_page_as_it_was() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let dir = repo.path.join("docs/agents");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("review.md"), "mine\n").unwrap();
@@ -518,11 +549,11 @@ fn init_leaves_an_existing_review_page_as_it_was() {
 
 #[test]
 fn init_with_no_terminal_and_no_checks_command_fails_and_says_what_to_pass() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let bin = gh(&repo);
     let out = Command::cargo_bin("ns")
         .unwrap()
-        .args(["repository", "init"])
+        .args(["init"])
         .env(
             "PATH",
             format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
@@ -537,7 +568,7 @@ fn init_with_no_terminal_and_no_checks_command_fails_and_says_what_to_pass() {
 
 #[test]
 fn the_workflows_init_writes_are_the_ones_this_repository_runs() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     init_in(&repo);
     for name in ["closes-unit.yml", "pr-title.yml"] {
         let written = std::fs::read(repo.path.join(".github/workflows").join(name)).unwrap();
@@ -552,7 +583,7 @@ fn the_workflows_init_writes_are_the_ones_this_repository_runs() {
 
 #[test]
 fn init_renames_the_old_ready_for_human_label_and_creates_stuck() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     gh(&repo);
     std::fs::write(
         repo.path.parent().unwrap().join("labels.json"),
@@ -584,7 +615,7 @@ fn init_renames_the_old_ready_for_human_label_and_creates_stuck() {
 
 #[test]
 fn init_leaves_both_labels_alone_and_says_so() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     gh(&repo);
     std::fs::write(
         repo.path.parent().unwrap().join("labels.json"),
@@ -601,7 +632,7 @@ fn init_leaves_both_labels_alone_and_says_so() {
 
 #[test]
 fn init_sets_the_description_of_a_label_it_owns_and_leaves_the_others_alone() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     gh(&repo);
     std::fs::write(
         repo.path.parent().unwrap().join("labels.json"),
@@ -627,7 +658,7 @@ fn init_sets_the_description_of_a_label_it_owns_and_leaves_the_others_alone() {
 
 #[test]
 fn init_in_a_worktree_writes_its_files_there_and_names_it() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let dir = repo.path.parent().unwrap().join("elsewhere");
     crate::common::git(
         &repo.path,
@@ -653,10 +684,197 @@ fn init_in_a_worktree_writes_its_files_there_and_names_it() {
 
 #[test]
 fn init_in_the_main_checkout_names_it() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let report = init_in(&repo);
     assert_eq!(
         report["checkout"],
         repo.path.canonicalize().unwrap().to_string_lossy().as_ref()
     );
+}
+
+#[test]
+fn init_sets_up_only_the_framework_and_never_asks_the_forge() {
+    let repo = Repo::bare();
+    crate::common::git(&repo.path, &["remote", "remove", "origin"]);
+    let report = framework_in(&repo);
+    assert_eq!(report["layer"], "framework");
+    assert_eq!(report["workflows_written"], 0);
+    assert_eq!(report["labels_created"], serde_json::json!([]));
+    assert_eq!(gh_log(&repo), "");
+    assert_eq!(
+        changes(&repo),
+        [
+            ".claude/settings.json",
+            ".nightshift/check",
+            ".nightshift/coding-standards.md",
+            ".nightshift/nightshift.toml",
+            "AGENTS.md",
+            "CLAUDE.md",
+            "docs/agents/how-to-run.md",
+            "docs/agents/review.md",
+            "docs/agents/stack.md"
+        ]
+    );
+    assert!(repo.path.join(".claude/skills/ns-build/SKILL.md").is_file());
+    let text = manifest(&repo);
+    assert!(text.contains("\nlayer = \"framework\"\n"), "{text}");
+    let tables: Vec<&str> = text.lines().filter(|l| l.starts_with('[')).collect();
+    assert_eq!(tables, ["[check]"], "{text}");
+    let hooks = settings(&repo)["hooks"].to_string();
+    assert!(hooks.contains("ns repository sync"), "{hooks}");
+    assert!(!hooks.contains("ns hook"), "{hooks}");
+}
+
+#[test]
+fn init_with_the_factory_adds_to_the_framework_what_is_missing() {
+    let upgraded = Repo::bare();
+    framework_in(&upgraded);
+    std::fs::write(upgraded.path.join("docs/agents/stack.md"), "mine\n").unwrap();
+    let report = init_in(&upgraded);
+    assert_eq!(report["layer"], "factory");
+    assert_eq!(report["labels_created"].as_array().unwrap().len(), 27);
+    assert_eq!(
+        std::fs::read_to_string(upgraded.path.join("docs/agents/stack.md")).unwrap(),
+        "mine\n"
+    );
+    let fresh = Repo::bare();
+    init_in(&fresh);
+    assert_eq!(changes(&upgraded), changes(&fresh));
+    assert_eq!(settings(&upgraded), settings(&fresh));
+    let keys = |repo: &Repo| {
+        let mut keys: Vec<String> = manifest(repo)
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+            .map(String::from)
+            .collect();
+        keys.sort();
+        keys
+    };
+    assert_eq!(keys(&upgraded), keys(&fresh));
+}
+
+#[test]
+fn init_run_again_without_the_flag_keeps_the_factory() {
+    let repo = Repo::bare();
+    init_in(&repo);
+    let once = manifest(&repo);
+    assert_eq!(framework_in(&repo)["layer"], "factory");
+    assert_eq!(manifest(&repo), once);
+}
+
+#[test]
+fn init_run_again_leaves_the_files_a_repository_edited() {
+    let repo = Repo::bare();
+    framework_in(&repo);
+    let agents = "# Mine\n\nSee `.nightshift/coding-standards.md`.\n";
+    let mine = [
+        ("AGENTS.md", agents),
+        ("CLAUDE.md", "mine\n"),
+        (".nightshift/check", "mine\n"),
+        ("docs/agents/stack.md", "mine\n"),
+        ("docs/agents/how-to-run.md", "mine\n"),
+        ("docs/agents/review.md", "mine\n"),
+    ];
+    for (path, text) in mine {
+        std::fs::write(repo.path.join(path), text).unwrap();
+    }
+    framework_in(&repo);
+    for (path, text) in mine {
+        let have = std::fs::read_to_string(repo.path.join(path)).unwrap();
+        assert_eq!(have, text, "{path}");
+    }
+}
+
+#[test]
+fn init_without_the_flag_does_not_guess_the_layer_of_a_repository_from_before_the_layers() {
+    let repo = Repo::bare();
+    std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
+    let before = "version = \"0.18.0\"\n";
+    std::fs::write(repo.path.join(".nightshift/nightshift.toml"), before).unwrap();
+    let out = framework_cmd(&repo).assert().failure();
+    let err = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+    assert!(err.contains("run `ns init --factory` to keep"), "{err}");
+    assert_eq!(manifest(&repo), before);
+    assert_eq!(changes(&repo), [".nightshift/nightshift.toml"]);
+}
+
+#[test]
+fn a_command_that_needs_the_factory_says_so_and_how_to_add_it() {
+    let never = Repo::bare();
+    let framework = Repo::bare();
+    framework_in(&framework);
+    for repo in [&never, &framework] {
+        for words in [
+            &["unit", "list"][..],
+            &["unit", "run", "5"],
+            &["session", "list"],
+            &["workspace", "new", "5"],
+            &["runner", "start"],
+            &["grade", "list"],
+            &["event", "list"],
+            &["eval", "suggest"],
+            &["replay", "run", "opus"],
+        ] {
+            let out = Command::cargo_bin("ns")
+                .unwrap()
+                .args(words)
+                .current_dir(&repo.path)
+                .assert()
+                .failure();
+            let err = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+            assert!(
+                err.contains("needs the factory") && err.contains("`ns init --factory`"),
+                "{words:?}: {err}"
+            );
+        }
+        Command::cargo_bin("ns")
+            .unwrap()
+            .arg("check")
+            .current_dir(&repo.path)
+            .assert()
+            .success();
+    }
+}
+
+#[test]
+fn what_a_factory_left_behind_can_be_stopped_and_removed_without_it() {
+    let repo = Repo::new();
+    repo.standards_commit();
+    let ns = |words: &[&str]| {
+        Command::cargo_bin("ns")
+            .unwrap()
+            .args(words)
+            .current_dir(&repo.path)
+            .assert()
+    };
+    ns(&["workspace", "new", "5"]).success();
+    assert!(repo.workspace("5").exists());
+    let file = repo.path.join(".nightshift/nightshift.toml");
+    let text = manifest(&repo).replace("layer = \"factory\"", "layer = \"framework\"");
+    std::fs::write(file, text).unwrap();
+    ns(&["workspace", "remove", "5"]).success();
+    assert!(!repo.workspace("5").exists());
+    for words in [&["runner", "stop"][..], &["unit", "stop", "5"]] {
+        let out = ns(words);
+        let err = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+        assert!(!err.contains("needs the factory"), "{words:?}: {err}");
+    }
+}
+
+#[test]
+fn a_factory_only_a_linked_worktree_has_is_told_to_go_to_the_main_checkout() {
+    let repo = Repo::bare();
+    let dir = repo.path.parent().unwrap().join("elsewhere");
+    let at = dir.to_string_lossy();
+    crate::common::git(&repo.path, &["worktree", "add", "-q", "-b", "other", &at]);
+    init_at(&repo, &dir);
+    let out = Command::cargo_bin("ns")
+        .unwrap()
+        .args(["unit", "list"])
+        .current_dir(&dir)
+        .assert()
+        .failure();
+    let err = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+    assert!(err.contains("bring the commit there"), "{err}");
+    assert!(!err.contains("run `ns init"), "{err}");
 }

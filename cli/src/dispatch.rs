@@ -12,7 +12,7 @@ use crate::{manifest, os, vcs, versions};
 /// `ns` was started. `--version` is not one of them: inside a pinned repository it names the
 /// version that will run there, and anywhere else the version of this `ns`.
 const UNPINNED: [&[&str]; 5] = [
-    &["repository", "init"],
+    &["init"],
     &["doctor"],
     &["pin", "set"],
     &["self", "install"],

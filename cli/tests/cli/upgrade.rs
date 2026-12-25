@@ -19,7 +19,7 @@ fn manifest(repo: &Repo) -> String {
 
 #[test]
 fn upgrade_pins_this_version_and_writes_its_skills() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
     std::fs::write(
         repo.path.join(".nightshift/nightshift.toml"),
@@ -38,7 +38,7 @@ fn upgrade_pins_this_version_and_writes_its_skills() {
 
 #[test]
 fn upgrade_rewrites_the_old_sync_hook_to_the_new_spelling() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     std::fs::create_dir_all(repo.path.join(".claude")).unwrap();
     std::fs::write(
         repo.path.join(".claude/settings.json"),
@@ -57,7 +57,7 @@ fn upgrade_rewrites_the_old_sync_hook_to_the_new_spelling() {
 
 #[test]
 fn upgrade_adds_the_settings_the_file_lacks_and_keeps_the_files_values() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
     std::fs::write(
         repo.path.join(".nightshift/nightshift.toml"),
@@ -80,7 +80,7 @@ fn upgrade_adds_the_settings_the_file_lacks_and_keeps_the_files_values() {
 
 #[test]
 fn upgrade_to_another_version_pins_it_and_leaves_the_skills_to_that_version() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let report = upgrade(&repo, &["9.9.9"]);
     assert_eq!(report["synced"], false);
     assert!(manifest(&repo).contains("version = \"9.9.9\""));
@@ -106,7 +106,7 @@ fn worktree(repo: &Repo) -> std::path::PathBuf {
 
 #[test]
 fn upgrade_in_a_worktree_changes_the_worktree_and_names_it() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let dir = worktree(&repo);
     let out = Command::cargo_bin("ns")
         .unwrap()
@@ -126,7 +126,7 @@ fn upgrade_in_a_worktree_changes_the_worktree_and_names_it() {
 
 #[test]
 fn upgrade_in_the_main_checkout_names_it() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     let report = upgrade(&repo, &["9.9.9"]);
     assert_eq!(
         report["checkout"],
@@ -161,7 +161,7 @@ fn hook_commands(repo: &Repo) -> Vec<String> {
 
 #[test]
 fn upgrade_to_a_version_before_noun_verb_spells_the_hooks_the_old_way() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     settings_write(&repo, SETTINGS_NEW);
     upgrade(&repo, &["0.10.0"]);
     assert_eq!(
@@ -176,7 +176,7 @@ fn upgrade_to_a_version_before_noun_verb_spells_the_hooks_the_old_way() {
 
 #[test]
 fn upgrade_to_another_version_after_noun_verb_spells_the_hooks_the_new_way() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     settings_write(&repo, SETTINGS_OLD);
     upgrade(&repo, &["9.9.9"]);
     assert_eq!(
@@ -191,7 +191,7 @@ fn upgrade_to_another_version_after_noun_verb_spells_the_hooks_the_new_way() {
 
 #[test]
 fn upgrade_to_another_version_adds_no_hook_the_settings_lacked() {
-    let repo = Repo::new();
+    let repo = Repo::bare();
     settings_write(&repo, r#"{"hooks":{}}"#);
     upgrade(&repo, &["0.10.0"]);
     assert_eq!(hook_commands(&repo), Vec::<String>::new());

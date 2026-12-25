@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use crate::approvals::{Approval, Approvals};
 use crate::forge::{ChangeRequestName, ChangeRequestVerb, Forge};
 use crate::harness::{self, Decision, Hook, HookEvent, Kind};
+use crate::layer::{self, Layer};
 use crate::manifest::{self, SuperviseHooks};
 use crate::os::Os;
 use crate::runlog::RunLog;
@@ -45,8 +46,13 @@ const HOOKS_OLD: [Hook; 2] = [
     },
 ];
 
-/// The hooks the repository at `root` wants: all of them, or none when it turned them off.
+/// The hooks the repository at `root` wants: all of them, or none when it turned them off or does
+/// not have the factory.
 pub fn hooks_wanted(root: &Path) -> Result<&'static [Hook]> {
+    match layer::read(root)?.layer() {
+        Layer::Framework => return Ok(&[]),
+        Layer::Factory => {}
+    }
     Ok(match manifest::supervise_hooks_read(root)? {
         SuperviseHooks::On => &HOOKS,
         SuperviseHooks::Off => &[],
@@ -60,7 +66,7 @@ pub struct Installed {
 }
 
 /// Makes the settings of each of `kinds` at `root` hold the hooks this `ns` wants, replacing the
-/// ones an earlier `ns` wrote, or none when the repository turned them off.
+/// ones an earlier `ns` wrote, or none when the repository wants none.
 pub fn install(root: &Path, kinds: &[Kind]) -> Result<Vec<Installed>> {
     let hooks = hooks_wanted(root)?;
     kinds

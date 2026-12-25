@@ -16,6 +16,7 @@ mod grades;
 mod harness;
 mod improve;
 mod labels;
+mod layer;
 mod lock;
 mod manifest;
 mod markers;

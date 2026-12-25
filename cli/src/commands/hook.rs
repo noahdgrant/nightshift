@@ -21,7 +21,7 @@ enum Event {
     PreTool,
 }
 
-/// What the hooks `ns repository init` and `ns repository sync` install run, in a session a person drives. Neither
+/// What the hooks `ns init --factory` and `ns repository sync` install run, in a session a person drives. Neither
 /// changes anything. In a session `ns` started for a unit, both print nothing: the rules are for
 /// the session that supervises `ns`.
 pub fn run(args: Args) -> Result<()> {
