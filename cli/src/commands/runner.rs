@@ -165,7 +165,7 @@ mod tests {
             _: &[u8],
             _: Duration,
             _: Duration,
-            _: &mut dyn FnMut(crate::os::Streamed),
+            _: &mut dyn FnMut(crate::os::Streamed) -> std::ops::ControlFlow<()>,
         ) -> Result<Finished> {
             unreachable!()
         }

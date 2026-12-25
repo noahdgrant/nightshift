@@ -448,7 +448,7 @@ mod tests {
             _: &[u8],
             _: Duration,
             _: Duration,
-            _: &mut dyn FnMut(crate::os::Streamed),
+            _: &mut dyn FnMut(crate::os::Streamed) -> std::ops::ControlFlow<()>,
         ) -> Result<Finished> {
             unreachable!()
         }
@@ -487,6 +487,9 @@ mod tests {
     struct Limited(Rc<Cell<u32>>, Rc<RefCell<Vec<usize>>>, Seen);
 
     impl Harness for Limited {
+        fn containment_get(&self) -> String {
+            unreachable!()
+        }
         fn version_get(&self) -> Result<String> {
             unreachable!()
         }

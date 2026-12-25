@@ -350,7 +350,7 @@ mod tests {
             _: &[u8],
             _: Duration,
             _: Duration,
-            _: &mut dyn FnMut(crate::os::Streamed),
+            _: &mut dyn FnMut(crate::os::Streamed) -> std::ops::ControlFlow<()>,
         ) -> Result<crate::os::Finished> {
             unreachable!()
         }
@@ -384,6 +384,9 @@ mod tests {
     struct Pushes;
 
     impl Vcs for Pushes {
+        fn guarded_get(&self) -> crate::containment::Guarded {
+            unreachable!()
+        }
         fn push_branches_find(&self, _: &Path, words: &[String]) -> Result<Option<Vec<String>>> {
             Ok((words.first().map(String::as_str) == Some("push")).then(|| words[1..].to_vec()))
         }
@@ -529,6 +532,9 @@ mod tests {
     struct Named;
 
     impl Forge for Named {
+        fn guarded_get(&self) -> crate::containment::Guarded {
+            unreachable!()
+        }
         fn milestones_list(&self, _: &Path) -> Result<Vec<String>> {
             unreachable!()
         }

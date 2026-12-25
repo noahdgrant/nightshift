@@ -2,6 +2,7 @@
 //! down with it.
 
 use std::io::{BufRead, BufReader, Write};
+use std::ops::ControlFlow;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -65,7 +66,7 @@ impl Os for Linux {
         input: &[u8],
         timeout: Duration,
         tick: Duration,
-        on: &mut dyn FnMut(Streamed),
+        on: &mut dyn FnMut(Streamed) -> ControlFlow<()>,
     ) -> Result<Finished> {
         run(cmd, input, timeout, tick, on)
     }
@@ -307,7 +308,7 @@ fn run(
     input: &[u8],
     timeout: Duration,
     tick: Duration,
-    on: &mut dyn FnMut(Streamed),
+    on: &mut dyn FnMut(Streamed) -> ControlFlow<()>,
 ) -> Result<Finished> {
     cmd.process_group(0);
     let mut child = cmd.spawn().context("cannot start the process")?;
@@ -339,14 +340,21 @@ fn run(
     // A callback that panics unwinds out of here, and the child must not outlive it.
     let mut group = GroupGuard(Some(child.id()));
     let mut stdout = Vec::new();
-    let mut take = |line: Vec<u8>, on: &mut dyn FnMut(Streamed)| {
-        on(Streamed::Line(&line));
+    let mut take = |line: Vec<u8>, on: &mut dyn FnMut(Streamed) -> ControlFlow<()>| {
+        let next = on(Streamed::Line(&line));
         stdout.extend(line);
+        next
     };
     let started = Instant::now();
     let mut next_tick = tick;
     let mut open = reader.is_some();
+    let mut next = ControlFlow::Continue(());
     let success = loop {
+        if next.is_break() {
+            kill_group(child.id());
+            child.wait().context("cannot wait for the process")?;
+            break Some(false);
+        }
         // A stop asked of `ns` ends the child at once, whatever it is doing.
         if let Some(stop) = super::stop_requested() {
             kill_group(child.id());
@@ -364,12 +372,15 @@ fn run(
             break None;
         }
         if !tick.is_zero() && elapsed >= next_tick {
-            on(Streamed::Tick(elapsed));
+            next = on(Streamed::Tick(elapsed));
             next_tick += tick;
+            if next.is_break() {
+                continue;
+            }
         }
         if open {
             match arrived.recv_timeout(Duration::from_millis(20)) {
-                Ok(line) => take(line, on),
+                Ok(line) => next = take(line, on),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => open = false,
             }
@@ -383,7 +394,8 @@ fn run(
     }
     // What the child printed last is still in the channel until the reader reaches the end.
     for line in arrived {
-        take(line, on);
+        // The child is gone, so there is nothing left to end.
+        let _ = take(line, on);
     }
     if let Some(reader) = reader {
         let _ = reader.join();
@@ -551,6 +563,7 @@ mod tests {
                         seen.push(String::from_utf8_lossy(line).into_owned());
                         std::fs::write(&go, "").unwrap();
                     }
+                    ControlFlow::Continue(())
                 },
             )
             .unwrap();
@@ -581,6 +594,7 @@ mod tests {
                             std::fs::write(&go, "").unwrap();
                         }
                     }
+                    ControlFlow::Continue(())
                 },
             )
             .unwrap();
@@ -617,6 +631,27 @@ mod tests {
             }
             timeout *= 2;
         }
+    }
+
+    #[test]
+    fn a_callback_that_breaks_ends_the_child_and_what_it_started() {
+        let tmp = tempfile::tempdir().unwrap();
+        // The child ends by itself only when this file appears, which it never does.
+        let script = format!(
+            "echo hi; while [ ! -e {} ]; do sleep 0.05; done",
+            tmp.path().join("never").display()
+        );
+        let done = Linux
+            .process_stream(
+                sh(&script),
+                b"",
+                Duration::from_secs(300),
+                Duration::ZERO,
+                &mut |_| ControlFlow::Break(()),
+            )
+            .unwrap();
+        assert_eq!(done.success, Some(false));
+        assert_eq!(done.stdout, b"hi\n");
     }
 
     #[test]

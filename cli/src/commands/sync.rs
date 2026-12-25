@@ -2,7 +2,8 @@ use anyhow::Result;
 use clap::Args as ClapArgs;
 use serde_json::json;
 
-use crate::{harness, layer, manifest, settings, supervise, sync, vcs};
+use crate::containment::{place_find, Place};
+use crate::{layer, manifest, settings, supervise, sync, vcs};
 
 #[derive(ClapArgs)]
 pub struct Args {}
@@ -24,7 +25,7 @@ pub fn run(_args: Args) -> Result<()> {
             json!({ "harness": s.harness.name(), "dir": s.dir, "written": s.written, "removed": s.removed })
         })
         .collect();
-    let in_session = std::env::var_os(harness::SESSION_ENV).is_some();
+    let in_session = place_find() == Place::Session;
     let installed = if in_session {
         Vec::new()
     } else {

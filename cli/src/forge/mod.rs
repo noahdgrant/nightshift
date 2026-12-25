@@ -93,6 +93,9 @@ pub trait Forge {
     /// forge's own command-line tool closing or merging one; `None` when it is not.
     fn change_request_action_read(&self, words: &[String]) -> Option<ChangeRequestAction>;
 
+    /// What of the forge's own command-line tool a session that writes unattended is kept from.
+    fn guarded_get(&self) -> crate::containment::Guarded;
+
     /// The head branch and labels of the change request `name` stands for, as the forge's own
     /// command-line tool reads it run in `dir`: [`ChangeRequestName`] says how. An error when
     /// there is none or the forge cannot say.
@@ -483,6 +486,9 @@ mod tests {
     struct Types(Result<Vec<String>, &'static str>);
 
     impl Forge for Types {
+        fn guarded_get(&self) -> crate::containment::Guarded {
+            unreachable!()
+        }
         fn milestones_list(&self, _: &Path) -> Result<Vec<String>> {
             unreachable!()
         }
@@ -609,6 +615,9 @@ mod tests {
     }
 
     impl Forge for Blockers {
+        fn guarded_get(&self) -> crate::containment::Guarded {
+            unreachable!()
+        }
         fn milestones_list(&self, _: &Path) -> Result<Vec<String>> {
             unreachable!()
         }

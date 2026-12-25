@@ -68,6 +68,7 @@ pub fn run(_args: Args) -> Result<()> {
         Layer::Factory => {
             let forge = forge::get();
             results.extend([
+                containment(&root),
                 forge_login(&root, forge.as_ref()),
                 labels_present(&root, forge.as_ref()),
                 protection(&root, forge.as_ref()),
@@ -337,6 +338,22 @@ fn harness(root: &Path) -> Check {
         }
     }
     pass("harness", seen.join(", "))
+}
+
+/// What holds the sessions that write unattended. It says so and never fails: `ns` gives each such
+/// session its rules itself, so there is nothing here to set up.
+fn containment(root: &Path) -> Check {
+    match manifest::harness_read(root) {
+        Ok(kinds) => {
+            let said: Vec<_> = kinds
+                .into_iter()
+                .map(|kind| harness::of(kind).containment_get())
+                .collect();
+            pass("containment", said.join("; "))
+        }
+        // The harness check says so, and how to fix it.
+        Err(_) => pass("containment", "not checked: the harnesses cannot be read"),
+    }
 }
 
 fn forge_login(root: &Path, forge: &dyn Forge) -> Check {

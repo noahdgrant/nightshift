@@ -722,6 +722,45 @@ fn verify_a_right_verdict_is_ok_and_the_run_sees_a_one_commit_repository() {
 }
 
 #[test]
+fn an_eval_in_a_session_ns_started_runs_contained_and_leaves_the_repositorys_state_alone() {
+    let repo = Repo::new();
+    vcase(&repo, "good", "PASS\n");
+    let bin = repo.path.parent().unwrap().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    script(
+        &bin,
+        "claude",
+        &format!(
+            "cat > /dev/null\necho \"$NS_SESSION $@\" > \"{}/args\"\necho 'VERDICT: PASS'",
+            bin.display()
+        ),
+    );
+    script(&bin, "gh", &format!("touch \"{}/gh-ran\"", bin.display()));
+    Command::cargo_bin("ns")
+        .unwrap()
+        .args(["eval", "run", "verify", "--runs", "1"])
+        .env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        )
+        .env("NS_SESSION", "1")
+        .current_dir(&repo.path)
+        .assert()
+        .success();
+    let args = std::fs::read_to_string(bin.join("args")).unwrap();
+    assert!(args.starts_with("1 "), "{args}");
+    for part in [
+        "--permission-mode auto",
+        "Bash(git push *)",
+        "Bash(ns unit approve *)",
+    ] {
+        assert!(args.contains(part), "{part}: {args}");
+    }
+    assert!(!bin.join("gh-ran").exists());
+    assert!(!repo.path.join(".git/ns").exists());
+}
+
+#[test]
 fn verify_a_wrong_verdict_is_not_ok_and_exits_1() {
     let repo = Repo::new();
     vcase(&repo, "good", "PASS\n");
@@ -1268,6 +1307,51 @@ esac"#;
     assert_eq!(case["matches"], 1);
     assert_eq!(case["wrong"], 1);
     assert_eq!(case["errors"], 3);
+}
+
+#[test]
+fn a_file_outside_the_repository_that_a_link_leads_to_is_not_given_to_a_session() {
+    let repo = Repo::new();
+    sessions_set(&repo, 1);
+    case(&repo, "good", Some("PASS"));
+    let secret = repo.path.parent().unwrap().join("secret");
+    std::fs::write(&secret, "hush\n").unwrap();
+    std::fs::write(repo.path.join("code.txt"), "code\n").unwrap();
+    std::os::unix::fs::symlink(&secret, repo.path.join("outside")).unwrap();
+    std::os::unix::fs::symlink("code.txt", repo.path.join("inside")).unwrap();
+    git(&repo.path, &["add", "."]);
+    git(&repo.path, &["commit", "-q", "-m", "all"]);
+    let body = "ls > \"$b/files\"\necho 'VERDICT: PASS'";
+    eval_with(&repo, "review", body, &["--runs", "1"]).success();
+    let files = std::fs::read_to_string(repo.path.parent().unwrap().join("bin/files")).unwrap();
+    assert_eq!(files, "code.txt\ninside\n");
+}
+
+#[test]
+fn verify_a_fixture_with_a_link_that_leads_out_of_it_is_an_error_and_starts_no_session() {
+    let repo = Repo::new();
+    vcase(&repo, "good", "PASS\n");
+    let fixture = repo.path.join("evals/verify/good/repo");
+    std::os::unix::fs::symlink("../expect", fixture.join("answer")).unwrap();
+    let out = verify_with(&repo, "echo 'VERDICT: PASS'", &["--runs", "1"]).code(1);
+    assert_eq!(report(&out)["cases"][0]["errors"], 1);
+    assert!(stderr_of(&out).contains("answer"), "{}", stderr_of(&out));
+    assert!(!repo.path.parent().unwrap().join("bin/prompt").exists());
+}
+
+#[test]
+fn verify_a_fixture_that_is_itself_a_link_out_of_the_cases_is_an_error_and_starts_no_session() {
+    let repo = Repo::new();
+    vcase(&repo, "good", "PASS\n");
+    let outside = repo.path.parent().unwrap().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("secret"), "hush\n").unwrap();
+    let fixture = repo.path.join("evals/verify/good/repo");
+    std::fs::remove_dir_all(&fixture).unwrap();
+    std::os::unix::fs::symlink(&outside, &fixture).unwrap();
+    let out = verify_with(&repo, "echo 'VERDICT: PASS'", &["--runs", "1"]).failure();
+    assert!(stderr_of(&out).contains("good"), "{}", stderr_of(&out));
+    assert!(!repo.path.parent().unwrap().join("bin/prompt").exists());
 }
 
 #[test]

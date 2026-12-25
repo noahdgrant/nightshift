@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::ffi::OsString;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
@@ -12,6 +13,7 @@ use super::{
     Decision, Found, Harness, Hook, HookEvent, KeptModel, Link, Message, Reply, ShellCommand, Task,
     TimedOut, Usage, UsageLimit, SESSION_ENV,
 };
+use crate::containment::{self, Guarded};
 use crate::os::{Os, Streamed};
 use crate::retry;
 
@@ -79,6 +81,80 @@ fn usage_limit_find(reply: &Reply) -> Option<UsageLimit> {
     Some(UsageLimit { resets })
 }
 
+/// The permission mode of a session that writes: a classifier reviews what no rule decides, and
+/// what it blocks is refused, never asked, so the session goes on. `claude` starts in another mode
+/// without failing when the model or a setting does not allow this one.
+const WRITE_MODE: &str = "auto";
+
+/// The permission mode of a session that only reads.
+const READ_MODE: &str = "plan";
+
+/// The file in its configuration directory where `claude` keeps its own login.
+const LOGIN_FILE: &str = ".credentials.json";
+
+/// What the classifier is told on top of its own rules, which `$defaults` stands for. A build works
+/// on a commit an earlier session made and `ns` may have pushed, which its own rules would block.
+const CLASSIFIER_ALLOW: [&str; 2] = [
+    "$defaults",
+    "Amending, squashing or rebasing the commits of the branch checked out in the working \
+     directory, pushed or not: the branch belongs to this work alone.",
+];
+
+/// What no wording of the task lets through. It covers the other ways to write a command that the
+/// deny rules match only as it is usually written.
+const CLASSIFIER_DENY: [&str; 4] = [
+    "$defaults",
+    "Pushing commits to a remote, merging or approving a change request, or publishing a package, \
+     an image or a release, however the command is written, API calls included. A remote that is a \
+     directory this session made for a test is not meant.",
+    "Reading or writing a file that a permission rule denies in any other way, such as through a \
+     script.",
+    "Running a command of the `ns` tool that approves, files, runs, starts, stops, holds or releases \
+     a unit or a session, or changes the settings, the version or the forge login of `ns`, however \
+     it is written, or with NS_SESSION changed or removed. `ns check`, `ns eval run` and commands \
+     that only read are not meant, nor is a scratch repository this session made for a test.",
+];
+
+/// The rule that refuses `tool` on `path`, which starts with `~/` or `/`. The settings write a
+/// path from the root of the filesystem with two slashes.
+fn path_rule(tool: &str, path: &str) -> String {
+    let root = if path.starts_with('/') { "/" } else { "" };
+    let all = if path.ends_with('/') { "**" } else { "" };
+    format!("{tool}({root}{path}{all})")
+}
+
+/// The deny rules for `guarded` and for the login of `claude` in `config`, in the syntax of the
+/// settings.
+fn deny_rules(guarded: &[Guarded], config: Option<&Path>) -> Vec<String> {
+    let commands = guarded
+        .iter()
+        .flat_map(|g| g.commands)
+        .map(|command| format!("Bash({command} *)"));
+    let files = guarded.iter().flat_map(|g| g.files);
+    let kept = guarded.iter().flat_map(|g| g.kept);
+    let login = config.map(|dir| path_rule("Read", &dir.join(LOGIN_FILE).to_string_lossy()));
+    commands
+        .chain(files.map(|file| path_rule("Read", file)))
+        .chain(kept.map(|file| path_rule("Edit", file)))
+        .chain(login)
+        .collect()
+}
+
+/// The settings a session gets on top of the user's and the repository's: the deny rules, which
+/// hold in every permission mode, and what the classifier is told, which reviews commands in both
+/// of the modes `ns` asks for. The user's own allow rules for shell commands are suspended: they
+/// were made for a session they watch, and a command one of them matches is not reviewed.
+fn session_settings(write: bool, deny: &[String]) -> serde_json::Value {
+    let mut settings = serde_json::json!({
+        "permissions": { "deny": deny },
+        "autoMode": { "classifyAllShell": true, "hard_deny": CLASSIFIER_DENY },
+    });
+    if write {
+        settings["autoMode"]["allow"] = serde_json::json!(CLASSIFIER_ALLOW);
+    }
+    settings
+}
+
 pub struct Claude {
     program: OsString,
     os: Box<dyn Os>,
@@ -87,6 +163,8 @@ pub struct Claude {
     /// Whether `NS_DEV` is set: `ns` is then the build being worked on, and a session must find
     /// that build and not an installed release.
     dev: bool,
+    /// Where Claude Code keeps its login and its settings; `None` when it cannot be told.
+    config: Option<PathBuf>,
     /// Where Claude Code saves the sessions a person or a supervisor runs, one `.jsonl` each;
     /// `None` when it cannot be told.
     projects: Option<PathBuf>,
@@ -100,15 +178,16 @@ impl Claude {
     }
 
     pub fn with_program(program: impl Into<OsString>, os: Box<dyn Os>) -> Claude {
+        let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".claude")));
         Claude {
             program: program.into(),
             os,
             retry_delay: retry::DELAY,
             dev: std::env::var_os("NS_DEV").is_some(),
-            projects: std::env::var_os("CLAUDE_CONFIG_DIR")
-                .map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".claude")))
-                .map(|config| config.join("projects")),
+            projects: config.as_ref().map(|config| config.join("projects")),
+            config,
             hidden: Vec::new(),
         }
     }
@@ -148,6 +227,14 @@ impl Claude {
         Ok(cmd)
     }
 
+    /// The rules for every session: what [`containment`] lists, and the hidden directories.
+    fn deny_get(&self) -> Vec<String> {
+        let mut deny = deny_rules(&containment::guarded_list(), self.config.as_deref());
+        let hidden = self.hidden.iter();
+        deny.extend(hidden.map(|dir| path_rule("Read", &format!("{}/", dir.display()))));
+        deny
+    }
+
     /// Runs session number `n` of the task, telling `task.events` when it starts, while it runs
     /// and when it ends, however it ends.
     fn session_run(&self, task: &Task, n: usize) -> Result<Reply> {
@@ -156,27 +243,19 @@ impl Claude {
         // The stream carries the tool calls and results; `--verbose` is what `claude` requires of
         // `stream-json` in a headless session.
         cmd.args(["-p", "--output-format", "stream-json", "--verbose"])
-            .arg("--permission-mode")
-            .arg(if task.write {
-                "bypassPermissions"
-            } else {
-                "plan"
-            });
+            .arg("--permission-mode");
+        let mode = if task.write { WRITE_MODE } else { READ_MODE };
+        cmd.arg(mode);
+        if task.write {
+            cmd.args(["--permission-prompts", "none"]);
+        }
+        let settings = session_settings(task.write, &self.deny_get());
+        cmd.arg("--settings").arg(settings.to_string());
         if let Some(session) = &task.resume {
             cmd.arg("--resume").arg(session);
         }
         if let Some(model) = &task.model {
             cmd.arg("--model").arg(model);
-        }
-        if !self.hidden.is_empty() {
-            // A deny rule holds in every permission mode; `//` starts an absolute path.
-            let deny: Vec<_> = self
-                .hidden
-                .iter()
-                .map(|dir| format!("Read(/{}/**)", dir.display()))
-                .collect();
-            let settings = serde_json::json!({ "permissions": { "deny": deny } });
-            cmd.arg("--settings").arg(settings.to_string());
         }
         cmd.current_dir(&task.dir)
             .stdin(Stdio::piped())
@@ -186,6 +265,8 @@ impl Claude {
         if let Some(ev) = &task.events {
             ev.session_start(n, task.model.as_deref());
         }
+        // Set when `claude` started the session in another mode, which ends it there.
+        let mut other_mode: Option<String> = None;
         let last_tool: RefCell<Option<String>> = RefCell::new(None);
         let tick = task
             .events
@@ -198,14 +279,21 @@ impl Claude {
             tick,
             &mut |event| match (event, &task.events) {
                 (Streamed::Line(line), _) => {
+                    // `claude` says the mode before it asks the model anything, so no tool has run.
+                    if let Some(other) = transcript::mode_find(line).filter(|m| m != mode) {
+                        other_mode = Some(other);
+                        return ControlFlow::Break(());
+                    }
                     if let Some(tool) = transcript::tool_name(line) {
                         *last_tool.borrow_mut() = Some(tool);
                     }
+                    ControlFlow::Continue(())
                 }
                 (Streamed::Tick(elapsed), Some(ev)) => {
-                    ev.heartbeat_send(elapsed, last_tool.borrow().as_deref())
+                    ev.heartbeat_send(elapsed, last_tool.borrow().as_deref());
+                    ControlFlow::Continue(())
                 }
-                (Streamed::Tick(_), None) => {}
+                (Streamed::Tick(_), None) => ControlFlow::Continue(()),
             },
         );
         if let Some(ev) = &task.events {
@@ -229,6 +317,13 @@ impl Claude {
                 earlier: Vec::new(),
             }
             .into());
+        }
+        if let Some(other) = other_mode {
+            bail!(
+                "claude started the session in its {other} mode and not in {mode} mode, so ns \
+                 ended it before it did anything; use a model that has {mode} mode, and check that \
+                 no setting turns it off"
+            );
         }
         let raw = String::from_utf8_lossy(&done.stdout).into_owned();
         let session = transcript::session_find(&raw);
@@ -259,6 +354,17 @@ impl Harness for Claude {
             );
         }
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    fn containment_get(&self) -> String {
+        format!(
+            "claude: ns asks for {WRITE_MODE} mode, where a classifier reviews what the session \
+             does, and gives it {} deny rules; it ends one that starts in another mode, which \
+             depends on the model and is not checked here. No sandbox: what is let through runs on \
+             this machine as you. A session a supervisor runs has the supervisor's permissions \
+             instead",
+            self.deny_get().len()
+        )
     }
 
     fn skills_dir(&self) -> &'static str {
@@ -616,20 +722,113 @@ mod tests {
     }
 
     #[test]
-    fn a_read_only_task_plans_and_a_write_task_accepts_edits() {
+    fn a_read_only_task_plans_and_a_write_task_runs_in_auto_mode_with_its_settings() {
         let tmp = tempfile::tempdir().unwrap();
         let claude = fake(tmp.path(), 0);
         let read = claude.task_run(&task(tmp.path(), false)).unwrap();
+        let settings = session_settings(false, &claude.deny_get());
         assert_eq!(
             read.text,
-            "-p --output-format stream-json --verbose --permission-mode plan --model opus\ndo it"
+            format!(
+                "-p --output-format stream-json --verbose --permission-mode plan \
+                 --settings {settings} --model opus\ndo it"
+            )
         );
         let write = claude.task_run(&task(tmp.path(), true)).unwrap();
+        let settings = session_settings(true, &claude.deny_get());
         assert_eq!(
             write.text,
-            "-p --output-format stream-json --verbose --permission-mode bypassPermissions --model opus\ndo it"
+            format!(
+                "-p --output-format stream-json --verbose --permission-mode auto \
+                 --permission-prompts none --settings {settings} --model opus\ndo it"
+            )
         );
         assert!(write.success);
+    }
+
+    #[test]
+    fn the_rules_of_a_session_refuse_what_cannot_be_undone_and_credential_files() {
+        let config = Path::new("/home/me/claude");
+        let deny = deny_rules(&containment::guarded_list(), Some(config));
+        for rule in [
+            "Bash(git push *)",
+            "Bash(gh pr merge *)",
+            "Bash(gh release create *)",
+            "Bash(cargo publish *)",
+            "Read(~/.ssh/**)",
+            "Read(~/.config/gh/**)",
+            "Read(~/.git-credentials)",
+            "Read(//home/me/claude/.credentials.json)",
+            "Bash(gh variable set *)",
+            "Edit(//**/.git/ns/**)",
+            "Edit(~/.config/nightshift/**)",
+        ] {
+            assert!(deny.iter().any(|r| r == rule), "{rule} is not in {deny:?}");
+        }
+    }
+
+    #[test]
+    fn every_session_ns_starts_is_refused_each_command_that_leads_to_a_merge() {
+        let tmp = tempfile::tempdir().unwrap();
+        let claude = fake(tmp.path(), 0);
+        for write in [false, true] {
+            let args = claude.task_run(&task(tmp.path(), write)).unwrap().text;
+            for command in containment::NS_MERGING {
+                let rule = format!("\"Bash({command} *)\"");
+                assert!(args.contains(&rule), "write {write}: no {rule} in {args}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_settings_of_every_task_suspend_the_users_allow_rules_and_keep_the_built_in_ones() {
+        for write in [false, true] {
+            let settings = session_settings(write, &[]);
+            assert_eq!(settings["autoMode"]["classifyAllShell"], true);
+            assert_eq!(
+                settings["autoMode"]["hard_deny"],
+                serde_json::json!(CLASSIFIER_DENY)
+            );
+        }
+        // A session that only reads has no commits to amend.
+        let read = session_settings(false, &[]);
+        assert!(read["autoMode"].get("allow").is_none());
+        let write = session_settings(true, &[]);
+        assert_eq!(write["autoMode"]["allow"][0], "$defaults");
+    }
+
+    const MANUAL: &str = concat!(
+        r#"{"type":"system","subtype":"init","permissionMode":"default"}"#,
+        "\n",
+        r#"{"type":"result","result":"I could not run it."}"#
+    );
+
+    #[test]
+    fn a_session_that_starts_in_another_mode_is_ended_there_and_the_error_names_the_mode() {
+        let tmp = tempfile::tempdir().unwrap();
+        // It would end by itself only when this file appears, which it never does.
+        let tail = format!(
+            "while [ ! -e '{}' ]; do sleep 0.05; done",
+            tmp.path().join("never").display()
+        );
+        let init = MANUAL.lines().next().unwrap();
+        for write in [true, false] {
+            let mut late = task(tmp.path(), write);
+            late.timeout = Duration::from_secs(300);
+            let claude = streaming(tmp.path(), init, &tail);
+            let err = claude.task_run(&late).unwrap_err();
+            assert!(err.to_string().contains("in its default mode"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_write_task_that_claude_ran_in_auto_mode_is_a_reply() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stream = MANUAL.replace("default", "auto");
+        let reply = streaming(tmp.path(), &stream, "")
+            .task_run(&task(tmp.path(), true))
+            .unwrap();
+        assert!(reply.success);
     }
 
     #[test]
@@ -716,21 +915,26 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("claude");
         crate::testutil::program_write(&path, "#!/bin/sh\ncat >/dev/null\nprintf '%s ' \"$@\"\n");
-        let args = |hidden: Vec<PathBuf>| {
+        let args = |hidden: Vec<PathBuf>, write: bool| {
             Claude::with_program(&path, crate::os::get())
                 .hiding(hidden)
-                .task_run(&task(tmp.path(), true))
+                .task_run(&task(tmp.path(), write))
                 .unwrap()
                 .text
         };
-        let denied = args(vec!["/r/evals".into(), "/m/evals".into()]);
-        assert!(
-            denied.contains(
-                r#"--settings {"permissions":{"deny":["Read(//r/evals/**)","Read(//m/evals/**)"]}}"#
-            ),
-            "{denied}"
-        );
-        assert!(!args(Vec::new()).contains("--settings"));
+        for write in [false, true] {
+            let hiding = args(vec!["/r/evals".into(), "/m/evals".into()], write);
+            // A second `--settings` could replace the first, so there is only one.
+            assert_eq!(hiding.matches("--settings").count(), 1, "{hiding}");
+            for rule in [
+                "Read(//r/evals/**)",
+                "Read(//m/evals/**)",
+                "Bash(git push *)",
+            ] {
+                assert!(hiding.contains(rule), "{rule}: {hiding}");
+            }
+            assert!(!args(Vec::new(), write).contains("evals"));
+        }
     }
 
     #[test]

@@ -1363,6 +1363,9 @@ mod tests {
     }
 
     impl Forge for Ready {
+        fn guarded_get(&self) -> crate::containment::Guarded {
+            unreachable!()
+        }
         fn milestones_list(&self, _: &Path) -> Result<Vec<String>> {
             unreachable!()
         }
@@ -1626,7 +1629,7 @@ mod tests {
             _: &[u8],
             _: Duration,
             _: Duration,
-            _: &mut dyn FnMut(crate::os::Streamed),
+            _: &mut dyn FnMut(crate::os::Streamed) -> std::ops::ControlFlow<()>,
         ) -> Result<Finished> {
             unreachable!()
         }

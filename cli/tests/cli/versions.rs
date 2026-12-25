@@ -65,6 +65,40 @@ fn a_pinned_version_that_is_not_installed_says_how_to_install_it() {
 }
 
 #[test]
+fn a_session_does_not_start_the_evals_of_a_version_whose_sessions_were_not_contained() {
+    let repo = Repo::bare();
+    let home = tempfile::tempdir().unwrap();
+    let eval = |version: &str, mark: &str| {
+        pin(&repo, version);
+        installed(home.path(), version);
+        Command::cargo_bin("ns")
+            .unwrap()
+            .args(["eval", "run", "verify"])
+            .env("NS_HOME", home.path())
+            .env("NS_SESSION", mark)
+            .env_remove("NS_DISPATCHED")
+            .env_remove("NS_DEV")
+            .current_dir(&repo.path)
+            .assert()
+    };
+    let assert = eval("0.17.0", "1").failure();
+    let err = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+    assert!(
+        err.contains("ns 0.17.0") && err.contains("contained"),
+        "{err}"
+    );
+    assert_eq!(stdout(assert), "");
+    assert_eq!(
+        stdout(eval("0.17.0", "").success()),
+        "ns 1 0.17.0 eval run verify\n"
+    );
+    assert_eq!(
+        stdout(eval("9.9.9", "1").success()),
+        "ns 1 9.9.9 eval run verify\n"
+    );
+}
+
+#[test]
 fn the_version_the_repository_is_pinned_to_runs_without_handing_over() {
     let repo = Repo::bare();
     let home = tempfile::tempdir().unwrap();

@@ -272,6 +272,10 @@ fn kinds_of(tokens: Option<Tokens>) -> Kinds {
 }
 
 impl Harness for Supervised {
+    fn containment_get(&self) -> String {
+        self.inner.containment_get()
+    }
+
     fn version_get(&self) -> Result<String> {
         self.inner.version_get()
     }
@@ -456,7 +460,7 @@ mod tests {
             _: &[u8],
             _: Duration,
             _: Duration,
-            _: &mut dyn FnMut(crate::os::Streamed),
+            _: &mut dyn FnMut(crate::os::Streamed) -> std::ops::ControlFlow<()>,
         ) -> Result<Finished> {
             unreachable!()
         }

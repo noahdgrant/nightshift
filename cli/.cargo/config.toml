@@ -1,3 +1,5 @@
 # A test must not read the config of whoever runs it.
 [env]
 NS_CONFIG = "/nonexistent/nightshift/config.toml"
+# Nor be refused because a session `ns` started runs it: set to nothing, it is no mark.
+NS_SESSION = { value = "", force = true }

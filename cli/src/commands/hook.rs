@@ -4,6 +4,7 @@ use anyhow::Result;
 use clap::{Args as ClapArgs, ValueEnum};
 
 use crate::approvals::{Approvals, FileApprovals, NoApprovals};
+use crate::containment::{place_find, Place};
 use crate::runlog::RunLog;
 use crate::{forge, harness, os, supervise, vcs};
 
@@ -25,7 +26,7 @@ enum Event {
 /// changes anything. In a session `ns` started for a unit, both print nothing: the rules are for
 /// the session that supervises `ns`.
 pub fn run(args: Args) -> Result<()> {
-    if std::env::var_os(harness::SESSION_ENV).is_some() {
+    if place_find() == Place::Session {
         return Ok(());
     }
     match args.event {

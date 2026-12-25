@@ -388,7 +388,7 @@ mod tests {
             _: &[u8],
             _: Duration,
             _: Duration,
-            _: &mut dyn FnMut(Streamed),
+            _: &mut dyn FnMut(Streamed) -> std::ops::ControlFlow<()>,
         ) -> Result<Finished> {
             unreachable!()
         }
