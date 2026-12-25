@@ -24,7 +24,8 @@ pub trait Vcs {
     /// What of the version control a session that writes unattended is kept from.
     fn guarded_get(&self) -> crate::containment::Guarded;
 
-    /// The top of the checkout `from` is in, which is a workspace's own directory inside one.
+    /// The top of the checkout `from` is in, which is a workspace's own directory inside one. The
+    /// directory alone decides it, never the environment, which a hook gets from the version control.
     fn workspace_find(&self, from: &Path) -> Result<PathBuf>;
 
     /// The address of each remote of the repository `path` is in. With none it has no forge either.
