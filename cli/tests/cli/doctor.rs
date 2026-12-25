@@ -274,6 +274,7 @@ fn a_complete_setup_passes_every_check() {
             "harness",
             "checks",
             "standards",
+            "review",
             "tools",
             "settings",
             "forge",
@@ -330,6 +331,7 @@ fn a_repository_with_only_the_framework_is_checked_for_nothing_of_the_factory() 
             "harness",
             "checks",
             "standards",
+            "review",
             "tools",
             "settings"
         ]
@@ -910,6 +912,30 @@ fn missing_standards_fail_and_say_to_sync() {
     let setup = Setup::new();
     std::fs::remove_file(setup.repo.path.join(".nightshift/coding-standards.md")).unwrap();
     only_fails(&setup, "standards", "ns repository sync");
+}
+
+#[test]
+fn a_review_page_at_the_old_path_fails_and_names_the_new_one() {
+    let setup = Setup::new();
+    let old = setup.repo.path.join("docs/agents/review.md");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::write(&old, "# Review\n").unwrap();
+    only_fails(&setup, "review", "move what it says to REVIEW.md");
+    only_fails(&setup, "review", "`[merge] human_review`");
+    std::fs::write(setup.repo.path.join("REVIEW.md"), "# Review\n").unwrap();
+    only_fails(&setup, "review", "delete docs/agents/review.md");
+    std::fs::remove_file(&old).unwrap();
+    let (ok, report) = setup.doctor();
+    assert!(ok, "{report}");
+    assert_eq!(check(&report, "review")["detail"], "REVIEW.md");
+}
+
+#[test]
+fn a_tracked_review_page_named_in_another_case_fails_and_says_to_rename_it() {
+    let setup = Setup::new();
+    std::fs::write(setup.repo.path.join("review.md"), "# Review\n").unwrap();
+    crate::common::git(&setup.repo.path, &["add", "review.md"]);
+    only_fails(&setup, "review", "rename it to REVIEW.md");
 }
 
 #[test]

@@ -262,13 +262,13 @@ them.";
 
 /// What the session may propose to change, by whether the repository owns the skills.
 const ORDINARY_SCOPE: &str = "This is an ordinary repository. A proposal may change only what \
-the repository owns: `docs/agents/*`, `AGENTS.md`, the coding standards in force, \
+the repository owns: `docs/agents/*`, `REVIEW.md`, `AGENTS.md`, the coding standards in force, \
 `.nightshift/check`, lint rules, tests and code. A skill's text lives in the `ns` binary and the \
 repository cannot patch it. When a cause lies in a skill, say so in a section of the brief \
 titled \"For the skill's owner\" and propose no change to the skill.";
 
 const OWN_SKILLS_SCOPE: &str = "This repository has its own `skills/ns-*`, so a proposal may \
-change them besides `docs/agents/*`, `AGENTS.md`, the coding standards in force, \
+change them besides `docs/agents/*`, `REVIEW.md`, `AGENTS.md`, the coding standards in force, \
 `.nightshift/check`, lint rules, tests and code. A brief that changes a skill names its file, \
 `skills/<name>/SKILL.md`.";
 

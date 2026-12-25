@@ -280,9 +280,9 @@ fn the_skills_init_writes_are_not_changes_but_the_manifest_hook_agents_file_stan
             ".nightshift/nightshift.toml",
             "AGENTS.md",
             "CLAUDE.md",
+            "REVIEW.md",
             "docs/agents/how-to-run.md",
             "docs/agents/labels.md",
-            "docs/agents/review.md",
             "docs/agents/stack.md"
         ]
     );
@@ -528,23 +528,33 @@ fn init_writes_the_agent_pages_and_leaves_an_existing_one_alone() {
     assert!(std::fs::read_to_string(dir.join("how-to-run.md"))
         .unwrap()
         .contains(".nightshift/check"));
-    assert_eq!(
-        std::fs::read_to_string(dir.join("review.md")).unwrap(),
-        "# Review\n\nWhat review reads hardest and leaves out. Read by `ns-review`.\n\n## Where review looks hardest\n\n<!-- Paths or kinds of change that need the closest read, and why. -->\n\n## What to leave out\n\n<!-- Kinds of finding the repository does not want, such as style a linter already owns. -->\n"
-    );
+}
+
+#[test]
+fn init_writes_a_review_page_that_works_before_a_person_edits_it() {
+    let repo = Repo::bare();
+    init_in(&repo);
+    let page = std::fs::read_to_string(repo.path.join("REVIEW.md")).unwrap();
+    for part in [
+        "\n## What failure means here\n\n<!-- ",
+        "A change fails here when it breaks something that works today, loses or leaks data, or cannot be undone.",
+        "names a file and a line, or the screenshot that shows it",
+        "\n## What to skip\n\n- ",
+        "At most five",
+    ] {
+        assert!(page.contains(part), "{part}: {page}");
+    }
+    // `/code-review` replaces a line of the page that is only `@<file>` with that file.
+    assert!(!page.lines().any(|l| l.starts_with('@')), "{page}");
 }
 
 #[test]
 fn init_leaves_an_existing_review_page_as_it_was() {
     let repo = Repo::bare();
-    let dir = repo.path.join("docs/agents");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("review.md"), "mine\n").unwrap();
+    let page = repo.path.join("REVIEW.md");
+    std::fs::write(&page, "mine\n").unwrap();
     init_in(&repo);
-    assert_eq!(
-        std::fs::read_to_string(dir.join("review.md")).unwrap(),
-        "mine\n"
-    );
+    assert_eq!(std::fs::read_to_string(&page).unwrap(), "mine\n");
 }
 
 #[test]
@@ -710,8 +720,8 @@ fn init_sets_up_only_the_framework_and_never_asks_the_forge() {
             ".nightshift/nightshift.toml",
             "AGENTS.md",
             "CLAUDE.md",
+            "REVIEW.md",
             "docs/agents/how-to-run.md",
-            "docs/agents/review.md",
             "docs/agents/stack.md"
         ]
     );
@@ -773,7 +783,7 @@ fn init_run_again_leaves_the_files_a_repository_edited() {
         (".nightshift/check", "mine\n"),
         ("docs/agents/stack.md", "mine\n"),
         ("docs/agents/how-to-run.md", "mine\n"),
-        ("docs/agents/review.md", "mine\n"),
+        ("REVIEW.md", "mine\n"),
     ];
     for (path, text) in mine {
         std::fs::write(repo.path.join(path), text).unwrap();
