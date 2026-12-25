@@ -408,7 +408,7 @@ pub fn run(mut args: Args) -> Result<()> {
     }
     let halted = std::cell::RefCell::new(None);
     let stopped = std::cell::Cell::new(None);
-    // The state a run last started, which a usage limit leaves the unit in.
+    // The state a run last started, which a halt leaves the unit in.
     let running = std::cell::Cell::new(None);
     // Whether the first state is one a unit resumes in, which `build` meets a moved base only as.
     let mut resuming = resume != Resume::Fresh;
@@ -440,11 +440,9 @@ pub fn run(mut args: Args) -> Result<()> {
         }
         match ran {
             Ok(done) => done,
-            // A usage limit is not the state going wrong: the run stops and the state is not
-            // counted.
-            Err(e)
-                if harness::usage_limit_of(&e).is_some() || harness::unclaimed_of(&e).is_some() =>
-            {
+            // No session could run, which is not the state going wrong: the run stops and the state
+            // is not counted.
+            Err(e) if harness::halt_of(&e).is_some() || harness::unclaimed_of(&e).is_some() => {
                 *halted.borrow_mut() = Some(e);
                 Outcome::Halt.into()
             }
@@ -525,7 +523,7 @@ pub fn run(mut args: Args) -> Result<()> {
             .context(format!("stopped: unit {unit} was stopped {how}")));
     }
     if let Some(e) = halted.into_inner() {
-        // Nothing was logged for the state that hit the limit, so a run resumes where this began.
+        // Nothing was logged for the state that was halted, so a run resumes where this began.
         let restored = match &label_before {
             Some(label) => status::unit_status_set(ctx.forge.as_ref(), &root, args.unit, label),
             None => status::unit_status_clear(ctx.forge.as_ref(), &root, args.unit),
@@ -533,15 +531,17 @@ pub fn run(mut args: Args) -> Result<()> {
         if let Err(r) = restored {
             eprintln!("ns: cannot give unit {unit} its status back: {r:#}");
         }
-        let (event, again) = match harness::unclaimed_of(&e) {
-            Some(unclaimed) => (
+        let (event, again) = match (harness::unclaimed_of(&e), harness::halt_of(&e)) {
+            (Some(unclaimed), _) => (
                 json!({ "unit": unit, "stopped": "until", "offer": unclaimed.offer }),
                 "the next `ns runner start` offers it again",
             ),
-            None => (
-                json!({ "unit": unit, "stopped": "usage_limit", "reason": format!("{e:#}") }),
-                "run it again after the limit resets",
+            (None, Some(halt)) => (
+                json!({ "unit": unit, "stopped": halt.name, "reason": halt.reason }),
+                halt.again,
             ),
+            // Nothing else is kept as what halted the run.
+            (None, None) => return Err(e),
         };
         println!("{}", runlog::event_printed(&event));
         // The stop is what the caller must hear, so a log that cannot be written is only said.

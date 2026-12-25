@@ -169,6 +169,8 @@ pub enum BuildCommits {
     TwoResumeLimited,
     /// The first build ends on a usage limit that resets in the year 2100.
     LimitedFarAhead,
+    /// Every build's session opens with this event, and would then build as `Always` does.
+    Opens(&'static str),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -387,7 +389,7 @@ esac"#,
         ""
     };
     let commit = match fakes.build_commits {
-        BuildCommits::Always | BuildCommits::OneWithSession => {
+        BuildCommits::Always | BuildCommits::OneWithSession | BuildCommits::Opens(_) => {
             r#"git add -A; git commit -q -m "feat: add a thing"; "#
         }
         BuildCommits::TwoUntilTold
@@ -401,9 +403,11 @@ esac"#,
     };
     let limited = match fakes.build_commits {
         BuildCommits::LimitedFarAhead => {
-            "echo 'Claude AI usage limit reached|4102444800'; exit 1; "
+            "echo 'Claude AI usage limit reached|4102444800'; exit 1; ".to_string()
         }
-        _ => "",
+        // `ns` ends it here; one it lets go on ends by itself.
+        BuildCommits::Opens(event) => format!("printf '%s\\n' '{event}'; sleep 5; "),
+        _ => String::new(),
     };
     let squash = match fakes.build_commits {
         BuildCommits::TwoUntilTold => {

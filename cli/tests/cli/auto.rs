@@ -748,6 +748,100 @@ fn a_usage_limit_that_resets_after_until_stops_ns_auto_at_once() {
 }
 
 #[test]
+fn a_night_warns_once_that_its_sessions_show_one_sign_of_bare_mode() {
+    let repo = Repo::new();
+    let path = tools(&repo, &three_units_on_a_broken_harness());
+    let bin = repo.path.parent().unwrap().join("bin");
+    crate::common::script(
+        &bin,
+        "claude",
+        &format!(
+            r#"cat >/dev/null; echo x >> "{}/sessions"
+echo '{{"type":"system","subtype":"init","tools":["Read","Edit","Bash"],"memory_paths":{{"auto":"/m/"}},"permissionMode":"auto"}}'
+exit 1"#,
+            bin.display()
+        ),
+    );
+    let out = Command::cargo_bin("ns")
+        .unwrap()
+        .args(["runner", "start", "--max-attempts", "2"])
+        .env("PATH", path)
+        .current_dir(&repo.path)
+        .assert()
+        .failure();
+    let sessions = std::fs::read_to_string(bin.join("sessions")).unwrap();
+    assert_eq!(sessions.lines().count(), 4, "{sessions}");
+    let err = stderr(&out);
+    assert_eq!(err.matches("as in bare mode").count(), 1, "{err}");
+}
+
+/// Runs a night of three ready units whose sessions open with `event`, which `ns` ends there, and
+/// checks that it stops at the first for `reason` and leaves every unit as it was.
+fn night_halted(event: &'static str, reason: &str) {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        build_commits: BuildCommits::Opens(event),
+        labels_follow_edits: false,
+        units: &[1, 2, 3],
+        ..Fakes::passing()
+    };
+    let out = auto(&repo, &fakes, &[]).failure();
+    assert_eq!(started_units(&out), [1]);
+    let night = events(&out)
+        .into_iter()
+        .find(|e| e.get("stopped").is_some() && e.get("unit").is_none())
+        .unwrap();
+    assert_eq!(night["stopped"], "harness_unfit");
+    assert!(
+        night["reason"].as_str().unwrap().contains(reason),
+        "{night}"
+    );
+
+    let bin = repo.path.parent().unwrap().join("bin");
+    let calls = std::fs::read_to_string(bin.join("claude.calls")).unwrap();
+    assert_eq!(calls.lines().count(), 1, "{calls}");
+    assert!(!label_edits(&repo)
+        .iter()
+        .any(|l| l.contains("status:stuck")));
+    let summary = crate::night::night_summary(&repo);
+    assert!(summary.contains("\nStopped early: "), "{summary}");
+    assert!(summary.contains(reason), "{summary}");
+    assert!(summary.contains("## Stuck\n\nNone\n"), "{summary}");
+    assert!(summary.contains("## Stopped\n\n- #1: "), "{summary}");
+
+    // The fake forge changes the labels of a unit only when there is one.
+    let repo = Repo::new();
+    let alone = Fakes {
+        labels_follow_edits: true,
+        units: &[5],
+        ..fakes
+    };
+    auto(&repo, &alone, &[]).failure();
+    let edits = label_edits(&repo);
+    assert_eq!(edits.len(), 2, "{edits:?}");
+    assert!(
+        edits[1].contains("--add-label status:ready-for-agent"),
+        "{edits:?}"
+    );
+}
+
+#[test]
+fn a_night_whose_sessions_start_bare_stops_at_once_and_leaves_every_unit_as_it_was() {
+    night_halted(
+        r#"{"type":"system","subtype":"init","tools":["Bash","Edit","Read"],"permissionMode":"auto"}"#,
+        "DISABLE_AUTOUPDATER",
+    );
+}
+
+#[test]
+fn a_night_whose_sessions_start_in_another_mode_stops_at_once_and_leaves_every_unit_as_it_was() {
+    night_halted(
+        r#"{"type":"system","subtype":"init","tools":["Bash","Edit","Read","Skill"],"memory_paths":{"auto":"/m/"},"permissionMode":"default"}"#,
+        "in its default mode",
+    );
+}
+
+#[test]
 fn a_limit_of_zero_runs_every_unit_however_many_go_wrong() {
     let repo = Repo::new();
     let out = auto(

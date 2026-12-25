@@ -25,6 +25,8 @@ pub enum Run {
     Stopped(Stop),
     /// Ended by an offer no one claimed before the night's `--until`: its id.
     Unclaimed(String),
+    /// Ended because no session could run, which also stopped the night.
+    Halted,
     Failed(String),
 }
 
@@ -43,7 +45,7 @@ pub enum Outcome {
     Merged,
     Waiting(String),
     Stuck(String),
-    /// Stopped with the runner and left as it was, for the next night.
+    /// Stopped and left as it was, for the next night.
     Stopped(String),
 }
 
@@ -67,7 +69,7 @@ pub fn entry_find(
 ) -> Entry {
     let error = match run {
         Run::Failed(e) => Some(e.as_str()),
-        Run::Done | Run::Stopped(_) | Run::Unclaimed(_) => None,
+        Run::Done | Run::Stopped(_) | Run::Unclaimed(_) | Run::Halted => None,
     };
     let labels = match labels {
         Ok(labels) => labels,
@@ -93,6 +95,10 @@ pub fn entry_find(
         Outcome::Stopped(format!(
             "its offer {offer} was never claimed before `--until`; the next `ns runner start` offers it again"
         ))
+    } else if *run == Run::Halted {
+        Outcome::Stopped(
+            "its session could not run, for the reason the night stopped; it is left as it was, and the next `ns runner start` resumes it".into(),
+        )
     } else if has(status::STUCK) {
         let reason = last_move
             .filter(|m| m.to == State::Stuck)

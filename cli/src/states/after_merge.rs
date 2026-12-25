@@ -18,7 +18,7 @@ use super::verify::{self, Outstanding};
 use super::{session_run, Context};
 use crate::auto::NEEDS_TRIAGE;
 use crate::forge::{self, DISCLOSURE};
-use crate::harness::{unclaimed_of, usage_limit_of, Needs, Task};
+use crate::harness::{halt_of, unclaimed_of, Needs, Task};
 use crate::manifest::Place;
 use crate::os;
 use crate::runlog::{self, RunLog};
@@ -86,7 +86,7 @@ struct Answer {
 /// Checks each requirement the unit's last verification left outstanding that the run log has no
 /// result for, with one session. Each result is printed and logged, one that failed is filed as a
 /// new unit, and a comment on the unit reports them all. With none outstanding nothing runs. A
-/// usage limit or an offer no one claimed is the error, and so nothing is recorded; a stop records
+/// halt or an offer no one claimed is the error, and so nothing is recorded; a stop records
 /// nothing either.
 pub fn run(ctx: &mut Context, root: &Path) -> Result<()> {
     let workspace = ctx
@@ -262,7 +262,7 @@ fn check(
             String::new(),
             "the harness did not finish the check".to_string(),
         ),
-        Err(e) if usage_limit_of(&e).is_some() || unclaimed_of(&e).is_some() => return Err(e),
+        Err(e) if halt_of(&e).is_some() || unclaimed_of(&e).is_some() => return Err(e),
         Err(e) => (String::new(), format!("{e:#}").replace('\n', " ")),
     };
     let mut report = Vec::new();

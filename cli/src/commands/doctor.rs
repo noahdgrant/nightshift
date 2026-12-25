@@ -12,6 +12,7 @@ use serde_json::json;
 use crate::conventions::Convention;
 use crate::forge::codeowners::{self, Owners};
 use crate::forge::{Forge, NotSetUp};
+use crate::harness::Start;
 use crate::layer::{self, Layer, Recorded};
 use crate::os::{self, Os, RunnerState};
 use crate::states::review_page;
@@ -82,6 +83,7 @@ pub fn run(_args: Args) -> Result<()> {
         Layer::Factory => {
             results.extend([
                 containment(&root),
+                sessions(&root),
                 forge_login(&root, forge.as_ref()),
                 labels_present(&root, forge.as_ref()),
                 protection(&root, forge.as_ref(), &chosen, layer),
@@ -367,6 +369,28 @@ fn containment(root: &Path) -> Check {
         // The harness check says so, and how to fix it.
         Err(_) => pass("containment", "not checked: the harnesses cannot be read"),
     }
+}
+
+/// A headless session must start with the repository's instructions, hooks and skills. Only one that
+/// says it does not fails: a harness that says nothing `ns` can read is no proof of it.
+fn sessions(root: &Path) -> Check {
+    let Ok(kinds) = manifest::harness_read(root) else {
+        // The harness check says so, and how to fix it.
+        return pass("sessions", "not checked: the harnesses cannot be read");
+    };
+    let mut seen = Vec::new();
+    for kind in kinds {
+        let name = kind.name();
+        match harness::of(kind).session_probe(root) {
+            Ok(Start::Full) => seen.push(format!(
+                "{name}: a headless session gets the repository's instructions, hooks and skills"
+            )),
+            Ok(Start::Reduced(why)) => return fail("sessions", why),
+            Ok(Start::Unclear(why)) => seen.push(format!("{name}: not checked: {why}")),
+            Err(e) => seen.push(format!("{name}: not checked: {e:#}")),
+        }
+    }
+    pass("sessions", seen.join("; "))
 }
 
 fn forge_login(root: &Path, forge: &dyn Forge) -> Check {
