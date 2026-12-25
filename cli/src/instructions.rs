@@ -16,18 +16,21 @@ pub const STANDARDS_RETIRED_PATH: &str = ".nightshift/coding-standards.md";
 const AGENTS_MD: &str = "# Instructions\n\nWhat every session follows in this repository.\n";
 const CLAUDE_MD: &str = "@AGENTS.md\n";
 
-/// The lines every repository gets, each with the path it points to. A file that already names the
-/// path has its own words for it and is given none.
-const POINTERS: [(&str, &str); 3] = [
+/// The lines every repository gets, each with its label and the path it points to. A file that
+/// already names the path, or has a line with the label, has its own words for it and is given none.
+const POINTERS: [(&str, &str, &str); 3] = [
     (
+        "- **Checks**",
         crate::checks::COMMAND_FILE,
         "- **Checks**: `.nightshift/check` holds the command that runs the repository's checks. They pass before a change is done.",
     ),
     (
+        "- **Coding standards**",
         STANDARDS_PATH,
         "- **Coding standards**: `docs/CODING_STANDARDS.md`.",
     ),
     (
+        "- **Project pages**",
         "docs/agents/",
         "- **Project pages**: `docs/agents/` says what the repository is built with and how to run it.",
     ),
@@ -103,9 +106,11 @@ pub fn appended(have: &str, gap: &str, lines: &str) -> String {
 }
 
 /// Whether [`lines_add`] could write to the repository's instructions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Added {
-    Done,
+    /// Written. Each warning is about a pointer's line the repository words itself, which was left
+    /// alone though it does not name the pointer's path.
+    Done(Vec<String>),
     /// They are a link to nothing, or to a file outside the repository. Nothing was written.
     LinksAway,
 }
@@ -115,7 +120,8 @@ pub fn links_away(root: &Path, path: &Path) -> Result<bool> {
     Ok(!path.canonicalize()?.starts_with(root.canonicalize()?))
 }
 
-/// Adds to the end of the repository's instructions the pointers they lack, then `lines`.
+/// Adds to the end of the repository's instructions the pointers they lack, then `lines`. A
+/// pointer whose label a line has already is not added, and is returned as a warning.
 pub fn lines_add(root: &Path, lines: &[String]) -> Result<Added> {
     let Some((path, have)) = read(root)? else {
         return Ok(Added::LinksAway);
@@ -123,13 +129,23 @@ pub fn lines_add(root: &Path, lines: &[String]) -> Result<Added> {
     if links_away(root, &path)? {
         return Ok(Added::LinksAway);
     }
-    let pointers = POINTERS
-        .iter()
-        .filter(|(target, _)| !have.contains(target))
-        .map(|(_, line)| *line);
+    let mut missing = Vec::new();
+    let mut warnings = Vec::new();
+    for (label, target, line) in POINTERS {
+        if have.contains(target) {
+            continue;
+        }
+        match line_find(&have, label) {
+            None => missing.push(line),
+            Some(_) => warnings.push(format!(
+                "ns: AGENTS.md already has a line that starts `{label}`, so it was left alone, but it does not name `{target}`; check that it says this: {line}"
+            )),
+        }
+    }
+    let pointers = missing.into_iter();
     let new: Vec<&str> = pointers.chain(lines.iter().map(String::as_str)).collect();
     if new.is_empty() {
-        return Ok(Added::Done);
+        return Ok(Added::Done(warnings));
     }
     // The lines `ns` adds start in bold, so a later run goes on with their list.
     let continues = have
@@ -140,7 +156,7 @@ pub fn lines_add(root: &Path, lines: &[String]) -> Result<Added> {
     let gap = if continues { "\n" } else { "\n\n" };
     std::fs::write(&path, appended(&have, gap, &new.join("\n")))
         .with_context(|| format!("cannot write {}", path.display()))?;
-    Ok(Added::Done)
+    Ok(Added::Done(warnings))
 }
 
 /// The line of `text` that starts with `label`, such as `- **Titles**`, whatever it goes on to say.
@@ -181,11 +197,31 @@ mod tests {
         std::fs::write(dir.path().join("AGENTS.md"), mine).unwrap();
         for line in ["- **A**: one.", "- **B**: two."] {
             let added = lines_add(dir.path(), &[line.to_string()]).unwrap();
-            assert_eq!(added, Added::Done);
+            assert_eq!(added, Added::Done(vec![]));
         }
         assert_eq!(
             std::fs::read_to_string(dir.path().join("AGENTS.md")).unwrap(),
             format!("{mine}\n- **Project pages**: `docs/agents/` says what the repository is built with and how to run it.\n- **A**: one.\n- **B**: two.\n")
+        );
+    }
+
+    #[test]
+    fn a_line_with_the_label_of_a_pointer_is_not_given_a_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let mine =
+            "# Mine\n\n- **Checks**: `scripts/ci.sh`.\n- **Coding standards**: see the wiki.\n";
+        std::fs::write(dir.path().join("AGENTS.md"), mine).unwrap();
+        let added = lines_add(dir.path(), &[]).unwrap();
+        assert_eq!(
+            added,
+            Added::Done(vec![
+                "ns: AGENTS.md already has a line that starts `- **Checks**`, so it was left alone, but it does not name `.nightshift/check`; check that it says this: - **Checks**: `.nightshift/check` holds the command that runs the repository's checks. They pass before a change is done.".to_string(),
+                "ns: AGENTS.md already has a line that starts `- **Coding standards**`, so it was left alone, but it does not name `docs/CODING_STANDARDS.md`; check that it says this: - **Coding standards**: `docs/CODING_STANDARDS.md`.".to_string(),
+            ])
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("AGENTS.md")).unwrap(),
+            format!("{mine}- **Project pages**: `docs/agents/` says what the repository is built with and how to run it.\n")
         );
     }
 

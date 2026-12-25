@@ -103,7 +103,7 @@ pub fn link(root: &Path) -> Result<()> {
         return Ok(());
     }
     match instructions::lines_add(root, &[POINTER.to_string()])? {
-        Added::Done => {}
+        Added::Done(warnings) => warnings.iter().for_each(|w| eprintln!("{w}")),
         Added::LinksAway => eprintln!("ns: AGENTS.md or CLAUDE.md is a link to a file that is missing or outside the repository, so it does not lead to {PATH}; repair the link and run `ns init` again"),
     }
     Ok(())
