@@ -4,7 +4,8 @@
 //!
 //! What a session changed is the files that were written since the person's last prompt came in and
 //! that are not committed, or that a commit made here since then changed. So a change that was there
-//! before, a pull, a move to another branch or a new message for a commit holds nobody. A file that
+//! before, a pull, a move to another branch or a new message for a commit holds nobody, nor does
+//! work that is as the checks passed it, whenever it was written. A file that
 //! someone else writes while the session works cannot be told from the session's own. In doubt the
 //! session is let go: a missed hold costs a check that the forge runs too, and a wrong one costs
 //! the person a wait each time.
@@ -82,6 +83,8 @@ struct Kept {
     workspace: PathBuf,
     /// What each file held that was not committed then, by [`Held::mark`].
     held: BTreeMap<String, String>,
+    /// What the workspace's commit held then, by [`Vcs::commit_snapshot`], if it had one.
+    committed: Option<String>,
     /// When the prompt came in.
     at: i64,
     /// How long the transcript was then.
@@ -103,6 +106,7 @@ impl Kept {
             held: held
                 .map(|(file, mark)| Some((file.clone(), mark.as_str()?.to_string())))
                 .collect::<Option<_>>()?,
+            committed: v["committed"].as_str().map(String::from),
             at: v["at"].as_i64()?,
             transcript_from: v["transcript_from"].as_u64()?,
             open: v["open"].as_bool()?,
@@ -118,6 +122,7 @@ impl Kept {
         let text = json!({
             "workspace": self.workspace,
             "held": self.held,
+            "committed": self.committed,
             "at": self.at,
             "transcript_from": self.transcript_from,
             "open": self.open,
@@ -198,6 +203,7 @@ pub fn prompt_keep(
         });
     let kept = Kept {
         held: held.collect(),
+        committed: vcs.commit_snapshot(&top, "HEAD").ok(),
         workspace: top,
         at: now,
         transcript_from: transcript
@@ -356,13 +362,26 @@ fn unchecked_find(vcs: &dyn Vcs, kept: &Kept, top: &Path) -> Result<Option<Unche
             let mark = kept.held.get(w.file.to_string_lossy().as_ref());
             !mark.is_some_and(|mark| holds_still(&top.join(&w.file), mark))
         });
+        // The commits made since, as by a rebase, add up to no change.
+        if !written.is_empty()
+            && kept.committed.is_some()
+            && kept.committed == vcs.commit_snapshot(top, "HEAD").ok()
+        {
+            let uncommitted = vcs.workspace_uncommitted_list(top)?;
+            written.retain(|w| uncommitted.contains(&w.file));
+        }
     }
     let Some(written_at) = written.iter().map(|w| w.at).max() else {
         return Ok(None);
     };
-    let last = checks::last_run_find(vcs, &vcs.root_find(top)?, top)?;
-    if last.is_some_and(|last| last.passed && written_at <= last.ended) {
-        return Ok(None);
+    let root = vcs.root_find(top)?;
+    let last = checks::last_run_find(vcs, &root, top)?;
+    if let Some(last) = last.filter(|last| last.passed) {
+        // Git writes files again, and a removed one goes by the time of its directory. Only after a
+        // pass, which read all of it once, is reading it here worth the wait.
+        if written_at <= last.ended || checks::passed_already(vcs, &root, top).unwrap_or(false) {
+            return Ok(None);
+        }
     }
     Ok(Some(Unchecked {
         written_at,

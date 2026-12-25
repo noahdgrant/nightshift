@@ -35,7 +35,7 @@ pub fn command_find(workspace: &Path) -> Result<Option<String>> {
 }
 
 /// The last run of the checks on a workspace, for the hook that looks as a session finishes: it
-/// must be quick, so it goes by times and reads no file.
+/// must be quick, so it goes by times first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LastRun {
     pub passed: bool,
@@ -66,6 +66,22 @@ pub fn last_run_find(vcs: &dyn Vcs, root: &Path, workspace: &Path) -> Result<Opt
             ended: ended.parse().ok()?,
         })
     }))
+}
+
+/// Where a pass of the checks on what the workspace at `workspace` holds now is remembered.
+fn passed_file(vcs: &dyn Vcs, root: &Path, workspace: &Path) -> Result<PathBuf> {
+    let remembered = vcs.state_dir_find(root)?.join("checks-passed");
+    Ok(remembered.join(vcs.workspace_snapshot(workspace)?))
+}
+
+/// Whether the checks the workspace at `workspace` names have passed on exactly what it holds. It
+/// reads every file that is not ignored.
+pub fn passed_already(vcs: &dyn Vcs, root: &Path, workspace: &Path) -> Result<bool> {
+    let Some(command) = command_find(workspace)? else {
+        return Ok(false);
+    };
+    let entry = passed_file(vcs, root, workspace)?;
+    Ok(std::fs::read_to_string(entry).is_ok_and(|c| c == command))
 }
 
 fn last_run_write(
@@ -99,8 +115,7 @@ pub fn run(
     let Some(command) = command_find(workspace)? else {
         return Ok(None);
     };
-    let remembered = vcs.state_dir_find(root)?.join("checks-passed");
-    let entry = remembered.join(vcs.workspace_snapshot(workspace)?);
+    let entry = passed_file(vcs, root, workspace)?;
     if std::fs::read_to_string(&entry).is_ok_and(|c| c == command) {
         last_run_write(vcs, os, root, workspace, true)?;
         return Ok(Some(Report {
@@ -111,7 +126,7 @@ pub fn run(
     }
     let (passed, output) = execute(os, &command, workspace, env, stream, timeout)?;
     if passed {
-        std::fs::create_dir_all(&remembered)?;
+        std::fs::create_dir_all(entry.parent().context("the file has no directory")?)?;
         std::fs::write(&entry, &command)?;
     }
     last_run_write(vcs, os, root, workspace, passed)?;
