@@ -1,4 +1,4 @@
-use crate::common::{script, Repo};
+use crate::common::{script, wait_until, Repo};
 use crate::run::{
     base_advanced, check_runs, counted_check, gate_on_heartbeat, gh_log, main_published,
     manifest_set, models_used, origin, run_with, set_manifest, tools, transcript_keep,
@@ -1216,14 +1216,9 @@ printf %s "$p" | "{b}/claude.real" "$@""#,
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    // A hang guard, not the thing the test checks: the harness has blocked once `started` exists.
-    for _ in 0..600 {
-        if bin.join("started").exists() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert!(bin.join("started").exists(), "the harness never started");
+    wait_until(&mut [&mut auto], "the harness started", || {
+        bin.join("started").exists()
+    });
     let read = || -> serde_json::Value {
         let out = Command::cargo_bin("ns")
             .unwrap()

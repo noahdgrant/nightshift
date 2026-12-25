@@ -3,7 +3,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -21,13 +21,41 @@ pub struct Linux;
 
 static CLOCK_READS: AtomicU64 = AtomicU64::new(0);
 
-/// The time now. With `NS_CLOCK_TICK_SECONDS` set, which only a test sets, each read of the clock
-/// reads that many seconds later than the one before, so a test reaches a time of day without
-/// waiting for it.
-fn clock_read(tick: Option<&str>) -> DateTime<Local> {
-    let seconds = tick.and_then(|t| t.parse::<i64>().ok()).unwrap_or(0);
+/// How far from the real time `ns` reads the clock. Only a test sets either, to reach a time of day
+/// without waiting for it.
+#[derive(Default)]
+struct ClockShift {
+    /// `NS_CLOCK_TICK_SECONDS`: each read is this many seconds later than the one before.
+    tick: Option<String>,
+    /// `NS_CLOCK_AHEAD_FILE`: a file with the seconds the clock is ahead, none while it is missing.
+    /// The test writes it when the time is to have passed, however often `ns` read the clock.
+    ahead: Option<PathBuf>,
+}
+
+impl ClockShift {
+    /// What the environment sets. A release build reads none of it: there the time decides when an
+    /// approval ends, and no one may move it.
+    fn from_env() -> ClockShift {
+        if !cfg!(debug_assertions) {
+            return ClockShift::default();
+        }
+        ClockShift {
+            tick: std::env::var("NS_CLOCK_TICK_SECONDS").ok(),
+            ahead: std::env::var_os("NS_CLOCK_AHEAD_FILE").map(PathBuf::from),
+        }
+    }
+}
+
+/// The time now, shifted by `shift`.
+fn clock_read(shift: &ClockShift) -> DateTime<Local> {
+    let seconds = |text: Option<&str>| text.and_then(|t| t.trim().parse::<i64>().ok()).unwrap_or(0);
     let reads = CLOCK_READS.fetch_add(1, Ordering::Relaxed) as i64;
-    Local::now() + chrono::Duration::seconds(seconds * reads)
+    let ahead = shift
+        .ahead
+        .as_ref()
+        .and_then(|file| std::fs::read_to_string(file).ok());
+    let shifted = seconds(shift.tick.as_deref()) * reads + seconds(ahead.as_deref());
+    Local::now() + chrono::Duration::seconds(shifted)
 }
 
 impl Os for Linux {
@@ -63,7 +91,7 @@ impl Os for Linux {
     }
 
     fn time_now(&self) -> DateTime<Local> {
-        clock_read(std::env::var("NS_CLOCK_TICK_SECONDS").ok().as_deref())
+        clock_read(&ClockShift::from_env())
     }
 
     fn sleep(&self, duration: Duration) -> Result<()> {
@@ -453,14 +481,34 @@ mod tests {
 
     #[test]
     fn the_clock_ticks_only_when_a_tick_is_set() {
-        let hours = |tick| (clock_read(tick) - Local::now()).num_hours();
+        let ticking = |tick: Option<&str>| {
+            clock_read(&ClockShift {
+                tick: tick.map(String::from),
+                ..ClockShift::default()
+            })
+        };
+        let hours = |tick| (ticking(tick) - Local::now()).num_hours();
         assert_eq!(hours(None), 0);
         assert_eq!(hours(Some("junk")), 0);
-        let first = clock_read(Some("3600"));
-        let second = clock_read(Some("3600"));
+        let first = ticking(Some("3600"));
+        let second = ticking(Some("3600"));
         assert!(second - first >= chrono::Duration::minutes(59));
     }
 
+    #[test]
+    fn the_clock_is_ahead_by_what_its_file_says_once_there_is_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("ahead");
+        let shift = ClockShift {
+            ahead: Some(file.clone()),
+            ..ClockShift::default()
+        };
+        assert!(clock_read(&shift) - Local::now() < chrono::Duration::hours(1));
+        std::fs::write(&file, "86400").unwrap();
+        assert!(clock_read(&shift) - Local::now() > chrono::Duration::hours(23));
+    }
+
+    use std::io::Read;
     use std::process::Stdio;
 
     use super::*;
@@ -485,13 +533,13 @@ mod tests {
     #[test]
     fn a_line_reaches_the_callback_before_the_child_exits() {
         let tmp = tempfile::tempdir().unwrap();
-        let marker = tmp.path().join("child-went-on");
+        let go = tmp.path().join("go");
+        // The child goes on only once the callback has its first line.
         let script = format!(
-            "echo first; sleep 1; touch {}; echo second",
-            marker.display()
+            "echo first; while [ ! -e {} ]; do sleep 0.05; done; echo second",
+            go.display()
         );
         let mut seen = Vec::new();
-        let mut early = None;
         let done = Linux
             .process_stream(
                 sh(&script),
@@ -500,13 +548,12 @@ mod tests {
                 Duration::ZERO,
                 &mut |event| {
                     if let Streamed::Line(line) = event {
-                        early.get_or_insert(!marker.exists());
                         seen.push(String::from_utf8_lossy(line).into_owned());
+                        std::fs::write(&go, "").unwrap();
                     }
                 },
             )
             .unwrap();
-        assert_eq!(early, Some(true));
         assert_eq!(seen, ["first\n", "second\n"]);
         assert_eq!(done.success, Some(true));
         assert_eq!(done.stdout, b"first\nsecond\n");
@@ -519,13 +566,14 @@ mod tests {
         // The child ends when the callback has seen two ticks, so the test waits on that event and
         // not on the clock.
         let script = format!("while [ ! -e {} ]; do sleep 0.05; done", go.display());
+        let interval = Duration::from_millis(100);
         let mut ticks = Vec::new();
         Linux
             .process_stream(
                 sh(&script),
                 b"",
                 Duration::from_secs(30),
-                Duration::from_millis(100),
+                interval,
                 &mut |event| {
                     if let Streamed::Tick(elapsed) = event {
                         ticks.push(elapsed);
@@ -536,33 +584,49 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(ticks.len(), 2);
-        assert!(ticks[0] >= Duration::from_millis(100));
-        assert!(ticks[1] >= ticks[0]);
+        // A slow child may meet a third tick before it sees that it is to end.
+        assert!(ticks.len() >= 2, "{ticks:?}");
+        for (due, tick) in (1..).zip(&ticks) {
+            assert!(*tick >= interval * due, "{ticks:?}");
+        }
+    }
+
+    /// What the processes that write to stderr said there, read once the last of them is gone.
+    fn said(mut stderr: std::io::PipeReader) -> String {
+        let mut text = String::new();
+        stderr.read_to_string(&mut text).unwrap();
+        text
     }
 
     #[test]
     fn a_process_out_of_time_is_killed_with_what_it_started() {
-        let tmp = tempfile::tempdir().unwrap();
-        let marker = tmp.path().join("grandchild-lived");
-        // The grandchild would write the marker after the kill, if it survived.
-        let script = format!("(sleep 1; touch {}) & sleep 30", marker.display());
-        let done = Linux
-            .process_run(sh(&script), b"", Duration::from_millis(100))
-            .unwrap();
-        assert_eq!(done.success, None);
-        thread::sleep(Duration::from_millis(1500));
-        assert!(!marker.exists());
+        let script = "(echo up; sleep 30; echo lived) >&2 & sleep 60";
+        let mut timeout = Duration::from_millis(100);
+        // A slow machine may start the grandchild only after the timeout: then there was nothing
+        // to kill, so it gets longer.
+        loop {
+            let (stderr, writer) = std::io::pipe().unwrap();
+            let mut cmd = sh(script);
+            cmd.stderr(writer);
+            let done = Linux.process_run(cmd, b"", timeout).unwrap();
+            assert_eq!(done.success, None);
+            let said = said(stderr);
+            if !said.is_empty() {
+                assert_eq!(said, "up\n");
+                return;
+            }
+            timeout *= 2;
+        }
     }
 
     #[test]
     fn a_callback_that_panics_does_not_leave_the_child_running() {
-        let tmp = tempfile::tempdir().unwrap();
-        let marker = tmp.path().join("child-lived");
-        let script = format!("echo hi; sleep 1; touch {}", marker.display());
+        let (stderr, writer) = std::io::pipe().unwrap();
+        let mut cmd = sh("echo hi; sleep 20; echo lived >&2");
+        cmd.stderr(writer);
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = Linux.process_stream(
-                sh(&script),
+                cmd,
                 b"",
                 Duration::from_secs(30),
                 Duration::ZERO,
@@ -570,8 +634,7 @@ mod tests {
             );
         }));
         assert!(outcome.is_err());
-        thread::sleep(Duration::from_millis(1500));
-        assert!(!marker.exists());
+        assert_eq!(said(stderr), "");
     }
 
     #[test]
