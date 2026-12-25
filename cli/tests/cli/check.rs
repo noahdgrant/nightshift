@@ -91,6 +91,139 @@ fn a_repository_with_no_checks_passes_them() {
 }
 
 #[test]
+fn a_subdirectory_runs_the_checks_of_its_checkout_from_the_top() {
+    let repo = Repo::new();
+    let log = repo.path.parent().unwrap().join("checks.log");
+    // Fails anywhere but at the top, where the file it reads is.
+    repo.set_check(&format!("cat .nightshift/check >> {}", log.display()));
+    let sub = repo.path.join("docs/deep");
+    std::fs::create_dir_all(&sub).unwrap();
+    let r = report(ns(&sub, &["check"]).success());
+    assert_eq!(
+        r,
+        serde_json::json!({ "ok": true, "configured": true, "cached": false })
+    );
+    assert_eq!(runs(&log), 1);
+}
+
+#[test]
+fn checks_that_fail_fail_from_a_subdirectory_too() {
+    let (_repo, ws, log) = with_logging_checks("exit 1");
+    let sub = ws.join("docs");
+    std::fs::create_dir(&sub).unwrap();
+    let r = report(ns(&sub, &["check"]).failure());
+    assert_eq!(
+        r,
+        serde_json::json!({ "ok": false, "configured": true, "cached": false })
+    );
+    assert_eq!(runs(&log), 1);
+}
+
+#[test]
+fn a_pass_is_remembered_between_the_top_and_a_subdirectory() {
+    let (_repo, ws, log) = with_logging_checks("exit 0");
+    let sub = ws.join("docs");
+    std::fs::create_dir(&sub).unwrap();
+    let cached = |dir| report(ns(dir, &["check"]).success())["cached"].as_bool();
+    assert_eq!(cached(&ws), Some(false));
+    assert_eq!(cached(&sub), Some(true));
+    // A change outside the subdirectory counts there as well.
+    std::fs::write(ws.join("new.txt"), "changed").unwrap();
+    assert_eq!(cached(&sub), Some(false));
+    assert_eq!(cached(&ws), Some(true));
+    assert_eq!(runs(&log), 2);
+}
+
+#[test]
+fn a_subdirectory_of_a_linked_worktree_runs_that_worktrees_checks() {
+    let (_repo, ws, log) = with_logging_checks("exit 0");
+    let own = ws.parent().unwrap().join("own.log");
+    std::fs::write(
+        ws.join(".nightshift/check"),
+        format!("echo own >> {}", own.display()),
+    )
+    .unwrap();
+    let sub = ws.join("docs");
+    std::fs::create_dir(&sub).unwrap();
+    ns(&sub, &["check"]).success();
+    assert_eq!((runs(&own), runs(&log)), (1, 0));
+}
+
+#[test]
+fn a_hook_in_a_linked_worktree_that_checks_from_a_subdirectory_refuses_the_commit() {
+    let (repo, ws, log) = with_logging_checks("exit 1");
+    std::fs::create_dir(ws.join("docs")).unwrap();
+    let hooks = repo.path.join(".git/hooks");
+    let ns = assert_cmd::cargo::cargo_bin("ns");
+    // Git sends what a hook prints to its own stderr.
+    let said = ws.parent().unwrap().join("said.json");
+    let script = format!(
+        "cd docs && NS_DEV=1 '{}' check >'{}'",
+        ns.display(),
+        said.display()
+    );
+    std::fs::create_dir_all(&hooks).unwrap();
+    common::script(&hooks, "pre-commit", &script);
+    Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(["commit", "-q", "--allow-empty", "-m", "x"])
+        .current_dir(&ws)
+        .assert()
+        .failure();
+    let r: serde_json::Value = serde_json::from_slice(&std::fs::read(&said).unwrap()).unwrap();
+    assert_eq!(
+        r,
+        serde_json::json!({ "ok": false, "configured": true, "cached": false })
+    );
+    assert_eq!(runs(&log), 1);
+}
+
+#[test]
+fn a_work_tree_in_the_environment_does_not_choose_the_checks_or_the_files() {
+    let (other, _, others_log) = with_logging_checks("exit 0");
+    let (repo, _, log) = with_logging_checks("test ! -e broken");
+    let check = || {
+        Command::cargo_bin("ns")
+            .unwrap()
+            .arg("check")
+            .env("GIT_WORK_TREE", &other.path)
+            .current_dir(&repo.path)
+            .assert()
+    };
+    check().success();
+    assert_eq!((runs(&log), runs(&others_log)), (1, 0));
+    // The pass was for the files that are here, not for the other repository's.
+    std::fs::write(repo.path.join("broken"), "x").unwrap();
+    check().failure();
+    assert_eq!((runs(&log), runs(&others_log)), (2, 0));
+}
+
+#[test]
+fn a_checkout_only_the_environment_names_is_an_error() {
+    let (repo, _, log) = with_logging_checks("exit 0");
+    let outside = tempfile::tempdir().unwrap();
+    let out = Command::cargo_bin("ns")
+        .unwrap()
+        .arg("check")
+        .env("GIT_DIR", repo.path.join(".git"))
+        .env("GIT_WORK_TREE", outside.path())
+        .current_dir(outside.path())
+        .assert()
+        .failure();
+    assert!(out.get_output().stdout.is_empty());
+    assert_eq!(runs(&log), 0);
+}
+
+#[test]
+fn a_repository_with_no_checks_says_so_from_a_subdirectory() {
+    let repo = Repo::new();
+    let sub = repo.path.join("docs");
+    std::fs::create_dir(&sub).unwrap();
+    let r = report(ns(&sub, &["check"]).success());
+    assert_eq!(r, serde_json::json!({ "ok": true, "configured": false }));
+}
+
+#[test]
 fn checks_that_run_out_of_time_fail_and_are_not_remembered() {
     let (_repo, ws, _log) = with_logging_checks("sleep 30");
     let out = report(ns(&ws, &["check", "--timeout-seconds", "0"]).failure());
@@ -151,4 +284,16 @@ fn an_invalid_rubric_file_fails_from_a_subdirectory_too() {
         stderr.contains("docs/agents/rubrics/bad.md: its `name` is other, not bad"),
         "{stderr}"
     );
+}
+
+#[test]
+fn an_invalid_rubric_file_still_says_whether_this_worktree_has_checks() {
+    let (_repo, ws) = with_files(&[(
+        "docs/agents/rubrics/bad.md",
+        b"---\nname: other\npass: 0.5\n---\nJudge.\n",
+    )]);
+    let configured = |dir| report(ns(dir, &["check"]).failure())["configured"].as_bool();
+    assert_eq!(configured(&ws), Some(true));
+    std::fs::remove_file(ws.join(".nightshift/check")).unwrap();
+    assert_eq!(configured(&ws), Some(false));
 }

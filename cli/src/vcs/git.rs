@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, Write};
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
@@ -130,7 +131,14 @@ impl Vcs for Git {
     }
 
     fn workspace_find(&self, from: &Path) -> Result<PathBuf> {
-        Ok(PathBuf::from(run(from, &["rev-parse", "--show-toplevel"])?))
+        let args = ["rev-parse", "--show-toplevel"];
+        let out = command_at(from, &args)?.output();
+        let mut top = printed(&args, out.context("cannot run git")?)?;
+        // Only the line's end: a path may end in a space, and need not be UTF-8.
+        if top.last() == Some(&b'\n') {
+            top.pop();
+        }
+        Ok(PathBuf::from(std::ffi::OsString::from_vec(top)))
     }
 
     fn remote_addresses_list(&self, path: &Path) -> Result<Vec<String>> {
@@ -391,14 +399,22 @@ impl Vcs for Git {
     }
 
     fn workspace_snapshot(&self, path: &Path) -> Result<String> {
+        let git = |args: &[&str], index: Option<&Path>| {
+            let mut cmd = command_at(path, args)?;
+            if let Some(index) = index {
+                cmd.env("GIT_INDEX_FILE", index);
+            }
+            let out = printed(args, cmd.output().context("cannot run git")?)?;
+            Ok::<_, anyhow::Error>(String::from_utf8_lossy(&out).trim().to_string())
+        };
         // A scratch index, so the workspace's own index is left alone.
-        let git_dir = run(path, &["rev-parse", "--absolute-git-dir"])?;
+        let git_dir = git(&["rev-parse", "--absolute-git-dir"], None)?;
         let index = Path::new(&git_dir).join("ns-snapshot-index");
         let _ = std::fs::remove_file(&index);
         let tree = (|| {
-            run_with(path, &["read-tree", "HEAD"], &index)?;
-            run_with(path, &["add", "--all"], &index)?;
-            run_with(path, &["write-tree"], &index)
+            git(&["read-tree", "HEAD"], Some(&index))?;
+            git(&["add", "--all"], Some(&index))?;
+            git(&["write-tree"], Some(&index))
         })();
         let _ = std::fs::remove_file(&index);
         tree
@@ -1248,6 +1264,21 @@ fn command(dir: &Path, args: &[&str]) -> Command {
     cmd
 }
 
+/// Like [`command`], for the checkout `dir` is in whatever the environment says. Git runs a hook in
+/// a linked worktree with `GIT_DIR` set, and then takes the directory it is started in for the top;
+/// `GIT_WORK_TREE` can name another repository's files.
+fn command_at(dir: &Path, args: &[&str]) -> Result<Command> {
+    let mut cmd = command(dir, args);
+    let names = run(dir, &["rev-parse", "--local-env-vars"])?;
+    for name in names.lines() {
+        // Not those `command` sets itself.
+        if !cmd.get_envs().any(|(set, _)| set == name) {
+            cmd.env_remove(name);
+        }
+    }
+    Ok(cmd)
+}
+
 /// Each file of `patch`, a plain `git diff` with no renames, with the lines of its change. The
 /// lines of a hunk's header and the `index` line are left out, so a change that only moved, as a
 /// rebase onto lines added above it moves it, reads the same.
@@ -1281,7 +1312,12 @@ fn run_with(dir: &Path, args: &[&str], index: &Path) -> Result<String> {
 }
 
 fn run_with_env(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String> {
-    let out = output(dir, args, index)?;
+    let printed = printed(args, output(dir, args, index)?)?;
+    Ok(String::from_utf8_lossy(&printed).trim().to_string())
+}
+
+/// What `git args` that ended as `out` printed. An error with all it said when it failed.
+fn printed(args: &[&str], out: Output) -> Result<Vec<u8>> {
     if !out.status.success() {
         bail!(
             "git {} failed: {}",
@@ -1289,7 +1325,7 @@ fn run_with_env(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<Strin
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    Ok(out.stdout)
 }
 
 /// How `git args` in `dir` ended and what it said, with git's index file set to `index` if given.
@@ -1437,6 +1473,19 @@ mod tests {
             .workspace_create(&root, &ws, "ns/1", None)
             .unwrap();
         (tmp, root, ws)
+    }
+
+    #[test]
+    fn the_top_of_a_checkout_is_named_as_it_is() {
+        use std::os::unix::ffi::OsStrExt;
+        let tmp = tempfile::tempdir().unwrap();
+        for name in [&b"ends in a space "[..], b"caf\xe9"] {
+            let top = tmp.path().join(std::ffi::OsStr::from_bytes(name));
+            std::fs::create_dir_all(top.join("sub")).unwrap();
+            git(&top, &["init", "-q"]);
+            let found = Git::new().workspace_find(&top.join("sub")).unwrap();
+            assert_eq!(found, top.canonicalize().unwrap());
+        }
     }
 
     #[test]
