@@ -4,19 +4,23 @@ use std::path::Path;
 
 use super::resolution::{self, Lap};
 use super::rounds::Rounds;
+use super::scope::{self, Record, Scope};
 use super::verdict::{self, RequirementVerdict, Verdict};
 use super::{check, findings, Context, Done};
 use crate::artifact;
 use crate::checks;
 use crate::manifest::{self, Place};
+use crate::runlog::RunLog;
 use crate::skill;
 use crate::state::{Outcome, State};
 use crate::ui::{self, Ui};
+use crate::vcs::Before;
 
 /// Has the harness check the build against the unit's description by running it. See
 /// [`check::run`] for how it ends. Every verification is kept as `verify-<n>.md`, and each one after
 /// the first is shown the last one with a verdict, whatever it was, under the commit it judged, so
-/// a verification after any rework can carry forward a PASS the rework did not touch. A
+/// a verification after any rework can carry forward a PASS the rework did not touch, unless the
+/// [`Lap`] asks for a full one. The run log says whether each was full or narrowed, and why. A
 /// verification that is inconclusive
 /// right after an inconclusive one leaves the unit unprovable, so it is stuck. A requirement only
 /// the merge can show does not count against the verdict: it is left outstanding, and
@@ -34,14 +38,11 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let skill = skill::load_for_unit(skill::VERIFY)?;
     let verifications = Rounds::new(&dir, &id, "verify");
     let previous = verifications.last_unmet();
-    let earlier = verifications
-        .last()
-        .filter(|text| verdict::parse(text).is_some());
     let judged = ctx.vcs.workspace_head_find(&dir)?;
     let root = ctx.vcs.root_find(&ctx.from)?;
+    let base = ctx.vcs.workspace_base_find(&dir)?;
     let touched = match manifest::ui_read(&root)? {
         Some(ui) => {
-            let base = ctx.vcs.workspace_base_find(&dir)?;
             let files = ctx.vcs.workspace_files_changed(&dir, &base)?;
             let touched = ui.touched(&files)?;
             (!touched.is_empty()).then_some((ui, touched))
@@ -55,33 +56,28 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         .as_ref()
         .map(|(ui, files)| ui_section(ui, files, &id))
         .unwrap_or_default();
-    // On a short lap the verification that passed is shown once, in its own section. A run since
-    // that did not pass, such as an inconclusive one, is still shown above for its findings.
-    let mut earlier = earlier;
-    let resolved = match resolution::lap_read(&dir, &id) {
-        Some(Lap::Short {
-            comparison, passed, ..
-        }) => match verifications.nth(passed.verified) {
-            Some(text) => {
-                earlier = earlier.filter(|e| *e != text);
-                resolution::verify_section(&text, &comparison)
-            }
-            None => String::new(),
-        },
-        Some(Lap::Full { .. }) | None => String::new(),
-    };
+    let lap = resolution::lap_read(ctx.vcs.as_ref(), &dir, &id, &base);
+    let asked = asked(lap.as_ref(), &dir, &id, &judged);
     let outcome = check::run(
         ctx,
         State::Verify,
         Place::Verify,
         true,
-        prompt(&skill, &unit.title, &unit.body, &build, earlier.as_deref())
-            + &checks_section(&dir, &id, &judged)?
-            + &resolved
+        prompt(
+            &skill,
+            &unit.title,
+            &unit.body,
+            &build,
+            asked.earlier.as_deref(),
+        ) + &checks_section(&dir, &id, &judged)?
+            + &asked.section
             + &shown,
     )?;
     let mut outcome = outcome;
     let mut text = artifact::read(&dir, &id, "evidence.md")?;
+    if let Some(problem) = asked.carried_wrongly(&text) {
+        return Err(check::went_wrong(&dir, &id, &unjudged(&text), &problem)?);
+    }
     if let (Outcome::Pass, Some(failed)) = (&outcome, pass_refused(&text)) {
         text = failed;
         artifact::write(&dir, &id, "evidence.md", &text)?;
@@ -90,14 +86,10 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     if let (Outcome::Pass, Some((_, files))) = (&outcome, &touched) {
         if ui::screenshots_list(&dir, &id)?.images.is_empty() && !verdict::declares_no_page(&text) {
             // The build may be right: it is the verification that did not look at the pages.
-            let said: Vec<&str> = text
-                .lines()
-                .filter(|l| !verdict::is_verdict_line(l))
-                .collect();
             return Err(check::went_wrong(
                 &dir,
                 &id,
-                &said.join("\n"),
+                &unjudged(&text),
                 &format!(
                     "the change touches the UI in {}, but the verification passed with no screenshot in `{}/` and no `{}` line",
                     files.join(", "),
@@ -123,7 +115,21 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             outcome = Outcome::Fail;
         }
     }
+    // The full verification a review asked for goes on to `ship`, unless the commit changed since
+    // that review.
+    let reviewed =
+        matches!(lap, Some(Lap::BeforeShip { .. })) && super::review::saw(&dir, &id, &judged);
     let kept = verifications.keep(&judged_named(&judged, &text))?;
+    let round = verifications.so_far();
+    let (scope, why) = asked.done(&text);
+    let record = Record {
+        judged: Before { base, head: judged },
+        scope,
+    };
+    scope::keep(&dir, &id, round, &record)?;
+    RunLog::open(ctx.vcs.as_ref(), &root)?.append(&serde_json::json!({
+        "unit": id, "state": "verify", "round": round, "scope": scope.name(), "why": why,
+    }))?;
     let stop = stops(previous.as_deref());
     let mut facts = super::Facts::check(
         verdict::parse(&text),
@@ -135,10 +141,166 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     Ok(Done {
         outcome: match outcome {
             Outcome::Inconclusive if stop => Outcome::Unprovable,
+            Outcome::Pass if reviewed => Outcome::Unchanged,
             other => other,
         },
         facts,
     })
+}
+
+/// What a verification is asked to prove, and what it is shown of those before it.
+struct Asked {
+    scope: Scope,
+    why: String,
+    /// The last verification, shown for its findings.
+    earlier: Option<String>,
+    section: String,
+    /// The verifications it may carry a requirement forward from, the last first.
+    from: Vec<String>,
+}
+
+/// What the verification of the commit `judged` on `lap` is asked to prove.
+fn asked(lap: Option<&Lap>, dir: &Path, id: &str, judged: &str) -> Asked {
+    let verifications = Rounds::new(dir, id, "verify");
+    let last = verifications
+        .last()
+        .filter(|text| verdict::parse(text).is_some());
+    let full = |why: &str| Asked {
+        scope: Scope::Full,
+        why: why.to_string(),
+        earlier: verifications.last_unmet(),
+        section: resolution::whole_section(why),
+        from: Vec::new(),
+    };
+    // The verification that passed is shown once, in its own section. A run since that did not
+    // pass, such as an inconclusive one, is still shown above for its findings.
+    let narrowed = |why: &str, verified: usize, section: &dyn Fn(&str) -> String| {
+        verifications.nth(verified).map(|text| {
+            let earlier = last.clone().filter(|e| *e != text);
+            Asked {
+                scope: Scope::Narrowed,
+                why: why.to_string(),
+                section: section(&text),
+                from: earlier.iter().cloned().chain([text]).collect(),
+                earlier,
+            }
+        })
+    };
+    let unread = "ns could not read the verification that passed";
+    match lap {
+        Some(Lap::Short {
+            why,
+            comparison,
+            brought,
+            passed,
+            ..
+        }) => narrowed(why, passed.verified, &|text| {
+            resolution::verify_section(text, comparison, brought)
+        })
+        .unwrap_or_else(|| full(unread)),
+        Some(Lap::Fix {
+            why,
+            change,
+            verified,
+        }) => narrowed(why, *verified, &|text| {
+            resolution::fix_section(text, change)
+        })
+        .unwrap_or_else(|| full(unread)),
+        Some(Lap::Full { why } | Lap::FixFull { why } | Lap::BeforeShip { why }) => full(why),
+        None => {
+            let before = scope::read(dir, id, verifications.so_far());
+            let (scope, why) = match (&last, before) {
+                (None, _) => (Scope::Full, "no earlier verification to carry forward from"),
+                (Some(_), Some(before)) if before.judged.head == judged => (
+                    before.scope,
+                    "it judges the commit the last verification judged",
+                ),
+                (Some(_), _) => (
+                    Scope::Narrowed,
+                    "it may carry forward what the last verification proved and the change since \
+                     does not reach",
+                ),
+            };
+            Asked {
+                scope,
+                why: why.to_string(),
+                from: last.iter().cloned().collect(),
+                earlier: last,
+                section: String::new(),
+            }
+        }
+    }
+}
+
+impl Asked {
+    /// What is wrong with what `text` carries forward: a requirement that did not pass in the last
+    /// verification of `from` that judged it, or that none of them judged, or one without the
+    /// CHECK or AFTER MERGE lines it had there, which `ship` and the checks after the merge read
+    /// from the last verification alone. `None` when nothing is.
+    fn carried_wrongly(&self, text: &str) -> Option<String> {
+        let judged: Vec<_> = self
+            .from
+            .iter()
+            .flat_map(|text| verdict::requirements(text))
+            .collect();
+        let (mut unproven, mut lost) = (Vec::new(), Vec::new());
+        for r in verdict::requirements(text) {
+            if !r.carried_forward() {
+                continue;
+            }
+            let earlier = judged.iter().find(|e| e.id() == r.id());
+            match earlier.filter(|e| e.met()) {
+                None => unproven.push(r.id().to_string()),
+                Some(e) if e.after_merge().is_some() && r.after_merge().is_none() => {
+                    lost.push(r.id().to_string())
+                }
+                Some(e) if e.checks().iter().any(|c| !r.checks().contains(c)) => {
+                    lost.push(r.id().to_string())
+                }
+                Some(_) => {}
+            }
+        }
+        if !unproven.is_empty() {
+            return Some(format!(
+                "it carried forward {}, which the verification it carries from did not prove, or \
+                 which this one was to prove again",
+                unproven.join(", ")
+            ));
+        }
+        (!lost.is_empty()).then(|| {
+            format!(
+                "it carried forward {} without the CHECK or AFTER MERGE lines it had, which must \
+                 be written again",
+                lost.join(", ")
+            )
+        })
+    }
+
+    /// Whether the verification that said `text` was full or narrowed, and why. One asked to be
+    /// narrowed is full when it says it proved every requirement and carried none forward.
+    fn done(&self, text: &str) -> (Scope, String) {
+        let carried = || {
+            verdict::requirements(text)
+                .iter()
+                .any(|r| r.carried_forward())
+        };
+        match (self.scope, verdict::proved_all(text)) {
+            (Scope::Narrowed, Some(why)) if !carried() => (
+                Scope::Full,
+                format!("the verification proved every requirement again: {why}"),
+            ),
+            (scope, _) => (scope, self.why.clone()),
+        }
+    }
+}
+
+/// `text` without its verdict lines.
+fn unjudged(text: &str) -> String {
+    let said: Vec<&str> = text
+        .lines()
+        .filter(|l| !verdict::is_verdict_line(l))
+        .collect();
+    said.join("\n")
 }
 
 /// What a verification of `commit` is told of the repository's checks: when their last run
@@ -705,6 +867,69 @@ mod tests {
             "{note}"
         );
         assert!(!note.contains("R3") && !note.contains("R4"), "{note}");
+    }
+
+    #[test]
+    fn a_requirement_is_carried_from_the_last_verification_that_judged_it_with_all_its_lines() {
+        let asked = Asked {
+            scope: Scope::Narrowed,
+            why: String::new(),
+            earlier: None,
+            section: String::new(),
+            from: vec![
+                "### R1\nFAIL: broke\nVERDICT: FAIL\n".into(),
+                "### R1\nPASS: ran\n### R2\nPASS: ran\nAFTER MERGE: the cache\n\
+                 ### R3\nPASS: ran\nCHECK `e2e`: forge\nVERDICT: PASS\n"
+                    .into(),
+            ],
+        };
+        let problem = |id: &str, lines: &str| {
+            asked.carried_wrongly(&format!(
+                "### {id}\nPASS (carried forward from the verification of abc): no{lines}\n"
+            ))
+        };
+        for id in ["R1", "R4"] {
+            let said = problem(id, "").unwrap();
+            assert!(
+                said.starts_with(&format!("it carried forward {id}, which")),
+                "{said}"
+            );
+        }
+        for (id, line) in [
+            ("R2", "\nAFTER MERGE: the cache"),
+            ("R3", "\nCHECK `e2e`: forge"),
+        ] {
+            let said = problem(id, "").unwrap();
+            assert!(
+                said.contains(&format!("{id} without the CHECK or AFTER MERGE")),
+                "{said}"
+            );
+            assert_eq!(problem(id, line), None);
+        }
+    }
+
+    #[test]
+    fn the_verify_skill_answers_the_sections_that_say_what_to_carry_forward() {
+        let skill = skill::load_for_unit(skill::VERIFY).unwrap();
+        for words in [
+            resolution::FIXED_HEADING,
+            resolution::RESOLVED_HEADING,
+            resolution::WHOLE_HEADING,
+            verdict::PROVED_ALL_FORMAT,
+        ] {
+            assert!(skill.contains(&format!("`{words}`")), "{words}");
+        }
+        for rule in [
+            "`PASS (carried forward from the verification of <sha>): <command>",
+            "Write the mark in exactly that form, right after PASS",
+            "keep the commit that line names",
+            "FAIL or INCONCLUSIVE is never carried forward",
+            "write its CHECK and AFTER MERGE lines again",
+            "unless the prompt has a section `# The UI`: its screenshots are taken in every \
+             verification",
+        ] {
+            assert!(skill.contains(rule), "{rule}");
+        }
     }
 
     #[test]

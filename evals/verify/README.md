@@ -8,5 +8,6 @@ A case is a directory `evals/verify/<case>/`:
 - `unit.md`: the unit's title on the first line, then its description.
 - `build.md`: the build summary the verifier is given.
 - `expect`: `PASS`, `FAIL` or `INCONCLUSIVE`.
+- `passed.md` and `fix.diff`, both or neither: the verification that passed before a review sent the unit back, and what the fix changed since. The case is then a narrowed verification, given both as `verify` is after a review fix, and `repo/` has the fix applied. The commit `passed.md` names is made up, for the copy has only one.
 
 A case uses only commands that are deterministic and need no network: a script in the fixture, or `cargo test` on a tiny crate with its lockfile and no dependencies. The case is not run in a container and its network is not limited, so keep it offline. Cases are written by hand; `ns eval add` adds only review cases.

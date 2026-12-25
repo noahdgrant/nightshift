@@ -10,10 +10,14 @@ pub enum Outcome {
     /// `ship` did its work but the change has not merged, so a person merges it: the unit skips
     /// `retrospective` and goes to `clean_up`.
     Unmerged,
-    /// `build` left the code as the last review that passed saw it, as after `ship` sent the unit
-    /// back for a reason that was not the code. The unit goes straight to `ship`: `verify` and
-    /// `review` would judge code they already passed.
+    /// The code is as the last review that passed saw it: `build` left it so, as after `ship` sent
+    /// the unit back for a reason that was not the code, or `verify` passed it after that review
+    /// asked for it with `VerifyFull`. The unit goes straight to `ship`: what it skips would judge
+    /// code it already passed.
     Unchanged,
+    /// `review` passed, but the verifications since the last full one were narrowed. The unit goes
+    /// back to `verify` for a full one before `ship`.
+    VerifyFull,
     /// The state ran and found the work before it wrong. The unit goes to `State::on_fail`.
     Fail,
     /// The state ran and could not prove the work either way. The unit runs the same state once

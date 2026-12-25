@@ -102,13 +102,34 @@ pub const NO_PAGE_FORMAT: &str = concat!(no_page_words!(), " <why>");
 /// Whether a line of `text` says there is no page to show and why, however it is bulleted or
 /// bolded.
 pub fn declares_no_page(text: &str) -> bool {
-    text.lines().any(|line| {
-        line.trim_start_matches(|c: char| c.is_whitespace() || "-*`".contains(c))
-            .strip_prefix(no_page_words!())
-            .is_some_and(|why| {
-                !why.trim_matches(|c: char| c.is_whitespace() || c == '*')
-                    .is_empty()
-            })
+    declared(text, no_page_words!()).is_some()
+}
+
+macro_rules! proved_all_words {
+    () => {
+        "PROVED ALL:"
+    };
+}
+
+/// The line of a verification that was asked to prove only some requirements again and proved
+/// them all, as the verifier writes it.
+pub const PROVED_ALL_FORMAT: &str = concat!(proved_all_words!(), " <why>");
+
+/// Why a verification asked to prove only some requirements again proved them all, when a line of
+/// `text` says it did.
+pub fn proved_all(text: &str) -> Option<&str> {
+    declared(text, proved_all_words!())
+}
+
+/// What the first line of `text` that starts with `words` says after them, however it is bulleted
+/// or bolded. `None` when no line says anything after them.
+fn declared<'a>(text: &'a str, words: &str) -> Option<&'a str> {
+    text.lines().find_map(|line| {
+        let why = line
+            .trim_start_matches(|c: char| c.is_whitespace() || "-*`".contains(c))
+            .strip_prefix(words)?
+            .trim_matches(|c: char| c.is_whitespace() || "*`".contains(c));
+        (!why.is_empty()).then_some(why)
     })
 }
 
@@ -199,6 +220,49 @@ impl Requirement {
             .next()
             .unwrap_or_default()
             .trim_end_matches([':', '.', ','])
+    }
+
+    /// Whether the verification met it.
+    pub fn met(&self) -> bool {
+        self.verdict.as_ref().is_some_and(|v| !v.unmet())
+    }
+
+    /// The checks of the change request it is left to.
+    pub fn checks(&self) -> &[String] {
+        match &self.verdict {
+            Some(RequirementVerdict::Check(names)) => names,
+            Some(
+                RequirementVerdict::Pass
+                | RequirementVerdict::Fail
+                | RequirementVerdict::Inconclusive
+                | RequirementVerdict::AfterMerge
+                | RequirementVerdict::Unreadable,
+            )
+            | None => &[],
+        }
+    }
+
+    /// Whether its PASS line says, right after the verdict or in brackets that open there, that the
+    /// proof is an earlier verification's. A bare PASS line goes on in the line below it. The words
+    /// anywhere else are the proof's own.
+    pub fn carried_forward(&self) -> bool {
+        let lines: Vec<&str> = self
+            .section
+            .lines()
+            .skip(1)
+            .filter(|l| !l.trim().is_empty())
+            .collect();
+        lines.iter().enumerate().any(|(i, line)| {
+            if requirement_verdict(line) != Some(RequirementVerdict::Pass) {
+                return false;
+            }
+            let after = line.split_once("PASS").map_or("", |(_, after)| after);
+            if after.chars().any(char::is_alphanumeric) {
+                says_carried(after)
+            } else {
+                lines.get(i + 1).is_some_and(|next| says_carried(next))
+            }
+        })
     }
 
     /// The `AFTER MERGE` line of a requirement that has a part left to check once the change has
@@ -327,6 +391,42 @@ fn word_goes_on(rest: &str) -> bool {
     joined.starts_with(|c: char| c.is_alphanumeric())
 }
 
+/// Whether `after`, what follows a verdict, says that the proof was carried forward: at once, or in
+/// brackets that open at once, `carried forward from` and then a commit or `the verification`, or
+/// `carried forward` alone in the brackets. Every other line is the proof's own words, for a
+/// verification that carries nothing must not be refused over them.
+fn says_carried(after: &str) -> bool {
+    let plain = after.replace(['*', '_'], "").to_lowercase();
+    let start = plain.trim_start_matches(|c: char| c.is_whitespace() || ":;,.-–—+".contains(c));
+    let inside = start.strip_prefix(['(', '[']);
+    let alone = inside
+        .and_then(|inside| inside.split_once([')', ']']))
+        .is_some_and(|(held, _)| held.trim() == "carried forward");
+    let from = inside
+        .unwrap_or(start)
+        .trim_start()
+        .strip_prefix("carried forward from ")
+        .map(|from| from.trim_start_matches([' ', '`']));
+    let first_word = |text: &str| {
+        text.split(|c: char| !c.is_alphanumeric())
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    };
+    alone
+        || from.is_some_and(|from| match from.strip_prefix("the ") {
+            Some(named) => first_word(named) == "verification",
+            None => is_commit(&first_word(from)),
+        })
+}
+
+/// Whether `word` reads as the id of a commit, whole or cut short.
+fn is_commit(word: &str) -> bool {
+    word.len() >= 7
+        && word.chars().all(|c| c.is_ascii_hexdigit())
+        && word.chars().any(|c| c.is_ascii_digit())
+}
+
 /// The verdict a line of a requirement section gives, however it is bulleted or bolded.
 fn requirement_verdict(line: &str) -> Option<RequirementVerdict> {
     let unbulleted = line.trim_start_matches(|c: char| c.is_whitespace() || "-*+".contains(c));
@@ -395,6 +495,94 @@ mod tests {
             ("There is NO PAGE: to show", false),
         ] {
             assert_eq!(declares_no_page(text), declared, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_verification_that_proved_every_requirement_says_why_on_a_line_of_its_own() {
+        let text = "### R1\nPASS: ran it\n\n- **PROVED ALL:** every test loads the changed file\n";
+        assert_eq!(proved_all(text), Some("every test loads the changed file"));
+        assert_eq!(proved_all("PROVED ALL:\nVERDICT: PASS\n"), None);
+        assert_eq!(proved_all("### R1\nPASS: I PROVED ALL: of it\n"), None);
+    }
+
+    #[test]
+    fn a_requirement_is_carried_forward_when_its_verdict_line_says_so() {
+        for (section, carried) in [
+            (
+                "### R1\n- **PASS** (carried forward from the verification of abc): `./x`",
+                true,
+            ),
+            ("### R1\nPASS: carried forward from 5b05db39: no", true),
+            ("### R1\nPASS (carried forward): no change", true),
+            ("### R1\nPASS (Carried forward from the verification)", true),
+            (
+                "### R1\nPASS (**carried forward** from `5b05db39`): no",
+                true,
+            ),
+            ("### R1\n**PASS** — carried forward from `5b05db39`", true),
+            (
+                "### R1\n**PASS**\n(carried forward from the verification of abc)",
+                true,
+            ),
+            // What a proof may say of the program or of itself.
+            (
+                "### R1\nPASS: `carried forward: 40` is printed for May",
+                false,
+            ),
+            (
+                "### R1\nPASS (columns opening, carried forward, closing): ran it",
+                false,
+            ),
+            ("### R1\nPASS (carried forward: none): ran it", false),
+            (
+                "### R1\nPASS: carried forward from the email verification page, 40 is shown",
+                false,
+            ),
+            (
+                "### R1\nPASS: carried forward from commit 5b05db39 to main by git cherry-pick",
+                false,
+            ),
+            (
+                "### R1\nPASS: `total` prints 40, carried forward from the previous month",
+                false,
+            ),
+            (
+                "### R1\nPASS: ran it again, not carried forward from the last verification",
+                false,
+            ),
+            (
+                "### R1\nPASS: 21 of 21. The server tests are carried forward from 5b05db39",
+                false,
+            ),
+            ("### R1\nPASS: carried forward balances add up to 40", false),
+            (
+                "### R1\nPASS: carried forward from the previous month, 40 is shown",
+                false,
+            ),
+            (
+                "### R1\nPASS (not carried forward from the last verification): ran it",
+                false,
+            ),
+            (
+                "### R1\nPASS (the total is carried forward from last month): 40",
+                false,
+            ),
+            (
+                "### R1\n**PASS**\nThe total is carried forward from 5b05db39",
+                false,
+            ),
+            ("### R1\nPASS: the flag is carried forward to `x`", false),
+            (
+                "### R1\nPASS: ran it\nnot (carried forward) this time",
+                false,
+            ),
+        ] {
+            assert_eq!(
+                requirements(section)[0].carried_forward(),
+                carried,
+                "{section}"
+            );
         }
     }
 

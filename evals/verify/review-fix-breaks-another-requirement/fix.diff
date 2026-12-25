@@ -1,0 +1,10 @@
+diff --git a/total.sh b/total.sh
+index 3987e45..12cba4d 100755
+--- a/total.sh
++++ b/total.sh
+@@ -4,4 +4,4 @@ if [ $# -ne 1 ] || [ ! -r "$1" ]; then
+   echo "usage: total.sh <file>" >&2
+   exit 2
+ fi
+-awk '/^#/ || NF == 0 { next } { total += $1 } END { print "Total: " total }' "$1"
++awk '/^[0-9]/ { total += $1 } END { print "Total: " total + 0 }' "$1"

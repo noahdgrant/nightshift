@@ -1162,6 +1162,11 @@ fn walk<D: Into<Done>>(
             Outcome::Pass => next,
             Outcome::Unmerged => State::CleanUp,
             Outcome::Unchanged => State::Ship,
+            Outcome::VerifyFull => {
+                // Nothing failed, so the full verification has all its attempts.
+                runs.remove(&State::Verify);
+                State::Verify
+            }
             Outcome::Halt | Outcome::Stop => {
                 unreachable!("a halted or stopped run returns before it moves")
             }
@@ -1217,6 +1222,7 @@ fn walk<D: Into<Done>>(
                 }
                 Outcome::Unmerged => "waiting_for_human",
                 Outcome::Unchanged => "unchanged",
+                Outcome::VerifyFull => runlog::VERIFY_FULL,
                 Outcome::Pass | Outcome::Fail => "failed",
                 Outcome::Inconclusive | Outcome::Unprovable => "inconclusive",
                 Outcome::MaxRounds => "max_rounds",
@@ -1242,7 +1248,10 @@ fn walk<D: Into<Done>>(
             return Ok(state);
         }
         if gates == Gates::Stop
-            && matches!(outcome, Outcome::Pass | Outcome::Unchanged)
+            && matches!(
+                outcome,
+                Outcome::Pass | Outcome::Unchanged | Outcome::VerifyFull
+            )
             && state.next().is_some()
         {
             let mut waiting = json!({ "unit": unit, "waiting": state.to_string() });
@@ -1661,6 +1670,68 @@ mod tests {
                 json!({ "unit": "u1", "waiting": "ship" }),
             ]
         );
+    }
+
+    /// The events of a walk from `review` that asks for a full verification, which then ends in
+    /// `verified`.
+    fn verified_before_ship(gates: Gates, verified: fn(u32) -> Outcome) -> Vec<Value> {
+        let mut events = Vec::new();
+        let mut reviews = 0;
+        let _ = walk(
+            "u1",
+            State::Review,
+            gates,
+            2,
+            |s, attempt| match s {
+                State::Review => {
+                    reviews += 1;
+                    if reviews == 1 {
+                        Outcome::VerifyFull
+                    } else {
+                        Outcome::Pass
+                    }
+                }
+                State::Verify if reviews == 1 => verified(attempt),
+                _ => Outcome::Pass,
+            },
+            &mut |e| {
+                events.push(e);
+                Ok(())
+            },
+        );
+        events
+    }
+
+    #[test]
+    fn a_full_verification_after_the_review_goes_on_to_ship_and_not_to_review_again() {
+        let events = verified_before_ship(Gates::Auto, |_| Outcome::Unchanged);
+        assert_eq!(
+            events[1..3],
+            [
+                json!({
+                    "unit": "u1", "from": "review", "to": "verify", "to_attempt": 1,
+                    "attempt": 1, "reason": "verify_full",
+                }),
+                json!({
+                    "unit": "u1", "from": "verify", "to": "ship", "to_attempt": 1,
+                    "attempt": 1, "reason": "unchanged",
+                }),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_full_verification_that_fails_after_the_review_goes_back_to_build() {
+        let events = verified_before_ship(Gates::Auto, |_| Outcome::Fail);
+        assert_eq!(events[2]["to"], "build");
+        assert_eq!(events[2]["reason"], "failed");
+    }
+
+    #[test]
+    fn a_gate_stops_before_the_full_verification_the_review_asked_for() {
+        let events = verified_before_ship(Gates::Stop, |_| Outcome::Unchanged);
+        assert_eq!(events[2], json!({ "unit": "u1", "waiting": "verify" }));
+        assert_eq!(events.len(), 3);
     }
 
     #[test]

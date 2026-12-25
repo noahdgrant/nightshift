@@ -769,6 +769,29 @@ fn an_eval_in_a_session_ns_started_runs_contained_and_leaves_the_repositorys_sta
 }
 
 #[test]
+fn verify_a_case_with_a_review_fix_is_given_the_diff_and_the_verification_that_passed() {
+    let repo = Repo::new();
+    vcase(&repo, "fixed", "FAIL\n");
+    let case = repo.path.join("evals/verify/fixed");
+    std::fs::write(case.join("fix.diff"), "+the fix\n").unwrap();
+    let refused = verify_with(&repo, "echo 'VERDICT: FAIL'", &["--runs", "1"]).failure();
+    let err = String::from_utf8_lossy(&refused.get_output().stderr).to_string();
+    assert!(err.contains("case fixed: cannot read"), "{err}");
+    std::fs::write(case.join("passed.md"), "### R1\nPASS: ran it\n").unwrap();
+    verify_with(&repo, "echo 'VERDICT: FAIL'", &["--runs", "1"]).success();
+    let bin = repo.path.parent().unwrap().join("bin");
+    let prompt = std::fs::read_to_string(bin.join("prompt")).unwrap();
+    let (_, section) = prompt
+        .split_once("\n# A review's findings were fixed\n")
+        .unwrap();
+    let (change, passed) = section
+        .split_once("## The verification that passed")
+        .unwrap();
+    assert!(change.contains("+the fix"), "{change}");
+    assert!(passed.contains("### R1\nPASS: ran it"), "{passed}");
+}
+
+#[test]
 fn verify_a_wrong_verdict_is_not_ok_and_exits_1() {
     let repo = Repo::new();
     vcase(&repo, "good", "PASS\n");

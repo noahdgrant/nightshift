@@ -1905,7 +1905,7 @@ fn a_verification_after_a_review_rework_is_shown_the_last_judged_commit() {
     run(&repo, &tools(&repo, &fakes)).success();
     let first = judged(&read(&repo, "verify-1.md"));
     assert!(verify_prompt(&repo, 2).contains(&format!(
-        "{PREVIOUS_VERIFICATION}\n\nJudged commit: {first}\n\nchecked it\nVERDICT: PASS"
+        "## The verification that passed\n\nJudged commit: {first}\n\nchecked it\nVERDICT: PASS"
     )));
 }
 
@@ -3309,7 +3309,8 @@ fn a_return_from_ship_that_leaves_the_code_unchanged_goes_straight_back_to_ship(
     );
     let why = run_log(&repo)
         .into_iter()
-        .find_map(|e| e["why"].as_str().map(String::from))
+        .find(|e| e.get("skipped").is_some())
+        .and_then(|e| e["why"].as_str().map(String::from))
         .unwrap();
     assert!(
         why.starts_with("the code is the code the last review passed, at "),
@@ -6522,7 +6523,7 @@ GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/nul
     run(repo, &path).get_output().stdout.clone()
 }
 
-const RESOLVED: &str = "# A rebase conflict was resolved";
+const RESOLVED: &str = "\n# A rebase conflict was resolved";
 
 #[test]
 fn a_conflict_build_that_changes_only_the_conflicting_files_gets_a_short_lap_and_ships() {
@@ -6534,6 +6535,7 @@ fn a_conflict_build_that_changes_only_the_conflicting_files_gets_a_short_lap_and
     let verify = verify_prompt(&repo, 2);
     assert!(verify.contains(RESOLVED), "{verify}");
     assert!(verify.contains("+resolved"), "{verify}");
+    assert!(verify.contains("\n- `thing.txt`\n"), "{verify}");
     assert!(
         verify.contains("ns ran the repository's checks on"),
         "{verify}"
@@ -8717,7 +8719,7 @@ fn a_waiting_unit_whose_change_request_is_approved_later_merges_on_its_next_run_
 }
 
 /// The settings of a repository whose UI is `paths`, which verify shows by starting the app.
-fn ui_set(repo: &Repo, paths: &str) {
+pub fn ui_set(repo: &Repo, paths: &str) {
     manifest_set(
         repo,
         &format!(

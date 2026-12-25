@@ -15,6 +15,7 @@ mod hook;
 mod improve;
 mod init;
 pub mod log;
+mod narrowed;
 mod new;
 pub mod night;
 mod notify;
