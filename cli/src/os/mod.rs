@@ -18,19 +18,22 @@ pub trait Os {
     /// Starts `cmd` and waits for it, at most `timeout`. A piped stdin is fed `input` and closed;
     /// a piped stdout is collected. A child out of time is killed with everything it started.
     fn process_run(&self, cmd: Command, input: &[u8], timeout: Duration) -> Result<Finished> {
-        self.process_stream(cmd, input, timeout, Duration::ZERO, &mut |_| {})
+        self.process_stream(cmd, input, timeout, Duration::ZERO, &mut |_| {
+            std::ops::ControlFlow::Continue(())
+        })
     }
 
     /// Like [`Os::process_run`], and `on` is called for each line of a piped stdout when it
     /// arrives, and with the time since the start every `tick` while the child runs (`tick` zero:
-    /// never). The whole stdout is still collected in the result.
+    /// never). When `on` breaks, the child is killed at once with everything it started, and has not
+    /// exited with success. The whole stdout is still collected in the result.
     fn process_stream(
         &self,
         cmd: Command,
         input: &[u8],
         timeout: Duration,
         tick: Duration,
-        on: &mut dyn FnMut(Streamed),
+        on: &mut dyn FnMut(Streamed) -> std::ops::ControlFlow<()>,
     ) -> Result<Finished>;
 
     /// Starts `cmd` on the user's terminal and waits for it. The user works with it, so it has no

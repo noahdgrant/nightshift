@@ -12,6 +12,7 @@ use super::{
     ChangeRequestVerb, ChangeState, Checks, Comment, Forge, HeadAndLabels, Label, Merge, Rerun,
     Unit,
 };
+use crate::containment::Guarded;
 use crate::{config, retry};
 
 /// What `gh`, or the forge through it, says when it will not merge a change request because it
@@ -169,6 +170,32 @@ impl GitHub {
 }
 
 impl Forge for GitHub {
+    fn guarded_get(&self) -> Guarded {
+        Guarded {
+            commands: &[
+                "gh auth",
+                "gh issue edit",
+                "gh pr edit",
+                "gh pr merge",
+                "gh pr review",
+                "gh release create",
+                "gh release delete",
+                "gh release edit",
+                "gh release upload",
+                "gh repo archive",
+                "gh repo delete",
+                "gh repo edit",
+                "gh repo rename",
+                "gh secret",
+                "gh variable delete",
+                "gh variable set",
+                "gh workflow run",
+            ],
+            files: &["~/.config/gh/"],
+            kept: &[],
+        }
+    }
+
     fn login_get(&self, repo: &Path) -> Result<String> {
         let json = self.gh(repo, &["api", "user"])?;
         let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;

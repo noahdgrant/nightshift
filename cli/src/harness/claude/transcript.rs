@@ -25,6 +25,13 @@ pub fn result_errored(raw: &str) -> bool {
         .is_some_and(|event| event["is_error"] == true)
 }
 
+/// The permission mode the session started in, when `line` is the event that says it.
+pub fn mode_find(line: &[u8]) -> Option<String> {
+    let event: Value = serde_json::from_slice(line).ok()?;
+    (event["type"] == "system" && event["subtype"] == "init")
+        .then(|| event["permissionMode"].as_str().map(String::from))?
+}
+
 /// The id of the session the stream belongs to. `None` when no event names one.
 pub fn session_find(raw: &str) -> Option<String> {
     raw.lines()

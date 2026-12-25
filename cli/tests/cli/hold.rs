@@ -1,5 +1,5 @@
 use crate::common::Repo;
-use crate::plan::{forge, gh_log, ns};
+use crate::plan::{forge, gh_log, ns, ns_command};
 
 use serde_json::{json, Value};
 
@@ -112,4 +112,23 @@ fn hold_and_release_need_a_unit() {
     for verb in ["hold", "release"] {
         ns(&repo, &["unit", verb]).code(2);
     }
+}
+
+#[test]
+fn a_session_ns_started_cannot_approve_hold_or_run_a_unit_and_can_still_read_the_run_log() {
+    let repo = Repo::new();
+    forge(&repo, "Spec.", &["status:ready-for-agent"]);
+    let in_session = |args: &[&str]| ns_command(&repo, args).env("NS_SESSION", "1").assert();
+    for args in [
+        &["unit", "approve", "--all", "--until", "06:00"][..],
+        &["unit", "hold", "4"],
+        &["unit", "run", "4", "--merge"],
+        &["unit", "new", "fix: a thing", "unit.md"],
+    ] {
+        let err = stderr(&in_session(args).failure());
+        assert!(err.contains("not for a session that ns started"), "{err}");
+    }
+    assert!(!repo.path.join(".git/ns/approvals.json").exists());
+    assert!(!gh_log(&repo).contains("issue edit"));
+    in_session(&["event", "list"]).success();
 }

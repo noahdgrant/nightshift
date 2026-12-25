@@ -21,6 +21,9 @@ pub trait Vcs {
     /// another workspace of it.
     fn root_find(&self, from: &Path) -> Result<PathBuf>;
 
+    /// What of the version control a session that writes unattended is kept from.
+    fn guarded_get(&self) -> crate::containment::Guarded;
+
     /// The top of the checkout `from` is in, which is a workspace's own directory inside one.
     fn workspace_find(&self, from: &Path) -> Result<PathBuf>;
 

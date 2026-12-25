@@ -6,7 +6,8 @@ use std::process::Command as Process;
 
 use anyhow::{bail, Result};
 
-use crate::{manifest, os, vcs, versions};
+use crate::containment::Place;
+use crate::{containment, manifest, os, vcs, versions};
 
 /// The commands that set the pin, install a version or check the setup. They run under whichever
 /// `ns` was started. `--version` is not one of them: inside a pinned repository it names the
@@ -21,6 +22,9 @@ const UNPINNED: [&[&str]; 5] = [
 
 /// The first version whose commands are `ns <noun> <verb>`.
 const NOUN_VERB: &str = "0.12.0";
+
+/// The first version whose sessions are contained.
+const CONTAINED: &str = "0.19.0";
 
 /// Every command of the versions before [`NOUN_VERB`], as the words that name it. A command that
 /// starts with one of these is handed to such a version as it was before.
@@ -80,6 +84,16 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let own = env!("CARGO_PKG_VERSION");
     if pinned == own {
         return Ok(());
+    }
+    // A session can write the pin, and the evals an older version starts have no containment.
+    if containment::place_find() == Place::Session
+        && words.starts_with(&["eval", "run"])
+        && version_before(&pinned, CONTAINED)
+    {
+        bail!(
+            "this repository is pinned to ns {pinned}, whose sessions are not contained as they \
+             are from {CONTAINED} on, so a session cannot start its evals. Run them yourself."
+        );
     }
     let binary = versions::binary(&versions::home()?, &pinned)?;
     if !binary.is_file() {

@@ -98,6 +98,9 @@ pub trait Harness {
     /// The version the harness reports. An error when it cannot be started.
     fn version_get(&self) -> Result<String>;
 
+    /// What holds a headless session that writes, in a sentence for a person.
+    fn containment_get(&self) -> String;
+
     /// Where, relative to a repository's top, this harness looks for skills.
     fn skills_dir(&self) -> &'static str;
 
@@ -689,6 +692,9 @@ mod tests {
     }
 
     impl Harness for Scripted {
+        fn containment_get(&self) -> String {
+            unreachable!()
+        }
         fn version_get(&self) -> Result<String> {
             unreachable!()
         }

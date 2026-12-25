@@ -416,19 +416,18 @@ fn repository_copy(vcs: &dyn Vcs, root: &Path, skill: Skill) -> Result<tempfile:
     let tmp = tempfile::tempdir().context("cannot create a temporary directory")?;
     let evals = root.join(EVALS);
     let hidden = std::fs::canonicalize(&evals).unwrap_or(evals);
+    let inside = std::fs::canonicalize(root)?;
     let skill_file = Path::new(skill.name()).join("SKILL.md");
     let rules = root.join(skill::unit_rules_path(skill.name()));
     let rules = std::fs::canonicalize(&rules).unwrap_or(rules);
     for file in vcs.workspace_files_list(root)? {
-        // A tracked file may be deleted, and a link may lead to a directory or to a case.
+        // A tracked file may be deleted, and a link may lead to a directory, to a case or out of
+        // the repository.
         let Ok(from) = std::fs::canonicalize(root.join(&file)) else {
             continue;
         };
-        if !from.is_file()
-            || from.starts_with(&hidden)
-            || from.ends_with(&skill_file)
-            || from == rules
-        {
+        let given = from.starts_with(&inside) && !from.starts_with(&hidden);
+        if !from.is_file() || !given || from.ends_with(&skill_file) || from == rules {
             continue;
         }
         let to = tmp.path().join(&file);
@@ -689,6 +688,9 @@ fn verify_case_load(dir: &Path, name: &str) -> Result<VerifyCase> {
     if !repo.is_dir() {
         bail!("case {name}: cannot read {}", repo.display());
     }
+    if !std::fs::canonicalize(&repo)?.starts_with(std::fs::canonicalize(dir)?) {
+        bail!("case {name}: {} leads out of the cases", repo.display());
+    }
     Ok(VerifyCase {
         name: name.to_string(),
         title: title.trim().to_string(),
@@ -699,14 +701,19 @@ fn verify_case_load(dir: &Path, name: &str) -> Result<VerifyCase> {
     })
 }
 
-fn tree_copy(from: &Path, to: &Path) -> Result<()> {
+/// Copies the directory `from`, which is `top` or in it. A link that leads out of `top` is an error:
+/// the session would be given a file that is not the case's.
+fn tree_copy(top: &Path, from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
         let target = to.join(entry.file_name());
         if entry.file_type()?.is_dir() {
-            tree_copy(&entry.path(), &target)?;
+            tree_copy(top, &entry.path(), &target)?;
         } else {
+            if !std::fs::canonicalize(entry.path())?.starts_with(top) {
+                bail!("{} leads out of it", entry.path().display());
+            }
             file_copy(&entry.path(), &target)?;
         }
     }
@@ -717,7 +724,9 @@ fn tree_copy(from: &Path, to: &Path) -> Result<()> {
 /// commit. The directory is deleted when the returned value is dropped.
 fn verify_workspace(case: &VerifyCase) -> Result<tempfile::TempDir> {
     let tmp = tempfile::tempdir().context("cannot create a temporary directory")?;
-    tree_copy(&case.repo, tmp.path())
+    std::fs::canonicalize(&case.repo)
+        .map_err(anyhow::Error::from)
+        .and_then(|top| tree_copy(&top, &top, tmp.path()))
         .with_context(|| format!("case {}: cannot copy {}", case.name, case.repo.display()))?;
     vcs::get()
         .workspace_init(tmp.path())

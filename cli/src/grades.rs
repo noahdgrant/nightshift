@@ -1295,6 +1295,9 @@ mod tests {
     struct Fake;
 
     impl Harness for Fake {
+        fn containment_get(&self) -> String {
+            unreachable!()
+        }
         fn version_get(&self) -> anyhow::Result<String> {
             unreachable!()
         }

@@ -279,6 +279,7 @@ fn a_complete_setup_passes_every_check() {
             "review",
             "tools",
             "settings",
+            "containment",
             "forge",
             "labels",
             "protection",
@@ -292,6 +293,9 @@ fn a_complete_setup_passes_every_check() {
     );
     assert_eq!(check(&report, "runner")["detail"], "not installed");
     assert_eq!(check(&report, "notify")["detail"], "not set");
+    let containment = check(&report, "containment")["detail"].as_str().unwrap();
+    assert!(containment.contains("auto mode"), "{containment}");
+    assert!(containment.contains("No sandbox"), "{containment}");
     assert_eq!(
         check(&report, "tools")["detail"],
         "`check.tools` in nightshift.toml is not set, so no tool is checked"

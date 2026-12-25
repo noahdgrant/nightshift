@@ -7,6 +7,7 @@ use anyhow::{bail, Context, Result};
 use super::{
     Before, CommitChange, Conflict, FileKind, OnConflict, Rebase, Rework, Unfinished, Vcs,
 };
+use crate::containment::Guarded;
 use crate::{lock, retry};
 
 /// What git says when a call to the remote failed for a reason that can pass.
@@ -60,6 +61,16 @@ impl Git {
 }
 
 impl Vcs for Git {
+    /// Every push, not only a forced one: `ns` pushes a unit's branch itself.
+    fn guarded_get(&self) -> Guarded {
+        Guarded {
+            commands: &["git push"],
+            files: &["~/.git-credentials", "~/.config/git/credentials"],
+            // Where `state_dir_find` puts the approvals, the run log and the locks.
+            kept: &["/**/.git/ns/"],
+        }
+    }
+
     fn root_find(&self, from: &Path) -> Result<PathBuf> {
         let list = run(from, &["worktree", "list", "--porcelain"])?;
         let first = list

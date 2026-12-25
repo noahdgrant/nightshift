@@ -8,6 +8,7 @@ mod brief;
 mod checks;
 mod commands;
 mod config;
+mod containment;
 mod conventions;
 mod define;
 mod dispatch;
@@ -124,7 +125,11 @@ struct Cli {
 
 fn main() {
     let args: Vec<_> = std::env::args_os().collect();
-    if let Err(e) = dispatch::run(&args).and_then(|()| commands::run(Cli::parse().command)) {
+    let allowed = containment::command_check(&args, containment::place_find());
+    if let Err(e) = allowed
+        .and_then(|()| dispatch::run(&args))
+        .and_then(|()| commands::run(Cli::parse().command))
+    {
         eprintln!("ns: {e:#}");
         std::process::exit(1);
     }

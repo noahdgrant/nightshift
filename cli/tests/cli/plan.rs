@@ -36,16 +36,20 @@ pub fn gh_log(repo: &Repo) -> String {
 
 /// Runs `ns` with `args`, with the fakes in `bin` first on the path.
 pub fn ns(repo: &Repo, args: &[&str]) -> assert_cmd::assert::Assert {
+    ns_command(repo, args).assert()
+}
+
+/// The command [`ns`] runs.
+pub fn ns_command(repo: &Repo, args: &[&str]) -> Command {
     let bin = repo.path.parent().unwrap().join("bin");
-    Command::cargo_bin("ns")
-        .unwrap()
-        .args(args)
+    let mut cmd = Command::cargo_bin("ns").unwrap();
+    cmd.args(args)
         .env(
             "PATH",
             format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
         )
-        .current_dir(&repo.path)
-        .assert()
+        .current_dir(&repo.path);
+    cmd
 }
 
 /// A fake `claude` that answers every headless session with `reply`.

@@ -144,6 +144,10 @@ Running a past unit again on each of some models, to compare how many pass again
 **Hook**:
 A command a harness runs on an event of a session, such as a session start or a tool call. `ns` owns the hooks whose command starts with `ns hook` or is the sync hook.
 
+**Containment**:
+What keeps an unattended session that writes from doing harm: the harness's own review of its actions, and the commands and files it is refused. `ns doctor` says what is in force.
+_Avoid_: Permissions, jail
+
 **Whiteboard defence**:
 Explaining a change as a whole, and standing behind its decisions, when asked. The `## Defend this` section of the build summary is its written start.
 _Avoid_: Walkthrough
