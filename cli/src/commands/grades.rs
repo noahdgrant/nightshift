@@ -13,13 +13,14 @@ pub struct Args {
     /// How many ISO weeks back to show, the current one included.
     #[arg(long, default_value_t = 8)]
     weeks: u32,
-    /// Print one JSON line for each rubric and period, model, wait, cycle and unmerged-token line instead of the tables.
+    /// Print one JSON line for each rubric and period, model, review-round, wait, cycle and unmerged-token line instead of the tables.
     #[arg(long)]
     json: bool,
 }
 
 /// Prints each rubric's pass rate and number of grades per ISO week, per `ns` version and per
-/// model of the unit's last `build` session, from `grades.jsonl`. Changes nothing and starts no session.
+/// model of the unit's last `build` session, from `grades.jsonl`, then the tables per ISO week that
+/// the run log fills. Changes nothing and starts no session.
 pub fn run(args: Args) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&std::env::current_dir()?)?;
@@ -42,22 +43,20 @@ pub fn run(args: Args) -> Result<()> {
         grades::kept_tokens(&*harness, &texts)
     };
     let report = grades::report(&entries, now, args.weeks)
+        .with_reviews(&runs, now, args.weeks)
         .with_waits(&runs, now, args.weeks)
         .with_cycles(&runs, &entries, &kept, now, args.weeks, level);
-    if report.is_empty() {
-        if !args.json {
-            if entries.is_empty() {
-                println!("There are no grades yet.");
-            } else {
-                println!("There are no grades in the last {} weeks.", args.weeks);
-            }
-        }
-    } else if args.json {
+    if args.json {
         for line in report.json_lines() {
             println!("{line}");
         }
-    } else {
-        print!("{}", report.render());
+        return Ok(());
     }
+    if entries.is_empty() {
+        println!("There are no grades yet.");
+    } else if report.has_no_grades() {
+        println!("There are no grades in the last {} weeks.", args.weeks);
+    }
+    print!("{}", report.render());
     Ok(())
 }

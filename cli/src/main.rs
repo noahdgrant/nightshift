@@ -26,6 +26,7 @@ mod os;
 mod places;
 mod plan;
 mod retry;
+mod review_rounds;
 mod rubric;
 mod runlog;
 mod settings;

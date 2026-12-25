@@ -6,6 +6,7 @@ use chrono::{DateTime, Datelike, Duration, NaiveDate};
 use serde_json::{json, Value};
 
 use crate::harness::{Harness, Tokens, Usage};
+use crate::review_rounds;
 use crate::rubric::Grade;
 use crate::transcripts::Session;
 
@@ -238,6 +239,7 @@ pub struct Report {
     pub waits: Vec<WaitRow>,
     pub cycles: Vec<CycleRow>,
     pub unmerged: Vec<UnmergedRow>,
+    pub reviews: Vec<review_rounds::Row>,
     /// The level, in percent, above which a week's retrospective share is marked.
     pub retro_level: f64,
     pub versions: Vec<Cell>,
@@ -318,6 +320,7 @@ pub fn report(entries: &[Entry], now: i64, weeks: u32) -> Report {
         waits: Vec::new(),
         cycles: Vec::new(),
         unmerged: Vec::new(),
+        reviews: Vec::new(),
         retro_level: 0.0,
         versions: cells(&version_keys, count(&|k| Some(k.entry.version.clone()))),
         models: cells(
@@ -334,7 +337,7 @@ pub fn report(entries: &[Entry], now: i64, weeks: u32) -> Report {
 
 /// The value at fraction `q` of the sorted `values`, between its neighbours when it falls
 /// between two.
-fn quantile(values: &[f64], q: f64) -> f64 {
+pub fn quantile(values: &[f64], q: f64) -> f64 {
     let at = q * (values.len() - 1) as f64;
     let (low, high) = (at.floor() as usize, at.ceil() as usize);
     values[low] + (values[high] - values[low]) * (at - low as f64)
@@ -583,19 +586,33 @@ impl Report {
         self
     }
 
-    pub fn is_empty(&self) -> bool {
+    /// Adds the `Review rounds` table, from the run log's `events`, for the same weeks.
+    pub fn with_reviews(mut self, events: &[Value], now: i64, weeks: u32) -> Report {
+        self.reviews = review_rounds::rows(events, now, weeks);
+        self
+    }
+
+    /// Whether no grade was made in the weeks. The run log may still fill the other tables.
+    pub fn has_no_grades(&self) -> bool {
         self.weeks.is_empty()
     }
 
     /// Two tables, the weeks and then the versions, and a third by `build` model when any unit
     /// names one. Each period or model is a row and each rubric a column holding the pass rate
-    /// and, in brackets, the number of grades; `-` where there are none.
+    /// and, in brackets, the number of grades; `-` where there are none. Then the tables from the
+    /// run log. A table with nothing to show is left out.
     pub fn render(&self) -> String {
-        let mut out = format!(
-            "{}\n{}",
-            table("week", &self.week_keys, &self.rubrics, &self.weeks),
-            table("version", &self.version_keys, &self.rubrics, &self.versions)
-        );
+        let mut out = String::new();
+        if !self.has_no_grades() {
+            out.push_str(&table("week", &self.week_keys, &self.rubrics, &self.weeks));
+            out.push('\n');
+            out.push_str(&table(
+                "version",
+                &self.version_keys,
+                &self.rubrics,
+                &self.versions,
+            ));
+        }
         if !self.models.is_empty() {
             out.push('\n');
             out.push_str(&table(
@@ -610,6 +627,10 @@ impl Report {
                     self.unmodelled
                 ));
             }
+        }
+        if !self.reviews.is_empty() {
+            out.push_str("\nReview rounds\n");
+            out.push_str(&review_rounds::table(&self.reviews));
         }
         if !self.waits.is_empty() {
             out.push_str("\nHuman wait\n");
@@ -739,6 +760,7 @@ impl Report {
             .chain(versions)
             .chain(models)
             .chain(left_out)
+            .chain(self.reviews.iter().map(|r| r.to_json().to_string()))
             .chain(waits)
             .chain(cycles)
             .chain(unmerged)
@@ -772,7 +794,7 @@ fn table(title: &str, keys: &[String], rubrics: &[String], cells: &[Cell]) -> St
 }
 
 /// `rows` as plain text with each column as wide as its widest cell.
-fn grid(rows: Vec<Vec<String>>) -> String {
+pub fn grid(rows: Vec<Vec<String>>) -> String {
     let widths: Vec<usize> = (0..rows[0].len())
         .map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0))
         .collect();
