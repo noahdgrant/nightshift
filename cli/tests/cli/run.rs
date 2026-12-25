@@ -5205,6 +5205,42 @@ fn an_inconclusive_line_followed_by_more_text_is_a_broken_check_not_an_inconclus
 }
 
 #[test]
+fn a_push_a_hook_stops_prints_and_records_what_the_hook_printed() {
+    let repo = Repo::new();
+    let path = tools(&repo, &Fakes::passing());
+    // It stops the first push of the unit's branch only, so the second attempt of `ship` goes through.
+    let hooks = repo.path.join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    script(
+        &hooks,
+        "pre-push",
+        "grep -q refs/heads/ns/5 || exit 0\n[ -e \"$0.ran\" ] && exit 0\ntouch \"$0.ran\"\n\
+         echo 'test users::delete ... FAILED: connection timed out'\nexit 1",
+    );
+    let ran = run(&repo, &path).success();
+    let printed = String::from_utf8_lossy(&ran.get_output().stderr).to_string();
+    let why = "\nIt printed:\ntest users::delete ... FAILED: connection timed out";
+    assert!(
+        printed.contains("ns: ship went wrong: git push "),
+        "{printed}"
+    );
+    assert!(printed.contains(why), "{printed}");
+    assert!(!printed.contains("trying again"), "{printed}");
+    let wrong: Vec<_> = run_log(&repo)
+        .into_iter()
+        .filter(|e| e["reason"] == "went_wrong")
+        .collect();
+    assert_eq!(wrong.len(), 1, "{wrong:?}");
+    assert_eq!(
+        (&wrong[0]["from"], &wrong[0]["to"]),
+        (&"ship".into(), &"ship".into())
+    );
+    let error = wrong[0]["error"].as_str().unwrap();
+    assert!(error.starts_with("git push "), "{error}");
+    assert!(error.ends_with(why), "{error}");
+}
+
+#[test]
 fn a_fail_requirement_makes_the_verdict_fail_whatever_else_is_inconclusive() {
     let repo = Repo::new();
     let fakes = Fakes {

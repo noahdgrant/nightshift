@@ -35,6 +35,10 @@ const UNSTAGED: &str = "ns: work not staged, held for a rebase";
 /// The most time a fetch of one commit gets: a remote may take the call and then say nothing.
 const COMMIT_FETCH_LIMIT: Duration = Duration::from_secs(5 * 60);
 
+/// The most bytes shown of each stream of a push that failed. A hook can run a whole test suite, and
+/// the end is where that names what failed.
+const PUSH_SHOWN_LIMIT: usize = 4000;
+
 pub struct Git {
     /// How long to wait before the second attempt of a call to the remote.
     retry_delay: Duration,
@@ -58,6 +62,36 @@ impl Git {
             || run(dir, args),
             |r| retry::error_says(r, &TRANSIENT),
         )
+    }
+
+    /// Runs `git args`, a push, in `dir`, trying again like [`Git::remote_run`]. A failure says the
+    /// end of its stdout too, for that is where a hook that stops a push prints why.
+    fn push_run(&self, dir: &Path, args: &[&str]) -> Result<()> {
+        let failure = |out: &Output| {
+            format!(
+                "git {} failed: {}",
+                args.join(" "),
+                end_keep(&String::from_utf8_lossy(&out.stderr), PUSH_SHOWN_LIMIT)
+            )
+        };
+        let out = retry::retry(
+            self.retry_delay,
+            || output(dir, args, None),
+            // Not by stdout: a test a hook ran can name a dropped connection, and git does not say
+            // there that it could not reach the remote.
+            |r| {
+                let out = r.as_ref().ok().filter(|o| !o.status.success())?;
+                retry::says(&String::from_utf8_lossy(&out.stderr), &TRANSIENT).then(|| failure(out))
+            },
+        )?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let printed = end_keep(&String::from_utf8_lossy(&out.stdout), PUSH_SHOWN_LIMIT);
+        if printed.is_empty() {
+            bail!("{}", failure(&out));
+        }
+        bail!("{}\nIt printed:\n{printed}", failure(&out))
     }
 
     /// Fetches `commit` from the remote when the repository at `path` does not have it. Not what its
@@ -467,7 +501,7 @@ impl Vcs for Git {
         let _ = std::fs::remove_file(&index);
         let commit = commit?;
         // The branch holds only what `ns` last published there, so it is replaced, not merged.
-        self.remote_run(
+        self.push_run(
             path,
             &[
                 "push",
@@ -505,7 +539,7 @@ impl Vcs for Git {
     fn branch_push(&self, path: &Path, commit: &str, branch: &str) -> Result<()> {
         // The branch may have been rewritten since it was last pushed: `build` squashes, and
         // `--fresh` starts over. The lease keeps a push from overwriting work it has not seen.
-        self.remote_run(
+        self.push_run(
             path,
             &[
                 "push",
@@ -1247,13 +1281,7 @@ fn run_with(dir: &Path, args: &[&str], index: &Path) -> Result<String> {
 }
 
 fn run_with_env(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String> {
-    let mut cmd = command(dir, args);
-    // Nobody is there to edit the message of a commit, as a rebase that goes on asks for.
-    cmd.env("GIT_EDITOR", "true");
-    if let Some(index) = index {
-        cmd.env("GIT_INDEX_FILE", index);
-    }
-    let out = cmd.output().context("cannot run git")?;
+    let out = output(dir, args, index)?;
     if !out.status.success() {
         bail!(
             "git {} failed: {}",
@@ -1262,6 +1290,30 @@ fn run_with_env(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<Strin
         );
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// How `git args` in `dir` ended and what it said, with git's index file set to `index` if given.
+fn output(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<Output> {
+    let mut cmd = command(dir, args);
+    // Nobody is there to edit the message of a commit, as a rebase that goes on asks for.
+    cmd.env("GIT_EDITOR", "true");
+    if let Some(index) = index {
+        cmd.env("GIT_INDEX_FILE", index);
+    }
+    cmd.output().context("cannot run git")
+}
+
+/// `text` without the space around it, and only its last `limit` bytes, with the cut marked.
+fn end_keep(text: &str, limit: usize) -> String {
+    let text = text.trim();
+    let start = text.ceil_char_boundary(text.len().saturating_sub(limit));
+    if start == 0 {
+        return text.to_string();
+    }
+    format!(
+        "[... {start} bytes cut from the start ...]\n{}",
+        &text[start..]
+    )
 }
 
 /// Like [`run`], and killed with what it started once `limit` has passed.
@@ -2401,6 +2453,85 @@ mod tests {
         assert_eq!(run(&remote, &["rev-parse", "ns/1"]).unwrap(), commit);
         let upstream = run(&ws, &["rev-parse", "--abbrev-ref", "@{upstream}"]).unwrap();
         assert_eq!(upstream, "origin/ns/1");
+    }
+
+    /// Has every push from `root` and its workspaces run `script`, which starts by noting in the
+    /// file `runs` that it ran.
+    fn pre_push_set(root: &Path, script: &str) {
+        let hook = root.join(".git/hooks/pre-push");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        let runs = root.with_file_name("runs");
+        let text = format!("#!/bin/sh\necho ran >> '{}'\n{script}\n", runs.display());
+        crate::testutil::program_write(&hook, text);
+    }
+
+    #[test]
+    fn a_push_a_hook_stops_says_the_end_of_what_the_hook_printed_and_is_not_repeated() {
+        let (_tmp, root, ws) = repo_with_workspace();
+        // Over the limit, in characters of three bytes, with the words of a dropped connection last.
+        pre_push_set(
+            &root,
+            "echo first; i=0; while [ $i -lt 2000 ]; do printf '\u{20ac}'; i=$((i+1)); done; echo\n\
+             echo 'test a::b ... FAILED: connection timed out'; echo 'on stderr' >&2; exit 1",
+        );
+        let vcs = Git {
+            retry_delay: Duration::ZERO,
+            ..Git::new()
+        };
+        let said = format!("{:#}", vcs.branch_push(&ws, "HEAD", "ns/1").unwrap_err());
+        let (stderr, stdout) = said.split_once("\nIt printed:\n").expect(&said);
+        assert!(
+            stderr.starts_with("git push --force-with-lease origin HEAD:refs/heads/ns/1 failed: ")
+        );
+        assert!(stderr.contains("on stderr"), "{said}");
+        assert!(stderr.contains("failed to push some refs"), "{said}");
+        let (cut, kept) = stdout.split_once('\n').unwrap();
+        assert_eq!(cut, "[... 2049 bytes cut from the start ...]");
+        assert!(kept.starts_with('\u{20ac}'), "{said}");
+        assert!(
+            kept.ends_with("\u{20ac}\ntest a::b ... FAILED: connection timed out"),
+            "{said}"
+        );
+        assert!(kept.len() <= 4000);
+        let runs = std::fs::read_to_string(root.with_file_name("runs")).unwrap();
+        assert_eq!(runs, "ran\n");
+    }
+
+    #[test]
+    fn a_push_that_loses_the_remote_is_tried_again() {
+        let (_tmp, root, ws) = repo_with_workspace();
+        let tried = root.with_file_name("tried");
+        // Stands in for a remote that drops the first call and takes the second.
+        let transport = format!(
+            "sh -c 'if [ -e {0} ]; then exec git-receive-pack \"$@\"; fi; touch {0}; \
+             echo Connection reset by peer >&2; exit 1' -",
+            tried.display()
+        );
+        git(&root, &["config", "remote.origin.receivepack", &transport]);
+        let vcs = Git {
+            retry_delay: Duration::ZERO,
+            ..Git::new()
+        };
+        vcs.branch_push(&ws, "HEAD", "ns/1").unwrap();
+        let remote = root.with_file_name("origin.git");
+        assert_eq!(
+            run(&remote, &["rev-parse", "ns/1"]).unwrap(),
+            run(&ws, &["rev-parse", "HEAD"]).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_text_is_cut_only_past_its_limit_and_on_a_whole_character() {
+        assert_eq!(end_keep(" abcd\n", 4), "abcd");
+        assert_eq!(end_keep("", 4), "");
+        assert_eq!(
+            end_keep("abcdef", 4),
+            "[... 2 bytes cut from the start ...]\ncdef"
+        );
+        assert_eq!(
+            end_keep("\u{e9}\u{e9}\u{e9}", 3),
+            "[... 4 bytes cut from the start ...]\n\u{e9}"
+        );
     }
 
     #[test]

@@ -148,6 +148,8 @@ pub struct Facts {
     /// The files the unit's commit could not be rebased onto the base branch in, by `ship` or
     /// before a state.
     pub conflicts: Option<Vec<crate::vcs::Conflict>>,
+    /// What a state that went wrong failed with, as it was printed.
+    pub error: Option<String>,
 }
 
 /// How one review session ended.
@@ -180,6 +182,7 @@ impl Facts {
             outstanding: None,
             change_request: None,
             conflicts: None,
+            error: None,
         }
     }
 
@@ -200,6 +203,9 @@ impl Facts {
         }
         if let Some(url) = &self.change_request {
             event["change_request"] = url.as_str().into();
+        }
+        if let Some(error) = &self.error {
+            event["error"] = error.as_str().into();
         }
         if let Some(conflicts) = &self.conflicts {
             event["conflicts"] = conflicts

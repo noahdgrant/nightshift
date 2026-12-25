@@ -97,6 +97,7 @@ Printed when a unit moves from one state to another, and also written to the run
 | `outstanding` | `array` | The ids, such as `R2`, of the requirements the verification left to be checked once the change has merged. Only on a move out of `verify` that left any, and on the `waiting` event after it. |
 | `change_request` | `string` | The address of the change request `ship` left for a person to merge. Only on the move out of `ship` with the reason `waiting_for_human`. |
 | `conflicts` | `array` | One `{"file":..,"commit":..}` for each file the rebase onto the base branch conflicted in: its path, and the newest commit on the base branch since the unit's branch left it that changed it. `commit` is left out when no commit there changed the file by that name, as when the unit's own commit renamed it. Only on a move with the reason `conflict`, and on the move back to `build` that a refresh's conflict causes. |
+| `error` | `string` | What `from` failed with, the text `ns` printed on stderr. For a push that failed it holds the last 4000 bytes of each of its stdout and stderr, so what a hook that stopped it printed: text to read, that nobody vetted. Only on a move with the reason `went_wrong`, and left out when a build session that left several commits could not be resumed. |
 | `evidence` | `string` | The text of `evidence.md`, why the refresh failed. Only on the move from `clean_up` back to `build` that a failed refresh causes. |
 
 ### `ns unit run: waiting`
