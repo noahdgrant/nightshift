@@ -365,6 +365,7 @@ impl Forge for GitHub {
         Guarded {
             commands: &[
                 "gh auth",
+                "gh issue comment",
                 "gh issue edit",
                 "gh pr edit",
                 "gh pr merge",
@@ -682,14 +683,6 @@ impl Forge for GitHub {
         Ok(())
     }
 
-    fn unit_body_set(&self, repo: &Path, number: u64, body: &str) -> Result<()> {
-        self.gh(
-            repo,
-            &["issue", "edit", &number.to_string(), "--body", body],
-        )?;
-        Ok(())
-    }
-
     fn unit_comments_list(&self, repo: &Path, number: u64) -> Result<Vec<Comment>> {
         let json = self.gh(
             repo,
@@ -708,13 +701,16 @@ impl Forge for GitHub {
             .iter()
             .flat_map(|page| page.as_array().into_iter().flatten())
             .map(|c| {
+                let time = |field: &str| {
+                    let time = chrono::DateTime::parse_from_rfc3339(c[field].as_str()?).ok()?;
+                    Some(time.timestamp())
+                };
+                let at = time("created_at").context("comment has no time")?;
                 Ok(Comment {
+                    id: c["id"].as_u64().context("comment has no id")?,
                     author: text(&c["user"]["login"]),
-                    at: c["created_at"]
-                        .as_str()
-                        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-                        .context("comment has no time")?
-                        .timestamp(),
+                    at,
+                    changed_at: time("updated_at").unwrap_or(at),
                     body: text(&c["body"]),
                     from_team: team(&c["author_association"]),
                 })
@@ -726,6 +722,22 @@ impl Forge for GitHub {
         self.gh(
             repo,
             &["issue", "comment", &number.to_string(), "--body", body],
+        )?;
+        Ok(())
+    }
+
+    fn unit_comment_set(&self, repo: &Path, id: u64, body: &str) -> Result<()> {
+        self.gh(
+            repo,
+            &[
+                "api",
+                "--method",
+                "PATCH",
+                &format!("repos/{{owner}}/{{repo}}/issues/comments/{id}"),
+                // `--field` would read a file for a body that starts with `@`.
+                "--raw-field",
+                &format!("body={body}"),
+            ],
         )?;
         Ok(())
     }
@@ -2092,22 +2104,26 @@ esac
         let tmp = tempfile::tempdir().unwrap();
         let gh = fake(
             tmp.path(),
-            r#"[[{"user":{"login":"ann"},"created_at":"2026-11-05T10:00:00Z","body":"Both runs passed.","author_association":"OWNER"}],
-                [{"user":{"login":"zed"},"created_at":"2026-11-06T09:30:00Z","body":"me too","author_association":"NONE"}]]"#,
+            r#"[[{"id":31,"user":{"login":"ann"},"created_at":"2026-11-05T10:00:00Z","updated_at":"2026-11-06T09:30:00Z","body":"Both runs passed.","author_association":"OWNER"}],
+                [{"id":32,"user":{"login":"zed"},"created_at":"2026-11-06T09:30:00Z","body":"me too","author_association":"NONE"}]]"#,
         );
         let comments = gh.unit_comments_list(tmp.path(), 7).unwrap();
         assert_eq!(
             comments,
             [
                 Comment {
+                    id: 31,
                     author: "ann".into(),
                     at: 1_793_872_800,
+                    changed_at: 1_793_957_400,
                     body: "Both runs passed.".into(),
                     from_team: true,
                 },
                 Comment {
+                    id: 32,
                     author: "zed".into(),
                     at: 1_793_957_400,
+                    changed_at: 1_793_957_400,
                     body: "me too".into(),
                     from_team: false,
                 },
@@ -2120,7 +2136,7 @@ esac
         let tmp = tempfile::tempdir().unwrap();
         let gh = fake(
             tmp.path(),
-            r#"[[{"user":{"login":"ann"},"body":"b","author_association":"OWNER"}]]"#,
+            r#"[[{"id":31,"user":{"login":"ann"},"body":"b","author_association":"OWNER"}]]"#,
         );
         let err = gh.unit_comments_list(tmp.path(), 7).unwrap_err();
         assert!(
@@ -2591,7 +2607,7 @@ esac
     }
 
     #[test]
-    fn a_unit_body_is_replaced_whole() {
+    fn a_comment_is_replaced_whole_where_it_stands() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("gh");
         let said = tmp.path().join("said");
@@ -2603,11 +2619,11 @@ esac
             ),
         );
         GitHub::with_program(path)
-            .unit_body_set(tmp.path(), 7, "line one\nline two")
+            .unit_comment_set(tmp.path(), 31, "@line one\nline two")
             .unwrap();
         assert_eq!(
             std::fs::read_to_string(said).unwrap(),
-            "[issue][edit][7][--body][line one\nline two]"
+            "[api][--method][PATCH][repos/{owner}/{repo}/issues/comments/31][--raw-field][body=@line one\nline two]"
         );
     }
 }

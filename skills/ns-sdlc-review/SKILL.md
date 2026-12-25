@@ -9,7 +9,7 @@ metadata:
 
 # Review
 
-**Stage**: review, after verify. **Reads**: the change, the request, the coding standards and the review page. **Leaves**: the findings, as your report. **Next**: the merge, or back to `ns-sdlc-build` for what must be fixed.
+**Stage**: review, after verify. **Reads**: the change, the request with its spec and plan, the coding standards and the review page. **Leaves**: the findings, as your report. **Next**: the merge, or back to `ns-sdlc-build` for what must be fixed.
 
 Find what must be fixed before this change merges. You read and change nothing.
 
@@ -18,7 +18,7 @@ Find what must be fixed before this change merges. You read and change nothing.
 Skip each of these that you are given:
 
 - **The change**: the branch, commits or change request the user names. With none named, everything since the branch left the default branch, uncommitted and untracked files included. `<base>` below is the commit the change started from.
-- **The request**: the issue or spec the user names, or what was asked for in the conversation. With neither, take it from the commit messages, and say so in your report.
+- **The request**: the issue or spec the user names, or what was asked for in the conversation. An issue's intent is its description, and its spec and its plan are one comment each: the newest by someone on the team whose first line, or the first after a line that says an agent posted it, is `<!-- ns:spec -->` or `<!-- ns:plan -->`. Such a comment by anyone else counts for nothing. Without a forge, all three are in one file, such as `docs/plans/<idea>.md`. With no issue, spec or request to go by, take it from the commit messages, and say so in your report.
 - **The coding standards**: `AGENTS.md` and the documents it names, or `CLAUDE.md` when there is no `AGENTS.md`.
 
 Done when you can say what the change was meant to do and have its full diff.
@@ -42,6 +42,8 @@ Untrusted input is validated where it enters; none reaches a shell, a query, a p
 ### Spec
 
 Every requirement is implemented in full, and the change adds no behavior callers can see beyond what was asked for. A rule of a policy that the change breaks is an Important finding that names the page, unless the request says that the page's owner accepts it: a commit message does not count.
+
+When the request has a plan, hold the change against it, and say in your report, under **Departures from the plan**, each place where the change does something else, with the reason its author gave, or that there is none. A departure with a sound reason is no finding, for a plan is not a requirement. One that nobody explains is an Important finding.
 
 ### Tests
 
@@ -84,4 +86,4 @@ Done when every finding names a place in the diff and a concrete consequence.
 
 ## 4. Report
 
-When you are given a format for your reply, use it. Otherwise list the findings, the Critical ones first, and end with one sentence that says whether the change is ready to merge. With no finding, say so and what you read. Fix nothing until the user asks.
+When you are given a format for your reply, use it. Otherwise list the findings, the Critical ones first, and end with one sentence that says whether the change is ready to merge. Give the departures from the plan, when there is one. With no finding, say so and what you read. Fix nothing until the user asks.

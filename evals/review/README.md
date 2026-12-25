@@ -4,7 +4,7 @@
 
 A case is a directory `evals/review/<case>/`:
 
-- `unit.md`: the unit's title on the first line, then its description.
+- `unit.md`: the unit's title on the first line, then its description, and its spec and its plan under the headings a session is shown them with.
 - `build.md`: the build summary the review is given.
 - `change.diff`: the change.
 - `expect`: `PASS` or `FAIL`.

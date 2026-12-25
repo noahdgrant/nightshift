@@ -1,0 +1,106 @@
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,11 +1,12 @@
+ [package]
+ name = "tally"
+ version = "0.1.0"
+ edition = "2021"
+ 
+ [dependencies]
+ clap = { version = "4", features = ["derive"] }
+ 
+ [dev-dependencies]
+ assert_cmd = "2"
+ predicates = "3"
++tempfile = "3"
+diff --git a/src/count.rs b/src/count.rs
+new file mode 100644
+--- /dev/null
++++ b/src/count.rs
+@@ -0,0 +1,15 @@
++use std::path::Path;
++
++/// Prints the number of lines in `file` and returns the exit code.
++pub fn run(file: &Path) -> i32 {
++    match std::fs::read_to_string(file) {
++        Ok(text) => {
++            println!("{}", text.lines().count());
++            0
++        }
++        Err(e) => {
++            eprintln!("{}: {e}", file.display());
++            1
++        }
++    }
++}
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1 +1,2 @@
++pub mod count;
+ pub mod greet;
+diff --git a/src/main.rs b/src/main.rs
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,20 +1,26 @@
++use std::path::PathBuf;
++
+ use clap::{Parser, Subcommand};
+ 
+ #[derive(Parser)]
+ struct Cli {
+     #[command(subcommand)]
+     command: Command,
+ }
+ 
+ #[derive(Subcommand)]
+ enum Command {
+     /// Print a greeting, as in `tally greet Ada`. Exits 0.
+     Greet { name: String },
++    /// Print the number of lines in a file, as in `tally count notes.txt`. Exits 1 when it cannot be
++    /// read.
++    Count { file: PathBuf },
+ }
+ 
+ fn main() {
+     let code = match Cli::parse().command {
+         Command::Greet { name } => tally::greet::run(&name),
++        Command::Count { file } => tally::count::run(&file),
+     };
+     std::process::exit(code);
+ }
+diff --git a/tests/count.rs b/tests/count.rs
+new file mode 100644
+--- /dev/null
++++ b/tests/count.rs
+@@ -0,0 +1,29 @@
++use assert_cmd::Command;
++use predicates::str::contains;
++
++#[test]
++fn count_prints_the_lines() {
++    let dir = tempfile::tempdir().unwrap();
++    let file = dir.path().join("a.txt");
++    std::fs::write(&file, "one\ntwo\n").unwrap();
++    Command::cargo_bin("tally")
++        .unwrap()
++        .arg("count")
++        .arg(&file)
++        .assert()
++        .success()
++        .stdout("2\n");
++}
++
++#[test]
++fn count_of_a_file_that_cannot_be_read_exits_1_and_names_it() {
++    let dir = tempfile::tempdir().unwrap();
++    Command::cargo_bin("tally")
++        .unwrap()
++        .arg("count")
++        .arg(dir.path().join("none.txt"))
++        .assert()
++        .code(1)
++        .stdout("")
++        .stderr(contains("none.txt"));
++}

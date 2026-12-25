@@ -722,13 +722,13 @@ mod tests {
         fn unit_labels_set(&self, _: &Path, _: u64, _: &[String], _: &[String]) -> Result<()> {
             unreachable!()
         }
-        fn unit_body_set(&self, _: &Path, _: u64, _: &str) -> Result<()> {
-            unreachable!()
-        }
         fn unit_comments_list(&self, _: &Path, _: u64) -> Result<Vec<Comment>> {
             unreachable!()
         }
         fn unit_comment_add(&self, _: &Path, _: u64, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn unit_comment_set(&self, _: &Path, _: u64, _: &str) -> Result<()> {
             unreachable!()
         }
         fn unit_assignee_add(&self, _: &Path, _: u64) -> Result<()> {

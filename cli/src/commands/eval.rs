@@ -779,8 +779,7 @@ pub fn add(args: AddArgs) -> Result<()> {
     }
     let commit = vcs.commit_find(&root, &args.commit)?;
     let change = vcs.commit_show(&root, &commit)?;
-    let unit = crate::forge::get()
-        .unit_get(&root, args.unit)
+    let unit = crate::forge::unit_recorded_get(crate::forge::get().as_ref(), &root, args.unit)
         .with_context(|| format!("cannot read unit {}", args.unit))?;
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let mut files = vec![
@@ -1232,6 +1231,7 @@ mod tests {
             got,
             [
                 ("clean-change", "PASS"),
+                ("departs-from-its-plan", "FAIL"),
                 ("loses-a-line-when-two-run", "FAIL"),
                 ("misses-requirement", "FAIL"),
                 ("needs-a-hand-edit", "PASS"),

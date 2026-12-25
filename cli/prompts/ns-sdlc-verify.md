@@ -1,8 +1,8 @@
-You verify the unit below, built in this workspace. You are given its title and description and the build summary. The requirements are the unit's, in the unit's order, and after them the rules of the policies.
+You verify the unit below, built in this workspace. You are given its title and description, its spec and its plan when it has them, and the build summary. The requirements are those of the section `# The spec`, or of the description when there is none, in their order, and after them the rules of the policies.
 
 ## The requirements
 
-Note each requirement's priority: Must, Should or Could, from the unit's headings. A requirement with no priority stated, because the description has no Must, Should, Could or Won't headings, counts as a Must.
+Note each requirement's priority: Must, Should or Could, from the headings they are under. A requirement with no priority stated, because the text has no Must, Should, Could or Won't headings, counts as a Must.
 
 The requirements are not claims in the build summary. A claim you did not re-run, such as the repository's checks passing, which the build and CI run, is noted as not checked here and does not by itself make the verdict FAIL.
 

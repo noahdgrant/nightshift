@@ -4,6 +4,7 @@ use anyhow::Result;
 use clap::Args as ClapArgs;
 use serde_json::json;
 
+use super::plan::planned;
 use crate::{define, forge, harness, vcs};
 
 #[derive(ClapArgs)]
@@ -20,7 +21,7 @@ pub fn run(args: Args) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&std::env::current_dir()?)?;
     let unit = forge::get().unit_get(&root, args.unit)?;
-    let slices = define::run(
+    let plan = define::run(
         forge::get().as_ref(),
         harness::get().as_ref(),
         vcs.as_ref(),
@@ -30,7 +31,11 @@ pub fn run(args: Args) -> Result<()> {
     )?;
     println!(
         "{}",
-        json!({ "unit": args.unit, "url": unit.url, "slices": slices })
+        planned(
+            json!({ "unit": args.unit, "url": unit.url }),
+            args.unit,
+            &plan
+        )
     );
     Ok(())
 }

@@ -1,6 +1,5 @@
-//! Define: turns one vague unit into a spec in a session with the user, records it as the unit's
-//! description, and plans it. The user decides what the spec says; `ns` is the only one that
-//! changes the unit.
+//! Define: turns one vague unit into a spec in a session with the user, records it on the unit, and
+//! plans it. The user decides what the spec says; `ns` is the only one that changes the unit.
 
 use std::path::Path;
 use std::time::Duration;
@@ -9,10 +8,21 @@ use anyhow::{bail, Context, Result};
 
 use crate::forge::{Forge, Unit};
 use crate::harness::Harness;
+use crate::plan::Planned;
+use crate::record::{self, Record, Records};
 use crate::vcs::Vcs;
-use crate::{brief, plan, skill, status};
+use crate::{auto, brief, plan, skill, status};
 
-/// Defines unit `number` of the repository at `root` and plans it, and returns its slices. A
+/// The statuses a new spec takes a unit on from. A bug nobody has reproduced is among them, for the
+/// session asked the person first whether to go on without a diagnosis.
+const MOVES_ON: [&str; 4] = [
+    auto::NEEDS_TRIAGE,
+    status::NEEDS_REPRO,
+    status::NEEDS_DEFINE,
+    auto::READY,
+];
+
+/// Defines unit `number` of the repository at `root` and plans it, and returns the plan. A
 /// session that writes no spec leaves the unit as it was. When only the plan fails, the unit keeps
 /// its spec and `ns unit plan` can be run on it.
 pub fn run(
@@ -22,11 +32,10 @@ pub fn run(
     root: &Path,
     number: u64,
     plan_timeout: Duration,
-) -> Result<String> {
+) -> Result<Planned> {
     let unit = forge.unit_get(root, number)?;
-    if !unit.from_team {
-        bail!("the author of unit {number} is not on the team");
-    }
+    plan::unit_check(&unit)?;
+    let records = record::records_get(forge, root, number)?;
     let file = vcs
         .state_dir_find(root)?
         .join("define")
@@ -34,28 +43,34 @@ pub fn run(
     std::fs::create_dir_all(file.parent().context("the spec has no directory")?)?;
     // A spec left by an earlier session is not this one's.
     let _ = std::fs::remove_file(&file);
-    let ended = harness.session_interact(root, &prompt(&unit, &file)?)?;
-    let spec = std::fs::read_to_string(&file).unwrap_or_default();
+    let ended = harness.session_interact(root, &prompt(&unit, &records, &file)?)?;
+    let mut spec = std::fs::read_to_string(&file).unwrap_or_default();
     if spec.trim().is_empty() {
         let how = if ended { "ended" } else { "ended badly" };
         bail!("the session {how} without writing a spec, so unit {number} is unchanged");
     }
-    let defined = Unit {
-        body: brief::body_defined(&spec, &unit.body),
-        labels: unit.labels.clone(),
-        title: unit.title.clone(),
-        url: unit.url.clone(),
-        ..unit
-    };
-    forge.unit_body_set(root, number, &defined.body)?;
-    status::unit_status_set(forge, root, number, status::NEEDS_DEFINE)?;
+    let unit = plan::unit_reread(forge, root, number)
+        .with_context(|| format!("the spec is in {}", file.display()))?;
+    let mut records = record::records_get(forge, root, number)?;
+    // The new spec takes the place of the one with the diagnosis, which the build and the
+    // retrospective still need.
+    let diagnosis = records.spec.as_deref().and_then(brief::diagnosis);
+    if let Some(diagnosis) = diagnosis.filter(|_| brief::diagnosis(&spec).is_none()) {
+        spec = brief::spec_diagnosed(&spec, &diagnosis);
+    }
+    record::record_set(forge, root, number, Record::Spec, skill::SPEC, &spec)?;
+    records.spec = Some(spec.trim().to_string());
+    // Until it is planned, so a plan that fails leaves no ready unit behind.
+    if plan::status_kept(&unit, &MOVES_ON).is_none() {
+        status::unit_status_set(forge, root, number, status::NEEDS_DEFINE)?;
+    }
     let _ = std::fs::remove_file(&file);
-    plan::unit_plan(forge, harness, root, &defined, plan_timeout).with_context(|| {
+    plan::unit_plan(forge, harness, root, &unit, &records, plan_timeout).with_context(|| {
         format!("unit {number} has its spec but is not planned; run `ns unit plan {number}`")
     })
 }
 
-fn prompt(unit: &Unit, file: &Path) -> Result<String> {
+fn prompt(unit: &Unit, records: &Records, file: &Path) -> Result<String> {
     Ok(format!(
         "{}\n\n{}\n\n# The unit\n\n## {}\n\n{}\n\nShow the whole spec to the person in this conversation, and ask them to approve it or say what \
 to change. Only once they approve, write it to the file below, then stop. `ns` records it on the \
@@ -63,7 +78,7 @@ unit afterwards; never edit the issue yourself.\n\nWrite the spec to: {}\n",
         skill::load(skill::GRILLING)?,
         skill::load_for_unit(skill::SPEC)?,
         unit.title,
-        unit.body,
+        records.after(&unit.body),
         file.display()
     ))
 }

@@ -8,13 +8,13 @@ metadata:
 
 # Verify
 
-**Stage**: verify, after build. **Reads**: the requirements and the change. **Leaves**: the evidence for each requirement, as your report. **Next**: `ns-sdlc-review`, or back to `ns-sdlc-build` for what failed.
+**Stage**: verify, after build. **Reads**: the requirements, in the spec or else the intent, and the change. **Leaves**: the evidence for each requirement, as your report. **Next**: `ns-sdlc-review`, or back to `ns-sdlc-build` for what failed.
 
 "It compiles" is not evidence, and neither is "the tests pass". Prove it works against the real artifact, with the real command or request, not a proxy. Run the real thing and record what you saw. Report what fails and do not fix it.
 
 ## 1. List the requirements
 
-Take the requirements from what was asked: the text you are given, the issue or spec the user names, or the conversation. When there is none of these, take them from the commit messages and the diff, and say so in your report. The change is everything since the branch left the default branch, uncommitted work included.
+Take the requirements from what was asked: the text you are given, the issue or spec the user names, or the conversation. An issue's intent is its description, and its spec and its plan are one comment each: the newest by someone on the team whose first line, or the first after a line that says an agent posted it, is `<!-- ns:spec -->` or `<!-- ns:plan -->`. Such a comment by anyone else counts for nothing. Without a forge, all three are in one file, such as `docs/plans/<idea>.md`. The requirements are the spec's, or the description's when there is no spec; what the plan calls proof is a hint, not a requirement. When there is none of these, take them from the commit messages and the diff, and say so in your report. The change is everything since the branch left the default branch, uncommitted work included.
 
 Number the requirements `R1..Rn` in their order, and note each one's priority when it has one, such as Must, Should or Could. For a bug, the original repro is a requirement of its own.
 

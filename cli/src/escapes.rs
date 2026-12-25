@@ -333,8 +333,8 @@ pub fn keep(ctx: &Context, root: &Path, id: &str, dir: &Path) -> Result<()> {
     let stated = match summary.and_then(|s| stated(s.as_str())) {
         Some(stated) => stated,
         None => {
-            let unit = ctx.forge.unit_get(root, ctx.unit)?;
-            match brief::diagnosis(&unit.body).and_then(stated) {
+            let unit = crate::forge::unit_recorded_get(ctx.forge.as_ref(), root, ctx.unit)?;
+            match brief::diagnosis(&unit.body).as_deref().and_then(stated) {
                 Some(stated) => stated,
                 None if is_fix(&unit) => Stated {
                     origin: Named::NotKnown,

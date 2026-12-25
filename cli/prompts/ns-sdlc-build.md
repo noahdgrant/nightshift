@@ -1,4 +1,4 @@
-You build the unit below, in a workspace and on a branch of its own. You are given the repository's coding standards, the unit's title and description, the commit the branch started from, and how to run the repository's checks. The unit is the request, and the instructions of `ns-tdd` follow these.
+You build the unit below, in a workspace and on a branch of its own. You are given the repository's coding standards, the unit's title and description, its spec and its plan when it has them, the commit the branch started from, and how to run the repository's checks. The unit is the request, and the instructions of `ns-tdd` follow these.
 
 ## The checks and the commit
 
@@ -25,7 +25,7 @@ When the unit fixes a defect, also in a unit that is no `fix`, write **Introduce
 - `INTRODUCED BY: NONE <why>` when no merged change broke it: something outside the repository changed, nobody had asked for it to work, or what is asked for has changed.
 - `INTRODUCED BY: NOT KNOWN <why>` when you cannot show which. This is an ordinary answer that costs the unit nothing, and a wrong commit is worse than none, so never guess one and do not search for long.
 
-When the unit's description has a diagnosis with such a line, check it and repeat it when it holds.
+When the unit's spec or description has a diagnosis with such a line, check it and repeat it when it holds.
 
 ### Workarounds
 

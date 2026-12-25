@@ -928,7 +928,6 @@ mod tests {
         assert_eq!(unknown_ns_names(text), Vec::<String>::new());
         for needed in [
             "File and write nothing until the user has approved the intent",
-            "until the user has approved the titles, the cut and the order",
             "stays as they wrote it",
             "An idea is one intent, however large",
             "write `Unknown`",
@@ -940,7 +939,6 @@ mod tests {
             "`ns-grilling`",
             "`docs/agents/labels.md`",
             "--dry-run",
-            "--parent",
             "--blocked-by",
             "lacks the factory or that it cannot reach a forge",
         ] {
@@ -988,13 +986,76 @@ mod tests {
     }
 
     #[test]
+    fn the_stages_after_the_plan_and_the_plan_itself_are_told_alike_where_the_records_are() {
+        use crate::record::Record;
+        let told = |name: &str| {
+            let skill = load(name).unwrap();
+            let at = skill.find("An issue's intent is its description").unwrap();
+            let end = "`docs/plans/<idea>.md`.";
+            let len = skill[at..].find(end).unwrap() + end.len();
+            skill[at..at + len].to_string()
+        };
+        for name in [BUILD, VERIFY, REVIEW] {
+            assert_eq!(told(name), told(PLAN), "{name}");
+        }
+        for record in [Record::Spec, Record::Plan] {
+            assert!(told(PLAN).contains(record.marker()));
+        }
+        assert!(told(PLAN).contains("by someone on the team"));
+    }
+
+    #[test]
+    fn the_spec_and_the_plan_are_each_kept_in_one_comment_or_in_the_file_of_the_intent() {
+        use crate::record::Record;
+        for (name, record, heading) in [
+            (SPEC, Record::Spec, "`# Spec`"),
+            (PLAN, Record::Plan, "`# Plan`"),
+        ] {
+            let skill = load(name).unwrap();
+            for needed in [
+                &*format!("with `{}` alone on the first line", record.marker()),
+                "edit the newest in place",
+                "Never change the description",
+                &*format!("under the heading {heading}"),
+            ] {
+                assert!(skill.contains(needed), "{name}: {needed}");
+            }
+        }
+    }
+
+    #[test]
+    fn plan_cuts_what_is_too_large_into_child_units_only_once_a_person_approves() {
+        let skill = load(PLAN).unwrap();
+        for needed in [
+            "File nothing until a person has approved the titles, the cut and the order",
+            "you file nothing",
+            "--parent",
+        ] {
+            assert!(skill.contains(needed), "{needed}");
+        }
+        let told = load_for_unit(PLAN).unwrap();
+        for heading in ["## Slices", "## What changes", "## Risks", "## Child units"] {
+            assert!(told.contains(&format!("\n{heading}\n")), "{heading}");
+        }
+        assert_eq!(unknown_ns_names(&told), Vec::<String>::new());
+    }
+
+    #[test]
+    fn review_says_where_a_change_departs_from_its_plan() {
+        assert!(load(REVIEW)
+            .unwrap()
+            .contains("**Departures from the plan**"));
+        assert!(load_for_unit(REVIEW).unwrap().contains("or `None` there"));
+    }
+
+    #[test]
     fn plan_gives_no_slices_for_an_intent_that_says_nothing_to_pass_or_fail() {
         assert!(load(PLAN).unwrap().contains(
             "When an intent says nothing that can pass or fail, give no slices: say that it needs `ns-sdlc-spec`"
         ));
         assert!(load_for_unit(PLAN)
             .unwrap()
-            .contains("says nothing that can pass or fail: answer without a `## Slices` line"));
+            .contains("says nothing that can pass or fail: answer without either heading"));
     }
 
     #[test]

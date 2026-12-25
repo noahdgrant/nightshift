@@ -1,13 +1,14 @@
 //! Troubleshoot: diagnoses one unit that has no reproduction, in a scratch workspace, and records
-//! the diagnosis in the unit's description. The harness works and answers; `ns` is the only one
+//! the diagnosis in the unit's spec. The harness works and answers; `ns` is the only one
 //! that changes the unit.
 
 use std::path::Path;
 
 use anyhow::{anyhow, bail, Context, Result};
 
-use crate::forge::{Forge, Unit};
+use crate::forge::{self, Forge, Unit};
 use crate::harness::{self, Harness, Sessions, Task};
+use crate::record::{self, Record};
 use crate::triage::Route;
 use crate::vcs::Vcs;
 use crate::{brief, skill, status, workspace};
@@ -45,7 +46,7 @@ pub fn parse(reply: &str) -> Result<Diagnosis> {
 }
 
 /// Troubleshoots unit `number` of the repository at `root`: a session in a scratch workspace
-/// writes the diagnosis, which `ns` adds to the unit's description before it sends the unit on.
+/// writes the diagnosis, which `ns` adds to the unit's spec before it sends the unit on.
 pub fn run(
     forge: &dyn Forge,
     harness: &dyn Harness,
@@ -54,11 +55,11 @@ pub fn run(
     number: u64,
     limits: &Sessions,
 ) -> Result<Diagnosis> {
-    let unit = forge.unit_get(root, number)?;
+    let unit = forge::unit_recorded_get(forge, root, number)?;
     if !unit.from_team {
         bail!("the author of unit {number} is not on the team");
     }
-    if brief::is_diagnosed(&unit.body) {
+    if brief::diagnosis(&unit.body).is_some() {
         bail!("unit {number} already has a diagnosis");
     }
     // Its own name, so it never meets the workspace of the unit's build.
@@ -87,10 +88,16 @@ pub fn run(
         )));
     }
     let diagnosis = parse(&reply.text)?;
-    forge.unit_body_set(
+    // Read after the session, so a spec someone wrote meanwhile keeps its text.
+    let spec = record::records_get(forge, root, number)?.spec;
+    let spec = brief::spec_diagnosed(&spec.unwrap_or_default(), &diagnosis.brief);
+    record::record_set(
+        forge,
         root,
         number,
-        &brief::body_diagnosed(&unit.body, &diagnosis.brief)?,
+        Record::Spec,
+        skill::TROUBLESHOOT,
+        &spec,
     )?;
     status::unit_status_set(forge, root, number, diagnosis.route.label())?;
     Ok(diagnosis)

@@ -1,0 +1,3 @@
+src/count.rs:4-9
+
+The plan says the file is read line by line, because a log can be larger than memory. `read_to_string` reads it whole, and the build summary does not say why.

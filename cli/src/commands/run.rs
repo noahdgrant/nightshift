@@ -26,7 +26,7 @@ use crate::states::{
     self, after_merge, retrospective, review, ship, Context, Done, BUILT_SNAPSHOT,
 };
 use crate::transcripts::Transcripts;
-use crate::{auto, config, forge, harness, manifest, os, status, vcs, workspace};
+use crate::{auto, config, forge, harness, manifest, os, record, status, vcs, workspace};
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -932,7 +932,7 @@ fn stuck_check_resume(ctx: &Context, log: &RunLog, unit: &str, stuck_in: State) 
 }
 
 /// Notes, printed and in the run log, how many comments from the team, not posted by `ns`, a unit
-/// stuck unproven got after `stuck_at`, so a person can tell verification is shown their answer.
+/// stuck unproven got, or had edited, after `stuck_at`, so a person can tell verification is shown their answer.
 /// Nothing is noted when there are none, or when the time it got stuck is not known. A forge that
 /// cannot give the comments is noted on stderr, and the unit goes on.
 fn comments_since_note(
@@ -947,7 +947,9 @@ fn comments_since_note(
     };
     let newer = forge::unit_comments_get(ctx.forge.as_ref(), dir, ctx.unit)
         .iter()
-        .filter(|c| c.from_team && !c.by_ns() && c.at > stuck_at)
+        .filter(|c| c.from_team && c.changed_at > stuck_at)
+        // `ns` changes a record only when a person has it do so, so a changed one is an answer.
+        .filter(|c| !c.by_ns() || record::is_record(c))
         .count();
     if newer > 0 {
         let event = json!({ "unit": unit, "comments_since_stuck": newer });

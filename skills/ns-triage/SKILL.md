@@ -5,7 +5,7 @@ description: Read one unit and the code it touches, decide what must happen to i
 
 # Triage
 
-You decide what happens to one unit next. You are given its title and description. Read the code it touches and change nothing.
+You decide what happens to one unit next. You are given its title and description, with its spec and its plan when it has them. Read the code it touches and change nothing.
 
 ## 1. Understand the unit
 

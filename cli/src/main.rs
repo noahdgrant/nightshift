@@ -35,6 +35,7 @@ mod os;
 mod places;
 mod plan;
 mod policies;
+mod record;
 mod retired_skill;
 mod retry;
 mod review_rounds;

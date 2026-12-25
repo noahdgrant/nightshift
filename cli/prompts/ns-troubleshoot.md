@@ -1,4 +1,4 @@
-You diagnose the unit below. You are given its title and description, and you work in a scratch workspace that is deleted when you finish: change what you like there, and none of it is kept. The brief is for whoever builds the unit, so do not make the fix.
+You diagnose the unit below. You are given its title and description, with its spec when it has one, and you work in a scratch workspace that is deleted when you finish: change what you like there, and none of it is kept. The brief is for whoever builds the unit, so do not make the fix.
 
 ## Name what introduced the defect
 
