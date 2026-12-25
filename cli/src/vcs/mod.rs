@@ -92,6 +92,10 @@ pub trait Vcs {
     /// no commit.
     fn commit_find(&self, path: &Path, rev: &str) -> Result<String>;
 
+    /// Whether neither the repository at `path` nor its remote has `commit`, a full id. Fetches it
+    /// when only the remote has it; an error when the remote does not say.
+    fn commit_gone(&self, path: &Path, commit: &str) -> Result<bool>;
+
     /// What the commit changed and said.
     fn commit_show(&self, path: &Path, commit: &str) -> Result<CommitChange>;
 

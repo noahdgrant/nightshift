@@ -270,6 +270,17 @@ impl Vcs for Git {
             .map_err(|_| anyhow::anyhow!("there is no commit {rev}"))
     }
 
+    fn commit_gone(&self, path: &Path, commit: &str) -> Result<bool> {
+        let fetched = self.commit_fetch(path, commit);
+        // The remote's own answer. Any other error, such as a remote that refuses to give a commit
+        // by its id, leaves open whether it has the commit.
+        if retry::error_says(&fetched, &["not our ref"]).is_some() {
+            return Ok(true);
+        }
+        fetched?;
+        Ok(false)
+    }
+
     fn commit_show(&self, path: &Path, commit: &str) -> Result<CommitChange> {
         let diff = run(
             path,
@@ -1402,6 +1413,31 @@ mod tests {
         commit_file(&ws, "w.txt", "w\n");
         vcs.workspace_base_anchor(&root, &ws).unwrap();
         assert_eq!(vcs.workspace_base_find(&ws).unwrap(), first);
+    }
+
+    #[test]
+    fn a_commit_is_gone_only_when_the_remote_answers_that_it_has_none() {
+        let (tmp, root, _ws) = repo_with_workspace();
+        let first = run(&root, &["rev-parse", "HEAD"]).unwrap();
+        let later = commit_file(&root, "later.txt", "l\n");
+        git(&root, &["push", "-q", "origin", "main"]);
+        let origin = tmp.path().join("origin.git");
+        // A shallow clone has the last commit only.
+        let url = format!("file://{}", origin.display());
+        git(tmp.path(), &["clone", "-q", "--depth", "1", &url, "clone"]);
+        let clone = tmp.path().join("clone");
+        let gone = |commit: &str| Git::new().commit_gone(&clone, commit);
+        assert!(!gone(&later).unwrap());
+        assert!(Git::new().commit_find(&clone, &first).is_err());
+        let none = format!("{:040}", 1);
+        assert!(gone(&none).unwrap());
+        let away = tmp.path().join("away");
+        std::fs::rename(&origin, &away).unwrap();
+        assert!(gone(&first).is_err());
+        assert!(gone(&none).is_err());
+        std::fs::rename(&away, &origin).unwrap();
+        assert!(!gone(&first).unwrap());
+        assert_eq!(Git::new().commit_find(&clone, &first).unwrap(), first);
     }
 
     #[test]

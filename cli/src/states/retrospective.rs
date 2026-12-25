@@ -1,12 +1,13 @@
 use std::path::Path;
 
-use anyhow::{bail, Context as _, Result};
+use anyhow::{anyhow, bail, Context as _, Result};
 use serde_json::json;
 
 use super::build_summary::BuildSummary;
 use super::{after_merge, session_run, Context, BUILT_SNAPSHOT};
 use crate::approvals::{Approvals, FileApprovals};
 use crate::artifact::{self, DIR};
+use crate::escapes;
 use crate::forge::{ChangeRequest, ChangeState, Forge};
 use crate::grades;
 use crate::harness::{unclaimed_of, usage_limit_of, Task};
@@ -40,11 +41,16 @@ from 0 to 1, and `<reason>` one line.";
 /// fails the unit: when it is disabled, or the session fails, times out or gives no valid grade
 /// line, the run log says `skipped` with the reason and the unit goes on, for the change has merged.
 ///
-/// Before that, whether or not it grades, it checks what only the merge could show (see
-/// [`after_merge`]).
+/// Before that, whether or not it grades, it keeps the commit the change merged as, checks what only
+/// the merge could show (see [`after_merge`]) and keeps which change introduced the defect the unit
+/// fixed (see [`escapes`]). What the forge does not say here, `clean_up` or a later retrospective
+/// asks it again.
 pub fn run(ctx: &mut Context) -> Result<Outcome> {
     let root = ctx.vcs.root_find(&ctx.from)?;
     let id = ctx.unit.to_string();
+    if let Err(e) = escapes::merge_keep(ctx, &root, &id) {
+        eprintln!("ns: cannot keep the commit unit {id} merged as: {e:#}");
+    }
     if let Err(e) = after_merge::run(ctx, &root) {
         if usage_limit_of(&e).is_some() || unclaimed_of(&e).is_some() {
             return Err(e);
@@ -54,6 +60,19 @@ pub fn run(ctx: &mut Context) -> Result<Outcome> {
     // The stop is the run's to report, and a grading started now would only be stopped too.
     if os::stop_requested().is_some() {
         return Ok(Outcome::Pass);
+    }
+    // Before this unit's own line, so that the forge is not asked about it twice in a row.
+    if let Err(e) = escapes::ask_again(ctx, &root) {
+        eprintln!("ns: cannot ask again which units introduced earlier defects: {e:#}");
+    }
+    let origin = match &ctx.workspace {
+        Some(wt) => escapes::keep(ctx, &root, &id, &wt.path),
+        None => Err(anyhow!(
+            "there is no workspace to read the build summary from"
+        )),
+    };
+    if let Err(e) = origin {
+        eprintln!("ns: cannot keep which change introduced the defect unit {id} fixed: {e:#}");
     }
     if graded(ctx, &root, &id)? {
         return Ok(Outcome::Pass);
@@ -83,7 +102,11 @@ pub fn run(ctx: &mut Context) -> Result<Outcome> {
 /// Whether `grades.jsonl` holds a grade of `unit`.
 fn graded(ctx: &Context, root: &Path, unit: &str) -> Result<bool> {
     let store = RunLog::sibling_open(&*ctx.vcs, root, GRADES_FILE)?;
-    Ok(store.events()?.iter().any(|e| e["unit"] == unit))
+    // The file also says where the defect a unit fixed came from, which is no grade.
+    Ok(store
+        .events()?
+        .iter()
+        .any(|e| e["unit"] == unit && e.get("rubric").is_some()))
 }
 
 /// What became of grading a unit whose change request merged after `ship` left it.

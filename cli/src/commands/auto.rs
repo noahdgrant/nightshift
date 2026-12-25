@@ -1529,6 +1529,13 @@ mod tests {
         fn change_request_get(&self, _: &Path, _: &str) -> Result<Option<ChangeRequest>> {
             Ok(None)
         }
+        fn change_request_by_commit(
+            &self,
+            _: &Path,
+            _: &str,
+        ) -> Result<Option<crate::forge::CameFrom>> {
+            unreachable!()
+        }
         fn change_request_create(
             &self,
             _: &Path,

@@ -3,6 +3,7 @@ use std::path::Path;
 use anyhow::{bail, Result};
 
 use super::Context;
+use crate::escapes;
 use crate::forge::ChangeState;
 use crate::state::Outcome;
 use crate::vcs::Vcs;
@@ -11,7 +12,8 @@ use crate::workspace;
 /// Once the unit's change request has merged, brings the main checkout up to date, removes
 /// the unit's workspace and its branch, and forgets workspaces whose directory is gone. A change
 /// request still open is the human's to merge, so its workspace stays, and so does one with work
-/// the change request does not hold.
+/// the change request does not hold. Before it removes anything it keeps what the retrospective
+/// could not, as when the forge did not answer.
 pub fn run(ctx: &mut Context) -> Result<Outcome> {
     match merged_clean_up(ctx)? {
         CleanUp::Open | CleanUp::Removed => Ok(Outcome::Pass),
@@ -43,6 +45,8 @@ pub fn merged_clean_up(ctx: &mut Context) -> Result<CleanUp> {
             ChangeState::Merged => cr,
         },
     };
+    // The last chance: the build summary goes with the workspace, and nothing looks at the unit again.
+    escapes::last_keep(ctx, &root, &unit, &cr, &wanted.path);
     // Checked here, just before the removal, so no caller can skip it, and a commit made since a
     // caller last looked, such as during the retrospective, is not deleted with the branch.
     if wanted.path.exists() {

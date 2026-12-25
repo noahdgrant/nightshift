@@ -6,20 +6,21 @@ const KEYWORDS: [&str; 9] = [
     "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
 ];
 
-/// Whether `line` starts by closing unit `unit`.
-fn closes(line: &str, unit: u64) -> bool {
-    let Some((word, rest)) = line.split_once(' ') else {
-        return false;
-    };
+/// The unit `line` starts by closing.
+fn closed_by(line: &str) -> Option<u64> {
+    let (word, rest) = line.split_once(' ')?;
     let word = word.strip_suffix(':').unwrap_or(word).to_lowercase();
-    let Some(rest) = rest.trim_start().strip_prefix('#') else {
-        return false;
-    };
+    let rest = rest.trim_start().strip_prefix('#')?;
     let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     let (number, after) = rest.split_at(digits);
-    KEYWORDS.contains(&word.as_str())
-        && number.parse() == Ok(unit)
-        && !after.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+    let closes = KEYWORDS.contains(&word.as_str())
+        && !after.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+    number.parse().ok().filter(|_| closes)
+}
+
+/// The unit the last closing line of `message` names.
+pub fn unit_find(message: &str) -> Option<u64> {
+    message.lines().rev().find_map(closed_by)
 }
 
 /// Whether `paragraph` holds only trailers, such as `Co-authored-by: a name`, among which is the
@@ -37,7 +38,7 @@ fn trailers(paragraph: &str) -> bool {
 /// it has one. The line goes before the trailers the message ends in, which are read as such only at
 /// its end.
 pub fn add(subject: &str, body: &str, unit: u64) -> Option<String> {
-    if body.lines().any(|line| closes(line, unit)) {
+    if body.lines().any(|line| closed_by(line) == Some(unit)) {
         return None;
     }
     let body = body.trim();
@@ -90,6 +91,17 @@ mod tests {
             ),
         ] {
             assert_eq!(add("feat: a", body, 12).as_deref(), Some(message));
+        }
+    }
+
+    #[test]
+    fn a_message_is_of_the_unit_its_last_closing_line_names() {
+        for (message, unit) in [
+            ("Why.\n\nCloses #12\n\nCo-authored-by: a <b>", Some(12)),
+            ("Closes #3\r\n\r\nfixes: #7.\r\n", Some(7)),
+            ("See #7. It closes the gap.\nCloses the gap", None),
+        ] {
+            assert_eq!(unit_find(message), unit, "{message}");
         }
     }
 

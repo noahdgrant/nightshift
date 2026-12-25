@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Datelike, Duration, NaiveDate};
 use serde_json::{json, Value};
 
+use crate::escapes::{self, Defect};
 use crate::harness::{Harness, Tokens, Usage};
 use crate::review_rounds;
 use crate::rubric::Grade;
@@ -262,6 +263,8 @@ pub struct Report {
     pub cycles: Vec<CycleRow>,
     pub unmerged: Vec<UnmergedRow>,
     pub reviews: Vec<review_rounds::Row>,
+    /// The units and the fixes that the escaped defects of `reviews` do not count.
+    pub left_out: review_rounds::LeftOut,
     /// The level, in percent, above which a week's retrospective share is marked.
     pub retro_level: f64,
     pub versions: Vec<Cell>,
@@ -347,6 +350,7 @@ pub fn report(entries: &[Entry], now: i64, weeks: u32) -> Report {
         cycles: Vec::new(),
         unmerged: Vec::new(),
         reviews: Vec::new(),
+        left_out: review_rounds::LeftOut::default(),
         retro_level: 0.0,
         versions: cells(&version_keys, count(&|k| Some(k.entry.version.clone()))),
         models: cells(
@@ -458,8 +462,8 @@ pub fn kept_tokens(harness: &dyn Harness, transcripts: &[String]) -> Option<u64>
 
 /// Cycle time and tokens of the units merged in the last `weeks` weeks up to `now`, and the
 /// tokens of units that never merged. A unit's cycle runs from its first move in `events` to its
-/// `merged_at`; a unit with no `merged_at` is not merged. A merged unit's tokens are those of its
-/// latest grade line. A unit never merged is one with no `merged_at` whose last move is into
+/// merge, as [`escapes::merges`] finds it. A merged unit's tokens are those of its
+/// latest grade line. A unit never merged is one with no merge whose last move is into
 /// `stuck` (a closed change request ends there too); `kept` gives its tokens from the transcripts
 /// still kept.
 fn cycles(
@@ -472,7 +476,7 @@ fn cycles(
 ) -> (Vec<CycleRow>, Vec<UnmergedRow>) {
     let mut first: BTreeMap<&str, i64> = BTreeMap::new();
     let mut last: BTreeMap<&str, (i64, bool)> = BTreeMap::new();
-    let mut merged: BTreeMap<&str, i64> = BTreeMap::new();
+    let merged = escapes::merges(events);
     for e in events {
         let (Some(unit), Some(at)) = (e["unit"].as_str(), e["at"].as_i64()) else {
             continue;
@@ -480,9 +484,6 @@ fn cycles(
         if let Some(to) = e["to"].as_str() {
             first.entry(unit).or_insert(at);
             last.insert(unit, (at, to == "stuck"));
-        }
-        if let Some(m) = e["merged_at"].as_i64() {
-            merged.insert(unit, m);
         }
     }
     /// A unit's latest grade line: when it was written, the tokens of all its
@@ -516,8 +517,9 @@ fn cycles(
     let keys = weeks_back(now, weeks);
     // Per week: each merged unit's hours, and its tokens where it has them.
     let mut by_week: BTreeMap<String, Vec<MergedUnit>> = BTreeMap::new();
-    for (unit, merged_at) in &merged {
-        let (Some(from), Some(week)) = (first.get(unit), week_of(*merged_at)) else {
+    for (unit, merge) in &merged {
+        let merged_at = merge.at;
+        let (Some(from), Some(week)) = (first.get(unit), week_of(merged_at)) else {
             continue;
         };
         let (tokens, retro_tokens) = graded
@@ -613,9 +615,17 @@ impl Report {
         self
     }
 
-    /// Adds the `Review rounds` table, from the run log's `events`, for the same weeks.
-    pub fn with_reviews(mut self, events: &[Value], now: i64, weeks: u32) -> Report {
-        self.reviews = review_rounds::rows(events, now, weeks);
+    /// Adds the `Review rounds` table, from the run log's `events` and the `defects` that merged
+    /// units fixed, for the same weeks.
+    pub fn with_reviews(
+        mut self,
+        events: &[Value],
+        defects: &[Defect],
+        now: i64,
+        weeks: u32,
+    ) -> Report {
+        self.reviews = review_rounds::rows(events, defects, now, weeks);
+        self.left_out = review_rounds::left_out(events, defects, now, weeks);
         self
     }
 
@@ -659,6 +669,7 @@ impl Report {
             out.push_str("\nReview rounds\n");
             out.push_str(&review_rounds::table(&self.reviews));
         }
+        out.push_str(&self.left_out.note());
         if !self.waits.is_empty() {
             out.push_str("\nHuman wait\n");
             out.push_str(&grid(
@@ -796,6 +807,7 @@ impl Report {
             .map(|line| line.to_string())
             .chain(left_out)
             .chain(self.reviews.iter().map(|r| r.to_json().to_string()))
+            .chain((!self.left_out.is_empty()).then(|| self.left_out.to_json().to_string()))
             .chain(waits)
             .chain(cycles)
             .chain(unmerged)

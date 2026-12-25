@@ -8,7 +8,7 @@ Stay on the unit's branch. You are done when it holds exactly one commit past it
 
 ## The build summary
 
-End with the build summary. Start that message with a line that is exactly `<!-- ns:summary -->`: ns takes the summary from the last message that has this line, and never from an unmarked one, so a remark you make afterwards, such as on a background task that reported late, replaces nothing. When a later change makes the summary untrue, write the whole summary again, marked the same way. It holds **Changed**, **Tests**, **Assumptions** and **Noticed** as above, and then:
+End with the build summary. Start that message with a line that is exactly `<!-- ns:summary -->`: ns takes the summary from the last message that has this line, and never from an unmarked one, so a remark you make afterwards, such as on a background task that reported late, replaces nothing. When a later change makes the summary untrue, write the whole summary again, marked the same way. It holds **Changed**, **Tests**, **Assumptions**, **Noticed** and **Introduced by** as above, and then:
 
 - **`## Defend this`**: the section just before `## Workarounds`. Its reader is a person who may be asked to defend the change and did not read every line, so write it about the change as a whole, not about lines of code. `ns-whiteboard-defence` answers from it later. A section that restates the diff is wrong. Use plain sentences, at most 18 lines in all, covering:
   - **Decisions**: each choice a reader could question, as "X over Y, because Z". At most five. Leave out choices the unit forced.
@@ -18,6 +18,16 @@ End with the build summary. Start that message with a line that is exactly `<!--
 - **Workarounds**: the section `## Workarounds`, always present. See below.
 
 When you are given the summary of an earlier build of this unit, yours replaces it, so it still describes the unit's whole change, not only this session's work, such as resolving a rebase conflict or fixing a finding. Keep what still holds, change what your work made untrue, and add what you changed.
+
+### Introduced by
+
+When the unit fixes a defect, also in a unit that is no `fix`, write **Introduced by** as one line, alone and exactly in one of these forms, for ns reads it. Otherwise leave it out. A defect you made and fixed in this unit does not count.
+
+- `INTRODUCED BY: <commit> <why>`, with the commit's id, not the name of a branch or a tag. ns checks that the commit is on the base branch before the fix, and finds its unit itself.
+- `INTRODUCED BY: NONE <why>` when no merged change broke it: something outside the repository changed, nobody had asked for it to work, or what is asked for has changed.
+- `INTRODUCED BY: NOT KNOWN <why>` when you cannot show which. This is an ordinary answer that costs the unit nothing, and a wrong commit is worse than none, so never guess one and do not search for long.
+
+When the unit's description has a diagnosis with such a line, check it and repeat it when it holds.
 
 ### Workarounds
 

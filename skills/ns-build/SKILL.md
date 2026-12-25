@@ -60,6 +60,7 @@ End with a short summary:
 - **Changed**: what the commit does.
 - **Tests**: each requirement and the test that covers it.
 - **Assumptions** and **Noticed**, when you have any.
+- **Introduced by**, when the change fixes a defect: the commit that brought the defect in, found with `git log -S` or `git blame`, and what shows it. A commit that only moved the wrong line did not bring it in. When no change did, or when you cannot tell, say that and why: never guess a commit.
 
 ## When told something went wrong
 

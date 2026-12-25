@@ -6,7 +6,7 @@ use clap::Args as ClapArgs;
 use crate::runlog::RunLog;
 use crate::states::retrospective::GRADES_FILE;
 use crate::transcripts::Transcripts;
-use crate::{grades, harness, manifest, vcs};
+use crate::{escapes, grades, harness, manifest, vcs};
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -20,7 +20,7 @@ pub struct Args {
 
 /// Prints each rubric's pass rate and number of grades per ISO week, per `ns` version and per
 /// model of the unit's last `build` session, from `grades.jsonl`, then the tables per ISO week that
-/// the run log fills. Changes nothing and starts no session.
+/// the run log fills, one of them with the escaped defects of `grades.jsonl`. Changes nothing and starts no session.
 pub fn run(args: Args) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&std::env::current_dir()?)?;
@@ -43,7 +43,7 @@ pub fn run(args: Args) -> Result<()> {
         grades::kept_tokens(&*harness, &texts)
     };
     let report = grades::report(&entries, now, args.weeks)
-        .with_reviews(&runs, now, args.weeks)
+        .with_reviews(&runs, &escapes::parse(&events), now, args.weeks)
         .with_waits(&runs, now, args.weeks)
         .with_cycles(&runs, &entries, &kept, now, args.weeks, level);
     if args.json {

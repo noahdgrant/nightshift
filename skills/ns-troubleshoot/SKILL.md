@@ -31,6 +31,7 @@ Answer with the brief, which has these sections, as level-3 headings:
 
 - `### Repro`: the exact commands and input that show the bug in a fresh checkout, and what they print.
 - `### Root cause`: where it is wrong, why, and the evidence.
+- `### Introduced by`: the commit that brought the defect in, found with `git log -S`, `git blame` or a bisect with the loop, and what shows it. A commit that only moved the wrong line did not bring it in. When no change did, as when a service or a dependency changed, or when you cannot tell, say that and why: never guess a commit.
 - `### Fix`: what to change, as behaviour, and the test to add. Name the decision when the fix depends on one.
 
 Make the fix only when the user asked for it, not only for the diagnosis, and start it with that test.

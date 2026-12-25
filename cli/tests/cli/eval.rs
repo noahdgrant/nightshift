@@ -1047,6 +1047,26 @@ fn suggest_lists_a_unit_with_its_title_and_reason_and_changes_nothing() {
 }
 
 #[test]
+fn suggest_offers_the_unit_that_introduced_a_defect_a_later_unit_fixed() {
+    let repo = Repo::new();
+    let (now, _) = runs_now();
+    let dir = repo.path.join(".git/ns");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("grades.jsonl"),
+        format!(
+            "{{\"unit\":\"5\",\"origin\":\"commit\",\"commit\":\"0123456789abcdef\",\"introduced_in\":\"4\",\"why\":\"w\",\"at\":{now}}}\n"
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        suggest(&repo, "", &[]),
+        "#4 feat: four: its commit 0123456789ab introduced the defect unit 5 fixed\n"
+    );
+    assert!(!repo.path.join("evals").exists());
+}
+
+#[test]
 fn suggest_marks_a_unit_that_is_already_a_case() {
     let repo = Repo::new();
     let dir = repo.path.join("evals/review/four");

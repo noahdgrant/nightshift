@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
+use crate::escapes::{merges, Defect, MadeFor, Origin};
 use crate::grades::{week_of, weeks_back, Entry};
 
 /// A merged unit with at least one signal, and the reason for each.
@@ -15,30 +16,29 @@ pub struct Candidate {
 
 /// The units merged in the last `weeks` ISO weeks up to `now` that review sent back to `build`
 /// at least `rounds` times, that were `stuck` at some point, or that have a grade that did not
-/// pass. A unit with more reasons comes first; ties go by unit number. A unit with no `merged_at`
-/// is not merged and is left out.
+/// pass. A unit with more reasons comes first; ties go by unit number. A unit the run log did
+/// not see merge is left out. A unit that introduced one of the `defects` whose fix merged in
+/// those weeks is there whenever it merged itself.
 pub fn suggest(
     events: &[Value],
     entries: &[Entry],
+    defects: &[Defect],
     now: i64,
     weeks: u32,
     rounds: u32,
 ) -> Vec<Candidate> {
     let keys = weeks_back(now, weeks);
-    let mut merged: BTreeSet<&str> = BTreeSet::new();
+    let mut merged: BTreeSet<&str> = merges(events)
+        .into_iter()
+        .filter(|(_, merge)| week_of(merge.at).is_some_and(|w| keys.contains(&w)))
+        .map(|(unit, _)| unit)
+        .collect();
     let mut rounds_by: BTreeMap<&str, u32> = BTreeMap::new();
     let mut stuck_in: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for e in events {
         let Some(unit) = e["unit"].as_str() else {
             continue;
         };
-        if e["merged_at"]
-            .as_i64()
-            .and_then(week_of)
-            .is_some_and(|w| keys.contains(&w))
-        {
-            merged.insert(unit);
-        }
         match (e["from"].as_str(), e["to"].as_str()) {
             (Some("review"), Some("build")) => *rounds_by.entry(unit).or_default() += 1,
             (from, Some("stuck")) => {
@@ -51,10 +51,27 @@ pub fn suggest(
             _ => {}
         }
     }
+    let mut introduced: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for defect in defects {
+        let Origin::Commit {
+            commit,
+            made_for: MadeFor::Unit(unit),
+        } = &defect.origin
+        else {
+            continue;
+        };
+        if week_of(defect.at).is_some_and(|w| keys.contains(&w)) {
+            merged.insert(unit);
+            introduced.entry(unit).or_default().push(format!(
+                "its commit {commit:.12} introduced the defect unit {} fixed",
+                defect.fixed_by
+            ));
+        }
+    }
     let mut out: Vec<Candidate> = merged
         .into_iter()
         .filter_map(|unit| {
-            let mut reasons = Vec::new();
+            let mut reasons = introduced.remove(unit).unwrap_or_default();
             let n = rounds_by.get(unit).copied().unwrap_or(0);
             if n >= rounds {
                 reasons.push(format!("went round review {n} times"));
@@ -124,7 +141,7 @@ mod tests {
         ev.push(merged("2", 0));
         ev.extend((0..1).map(|_| mv("2", "review", "build")));
         ev.extend((0..2).map(|_| mv("2", "verify", "build")));
-        let got = suggest(&ev, &[], NOW, 8, 2);
+        let got = suggest(&ev, &[], &[], NOW, 8, 2);
         assert_eq!(reasons(&got), [("1", vec!["went round review 3 times"])]);
     }
 
@@ -132,8 +149,8 @@ mod tests {
     fn the_rounds_threshold_is_a_flag() {
         let mut ev = vec![merged("1", 0)];
         ev.extend((0..3).map(|_| mv("1", "review", "build")));
-        assert_eq!(suggest(&ev, &[], NOW, 8, 4), []);
-        assert_eq!(suggest(&ev, &[], NOW, 8, 3).len(), 1);
+        assert_eq!(suggest(&ev, &[], &[], NOW, 8, 4), []);
+        assert_eq!(suggest(&ev, &[], &[], NOW, 8, 3).len(), 1);
     }
 
     #[test]
@@ -143,7 +160,7 @@ mod tests {
             mv("1", "verify", "stuck"),
             mv("1", "verify", "stuck"),
         ];
-        let got = suggest(&ev, &[], NOW, 8, 2);
+        let got = suggest(&ev, &[], &[], NOW, 8, 2);
         assert_eq!(reasons(&got), [("1", vec!["was stuck in verify"])]);
     }
 
@@ -155,7 +172,7 @@ mod tests {
             grade("2", "scope", true),
         ];
         let ev = vec![merged("1", 0), merged("2", 0)];
-        let got = suggest(&ev, &entries, NOW, 8, 2);
+        let got = suggest(&ev, &entries, &[], NOW, 8, 2);
         assert_eq!(reasons(&got), [("1", vec!["grade `scope` did not pass"])]);
     }
 
@@ -168,7 +185,7 @@ mod tests {
             mv("2", "verify", "stuck"),
         ];
         let entries = [grade("2", "scope", false)];
-        let got = suggest(&ev, &entries, NOW, 8, 2);
+        let got = suggest(&ev, &entries, &[], NOW, 8, 2);
         assert_eq!(
             reasons(&got),
             [
@@ -188,14 +205,51 @@ mod tests {
             mv("1", "verify", "stuck"),
             mv("2", "verify", "stuck"),
         ];
-        assert_eq!(suggest(&ev, &[], NOW, 2, 2), []);
-        assert_eq!(suggest(&ev, &[], NOW, 8, 2), []);
-        assert_eq!(suggest(&ev, &[], NOW, 12, 2).len(), 1);
+        assert_eq!(suggest(&ev, &[], &[], NOW, 2, 2), []);
+        assert_eq!(suggest(&ev, &[], &[], NOW, 8, 2), []);
+        assert_eq!(suggest(&ev, &[], &[], NOW, 12, 2).len(), 1);
     }
 
     #[test]
     fn a_merged_unit_with_no_signal_is_left_out() {
         let ev = vec![merged("1", 0), mv("1", "review", "build")];
-        assert_eq!(suggest(&ev, &[grade("1", "scope", true)], NOW, 8, 2), []);
+        assert_eq!(
+            suggest(&ev, &[grade("1", "scope", true)], &[], NOW, 8, 2),
+            []
+        );
+    }
+
+    fn introduced(commit: &str, unit: Option<&str>, fixed_by: &str, ago_days: i64) -> Defect {
+        Defect {
+            fixed_by: fixed_by.into(),
+            origin: Origin::Commit {
+                commit: commit.into(),
+                made_for: unit.map_or(MadeFor::NoUnit, |u| MadeFor::Unit(u.into())),
+            },
+            at: NOW - ago_days * DAY,
+        }
+    }
+
+    #[test]
+    fn a_unit_that_introduced_a_defect_fixed_in_the_weeks_is_a_signal_whenever_it_merged() {
+        let ev = vec![merged("1", 200)];
+        let defects = [
+            introduced("0123456789abcdef", Some("1"), "9", 0),
+            introduced("2222222", Some("2"), "9", 70),
+            introduced("3333333", None, "9", 0),
+            Defect {
+                fixed_by: "8".into(),
+                origin: Origin::NotKnown,
+                at: NOW,
+            },
+        ];
+        let got = suggest(&ev, &[], &defects, NOW, 2, 2);
+        assert_eq!(
+            reasons(&got),
+            [(
+                "1",
+                vec!["its commit 0123456789ab introduced the defect unit 9 fixed"]
+            )]
+        );
     }
 }

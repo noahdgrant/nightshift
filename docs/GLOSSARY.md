@@ -60,6 +60,10 @@ _Avoid_: Criterion
 One rubric's result for one unit: a score from 0 to 1, pass or not, and a reason. It is kept in `grades.jsonl` with the state, model, effort and tokens of each session of the unit.
 _Avoid_: Rating
 
+**Escaped defect**:
+A defect a unit's change merged with, that a later unit fixed. It belongs to the week the unit that introduced it merged. A defect fixed inside its own unit is none, and nor is one no merged change introduced; `docs/STATES.md` says where the line runs.
+_Avoid_: Regression, leak
+
 **Review area**:
 One thing a review looks at: correctness, security, spec, tests, architecture, or docs and comments. A review session covers one, three or all six of them, as `[review] sessions` says.
 _Avoid_: Axis, aspect, dimension
