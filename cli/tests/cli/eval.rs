@@ -256,8 +256,10 @@ fn the_review_prompt_carries_the_case() {
 }
 
 #[test]
-fn the_eval_review_prompt_carries_the_shipped_standards() {
+fn the_eval_review_prompt_carries_the_review_page_and_the_shipped_standards() {
     let repo = Repo::new();
+    std::fs::create_dir_all(repo.path.join("docs/agents")).unwrap();
+    std::fs::write(repo.path.join("docs/agents/review.md"), "the page\n").unwrap();
     case(&repo, "good", Some("PASS"));
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -279,7 +281,7 @@ fn the_eval_review_prompt_carries_the_shipped_standards() {
     let prompt = std::fs::read_to_string(bin.join("prompt")).unwrap();
     assert!(
         prompt.contains(
-            "# The coding standards\n\n## .nightshift/coding-standards.md\n\n# Coding standards"
+            "# The review page\n\nthe page\n\n# The coding standards\n\n## .nightshift/coding-standards.md\n\n# Coding standards"
         ),
         "{prompt}"
     );

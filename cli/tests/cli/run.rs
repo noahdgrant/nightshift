@@ -5505,6 +5505,41 @@ fn the_review_prompt_carries_the_shipped_standards_and_the_files_agents_md_names
     );
 }
 
+/// The review page the first review prompt carries, for a unit that writes its own page.
+fn review_page_shown(repo: &Repo) -> String {
+    let fakes = Fakes {
+        builds: "docs/agents/review.md",
+        ..Fakes::passing()
+    };
+    run(repo, &tools(repo, &fakes)).success();
+    let prompt = review_prompt(repo, 1);
+    let (_, page) = prompt.split_once("\n# The review page\n\n").expect(&prompt);
+    let (page, _) = page
+        .split_once("\n\n# The coding standards\n\n")
+        .expect(&prompt);
+    page.to_string()
+}
+
+#[test]
+fn the_review_prompt_carries_the_review_page_of_the_base_and_not_the_units_own() {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.path.join("docs/agents")).unwrap();
+    std::fs::write(
+        repo.path.join("docs/agents/review.md"),
+        "# Review\n\nthe page on the base\n",
+    )
+    .unwrap();
+    git(&repo.path, &["add", "docs/agents/review.md"]);
+    git(&repo.path, &["commit", "-q", "-m", "add the review page"]);
+    assert_eq!(review_page_shown(&repo), "# Review\n\nthe page on the base");
+}
+
+#[test]
+fn a_review_page_the_unit_adds_is_not_the_one_its_review_is_given() {
+    let repo = Repo::new();
+    assert_eq!(review_page_shown(&repo), "The repository has none.");
+}
+
 #[test]
 fn one_session_reviews_all_six_areas() {
     let repo = Repo::new();

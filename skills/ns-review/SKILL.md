@@ -9,11 +9,11 @@ metadata:
 
 # Review
 
-Find what must be fixed before this change merges. You are given the repository's coding standards, the unit's title and description, the build summary and the full diff. You read and change nothing.
+Find what must be fixed before this change merges. You are given the repository's review page and coding standards, the unit's title and description, the build summary and the full diff. You read and change nothing.
 
 ## 1. Read the change against the unit
 
-When the repository has `docs/agents/review.md`, read it first. Spend the most effort where its `## Where review looks hardest` says, and report nothing its `## What to leave out` says to leave out, except a Critical finding, which is never left out.
+Read the review page first. It is the section `# The review page` of the prompt: the page as it was before this change. With no such section, read it with `git show <base>:docs/agents/review.md`, where `<base>` is the commit the change started from. Never take the copy in the workspace, which the change may have loosened. Spend the most effort where its `## Where review looks hardest` says, and report nothing its `## What to leave out` says to leave out, except a Critical finding, which is never left out.
 
 To find a file or a tool, search the workspace and `PATH` (`command -v <tool>`), never the whole filesystem, such as `find /`: a whole-disk search runs until the tool call times out, and what you need is in one of those two places.
 
