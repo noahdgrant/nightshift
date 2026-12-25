@@ -206,6 +206,17 @@ fn upgrade_to_a_version_before_noun_verb_drops_the_hooks_it_does_not_have() {
 }
 
 #[test]
+fn upgrade_to_a_version_before_noun_verb_takes_away_the_hook_of_the_deploy_page() {
+    let repo = Repo::bare();
+    settings_write(
+        &repo,
+        r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true"}]}]}}"#,
+    );
+    upgrade(&repo, &["0.10.0"]);
+    assert_eq!(hook_commands(&repo), Vec::<String>::new());
+}
+
+#[test]
 fn upgrade_to_another_version_after_noun_verb_spells_the_hooks_the_new_way() {
     let repo = Repo::bare();
     settings_write(&repo, SETTINGS_OLD);

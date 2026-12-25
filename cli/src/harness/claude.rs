@@ -13,7 +13,7 @@ use chrono::{Local, TimeZone};
 
 use super::{
     Background, Decision, Ending, Finish, Found, Harness, Hook, HookEvent, KeptModel, Link,
-    Message, Prompt, Reply, ShellCommand, Start, Task, TimedOut, Unfit, Usage, UsageLimit,
+    Message, Prompt, Prompts, Reply, ShellCommand, Start, Task, TimedOut, Unfit, Usage, UsageLimit,
     SESSION_ENV,
 };
 use crate::containment::{self, Guarded};
@@ -706,12 +706,19 @@ impl Harness for Claude {
 
     fn hook_shell_command_read(&self, input: &str) -> Option<ShellCommand> {
         let v: serde_json::Value = serde_json::from_str(input).ok()?;
-        if v["tool_name"] != "Bash" {
+        // The hooks for `Bash` also run for a command that is watched in the background.
+        if v["tool_name"] != "Bash" && v["tool_name"] != "Monitor" {
             return None;
         }
         Some(ShellCommand {
             script: v["tool_input"]["command"].as_str()?.to_string(),
             dir: v["cwd"].as_str().map(std::path::PathBuf::from),
+            // The documentation does not list a hook's question among what this mode still asks.
+            prompts: if v["permission_mode"] == "bypassPermissions" {
+                Prompts::Skipped
+            } else {
+                Prompts::Shown
+            },
         })
     }
 

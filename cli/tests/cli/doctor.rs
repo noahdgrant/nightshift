@@ -1232,8 +1232,19 @@ fn a_deploy_page_fails_only_while_it_has_text_to_fill_in() {
     let asks = "Replace this with the command that deploys to each, or what starts it, such as a tag or a merge.";
     std::fs::write(&page, format!("# Deploy\n\n{asks}\n\n{asks}\n")).unwrap();
     only_fails(&setup, "pages", "docs/agents/deploy.md on line 3, 5;");
+    std::fs::write(&page, "# Deploy\n\n`make ship`\n").unwrap();
+    only_fails(
+        &setup,
+        "pages",
+        "does not list the commands a person must authorize",
+    );
+    let guarded = |line: &str| format!("# Deploy\n\n```guarded\n{line}\n```\n");
+    std::fs::write(&page, guarded("git push origin v<version>")).unwrap();
+    only_fails(&setup, "pages", "write `*` for a part that changes");
+    std::fs::write(&page, guarded("make a") + &guarded("make b")).unwrap();
+    only_fails(&setup, "pages", "only the first is read");
     // A command that nobody has run is no fault.
-    std::fs::write(&page, "# Deploy\n\n`make ship` (not proven)\n").unwrap();
+    std::fs::write(&page, guarded("make ship") + "`make ship` (not proven)\n").unwrap();
     let (ok, report) = setup.doctor();
     assert!(ok, "{report}");
     assert_eq!(check(&report, "pages")["detail"], "each is filled in");

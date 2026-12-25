@@ -198,12 +198,82 @@ impl Os for Linux {
 /// quotes, double quotes and backslashes are read as `sh` reads them. A leading `VAR=value` is an
 /// assignment, not a word, and a redirection (`>`, `>>`, `>|`, `<`, `<>`, `<<`, `>&`, `<&`, `&>`
 /// or `&>>`, with an optional descriptor number before it) and its target are not words either.
+///
+/// The text of a here-document is input, not commands, but a shell or a file written from it may run
+/// it. So it is left out only when [`texts_unused`] says that nothing does. Otherwise the commands
+/// of the script read with it follow those read without it: a quote in the text can hide the
+/// commands after it from the first, and nothing from the second.
 fn commands_split(script: &str) -> Vec<Vec<String>> {
+    let mut texts = Vec::new();
+    let mut commands = commands_split_with(script, &mut |document, text| {
+        texts.push((document.quoted, text.to_string()));
+        Text::LeftOut
+    });
+    if !texts.is_empty() && !texts_unused(script, &texts, &commands) {
+        commands.extend(commands_split_with(script, &mut |_, _| Text::Read));
+    }
+    commands
+}
+
+/// Whether nothing in `script` is seen to run one of `texts`, its here-documents, each with whether
+/// its end was quoted. `commands` are those outside them. Only programs known to run neither their
+/// input nor a file count, so that one nobody thought of errs towards reading the text.
+fn texts_unused(script: &str, texts: &[(bool, String)], commands: &[Vec<String>]) -> bool {
+    const PROGRAMS: [&str; 29] = [
+        "[", "cat", "cd", "chmod", "cp", "cut", "date", "diff", "echo", "false", "grep", "head",
+        "jq", "ls", "mkdir", "mv", "printf", "pwd", "rg", "rm", "set", "sleep", "sort", "tail",
+        "tee", "test", "touch", "true", "wc",
+    ];
+    const GIT: [&str; 9] = [
+        "add", "commit", "diff", "log", "notes", "push", "show", "status", "tag",
+    ];
+    const GH: [&str; 4] = ["api", "issue", "pr", "release"];
+    let known = |words: &Vec<String>| {
+        let second = words.get(1).map_or("", String::as_str);
+        match words[0].as_str() {
+            "git" => GIT.contains(&second),
+            "gh" => GH.contains(&second),
+            program => PROGRAMS.contains(&program),
+        }
+    };
+    let substitutes = |text: &str| text.contains("$(") || text.contains('`');
+    let mut outside = script.to_string();
+    for (_, text) in texts {
+        outside = outside.replacen(text.as_str(), "", 1);
+    }
+    // A variable such as `GIT_EDITOR` names a program to run.
+    let assigns = outside.split_whitespace().any(|word| {
+        word.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+    });
+    commands.iter().all(known)
+        && !assigns
+        && !substitutes(&outside)
+        // `git` runs these files.
+        && !outside.contains("hooks")
+        && !texts.iter().any(|(quoted, text)| !quoted && substitutes(text))
+}
+
+/// What is done with the text of a here-document.
+#[derive(PartialEq, Eq)]
+enum Text {
+    LeftOut,
+    Read,
+}
+
+/// [`commands_split`], with the text of each here-document left out or read as `text_do` says.
+fn commands_split_with(
+    script: &str,
+    text_do: &mut dyn FnMut(&Document, &str) -> Text,
+) -> Vec<Vec<String>> {
     let mut commands = Vec::new();
     let mut words: Vec<String> = Vec::new();
     let mut word: Option<String> = None;
     // The next word is a redirection's target.
     let mut target = false;
+    // The here-documents whose text starts on the next line.
+    let mut documents: Vec<Document> = Vec::new();
     let mut chars = script.chars().peekable();
     let end_word = |word: &mut Option<String>, words: &mut Vec<String>, target: &mut bool| {
         if let Some(w) = word.take() {
@@ -244,7 +314,10 @@ fn commands_split(script: &str) -> Vec<Vec<String>> {
                     &['<', '&', '>']
                 };
                 if chars.next_if(|n| follows.contains(n)) == Some('<') && c == '<' {
-                    chars.next_if_eq(&'-');
+                    let tabs = chars.next_if_eq(&'-').is_some();
+                    if chars.peek() != Some(&'<') {
+                        documents.push(document_read(chars.clone(), tabs));
+                    }
                 }
                 target = true;
             }
@@ -257,6 +330,16 @@ fn commands_split(script: &str) -> Vec<Vec<String>> {
             ';' | '&' | '|' | '\n' | '(' | ')' => {
                 end_word(&mut word, &mut words, &mut target);
                 end_command(&mut words, &mut commands, &mut target);
+                if c == '\n' {
+                    for document in documents.drain(..) {
+                        let rest: String = chars.clone().collect();
+                        let length = document.length(&rest);
+                        let text: String = rest.chars().take(length).collect();
+                        if text_do(&document, &text) == Text::LeftOut {
+                            chars.by_ref().take(length).for_each(drop);
+                        }
+                    }
+                }
             }
             '\'' => {
                 let w = word.get_or_insert_with(String::new);
@@ -301,6 +384,51 @@ fn commands_split(script: &str) -> Vec<Vec<String>> {
     end_word(&mut word, &mut words, &mut target);
     end_command(&mut words, &mut commands, &mut target);
     commands
+}
+
+/// A here-document of a script.
+struct Document {
+    /// The line that ends it.
+    end: String,
+    /// Whether that line is quoted where it is named, so that nothing in the text is replaced.
+    quoted: bool,
+    /// Whether tabs may stand before that line, as after `<<-`.
+    tabs: bool,
+}
+
+impl Document {
+    /// How many characters of `text`, which starts with this document, it takes up with its last
+    /// line. None when nothing ends it: then `<<` was no here-document, but a shift in arithmetic.
+    fn length(&self, text: &str) -> usize {
+        let mut length = 0;
+        for line in text.split_inclusive('\n') {
+            length += line.chars().count();
+            let line = line.strip_suffix('\n').unwrap_or(line);
+            let line = if self.tabs {
+                line.trim_start_matches('\t')
+            } else {
+                line
+            };
+            if line == self.end {
+                return length;
+            }
+        }
+        0
+    }
+}
+
+/// The here-document that `chars`, what follows its `<<` or `<<-`, name the end of.
+fn document_read(chars: impl Iterator<Item = char>, tabs: bool) -> Document {
+    let word: String = chars
+        .skip_while(|c| matches!(c, ' ' | '\t'))
+        .take_while(|c| !c.is_whitespace() && !";&|<>()".contains(*c))
+        .collect();
+    let end = word.replace(['\'', '"', '\\'], "");
+    Document {
+        quoted: end != word,
+        end,
+        tabs,
+    }
 }
 
 fn run(
@@ -463,6 +591,45 @@ mod tests {
             split(r"echo '2>&1' x\>y"),
             vec![vec!["echo", "2>&1", "x>y"]]
         );
+    }
+
+    #[test]
+    fn the_text_of_a_here_document_is_no_command_unless_a_shell_may_run_it() {
+        for script in [
+            "cat > f <<'EOF' | wc\ncargo publish\nEOF\nls",
+            "cat <<-\"EOF\" | wc\n\tcargo publish\n\tEOF\nls",
+            "cat <<A <<B | wc\ncargo publish\nA\ncargo yank\nB\nls",
+            "cat <<EOF | wc\ncargo publish\nit's\nEOF\nls",
+        ] {
+            assert_eq!(
+                split(script),
+                vec![vec!["cat"], vec!["wc"], vec!["ls"]],
+                "{script}"
+            );
+        }
+        let publish = vec!["cargo", "publish"];
+        for script in [
+            "bash <<EOF\ncargo publish\nEOF",
+            "cat <<'EOF' | bash\ncargo publish\nEOF",
+            "timeout 600 /bin/bash <<'EOF'\ncargo publish\nEOF",
+            "env X=1 bash <<'EOF'\ncargo publish\nEOF",
+            "sudo bash <<EOF\ncargo publish\nEOF",
+            "tee >(sh) <<'EOF'\ncargo publish\nEOF",
+            ". /dev/stdin <<'EOF'\ncargo publish\nEOF",
+            "cat > x.sh <<'EOF'\ncargo publish\nEOF\nchmod +x x.sh && ./x.sh",
+            "cat <<EOF\n$(cargo publish)\nEOF",
+            "cat > x <<'EOF'\ncargo publish\nEOF\necho \"$(./x)\"",
+            "cat > x <<'EOF'\ncargo publish\nEOF\nGIT_EDITOR=./x git commit",
+            "cat > .git/hooks/pre-commit <<'EOF'\ncargo publish\nEOF\ngit commit",
+            "cat > x.py <<'EOF'\nit's\nEOF\n./x.sh; cargo publish",
+            "x=$((1<<2))\ncargo publish",
+            "cat <<< EOF\ncargo publish\nEOF",
+        ] {
+            assert!(
+                split(script).iter().any(|words| *words == publish),
+                "{script}"
+            );
+        }
     }
 
     #[test]

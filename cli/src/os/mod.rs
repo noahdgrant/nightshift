@@ -50,7 +50,9 @@ pub trait Os {
     /// The simple commands of `script`, as the system's shell would split it, each as its words
     /// with the quoting taken off. Text inside quotes stays one word, so a command named only in
     /// an argument is not one of them. A redirection and its target are not words, and
-    /// substitutions are not read.
+    /// substitutions are not read. The text of a here-document is left out only when nothing in
+    /// `script` is seen to run it; otherwise the commands of `script` read with it follow those read
+    /// without it.
     fn script_commands(&self, script: &str) -> Vec<Vec<String>>;
 
     /// The time of day by the clock on the wall.

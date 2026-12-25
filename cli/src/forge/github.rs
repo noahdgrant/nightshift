@@ -1384,14 +1384,28 @@ const PR_VALUED: [&str; 13] = [
 /// merge through the API: `gh api` with `-X PUT` or `--method PUT` on `pulls/<n>/merge`.
 fn action_read(words: &[String]) -> Option<ChangeRequestAction> {
     let mut rest = words.iter();
-    if rest.next()? != "gh" {
+    if rest.next()?.rsplit('/').next() != Some("gh") {
         return None;
     }
-    match rest.next()?.as_str() {
+    match after_options(&mut rest)? {
         "pr" => pr_action_read(rest),
         "api" => api_merge_read(rest),
         _ => None,
     }
+}
+
+/// The next word that is no option, nor the repository `-R` or `--repo` gives as a word of its own.
+fn after_options<'a>(words: &mut impl Iterator<Item = &'a String>) -> Option<&'a str> {
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "-R" | "--repo" => {
+                words.next();
+            }
+            option if option.starts_with('-') => {}
+            word => return Some(word),
+        }
+    }
+    None
 }
 
 /// The change request an API call names when it is a PUT of its `pulls/<n>/merge`.
@@ -1424,7 +1438,7 @@ fn api_merge_read<'a>(words: impl Iterator<Item = &'a String>) -> Option<ChangeR
 
 /// `gh pr close` or `gh pr merge`, after `gh pr`.
 fn pr_action_read<'a>(mut rest: impl Iterator<Item = &'a String>) -> Option<ChangeRequestAction> {
-    let verb = match rest.next()?.as_str() {
+    let verb = match after_options(&mut rest)? {
         "close" => ChangeRequestVerb::Close,
         "merge" => ChangeRequestVerb::Merge,
         _ => return None,

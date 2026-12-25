@@ -23,6 +23,7 @@ pub const REVIEW: &str = "ns-sdlc-review";
 pub const GRILLING: &str = "ns-grilling";
 pub const SPEC: &str = "ns-sdlc-spec";
 pub const PLAN: &str = "ns-sdlc-plan";
+pub const RELEASE: &str = "ns-sdlc-release";
 pub const TROUBLESHOOT: &str = "ns-troubleshoot";
 pub const SUPERVISE: &str = "ns-supervise";
 pub const SETUP: &str = "ns-setup";
@@ -33,6 +34,9 @@ const STATES: [&str; 7] = [TRIAGE, BUILD, VERIFY, REVIEW, SPEC, PLAN, TROUBLESHO
 
 /// The skills that are only about the factory.
 const FACTORY_ONLY: [&str; 2] = [TRIAGE, SUPERVISE];
+
+/// The skill that works by the deploy page, so only a repository that has the page gets it.
+const DEPLOY_ONLY: [&str; 1] = [RELEASE];
 
 /// The skill that is needed before a repository has any, so `ns self install` puts it with the user's
 /// own skills. No repository gets it, or a session there would find it twice.
@@ -66,11 +70,11 @@ pub enum Checkout {
 }
 
 /// Whether skill `name` runs in `checkout` only when the user types its name: the skill of any
-/// state in a unit's workspace, and everywhere `ns-triage`, whose answer only `ns` reads.
+/// state in a unit's workspace, and the release, which no unit makes, and everywhere `ns-triage`, whose answer only `ns` reads.
 pub fn typed_only(name: &str, checkout: Checkout) -> bool {
     match checkout {
         Checkout::Own => name == TRIAGE,
-        Checkout::Unit => STATES.contains(&name),
+        Checkout::Unit => STATES.contains(&name) || DEPLOY_ONLY.contains(&name),
     }
 }
 
@@ -94,10 +98,21 @@ pub fn embedded() -> &'static [(&'static str, &'static str)] {
     EMBEDDED
 }
 
+/// Whether a repository deploys or publishes anything, as its deploy page shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deploys {
+    Yes,
+    No,
+}
+
 /// The skills a repository with `layer` gets.
-pub fn embedded_for(layer: Layer) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+pub fn embedded_for(
+    layer: Layer,
+    deploys: Deploys,
+) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
     embedded().iter().filter(move |(name, _)| {
         !USER_ONLY.contains(name)
+            && (deploys == Deploys::Yes || !DEPLOY_ONLY.contains(name))
             && match layer {
                 Layer::Framework => !FACTORY_ONLY.contains(name),
                 Layer::Factory => true,
@@ -285,6 +300,7 @@ mod tests {
             ("build", "`ns-sdlc-verify`"),
             ("verify", "`ns-sdlc-review`"),
             ("review", "the merge"),
+            ("release", "`ns-sdlc-intent`"),
         ] {
             let skill = load(&format!("ns-sdlc-{stage}")).unwrap();
             let line = skill.lines().nth(2).unwrap();
@@ -318,6 +334,7 @@ mod tests {
             [
                 "ns-sdlc-build",
                 "ns-sdlc-plan",
+                "ns-sdlc-release",
                 "ns-sdlc-review",
                 "ns-sdlc-spec",
                 "ns-sdlc-verify",
@@ -335,8 +352,10 @@ mod tests {
 
     #[test]
     fn a_repository_with_only_the_framework_gets_no_factory_skill() {
-        let framework: Vec<&str> = embedded_for(Layer::Framework).map(|(n, _)| *n).collect();
-        let left: Vec<&str> = embedded_for(Layer::Factory)
+        let framework: Vec<&str> = embedded_for(Layer::Framework, Deploys::Yes)
+            .map(|(n, _)| *n)
+            .collect();
+        let left: Vec<&str> = embedded_for(Layer::Factory, Deploys::Yes)
             .map(|(n, _)| *n)
             .filter(|n| !framework.contains(n))
             .collect();
@@ -344,9 +363,11 @@ mod tests {
         let nowhere: Vec<&str> = embedded()
             .iter()
             .map(|(n, _)| *n)
-            .filter(|n| !embedded_for(Layer::Factory).any(|(f, _)| f == n))
+            .filter(|n| !embedded_for(Layer::Factory, Deploys::Yes).any(|(f, _)| f == n))
             .collect();
         assert_eq!(nowhere, ["ns-setup"]);
+        assert!(framework.contains(&RELEASE));
+        assert!(!embedded_for(Layer::Factory, Deploys::No).any(|(n, _)| *n == RELEASE));
     }
 
     /// What only a unit's session can do or be given, in the words the prompts of `ns` use.

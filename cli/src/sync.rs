@@ -6,15 +6,16 @@
 //! skill is a link to that directory's copy instead, so an edit to a skill shows in a session
 //! without a rebuild.
 //!
-//! A repository with only the framework gets no skill that is only about the factory.
+//! A repository with only the framework gets no skill that is only about the factory, and one
+//! without a deploy page none that is about releases.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
 use crate::harness::Kind;
-use crate::skill::Checkout;
-use crate::{harness, layer, retired_skill, skill, vcs, workspace};
+use crate::skill::{Checkout, Deploys};
+use crate::{deploy_page, harness, layer, retired_skill, skill, vcs, workspace};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Synced {
@@ -74,7 +75,12 @@ fn one(root: &Path, kind: Kind) -> Result<Synced> {
         vcs::get().ignore_add(root, &format!("/{target}/ns-*"))?;
     }
     let checkout = workspace::checkout_find(vcs::get().as_ref(), root)?;
-    let skills: Vec<_> = skill::embedded_for(layer::read(root)?.layer()).collect();
+    let deploys = if deploy_page::exists(root) {
+        Deploys::Yes
+    } else {
+        Deploys::No
+    };
+    let skills: Vec<_> = skill::embedded_for(layer::read(root)?.layer(), deploys).collect();
     let source = root.join("skills");
     let linked = std::env::var_os("NS_DEV").is_some() && source.is_dir();
     let mut written = 0;

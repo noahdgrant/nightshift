@@ -570,7 +570,7 @@ fn owners(root: &Path) -> Check {
 
 /// The settings of each harness must hold exactly the hooks of this version that the repository
 /// wants: those that hold a session to the checks, and with the factory those for a session that
-/// supervises `ns`, each unless a setting turns them off.
+/// supervises `ns`, each unless a setting turns them off, and the one for the deploy page.
 fn hooks(root: &Path) -> Check {
     const FIX: &str = "run `ns repository sync`, then commit the settings it changes";
     // The harness check already fails on harnesses it cannot read.
@@ -732,7 +732,8 @@ fn review(root: &Path) -> Check {
 }
 
 /// No page may still hold a line of its first version that asks to be replaced: a session reads the
-/// page and learns nothing from it. A repository may have no page about deploys.
+/// page and learns nothing from it. A repository may have no page about deploys, but one it has
+/// lists the commands a person must authorize.
 fn pages(root: &Path, layer: Layer) -> Check {
     const NAME: &str = "pages";
     const DEPLOY: &str = deploy_page::PATH;
@@ -756,8 +757,12 @@ fn pages(root: &Path, layer: Layer) -> Check {
             ),
         );
     }
-    if root.join(DEPLOY).symlink_metadata().is_ok() {
-        pass(NAME, "each is filled in")
+    if deploy_page::exists(root) {
+        match deploy_page::guard_fault(root) {
+            Ok(None) => pass(NAME, "each is filled in"),
+            Ok(Some(fault)) => fail(NAME, fault),
+            Err(e) => fail(NAME, format!("{e:#}")),
+        }
     } else {
         pass(
             NAME,
