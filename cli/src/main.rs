@@ -10,6 +10,7 @@ mod commands;
 mod config;
 mod define;
 mod dispatch;
+mod filing;
 mod filter;
 mod forge;
 mod grades;

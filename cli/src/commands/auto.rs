@@ -1390,6 +1390,9 @@ mod tests {
         fn unit_blocker_add(&self, _: &Path, _: u64, _: u64) -> Result<()> {
             unreachable!()
         }
+        fn unit_parent_set(&self, _: &Path, _: u64, _: u64) -> Result<()> {
+            unreachable!()
+        }
         fn unit_blockers_list(&self, _: &Path, number: u64) -> Result<Vec<u64>> {
             Ok(if self.blocked.contains(&number) {
                 vec![99]

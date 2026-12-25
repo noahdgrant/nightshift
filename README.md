@@ -67,7 +67,7 @@ Then, in each project you want to run the factory on:
 1. Run `ns init --factory`, in a new repository or in one that has the framework, which gets what is missing. Commit what it leaves beside the framework:
    - `.github/workflows/closes-unit.yml`, the check that fails a change request that closes no unit. An existing workflow there is left alone. An old copy that has `labeled` in its types or a `concurrency` block with `cancel-in-progress` blocks merges once its check is required, because GitHub counts each cancelled run as a failure, so remove them.
    - `.github/workflows/pr-title.yml`, the check that fails a change request whose title is not a Conventional Commit, also left alone when it exists.
-   - `docs/agents/labels.md`, a page for a person to fill in, read by `ns-triage`.
+   - `docs/agents/labels.md`, a page for a person to fill in, read by `ns-triage` and `ns-idea-to-units`.
    - Hooks in `.claude/settings.json` that hold a session that supervises `ns` to the rules of `ns-supervise` (see below).
    - The factory's settings in `.nightshift/nightshift.toml`, and `layer = "factory"`.
 
@@ -227,6 +227,10 @@ start = "22:00"
 until = "06:00"
 ```
 
+
+## From an idea to units
+
+In a session, tell the agent the idea and type `/ns-idea-to-units`. It grills you on it, drafts one unit, or a parent with child units when the work needs several, and shows you the titles, the cut and the order. Once you approve them it files the units with `ns unit new`, which sets their labels, parent and blockers. In a repository with no forge or no factory it writes them to a file instead.
 
 ## Run your first unit
 

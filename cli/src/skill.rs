@@ -622,6 +622,33 @@ mod tests {
     }
 
     #[test]
+    fn the_idea_to_units_skill_files_only_what_was_approved_with_commands_ns_has() {
+        let name = "ns-idea-to-units";
+        let text = embedded().iter().find(|(n, _)| *n == name).unwrap().1;
+        assert!(text.lines().count() <= 80);
+        assert!(!file_for_session(name, text).contains("disable-model-invocation"));
+        assert_eq!(unknown_ns_names(text), Vec::<String>::new());
+        for needed in [
+            "until the user has approved the titles, the cut and the order",
+            "`ns-grilling`",
+            "`docs/agents/labels.md`",
+            "--dry-run",
+            "--parent",
+            "--blocked-by",
+            "lacks the factory or that it cannot reach a forge",
+        ] {
+            assert!(text.contains(needed), "{needed}");
+        }
+    }
+
+    #[test]
+    fn grilling_ends_with_the_case_against_the_idea() {
+        let text = load(GRILLING).unwrap();
+        let end = text.trim_end().lines().last().unwrap();
+        assert!(end.contains("strongest case for not doing this at all"));
+    }
+
+    #[test]
     fn the_supervise_skill_is_short_may_start_on_its_own_and_states_each_rule() {
         let text = embedded()
             .iter()

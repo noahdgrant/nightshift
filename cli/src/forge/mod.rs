@@ -81,6 +81,10 @@ pub trait Forge {
     /// there is not an error.
     fn unit_blocker_add(&self, repo: &Path, number: u64, blocker: u64) -> Result<()>;
 
+    /// Makes unit `parent` the parent of unit `number`. Making it so when it already is, is not an
+    /// error.
+    fn unit_parent_set(&self, repo: &Path, number: u64, parent: u64) -> Result<()>;
+
     /// The newest change request opened from `branch`, if there is one.
     fn change_request_get(&self, repo: &Path, branch: &str) -> Result<Option<ChangeRequest>>;
 
@@ -506,6 +510,9 @@ mod tests {
         fn unit_blocker_add(&self, _: &Path, _: u64, _: u64) -> Result<()> {
             unreachable!()
         }
+        fn unit_parent_set(&self, _: &Path, _: u64, _: u64) -> Result<()> {
+            unreachable!()
+        }
         fn login_get(&self, _: &Path) -> Result<String> {
             unreachable!()
         }
@@ -636,6 +643,9 @@ mod tests {
             unreachable!()
         }
         fn unit_blocker_add(&self, _: &Path, _: u64, _: u64) -> Result<()> {
+            unreachable!()
+        }
+        fn unit_parent_set(&self, _: &Path, _: u64, _: u64) -> Result<()> {
             unreachable!()
         }
         fn unit_get(&self, _: &Path, _: u64) -> Result<Unit> {

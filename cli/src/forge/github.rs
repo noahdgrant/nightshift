@@ -100,6 +100,31 @@ impl GitHub {
         )
     }
 
+    /// The id of unit `number`, by which a relationship names it. It is not its number.
+    fn unit_id_get(&self, repo: &Path, number: u64) -> Result<u64> {
+        let json = self.gh(
+            repo,
+            &["api", &format!("repos/{{owner}}/{{repo}}/issues/{number}")],
+        )?;
+        let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
+        v["id"].as_u64().context("gh did not give the unit's id")
+    }
+
+    /// The number of the parent of unit `number`. An error when it has none.
+    fn unit_parent_get(&self, repo: &Path, number: u64) -> Result<u64> {
+        let json = self.gh(
+            repo,
+            &[
+                "api",
+                &format!("repos/{{owner}}/{{repo}}/issues/{number}/parent"),
+            ],
+        )?;
+        let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
+        v["number"]
+            .as_u64()
+            .context("gh did not give the parent's number")
+    }
+
     /// Lists the open units once, as the forge answered.
     fn unit_list_once(&self, repo: &Path) -> Result<Vec<Unit>> {
         let json = self.gh(
@@ -478,13 +503,7 @@ impl Forge for GitHub {
     }
 
     fn unit_blocker_add(&self, repo: &Path, number: u64, blocker: u64) -> Result<()> {
-        // The relationship names the blocker by its id, which is not its number.
-        let json = self.gh(
-            repo,
-            &["api", &format!("repos/{{owner}}/{{repo}}/issues/{blocker}")],
-        )?;
-        let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        let id = v["id"].as_u64().context("gh did not give the unit's id")?;
+        let id = self.unit_id_get(repo, blocker)?;
         let result = self.gh(
             repo,
             &[
@@ -499,6 +518,29 @@ impl Forge for GitHub {
         match result {
             Err(e) if format!("{e:#}").to_lowercase().contains("already") => Ok(()),
             other => other.map(|_| ()),
+        }
+    }
+
+    fn unit_parent_set(&self, repo: &Path, number: u64, parent: u64) -> Result<()> {
+        let id = self.unit_id_get(repo, number)?;
+        let result = self.gh(
+            repo,
+            &[
+                "api",
+                "--method",
+                "POST",
+                &format!("repos/{{owner}}/{{repo}}/issues/{parent}/sub_issues"),
+                "-F",
+                &format!("sub_issue_id={id}"),
+            ],
+        );
+        let Err(refused) = result else {
+            return Ok(());
+        };
+        // A repeated call is refused when the first one did set the parent and its answer was lost.
+        match self.unit_parent_get(repo, number) {
+            Ok(now) if now == parent => Ok(()),
+            _ => Err(refused),
         }
     }
 
@@ -1319,6 +1361,48 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let gh = blocker_fake(tmp.path(), "echo 'HTTP 404' >&2; exit 1");
         assert!(gh.unit_blocker_add(tmp.path(), 1, 4).is_err());
+    }
+
+    /// A `gh` that knows unit 9 by the id 900 and its parent as 4, and answers a POST with `post`.
+    fn parent_fake(dir: &Path, post: &str) -> GitHub {
+        let path = dir.join("gh");
+        let log = dir.join("gh.log");
+        crate::testutil::program_write(
+            &path,
+            format!(
+                r#"#!/bin/sh
+echo "$@" >> "{log}"
+case "$*" in
+*"--method POST"*) {post};;
+*issues/9/parent) echo '{{"number":4}}';;
+*) echo '{{"id":900}}';;
+esac
+"#,
+                log = log.display()
+            ),
+        );
+        GitHub::with_program(path)
+    }
+
+    #[test]
+    fn a_parent_is_given_its_child_by_id_not_number() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gh = parent_fake(tmp.path(), "exit 0");
+        gh.unit_parent_set(tmp.path(), 9, 4).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("gh.log")).unwrap(),
+            "api repos/{owner}/{repo}/issues/9\n\
+             api --method POST repos/{owner}/{repo}/issues/4/sub_issues -F sub_issue_id=900\n"
+        );
+    }
+
+    #[test]
+    fn a_refused_parent_is_fine_only_when_it_is_the_parent_already() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gh = parent_fake(tmp.path(), "echo 'HTTP 422' >&2; exit 1");
+        gh.unit_parent_set(tmp.path(), 9, 4).unwrap();
+        let err = gh.unit_parent_set(tmp.path(), 9, 5).unwrap_err();
+        assert!(format!("{err:#}").contains("HTTP 422"), "{err:#}");
     }
 
     #[test]

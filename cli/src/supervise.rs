@@ -615,6 +615,9 @@ mod tests {
         fn unit_blocker_add(&self, _: &Path, _: u64, _: u64) -> Result<()> {
             unreachable!()
         }
+        fn unit_parent_set(&self, _: &Path, _: u64, _: u64) -> Result<()> {
+            unreachable!()
+        }
         fn change_request_get(&self, _: &Path, _: &str) -> Result<Option<ChangeRequest>> {
             unreachable!()
         }

@@ -143,25 +143,6 @@ fn is_word(text: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// Whether `title` is a Conventional Commit title: `type(scope): subject`, the scope and a `!`
-/// being optional.
-fn is_conventional(title: &str) -> bool {
-    let Some((head, subject)) = title.split_once(": ") else {
-        return false;
-    };
-    let head = head.strip_suffix('!').unwrap_or(head);
-    let kind = match head.split_once('(') {
-        Some((kind, scope)) => {
-            if !scope.ends_with(')') || scope.len() < 2 {
-                return false;
-            }
-            kind
-        }
-        None => head,
-    };
-    !subject.trim().is_empty() && !kind.is_empty() && kind.chars().all(|c| c.is_ascii_lowercase())
-}
-
 /// The cause markers the open units carry.
 fn markers_open(units: &[Unit]) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
@@ -212,7 +193,7 @@ fn proposal_parse(lines: &[&str]) -> Result<Proposal> {
             .with_context(|| format!("a proposal has no {name} line"))
     };
     let title = field("TITLE:")?;
-    if !is_conventional(&title) {
+    if labels::title_type(&title).is_none() {
         bail!("the proposal's title {title:?} is not a Conventional Commit title");
     }
     let (rubric, cause) = (field("RUBRIC:")?, field("CAUSE:")?);
@@ -486,15 +467,6 @@ mod tests {
         assert!(!threshold_reached(&few));
         let enough = [f("1", "a"), f("2", "a"), f("3", "a")];
         assert!(threshold_reached(&enough));
-    }
-
-    #[test]
-    fn a_title_is_conventional_or_not() {
-        assert!(is_conventional("fix(cli): stop the loop"));
-        assert!(is_conventional("feat!: drop it"));
-        assert!(!is_conventional("Stop the loop"));
-        assert!(!is_conventional("fix(cli:) x"));
-        assert!(!is_conventional("fix: "));
     }
 
     #[test]

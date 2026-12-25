@@ -1,6 +1,6 @@
 # Labels
 
-What the repository's labels mean. Read by `ns-triage`.
+What the repository's labels mean. Read by `ns-triage` and `ns-idea-to-units`.
 
 - **`area:`**: what a unit is about. A unit gets every area it is about and no more, because `ns` keeps two units that share an `area:` label from running at once (`[run] one_unit_per_area`). The `ns` Rust CLI is split into:
   - `area:runner`: `ns runner`, the night loop, its summary and filters.
@@ -25,7 +25,7 @@ What the repository's labels mean. Read by `ns-triage`.
   - `status:in-progress`: `ns unit run` is working on it.
   - `status:waiting-for-human`: a person has to act and the unit is not stuck: a change request waiting for a merge, or work that needs hardware, credentials or a decision.
   - `status:stuck`: a state failed every attempt, the verification could not prove the change, or the review still failed after its last round; a person looks first and resumes it with `ns unit run <unit>`.
-  - `status:split`: split into child units; it closes when they are done.
+  - `status:split`: split into child units; close it when they are done. `ns unit new --parent <unit>` sets it on that unit.
   - `status:wontfix`: closed as not planned.
 - **`needs-human-merge`**: on a change request `ns` left for a person to merge, because it touches a `[merge] human_review` path.
 - **`accepted-with-findings`**: on a change request a person let ship with `ns unit run <unit> --decide accept`, though its last review left findings open.

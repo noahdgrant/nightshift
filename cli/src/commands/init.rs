@@ -37,7 +37,7 @@ const FRAMEWORK_PAGES: [(&str, &str); 3] = [
 /// The page the factory adds, for its labels.
 const FACTORY_PAGES: [(&str, &str); 1] = [(
     "docs/agents/labels.md",
-    "# Labels\n\nWhat the repository's labels mean. Read by `ns-triage`.\n\nReplace this with the labels the repository uses and when each applies.\n",
+    "# Labels\n\nWhat the repository's labels mean. Read by `ns-triage` and `ns-idea-to-units`.\n\nReplace this with the labels the repository uses and when each applies.\n",
 )];
 
 /// Writes each of `files`, a path from the repository root and its text, that is missing, and
