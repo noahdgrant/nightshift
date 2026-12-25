@@ -15,7 +15,8 @@ use crate::layer::{self, Layer, Recorded};
 use crate::os::{self, Os, RunnerState};
 use crate::states::review_page;
 use crate::{
-    checks, config, forge, harness, labels, manifest, settings, skill, status, supervise, vcs,
+    checks, config, conventions, forge, harness, instructions, labels, manifest, settings, status,
+    supervise, vcs,
 };
 
 #[derive(ClapArgs)]
@@ -55,6 +56,7 @@ pub fn run(_args: Args) -> Result<()> {
         layer_named(recorded),
         harness(&root),
         checks_command(&root),
+        instructions_reach(&root),
         standards(&root),
         review(&root),
         tools(&root),
@@ -531,18 +533,67 @@ fn hooks(root: &Path) -> Check {
     }
 }
 
+/// A session a person starts must read the repository's instructions, and they must hold a line for
+/// each convention the settings say is chosen.
+fn instructions_reach(root: &Path) -> Check {
+    const NAME: &str = "instructions";
+    let (file, text) = match instructions::read(root) {
+        Ok(Some(found)) => found,
+        Ok(None) => return fail(NAME, "AGENTS.md is missing, or a link to a file that is; repair the link if there is one, then run `ns init`"),
+        Err(e) => return fail(NAME, format!("{e:#}")),
+    };
+    let shown = file.strip_prefix(root).unwrap_or(&file).display();
+    // The harness check already fails on harnesses it cannot read.
+    for kind in manifest::harness_read(root).unwrap_or_default() {
+        if !harness::of(kind).instructions_read(root, &file) {
+            return fail(
+                NAME,
+                format!("a {} session does not read {shown}, so it follows none of the repository's rules; run `ns init`, which adds the line that leads to it, then commit that", kind.name()),
+            );
+        }
+    }
+    match conventions::unwritten(root, &text) {
+        Ok(missing) if missing.is_empty() => pass(NAME, shown.to_string()),
+        Ok(missing) => {
+            let list: Vec<String> = missing
+                .iter()
+                .map(|(key, label)| {
+                    format!(
+                        "`{}.{key}` (a line that starts `{label}`)",
+                        conventions::TABLE
+                    )
+                })
+                .collect();
+            fail(
+                NAME,
+                format!(
+                    "{shown} has no line for {}; write it, or set the convention to false",
+                    list.join(", ")
+                ),
+            )
+        }
+        Err(e) => fail(NAME, format!("{e:#}")),
+    }
+}
+
+/// The coding standards are the repository's own, so only their place is checked: the file an
+/// earlier `ns` kept is no longer written, and `ns` never deletes it.
 fn standards(root: &Path) -> Check {
-    const PATH: &str = skill::STANDARDS_PATH;
-    match std::fs::read_to_string(root.join(PATH)) {
-        Ok(text) if text == skill::STANDARDS => pass("standards", PATH),
-        Ok(_) => fail(
+    const PATH: &str = instructions::STANDARDS_PATH;
+    const OLD: &str = instructions::STANDARDS_RETIRED_PATH;
+    if root.join(OLD).symlink_metadata().is_ok() {
+        return fail(
             "standards",
-            format!("{PATH} differs from the pinned version's; run `ns repository sync`, then commit it"),
-        ),
-        Err(_) => fail(
+            format!("ns no longer keeps {OLD}; run `ns init` for a first {PATH}, move what you want to keep there, point AGENTS.md to it instead of {OLD}, then delete {OLD}"),
+        );
+    }
+    if root.join(PATH).is_file() {
+        pass("standards", PATH)
+    } else {
+        fail(
             "standards",
-            format!("{PATH} is missing; run `ns repository sync`, then commit it"),
-        ),
+            format!("{PATH} is missing; run `ns init`, then commit it"),
+        )
     }
 }
 

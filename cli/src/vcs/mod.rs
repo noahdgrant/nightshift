@@ -23,6 +23,9 @@ pub trait Vcs {
     /// The top of the checkout `from` is in, which is a workspace's own directory inside one.
     fn workspace_find(&self, from: &Path) -> Result<PathBuf>;
 
+    /// Whether the repository `path` is in has a remote, without which it has no forge either.
+    fn remote_exists(&self, path: &Path) -> Result<bool>;
+
     /// Adds a workspace at `path` on `branch` for the repository at `root`. A branch that
     /// exists is checked out; otherwise it is created from `base`, or from the current
     /// commit when `base` is `None`.

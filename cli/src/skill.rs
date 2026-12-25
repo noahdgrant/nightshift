@@ -17,11 +17,6 @@ pub const REQUIREMENTS: &str = "ns-requirements";
 pub const DESIGN_DOC: &str = "ns-design-doc";
 pub const TROUBLESHOOT: &str = "ns-troubleshoot";
 
-/// The coding standards that hold in any language, which a repository's own standards point to.
-/// It is committed, at this path from the repository root, and `ns repository sync` keeps it current.
-pub const STANDARDS_PATH: &str = ".nightshift/coding-standards.md";
-pub const STANDARDS: &str = include_str!("../../standards/ns-coding-standards.md");
-
 /// The skills whose output the CLI parses, such as a route or a verdict line. In a session they
 /// run only when the user types their name.
 const STATE_ONLY: [&str; 3] = [TRIAGE, VERIFY, REVIEW];
@@ -309,7 +304,44 @@ mod tests {
             .1;
         assert!(text.lines().count() <= 60);
         assert!(!file_for_session("ns-service-design", text).contains("disable-model-invocation"));
-        assert!(text.contains(".nightshift/coding-standards.md"));
+        assert!(text.contains("`AGENTS.md` and the documents it names"));
+    }
+
+    /// The prompts are in the sources, where only the constant may spell such a path.
+    #[test]
+    fn no_skill_or_prompt_names_a_file_ns_no_longer_writes() {
+        fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    sources(&path, found);
+                } else {
+                    found.push(path);
+                }
+            }
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        sources(&src, &mut files);
+        for (retired, defined_in) in [
+            (
+                crate::instructions::STANDARDS_RETIRED_PATH,
+                "instructions.rs",
+            ),
+            (
+                crate::states::review_page::OLD_PATH,
+                "states/review_page.rs",
+            ),
+        ] {
+            for (name, text) in embedded() {
+                assert!(!text.contains(retired), "{name} names {retired}");
+            }
+            let naming: Vec<_> = files
+                .iter()
+                .filter(|file| std::fs::read_to_string(file).unwrap().contains(retired))
+                .collect();
+            assert_eq!(naming, [&src.join(defined_in)], "{retired}");
+        }
     }
 
     #[test]

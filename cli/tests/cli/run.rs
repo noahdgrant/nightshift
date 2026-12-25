@@ -2696,9 +2696,7 @@ fn the_build_prompt_carries_the_standards_the_review_prompt_carries() {
     };
     assert_eq!(standards(&build), standards(&review));
     assert!(
-        build.contains(
-            "# The coding standards\n\n## .nightshift/coding-standards.md\n\n# Coding standards"
-        ),
+        build.contains("# The coding standards\n\n## AGENTS.md\n\n- **Rules**: `RULES.md`."),
         "{build}"
     );
     assert!(
@@ -2893,7 +2891,6 @@ fn a_change_to_a_file_without_markers_is_merged() {
 #[test]
 fn a_change_is_not_merged_under_the_default_list() {
     let repo = Repo::new();
-    repo.standards_commit();
     let fakes = Fakes {
         builds: "cli/src/x.rs",
         ..Fakes::passing()
@@ -5488,16 +5485,14 @@ fn six_sessions_run_each_naming_one_area() {
 }
 
 #[test]
-fn the_review_prompt_carries_the_shipped_standards_and_the_files_agents_md_names() {
+fn the_review_prompt_carries_agents_md_and_the_files_it_names() {
     let repo = Repo::new();
     std::fs::write(repo.path.join("RULES.md"), "the repository's own rules").unwrap();
     std::fs::write(repo.path.join("AGENTS.md"), "- **Rules**: `RULES.md`.\n").unwrap();
     run(&repo, &tools(&repo, &Fakes::passing())).success();
     let prompt = review_prompt(&repo, 1);
     assert!(
-        prompt.contains(
-            "# The coding standards\n\n## .nightshift/coding-standards.md\n\n# Coding standards"
-        ),
+        prompt.contains("# The coding standards\n\n## AGENTS.md\n\n- **Rules**: `RULES.md`."),
         "{prompt}"
     );
     assert!(
@@ -6136,7 +6131,6 @@ fn a_recorded_base_left_behind_by_a_stopped_rebase_is_moved_without_another_chec
 #[test]
 fn a_base_that_moved_in_other_files_is_rebased_onto_and_the_result_checked() {
     let repo = Repo::new();
-    repo.standards_commit();
     counted_check(&repo, false);
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());

@@ -9,8 +9,8 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Local};
 
 use super::{
-    Decision, Events, Found, Harness, Hook, KeptModel, Kinds, Message, Reply, ShellCommand, Task,
-    TimedOut, Tokens, Unclaimed, Usage, UsageLimit,
+    Decision, Events, Found, Harness, Hook, KeptModel, Kinds, Link, Message, Reply, ShellCommand,
+    Task, TimedOut, Tokens, Unclaimed, Usage, UsageLimit,
 };
 use crate::offers::{Offer, Offers, Status};
 use crate::os::Os;
@@ -278,6 +278,14 @@ impl Harness for Supervised {
 
     fn skills_dir(&self) -> &'static str {
         self.inner.skills_dir()
+    }
+
+    fn instructions_read(&self, root: &Path, file: &Path) -> bool {
+        self.inner.instructions_read(root, file)
+    }
+
+    fn instructions_link(&self, root: &Path, file: &Path) -> Result<Link> {
+        self.inner.instructions_link(root, file)
     }
 
     fn session_start_hook_install(&self, root: &Path, command: &str) -> Result<bool> {

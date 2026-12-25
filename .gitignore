@@ -1,2 +1,4 @@
 /cli/target/
 /target/
+# The pinned ns still writes this file on every sync. This line goes once the pin has moved past it.
+/.nightshift/coding-standards.md

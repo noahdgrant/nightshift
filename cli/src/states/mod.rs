@@ -493,6 +493,16 @@ mod tests {
         fn skills_dir(&self) -> &'static str {
             unreachable!()
         }
+        fn instructions_read(&self, _: &std::path::Path, _: &std::path::Path) -> bool {
+            unreachable!()
+        }
+        fn instructions_link(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+        ) -> Result<crate::harness::Link> {
+            unreachable!()
+        }
         fn session_start_hook_install(&self, _: &std::path::Path, _: &str) -> Result<bool> {
             unreachable!()
         }

@@ -1,6 +1,6 @@
 name: PR closes a unit
 
-# A change request must close the unit it answers (.nightshift/coding-standards.md).
+# A change request must close the unit it answers (AGENTS.md).
 
 on:
   pull_request:
@@ -42,5 +42,5 @@ jobs:
             fi
             sleep 5
           done
-          echo "::error::The PR body must end with 'Closes #<unit>', naming a unit that exists. See .nightshift/coding-standards.md."
+          echo "::error::The PR body must end with 'Closes #<unit>', naming a unit that exists. See AGENTS.md."
           exit 1

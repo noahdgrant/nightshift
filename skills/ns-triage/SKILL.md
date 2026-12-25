@@ -9,7 +9,7 @@ You decide what happens to one unit next. You are given its title and descriptio
 
 ## 1. Understand the unit
 
-Read the description, then the code it names or implies. Find the behaviour that exists today. If the repository has `docs/agents/`, read what it says about labels and the stack.
+Read the description, then the code it names or implies. Find the behaviour that exists today. If the repository has `docs/agents/`, read what it says about labels and the stack. If `AGENTS.md` says what the project is and what it is not (its lines **What this is** and **What this is not**), read those too.
 
 Done when you can say in one sentence what the unit asks for and where in the code it lands.
 
@@ -21,6 +21,8 @@ Done when you can say in one sentence what the unit asks for and where in the co
 - **info**: you cannot proceed without something only the reporter knows.
 - **human**: it needs a judgement call, credentials or access you do not have.
 - **wontfix**: it is out of scope or already done.
+
+Before you choose **wontfix** or **define**, hold the unit against what `AGENTS.md` says the project is and is not. What that rules out is **wontfix**, not a design decision to settle; what it covers is not out of scope. When it says neither, judge scope by the code and the docs.
 
 When two routes fit, take the one that asks less of a person.
 

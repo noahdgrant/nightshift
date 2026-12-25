@@ -115,6 +115,10 @@ _Avoid_: Base, core, template
 What takes a unit to a merged change: the states, the runner, and the labels, workflows, hooks and settings they need. A repository has it only on top of the framework.
 _Avoid_: Pipeline, unit loop
 
+**Convention**:
+A rule for a repository's commits and change requests that `ns init` asks about, such as one commit for each change request. The answer is kept in `[conventions]` of `.nightshift/nightshift.toml`, and one chosen is a line of `AGENTS.md`.
+_Avoid_: Policy, preference
+
 **Pin**:
 What a repository says about the version of `ns` it uses, and its harnesses. It is kept in `.nightshift/nightshift.toml`. See `docs/VERSIONING.md`.
 

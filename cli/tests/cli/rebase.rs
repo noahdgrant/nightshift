@@ -17,7 +17,6 @@ use crate::run::{
 /// Runs unit 5 one state at a time until it waits before `state`, in a repository whose checks
 /// pass unless `other.txt` is there and `fail_with_other` is set. Returns the `PATH` of the fakes.
 fn waiting_before(repo: &Repo, state: &str, fail_with_other: bool) -> String {
-    repo.standards_commit();
     counted_check(repo, fail_with_other);
     main_published(repo);
     let path = tools(repo, &Fakes::passing());
@@ -107,7 +106,6 @@ fn a_unit_resumed_in_verify_or_review_on_a_base_that_moved_is_rebased_and_checke
 /// Leaves unit 5 stuck in `build` with a commit on its branch and, when `left` is not empty, after
 /// the shell commands `left`. Returns the `PATH` of fakes that pass.
 fn stuck_in_build(repo: &Repo, left: &str) -> String {
-    repo.standards_commit();
     counted_check(repo, false);
     main_published(repo);
     let dies = Fakes {
@@ -264,7 +262,6 @@ fn laps(repo: &Repo) -> Vec<Value> {
 /// leaves it stuck in the build that follows, whose session runs `work` and dies. Returns the
 /// `PATH` of fakes that pass.
 fn stuck_after_review_passed(repo: &Repo, work: &str) -> String {
-    repo.standards_commit();
     counted_check(repo, false);
     main_published(repo);
     let failing = Fakes {
@@ -380,7 +377,6 @@ fn a_base_that_has_not_moved_changes_nothing_on_resume() {
 fn a_unit_whose_base_is_ahead_of_the_remotes_is_not_moved_back_on_resume() {
     let repo = Repo::new();
     main_published(&repo);
-    repo.standards_commit();
     counted_check(&repo, false);
     let path = tools(&repo, &Fakes::passing());
     gates_to(&repo, &path, "verify");
@@ -416,7 +412,6 @@ fn a_bad_rebase_on_resume_stops_ns_run_before_anything_runs() {
 /// moved by `file` in the first session of `state` (`build` or `verify`). Returns what the run
 /// printed, whether it passed, and the base branch before and after.
 fn moved_during(repo: &Repo, state: &str, file: &str) -> Moved {
-    repo.standards_commit();
     counted_check(repo, false);
     main_published(repo);
     let start = git(&repo.path, &["rev-parse", "main"]).trim().to_string();
@@ -693,7 +688,6 @@ fn a_build_that_leaves_the_rebase_unfinished_does_not_finish() {
 /// Leaves unit 5 stuck in a build that was to resolve a conflict in `thing.txt`, whose session ran
 /// `work` and died. Returns the `PATH` of fakes that pass, and the base's commit it conflicts with.
 fn stuck_resolving(repo: &Repo, work: &str) -> (String, String) {
-    repo.standards_commit();
     counted_check(repo, false);
     main_published(repo);
     let path = tools(repo, &Fakes::passing());
@@ -787,7 +781,8 @@ fn a_base_that_conflicts_again_before_the_first_conflict_is_resolved_still_gets_
     assert_eq!(laps(&repo), ["short"]);
     let verify = verify_prompt(&repo, 2);
     assert!(
-        verify.contains("# A rebase conflict was resolved") && !verify.contains("theirs"),
+        verify.contains("# A rebase conflict was resolved")
+            && verify.contains("\n    -+thing\n    +-theirs again\n    ++resolved\n"),
         "{verify}"
     );
     assert_eq!(branch_parent(&repo), tip);

@@ -71,6 +71,15 @@ impl Vcs for Git {
         Ok(PathBuf::from(run(from, &["rev-parse", "--show-toplevel"])?))
     }
 
+    fn remote_exists(&self, path: &Path) -> Result<bool> {
+        // `git remote` also lists a name that only the user's own settings mention, such as one with
+        // `remote.origin.prune`; a remote that exists has an address.
+        Ok(succeeds(
+            path,
+            &["config", "--get-regexp", r"^remote\..*\.url$"],
+        ))
+    }
+
     fn workspace_create(
         &self,
         root: &Path,
@@ -149,7 +158,19 @@ impl Vcs for Git {
     fn workspace_rework_compare(&self, path: &Path, before: &Before, base: &str) -> Result<Rework> {
         let was = format!("{}..{}", before.base, before.head);
         let now = format!("{base}..HEAD");
-        let comparison = run(path, &["range-diff", "--no-color", &was, &now])?;
+        // Git pairs two commits only when they are alike enough, and prints an unpaired one with no
+        // diff. The branch holds the same change before and after, so its commits always pair, even
+        // when a conflict had most of a small change written again.
+        let comparison = run(
+            path,
+            &[
+                "range-diff",
+                "--no-color",
+                "--creation-factor=999",
+                &was,
+                &now,
+            ],
+        )?;
         let patch = |range: &str| {
             run(
                 path,
