@@ -15,7 +15,7 @@ use crate::forge::codeowners::{self, Owners};
 use crate::forge::{Forge, NotSetUp};
 use crate::harness::Start;
 use crate::layer::{self, Layer, Recorded};
-use crate::os::{self, Os, RunnerState};
+use crate::os::{self, Os, Runner, RunnerState};
 use crate::states::review_page;
 use crate::{
     checks, config, conventions, deploy_page, enforcement, forge, harness, instructions, labels,
@@ -47,10 +47,12 @@ fn fail(name: &'static str, detail: impl Into<String>) -> Check {
     }
 }
 
-/// Checks the setup of the repository this is run in and prints what it found: the framework, and
-/// the factory only when the repository has it. It changes nothing, and fails when any check does.
+/// Checks the setup in the checkout this is run in, which is where `ns init` writes it, and prints
+/// what it found: the framework, and the factory only when the checkout has it. It changes nothing,
+/// and fails when any check does.
 pub fn run(_args: Args) -> Result<()> {
-    let root = vcs::get().root_find(&std::env::current_dir()?)?;
+    let here = std::env::current_dir()?;
+    let root = vcs::get().workspace_find(&here)?;
     let recorded = layer::read(&root);
     // A layer that cannot be read fails its own check; the framework is what every repository has.
     let layer = recorded.as_ref().map_or(Layer::Framework, |r| r.layer());
@@ -91,7 +93,7 @@ pub fn run(_args: Args) -> Result<()> {
                 workflow(&root, &chosen),
                 owners(&root),
                 hooks(&root),
-                runner(&root),
+                runner(&root, &vcs::get().root_find(&here)?),
                 notify(),
                 unit_env(&root),
             ]);
@@ -296,21 +298,28 @@ fn tool_problem(os: &dyn Os, root: &Path, tool: &str, timeout: Duration) -> Opti
     }
 }
 
-/// A runner that is installed must match the settings and this `ns`; one that is not installed is
-/// fine.
-fn runner(root: &Path) -> Check {
+/// The times `[runner]` sets at `root` must be ones `ns` can read. A runner that is installed must
+/// match the settings of the main checkout at `main`, the only one it runs in, and this `ns`; with
+/// none installed, those settings are not looked at.
+fn runner(root: &Path, main: &Path) -> Check {
     const FIX: &str = "run `ns runner install`";
-    let built = std::env::current_exe()
-        .map_err(anyhow::Error::from)
-        .and_then(|ns| {
-            let path = std::env::var("PATH").unwrap_or_default();
-            crate::commands::runner::runner_build(root, ns, path)
-        });
-    let runner = match built {
-        Ok(runner) => runner,
-        Err(e) => return fail("runner", format!("{e:#}")),
+    // The runner of the main checkout, with the times set at `settings`.
+    let state = |settings: &Path| -> Result<RunnerState> {
+        let ns = std::env::current_exe()?;
+        let path = std::env::var("PATH").unwrap_or_default();
+        let runner = Runner {
+            root: main.to_path_buf(),
+            ..crate::commands::runner::runner_build(settings, ns, path)?
+        };
+        os::get().runner_check(&runner)
     };
-    match os::get().runner_check(&runner) {
+    let found = match state(root) {
+        // Whether one is installed does not depend on the times.
+        Ok(RunnerState::NotInstalled) => Ok(RunnerState::NotInstalled),
+        Ok(RunnerState::Current | RunnerState::Differs) => state(main),
+        Err(e) => Err(e),
+    };
+    match found {
         Ok(RunnerState::NotInstalled) => pass("runner", "not installed"),
         Ok(RunnerState::Current) => pass("runner", "installed"),
         Ok(RunnerState::Differs) => fail(
