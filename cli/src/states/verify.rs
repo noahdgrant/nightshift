@@ -31,7 +31,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let id = ctx.unit.to_string();
     let unit = crate::forge::unit_described_get(ctx.forge.as_ref(), &dir, ctx.unit)?;
     let build = artifact::read(&dir, &id, "build.md")?;
-    let skill = skill::load(skill::VERIFY)?;
+    let skill = skill::load_for_unit(skill::VERIFY)?;
     let verifications = Rounds::new(&dir, &id, "verify");
     let previous = verifications.last_unmet();
     let earlier = verifications
@@ -488,11 +488,7 @@ mod tests {
 
     #[test]
     fn the_verify_skill_says_not_to_rerun_checks_that_passed_on_the_judged_commit() {
-        let file = format!(
-            "{}/../skills/ns-verify/SKILL.md",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let skill = std::fs::read_to_string(file).unwrap();
+        let skill = skill::load_for_unit(skill::VERIFY).unwrap();
         // The heading of the section `checks_section` adds to the prompt.
         assert!(skill.contains("`# The repository's checks`"));
         assert!(skill.contains("do not run the repository's check parts again"));
@@ -713,11 +709,7 @@ mod tests {
 
     #[test]
     fn the_verify_skill_ends_pass_when_only_a_should_is_unproven() {
-        let file = format!(
-            "{}/../skills/ns-verify/SKILL.md",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let skill = std::fs::read_to_string(file).unwrap();
+        let skill = skill::load_for_unit(skill::VERIFY).unwrap();
         assert!(skill.contains(
             "when no requirement is FAIL and at least one **Must** requirement is INCONCLUSIVE"
         ));
@@ -729,11 +721,7 @@ mod tests {
 
     #[test]
     fn the_requirements_skill_says_when_to_leave_a_requirement_to_the_merge() {
-        let file = format!(
-            "{}/../skills/ns-requirements/SKILL.md",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let skill = std::fs::read_to_string(file).unwrap();
+        let skill = skill::load_for_unit(skill::REQUIREMENTS).unwrap();
         // The mark `ns-verify` reads in a requirement.
         assert!(skill.contains("ends with `Proven by: after merge`"));
         assert!(skill.contains("can only be seen once the change has merged"));
@@ -741,11 +729,7 @@ mod tests {
 
     #[test]
     fn the_verify_skill_says_when_to_leave_a_requirement_to_a_check_or_the_merge() {
-        let file = format!(
-            "{}/../skills/ns-verify/SKILL.md",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let skill = std::fs::read_to_string(file).unwrap();
+        let skill = skill::load_for_unit(skill::VERIFY).unwrap();
         // The words `ns` reads from the evidence.
         assert!(skill.contains(&format!("``{}``", verdict::CHECK_FORMAT)));
         assert!(skill.contains(&format!("`{}: <why>`", verdict::AFTER_MERGE_WORDS)));
@@ -829,11 +813,7 @@ mod tests {
 
     #[test]
     fn the_verify_skill_answers_the_ui_section_of_its_prompt() {
-        let file = format!(
-            "{}/../skills/ns-verify/SKILL.md",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let skill = std::fs::read_to_string(file).unwrap();
+        let skill = skill::load_for_unit(skill::VERIFY).unwrap();
         let ui = Ui {
             paths: vec!["w".into()],
             app: None,
@@ -845,6 +825,28 @@ mod tests {
         assert!(skill.contains("`NO PAGE: <why>`"));
         assert!(ui_section(&ui, &["w".into()], "7")
             .contains("write the line `NO PAGE: <why>` alone in your reply"));
+    }
+
+    #[test]
+    fn a_verification_that_carries_everything_forward_is_not_told_to_start_the_project() {
+        let skill = skill::load_for_unit(skill::VERIFY).unwrap();
+        let told = prompt(&skill, "T", "B", "b", Some("VERDICT: PASS"));
+        // `run` clears the screenshots and refuses a pass without new ones, so a unit that touches
+        // the UI is the exception.
+        let rule = "When you carry every requirement forward, start and run nothing, unless the \
+                    prompt has a section `# The UI`: its screenshots are taken in every \
+                    verification.";
+        assert!(told.contains(rule));
+        assert!(!told.contains("\n# The UI\n"));
+        let ui = Ui {
+            paths: vec!["w".into()],
+            app: Some(app(None)),
+            tests: None,
+        };
+        let told = told + &ui_section(&ui, &["w".into()], "7");
+        let (before, section) = told.split_once("\n# The UI\n").unwrap();
+        assert!(before.contains(rule));
+        assert!(section.contains("Start the app in the background with `npm start`"));
     }
 
     #[test]

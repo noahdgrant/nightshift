@@ -1177,6 +1177,31 @@ exit 1"#
 }
 
 #[test]
+fn against_a_version_with_rules_for_a_unit_includes_them_and_one_without_is_the_skill_alone() {
+    let repo = Repo::new();
+    sessions_set(&repo, 1);
+    let before = skill_commit(&repo, "ns-review", "TEXT");
+    let rules = repo.path.join("cli/prompts/ns-review.md");
+    std::fs::create_dir_all(rules.parent().unwrap()).unwrap();
+    std::fs::write(&rules, "NEWTEXT\n").unwrap();
+    git(&repo.path, &["add", "cli"]);
+    git(&repo.path, &["commit", "-q", "-m", "rules"]);
+    case(&repo, "good", Some("PASS"));
+    // The old version has neither the rules nor the heading over them, and a session cannot read
+    // the rules in its copy of the repository.
+    let body = r##"[ -e cli/prompts/ns-review.md ] && echo 'VERDICT: ERROR' && exit 0
+if grep -q NEWTEXT "$b/prompt" && grep -q '^# For a unit' "$b/prompt"; then echo 'VERDICT: PASS'
+elif grep -q 'NEWTEXT\|^# For a unit' "$b/prompt"; then echo 'VERDICT: ERROR'
+else echo 'VERDICT: FAIL'; fi"##;
+    let args = ["--runs", "2", "--against", before.as_str()];
+    let report = report(&eval_with(&repo, "review", body, &args).success());
+    let case = &report["cases"][0];
+    assert_eq!(case["against"]["wrong"], 2, "{case}");
+    assert_eq!(case["now"]["matches"], 2, "{case}");
+    assert_eq!(case["change"], "better");
+}
+
+#[test]
 fn against_what_cannot_be_compared_is_an_error_before_any_call() {
     let repo = Repo::new();
     let empty = git(&repo.path, &["rev-parse", "HEAD"]).trim().to_string();

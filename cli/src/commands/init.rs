@@ -27,7 +27,7 @@ const FRAMEWORK_PAGES: [(&str, &str); 4] = [
     (instructions::STANDARDS_PATH, instructions::STANDARDS),
     (
         "docs/agents/stack.md",
-        "# Stack\n\nWhat the repository is built with. Read by `ns-triage` and `ns-design-doc`.\n\nReplace this with the languages, frameworks and tools the repository uses.\n",
+        "# Stack\n\nWhat the repository is built with. Read by `ns-design-doc`, and by `ns-triage` with the factory.\n\nReplace this with the languages, frameworks and tools the repository uses.\n",
     ),
     (
         "docs/agents/how-to-run.md",

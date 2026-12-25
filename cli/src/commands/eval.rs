@@ -192,7 +192,7 @@ impl Versions {
     /// same, since the runs would then cost subscription time and show nothing.
     fn read(vcs: &dyn Vcs, root: &Path, skill: Skill, against: Option<&str>) -> Result<Versions> {
         let Some(rev) = against else {
-            return Ok(Versions::Now(skill::load(skill.name())?));
+            return Ok(Versions::Now(skill::load_for_unit(skill.name())?));
         };
         let commit = vcs.commit_find(root, rev)?;
         let file = format!("skills/{}/SKILL.md", skill.name());
@@ -201,14 +201,22 @@ impl Versions {
             .with_context(|| format!("the commit {rev} has no {file}"))?;
         let now = std::fs::read_to_string(root.join(&file))
             .with_context(|| format!("cannot read {}", root.join(&file).display()))?;
-        let (before, now) = (skill::body(&before), skill::body(&now));
+        let rules = skill::unit_rules_path(skill.name());
+        let rules_before = vcs.workspace_file_read(root, &commit, &rules)?;
+        let rules_now = std::fs::read_to_string(root.join(&rules)).ok();
+        // A version with no such file is from before the skill was split, and says it all itself.
+        let told = |text: &str, rules: Option<String>| match rules {
+            Some(rules) => skill::for_unit(skill.name(), skill::body(text), &rules),
+            None => skill::body(text).to_string(),
+        };
+        let (before, now) = (told(&before, rules_before), told(&now, rules_now));
         if before == now {
             bail!("{file} says the same now as at {rev}, so there is nothing to compare");
         }
         Ok(Versions::Against {
             commit,
-            before: before.to_string(),
-            now: now.to_string(),
+            before,
+            now,
         })
     }
 }
@@ -403,18 +411,24 @@ fn measure<C: Expected>(
 
 /// Copies the files git tracks in the workspace at `root`, as they are now, into a new temporary
 /// repository with one commit, without the cases: neither its files nor its history hold an answer.
-/// The file of `skill` is left out too, so a session has only the version in its prompt.
+/// The files of `skill` are left out too, so a session has only the version in its prompt.
 fn repository_copy(vcs: &dyn Vcs, root: &Path, skill: Skill) -> Result<tempfile::TempDir> {
     let tmp = tempfile::tempdir().context("cannot create a temporary directory")?;
     let evals = root.join(EVALS);
     let hidden = std::fs::canonicalize(&evals).unwrap_or(evals);
     let skill_file = Path::new(skill.name()).join("SKILL.md");
+    let rules = root.join(skill::unit_rules_path(skill.name()));
+    let rules = std::fs::canonicalize(&rules).unwrap_or(rules);
     for file in vcs.workspace_files_list(root)? {
         // A tracked file may be deleted, and a link may lead to a directory or to a case.
         let Ok(from) = std::fs::canonicalize(root.join(&file)) else {
             continue;
         };
-        if !from.is_file() || from.starts_with(&hidden) || from.ends_with(&skill_file) {
+        if !from.is_file()
+            || from.starts_with(&hidden)
+            || from.ends_with(&skill_file)
+            || from == rules
+        {
             continue;
         }
         let to = tmp.path().join(&file);
