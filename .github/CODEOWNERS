@@ -19,6 +19,18 @@ CODEOWNERS @noahdgrant
 /docs/agents/deploy.md @noahdgrant
 /rust-toolchain.toml @noahdgrant
 
+# The source that carries those decisions out: a mistake in one of these files lets a session run,
+# or lets `ns` or a session merge, what it should not.
+/cli/src/approvals.rs @noahdgrant
+/cli/src/commands/hook.rs @noahdgrant
+/cli/src/containment.rs @noahdgrant
+/cli/src/forge/codeowners.rs @noahdgrant
+/cli/src/states/base.rs @noahdgrant
+/cli/src/states/passed.rs @noahdgrant
+/cli/src/states/ship.rs @noahdgrant
+/cli/src/supervise.rs @noahdgrant
+/cli/src/vcs/git.rs @noahdgrant
+
 # The findings of the scanners that are accepted.
 .betterleaksignore @noahdgrant
 .gitleaksignore @noahdgrant
