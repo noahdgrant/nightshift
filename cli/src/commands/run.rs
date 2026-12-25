@@ -710,6 +710,7 @@ fn stuck_comment_add(ctx: &Context, log: &RunLog, root: &Path, unit: &str) -> Re
         Reason::Failed
         | Reason::WentWrong
         | Reason::BaseMoved
+        | Reason::Unreviewed
         | Reason::ChecksInfra
         | Reason::WaitingForHuman => return Ok(()),
     };
@@ -868,7 +869,16 @@ fn takeover(
             );
         }
     }
-    let mut event = json!({ "unit": unit, "took_over": cr.number });
+    if cr.state == ChangeState::Open {
+        let dir = &workspace.path;
+        let base = match ctx.vcs.base_fetch(&ctx.vcs.root_find(&ctx.from)?)? {
+            Some(tip) => ctx.vcs.fork_find(dir, &cr.head, &tip)?,
+            None => ctx.vcs.workspace_base_find(dir)?,
+        };
+        // Before the take-over, so that a run stopped in between leaves none without its base.
+        log.taken_over_append(unit, &cr.head, &base)?;
+    }
+    let mut event = json!({ "unit": unit, "took_over": cr.number, "commit": cr.head });
     if let Some(merged_at) = cr.merged_at {
         event["merged_at"] = merged_at.into();
     }
@@ -988,6 +998,22 @@ fn finished(mut ctx: Context, log: &RunLog, from_auto: bool, finish: Finish) -> 
                 Refresh::Conflicted(conflicts) => {
                     return sent_back(&ctx, log, &unit, finish.state(), Some(conflicts))
                 }
+                Refresh::Unreviewed | Refresh::Unjudgeable => {
+                    // The next run of `ship` stops for a person if what is wrong is still there.
+                    let to = if refresh == Refresh::Unjudgeable {
+                        State::Ship
+                    } else {
+                        State::Verify
+                    };
+                    let event = json!({
+                        "unit": unit,
+                        "from": finish.state().to_string(),
+                        "to": to.to_string(),
+                        "reason": Reason::Unreviewed.name(),
+                    });
+                    println!("{}", runlog::event_printed(&event));
+                    return log.append(&event);
+                }
             }
         }
     }
@@ -1043,7 +1069,12 @@ fn open_refresh(
         refresh,
         Refresh::Current | Refresh::Refreshed | Refresh::Rechecked
     ) {
-        ship::holds_note(ctx, root, &dir, None)?;
+        // What was pushed, unless an older `ns` pushed it and logged no commit.
+        let commit = match log.judged(unit)?.reviewed {
+            Some(commit) => commit,
+            None => ctx.vcs.workspace_head_find(&dir)?,
+        };
+        ship::holds_note(ctx, root, &dir, &commit, None)?;
     }
     Ok(Some(refresh))
 }
@@ -1153,11 +1184,12 @@ const WAITING_MERGE: &str = "merge";
 
 /// Moves the unit from `start` to `done`, or to `stuck` when a state would spend more than
 /// `max_attempts` attempts in all. A rebase conflict gives back the attempts of `build`,
-/// `verify`, `review` and `ship`, so it spends none. A failed review is not counted either: it sends
-/// the unit to `build` with the count of `build`, `verify` and `review` started again, for
-/// `[review] max_rounds` limits it. With `Gates::Stop` it also stops, ready to go on, before every
-/// state after the first. A change request `ship` leaves for a person to merge ends the walk at
-/// `clean_up`, waiting for the merge. `phase` runs a state given its attempt number (from 1).
+/// `verify`, `review` and `ship`, so it spends none. A failed review is not counted either: it
+/// sends the unit to `build` with the count of `build`, `verify` and `review` started again, for
+/// `[review] max_rounds` limits it. A branch `ship` finds at a commit that has not passed goes back
+/// to `verify` up to `max_attempts` times. With `Gates::Stop` it also stops, ready to go on, before
+/// every state after the first. A change request `ship` leaves for a person to merge ends the walk
+/// at `clean_up`, waiting for the merge. `phase` runs a state given its attempt number (from 1).
 /// Every move is passed to `sink` as one JSON event.
 fn walk<D: Into<Done>>(
     unit: &str,
@@ -1170,6 +1202,7 @@ fn walk<D: Into<Done>>(
     let mut state = start;
     let mut stuck_in = start;
     let mut runs: HashMap<State, u32> = HashMap::new();
+    let mut unreviewed = 0;
     sink(json!({ "unit": unit, "state": state.to_string() }))?;
     while let Some(next) = state.next() {
         let attempt = runs.entry(state).or_insert(0);
@@ -1194,7 +1227,21 @@ fn walk<D: Into<Done>>(
             Outcome::Unprovable
             | Outcome::MaxRounds
             | Outcome::BaseMoved
+            | Outcome::Unjudgeable
             | Outcome::Unresumable => State::Stuck,
+            Outcome::Unreviewed => {
+                // Nothing the unit ran was found wrong, so each state has all its attempts. The
+                // times it goes round are counted on their own.
+                for again in [State::Verify, State::Review, State::Ship] {
+                    runs.remove(&again);
+                }
+                unreviewed += 1;
+                if unreviewed <= max_attempts {
+                    State::Verify
+                } else {
+                    State::Stuck
+                }
+            }
             // A failed review spends no attempt: `[review] max_rounds` is its only limit. The
             // build and verify it sends the unit back to start their count again.
             Outcome::Fail if state == State::Review => {
@@ -1248,6 +1295,7 @@ fn walk<D: Into<Done>>(
                 Outcome::Inconclusive | Outcome::Unprovable => "inconclusive",
                 Outcome::MaxRounds => "max_rounds",
                 Outcome::BaseMoved => "base_moved",
+                Outcome::Unreviewed | Outcome::Unjudgeable => Reason::Unreviewed.name(),
                 Outcome::ChecksInfra => "checks_infra",
                 Outcome::Conflict => "conflict",
             }

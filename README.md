@@ -18,6 +18,8 @@ An opinionated software factory for building robust and reliable applications. T
 
 ## Install
 
+`ns` needs git, 2.40 or newer. With an older one it cannot compare a rebased unit with the one its review passed, and has it verified and reviewed again.
+
 From a release, on Linux (x86_64):
 
 ```bash

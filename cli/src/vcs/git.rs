@@ -1,11 +1,13 @@
+use std::collections::HashMap;
+use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 
 use super::{
-    Before, CommitChange, Conflict, FileKind, OnConflict, Rebase, Rework, Unfinished, Vcs,
+    Before, CommitChange, Compared, Conflict, FileKind, OnConflict, Rebase, Rework, Unfinished, Vcs,
 };
 use crate::containment::Guarded;
 use crate::{lock, retry};
@@ -173,7 +175,7 @@ impl Vcs for Git {
         run(path, &["rev-parse", &base_ref(&branch)])
     }
 
-    fn workspace_diff(&self, path: &Path, base: &str) -> Result<String> {
+    fn change_diff(&self, path: &Path, base: &str, head: &str) -> Result<String> {
         // A plain patch whatever the user's config says, for review reads it line by line.
         run(
             path,
@@ -183,7 +185,7 @@ impl Vcs for Git {
                 "--no-ext-diff",
                 "--src-prefix=a/",
                 "--dst-prefix=b/",
-                &format!("{base}..HEAD"),
+                &format!("{base}..{head}"),
             ],
         )
     }
@@ -241,8 +243,12 @@ impl Vcs for Git {
         })
     }
 
-    fn workspace_files_changed(&self, path: &Path, base: &str) -> Result<Vec<String>> {
-        files_changed(path, base, "HEAD")
+    fn files_changed(&self, path: &Path, base: &str, head: &str) -> Result<Vec<String>> {
+        files_changed(path, base, head)
+    }
+
+    fn change_same(&self, path: &Path, from: &Before, to: &Before) -> Result<Compared> {
+        Ok(rebase_compare(path, from, to).unwrap_or_else(|e| Compared::Unknown(format!("{e:#}"))))
     }
 
     fn workspace_file_kind(&self, path: &Path, rev: &str, file: &str) -> Result<FileKind> {
@@ -483,7 +489,7 @@ impl Vcs for Git {
         Ok(Some(branches))
     }
 
-    fn branch_push(&self, path: &Path, branch: &str) -> Result<()> {
+    fn branch_push(&self, path: &Path, commit: &str, branch: &str) -> Result<()> {
         // The branch may have been rewritten since it was last pushed: `build` squashes, and
         // `--fresh` starts over. The lease keeps a push from overwriting work it has not seen.
         self.remote_run(
@@ -491,11 +497,20 @@ impl Vcs for Git {
             &[
                 "push",
                 "--force-with-lease",
-                "--set-upstream",
                 "origin",
-                &format!("refs/heads/{branch}:refs/heads/{branch}"),
+                &format!("{commit}:refs/heads/{branch}"),
             ],
         )?;
+        // A push that names a commit sets no upstream. A person in the workspace goes by it, and
+        // nothing of `ns` does, so a failure is only said.
+        for (key, value) in [
+            ("remote", "origin".to_string()),
+            ("merge", format!("refs/heads/{branch}")),
+        ] {
+            if let Err(e) = run(path, &["config", &format!("branch.{branch}.{key}"), &value]) {
+                eprintln!("ns: cannot set the upstream of {branch}: {e:#}");
+            }
+        }
         Ok(())
     }
 
@@ -513,8 +528,24 @@ impl Vcs for Git {
         Ok(head)
     }
 
-    fn workspace_head_snapshot(&self, path: &Path) -> Result<String> {
-        run(path, &["rev-parse", "HEAD^{tree}"])
+    fn commit_snapshot(&self, path: &Path, commit: &str) -> Result<String> {
+        run(path, &["rev-parse", &format!("{commit}^{{tree}}")])
+    }
+
+    fn workspace_head_restore(&self, path: &Path) -> Result<()> {
+        let head = run(path, &["rev-parse", "HEAD"])?;
+        let tree = self.commit_snapshot(path, &head)?;
+        self.workspace_restore(path, &format!("{head} {tree}"))?;
+        Ok(())
+    }
+
+    fn workspace_head_move(&self, path: &Path, from: &str, to: &str) -> Result<()> {
+        let head = ask(path, &["rev-parse", "HEAD"])?;
+        if head != from {
+            bail!("the branch has moved to {head} since");
+        }
+        ask(path, &["reset", "-q", "--keep", to])?;
+        Ok(())
     }
 
     fn workspace_changes_record(&self, path: &Path) -> Result<bool> {
@@ -593,9 +624,9 @@ impl Vcs for Git {
         ))
     }
 
-    fn workspace_fork_find(&self, path: &Path, commit: &str) -> Result<String> {
-        run(path, &["merge-base", "HEAD", commit])
-            .with_context(|| format!("the branch shares no commit with {commit}"))
+    fn fork_find(&self, path: &Path, head: &str, commit: &str) -> Result<String> {
+        run(path, &["merge-base", head, commit])
+            .with_context(|| format!("{head} shares no commit with {commit}"))
     }
 
     fn workspace_rebasing(&self, path: &Path) -> Result<Option<Unfinished>> {
@@ -606,7 +637,9 @@ impl Vcs for Git {
 
     fn workspace_rebase(&self, path: &Path, onto: &str, on_conflict: OnConflict) -> Result<Rebase> {
         let head = run(path, &["rev-parse", "HEAD"])?;
-        let failed = match run(path, &["rebase", onto]) {
+        // The other backend, which a setting can choose, applies patches and does not merge, so
+        // `change_same` might not make the same tree.
+        let failed = match run(path, &["-c", "rebase.backend=merge", "rebase", onto]) {
             Ok(_) => return Ok(Rebase::Done),
             Err(e) => e,
         };
@@ -944,9 +977,203 @@ fn files_changed(path: &Path, from: &str, to: &str) -> Result<Vec<String>> {
         .collect())
 }
 
-/// `git args` in `dir`, which sees each commit as it is: replacement refs, grafts and the commit graph
-/// file, which a session in any workspace can write, would show it another change or history in its
-/// place. The graft file named is one that cannot exist, for git advises on stderr about one that does.
+/// How `to` compares with a rebase of `from` onto the base of `to`. The commits of each on top of its
+/// base are one change.
+fn rebase_compare(path: &Path, from: &Before, to: &Before) -> Result<Compared> {
+    // What the workspace says only chooses what is copied. All of it is read again in the copy.
+    let mut commits = Vec::new();
+    for change in [from, to] {
+        commits.extend([change.base.clone(), change.head.clone()]);
+        let range = format!("{}..{}", change.base, change.head);
+        let listed = ask(path, &["rev-list", "--ancestry-path", &range])?;
+        commits.extend(listed.lines().map(String::from));
+    }
+    let mut ids = commits.clone();
+    for commit in [&from.base, &from.head, &to.base] {
+        ids.push(ask(path, &["rev-parse", &format!("{commit}^{{tree}}")])?);
+    }
+    for head in [&from.head, &to.base] {
+        ids.extend(objects_changed(path, &from.base, head)?);
+    }
+    let clean = Clean::make(path, &ids)?;
+
+    let parents = clean.parents_list(&commits)?;
+    let from_chain = chain_find(&parents, from)?;
+    let to_chain = chain_find(&parents, to)?;
+    let merge_base = format!("--merge-base={}", from.base);
+    let merge = ["merge-tree", "--write-tree", "--no-messages", &merge_base];
+    let merged = clean.output(&[&merge[..], &[&to.base, &from.head]].concat(), None)?;
+    // How git says that the two conflict.
+    if merged.status.code() == Some(1) {
+        return Ok(Compared::Conflict);
+    }
+    let show = |head: &str, format: &str| clean.run(&["log", "--no-walk", format, head], None);
+    if said("merge-tree", merged)? != show(&to.head, "--format=%T")? {
+        return Ok(Compared::Another);
+    }
+    if from_chain.len() != to_chain.len() {
+        return Ok(Compared::Recounted {
+            from: from_chain.len(),
+            to: to_chain.len(),
+        });
+    }
+    // As bytes, for a message need not be UTF-8.
+    let messages = |chain: &[&str]| -> Result<Vec<Vec<u8>>> {
+        chain.iter().map(|c| show(c, "--format=%B")).collect()
+    };
+    Ok(if messages(&from_chain)? == messages(&to_chain)? {
+        Compared::Same
+    } else {
+        Compared::Reworded
+    })
+}
+
+/// What `git args` in `dir` prints, or an error with the first line of why it failed.
+fn ask(dir: &Path, args: &[&str]) -> Result<String> {
+    let out = command(dir, args).output().context("cannot run git")?;
+    let printed = said(args[0], out)?;
+    Ok(String::from_utf8_lossy(&printed).trim().to_string())
+}
+
+/// The ids of the trees and files that differ between the commits `from` and `to`, of both.
+fn objects_changed(path: &Path, from: &str, to: &str) -> Result<Vec<String>> {
+    let args = [
+        "diff-tree",
+        "-r",
+        "-t",
+        "--raw",
+        "--no-abbrev",
+        "--no-renames",
+        from,
+        to,
+    ];
+    let changed = ask(path, &args)?;
+    let mut ids = Vec::new();
+    for line in changed.lines() {
+        // `:<mode> <mode> <id> <id> <status>`, with a mode of zeros for what is not there. A
+        // submodule names a commit of another repository.
+        let mut fields = line.trim_start_matches(':').split(' ');
+        let modes = [fields.next(), fields.next()];
+        for (mode, id) in modes.into_iter().zip(fields) {
+            if !matches!(mode, None | Some("000000" | "160000")) {
+                ids.push(id.to_string());
+            }
+        }
+    }
+    Ok(ids)
+}
+
+/// The commits of `change` on top of its base, newest first. An error when one of them is a merge,
+/// or has a parent that is not in `parents`, so that they do not reach the base.
+fn chain_find<'a>(
+    parents: &'a HashMap<String, Vec<String>>,
+    change: &'a Before,
+) -> Result<Vec<&'a str>> {
+    let Before { base, head } = change;
+    let mut chain = Vec::new();
+    let mut commit = head;
+    while commit != base {
+        chain.push(commit.as_str());
+        commit = match parents.get(commit).map(Vec::as_slice) {
+            Some([parent]) => parent,
+            Some(_) | None => bail!("{head} is not a line of commits on top of {base}"),
+        };
+    }
+    Ok(chain)
+}
+
+/// A repository of its own that has some objects of another and nothing else of it, for a
+/// comparison that no session has a say in: a session can write the settings, the attributes, the
+/// refs, the grafts and the object files of the repository it works in, and each can change what
+/// git makes of the same commits. No branch here has a commit, so git finds no attributes in one
+/// either, where some versions look for them in a bare repository.
+struct Clean {
+    dir: tempfile::TempDir,
+}
+
+impl Clean {
+    /// One with the objects `ids` of the repository at `path`. They are copied, and git works out
+    /// the id of each from what it holds: it does not when it reads a file or a tree from an object
+    /// file, so one that was overwritten would pass for the real one. Here that one is missing.
+    fn make(path: &Path, ids: &[String]) -> Result<Clean> {
+        let dir = tempfile::tempdir().context("cannot make a directory to compare in")?;
+        let clean = Clean { dir };
+        let long = ids.iter().any(|id| id.len() == 64);
+        let format = format!("--object-format={}", if long { "sha256" } else { "sha1" });
+        clean.run(&["init", "-q", "--bare", "--template=", &format, "."], None)?;
+        let file = |name: &str| clean.dir.path().join(name);
+        std::fs::write(file("ids"), ids.join("\n") + "\n")?;
+        let packed = command(path, &["pack-objects", "-q", "--stdout"])
+            .stdin(File::open(file("ids"))?)
+            .stdout(File::create(file("copied"))?)
+            .stderr(Stdio::piped())
+            .spawn()
+            .and_then(std::process::Child::wait_with_output)
+            .context("cannot run git")?;
+        said("pack-objects", packed)?;
+        clean.run(
+            &["index-pack", "--stdin"],
+            Some(File::open(file("copied"))?),
+        )?;
+        Ok(clean)
+    }
+
+    /// What `git args` does here, whatever the environment and the machine set.
+    fn output(&self, args: &[&str], stdin: Option<File>) -> Result<Output> {
+        let mut cmd = Command::new("git");
+        for (name, _) in std::env::vars_os() {
+            if name.as_encoded_bytes().starts_with(b"GIT_") {
+                cmd.env_remove(name);
+            }
+        }
+        cmd.args(["-c", "core.attributesFile=/dev/null"])
+            .args(args)
+            .current_dir(self.dir.path())
+            .stdin(stdin.map_or_else(Stdio::null, Stdio::from))
+            .env("GIT_DIR", self.dir.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            .output()
+            .context("cannot run git")
+    }
+
+    fn run(&self, args: &[&str], stdin: Option<File>) -> Result<Vec<u8>> {
+        said(args[0], self.output(args, stdin)?)
+    }
+
+    /// The parents of each of `commits`, which may themselves not be here.
+    fn parents_list(&self, commits: &[String]) -> Result<HashMap<String, Vec<String>>> {
+        let file = self.dir.path().join("commits");
+        std::fs::write(&file, commits.join("\n") + "\n")?;
+        let args = ["log", "--no-walk", "--format=%H %P", "--stdin"];
+        let listed = String::from_utf8(self.run(&args, Some(File::open(file)?))?)?;
+        let mut parents = HashMap::new();
+        for line in listed.lines() {
+            let mut ids = line.split_whitespace().map(String::from);
+            if let Some(commit) = ids.next() {
+                parents.insert(commit, ids.collect());
+            }
+        }
+        Ok(parents)
+    }
+}
+
+/// What the git `command` that ended as `out` printed. An error with why when it failed.
+fn said(command: &str, out: Output) -> Result<Vec<u8>> {
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr);
+        // The first line, for git follows an option it does not know with all it does know.
+        let why = why.lines().next().unwrap_or("it said nothing");
+        bail!("git {command} failed ({}): {why}", out.status);
+    }
+    Ok(out.stdout)
+}
+
+/// `git args` in `dir`, which sees each commit as it is: replacement refs, grafts and the commit
+/// graph file, which a session in any workspace can write, would show it another change or history
+/// in its place. The graft file named is one that cannot exist, for git advises on stderr about one
+/// that does.
 fn command(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new("git");
     cmd.args(["-c", "core.commitGraph=false"])
@@ -1062,7 +1289,7 @@ mod tests {
         git(dir, &["add", "--all"]);
         git(dir, &["commit", "-q", "-m", "change"]);
 
-        let mut files = Git::new().workspace_files_changed(dir, &base).unwrap();
+        let mut files = Git::new().files_changed(dir, &base, "HEAD").unwrap();
         files.sort();
 
         assert_eq!(files, vec![".github/\u{e9}.yml", "a.rs"]);
@@ -1278,7 +1505,7 @@ mod tests {
         ] {
             git(dir, &["config", key, value]);
         }
-        let diff = Git::new().workspace_diff(dir, &base).unwrap();
+        let diff = Git::new().change_diff(dir, &base, "HEAD").unwrap();
         assert!(diff.starts_with("diff --git a/a.rs b/a.rs\n"), "{diff}");
         assert!(diff.ends_with("\n-a\n+b"), "{diff}");
     }
@@ -1352,7 +1579,7 @@ mod tests {
         }
         assert_eq!(vcs.base_fetch(&root).unwrap(), tip);
         assert_eq!(vcs.workspace_base_find(&ws).unwrap(), base);
-        vcs.branch_push(&ws, "ns/1").unwrap();
+        vcs.branch_push(&ws, "refs/heads/ns/1", "ns/1").unwrap();
         assert_eq!(
             run(&root, &["ls-remote", "origin", "refs/heads/ns/1"]).unwrap(),
             format!("{mine}\trefs/heads/ns/1")
@@ -1540,11 +1767,11 @@ mod tests {
         );
         assert!(vcs.workspace_contains(&ws, &newer).unwrap());
         // Until the base is moved, the diff holds the other unit's file as well.
-        assert_eq!(vcs.workspace_files_changed(&ws, &old).unwrap().len(), 2);
+        assert_eq!(vcs.files_changed(&ws, &old, "HEAD").unwrap().len(), 2);
         vcs.workspace_base_set(&ws, &newer).unwrap();
         assert_eq!(vcs.workspace_base_find(&ws).unwrap(), newer);
         assert_eq!(
-            vcs.workspace_files_changed(&ws, &newer).unwrap(),
+            vcs.files_changed(&ws, &newer, "HEAD").unwrap(),
             ["mine.txt"]
         );
         assert_eq!(
@@ -1609,6 +1836,437 @@ mod tests {
             "{}",
             changed.comparison
         );
+    }
+
+    /// `1` to `last`, each on a line of its own.
+    fn numbered(last: usize) -> String {
+        (1..=last).map(|n| format!("{n}\n")).collect()
+    }
+
+    /// Commits what is in `dir` on top of its branch and returns the commit.
+    fn all_committed(dir: &Path) -> String {
+        git(dir, &["add", "--all"]);
+        git(dir, &["commit", "-q", "-m", "mine"]);
+        run(dir, &["rev-parse", "HEAD"]).unwrap()
+    }
+
+    fn executable_make(file: &Path) {
+        let chmod = Command::new("chmod").arg("+x").arg(file).status();
+        assert!(chmod.unwrap().success());
+    }
+
+    #[test]
+    fn a_change_is_the_same_only_as_the_rebase_git_makes_of_it() {
+        let (_tmp, root, ws) = repo_with_workspace();
+        let vcs = Git::new();
+        let lines = numbered(20);
+        let start = commit_file(&root, "f.txt", &lines);
+        run(&ws, &["merge", "-q", "--ff-only", &start]).unwrap();
+        std::fs::write(ws.join("b.bin"), [0u8, 159, 146]).unwrap();
+        std::fs::write(ws.join("f.txt"), lines.replace("15\n", "15\nguard\n")).unwrap();
+        let from = all_committed(&ws);
+        let base = commit_file(&root, "f.txt", &format!("0\n{lines}"));
+        vcs.workspace_rebase(&ws, &base, OnConflict::Abort).unwrap();
+        let to = vcs.workspace_head_find(&ws).unwrap();
+        assert_ne!(to, from);
+        assert_eq!(same(&ws, &from, &to, &base).unwrap(), Compared::Same);
+
+        let amended = |change: &dyn Fn()| {
+            git(&ws, &["reset", "-q", "--hard", &to]);
+            change();
+            git(&ws, &["add", "--all"]);
+            git(&ws, &["commit", "-q", "--amend", "-m", "mine"]);
+            let head = vcs.workspace_head_find(&ws).unwrap();
+            same(&ws, &from, &head, &base).unwrap()
+        };
+        assert_eq!(amended(&|| {}), Compared::Same);
+        // The same line, added somewhere else.
+        let moved = format!("0\n{}", lines.replace("5\n6\n", "5\nguard\n6\n"));
+        assert_eq!(
+            amended(&|| std::fs::write(ws.join("f.txt"), &moved).unwrap()),
+            Compared::Another
+        );
+        // Two bytes that are no UTF-8, one for the other.
+        let bytes = || std::fs::write(ws.join("b.bin"), [0u8, 159, 147]).unwrap();
+        assert_eq!(amended(&bytes), Compared::Another);
+        assert_eq!(
+            amended(&|| std::fs::write(ws.join("c.txt"), "new\n").unwrap()),
+            Compared::Another
+        );
+        assert_eq!(
+            amended(&|| executable_make(&ws.join("b.bin"))),
+            Compared::Another
+        );
+
+        // A commit the base conflicts with is no rebase of it, whatever it holds.
+        let base = commit_file(&root, "f.txt", &lines.replace("15\n", "XV\n"));
+        git(&ws, &["reset", "-q", "--hard", &base]);
+        let to = commit_file(&ws, "f.txt", &lines.replace("15\n", "XV\nguard\n"));
+        assert_eq!(same(&ws, &from, &to, &base).unwrap(), Compared::Conflict);
+    }
+
+    #[test]
+    fn a_clean_rebase_leaves_the_same_change_whatever_the_base_and_the_settings_did() {
+        for settings in [
+            &[][..],
+            &[("rebase.backend", "apply")],
+            &[("core.autocrlf", "true"), ("core.safecrlf", "false")],
+            &[("merge.renormalize", "true")],
+            &[("diff.algorithm", "patience"), ("diff.noprefix", "true")],
+            &[("merge.default", "union")],
+        ] {
+            let (_tmp, root, ws) = repo_with_workspace();
+            let vcs = Git::new();
+            std::fs::create_dir(root.join("d")).unwrap();
+            for file in ["f.txt", "run.sh", "d/a.txt", "d/b.txt"] {
+                std::fs::write(root.join(file), format!("{file}\n{}", numbered(20))).unwrap();
+            }
+            let crlf = numbered(20).replace('\n', "\r\n");
+            std::fs::write(root.join("crlf.txt"), &crlf).unwrap();
+            let start = all_committed(&root);
+            run(&ws, &["merge", "-q", "--ff-only", &start]).unwrap();
+            // The unit edits files the base renames, and changes a mode.
+            let edit = |dir: &Path, file: &str, from: &str, to: &str| {
+                let text = std::fs::read_to_string(dir.join(file)).unwrap();
+                std::fs::write(dir.join(file), text.replacen(from, to, 1)).unwrap();
+            };
+            edit(&ws, "f.txt", "15\n", "fifteen\n");
+            edit(&ws, "d/b.txt", "15\n", "fifteen\n");
+            edit(&ws, "crlf.txt", "15\r\n", "fifteen\r\n");
+            executable_make(&ws.join("run.sh"));
+            let from = all_committed(&ws);
+            git(&root, &["mv", "f.txt", "g.txt"]);
+            git(&root, &["mv", "d", "e"]);
+            edit(&root, "g.txt", "3\n", "three\n");
+            edit(&root, "run.sh", "3\n", "three\n");
+            edit(&root, "crlf.txt", "3\r\n", "three\r\n");
+            std::fs::write(root.join(".gitattributes"), "*.sh text eol=lf\n").unwrap();
+            let base = all_committed(&root);
+            for (key, value) in settings {
+                git(&root, &["config", key, value]);
+            }
+            assert_eq!(
+                vcs.workspace_rebase(&ws, &base, OnConflict::Abort).unwrap(),
+                Rebase::Done,
+                "{settings:?}"
+            );
+            let to = vcs.workspace_head_find(&ws).unwrap();
+            assert_eq!(
+                same(&ws, &from, &to, &base).unwrap(),
+                Compared::Same,
+                "{settings:?}"
+            );
+        }
+    }
+
+    /// What `change_same` says of `to` on `onto` and `from`, which starts where git says that it
+    /// leaves the history of `onto`.
+    fn same(dir: &Path, from: &str, to: &str, onto: &str) -> Result<Compared> {
+        let change = |base: String, head: &str| Before {
+            base,
+            head: head.to_string(),
+        };
+        let vcs = Git::new();
+        let from = change(vcs.fork_find(dir, from, onto)?, from);
+        vcs.change_same(dir, &from, &change(onto.to_string(), to))
+    }
+
+    /// Changes the repository at a path.
+    type Set<'a> = &'a dyn Fn(&Path);
+
+    /// What `change_same` says of the rebase git makes of a unit when `f.txt` is each of `texts` in
+    /// the commit it started from, in the unit and on the base branch, and what the rebase left in
+    /// it. `attributes` is committed before all, and `set` changes the repository before the rebase.
+    fn compared_under(
+        [start, unit, base]: [&str; 3],
+        attributes: &str,
+        set: Set,
+    ) -> (Compared, String) {
+        let (_tmp, root, ws) = repo_with_workspace();
+        let vcs = Git::new();
+        std::fs::write(root.join(".gitattributes"), attributes).unwrap();
+        let start = commit_file(&root, "f.txt", start);
+        run(&ws, &["merge", "-q", "--ff-only", &start]).unwrap();
+        let from = commit_file(&ws, "f.txt", unit);
+        let base = commit_file(&root, "f.txt", base);
+        std::fs::create_dir_all(root.join(".git/info")).unwrap();
+        set(&root);
+        assert_eq!(
+            vcs.workspace_rebase(&ws, &base, OnConflict::Abort).unwrap(),
+            Rebase::Done
+        );
+        let to = vcs.workspace_head_find(&ws).unwrap();
+        let left = run(&ws, &["show", "HEAD:f.txt"]).unwrap();
+        (same(&ws, &from, &to, &base).unwrap(), left)
+    }
+
+    fn info_attributes_set(root: &Path, attributes: &[u8]) {
+        std::fs::write(root.join(".git/info/attributes"), attributes).unwrap();
+    }
+
+    fn setting(root: &Path, key: &str, value: &str) {
+        git(root, &["config", key, value]);
+    }
+
+    /// [`numbered`] up to 20 with the line `n` changed to `to`.
+    fn with_line(n: usize, to: &str) -> String {
+        numbered(20).replace(&format!("\n{n}\n"), &format!("\n{to}\n"))
+    }
+
+    #[test]
+    fn a_conflict_that_the_union_merge_resolved_is_one_and_a_clean_merge_of_such_a_file_is_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let elsewhere = tmp.path().join("attributes");
+        std::fs::write(&elsewhere, "* merge=union\n").unwrap();
+        let elsewhere = elsewhere.to_str().unwrap();
+        let start = numbered(20);
+        let unit = with_line(10, "mine");
+        let sets: [(&str, Set); 4] = [
+            ("f.txt merge=union\n", &|_| {}),
+            ("", &|root| info_attributes_set(root, b"* merge=union\n")),
+            ("", &|root| setting(root, "core.attributesFile", elsewhere)),
+            ("", &|root| setting(root, "merge.default", "union")),
+        ];
+        for (n, (attributes, set)) in sets.into_iter().enumerate() {
+            let compared = |base: &str| compared_under([&start, &unit, base], attributes, set).0;
+            assert_eq!(compared(&with_line(10, "other")), Compared::Conflict, "{n}");
+            assert_eq!(compared(&with_line(3, "other")), Compared::Same, "{n}");
+        }
+    }
+
+    #[test]
+    fn a_conflict_that_only_another_diff_algorithm_merges_is_one() {
+        // `myers` lines these up so that nothing overlaps, and git's own choice does not.
+        let texts = ["b\nc\nc\nc\n", "c\nb\nc\nc\n", "b\nc\nc\nd\nc\n"];
+        let (compared, left) = compared_under(texts, "", &|root| {
+            setting(root, "merge.default", "union");
+            setting(root, "diff.algorithm", "myers");
+        });
+        assert!(left.contains('d'), "{left}");
+        assert_eq!(compared, Compared::Conflict);
+    }
+
+    #[test]
+    fn what_a_command_in_the_git_settings_merged_is_not_the_same_change() {
+        for driver in [&b"mine"[..], b"a=b", b"x\xff"] {
+            let texts = [&numbered(20), &numbered(21), &with_line(3, "other")];
+            let (compared, left) = compared_under(texts.map(String::as_str), "", &|root| {
+                info_attributes_set(root, &[b"f.txt merge=", driver, b"\n"].concat());
+                let config = root.join(".git/config");
+                let mut text = std::fs::read(&config).unwrap();
+                let section = [b"[merge \"", driver, b"\"]\ndriver = echo unseen > %A\n"];
+                text.extend(section.concat());
+                std::fs::write(&config, text).unwrap();
+            });
+            assert_eq!(left, "unseen");
+            assert_eq!(compared, Compared::Another, "{driver:?}");
+        }
+    }
+
+    #[test]
+    fn text_that_an_encoding_changed_in_the_rebase_is_not_the_same_change() {
+        let unit = with_line(10, "role = \u{201c}admin\u{201d}\u{ff1b}");
+        let texts = [&numbered(20), &unit, &with_line(3, "other")];
+        let (compared, left) = compared_under(texts.map(String::as_str), "", &|root| {
+            info_attributes_set(root, b"* working-tree-encoding=ASCII//TRANSLIT\n");
+            setting(root, "merge.renormalize", "true");
+        });
+        assert!(!left.contains('\u{201c}'), "{left}");
+        assert_eq!(compared, Compared::Another);
+    }
+
+    #[test]
+    fn a_file_added_to_a_directory_the_base_renamed_is_a_conflict_whatever_the_settings_say() {
+        for (key, value) in [
+            ("merge.directoryRenames", "true"),
+            ("merge.renames", "false"),
+        ] {
+            let (_tmp, root, ws) = repo_with_workspace();
+            let vcs = Git::new();
+            std::fs::create_dir(root.join("d")).unwrap();
+            let start = commit_file(&root, "d/a.txt", &numbered(20));
+            run(&ws, &["merge", "-q", "--ff-only", &start]).unwrap();
+            let from = commit_file(&ws, "d/new.txt", "new\n");
+            git(&root, &["mv", "d", "e"]);
+            let base = all_committed(&root);
+            setting(&root, key, value);
+            vcs.workspace_rebase(&ws, &base, OnConflict::Abort).unwrap();
+            let to = vcs.workspace_head_find(&ws).unwrap();
+            let compared = same(&ws, &from, &to, &base).unwrap();
+            assert_eq!(compared, Compared::Conflict, "{key}");
+        }
+    }
+
+    #[test]
+    fn commits_are_compared_as_they_are_whatever_a_replacement_ref_shows_for_them() {
+        let (_tmp, root, ws) = repo_with_workspace();
+        let vcs = Git::new();
+        let from = commit_file(&ws, "b.txt", "b\n");
+        let base = commit_file(&root, "a.txt", "other\n");
+        vcs.workspace_rebase(&ws, &base, OnConflict::Abort).unwrap();
+        let rebased = vcs.workspace_head_find(&ws).unwrap();
+        std::fs::write(ws.join("b.txt"), "unseen\n").unwrap();
+        git(&ws, &["commit", "-q", "-a", "--amend", "-m", "unseen"]);
+        let to = vcs.workspace_head_find(&ws).unwrap();
+        git(&ws, &["replace", &to, &rebased]);
+        let compared = same(&ws, &from, &to, &base).unwrap();
+        assert_eq!(compared, Compared::Another);
+    }
+
+    #[test]
+    fn the_commits_of_a_unit_are_the_same_only_with_their_messages_and_in_one_line() {
+        let (_tmp, root, ws) = repo_with_workspace();
+        let vcs = Git::new();
+        commit_file(&ws, "b.txt", "b\n");
+        let from = commit_file(&ws, "c.txt", "c\n");
+        let base = commit_file(&root, "a.txt", "other\n");
+        vcs.workspace_rebase(&ws, &base, OnConflict::Abort).unwrap();
+        let to = vcs.workspace_head_find(&ws).unwrap();
+        let compared = || {
+            let head = vcs.workspace_head_find(&ws).unwrap();
+            same(&ws, &from, &head, &base).unwrap()
+        };
+        assert_eq!(compared(), Compared::Same);
+        git(&ws, &["commit", "-q", "--allow-empty", "-m", "one more"]);
+        assert_eq!(compared(), Compared::Recounted { from: 2, to: 3 });
+        git(&ws, &["reset", "-q", "--hard", &to]);
+        git(&ws, &["commit", "-q", "--amend", "-m", "feat!: another"]);
+        assert_eq!(compared(), Compared::Reworded);
+        // Both changes in the one commit, and the messages the other way round.
+        git(&ws, &["reset", "-q", "--soft", &base]);
+        git(&ws, &["commit", "-q", "-m", "c.txt"]);
+        git(&ws, &["commit", "-q", "--allow-empty", "-m", "b.txt"]);
+        assert_eq!(compared(), Compared::Reworded);
+
+        git(&ws, &["reset", "-q", "--hard", &to]);
+        git(&ws, &["switch", "-q", "-c", "side", "HEAD~1"]);
+        commit_file(&ws, "side.txt", "side\n");
+        git(&ws, &["merge", "-q", "--no-edit", &to]);
+        let head = vcs.workspace_head_find(&ws).unwrap();
+        let why = format!("{head} is not a line of commits on top of {base}");
+        assert_eq!(compared(), Compared::Unknown(why));
+        // Nor is one on top of a commit it does not have, whatever it holds.
+        let onto = commit_file(&root, "a.txt", "newer\n");
+        let why = format!("{to} is not a line of commits on top of {onto}");
+        assert_eq!(
+            same(&ws, &from, &to, &onto).unwrap(),
+            Compared::Unknown(why)
+        );
+    }
+
+    #[test]
+    fn a_tree_whose_object_was_overwritten_is_said_in_one_line() {
+        let (_tmp, root, ws) = repo_with_workspace();
+        let vcs = Git::new();
+        let from = commit_file(&ws, "b.txt", "b\n");
+        let base = commit_file(&root, "a.txt", "other\n");
+        vcs.workspace_rebase(&ws, &base, OnConflict::Abort).unwrap();
+        let to = vcs.workspace_head_find(&ws).unwrap();
+        let tree = run(&ws, &["rev-parse", &format!("{from}^{{tree}}")]).unwrap();
+        forge(&root, &tree, "no tree\n");
+        match same(&ws, &from, &to, &base).unwrap() {
+            Compared::Unknown(why) => assert_eq!(why.lines().count(), 1, "{why}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_branch_moves_only_from_the_commit_given_and_over_no_file_git_does_not_track() {
+        let (_tmp, root, ws) = repo_with_workspace();
+        let vcs = Git::new();
+        let to = commit_file(&ws, "b.txt", "b\n");
+        git(&ws, &["rm", "-q", "b.txt"]);
+        git(&ws, &["commit", "-q", "-m", "gone"]);
+        let from = vcs.workspace_head_find(&ws).unwrap();
+        setting(&root, "status.showUntrackedFiles", "no");
+        std::fs::write(ws.join("mine.txt"), "mine\n").unwrap();
+        std::fs::write(ws.join("b.txt"), "mine\n").unwrap();
+        let left = |why: &str, tried: Result<()>| {
+            let said = tried.unwrap_err().to_string();
+            assert!(said.contains(why), "{said}");
+            assert_eq!(said.lines().count(), 1, "{said}");
+            assert_eq!(vcs.workspace_head_find(&ws).unwrap(), from);
+            assert_eq!(std::fs::read_to_string(ws.join("b.txt")).unwrap(), "mine\n");
+        };
+        let elsewhere = format!("the branch has moved to {from} since");
+        left(&elsewhere, vcs.workspace_head_move(&ws, &to, &to));
+        left("git reset failed", vcs.workspace_head_move(&ws, &from, &to));
+
+        std::fs::remove_file(ws.join("b.txt")).unwrap();
+        vcs.workspace_head_move(&ws, &from, &to).unwrap();
+        assert_eq!(vcs.workspace_head_find(&ws).unwrap(), to);
+        assert_eq!(std::fs::read_to_string(ws.join("b.txt")).unwrap(), "b\n");
+        assert_eq!(
+            std::fs::read_to_string(ws.join("mine.txt")).unwrap(),
+            "mine\n"
+        );
+    }
+
+    /// Overwrites the object file of `id` with that of an object that holds `text`.
+    fn forge(root: &Path, id: &str, text: &str) {
+        std::fs::write(root.join("forged"), text).unwrap();
+        let other = run(root, &["hash-object", "-w", "forged"]).unwrap();
+        std::fs::remove_file(root.join("forged")).unwrap();
+        let object = |id: &str| root.join(".git/objects").join(&id[..2]).join(&id[2..]);
+        let bytes = std::fs::read(object(&other)).unwrap();
+        std::fs::remove_file(object(id)).unwrap();
+        std::fs::write(object(id), bytes).unwrap();
+    }
+
+    #[test]
+    fn a_file_whose_object_was_overwritten_is_not_taken_for_the_one_that_passed() {
+        let (_tmp, root, ws) = repo_with_workspace();
+        let vcs = Git::new();
+        let start = commit_file(&root, "f.txt", &numbered(20));
+        run(&ws, &["merge", "-q", "--ff-only", &start]).unwrap();
+        let from = commit_file(&ws, "f.txt", &with_line(10, "mine"));
+        let base = commit_file(&root, "f.txt", &with_line(3, "other"));
+        let id = run(&ws, &["rev-parse", "HEAD:f.txt"]).unwrap();
+        forge(&root, &id, &with_line(10, "evil"));
+        vcs.workspace_rebase(&ws, &base, OnConflict::Abort).unwrap();
+        let left = run(&ws, &["show", "HEAD:f.txt"]).unwrap();
+        assert!(left.contains("evil"), "{left}");
+        let to = vcs.workspace_head_find(&ws).unwrap();
+        match same(&ws, &from, &to, &base).unwrap() {
+            Compared::Unknown(why) => assert!(why.contains(&id), "{why}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_unit_on_the_oldest_commit_of_a_shallow_clone_is_compared() {
+        let (tmp, root, _ws) = repo_with_workspace();
+        commit_file(&root, "a.txt", "newer\n");
+        let clone = tmp.path().join("shallow");
+        let from = format!("file://{}", root.display());
+        git(tmp.path(), &["clone", "-q", "--depth=1", &from, "shallow"]);
+        for (key, value) in [("user.name", "t"), ("user.email", "t@t")] {
+            setting(&clone, key, value);
+        }
+        git(&clone, &["switch", "-q", "-c", "unit"]);
+        let from = commit_file(&clone, "b.txt", "b\n");
+        git(&clone, &["switch", "-q", "main"]);
+        let base = commit_file(&clone, "c.txt", "c\n");
+        git(&clone, &["switch", "-q", "unit"]);
+        let vcs = Git::new();
+        vcs.workspace_rebase(&clone, &base, OnConflict::Abort)
+            .unwrap();
+        let to = vcs.workspace_head_find(&clone).unwrap();
+        let compared = same(&clone, &from, &to, &base).unwrap();
+        assert_eq!(compared, Compared::Same);
+    }
+
+    #[test]
+    fn a_push_of_a_commit_sets_the_branch_there_and_its_upstream_wherever_the_branch_is_here() {
+        let (_tmp, root, ws) = repo_with_workspace();
+        let vcs = Git::new();
+        let remote = root.with_file_name("origin.git");
+        let commit = commit_file(&ws, "b.txt", "b\n");
+        commit_file(&ws, "c.txt", "c\n");
+        vcs.branch_push(&ws, &commit, "ns/1").unwrap();
+        assert_eq!(run(&remote, &["rev-parse", "ns/1"]).unwrap(), commit);
+        let upstream = run(&ws, &["rev-parse", "--abbrev-ref", "@{upstream}"]).unwrap();
+        assert_eq!(upstream, "origin/ns/1");
     }
 
     #[test]

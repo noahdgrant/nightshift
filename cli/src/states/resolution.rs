@@ -256,7 +256,7 @@ fn fix_compare(vcs: &dyn Vcs, dir: &Path, id: &str, base: &str, verified: usize)
         .workspace_rework_compare(dir, &before, base)
         .and_then(|rework| {
             let change = if before.base == base {
-                FixChange::Diff(vcs.workspace_diff(dir, &before.head)?)
+                FixChange::Diff(vcs.change_diff(dir, &before.head, "HEAD")?)
             } else {
                 FixChange::BaseMoved {
                     comparison: rework.comparison,

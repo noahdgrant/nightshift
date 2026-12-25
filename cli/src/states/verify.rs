@@ -6,7 +6,7 @@ use super::resolution::{self, Lap};
 use super::rounds::Rounds;
 use super::scope::{self, Record, Scope};
 use super::verdict::{self, RequirementVerdict, Verdict};
-use super::{base, check, findings, Context, Done};
+use super::{base, check, findings, passed, Context, Done};
 use crate::artifact;
 use crate::checks;
 use crate::manifest::{self, Place};
@@ -40,12 +40,12 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let previous = verifications.last_unmet();
     let judged = ctx.vcs.workspace_head_find(&dir)?;
     let root = ctx.vcs.root_find(&ctx.from)?;
-    let checked = base::judged(ctx, State::Verify)?;
+    let checked = base::judged(ctx, State::Verify, &judged)?;
     let refused = base::refused(ctx, &root, &dir, &id, &checked)?;
     let base = checked.commit();
     let touched = match manifest::ui_read(&root)? {
         Some(ui) => {
-            let files = ctx.vcs.workspace_files_changed(&dir, &base)?;
+            let files = ctx.vcs.files_changed(&dir, &base, &judged)?;
             let touched = ui.touched(&files)?;
             (!touched.is_empty()).then_some((ui, touched))
         }
@@ -64,6 +64,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         why: "the unit's recorded base was refused, so nothing is carried forward".into(),
     });
     let asked = asked(whole.as_ref().or(lap.as_ref()), &dir, &id, &judged);
+    passed::as_built_check(ctx, &dir, &id, &judged)?;
     let outcome = check::run(
         ctx,
         State::Verify,
@@ -123,18 +124,23 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     }
     // The full verification a review asked for goes on to `ship`, unless the commit changed since
     // that review.
-    let reviewed =
-        matches!(lap, Some(Lap::BeforeShip { .. })) && super::review::saw(&dir, &id, &judged);
+    let log = RunLog::open(ctx.vcs.as_ref(), &root)?;
+    let reviewed = matches!(lap, Some(Lap::BeforeShip { .. }))
+        && log.judged(&id)?.reviewed.as_ref() == Some(&judged);
     let kept = verifications.keep(&judged_named(&judged, &text))?;
     let round = verifications.so_far();
     let (scope, why) = asked.done(&text);
     let record = Record {
-        judged: Before { base, head: judged },
+        judged: Before {
+            base,
+            head: judged.clone(),
+        },
         scope,
     };
     scope::keep(&dir, &id, round, &record)?;
-    RunLog::open(ctx.vcs.as_ref(), &root)?.append(&serde_json::json!({
+    log.append(&serde_json::json!({
         "unit": id, "state": "verify", "round": round, "scope": scope.name(), "why": why,
+        "judged": judged, "base": record.judged.base, "verdict": verdict::parse(&text).as_ref().map(Verdict::word),
     }))?;
     let stop = stops(previous.as_deref());
     let mut facts = super::Facts::check(

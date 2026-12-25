@@ -91,11 +91,12 @@ enum Recorded {
     Failed,
 }
 
-/// Why the classifier holds the change in `dir`, or `None` when it does not. The change is what the
-/// branch has since `base`, the commit `ship` checked and judged the paths against, never the recorded
-/// one, which a session can move. `tip` is the base branch's newest commit. The unit is one `ns` is to
-/// merge and that no path holds. An answer the run log has for the same change is used again,
-/// also after a rebase that left the change as it was.
+/// Why the classifier holds the change in `dir`, or `None` when it does not. The change is what
+/// `commit`, the one `ship` publishes wherever the branch is by now, has since `base`, the commit
+/// `ship` checked and judged the paths against, never the recorded one, which a session can move.
+/// `tip` is the base branch's newest commit. The unit is one `ns` is to merge and that no path
+/// holds. An answer the run log has for the same change is used again, also after a rebase that
+/// left the change as it was.
 ///
 /// While it only records, the only errors are a stop asked of the run and an unfit harness. When it
 /// holds, a session that gives no answer is a hold, but either of these, a usage limit or an offer no
@@ -106,11 +107,12 @@ pub fn hold_find(
     dir: &Path,
     base: &str,
     tip: &str,
+    commit: &str,
 ) -> Result<Option<String>> {
     if ctx.ship.risk == Mode::Off {
         return Ok(None);
     }
-    match (judge(ctx, root, dir, base, tip), ctx.ship.risk) {
+    match (judge(ctx, root, dir, base, tip, commit), ctx.ship.risk) {
         (Ok(Some(Risk::Hold(reason))), Mode::Hold) => Ok(Some(reason)),
         (Ok(_), _) => Ok(None),
         (Err(e), Mode::Hold) => Err(e),
@@ -126,17 +128,18 @@ pub fn hold_find(
     }
 }
 
-/// The classifier's answer on the change in `dir`, from the run log or from a session, whose answer
-/// is then recorded. `None` when there is none and `ns` does not hold for it.
+/// The classifier's answer on the change `commit` holds in `dir`, from the run log or from a
+/// session, whose answer is then recorded. `None` when there is none and `ns` does not hold for it.
 fn judge(
     ctx: &mut Context,
     root: &Path,
     dir: &Path,
     base: &str,
     tip: &str,
+    commit: &str,
 ) -> Result<Option<Risk>> {
     let id = ctx.unit.to_string();
-    let diff = ctx.vcs.workspace_diff(dir, base)?;
+    let diff = ctx.vcs.change_diff(dir, base, commit)?;
     let change = change_id(&diff);
     let log = RunLog::open(ctx.vcs.as_ref(), root)?;
     match (recorded(&log.events()?, &id, &change), ctx.ship.risk) {
@@ -191,20 +194,22 @@ fn recorded(events: &[Value], unit: &str, change: &str) -> Option<Recorded> {
     })
 }
 
-/// Why the classifier holds the change of `unit` in `dir` since `base`, when the run log has a hold of
-/// it and `[merge] risk` is `hold`. It asks no session, so `ns unit show` may call it.
+/// Why the classifier holds `commit`, the change of `unit` in `dir` since `base`, when the run log
+/// has a hold of it and `[merge] risk` is `hold`. It asks no session, so `ns unit show` may call
+/// it.
 pub fn hold_recorded(
     vcs: &dyn Vcs,
     root: &Path,
     dir: &Path,
     unit: &str,
     base: &str,
+    commit: &str,
 ) -> Result<Option<String>> {
     match manifest::risk_mode_read(root)? {
         Mode::Off | Mode::Record => return Ok(None),
         Mode::Hold => {}
     }
-    let change = change_id(&vcs.workspace_diff(dir, base)?);
+    let change = change_id(&vcs.change_diff(dir, base, commit)?);
     Ok(
         match recorded(&RunLog::open(vcs, root)?.events()?, unit, &change) {
             Some(Recorded::Said(Risk::Hold(reason))) => Some(held_say(&reason)),

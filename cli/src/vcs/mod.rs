@@ -72,8 +72,8 @@ pub trait Vcs {
     /// The commit the workspace's branch started from.
     fn workspace_base_find(&self, path: &Path) -> Result<String>;
 
-    /// What the workspace's branch changed since `base`, as a patch.
-    fn workspace_diff(&self, path: &Path, base: &str) -> Result<String>;
+    /// What the commit `head` changed since `base`, as a patch.
+    fn change_diff(&self, path: &Path, base: &str, head: &str) -> Result<String>;
 
     /// How the workspace's branch, now on `base`, changes the code differently from the same
     /// branch as it was before a rebase, `before`: the comparison of the two changes, and the
@@ -81,9 +81,17 @@ pub trait Vcs {
     /// their lines, does not count.
     fn workspace_rework_compare(&self, path: &Path, before: &Before, base: &str) -> Result<Rework>;
 
-    /// The files the workspace's branch changed since `base`, relative to the top of the
-    /// repository. A file that moved is listed under both names.
-    fn workspace_files_changed(&self, path: &Path, base: &str) -> Result<Vec<String>>;
+    /// The files the commit `head` changed since `base`, relative to the top of the repository. A
+    /// file that moved is listed under both names.
+    fn files_changed(&self, path: &Path, base: &str, head: &str) -> Result<Vec<String>>;
+
+    /// Whether `to` holds the change of `from` as a rebase onto the base of `to` leaves it: its files
+    /// are exactly those the rebase gives, and the messages of the commits on top of each base are
+    /// the same in the same order. That rebase goes by nothing of the repository but those commits,
+    /// for a session can write the rest, and it does not look for where either leaves the base
+    /// branch: a head that is not a line of commits on top of the base given with it is `Unknown`.
+    /// All are full ids.
+    fn change_same(&self, path: &Path, from: &Before, to: &Before) -> Result<Compared>;
 
     /// What commit `rev` has at `file`, relative to the top of the repository.
     fn workspace_file_kind(&self, path: &Path, rev: &str, file: &str) -> Result<FileKind>;
@@ -116,8 +124,9 @@ pub trait Vcs {
     /// when everything is committed. Files `ns` keeps there are not counted.
     fn workspace_changes_list(&self, path: &Path) -> Result<Vec<String>>;
 
-    /// Publishes `branch` from the workspace at `path` to the remote.
-    fn branch_push(&self, path: &Path, branch: &str) -> Result<()>;
+    /// Points `branch` on the remote at `commit`, which the repository at `path` has, wherever the
+    /// branch of that name here is by now.
+    fn branch_push(&self, path: &Path, commit: &str, branch: &str) -> Result<()>;
 
     /// Publishes `files`, paths relative to the workspace at `path`, as the only files of a new
     /// commit with no parent, each at the top of its tree under its own file name, and points
@@ -160,9 +169,9 @@ pub trait Vcs {
     /// Whether `commit` is part of the workspace's branch.
     fn workspace_contains(&self, path: &Path, commit: &str) -> Result<bool>;
 
-    /// The newest commit of the workspace's branch that is part of the history of `commit`: where the
-    /// branch leaves the base branch, when `commit` is its newest. An error when they share none.
-    fn workspace_fork_find(&self, path: &Path, commit: &str) -> Result<String>;
+    /// The newest commit that is part of the history of both `head` and `commit`: where `head`
+    /// leaves the base branch, when `commit` is its newest. An error when they share none.
+    fn fork_find(&self, path: &Path, head: &str, commit: &str) -> Result<String>;
 
     /// The rebase of the workspace's branch that was started and has not ended, as by a session
     /// that was stopped while it resolved a conflict. `None` when there is none.
@@ -194,12 +203,21 @@ pub trait Vcs {
     /// is again not committed, staged as it was. Does nothing while a rebase is unfinished.
     fn workspace_changes_restore(&self, path: &Path) -> Result<()>;
 
-    /// What `workspace_snapshot` gives for a workspace that holds its branch's commit and no other
-    /// change.
-    fn workspace_head_snapshot(&self, path: &Path) -> Result<String>;
+    /// What `workspace_snapshot` gives for a workspace that holds `commit` and no other change.
+    fn commit_snapshot(&self, path: &Path, commit: &str) -> Result<String>;
 
-    /// Records the base the workspace's branch is judged against: `workspace_diff` and the
-    /// commit count start from it. It may be a commit the branch has yet to be rebased onto.
+    /// Makes the files in the workspace at `path` those of its branch's commit, as they are not
+    /// once something else has moved the branch. What is not committed is lost, but not ignored
+    /// files.
+    fn workspace_head_restore(&self, path: &Path) -> Result<()>;
+
+    /// Moves the workspace's branch from the commit `from` to `to`, with the files the two differ
+    /// in. Every other file stays as it is, also one git does not track. An error that says why, with
+    /// nothing changed, when the branch is not at `from` or work that is not committed is in the way.
+    fn workspace_head_move(&self, path: &Path, from: &str, to: &str) -> Result<()>;
+
+    /// Records the base the workspace's branch is judged against: the commit count
+    /// starts from it. It may be a commit the branch has yet to be rebased onto.
     fn workspace_base_set(&self, path: &Path, base: &str) -> Result<()>;
 
     /// Moves the recorded base to the commit where the workspace's branch leaves the base
@@ -236,6 +254,25 @@ pub enum OnConflict {
     Keep,
 }
 
+/// How a commit compares with a rebase of another.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Compared {
+    /// It holds exactly the files and the messages the rebase gives.
+    Same,
+    /// It holds exactly the files, with other messages.
+    Reworded,
+    /// It holds exactly the files, in `to` commits where the other has `from`.
+    Recounted {
+        from: usize,
+        to: usize,
+    },
+    Another,
+    /// The rebase conflicts, so whatever the commit holds was resolved by something.
+    Conflict,
+    /// The rebase could not be worked out, for this reason.
+    Unknown(String),
+}
+
 /// How a rebase of the workspace's branch ended.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Rebase {
@@ -263,7 +300,7 @@ pub struct Conflict {
     pub commit: Option<String>,
 }
 
-/// Where a workspace's branch was before a rebase: the commit it started from and its head.
+/// A change as it was at some time, as before a rebase: the commit it started from and its head.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Before {
     pub base: String,

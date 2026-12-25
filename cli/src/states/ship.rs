@@ -6,6 +6,7 @@ use serde_json::json;
 
 use super::base::{self, Base};
 use super::merge_queue;
+use super::passed::{self, Carried, Made, Next, Passed, Unreviewed};
 use super::risk;
 use super::rounds::Rounds;
 use super::{Context, Done, Facts};
@@ -64,6 +65,11 @@ pub struct Options {
 /// a change request that conflicts. The address of the change request is kept as `ship.md`. The
 /// work is already committed: `build` is the only state that commits.
 ///
+/// Only the commit the last verification and review passed is published and merged, by its id, or
+/// one `ns` made of it by a rebase that left the same change and message. A branch at any other
+/// commit goes back to `verify`. One that moves while `ship` waits changes nothing of what is
+/// merged.
+///
 /// Failed checks run again once before `ship` decides. Checks that fail again find the build
 /// wrong: the evidence names them, ends in a failing verdict, and the unit goes back to `build`.
 /// Checks that CI itself failed again, cancelled, timed out or never started, do not: `ship` is
@@ -76,13 +82,24 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let (dir, branch) = (workspace.path.clone(), workspace.branch.clone());
     let id = ctx.unit.to_string();
     let root = ctx.vcs.root_find(&ctx.from)?;
-    // Whether a person must merge the unit, as far as the branch before any rebase says.
-    let judged = hold_find(ctx, &root, &dir, &id)?;
+    let mut commit = match passed::commit_find(ctx, &root, &dir, &id)? {
+        Passed::Commit(commit) => commit,
+        Passed::Not(found) => {
+            return Ok(
+                match passed::unreviewed_note(ctx, &root, &dir, &id, &found)? {
+                    Next::Judge => Outcome::Unreviewed.into(),
+                    Next::Person => Outcome::Unjudgeable.into(),
+                },
+            );
+        }
+    };
+    // Whether a person must merge the unit, as far as the commit before any rebase says.
+    let judged = hold_find(ctx, &root, &dir, &id, &commit)?;
     // Asked before the lock is taken, so only the units that wait for a reservation of this one wait
     // for the session too, which is why it is a short one. Not asked for a unit that waits for a
     // person anyway.
     let risk = match &judged {
-        Judged::Free { base, tip } => risk::hold_find(ctx, &root, &dir, base, tip)?,
+        Judged::Free { base, tip } => risk::hold_find(ctx, &root, &dir, base, tip, &commit)?,
         Judged::Held(_) | Judged::NotMerging => None,
     };
     let mut human = match &risk {
@@ -114,8 +131,10 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         }
         if ctx.ship.queue || std::mem::take(&mut rebase) {
             if let Some(tip) = ctx.vcs.base_fetch(&root)? {
-                match refresh(ctx, &root, &dir, &id, &tip)? {
+                match refresh(ctx, &root, &dir, &id, &tip, &mut commit)? {
                     Refresh::Failed => return Ok(Outcome::Fail.into()),
+                    Refresh::Unreviewed => return Ok(Outcome::Unreviewed.into()),
+                    Refresh::Unjudgeable => return Ok(Outcome::Unjudgeable.into()),
                     Refresh::Conflicted(conflicts) => {
                         // Only a unit `ns` was about to merge lost the merge to another.
                         if lock.is_some() && ctx.ship.reserve_after_conflict {
@@ -129,11 +148,11 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
                             },
                         });
                     }
-                    _ => {}
+                    Refresh::Current | Refresh::Refreshed | Refresh::Rechecked => {}
                 }
             }
         }
-        let ChangeRequest { number, url, .. } = publish(ctx, &dir, &branch, &id)?;
+        let ChangeRequest { number, url, .. } = publish(ctx, &dir, &branch, &id, &commit)?;
         if ctx.ship.merge && human.is_none() {
             risk_undescribe(ctx, &dir, &branch)?;
         }
@@ -142,7 +161,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             Waited::Failed(outcome) => return Ok(outcome.into()),
             Waited::NotRun(evidence) => {
                 // With the queue the branch was rebased before it was pushed.
-                if ctx.ship.queue || !base_moved(ctx, &root, &dir)? {
+                if ctx.ship.queue || !base_moved(ctx, &root, &dir, &commit)? {
                     evidence_fail_write(&dir, &id, &evidence)?;
                     return Ok(Outcome::Fail.into());
                 }
@@ -152,13 +171,13 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             }
         }
         if !ctx.ship.merge {
-            holds_note(ctx, &root, &dir, None)?;
+            holds_note(ctx, &root, &dir, &commit, None)?;
             return Ok(unmerged(url));
         }
         // The base branch may have moved and given a path the change touches an owner: decide again
         // on what is to be merged.
         if human.is_none() {
-            human = hold_find(ctx, &root, &dir, &id)?.held();
+            human = hold_find(ctx, &root, &dir, &id, &commit)?.held();
         }
         let approval = approval_for(ctx, &root, &human);
         if let (Some(why), None) = (&human, &approval) {
@@ -175,7 +194,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             });
             println!("{}", runlog::event_printed(&event));
             RunLog::open(ctx.vcs.as_ref(), &root)?.append(&event)?;
-            holds_note(ctx, &root, &dir, Some(why))?;
+            holds_note(ctx, &root, &dir, &commit, Some(why))?;
             return Ok(unmerged(url));
         }
         // An approval given while the checks ran: the merge goes in line, and the base branch is
@@ -184,9 +203,8 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             lock = Some(merge_queue::lock_take(ctx, &root)?);
         }
         // With the queue, a base branch that has moved is not merged onto: the unit goes round.
-        if !(ctx.ship.queue && base_moved(ctx, &root, &dir)?) {
-            let head = ctx.vcs.workspace_head_find(&dir)?;
-            match ctx.forge.change_request_merge(&dir, number, &head)? {
+        if !(ctx.ship.queue && base_moved(ctx, &root, &dir, &commit)?) {
+            match ctx.forge.change_request_merge(&dir, number, &commit)? {
                 Merge::Merged => {
                     // Before the retrospective, which no other unit has to wait for.
                     merge_queue::release(ctx, &root);
@@ -198,7 +216,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
                 Merge::Conflicting(refused) => {
                     // A rebase changes nothing on a branch that holds the base's newest commit,
                     // and with the queue the next attempt of `ship` rebases.
-                    if ctx.ship.queue || !base_moved(ctx, &root, &dir)? {
+                    if ctx.ship.queue || !base_moved(ctx, &root, &dir, &commit)? {
                         return Err(refused);
                     }
                     rebase = true;
@@ -334,15 +352,15 @@ impl Judged {
     }
 }
 
-/// Why a person must merge the unit's change, when it is to be merged: a recorded base of the unit
-/// was refused, there is no base branch to check it against, or the change touches a path that has an
-/// owner on the base branch, as the remote has that branch now.
-fn hold_find(ctx: &Context, root: &Path, dir: &Path, id: &str) -> Result<Judged> {
+/// Why a person must merge `commit`, the unit's change, when it is to be merged: a recorded base of
+/// the unit was refused, there is no base branch to check it against, or the change touches a path
+/// that has an owner on the base branch, as the remote has that branch now.
+fn hold_find(ctx: &Context, root: &Path, dir: &Path, id: &str, commit: &str) -> Result<Judged> {
     if !ctx.ship.merge {
         return Ok(Judged::NotMerging);
     }
     let vcs = ctx.vcs.as_ref();
-    let (base, tip) = match base::judged(ctx, State::Ship)? {
+    let (base, tip) = match base::judged(ctx, State::Ship, commit)? {
         Base::OfBranch { fork, tip } => (fork, tip),
         Base::Unchecked(_) => return Ok(Judged::Held(base::UNCHECKED_HOLD.to_string())),
     };
@@ -350,7 +368,7 @@ fn hold_find(ctx: &Context, root: &Path, dir: &Path, id: &str) -> Result<Judged>
     if let Some(why) = refused.into_iter().next() {
         return Ok(Judged::Held(why));
     }
-    let files = vcs.workspace_files_changed(dir, &base)?;
+    let files = vcs.files_changed(dir, &base, commit)?;
     let holds = codeowners::read(vcs, dir, &tip)?.holds(&files);
     Ok(match holds.into_iter().next() {
         Some(why) => Judged::Held(why),
@@ -358,23 +376,30 @@ fn hold_find(ctx: &Context, root: &Path, dir: &Path, id: &str) -> Result<Judged>
     })
 }
 
-/// Writes to the run log every reason a person must merge the unit's change, which `hold_find` gives
-/// the first of, as the base branch is on the remote now: [`holds_list`] then shows them whatever a
-/// session does to the recorded base. `given` is the reason `ship` gave, if any.
-pub fn holds_note(ctx: &Context, root: &Path, dir: &Path, given: Option<&str>) -> Result<()> {
+/// Writes to the run log every reason a person must merge `commit`, the unit's change, which
+/// `hold_find` gives the first of, as the base branch is on the remote now: [`holds_list`] then
+/// shows them whatever a session does to the recorded base. `given` is the reason `ship` gave, if
+/// any.
+pub fn holds_note(
+    ctx: &Context,
+    root: &Path,
+    dir: &Path,
+    commit: &str,
+    given: Option<&str>,
+) -> Result<()> {
     let vcs = ctx.vcs.as_ref();
     let id = &ctx.unit.to_string();
     let (mut holds, given) = match vcs.base_fetch(root)? {
         Some(tip) => {
-            let fork = vcs.workspace_fork_find(dir, &tip)?;
-            let files = vcs.workspace_files_changed(dir, &fork)?;
+            let fork = vcs.fork_find(dir, commit, &tip)?;
+            let files = vcs.files_changed(dir, &fork, commit)?;
             let mut holds = base::refusals_list(vcs, root, dir, id, &fork)?;
             holds.extend(codeowners::read(vcs, dir, &tip)?.holds(&files));
-            holds.extend(risk::hold_recorded(vcs, root, dir, id, &fork)?);
+            holds.extend(risk::hold_recorded(vcs, root, dir, id, &fork, commit)?);
             (holds, given)
         }
         None => (
-            holds_recorded(vcs, root, dir, id)?,
+            holds_recorded(vcs, root, dir, id, commit)?,
             given.or(Some(base::UNCHECKED_HOLD)),
         ),
     };
@@ -394,18 +419,25 @@ pub fn holds_note(ctx: &Context, root: &Path, dir: &Path, given: Option<&str>) -
 pub fn holds_list(vcs: &dyn Vcs, root: &Path, dir: &Path, id: &str) -> Result<Vec<String>> {
     match RunLog::open(vcs, root)?.holds_last(id)? {
         Some(holds) => Ok(holds),
-        None => holds_recorded(vcs, root, dir, id),
+        None => holds_recorded(vcs, root, dir, id, &vcs.workspace_head_find(dir)?),
     }
 }
 
-/// Each recorded base of the unit that was refused or could not be checked, as the run log says, then
-/// each path with an owner and the risk classifier's hold, as the recorded base says.
-fn holds_recorded(vcs: &dyn Vcs, root: &Path, dir: &Path, id: &str) -> Result<Vec<String>> {
+/// Each recorded base of the unit that was refused or could not be checked, as the run log says,
+/// then each path `commit` changes that has an owner and the risk classifier's hold, as the
+/// recorded base says.
+fn holds_recorded(
+    vcs: &dyn Vcs,
+    root: &Path,
+    dir: &Path,
+    id: &str,
+    commit: &str,
+) -> Result<Vec<String>> {
     let base = vcs.workspace_base_find(dir)?;
-    let files = vcs.workspace_files_changed(dir, &base)?;
+    let files = vcs.files_changed(dir, &base, commit)?;
     let mut holds = base::refusals_logged(vcs, root, dir, id, &base)?;
     holds.extend(codeowners::read(vcs, dir, &base)?.holds(&files));
-    holds.extend(risk::hold_recorded(vcs, root, dir, id, &base)?);
+    holds.extend(risk::hold_recorded(vcs, root, dir, id, &base, commit)?);
     Ok(holds)
 }
 
@@ -428,6 +460,13 @@ pub enum Refresh {
     /// build always leaves the branch on the base it was given, so a conflict is always with a
     /// commit merged since.
     Conflicted(Vec<Conflict>),
+    /// The branch is not at the commit the last verification and review passed, or the rebase left
+    /// another change or message than that commit's, and nothing was pushed: the unit must go back
+    /// to `verify`.
+    Unreviewed,
+    /// As `Unreviewed`, for a unit with no build summary, which `verify` and `review` cannot judge: a
+    /// person must look at it.
+    Unjudgeable,
 }
 
 /// The files of `conflicts`, each with the commit on the base it conflicts with, as the build
@@ -443,26 +482,62 @@ fn conflicts_named(conflicts: &[Conflict]) -> String {
         .join(", ")
 }
 
-/// Brings the branch up to date with the base branch, whose newest commit is `tip`, when the
-/// branch lacks it, and runs the repository's checks on the result unless `recheck_locally` is
-/// off: then the change request's checks are left to judge it. Neither `verify` nor `review`
-/// runs again after a clean rebase, for the unit's own change is as it was, and the commit the
-/// last review saw moves to the rebased head.
-fn refresh(ctx: &Context, root: &Path, dir: &Path, id: &str, tip: &str) -> Result<Refresh> {
-    if ctx.vcs.workspace_contains(dir, tip)? {
+/// Brings the branch up to date with the base branch, whose newest commit is `tip`, when `commit`,
+/// the one that passed, lacks it, and runs the repository's checks on the result unless
+/// `recheck_locally` is off: then the change request's checks are left to judge it. Neither
+/// `verify` nor `review` runs again after a clean rebase, for the unit's own change is as it was,
+/// and the commit the last review saw moves to the rebased head. `commit` is then that head, which
+/// holds the same change: the branch is read once before the rebase and once after it, for
+/// something else may move it.
+fn refresh(
+    ctx: &Context,
+    root: &Path,
+    dir: &Path,
+    id: &str,
+    tip: &str,
+    commit: &mut String,
+) -> Result<Refresh> {
+    if ctx.vcs.commit_contains(dir, commit, tip)? {
         // A run stopped between the rebase and the move of the recorded base leaves it stale.
         ctx.vcs.workspace_base_set(dir, tip)?;
         return Ok(Refresh::Current);
     }
-    let head = ctx.vcs.workspace_head_find(dir)?;
+    let unreviewed = |found: Unreviewed| {
+        Ok(match passed::unreviewed_note(ctx, root, dir, id, &found)? {
+            Next::Judge => Refresh::Unreviewed,
+            Next::Person => Refresh::Unjudgeable,
+        })
+    };
+    let head = match passed::commit_find(ctx, root, dir, id)? {
+        Passed::Commit(head) => head,
+        Passed::Not(found) => return unreviewed(found),
+    };
     let left = OnConflict::Abort;
     if let Rebase::Conflict(conflicts) = ctx.vcs.workspace_rebase(dir, tip, left)? {
         conflict_leave(ctx, dir, id, &head, tip, &conflicts, left)?;
         return Ok(Refresh::Conflicted(conflicts));
     }
     ctx.vcs.workspace_base_set(dir, tip)?;
+    let rebased = ctx.vcs.workspace_head_find(dir)?;
+    let both = [head.as_str(), &rebased];
+    let carried = passed::carry(ctx, root, dir, State::Ship, Made::ByRebase, both, Some(tip))?;
+    if let Carried::No(why) = carried {
+        let judged = RunLog::open(ctx.vcs.as_ref(), root)?.judged(id)?;
+        let why = format!(
+            "the unit's branch is at {rebased} after its rebase onto the base branch, and {} \
+             {head}: {why}",
+            judged.reviewed_say()
+        );
+        return unreviewed(Unreviewed {
+            head: rebased,
+            reviewed: Some(head),
+            by_rebase: true,
+            why,
+        });
+    }
+    *commit = rebased;
     if !ctx.ship.recheck_locally {
-        super::review::seen_rebased(ctx.vcs.as_ref(), dir, id)?;
+        super::review::seen_rebased(ctx.vcs.as_ref(), dir, id, commit)?;
         return Ok(Refresh::Refreshed);
     }
     if !rebased_check(ctx, root, dir, id)? {
@@ -470,7 +545,7 @@ fn refresh(ctx: &Context, root: &Path, dir: &Path, id: &str, tip: &str) -> Resul
     }
     // The change is the one the review passed, so a later build that leaves it so is not judged
     // again for the commits the rebase brought in.
-    super::review::seen_rebased(ctx.vcs.as_ref(), dir, id)?;
+    super::review::seen_rebased(ctx.vcs.as_ref(), dir, id, commit)?;
     Ok(Refresh::Refreshed)
 }
 
@@ -566,11 +641,22 @@ pub fn open_refresh(ctx: &Context, tip: &str) -> Result<Refresh> {
     let (dir, branch) = (workspace.path.clone(), workspace.branch.clone());
     let id = ctx.unit.to_string();
     let root = ctx.vcs.root_find(&ctx.from)?;
-    match refresh(ctx, &root, &dir, &id, tip)? {
+    let mut commit = match passed::commit_find(ctx, &root, &dir, &id)? {
+        Passed::Commit(commit) => commit,
+        Passed::Not(found) => {
+            return Ok(
+                match passed::unreviewed_note(ctx, &root, &dir, &id, &found)? {
+                    Next::Judge => Refresh::Unreviewed,
+                    Next::Person => Refresh::Unjudgeable,
+                },
+            );
+        }
+    };
+    match refresh(ctx, &root, &dir, &id, tip, &mut commit)? {
         Refresh::Refreshed => {}
         other => return Ok(other),
     }
-    let number = publish(ctx, &dir, &branch, &id)?.number;
+    let number = publish(ctx, &dir, &branch, &id, &commit)?.number;
     open_checks_wait(ctx, &dir, number, &id, Refresh::Refreshed)
 }
 
@@ -710,21 +796,28 @@ fn open_checks_wait(
     })
 }
 
-/// Whether the base branch has a commit the branch about to be merged lacks.
-fn base_moved(ctx: &Context, root: &Path, dir: &Path) -> Result<bool> {
+/// Whether the base branch has a commit that `commit`, about to be merged, lacks.
+fn base_moved(ctx: &Context, root: &Path, dir: &Path, commit: &str) -> Result<bool> {
     match ctx.vcs.base_fetch(root)? {
-        Some(tip) => Ok(!ctx.vcs.workspace_contains(dir, &tip)?),
+        Some(tip) => Ok(!ctx.vcs.commit_contains(dir, commit, &tip)?),
         None => Ok(false),
     }
 }
 
-/// Pushes the branch and returns its change request, opened if it has none or only
-/// one that was closed without merging. The change request is titled with the subject of the
-/// build's commit, a Conventional Commit title that becomes the commit on the base branch when it
-/// is squash-merged; one already open is retitled when its title differs, and a merged one never is.
-fn publish(ctx: &Context, dir: &Path, branch: &str, id: &str) -> Result<ChangeRequest> {
-    ctx.vcs.branch_push(dir, branch)?;
-    let subject = ctx.vcs.commit_show(dir, "HEAD")?.subject;
+/// Points the branch on the remote at `commit` and returns its change request, opened if it has
+/// none or only one that was closed without merging. The change request is titled with the subject
+/// of the build's commit, a Conventional Commit title that becomes the commit on the base branch
+/// when it is squash-merged; one already open is retitled when its title differs, and a merged one
+/// never is.
+fn publish(
+    ctx: &Context,
+    dir: &Path,
+    branch: &str,
+    id: &str,
+    commit: &str,
+) -> Result<ChangeRequest> {
+    ctx.vcs.branch_push(dir, commit, branch)?;
+    let subject = ctx.vcs.commit_show(dir, commit)?.subject;
     // One closed without merging is passed over: it cannot be merged, and the forge will not
     // reopen it once the branch was force-pushed.
     let existing = ctx
