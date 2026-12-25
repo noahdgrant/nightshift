@@ -12,3 +12,4 @@
 - **Checks of these three**: `.github/scripts/check-conventions.sh`, which a workflow runs for each.
 - **Releases**: release-please reads the titles to cut `vX.Y.Z` releases, and its change request and the pin update after it close no issue.
 - **Project pages**: `docs/agents/` says what the repository is built with and how to run it.
+- **Stages**: a change goes from intent to spec, plan, build, verify and review. Each stage has a skill, `ns-sdlc-<stage>`, and a small change can start at build.

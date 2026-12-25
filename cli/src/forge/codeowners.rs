@@ -777,7 +777,7 @@ apps/ @octocat
             "CLAUDE.md",
             "REVIEW.md",
             "cli/osv-scanner.toml",
-            "cli/prompts/ns-build.md",
+            "cli/prompts/ns-sdlc-build.md",
             "cli/src/approvals.rs",
             "cli/src/commands/hook.rs",
             "cli/src/containment.rs",
@@ -793,7 +793,7 @@ apps/ @octocat
             "release-please-config.json",
             "rust-toolchain.toml",
             "scripts/ci-local.sh",
-            "skills/ns-review/SKILL.md",
+            "skills/ns-sdlc-review/SKILL.md",
         ] {
             assert!(held(&text, file), "{file}");
         }

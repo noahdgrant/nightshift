@@ -61,7 +61,7 @@ fn prompt(unit: &Unit, file: &Path) -> Result<String> {
 to change. Only once they approve, write it to the file below, then stop. `ns` records it on the \
 unit afterwards; never edit the issue yourself.\n\nWrite the spec to: {}\n",
         skill::load(skill::GRILLING)?,
-        skill::load_for_unit(skill::REQUIREMENTS)?,
+        skill::load_for_unit(skill::SPEC)?,
         unit.title,
         unit.body,
         file.display()

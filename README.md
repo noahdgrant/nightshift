@@ -10,10 +10,10 @@ An opinionated software factory for building robust and reliable applications. T
 ## How it works
 
 ```
- outer loop                     inner loop (the factory)
- issue ─► ns-triage ─┬─────────────────────────► ns-build ─► ns-verify ─► ns-review ─► ns-ship ─► PR
-                     ├─ needs-define ─► ns-define ─► ns-plan ─┘
-                     └─ needs-repro ──► ns-troubleshoot ──────┘
+ outer loop                            inner loop (the factory)
+ issue ─► ns-triage ─┬────────────────────────────────► ns-sdlc-build ─► ns-sdlc-verify ─► ns-sdlc-review ─► ship ─► PR
+                     ├─ needs-define ─► ns-sdlc-spec ─► ns-sdlc-plan ─┘
+                     └─ needs-repro ──► ns-troubleshoot ──────────────┘
 ```
 
 ## Install
@@ -55,12 +55,12 @@ In a Claude Code session in the project, ask it to set the repository up with `n
 To do it by hand, run `ns init` in the project, fill in the pages and commit what it leaves:
 
 - `.nightshift/check`, the command `ns` runs as the repository's checks. `ns init` looks for it (`make check` when a `Makefile` has a `check` target, else the usual checks for `Cargo.toml`, a `package.json` with a `test` script, `go.mod` or `pyproject.toml`), proposes it, and asks you to accept or edit it; when it finds nothing it asks with no proposal. `--check '<command>'` gives the command and skips the question. With no terminal, no `--check` and nothing found, `ns init` fails rather than leave the repository with no checks. If the command is wrong, replace it with the one that runs format, lint and tests, such as `scripts/ci-local.sh`.
-- `AGENTS.md`, the short rules every session follows, whether or not `ns` started it: the checks, the coding standards, the project pages and the conventions you choose (below). When the repository has neither `AGENTS.md` nor `CLAUDE.md`, `ns` writes both, `CLAUDE.md` holding `@AGENTS.md`; an existing one keeps its text and is given the lines it lacks at its end. When both exist and `CLAUDE.md` does not lead to `AGENTS.md`, a Claude Code session would read only the first, so `ns init` adds the line `@AGENTS.md` to its end and says so.
+- `AGENTS.md`, the short rules every session follows, whether or not `ns` started it: the checks, the coding standards, the project pages, the stages and the conventions you choose (below). When the repository has neither `AGENTS.md` nor `CLAUDE.md`, `ns` writes both, `CLAUDE.md` holding `@AGENTS.md`; an existing one keeps its text and is given the lines it lacks at its end. When both exist and `CLAUDE.md` does not lead to `AGENTS.md`, a Claude Code session would read only the first, so `ns init` adds the line `@AGENTS.md` to its end and says so.
 - `docs/CODING_STANDARDS.md`, a first version of the coding standards. It is yours to change: `ns` never writes it again.
-- Two short pages for a person to fill in: `docs/agents/stack.md` (read by `ns-design-doc`, and by `ns-triage` with the factory) and `docs/agents/how-to-run.md` (read by `ns-verify`).
+- Two short pages for a person to fill in: `docs/agents/stack.md` (read by `ns-sdlc-plan`, and by `ns-triage` with the factory) and `docs/agents/how-to-run.md` (read by `ns-sdlc-verify`).
 - For a project that deploys or publishes anything, `docs/agents/deploy.md`: where it goes, who may authorize that, the command, how to tell that it is healthy, and how to go back or what is checked first when there is no way back. A session does not deploy without the authorization the page names. A command that nobody has run yet is marked `(not proven)`.
-- `REVIEW.md`, what a review must know about the repository: what the product is, where its risks are, what is costly to fix, what failure means there, what to skip and how many nits to allow. `ns-review` and [Claude Code's `/code-review`](https://code.claude.com/docs/en/code-review) both read it, each as it is before the change under review. Fill in the first four, each in place of the comment that asks for it.
-- `.claude/settings.json`, whose hook keeps the skills current in a Claude Code session. In a session, ask for what you want ("review this branch", "verify it") or type `/ns-review` or any other skill: they work from the conversation and the diff, with no unit.
+- `REVIEW.md`, what a review must know about the repository: what the product is, where its risks are, what is costly to fix, what failure means there, what to skip and how many nits to allow. `ns-sdlc-review` and [Claude Code's `/code-review`](https://code.claude.com/docs/en/code-review) both read it, each as it is before the change under review. Fill in the first four, each in place of the comment that asks for it.
+- `.claude/settings.json`, whose hook keeps the skills current in a Claude Code session. In a session, ask for what you want ("review this branch", "verify it") or type the name of a skill. Typing `/ns-sdlc-` lists the stages a change goes through: intent, spec, plan, build, verify and review. The skills work from the conversation and the diff, with no unit.
 - `.nightshift/nightshift.toml`, which pins the repository to this version of `ns` and names the layer: `layer = "framework"`.
 - With a remote on GitHub, a workflow in `.github/workflows/` for each convention you choose (below), and `.github/scripts/check-conventions.sh`, which they call.
 
@@ -112,7 +112,7 @@ It is kept in `~/.config/nightshift/config.toml`, not in the repository. A `GH_T
 Then, in each project you want to run the factory on:
 
 1. Run `ns init --factory`, in a new repository or in one that has the framework, which gets what is missing. Commit what it leaves beside the framework:
-   - `docs/agents/labels.md`, a page for a person to fill in, read by `ns-triage` and `ns-idea-to-units`.
+   - `docs/agents/labels.md`, a page for a person to fill in, read by `ns-triage` and `ns-sdlc-intent`.
    - The skills that are only about the factory, `ns-triage` and `ns-supervise`. Like the other skills they are not committed.
    - Hooks in `.claude/settings.json` that hold a session that supervises `ns` to the rules of `ns-supervise` (see below).
    - `.github/CODEOWNERS`, which says what a person must merge (see "Which changes wait for a person"), when the repository has no `CODEOWNERS`.
@@ -297,7 +297,7 @@ until = "06:00"
 
 ## From an idea to units
 
-In a session, tell the agent the idea and type `/ns-idea-to-units`. It grills you on it, drafts one unit, or a parent with child units when the work needs several, and shows you the titles, the cut and the order. Once you approve them it files the units with `ns unit new`, which sets their labels, parent and blockers. In a repository with no forge or no factory it writes them to a file instead.
+In a session, tell the agent the idea and type `/ns-sdlc-intent`. It grills you on it, drafts one unit, or a parent with child units when the work needs several, and shows you the titles, the cut and the order. Once you approve them it files the units with `ns unit new`, which sets their labels, parent and blockers. In a repository with no forge or no factory it writes them to a file instead.
 
 ## Run your first unit
 

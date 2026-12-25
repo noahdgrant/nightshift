@@ -1,5 +1,5 @@
 ---
-name: ns-build
+name: ns-sdlc-build
 description: Build one change test-first in thin vertical slices, run the repository's checks, and leave exactly one commit. Use when the user asks you to implement an issue, a request or a fix in this session. Not for driving `ns`, which builds each unit in a session of its own.
 metadata:
   upstream:
@@ -8,6 +8,8 @@ metadata:
 ---
 
 # Build
+
+**Stage**: build, after plan, or the first for a small change. **Reads**: the request, with its spec and plan when it has them. **Leaves**: one commit and a summary of it. **Next**: `ns-sdlc-verify`.
 
 Turn one request into one commit. The request is the text you are given, the issue the user names, or what you settled with the user in the conversation. Work to the repository's coding standards: when they are not in front of you, read `AGENTS.md` and the documents it names, or `CLAUDE.md` when there is no `AGENTS.md`. You end with a summary of the change (step 5).
 
@@ -21,7 +23,7 @@ Done when every requirement has a seam for its test.
 
 ## 2. Build in vertical slices
 
-Run the test-driven loop of `ns-tdd`, one requirement per slice, the riskiest first. Each slice ends with its test green and every existing test green.
+Run the test-driven loop of `ns-tdd`, one requirement per slice, the riskiest first. When the request comes with a plan, build its slices in their order instead, and say under **Assumptions** where you departed from it. Each slice ends with its test green and every existing test green.
 
 Keep the diff to what was asked: touch only what the request names, and put anything else you find under **Noticed** in your summary instead of fixing it. Fix what your change breaks. Subtract before you add: prefer deleting or reusing to a new abstraction, layer or option, and make the smallest change that meets the request.
 

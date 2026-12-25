@@ -14,28 +14,20 @@ use crate::layer::Layer;
 include!(concat!(env!("OUT_DIR"), "/skills.rs"));
 
 pub const TRIAGE: &str = "ns-triage";
-pub const BUILD: &str = "ns-build";
+pub const BUILD: &str = "ns-sdlc-build";
 pub const TDD: &str = "ns-tdd";
-pub const VERIFY: &str = "ns-verify";
-pub const REVIEW: &str = "ns-review";
+pub const VERIFY: &str = "ns-sdlc-verify";
+pub const REVIEW: &str = "ns-sdlc-review";
 pub const GRILLING: &str = "ns-grilling";
-pub const REQUIREMENTS: &str = "ns-requirements";
-pub const DESIGN_DOC: &str = "ns-design-doc";
+pub const SPEC: &str = "ns-sdlc-spec";
+pub const PLAN: &str = "ns-sdlc-plan";
 pub const TROUBLESHOOT: &str = "ns-troubleshoot";
 pub const SUPERVISE: &str = "ns-supervise";
 pub const SETUP: &str = "ns-setup";
 
 /// The skills `ns` runs as sessions of its own for a unit. One that started by itself in the
 /// session of another would do that one's work twice, or answer in its place.
-const STATES: [&str; 7] = [
-    TRIAGE,
-    BUILD,
-    VERIFY,
-    REVIEW,
-    REQUIREMENTS,
-    DESIGN_DOC,
-    TROUBLESHOOT,
-];
+const STATES: [&str; 7] = [TRIAGE, BUILD, VERIFY, REVIEW, SPEC, PLAN, TROUBLESHOOT];
 
 /// The skills that are only about the factory.
 const FACTORY_ONLY: [&str; 2] = [TRIAGE, SUPERVISE];
@@ -47,11 +39,11 @@ const USER_ONLY: [&str; 1] = [SETUP];
 /// What each skill's session is told on top of the skill when it is for a unit. `ns-triage` is only
 /// about units, so its skill says all of it.
 const FOR_UNIT: [(&str, &str); 6] = [
-    (BUILD, include_str!("../prompts/ns-build.md")),
-    (VERIFY, include_str!("../prompts/ns-verify.md")),
-    (REVIEW, include_str!("../prompts/ns-review.md")),
-    (REQUIREMENTS, include_str!("../prompts/ns-requirements.md")),
-    (DESIGN_DOC, include_str!("../prompts/ns-design-doc.md")),
+    (BUILD, include_str!("../prompts/ns-sdlc-build.md")),
+    (VERIFY, include_str!("../prompts/ns-sdlc-verify.md")),
+    (REVIEW, include_str!("../prompts/ns-sdlc-review.md")),
+    (SPEC, include_str!("../prompts/ns-sdlc-spec.md")),
+    (PLAN, include_str!("../prompts/ns-sdlc-plan.md")),
     (TROUBLESHOOT, include_str!("../prompts/ns-troubleshoot.md")),
 ];
 
@@ -261,6 +253,26 @@ mod tests {
     }
 
     #[test]
+    fn each_stage_says_what_it_reads_what_it_leaves_and_what_comes_next() {
+        for (stage, next) in [
+            ("intent", "`ns-sdlc-spec`"),
+            ("spec", "`ns-sdlc-plan`"),
+            ("plan", "`ns-sdlc-build`"),
+            ("build", "`ns-sdlc-verify`"),
+            ("verify", "`ns-sdlc-review`"),
+            ("review", "the merge"),
+        ] {
+            let skill = load(&format!("ns-sdlc-{stage}")).unwrap();
+            let line = skill.lines().nth(2).unwrap();
+            let (_, rest) = line.split_once(&format!("**Stage**: {stage}, ")).unwrap();
+            let (_, rest) = rest.split_once("**Reads**: ").unwrap();
+            let (_, rest) = rest.split_once("**Leaves**: ").unwrap();
+            let (_, after) = rest.split_once("**Next**: ").unwrap();
+            assert!(after.starts_with(next), "{stage}: {after}");
+        }
+    }
+
+    #[test]
     fn a_skill_nobody_wrote_is_an_error() {
         let err = load("ns-nothing").unwrap_err();
         assert!(err.to_string().contains("no skill named ns-nothing"));
@@ -280,13 +292,13 @@ mod tests {
         assert_eq!(
             typed(Checkout::Unit),
             [
-                "ns-build",
-                "ns-design-doc",
-                "ns-requirements",
-                "ns-review",
+                "ns-sdlc-build",
+                "ns-sdlc-plan",
+                "ns-sdlc-review",
+                "ns-sdlc-spec",
+                "ns-sdlc-verify",
                 "ns-triage",
-                "ns-troubleshoot",
-                "ns-verify"
+                "ns-troubleshoot"
             ]
         );
         let text = "---\nname: x\ndescription: y\n---\n# X\n";
@@ -636,7 +648,7 @@ mod tests {
 
     #[test]
     fn design_build_and_review_name_the_architecture_design_skill() {
-        for name in [DESIGN_DOC, BUILD, REVIEW] {
+        for name in [PLAN, BUILD, REVIEW] {
             let skill = load_for_unit(name).unwrap();
             assert!(skill.contains("`ns-architecture-design`"), "{name}");
         }
@@ -671,7 +683,7 @@ mod tests {
 
     #[test]
     fn design_build_and_review_name_the_api_design_skill() {
-        for name in [DESIGN_DOC, BUILD, REVIEW] {
+        for name in [PLAN, BUILD, REVIEW] {
             let skill = load_for_unit(name).unwrap();
             assert!(skill.contains("`ns-api-design`"), "{name}");
         }
@@ -679,7 +691,7 @@ mod tests {
 
     #[test]
     fn whether_a_list_is_bounded_is_settled_at_triage_and_define() {
-        for name in [TRIAGE, REQUIREMENTS, "ns-api-design"] {
+        for name in [TRIAGE, SPEC, "ns-api-design"] {
             let skill = load_for_unit(name).unwrap();
             assert!(skill.contains("can grow without bound"), "{name}");
         }
@@ -775,7 +787,7 @@ mod tests {
 
     #[test]
     fn design_build_and_review_name_the_service_design_skill() {
-        for name in [DESIGN_DOC, BUILD, REVIEW] {
+        for name in [PLAN, BUILD, REVIEW] {
             let skill = load_for_unit(name).unwrap();
             assert!(skill.contains("`ns-service-design`"), "{name}");
         }
@@ -783,7 +795,7 @@ mod tests {
 
     #[test]
     fn design_build_and_review_name_the_permission_design_skill() {
-        for name in [DESIGN_DOC, BUILD, REVIEW] {
+        for name in [PLAN, BUILD, REVIEW] {
             let skill = load_for_unit(name).unwrap();
             assert!(skill.contains("`ns-permission-design`"), "{name}");
         }
@@ -864,8 +876,8 @@ mod tests {
     }
 
     #[test]
-    fn the_idea_to_units_skill_files_only_what_was_approved_with_commands_ns_has() {
-        let name = "ns-idea-to-units";
+    fn the_intent_skill_files_only_what_was_approved_with_commands_ns_has() {
+        let name = "ns-sdlc-intent";
         let text = embedded().iter().find(|(n, _)| *n == name).unwrap().1;
         assert!(text.lines().count() <= 80);
         assert!(!file_for_session(name, text, Checkout::Own).contains("disable-model-invocation"));

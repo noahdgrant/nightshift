@@ -1,6 +1,6 @@
 # Review
 
-What a review of a change here must know. Read by `ns-review`, by the risk classifier that says whether a person must look at a change before it merges, and by Claude Code's `/code-review`.
+What a review of a change here must know. Read by `ns-sdlc-review`, by the risk classifier that says whether a person must look at a change before it merges, and by Claude Code's `/code-review`.
 
 ## What this is
 

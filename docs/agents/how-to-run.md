@@ -1,6 +1,6 @@
 # How to run
 
-How to run and verify the repository. Read by `ns-verify`.
+How to run and verify the repository. Read by `ns-sdlc-verify`.
 
 The checks are in `.nightshift/check`: it runs `scripts/ci-local.sh`, which runs `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked` from `cli/`. `scripts/ci-local.sh --fast` skips the tests.
 

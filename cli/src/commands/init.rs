@@ -22,11 +22,11 @@ const FRAMEWORK_PAGES: [(&str, &str); 4] = [
     (instructions::STANDARDS_PATH, instructions::STANDARDS),
     (
         "docs/agents/stack.md",
-        "# Stack\n\nWhat the repository is built with. Read by `ns-design-doc`, and by `ns-triage` with the factory.\n\nReplace this with the languages, frameworks and tools the repository uses.\n",
+        "# Stack\n\nWhat the repository is built with. Read by `ns-sdlc-plan`, and by `ns-triage` with the factory.\n\nReplace this with the languages, frameworks and tools the repository uses.\n",
     ),
     (
         "docs/agents/how-to-run.md",
-        "# How to run\n\nHow to run and verify the repository. Read by `ns-verify`.\n\nThe checks are in `.nightshift/check`.\n\nReplace this with how to start the app and use it the way a user would.\n",
+        "# How to run\n\nHow to run and verify the repository. Read by `ns-sdlc-verify`.\n\nThe checks are in `.nightshift/check`.\n\nReplace this with how to start the app and use it the way a user would.\n",
     ),
     (
         crate::states::review_page::PATH,
@@ -37,7 +37,7 @@ const FRAMEWORK_PAGES: [(&str, &str); 4] = [
 /// The page the factory adds, for its labels.
 const FACTORY_PAGES: [(&str, &str); 1] = [(
     "docs/agents/labels.md",
-    "# Labels\n\nWhat the repository's labels mean. Read by `ns-triage` and `ns-idea-to-units`.\n\nReplace this with the labels the repository uses and when each applies.\n",
+    "# Labels\n\nWhat the repository's labels mean. Read by `ns-triage` and `ns-sdlc-intent`.\n\nReplace this with the labels the repository uses and when each applies.\n",
 )];
 
 /// How a line of a page starts that asks a person to write something in its place.

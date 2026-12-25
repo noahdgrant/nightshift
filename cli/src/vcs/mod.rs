@@ -118,7 +118,7 @@ pub trait Vcs {
     /// How many commits the workspace's branch holds past `base`.
     fn workspace_commits_count(&self, path: &Path, base: &str) -> Result<usize>;
 
-    /// The files git tracks in the workspace at `path`, relative to its top.
+    /// The files git tracks in the directory `path`, such as the top of a workspace, relative to it.
     fn workspace_files_list(&self, path: &Path) -> Result<Vec<String>>;
 
     /// The changes in the workspace at `path` that are not committed, one per entry, and empty

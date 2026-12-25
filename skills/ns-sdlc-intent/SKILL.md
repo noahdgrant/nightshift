@@ -1,9 +1,11 @@
 ---
-name: ns-idea-to-units
+name: ns-sdlc-intent
 description: Turn an idea from the conversation into linked units (issues) ready to work on, one or a parent with children, filed on the forge or written to a file once the user approves them. Use when the user wants an idea, plan or discussion turned into issues, tickets or tasks, or a large piece of work split into them.
 ---
 
-# Idea to units
+# Intent
+
+**Stage**: intent, the first. **Reads**: the idea in the conversation and the code it touches. **Leaves**: units, as issues or in a file. **Next**: `ns-sdlc-spec` for a unit too vague to pass or fail, `ns-sdlc-plan` for one to cut into slices, else `ns-sdlc-build`.
 
 A unit is one piece of work, an issue on the forge. File and write nothing until the user has approved the titles, the cut and the order.
 
