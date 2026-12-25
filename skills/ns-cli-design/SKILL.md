@@ -1,6 +1,6 @@
 ---
 name: ns-cli-design
-description: How a command-line tool is built and how its commands, flags, output, errors and exit codes behave: noun verb, a thin edge over a tested library, output as a contract. Use when a unit adds or changes a command, a flag, an output format, an exit code or help text of a command-line tool.
+description: "How a command-line tool is built and how its commands, flags, output, errors and exit codes behave: noun verb, a thin edge over a tested library, output as a contract. Use when a unit adds or changes a command, a flag, an output format, an exit code or help text of a command-line tool."
 ---
 
 # CLI design

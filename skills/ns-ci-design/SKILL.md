@@ -1,6 +1,6 @@
 ---
 name: ns-ci-design
-description: How a repository's CI pipeline is built: fast and parallel, every version pinned, one command for local and CI, and the checks every change request gets. Use when a unit adds or changes a workflow, a CI check or a script a workflow calls.
+description: "How a repository's CI pipeline is built: fast and parallel, every version pinned, one command for local and CI, and the checks every change request gets. Use when a unit adds or changes a workflow, a CI check or a script a workflow calls."
 ---
 
 # CI design

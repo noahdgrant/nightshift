@@ -1,6 +1,6 @@
 ---
 name: ns-architecture-design
-description: How code is structured so a harness can build in it safely: the trodden path first, industry-standard tools, a testable seam at every boundary, an API behind every action, a layout a harness can read, and features that register themselves so parallel units do not conflict. Use when a unit adds a module, a dependency, a boundary to a tool or service, something a person can do or see through an interface, a feature, platform, example or check part that other code must find, or a second way to do something the repository already does.
+description: "How code is structured so a harness can build in it safely: the trodden path first, industry-standard tools, a testable seam at every boundary, an API behind every action, a layout a harness can read, and features that register themselves so parallel units do not conflict. Use when a unit adds a module, a dependency, a boundary to a tool or service, something a person can do or see through an interface, a feature, platform, example or check part that other code must find, or a second way to do something the repository already does."
 ---
 
 # Architecture design
