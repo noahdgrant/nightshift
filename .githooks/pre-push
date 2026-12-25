@@ -1,3 +1,15 @@
 #!/bin/sh
 # Enable with: git config core.hooksPath .githooks
-exec "$(git rev-parse --show-toplevel)/scripts/ci-local.sh"
+set -eu
+root=$(git rev-parse --show-toplevel)
+# git names each ref it pushes on stdin. What is pushed need not be HEAD. A deleted ref is all zeros.
+while read -r _ commit _ _; do
+  case "$commit" in
+    *[!0]*) "$root/scripts/scan-secrets.sh" --if-installed --revision "$commit" </dev/null ;;
+  esac
+done
+# A base that cannot be read, such as a remote of another name, scans.
+if [ "$("$root/scripts/scan-dependencies.sh" --changed origin/main || echo true)" = true ]; then
+  "$root/scripts/scan-dependencies.sh" --if-installed
+fi
+exec "$root/scripts/ci-local.sh"

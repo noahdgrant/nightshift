@@ -339,6 +339,9 @@ mod tests {
             "**Distribution packages**",
             "from its upstream release",
             "A skip never hides a failure",
+            "**Secret scan**",
+            "**Dependency scan**",
+            "**Accepted findings**",
         ] {
             assert!(text.contains(needed), "{needed}");
         }

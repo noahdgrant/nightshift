@@ -22,6 +22,7 @@ pub mod plan;
 mod rebase;
 pub mod reservation;
 pub mod run;
+mod scans;
 pub mod session;
 mod status;
 pub mod stop;

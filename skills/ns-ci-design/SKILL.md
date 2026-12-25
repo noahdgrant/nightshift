@@ -9,11 +9,13 @@ Reference only. CI is the last guardrail before the main branch, so it is fast, 
 
 ## Every repository has
 
-Three checks, each with a name that never changes and each required by the branch protection: a check that is not required is only advice.
+These checks, each with a name that never changes and each required by the branch protection: a check that is not required is only advice. A review by a model replaces none of them.
 
 - **Code checks**: format, lint and tests, by the command in `.nightshift/check`.
 - **Title check**: the change request's title is a Conventional Commit. Changes squash-merge, so the title becomes the commit on main, and release tooling reads it.
 - **Closes check**: the body ends with `Closes #<unit>`, naming a unit that exists. Only the release change request is exempt, known by a branch of this repository and never by a label.
+- **Secret scan**: no commit of the change holds a secret, in a file or its message, by a pinned standard scanner (Betterleaks, Gitleaks). It reads the history, since a secret a later commit removes is still published. It redacts what it finds and never sends it to a provider to test. The hook on commit scans the staged change too: a secret caught in CI has already left the machine and has to be revoked.
+- **Dependency scan**: no lockfile holds a dependency with a known vulnerability, by a pinned standard scanner (OSV-Scanner for any language, or the language's own, such as `cargo deny`). It also runs every day on main, because an advisory arrives without a commit, and a failed run reaches a person. On a change request it runs only when a lockfile, its accepted findings or the scan changed, so a new advisory does not stop an unrelated change.
 
 ## Fast
 
@@ -37,7 +39,7 @@ A version moves only in a change request someone reviews, whether a person or an
 
 ## One command
 
-A check's logic is in a script the repository owns, which a person can run in a workspace; the workflow sets up and calls it. CI and local run the same command, so a pass in the workspace is a pass in CI. A script has a `--fast` mode for the hook on commit, and the hook on push runs it all. A step only the workflow's YAML can run is behaviour nobody can test before pushing.
+A check's logic is in a script the repository owns, which a person can run in a workspace; the workflow sets up and calls it. CI and local run the same command, so a pass in the workspace is a pass in CI. A script has a `--fast` mode for the hook on commit, and the hook on push runs it all. A step only the workflow's YAML can run is behaviour nobody can test before pushing. In a hook, a scan whose scanner is not installed says what was not scanned and how to install it, and lets the commit through; anywhere else it fails.
 
 - **Check parts are found, not listed.** Each part of the check (a language's lint, a platform's tests, an example's build) lives in a directory of its own holding its command, the paths it reads, its description and its order. The check script, the paths that decide what a change runs, and a CI matrix all read those directories, so adding a part touches no file another unit adding one would, as `ns-architecture-design` says under "Features register themselves".
 - **The script lists its parts**: `check --list` prints each part with its paths and description, and `AGENTS.md` points at it rather than describing every part. A CI matrix over the parts reports through one required job, so a new part adds no required check to the branch protection.
@@ -55,3 +57,4 @@ A check's logic is in a script the repository owns, which a person can run in a 
 - **A job's name is the contract**: protection requires it by name, and a rename quietly drops the requirement. The protection is a setting on the forge, not a file, so the change request says it must change.
 - **Retry what can pass**: a check that reads the forge's state may retry a few times, as the closes check does for the forge's lag. A test is never rerun to turn it green: a flaky test gets its own unit.
 - **Fail with the rule**: the message names what is wrong and where the rule is written.
+- **Accepted findings**: each finding a scan is told to ignore is an entry with its reason in the scanner's own ignore file, committed, for one value or one advisory and never a whole rule, path or package. Turn off the comments in a source file that make a scanner skip a line (`betterleaks:allow`, `gitleaks:allow`): one accepts a finding with no reason, in a file no person has to merge. Accept a secret only when it is not one or is revoked, and an advisory only when it has no fix or cannot be reached, with a date after which the scan fails on it again. A person merges a change to these files.

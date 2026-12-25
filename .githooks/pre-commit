@@ -1,3 +1,6 @@
 #!/bin/sh
 # Enable with: git config core.hooksPath .githooks
-exec "$(git rev-parse --show-toplevel)/scripts/ci-local.sh" --fast
+set -eu
+root=$(git rev-parse --show-toplevel)
+"$root/scripts/scan-secrets.sh" --staged --if-installed
+exec "$root/scripts/ci-local.sh" --fast
