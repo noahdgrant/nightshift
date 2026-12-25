@@ -6659,8 +6659,15 @@ GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/nul
     run(&repo, &path).success();
     let prompt = rebuild_prompt(&repo);
     assert!(prompt.contains(&format!("{EARLIER}\n\n")), "{prompt}");
-    assert!(prompt.contains("`## Defend this`"), "{prompt}");
     let after = &prompt[prompt.find(EARLIER).unwrap()..];
+    assert!(
+        after.contains(
+            "Yours replaces it, so it must still describe the unit's whole change: keep what \
+             still holds, among it the **Assumptions**, `## Defend this` and **How to undo it**, \
+             change what your work made untrue, and add what you changed."
+        ),
+        "{prompt}"
+    );
     assert!(after.contains("\n\nbuilt the thing\n"), "{prompt}");
     assert!(!build_prompt(&repo).contains(EARLIER));
 }

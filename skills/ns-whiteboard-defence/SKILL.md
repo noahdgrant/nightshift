@@ -5,7 +5,7 @@ description: Answer why something was implemented the way it was, or how somethi
 
 # Whiteboard defence
 
-Reference and read-only: change nothing, and write no file. Answer in the shape of a whiteboard defence: how it works, why this and not that, what a hostile input does, where it fails. Use the words of `docs/GLOSSARY.md`, and the word "change request", never a forge's own word for it.
+Reference and read-only: change nothing, and write no file. Answer in the shape of a whiteboard defence: how it works, why this and not that, what a hostile input does, where it fails.
 
 ## 1. Find the record
 

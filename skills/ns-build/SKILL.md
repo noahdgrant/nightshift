@@ -15,8 +15,6 @@ Turn one request into one commit. The request is the text you are given, the iss
 
 Read the files you will change, their tests, and one example of the pattern you will follow. Map each requirement to a place a test can observe it.
 
-To find a file or a tool, search the repository and `PATH` (`command -v <tool>`), never the whole filesystem, such as `find /`: a whole-disk search runs until the tool call times out, and what you need is in one of those two places.
-
 When the request leaves something open, take the simplest reading and name it under **Assumptions** in your summary. When the request, the code, the docs or a test disagree, or a fact is missing, do not guess silently: take the reading that changes least and say what you assumed.
 
 Done when every requirement has a seam for its test.
@@ -25,19 +23,9 @@ Done when every requirement has a seam for its test.
 
 Run the test-driven loop of `ns-tdd`, one requirement per slice, the riskiest first. Each slice ends with its test green and every existing test green.
 
-Keep the diff to what was asked: touch only what the request names, and put anything else you find under **Noticed** in your summary instead of fixing it. Fix what your change breaks. Subtract before you add: prefer deleting or reusing to a new abstraction, layer or option, and make the smallest change that meets the request. Test behavior, not implementation: a test goes through the public interface and asserts literal expected values.
+Keep the diff to what was asked: touch only what the request names, and put anything else you find under **Noticed** in your summary instead of fixing it. Fix what your change breaks. Subtract before you add: prefer deleting or reusing to a new abstraction, layer or option, and make the smallest change that meets the request.
 
-When the change builds or changes a network service, apply `ns-service-design`.
-
-When the change adds or changes an HTTP, RPC or GraphQL endpoint, a library's public function or type, or a payload or schema that other code reads, apply `ns-api-design`.
-
-When the change adds or changes a CI pipeline, apply `ns-ci-design`.
-
-When the change adds a module, a dependency, a boundary to a tool or service, something a person can do or see through an interface, or a pattern the repository has no example of, apply `ns-architecture-design`.
-
-When the change adds or changes a command, a flag, an output format, an exit code or help text of a command-line tool, apply `ns-cli-design`.
-
-When the change adds or changes who may do what, apply `ns-permission-design`.
+When the change adds or changes one of these, apply its skill, whose description says when it holds: a network service (`ns-service-design`), an interface other code calls (`ns-api-design`), a CI pipeline (`ns-ci-design`), a module, dependency, boundary or thing a person can do (`ns-architecture-design`), a command line (`ns-cli-design`), or who may do what (`ns-permission-design`).
 
 Done when every requirement has a passing test.
 

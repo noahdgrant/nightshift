@@ -646,7 +646,10 @@ mod tests {
             "{section}"
         );
         assert!(
-            section.contains("Do not run the repository's check parts again"),
+            section.contains(
+                "Do not run the repository's check parts again, in the workspace or in a copy of \
+                 it: run only what a requirement's proof needs, such as a named test or a live run."
+            ),
             "{section}"
         );
     }
@@ -658,14 +661,6 @@ mod tests {
         assert_eq!(checks_section(tmp.path(), "7", "abc").unwrap(), "");
         checks_ran(tmp.path(), "def", true);
         assert_eq!(checks_section(tmp.path(), "7", "abc").unwrap(), "");
-    }
-
-    #[test]
-    fn the_verify_skill_says_not_to_rerun_checks_that_passed_on_the_judged_commit() {
-        let skill = skill::load_for_unit(skill::VERIFY).unwrap();
-        // The heading of the section `checks_section` adds to the prompt.
-        assert!(skill.contains("`# The repository's checks`"));
-        assert!(skill.contains("do not run the repository's check parts again"));
     }
 
     #[test]
@@ -1049,19 +1044,24 @@ mod tests {
     }
 
     #[test]
-    fn the_verify_skill_answers_the_ui_section_of_its_prompt() {
-        let skill = skill::load_for_unit(skill::VERIFY).unwrap();
+    fn a_verification_of_a_ui_change_is_told_what_to_show_and_what_to_write_when_no_page_does() {
         let ui = Ui {
             paths: vec!["w".into()],
             app: None,
             tests: Some("t".into()),
         };
-        assert!(ui_section(&ui, &["w".into()], "7").starts_with("\n# The UI\n"));
-        assert!(skill.contains("a section `# The UI`"));
-        assert!(skill.contains("its section names the page's address"));
-        assert!(skill.contains("`NO PAGE: <why>`"));
-        assert!(ui_section(&ui, &["w".into()], "7")
-            .contains("write the line `NO PAGE: <why>` alone in your reply"));
+        let text = ui_section(&ui, &["w".into()], "7");
+        assert!(text.starts_with("\n# The UI\n"), "{text}");
+        for rule in [
+            "Save a screenshot of each page",
+            "Write the browser console's errors",
+            "its section names the page's address",
+            "such as a deleted page, take a screenshot of a page that shows the effect",
+            "such as a README or a test among them, take no screenshot and write the line \
+             `NO PAGE: <why>` alone in your reply",
+        ] {
+            assert!(text.contains(rule), "{rule}");
+        }
     }
 
     #[test]

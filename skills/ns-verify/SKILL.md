@@ -10,8 +10,6 @@ metadata:
 
 "It compiles" is not evidence, and neither is "the tests pass". Prove it works against the real artifact, with the real command or request, not a proxy. Run the real thing and record what you saw. Report what fails and do not fix it.
 
-To find a file or a tool, search the repository and `PATH` (`command -v <tool>`), never the whole filesystem, such as `find /`: a whole-disk search runs until the tool call times out, and what you need is in one of those two places.
-
 ## 1. List the requirements
 
 Take the requirements from what was asked: the text you are given, the issue or spec the user names, or the conversation. When there is none of these, take them from the commit messages and the diff, and say so in your report. The change is everything since the branch left the default branch, uncommitted work included.

@@ -348,7 +348,7 @@ fn screenshots_section(shots: &Screenshots) -> String {
         .as_ref()
         .map(|p| {
             format!(
-                "\nThe browser console's errors, page by page, are in `{}`.\n",
+                "\nRead the browser console's errors, page by page, in `{}`.\n",
                 p.display()
             )
         })
@@ -1087,12 +1087,6 @@ mod tests {
     }
 
     #[test]
-    fn the_review_skill_reads_the_screenshots_section_of_its_prompt() {
-        let skill = skill::load_for_unit(skill::REVIEW).unwrap();
-        assert!(skill.contains("a section `# Screenshots`"));
-    }
-
-    #[test]
     fn the_sessions_are_shown_the_screenshots_and_the_console_errors_or_nothing() {
         assert_eq!(screenshots_section(&Screenshots::default()), "");
         let shots = Screenshots {
@@ -1105,9 +1099,17 @@ mod tests {
         let text = screenshots_section(&shots);
         assert!(text.starts_with("\n# Screenshots\n\n"), "{text}");
         assert!(
+            text.contains(
+                "Open each image with your tool for reading files, and judge the pages as well as \
+                 the diff: a page that renders wrong, lacks what the unit asks for or shows an \
+                 error is a finding, with the image as its place."
+            ),
+            "{text}"
+        );
+        assert!(
             text.ends_with(
                 "\n\n- `.ns/7/screenshots/home.png`\n- `.ns/7/screenshots/login.png`\n\n\
-                 The browser console's errors, page by page, are in \
+                 Read the browser console's errors, page by page, in \
                  `.ns/7/screenshots/console.txt`.\n"
             ),
             "{text}"
@@ -1272,8 +1274,15 @@ mod tests {
         assert!(
             later.contains("Raise a new Important finding only for a defect this diff introduced")
         );
+        assert!(later.contains(
+            "a defect that was already there when the last review read that code is not raised, \
+             even in code this diff touches"
+        ));
         assert!(later.contains("A Critical finding is raised wherever it is."));
-        assert!(later.contains("Fixed or Withdrawn"));
+        assert!(later.contains(
+            "Do not raise again a finding the previous review marked Fixed or Withdrawn, unless \
+             this diff undid the fix."
+        ));
     }
 
     #[test]
@@ -1294,13 +1303,9 @@ mod tests {
     }
 
     #[test]
-    fn the_skill_asks_for_one_finding_per_class_and_limits_later_rounds() {
+    fn the_skill_asks_for_one_finding_per_class() {
         let skill = crate::skill::load_for_unit(crate::skill::REVIEW).unwrap();
         assert!(skill.contains("report one finding that names the class and lists every instance"));
-        assert!(skill.contains("`# Changed since the last review`"));
-        assert!(
-            skill.contains("Raise a new Important finding only for a defect the diff introduced")
-        );
     }
 
     const CODE_EDIT: &str = "diff --git a/src/a.rs b/src/a.rs\nindex 1..2 100644\n\

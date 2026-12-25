@@ -65,16 +65,8 @@ Good:
 
 Keep each meaning in a single place and point to it instead of restating it. A copy can drift from the original, and then the two disagree with no way to tell which is right.
 
-Bad: the list of states in the code and again in the glossary.
-
-Good: the glossary says where the list is.
-
 ## Retry what can pass, where it is safe
 
 A call to a service outside the program fails for reasons that pass on their own, such as a dropped connection, a 5xx or a rate limit. Repeat such a call a few times, waiting longer each time, and report each failure. Do it in the one place that makes the call, so every caller gets it, and make the wait settable so a test can set it to zero.
 
 Repeat only a call that is safe to make twice, and only a failure known to be transient. A permanent error (a 404, no permission, a missing program) fails at once, and so does an error nobody has classified: repeating it hides it and costs time. A call that is not safe to repeat, such as one that creates something, is made once; the step that made it runs again and looks before it acts.
-
-Bad: a loop around every call that retries whatever went wrong.
-
-Good: a list of the failures that can pass, a retry in the place that makes the call, and one test per kind of failure.
