@@ -3,12 +3,11 @@
 //! that changes the unit.
 
 use std::path::Path;
-use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 
 use crate::forge::{Forge, Unit};
-use crate::harness::{self, Harness, Task};
+use crate::harness::{self, Harness, Sessions, Task};
 use crate::triage::Route;
 use crate::vcs::Vcs;
 use crate::{brief, skill, status, workspace};
@@ -53,8 +52,7 @@ pub fn run(
     vcs: &dyn Vcs,
     root: &Path,
     number: u64,
-    timeout: Duration,
-    model: Option<&str>,
+    limits: &Sessions,
 ) -> Result<Diagnosis> {
     let unit = forge.unit_get(root, number)?;
     if !unit.from_team {
@@ -71,8 +69,9 @@ pub fn run(
         dir: made.path,
         prompt: prompt(&skill::load_for_unit(skill::TROUBLESHOOT)?, &unit),
         write: true,
-        model: model.map(str::to_string),
-        timeout,
+        model: limits.model.map(str::to_string),
+        effort: limits.effort.map(str::to_string),
+        timeout: limits.timeout,
         resume: None,
         needs: crate::harness::Needs::Anything,
         keeps_workspace: false,

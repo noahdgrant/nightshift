@@ -1,13 +1,15 @@
 //! What each harness session of a unit printed, kept as `transcripts/<unit>/<state>-<n>.jsonl` in
 //! the repository's `ns` state directory so it outlives the unit's workspace. `n` counts the
 //! state's sessions for the unit from 1: a retry or a rework is a new session. The model a session
-//! used is kept beside it as `<state>-<n>.model`; a session with none used the harness's default.
+//! used is kept beside it as `<state>-<n>.model`, and the effort it was given as
+//! `<state>-<n>.effort`; a session with none used the harness's default.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 
+use crate::harness::RunsOn;
 use crate::manifest::Keep;
 use crate::state::State;
 use crate::vcs::Vcs;
@@ -24,6 +26,9 @@ pub struct Session {
     pub path: PathBuf,
     /// The model the session used. `None` is the harness's own default.
     pub model: Option<String>,
+    /// The effort the session was given. `None` is the harness's own default, or not known, as for
+    /// a session `ns` did not start.
+    pub effort: Option<String>,
 }
 
 impl Transcripts {
@@ -53,28 +58,39 @@ impl Transcripts {
     #[cfg(test)]
     /// Keeps `raw` as the next session of `state` for `unit`, with the `model` it ran with.
     pub fn keep(&self, unit: &str, state: State, raw: &[u8], model: Option<&str>) -> Result<()> {
-        self.keep_as(unit, state, self.next(unit, state)?, raw, model)
+        self.keep_as(
+            unit,
+            state,
+            self.next(unit, state)?,
+            raw,
+            RunsOn {
+                model,
+                effort: None,
+            },
+        )
     }
 
-    /// Keeps `raw` as session `n` of `state` for `unit`, with the `model` it ran with, as an offer
-    /// of a batch is, whose number was reserved before any of them ended.
+    /// Keeps `raw` as session `n` of `state` for `unit`, with what it ran `on`, as an offer of a
+    /// batch is, whose number was reserved before any of them ended.
     pub fn keep_as(
         &self,
         unit: &str,
         state: State,
         n: usize,
         raw: &[u8],
-        model: Option<&str>,
+        on: RunsOn,
     ) -> Result<()> {
         let dir = self.dir.join(unit);
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("cannot create {}", dir.display()))?;
         let path = dir.join(format!("{state}-{n}.jsonl"));
         std::fs::write(&path, raw).with_context(|| format!("cannot write {}", path.display()))?;
-        if let Some(model) = model {
-            let path = path.with_extension("model");
-            std::fs::write(&path, model)
-                .with_context(|| format!("cannot write {}", path.display()))?;
+        for (extension, value) in [("model", on.model), ("effort", on.effort)] {
+            if let Some(value) = value {
+                let path = path.with_extension(extension);
+                std::fs::write(&path, value)
+                    .with_context(|| format!("cannot write {}", path.display()))?;
+            }
         }
         Ok(())
     }
@@ -131,6 +147,7 @@ impl Transcripts {
                     state,
                     n,
                     model: std::fs::read_to_string(entry.path().with_extension("model")).ok(),
+                    effort: std::fs::read_to_string(entry.path().with_extension("effort")).ok(),
                     path: entry.path(),
                 },
             ));
@@ -203,6 +220,25 @@ mod tests {
     }
 
     #[test]
+    fn a_session_keeps_the_effort_it_was_given() {
+        let (_tmp, t) = store();
+        let on = RunsOn {
+            model: None,
+            effort: Some("high"),
+        };
+        t.keep_as("7", State::Build, 1, b"a", on).unwrap();
+        t.keep("7", State::Verify, b"b", Some("opus")).unwrap();
+        let kept: Vec<_> = t
+            .sessions("7")
+            .unwrap()
+            .into_iter()
+            .map(|s| (s.state, s.model, s.effort))
+            .collect();
+        assert!(kept.contains(&(State::Build, None, Some("high".into()))));
+        assert!(kept.contains(&(State::Verify, Some("opus".into()), None)));
+    }
+
+    #[test]
     fn units_are_kept_apart() {
         let (_tmp, t) = store();
         t.keep("7", State::Build, b"a", None).unwrap();
@@ -233,6 +269,7 @@ mod tests {
             n,
             path: PathBuf::new(),
             model: None,
+            effort: None,
         }
     }
 

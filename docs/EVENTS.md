@@ -48,6 +48,7 @@ Printed when a harness session starts. Also written to the run log.
 | `state` | `string` | The state the session runs for. |
 | `n` | `number` | The number the session's transcript is kept under, from 1. |
 | `model` | `string or null` | The model the session uses; `null` is the harness's own. |
+| `effort` | `string or null` | The effort `ns` gave the session; `null` is the harness's own. In a supervised run it is the one `ns` would choose: the supervisor starts the session, and `ns` does not learn the effort it ran at. |
 
 ### `ns unit run: heartbeat`
 
@@ -87,6 +88,7 @@ Printed when a unit moves from one state to another, and also written to the run
 | `attempt` | `number` | Which attempt of `from` just ended. Only on a move that is not to the next state. |
 | `reason` | `string` | Why the move is not to the next state: `failed`, `went_wrong`, `inconclusive`, `max_rounds` (review still found the work wanting in its last round, as `[review] max_rounds` counts them; the unit waits for a person's decision), `base_moved`, `checks_infra` (CI itself failed the change request's checks: cancelled, timed out or never started, also when run again), `conflict` (the unit could not be rebased onto a base branch another merge moved, by `ship` or before `build`, `verify` or `review`, so the unit goes back to `build` to resolve it; it spends no attempt, so `to_attempt` is the attempt `build` was already in), `waiting_for_human` (`ship` left the change request for a person to merge, so the unit goes to `clean_up` without a retrospective and the run ends there with a `waiting` event; nothing failed), `unchanged` (`build` left the code as the last review that passed saw it, so the unit goes straight to `ship` without `verify` or `review`; or the full verification that `verify_full` asked for passed, so it goes there without another `review`), `verify_full` (`review` passed, but the verifications since the last full one were narrowed, so the unit goes back to `verify` for a full one before `ship`; nothing failed), or a sentence when a stuck unit goes back to `build` because nothing changed since the check failed. Only on a move that is not to the next state. |
 | `model` | `string or null` | The model the session of `from` used; `null` is the harness's own. Only on a move out of `build`, `verify` or `review`. |
+| `effort` | `string or null` | The effort `ns` gave the session of `from`, or in a supervised run would choose for it, as on `session start`; `null` is the harness's own. Only on a move out of `build`, `verify` or `review`. |
 | `verdict` | `string` | `PASS`, `FAIL` or `INCONCLUSIVE`, as the state judged. Only on a move out of `verify` or `review`, and on the `waiting` event after it. Left out when the evidence has none of these three, for example `ERROR`. |
 | `findings` | `number` | The findings the state counted, summed over review sessions; for `review`, only those that stand, not those its verifiers did not confirm. On every move out of a `verify` or `review` that judged the change, with or without `verdict`: not when the rebase before it sent the unit to `build` first. |
 | `not_confirmed` | `number` | The findings of a review its verifiers did not confirm, summed over review sessions. Only on a move out of `review`. |
@@ -419,6 +421,7 @@ A supervised run offered a session. No `[notify]` command is run for it.
 | `workspace` | `string` | The path of the workspace the session works in. |
 | `write` | `boolean` | Whether the session may change files. |
 | `model` | `string or null` | The model `ns` would choose for it; `null` is the harness's own. |
+| `effort` | `string or null` | The effort `ns` would choose for it; `null` is the harness's own. |
 | `claimed` | `boolean` | Whether `ns session start` has claimed it. |
 
 ### `ns session show: offer`
@@ -433,6 +436,7 @@ The fields of `ns session list: offer`.
 | `workspace` | `string` | The path of the workspace the session works in. |
 | `write` | `boolean` | Whether the session may change files. |
 | `model` | `string or null` | The model `ns` would choose for it; `null` is the harness's own. |
+| `effort` | `string or null` | The effort `ns` would choose for it; `null` is the harness's own. |
 | `claimed` | `boolean` | Whether `ns session start` has claimed it. |
 
 ## `ns event list`

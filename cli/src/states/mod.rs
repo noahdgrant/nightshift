@@ -37,7 +37,7 @@ use anyhow::{Context as _, Result};
 use chrono::{DateTime, Local};
 
 use crate::forge::Forge;
-use crate::harness::{self, Events, Harness, KeptModel, Reply, Task, TimedOut};
+use crate::harness::{self, Events, Harness, KeptModel, Reply, RunsOn, Task, TimedOut};
 use crate::manifest::{self, Place};
 use crate::os::Os;
 use crate::runlog::{self, RunLog};
@@ -100,6 +100,13 @@ impl Context {
     pub(crate) fn model_find(&self, place: Place) -> Result<Option<String>> {
         let root = self.vcs.root_find(&self.from)?;
         manifest::model_read(&root, place, self.model.as_deref())
+    }
+
+    /// The effort a session at `place` uses.
+    pub(crate) fn effort_find(&self, place: Place) -> Result<Option<String>> {
+        let root = self.vcs.root_find(&self.from)?;
+        let model = self.model_find(place)?;
+        manifest::effort_read(&root, place, None, &*self.harness, model.as_deref())
     }
 
     /// The variables the unit's sessions and checks get in its workspace: `[run.env]` of the main
@@ -361,24 +368,28 @@ pub(crate) fn sessions_run(
         .collect();
     let mut extra = 0;
     for (i, (task, result)) in tasks.iter().zip(&results).enumerate() {
-        let (raws, model): (Vec<&Vec<u8>>, Option<&str>) = match result {
+        let (raws, on): (Vec<&Vec<u8>>, RunsOn) = match result {
             Ok(reply) => (
                 reply.earlier.iter().chain([&reply.transcript]).collect(),
                 match &reply.model {
-                    KeptModel::Asked => task.model.as_deref(),
-                    KeptModel::Named(model) => model.as_deref(),
+                    KeptModel::Asked => task.runs_on(),
+                    // Whoever ran it chose its effort, and does not say it.
+                    KeptModel::Named(model) => RunsOn {
+                        model: model.as_deref(),
+                        effort: None,
+                    },
                 },
             ),
             Err(e) => match e.downcast_ref::<TimedOut>() {
                 Some(t) => (
                     t.earlier.iter().chain([&t.transcript]).collect(),
-                    task.model.as_deref(),
+                    task.runs_on(),
                 ),
-                None => (Vec::new(), None),
+                None => (Vec::new(), RunsOn::default()),
             },
         };
         for (j, raw) in raws.into_iter().enumerate() {
-            kept.keep_as(&unit, state, first + i + extra + j, raw, model)?;
+            kept.keep_as(&unit, state, first + i + extra + j, raw, on)?;
         }
         extra += harness::earlier_count(result);
     }
@@ -488,6 +499,9 @@ mod tests {
     struct Limited(Rc<Cell<u32>>, Rc<RefCell<Vec<usize>>>, Seen);
 
     impl Harness for Limited {
+        fn effort_check(&self, _: &str, _: Option<&str>) -> Result<()> {
+            unreachable!()
+        }
         fn containment_get(&self) -> String {
             unreachable!()
         }
@@ -622,6 +636,7 @@ mod tests {
             prompt: String::new(),
             write: false,
             model: None,
+            effort: None,
             timeout: Duration::from_secs(1),
             resume: None,
             needs: crate::harness::Needs::Anything,
@@ -665,6 +680,7 @@ mod tests {
             prompt: prompt.to_string(),
             write: false,
             model: None,
+            effort: None,
             timeout: Duration::from_secs(1),
             resume: None,
             needs: crate::harness::Needs::Anything,
@@ -727,6 +743,7 @@ mod tests {
             prompt: String::new(),
             write: false,
             model: None,
+            effort: None,
             timeout: Duration::from_secs(1),
             resume: None,
             needs: crate::harness::Needs::Anything,

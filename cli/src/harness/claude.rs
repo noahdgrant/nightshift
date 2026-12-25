@@ -89,6 +89,38 @@ const WRITE_MODE: &str = "auto";
 /// The permission mode of a session that only reads.
 const READ_MODE: &str = "plan";
 
+/// The efforts `claude` takes, lowest first.
+const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// The variable that sets the effort of every session of `claude`.
+const EFFORT_ENV: &str = "CLAUDE_CODE_EFFORT_LEVEL";
+
+/// The models documented not to take every effort, with those each takes. Every other name passes,
+/// so a model this list does not know is never refused, and `claude` decides what it runs at. From
+/// Claude Code's pages on models (`model-config`) and variables (`env-vars`) and the API's page on
+/// effort. Opus 4 and 4.1 take none, but `claude` runs their names on a later Opus.
+const EFFORTS_LIMITED: [(&str, &[&str]); 5] = [
+    ("claude-opus-4-6", &["low", "medium", "high", "max"]),
+    ("claude-sonnet-4-6", &["low", "medium", "high", "max"]),
+    ("claude-opus-4-5", &["low", "medium", "high"]),
+    ("claude-sonnet-4-5", &[]),
+    ("claude-haiku-4-5", &[]),
+];
+
+/// The efforts `model` takes, as far as is known. A provider's name can have a prefix and a
+/// suffix: `us.anthropic.claude-opus-4-6-v1`.
+fn efforts_of(model: &str) -> &'static [&'static str] {
+    let named = |name: &str| {
+        model
+            .split_once(name)
+            .is_some_and(|(_, rest)| !rest.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    EFFORTS_LIMITED
+        .iter()
+        .find(|(name, _)| named(name))
+        .map_or(&EFFORTS, |(_, takes)| takes)
+}
+
 /// The file in its configuration directory where `claude` keeps its own login.
 const LOGIN_FILE: &str = ".credentials.json";
 
@@ -257,13 +289,19 @@ impl Claude {
         if let Some(model) = &task.model {
             cmd.arg("--model").arg(model);
         }
+        if let Some(effort) = &task.effort {
+            cmd.arg("--effort").arg(effort);
+            // It beats the flag, so one `ns` was started with would run the session at another
+            // effort than the run log says.
+            cmd.env_remove(EFFORT_ENV);
+        }
         cmd.current_dir(&task.dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
         let started = Instant::now();
         if let Some(ev) = &task.events {
-            ev.session_start(n, task.model.as_deref());
+            ev.session_start(n, task.runs_on());
         }
         // Set when `claude` started the session in another mode, which ends it there.
         let mut other_mode: Option<String> = None;
@@ -342,6 +380,27 @@ impl Claude {
 }
 
 impl Harness for Claude {
+    fn effort_check(&self, effort: &str, model: Option<&str>) -> Result<()> {
+        if !EFFORTS.contains(&effort) {
+            bail!(
+                "claude has no effort {effort:?}: use one of {}",
+                EFFORTS.join(", ")
+            );
+        }
+        let Some(model) = model else { return Ok(()) };
+        let takes = efforts_of(model);
+        if takes.is_empty() {
+            bail!("the model {model} takes no effort");
+        }
+        if !takes.contains(&effort) {
+            bail!(
+                "the model {model} does not take the effort {effort}: use one of {}",
+                takes.join(", ")
+            );
+        }
+        Ok(())
+    }
+
     fn version_get(&self) -> Result<String> {
         let out = Command::new(&self.program)
             .arg("--version")
@@ -712,6 +771,7 @@ mod tests {
             prompt: "do it".into(),
             write,
             model: Some("opus".into()),
+            effort: None,
             timeout: Duration::from_secs(30),
             resume: None,
             needs: crate::harness::Needs::Anything,
@@ -744,6 +804,77 @@ mod tests {
             )
         );
         assert!(write.success);
+    }
+
+    #[test]
+    fn an_effort_follows_the_model_and_the_variable_that_beats_it_is_dropped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("claude");
+        crate::testutil::program_write(
+            &path,
+            "#!/bin/sh\necho \"$@\" \"variable=$CLAUDE_CODE_EFFORT_LEVEL\"\n",
+        );
+        let claude = Claude::with_program(path, crate::os::get());
+        let mut t = task(tmp.path(), false);
+        t.env = [(EFFORT_ENV.to_string(), "low".to_string())].into();
+        let without = claude.task_run(&t).unwrap().text;
+        assert!(
+            without.ends_with("--model opus variable=low\n"),
+            "{without}"
+        );
+        t.effort = Some("high".into());
+        let with = claude.task_run(&t).unwrap().text;
+        assert!(
+            with.ends_with("--model opus --effort high variable=\n"),
+            "{with}"
+        );
+    }
+
+    #[test]
+    fn an_effort_is_checked_against_what_claude_and_the_model_take() {
+        let claude = Claude::with_program("claude", crate::os::get());
+        let taken = |model| {
+            EFFORTS
+                .into_iter()
+                .filter(|e| claude.effort_check(e, model).is_ok())
+                .collect::<Vec<_>>()
+        };
+        for model in [
+            None,
+            Some("opus"),
+            Some("haiku"),
+            Some("my-gateway-model"),
+            Some("claude-next"),
+            Some("claude-6-opus"),
+            Some("claude-3-5-haiku-20241022"),
+            Some("claude-opus-4-20250514"),
+            Some("claude-opus-4-1-20250805"),
+            Some("claude-opus-4-50"),
+            Some("claude-fable-5-2"),
+            Some("claude-opus-4-7"),
+            Some("claude-opus-5-5[1m]"),
+            Some("claude-sonnet-5"),
+            Some("claude-haiku-5-5"),
+        ] {
+            assert_eq!(taken(model), EFFORTS, "{model:?}");
+        }
+        for model in ["claude-sonnet-4-6", "us.anthropic.claude-opus-4-6-v1"] {
+            assert_eq!(
+                taken(Some(model)),
+                ["low", "medium", "high", "max"],
+                "{model}"
+            );
+        }
+        for model in ["claude-opus-4-5", "claude-opus-4-5@20251101"] {
+            assert_eq!(taken(Some(model)), ["low", "medium", "high"], "{model}");
+        }
+        for model in ["claude-sonnet-4-5[1m]", "claude-haiku-4-5-20251001"] {
+            assert!(taken(Some(model)).is_empty(), "{model}");
+        }
+        for unknown in ["", "High", "ultracode", "auto"] {
+            let err = claude.effort_check(unknown, None).unwrap_err().to_string();
+            assert!(err.contains("low, medium, high, xhigh, max"), "{err}");
+        }
     }
 
     #[test]
@@ -1226,7 +1357,7 @@ mod tests {
         assert_eq!(seen.len(), 2);
         assert_eq!(
             seen[0],
-            serde_json::json!({"unit":"7","session":"start","state":"build","n":3,"model":"opus"})
+            serde_json::json!({"unit":"7","session":"start","state":"build","n":3,"model":"opus","effort":null})
         );
         assert_eq!(seen[1]["session"], "end");
         assert_eq!(seen[1]["n"], 3);

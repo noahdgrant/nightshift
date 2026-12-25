@@ -232,6 +232,7 @@ fn a_conflict_on_resume_goes_to_build_as_ships_does_and_spends_no_attempt() {
             "reason": "conflict", "conflicts": [{"file": "thing.txt", "commit": tip}],
         });
         expected["model"] = Value::Null;
+        expected["effort"] = Value::Null;
         assert_eq!(back, &expected);
         let logged = run_log(&repo);
         assert!(

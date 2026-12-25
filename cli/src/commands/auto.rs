@@ -405,6 +405,12 @@ fn night_run(
     manifest::review_max_rounds_read(root)?;
     manifest::retrospective_share_read(root)?;
     manifest::model_read(root, Place::Build, None)?;
+    manifest::efforts_check(
+        root,
+        &Place::ALL,
+        &*harness::get(),
+        args.options.model.as_deref(),
+    )?;
     let state_dir = vcs.state_dir_find(root)?;
     let places = Places::read(root, &state_dir)?;
     let areas = Areas::open(vcs, root)?;
@@ -459,9 +465,19 @@ fn night_run(
         Vec::new()
     };
     let harness = harness::get();
-    let triage_model = manifest::model_read(root, Place::Triage, args.options.model.as_deref())?;
-    let troubleshoot_model =
-        manifest::model_read(root, Place::Troubleshoot, args.options.model.as_deref())?;
+    let runs_on = |place| -> Result<(Option<String>, Option<String>)> {
+        let model = manifest::model_read(root, place, args.options.model.as_deref())?;
+        let effort = manifest::effort_read(root, place, None, &*harness, model.as_deref())?;
+        Ok((model, effort))
+    };
+    let (triage_model, triage_effort) = runs_on(Place::Triage)?;
+    let (troubleshoot_model, troubleshoot_effort) = runs_on(Place::Troubleshoot)?;
+    let timeout = Duration::from_secs(args.options.harness_timeout_seconds);
+    let triage_sessions = Sessions {
+        timeout,
+        model: triage_model.as_deref(),
+        effort: triage_effort.as_deref(),
+    };
     // One passed over for an area is ready, and only waits.
     let passed_over = plan.passed_over.iter().map(|(u, _)| *u);
     let ready_at_start: HashSet<u64> = plan
@@ -479,8 +495,7 @@ fn night_run(
         harness.as_ref(),
         root,
         &waiting,
-        Duration::from_secs(args.options.harness_timeout_seconds),
-        triage_model.as_deref(),
+        &triage_sessions,
         streak,
     );
     // Triage may have sent units to be reproduced.
@@ -497,8 +512,9 @@ fn night_run(
         root,
         &repro,
         &Sessions {
-            timeout: Duration::from_secs(args.options.harness_timeout_seconds),
+            timeout,
             model: troubleshoot_model.as_deref(),
+            effort: troubleshoot_effort.as_deref(),
         },
         streak,
     );
@@ -553,8 +569,7 @@ fn night_run(
                         harness.as_ref(),
                         root,
                         units,
-                        Duration::from_secs(args.options.harness_timeout_seconds),
-                        triage_model.as_deref(),
+                        &triage_sessions,
                         streak,
                     )
                 })
@@ -2591,6 +2606,7 @@ mod tests {
             n: 1,
             path: path.into(),
             model: None,
+            effort: None,
         }
     }
 

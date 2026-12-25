@@ -162,6 +162,48 @@ fn json_lines(out: &assert_cmd::assert::Assert) -> Vec<serde_json::Value> {
 }
 
 #[test]
+fn each_model_is_replayed_at_each_effort() {
+    let (repo, _) = fixture();
+    fake(&repo);
+    let args = ["big", "--effort", "low,high", "--runs", "1", "--yes"];
+    let out = replay(&repo, &[&args[..], &["--json"]].concat()).success();
+    let got: Vec<_> = json_lines(&out)
+        .iter()
+        .map(|l| {
+            (
+                l["model"].clone(),
+                l["effort"].clone(),
+                l["replays"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("big".into(), "low".into(), 1.into()),
+            ("big".into(), "high".into(), 1.into()),
+        ]
+    );
+    assert!(
+        stderr(&out).contains("on 1 models at 2 efforts, 1 runs: 2 replays, up to 4 sessions"),
+        "{}",
+        stderr(&out)
+    );
+    let text = stdout(&replay(&repo, &args).success());
+    assert!(text.contains("big (low effort): 1 replays"), "{text}");
+}
+
+#[test]
+fn an_effort_one_of_the_models_does_not_take_replays_nothing() {
+    let (repo, _) = fixture();
+    fake(&repo);
+    let args = ["big", "claude-opus-4-6", "--effort", "xhigh", "--yes"];
+    let err = stderr(&replay(&repo, &args).failure());
+    assert!(err.contains("claude-opus-4-6"), "{err}");
+    assert_eq!(calls(&repo), 0);
+}
+
+#[test]
 fn two_models_over_three_runs_give_the_pass_rate_its_spread_and_the_median_tokens() {
     let (repo, base) = fixture();
     fake(&repo);
@@ -172,11 +214,11 @@ fn two_models_over_three_runs_give_the_pass_rate_its_spread_and_the_median_token
         json_lines(&out),
         [
             serde_json::json!({
-                "model": "flaky", "replays": 3, "pass_rate": 2.0 / 3.0,
+                "model": "flaky", "effort": null, "replays": 3, "pass_rate": 2.0 / 3.0,
                 "lowest": 0.0, "highest": 1.0, "median_tokens": 180,
             }),
             serde_json::json!({
-                "model": "big", "replays": 3, "pass_rate": 1.0,
+                "model": "big", "effort": null, "replays": 3, "pass_rate": 1.0,
                 "lowest": 1.0, "highest": 1.0, "median_tokens": 430,
             }),
         ]

@@ -3,13 +3,12 @@
 //! The harness chooses; `ns` is the only one that writes a state label.
 
 use std::path::Path;
-use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 
 use crate::auto::STATE_PREFIX;
 use crate::forge::{self, Forge, Unit};
-use crate::harness::{self, Harness, Task};
+use crate::harness::{self, Harness, Sessions, Task};
 use crate::{labels, skill};
 
 /// The labels a harness may ask for. A state is for `ns` to set, from the route.
@@ -138,8 +137,7 @@ pub fn run(
     harness: &dyn Harness,
     root: &Path,
     number: u64,
-    timeout: Duration,
-    model: Option<&str>,
+    limits: &Sessions,
 ) -> Result<Triaged> {
     let unit = forge.unit_get(root, number)?;
     if !unit.from_team {
@@ -150,8 +148,9 @@ pub fn run(
             dir: root.to_path_buf(),
             prompt: prompt(&skill::load_for_unit(skill::TRIAGE)?, &unit),
             write: false,
-            model: model.map(str::to_string),
-            timeout,
+            model: limits.model.map(str::to_string),
+            effort: limits.effort.map(str::to_string),
+            timeout: limits.timeout,
             resume: None,
             needs: crate::harness::Needs::Anything,
             keeps_workspace: false,

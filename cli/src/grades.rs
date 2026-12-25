@@ -11,11 +11,13 @@ use crate::rubric::Grade;
 use crate::transcripts::Session;
 
 /// What one kept session of a unit used: the state it ran for and what its transcript says of
-/// its model and tokens.
+/// its model and tokens, with the effort it was given.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionUse {
     pub state: String,
     pub usage: Usage,
+    /// `None` is the harness's own, or not known, as in a line written before it was recorded.
+    pub effort: Option<String>,
 }
 
 impl SessionUse {
@@ -23,6 +25,7 @@ impl SessionUse {
         json!({
             "state": self.state,
             "model": self.usage.model,
+            "effort": self.effort,
             "tokens": self.usage.tokens.map(|t| json!({
                 "input": t.input,
                 "output": t.output,
@@ -49,6 +52,7 @@ impl SessionUse {
                 model: v["model"].as_str().map(String::from),
                 tokens: tokens.flatten(),
             },
+            effort: v["effort"].as_str().map(String::from),
         })
     }
 }
@@ -70,6 +74,7 @@ pub fn sessions_use(sessions: &[Session], harness: &dyn Harness) -> Vec<SessionU
                 Ok(raw) => harness.transcript_usage(&String::from_utf8_lossy(&raw)),
                 Err(_) => Usage::default(),
             },
+            effort: session.effort.clone(),
         })
         .collect()
 }
@@ -81,6 +86,7 @@ pub fn with_retrospective(mut sessions: Vec<SessionUse>) -> Vec<SessionUse> {
         sessions.push(SessionUse {
             state: "retrospective".into(),
             usage: Usage::default(),
+            effort: None,
         });
     }
     sessions
@@ -100,15 +106,31 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// The model that did the unit's `build`: the last `build` session's. `None` when it names
-    /// none or the unit has no `build` session.
-    fn build_model(&self) -> Option<&str> {
-        self.sessions
-            .iter()
-            .rfind(|s| s.state == "build")?
-            .usage
-            .model
-            .as_deref()
+    /// What did the unit's `build`: the last `build` session's model and effort. `None` when it
+    /// names no model or the unit has no `build` session.
+    fn built_on(&self) -> Option<BuiltOn> {
+        let build = self.sessions.iter().rfind(|s| s.state == "build")?;
+        Some(BuiltOn {
+            model: build.usage.model.clone()?,
+            effort: build.effort.clone(),
+        })
+    }
+}
+
+/// The model of a `build` session, and the effort it was given when one is recorded.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct BuiltOn {
+    model: String,
+    effort: Option<String>,
+}
+
+impl BuiltOn {
+    /// The `period` of its cells: the model, with the effort when there is one.
+    fn label(&self) -> String {
+        match &self.effort {
+            Some(effort) => format!("{} ({effort})", self.model),
+            None => self.model.clone(),
+        }
     }
 }
 
@@ -243,14 +265,18 @@ pub struct Report {
     /// The level, in percent, above which a week's retrospective share is marked.
     pub retro_level: f64,
     pub versions: Vec<Cell>,
-    /// The grades by the model that did the unit's `build`, each model as a `period`.
+    /// The grades by the model and effort that did the unit's `build`, each pair as a `period`.
     pub models: Vec<Cell>,
     /// How many units the model split left out, for want of a `build` model.
     pub unmodelled: usize,
     week_keys: Vec<String>,
     version_keys: Vec<String>,
-    model_keys: Vec<String>,
+    model_keys: Vec<BuiltOn>,
     rubrics: Vec<String>,
+}
+
+fn labels(built: &[BuiltOn]) -> Vec<String> {
+    built.iter().map(BuiltOn::label).collect()
 }
 
 /// The pass rates of the grades made in the last `weeks` weeks up to `now`.
@@ -279,15 +305,15 @@ pub fn report(entries: &[Entry], now: i64, weeks: u32) -> Report {
         .into_iter()
         .collect();
     version_keys.sort_by_key(|v| version_key(v));
-    let model_keys: Vec<String> = kept
+    let model_keys: Vec<BuiltOn> = kept
         .iter()
-        .filter_map(|k| k.entry.build_model().map(String::from))
+        .filter_map(|k| k.entry.built_on())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
     let unmodelled = kept
         .iter()
-        .filter(|k| k.entry.build_model().is_none())
+        .filter(|k| k.entry.built_on().is_none())
         .map(|k| k.entry.unit.as_str())
         .collect::<BTreeSet<_>>()
         .len();
@@ -324,8 +350,8 @@ pub fn report(entries: &[Entry], now: i64, weeks: u32) -> Report {
         retro_level: 0.0,
         versions: cells(&version_keys, count(&|k| Some(k.entry.version.clone()))),
         models: cells(
-            &model_keys,
-            count(&|k| k.entry.build_model().map(String::from)),
+            &labels(&model_keys),
+            count(&|k| k.entry.built_on().map(|b| b.label())),
         ),
         unmodelled,
         week_keys,
@@ -424,6 +450,7 @@ pub fn kept_tokens(harness: &dyn Harness, transcripts: &[String]) -> Option<u64>
         .map(|t| SessionUse {
             state: String::new(),
             usage: harness.transcript_usage(t),
+            effort: None,
         })
         .collect();
     entry_tokens(&sessions)
@@ -617,7 +644,7 @@ impl Report {
             out.push('\n');
             out.push_str(&table(
                 "model",
-                &self.model_keys,
+                &labels(&self.model_keys),
                 &self.rubrics,
                 &self.models,
             ));
@@ -714,11 +741,18 @@ impl Report {
                 "passed": c.passed,
                 "pass_rate": c.passed as f64 / c.grades as f64,
             })
-            .to_string()
         };
         let weeks = self.weeks.iter().map(|c| line("week", c));
         let versions = self.versions.iter().map(|c| line("version", c));
-        let models = self.models.iter().map(|c| line("model", c));
+        let models = self.model_keys.iter().flat_map(|built| {
+            let cells = self.models.iter().filter(|c| c.period == built.label());
+            cells.map(|c| {
+                let mut line = line("model", c);
+                line["period"] = built.model.as_str().into();
+                line["effort"] = built.effort.as_deref().into();
+                line
+            })
+        });
         let left_out = (!self.models.is_empty())
             .then(|| json!({"kind": "model_left_out", "units": self.unmodelled}).to_string());
         let waits = self.waits.iter().map(|w| {
@@ -759,6 +793,7 @@ impl Report {
         weeks
             .chain(versions)
             .chain(models)
+            .map(|line| line.to_string())
             .chain(left_out)
             .chain(self.reviews.iter().map(|r| r.to_json().to_string()))
             .chain(waits)
@@ -836,6 +871,14 @@ mod tests {
                 model: model.map(String::from),
                 tokens,
             },
+            effort: None,
+        }
+    }
+
+    fn at_effort(effort: &str, session: SessionUse) -> SessionUse {
+        SessionUse {
+            effort: Some(effort.into()),
+            ..session
         }
     }
 
@@ -987,6 +1030,7 @@ mod tests {
                         cache_write: 9_999,
                     }),
                 },
+                effort: None,
             }],
         )
     }
@@ -1254,18 +1298,21 @@ mod tests {
                 n: 1,
                 path: kept,
                 model: None,
+                effort: None,
             },
             crate::transcripts::Session {
                 state: crate::state::State::Review,
                 n: 1,
                 path: tmp.path().join("review-1.jsonl"),
                 model: Some("unread".into()),
+                effort: None,
             },
             crate::transcripts::Session {
                 state: crate::state::State::Verify,
                 n: 1,
                 path: empty,
                 model: Some("named".into()),
+                effort: None,
             },
         ];
         let got = sessions_use(&sessions, &Fake);
@@ -1295,6 +1342,9 @@ mod tests {
     struct Fake;
 
     impl Harness for Fake {
+        fn effort_check(&self, _: &str, _: Option<&str>) -> anyhow::Result<()> {
+            unreachable!()
+        }
         fn containment_get(&self) -> String {
             unreachable!()
         }
@@ -1476,16 +1526,16 @@ mod tests {
             cache_write: 4,
         };
         let sessions = vec![
-            used("build", Some("claude-opus-5-5"), Some(tokens)),
+            at_effort("high", used("build", Some("claude-opus-5-5"), Some(tokens))),
             used("retrospective", None, None),
         ];
         let mut written = line("u1", &grade, true, "abc", &sessions);
         assert_eq!(
             written["sessions"],
             json!([
-                {"state": "build", "model": "claude-opus-5-5",
+                {"state": "build", "model": "claude-opus-5-5", "effort": "high",
                  "tokens": {"input": 1, "output": 2, "cache_read": 3, "cache_write": 4}},
-                {"state": "retrospective", "model": null, "tokens": null},
+                {"state": "retrospective", "model": null, "effort": null, "tokens": null},
             ])
         );
         written["at"] = 100.into();
@@ -1551,6 +1601,44 @@ mod tests {
         assert!(r
             .render()
             .ends_with("model   a\nopus    50% (2)\nsonnet  100% (1)\n3 units left out: their build session names no model\n"));
+    }
+
+    #[test]
+    fn grades_of_one_model_split_by_the_effort_of_its_build_and_older_ones_stand_alone() {
+        let opus = || used("build", Some("opus"), None);
+        let entries = [
+            built_by("1", true, vec![opus()]),
+            built_by("2", false, vec![at_effort("high", opus())]),
+            built_by("3", true, vec![at_effort("low", opus())]),
+        ];
+        let r = report(&entries, NOW, 1);
+        assert!(r.render().ends_with(
+            "model        a\nopus         100% (1)\nopus (high)  0% (1)\nopus (low)   100% (1)\n"
+        ));
+        let lines: Vec<Value> = r
+            .json_lines()
+            .iter()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .filter(|l: &Value| l["kind"] == "model")
+            .collect();
+        let got: Vec<_> = lines
+            .iter()
+            .map(|l| {
+                (
+                    l["period"].as_str(),
+                    l["effort"].as_str(),
+                    l["passed"].as_u64(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (Some("opus"), None, Some(1)),
+                (Some("opus"), Some("high"), Some(0)),
+                (Some("opus"), Some("low"), Some(1)),
+            ]
+        );
     }
 
     #[test]

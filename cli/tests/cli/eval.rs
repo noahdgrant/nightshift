@@ -108,6 +108,8 @@ fn a_skill_that_always_gives_the_expected_verdict_is_ok() {
         serde_json::json!({
             "skill": "review",
             "runs": 3,
+            "model": null,
+            "effort": null,
             "ok": true,
             "cases": [{
                 "case": "bad",
@@ -510,6 +512,55 @@ fn a_bad_model_table_stops_the_eval_before_any_call() {
     assert_eq!(calls(&repo), 0);
 }
 
+fn eval_args(manifest: &str, extra: &[&str]) -> String {
+    let repo = Repo::new();
+    case(&repo, "good", Some("PASS"));
+    crate::run::set_manifest(&repo, manifest);
+    let args = [&["--runs", "1"], extra].concat();
+    eval(&repo, &["VERDICT: PASS"], &args).success();
+    std::fs::read_to_string(repo.path.parent().unwrap().join("bin/claude.args")).unwrap()
+}
+
+#[test]
+fn the_effort_option_beats_the_review_effort_and_neither_passes_nothing() {
+    let table = "[effort]\ndefault = \"low\"\nreview = \"medium\"\n";
+    let count = |args: String, flag: &str| args.matches(flag).count();
+    assert_eq!(count(eval_args("", &[]), "--effort"), 0);
+    assert_eq!(count(eval_args(table, &[]), "--effort medium"), 3);
+    let args = eval_args(table, &["--effort", "max"]);
+    assert_eq!(count(args, "--effort max"), 3);
+}
+
+#[test]
+fn the_report_names_the_model_and_the_effort_whether_a_flag_or_a_key_gave_them() {
+    let repo = Repo::new();
+    case(&repo, "good", Some("PASS"));
+    crate::run::set_manifest(&repo, "[effort]\nreview = \"low\"\n");
+    let args = ["--runs", "1", "--model", "sonnet"];
+    let got = report(&eval(&repo, &["VERDICT: PASS"], &args).success());
+    assert_eq!(
+        (&got["model"], &got["effort"]),
+        (&"sonnet".into(), &"low".into())
+    );
+}
+
+#[test]
+fn an_effort_that_cannot_be_used_stops_the_eval_before_any_call() {
+    for (extra, says) in [
+        (&["--effort", "hgih"][..], "low, medium, high"),
+        (
+            &["--effort", "xhigh", "--model", "claude-sonnet-4-6"],
+            "claude-sonnet-4-6",
+        ),
+    ] {
+        let repo = Repo::new();
+        case(&repo, "good", Some("PASS"));
+        let err = stderr(eval(&repo, &["VERDICT: PASS"], extra).failure());
+        assert!(err.contains("`--effort`") && err.contains(says), "{err}");
+        assert_eq!(calls(&repo), 0);
+    }
+}
+
 /// Commits a change that adds `f.txt` with a body in its message; returns the commit's id.
 fn defect_commit(repo: &Repo) -> String {
     std::fs::write(repo.path.join("f.txt"), "one\n").unwrap();
@@ -693,6 +744,8 @@ fn verify_a_right_verdict_is_ok_and_the_run_sees_a_one_commit_repository() {
         serde_json::json!({
             "skill": "verify",
             "runs": 2,
+            "model": null,
+            "effort": null,
             "ok": true,
             "cases": [{
                 "case": "stuck",
@@ -1163,6 +1216,8 @@ fn against_counts_each_case_with_the_old_and_the_new_text_side_by_side() {
             serde_json::json!({
                 "skill": skill,
                 "runs": 2,
+                "model": null,
+                "effort": null,
                 "ok": true,
                 "against": commit,
                 "cases": [{
@@ -1175,6 +1230,12 @@ fn against_counts_each_case_with_the_old_and_the_new_text_side_by_side() {
             })
         );
         let err = stderr_of(&out);
+        assert!(
+            err.contains(
+                "both versions of the skill ran with the harness's own model and its own effort"
+            ),
+            "{err}"
+        );
         let line = format!(
             "ns: good: 0 of 2 right at {}, 2 of 2 now: better",
             &commit[..7]

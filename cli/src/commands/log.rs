@@ -74,10 +74,14 @@ pub fn run(args: Args) -> Result<()> {
             harness.transcript_render(&String::from_utf8_lossy(&raw))
         };
         println!(
-            "== {} {} ({}) ==\n{text}",
+            "== {} {} ({}{}) ==\n{text}",
             session.state,
             session.n,
             session.model.as_deref().unwrap_or("harness default model"),
+            session
+                .effort
+                .as_ref()
+                .map_or(String::new(), |effort| format!(", {effort} effort")),
         );
     }
     Ok(())

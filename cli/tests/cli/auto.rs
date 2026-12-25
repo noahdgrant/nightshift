@@ -1,7 +1,7 @@
 use crate::common::{script, wait_until, Repo};
 use crate::run::{
     base_advanced, check_runs, codeowners_set, counted_check, gate_on_heartbeat, gh_log,
-    main_published, models_used, origin, run_with, set_manifest, tools, transcript_keep,
+    main_published, models_used, origin, run_with, runs_on, set_manifest, tools, transcript_keep,
     BuildCommits, Fakes, FAIL,
 };
 
@@ -1142,6 +1142,42 @@ fn the_model_option_of_auto_beats_every_key_for_every_session() {
         assert_eq!(models_used(&repo, kind), ["opus"], "{kind}");
     }
     assert_eq!(models_used(&repo, "review"), ["opus"; 3]);
+}
+
+#[test]
+fn auto_gives_triage_troubleshoot_and_the_states_their_own_efforts() {
+    let table = "[effort]\ndefault = \"low\"\ntriage = \"medium\"\ntroubleshoot = \"max\"\n";
+    let repo = Repo::new();
+    set_manifest(&repo, table);
+    let fakes = Fakes {
+        labels: UNTRIAGED,
+        ..Fakes::passing()
+    };
+    auto(&repo, &fakes, &[]).success();
+    assert_eq!(runs_on(&repo, "triage"), ["--effort medium"]);
+    assert_eq!(runs_on(&repo, "build"), ["--effort low"]);
+    let repo = Repo::new();
+    set_manifest(&repo, table);
+    let fakes = Fakes {
+        labels: r#"[{"name":"status:needs-repro"}]"#,
+        labels_follow_edits: false,
+        units: &[1],
+        ..Fakes::passing()
+    };
+    auto(&repo, &fakes, &["--max-units", "0"]).success();
+    assert_eq!(runs_on(&repo, "troubleshoot"), ["--effort max"]);
+}
+
+#[test]
+fn auto_with_an_effort_the_model_does_not_take_is_an_error_and_runs_nothing() {
+    let repo = Repo::new();
+    set_manifest(
+        &repo,
+        "[model]\ntroubleshoot = \"claude-haiku-4-5\"\n[effort]\ntroubleshoot = \"low\"\n",
+    );
+    let out = auto_run(&repo, &Fakes::passing(), &[], None, true, &[]).failure();
+    assert!(stderr(&out).contains("effort.troubleshoot"));
+    assert!(out.get_output().stdout.is_empty());
 }
 
 #[test]

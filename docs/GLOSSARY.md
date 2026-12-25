@@ -20,6 +20,10 @@ _Avoid_: Phase, stage
 One run of a harness on a state's work, from a prompt to a final reply. `ns` starts it headless, or, in a supervised run, a supervisor runs it from an offer. Its transcript is kept under the state's name and its number.
 _Avoid_: Conversation, job
 
+**Effort**:
+How much a session thinks and does before it answers, as one of its harness's levels, such as `high`. `[effort]` sets it for the sessions of each state.
+_Avoid_: Thinking, budget
+
 **Supervisor**:
 A session a person drives that drives `ns` for them. In a supervised run (`ns unit run --supervised`) it runs each offer as a subagent of its own, which the person can watch.
 _Avoid_: Host, orchestrator
@@ -53,7 +57,7 @@ A markdown file that says what to judge and how to grade it: a `name`, a `pass` 
 _Avoid_: Criterion
 
 **Grade**:
-One rubric's result for one unit: a score from 0 to 1, pass or not, and a reason. It is kept in `grades.jsonl` with the state, model and tokens of each session of the unit.
+One rubric's result for one unit: a score from 0 to 1, pass or not, and a reason. It is kept in `grades.jsonl` with the state, model, effort and tokens of each session of the unit.
 _Avoid_: Rating
 
 **Review area**:
@@ -143,7 +147,7 @@ A published version of `ns` that a machine can install and a repository can be p
 A measure of a skill on cases whose right answer is known.
 
 **Replay**:
-Running a past unit again on each of some models, to compare how many pass against the tokens they cost.
+Running a past unit again on each of some models, and at each of some efforts, to compare how many pass against the tokens they cost.
 
 **Hook**:
 A command a harness runs on an event of a session, such as a session start or a tool call. `ns` owns the hooks whose command starts with `ns hook` or is the sync hook.

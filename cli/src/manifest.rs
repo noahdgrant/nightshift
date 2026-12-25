@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use chrono::NaiveTime;
 use toml_edit::{value, Array, DocumentMut, Item};
 
-use crate::harness::Kind;
+use crate::harness::{Harness, Kind};
 use crate::ui::{App, Ui};
 
 pub(crate) fn file_find(root: &Path) -> PathBuf {
@@ -227,7 +227,8 @@ pub fn retrospective_share_read(root: &Path) -> Result<f64> {
         })
 }
 
-/// A place where a headless session starts, which `[model]` can give its own model.
+/// A place where a headless session starts, which `[model]` can give its own model and `[effort]`
+/// its own effort.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     Triage,
@@ -238,7 +239,7 @@ pub enum Place {
 }
 
 impl Place {
-    const ALL: [Place; 5] = [
+    pub const ALL: [Place; 5] = [
         Place::Triage,
         Place::Troubleshoot,
         Place::Build,
@@ -246,7 +247,7 @@ impl Place {
         Place::Review,
     ];
 
-    /// The key of `[model]` that names this place.
+    /// The key of `[model]` and `[effort]` that names this place.
     fn key(self) -> &'static str {
         match self {
             Place::Triage => "triage",
@@ -258,44 +259,101 @@ impl Place {
     }
 }
 
-/// The key of `[model]` that applies to every place without a key of its own.
-const MODEL_DEFAULT_KEY: &str = "default";
+/// The key of `[model]` and `[effort]` that applies to every place without a key of its own.
+const PLACE_DEFAULT_KEY: &str = "default";
+
+/// The table `name`, whose keys are places, as text values: empty when there is none. A key `ns`
+/// does not know, or a value that is not a non-empty string, is an error.
+fn place_table_read(root: &Path, name: &str) -> Result<BTreeMap<String, String>> {
+    let document = document_read(root)?;
+    let Some(item) = document.get(name) else {
+        return Ok(BTreeMap::new());
+    };
+    let file = file_find(root);
+    let table = item
+        .as_table_like()
+        .with_context(|| format!("`{name}` in {} is not a table", file.display()))?;
+    let mut values = BTreeMap::new();
+    for (key, item) in table.iter() {
+        let known = key == PLACE_DEFAULT_KEY || Place::ALL.iter().any(|p| p.key() == key);
+        if !known {
+            let keys: Vec<_> = Place::ALL.iter().map(|p| p.key()).collect();
+            anyhow::bail!(
+                "`{name}.{key}` in {} is not a key ns knows: {PLACE_DEFAULT_KEY}, {}",
+                file.display(),
+                keys.join(", ")
+            );
+        }
+        let Some(value) = item.as_str().filter(|v| !v.is_empty()) else {
+            anyhow::bail!(
+                "`{name}.{key}` in {} is not a non-empty string",
+                file.display()
+            );
+        };
+        values.insert(key.to_string(), value.to_string());
+    }
+    Ok(values)
+}
+
+/// The key of a place table that applies to `place`: its own, else the default one.
+fn place_key_find(table: &BTreeMap<String, String>, place: Place) -> Option<&str> {
+    [place.key(), PLACE_DEFAULT_KEY]
+        .into_iter()
+        .find(|key| table.contains_key(*key))
+}
 
 /// The model a session at `place` uses: `option` when the person gave one, else `[model]`'s key
 /// for the place, else its `default`, else `None` for the harness's own default. The names are
 /// the harness's and pass through as they are. A key `ns` does not know, or a value that is not a
 /// non-empty string, is an error even when `option` wins.
 pub fn model_read(root: &Path, place: Place, option: Option<&str>) -> Result<Option<String>> {
-    let document = document_read(root)?;
-    let Some(item) = document.get("model") else {
-        return Ok(option.map(str::to_string));
-    };
-    let file = file_find(root);
-    let table = item
-        .as_table_like()
-        .with_context(|| format!("`model` in {} is not a table", file.display()))?;
-    for (key, item) in table.iter() {
-        let known = key == MODEL_DEFAULT_KEY || Place::ALL.iter().any(|p| p.key() == key);
-        if !known {
-            let keys: Vec<_> = Place::ALL.iter().map(|p| p.key()).collect();
-            anyhow::bail!(
-                "`model.{key}` in {} is not a key ns knows: {MODEL_DEFAULT_KEY}, {}",
-                file.display(),
-                keys.join(", ")
-            );
-        }
-        if item.as_str().is_none_or(str::is_empty) {
-            anyhow::bail!(
-                "`model.{key}` in {} is not a non-empty string",
-                file.display()
-            );
-        }
-    }
-    let named = |key: &str| table.get(key).and_then(|i| i.as_str()).map(str::to_string);
+    let table = place_table_read(root, "model")?;
     Ok(option
         .map(str::to_string)
-        .or_else(|| named(place.key()))
-        .or_else(|| named(MODEL_DEFAULT_KEY)))
+        .or_else(|| place_key_find(&table, place).map(|key| table[key].clone())))
+}
+
+/// The effort a session at `place` uses, found in `[effort]` as [`model_read`] finds the model. A
+/// value `harness` does not take is an error whichever key holds it, and so is one that it knows
+/// `model`, the one the session uses, does not take.
+pub fn effort_read(
+    root: &Path,
+    place: Place,
+    option: Option<&str>,
+    harness: &dyn Harness,
+    model: Option<&str>,
+) -> Result<Option<String>> {
+    let table = place_table_read(root, "effort")?;
+    let named = |key: &str| format!("`effort.{key}` in {}", file_find(root).display());
+    for (key, value) in &table {
+        harness
+            .effort_check(value, None)
+            .with_context(|| format!("{} cannot be used", named(key)))?;
+    }
+    let (source, effort) = match (option, place_key_find(&table, place)) {
+        (Some(option), _) => ("`--effort`".to_string(), option),
+        (None, Some(key)) => (named(key), table[key].as_str()),
+        (None, None) => return Ok(None),
+    };
+    harness
+        .effort_check(effort, model)
+        .with_context(|| format!("{source} cannot be used for {} sessions", place.key()))?;
+    Ok(Some(effort.to_string()))
+}
+
+/// Reads the effort of each of `places`, with the model it goes with, `model` when the person gave
+/// one, so that a bad one is an error before any session starts.
+pub fn efforts_check(
+    root: &Path,
+    places: &[Place],
+    harness: &dyn Harness,
+    model: Option<&str>,
+) -> Result<()> {
+    for &place in places {
+        let model = model_read(root, place, model)?;
+        effort_read(root, place, None, harness, model.as_deref())?;
+    }
+    Ok(())
 }
 
 /// Whether `ship` tests a change request on the base branch's newest commit before it merges,
@@ -1085,6 +1143,57 @@ mod tests {
                 .to_string();
             assert!(err.contains(key), "{text}: {err}");
             assert!(err.contains("nightshift.toml"), "{text}: {err}");
+        }
+    }
+
+    fn effort_of(root: &Path, place: Place, option: Option<&str>) -> Result<Option<String>> {
+        effort_read(root, place, option, &*crate::harness::get(), None)
+    }
+
+    #[test]
+    fn an_effort_is_the_option_then_the_places_key_then_the_default_then_none() {
+        let tmp = model_file("[effort]\ndefault = \"low\"\nreview = \"max\"\n");
+        let read = |place, option| effort_of(tmp.path(), place, option).unwrap();
+        assert_eq!(read(Place::Review, None).as_deref(), Some("max"));
+        assert_eq!(read(Place::Triage, None).as_deref(), Some("low"));
+        assert_eq!(read(Place::Review, Some("high")).as_deref(), Some("high"));
+        let bare = model_file("");
+        for place in Place::ALL {
+            assert_eq!(effort_of(bare.path(), place, None).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn a_bad_effort_table_is_an_error_whichever_key_and_place_and_even_with_an_option() {
+        for (text, says) in [
+            ("[effort]\nbuidl = \"high\"\n", "effort.buidl"),
+            ("[effort]\nbuild = \"\"\n", "effort.build"),
+            ("[effort]\ndefault = 3\n", "effort.default"),
+            ("[effort]\nbuild = \"hgih\"\n", "effort.build"),
+            ("effort = \"high\"\n", "`effort`"),
+        ] {
+            let tmp = model_file(text);
+            let err = effort_of(tmp.path(), Place::Triage, Some("low")).unwrap_err();
+            let err = format!("{err:#}");
+            assert!(
+                err.contains(says) && err.contains("nightshift.toml"),
+                "{text}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_effort_the_places_model_does_not_take_is_an_error_naming_both() {
+        let tmp =
+            model_file("[model]\nbuild = \"claude-opus-4-6\"\n[effort]\ndefault = \"xhigh\"\n");
+        let check = |places: &[Place], model| {
+            efforts_check(tmp.path(), places, &*crate::harness::get(), model)
+        };
+        check(&[Place::Verify], None).unwrap();
+        check(&[Place::Build], Some("claude-opus-5-5")).unwrap();
+        let err = format!("{:#}", check(&Place::ALL, None).unwrap_err());
+        for says in ["effort.default", "build sessions", "claude-opus-4-6"] {
+            assert!(err.contains(says), "{err}");
         }
     }
 

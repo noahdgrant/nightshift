@@ -117,6 +117,12 @@ pub const SETTINGS: &[Setting] = &[
     unset("model", "build", "\"<model>\"", "`default`, else the harness's default model", "The model of build sessions: the harness's model name or alias."),
     unset("model", "verify", "\"<model>\"", "`default`, else the harness's default model", "The model of verify sessions: the harness's model name or alias."),
     unset("model", "review", "\"<model>\"", "`default`, else the harness's default model", "The model of review sessions: the harness's model name or alias."),
+    unset("effort", "default", "\"<effort>\"", "the harness's default effort", "The effort of every session without a key of its own: a level the harness has, for Claude Code low, medium, high, xhigh or max."),
+    unset("effort", "triage", "\"<effort>\"", "`default`, else the harness's default effort", "The effort of triage sessions: a level the harness has, for Claude Code low, medium, high, xhigh or max."),
+    unset("effort", "troubleshoot", "\"<effort>\"", "`default`, else the harness's default effort", "The effort of troubleshoot sessions: a level the harness has, for Claude Code low, medium, high, xhigh or max."),
+    unset("effort", "build", "\"<effort>\"", "`default`, else the harness's default effort", "The effort of build sessions: a level the harness has, for Claude Code low, medium, high, xhigh or max."),
+    unset("effort", "verify", "\"<effort>\"", "`default`, else the harness's default effort", "The effort of verify sessions: a level the harness has, for Claude Code low, medium, high, xhigh or max."),
+    unset("effort", "review", "\"<effort>\"", "`default`, else the harness's default effort", "The effort of review sessions: a level the harness has, for Claude Code low, medium, high, xhigh or max."),
     unset("retrospective", "model", "\"<model>\"", "the harness's default model", "The model of the retrospective's session: the harness's model name or alias."),
     set("retrospective", "enabled", "true", "Whether a merged unit is graded by the retrospective: true or false."),
     set("supervise", "hooks", "true", "Whether `ns init --factory` and `ns repository sync` install the hooks that hold a supervising session to ns-supervise: true or false."),
@@ -544,6 +550,7 @@ mod tests {
             "check",
             "grades",
             "model",
+            "effort",
             "retrospective",
             "supervise",
             "runner",
@@ -731,7 +738,7 @@ mod tests {
     fn a_key_with_no_default_that_is_set_stays_set_and_gets_no_commented_line() {
         let (done, text) = completed("[model]\nbuild = \"opus\"\n");
         assert!(text.contains("build = \"opus\"\n"), "{text}");
-        assert!(!text.contains("# build ="), "{text}");
+        assert!(!text.contains("# build = \"<model>\""), "{text}");
         assert!(!done.added.contains(&"model.build".to_string()));
         assert!(done.added.contains(&"model.review".to_string()));
     }
@@ -862,6 +869,9 @@ mod tests {
             Place::Review,
         ] {
             assert_eq!(manifest::model_read(f, place, None).unwrap(), None);
+            let effort =
+                manifest::effort_read(f, place, None, &*crate::harness::get(), None).unwrap();
+            assert_eq!(effort, None);
         }
         assert_eq!(
             manifest::retrospective_read(e).unwrap(),

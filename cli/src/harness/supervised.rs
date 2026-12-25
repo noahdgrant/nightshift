@@ -107,7 +107,7 @@ impl Supervised {
             Err(e) => return Some(Err(e)),
         };
         if offer.status != Status::Open && !waiting.started {
-            events.session_start(n, task.model.as_deref());
+            events.session_start(n, task.runs_on());
             waiting.started = true;
         }
         let claimed_at = &mut waiting.claimed_at;
@@ -220,6 +220,7 @@ impl Supervised {
             write: task.write,
             keeps_workspace: !task.write || task.keeps_workspace,
             model: task.model.clone(),
+            effort: task.effort.clone(),
             prompt: task.prompt.clone(),
             env: task.env.clone(),
             status: Status::Open,
@@ -272,6 +273,10 @@ fn kinds_of(tokens: Option<Tokens>) -> Kinds {
 }
 
 impl Harness for Supervised {
+    fn effort_check(&self, effort: &str, model: Option<&str>) -> Result<()> {
+        self.inner.effort_check(effort, model)
+    }
+
     fn containment_get(&self) -> String {
         self.inner.containment_get()
     }
@@ -560,6 +565,7 @@ mod tests {
             prompt: "Check it.".into(),
             write: false,
             model: None,
+            effort: None,
             timeout,
             resume: None,
             events: Some(Events {
@@ -638,7 +644,7 @@ mod tests {
         assert_eq!(
             *run.said.borrow(),
             [
-                serde_json::json!({"unit": "5", "session": "start", "state": "verify", "n": 1, "model": null}),
+                serde_json::json!({"unit": "5", "session": "start", "state": "verify", "n": 1, "model": null, "effort": null}),
                 serde_json::json!({
                     "unit": "5", "session": "end", "state": "verify", "n": 1, "seconds": 2,
                     "model": "claude-sub",

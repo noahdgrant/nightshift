@@ -335,6 +335,7 @@ pub fn run(forge: &dyn Forge, harness: &dyn Harness, root: &Path, request: &Requ
             prompt: prompt(root, request.failures, &open),
             write: false,
             model: request.sessions.model.map(str::to_string),
+            effort: request.sessions.effort.map(str::to_string),
             timeout: request.sessions.timeout,
             resume: None,
             needs: crate::harness::Needs::Anything,
