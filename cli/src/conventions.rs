@@ -334,7 +334,7 @@ impl Answers {
             }
         }
         match instructions::lines_add(root, &lines)? {
-            Added::Done => {}
+            Added::Done(warnings) => warnings.iter().for_each(|w| eprintln!("{w}")),
             Added::LinksAway => {
                 eprintln!("ns: AGENTS.md or CLAUDE.md is a link to a file that is missing or outside the repository, so no convention was written or saved; repair the link and run `ns init` again");
                 return Ok(());
