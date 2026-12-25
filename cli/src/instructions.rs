@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
+use crate::forge::codeowners;
+
 /// The repository's coding standards, which `ns init` writes once.
 pub const STANDARDS_PATH: &str = "docs/CODING_STANDARDS.md";
 /// The first version of [`STANDARDS_PATH`].
@@ -40,6 +42,22 @@ const POINTERS: [(&str, &str, &str); 4] = [
         "- **Stages**: a change goes from intent to spec, plan, build, verify and review. Each stage has a skill, `ns-sdlc-<stage>`, and a small change can start at build.",
     ),
 ];
+
+/// The line, as in [`POINTERS`], of a repository that has the file which gives paths an owner. With
+/// the framework alone nothing else holds back a change to one.
+const OWNED: (&str, &str, &str) = (
+    "- **Owned files**",
+    codeowners::NAME,
+    "- **Owned files**: a change to a file with an owner in `CODEOWNERS` is not merged until that owner has approved it. An agent's review or comment under the owner's account is not that approval.",
+);
+
+/// The pointers the repository at `root` gets.
+fn pointers(root: &Path) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    let has_owners = codeowners::PLACES
+        .iter()
+        .any(|place| root.join(place).symlink_metadata().is_ok());
+    POINTERS.into_iter().chain(has_owners.then_some(OWNED))
+}
 
 /// Writes `AGENTS.md` and a `CLAUDE.md` that holds it when the repository has neither, and returns
 /// the files it wrote. One that exists is the owner's, and a second file written beside it could
@@ -136,7 +154,7 @@ pub fn lines_add(root: &Path, lines: &[String]) -> Result<Added> {
     }
     let mut missing = Vec::new();
     let mut warnings = Vec::new();
-    for (label, target, line) in POINTERS {
+    for (label, target, line) in pointers(root) {
         if have.contains(target) {
             continue;
         }
@@ -147,8 +165,10 @@ pub fn lines_add(root: &Path, lines: &[String]) -> Result<Added> {
             )),
         }
     }
-    let pointers = missing.into_iter();
-    let new: Vec<&str> = pointers.chain(lines.iter().map(String::as_str)).collect();
+    let new: Vec<&str> = missing
+        .into_iter()
+        .chain(lines.iter().map(String::as_str))
+        .collect();
     if new.is_empty() {
         return Ok(Added::Done(warnings));
     }
