@@ -1127,13 +1127,16 @@ fn at_review(fakes: &Fakes, extra: &[&str]) -> (Repo, String, Watched) {
     (repo, path, run)
 }
 
-/// Reads the three offers a batch of three sessions makes, and checks `ns session list` shows
-/// them all, open together.
-fn batch_of_three(repo: &Repo, path: &str, run: &mut Watched, first: usize) -> Vec<String> {
-    let ids: Vec<String> = (first..first + 3)
-        .map(|n| format!("5-review-{n}"))
-        .collect();
-    let offered: Vec<String> = (0..3).map(|_| run.offer()).collect();
+/// Reads the offers a batch of review sessions numbered `numbers` makes, and checks
+/// `ns session list` shows them all, open together.
+fn batch_of(
+    repo: &Repo,
+    path: &str,
+    run: &mut Watched,
+    numbers: std::ops::RangeInclusive<usize>,
+) -> Vec<String> {
+    let ids: Vec<String> = numbers.map(|n| format!("5-review-{n}")).collect();
+    let offered: Vec<String> = ids.iter().map(|_| run.offer()).collect();
     assert_eq!(offered, ids);
     assert_eq!(listed(repo, path), ids);
     ids
@@ -1149,7 +1152,7 @@ fn review_move(seen: &[Value]) -> Value {
 #[test]
 fn a_supervised_review_offers_its_three_sessions_at_once_and_passes_whatever_order_they_end_in() {
     let (repo, path, mut run) = at_review(&Fakes::passing(), &[]);
-    let ids = batch_of_three(&repo, &path, &mut run, 1);
+    let ids = batch_of(&repo, &path, &mut run, 1..=3);
     for id in ids.iter().rev() {
         offer_run(&repo, &path, id, Some("sub-model"));
     }
@@ -1172,28 +1175,32 @@ fn a_supervised_review_offers_its_three_sessions_at_once_and_passes_whatever_ord
     transcripts_kept_check(&repo, &path, &seen, 6, 0);
 }
 
-/// The review of a finding that three verifiers judge, with the three review sessions and then the
-/// three verifiers ended in `order` (indexes into each batch), and every move the run made.
-fn review_with_verifiers(order: [usize; 3]) -> Vec<Value> {
+/// The review of a finding whose first two verifiers disagree, with the three review sessions and
+/// then those two verifiers ended in the order given (indexes into each batch), and every move the
+/// run made.
+fn review_with_verifiers(reviews: [usize; 3], verifiers: [usize; 2]) -> Vec<Value> {
     let fakes = Fakes {
         review_fails_in: "Maintainability",
         finding: true,
-        verifiers: "nnc",
+        verifiers: "ncn",
         ..Fakes::passing()
     };
     let (repo, path, mut run) = at_review(&fakes, &[]);
-    let ids = batch_of_three(&repo, &path, &mut run, 1);
-    for (done, &i) in order.iter().enumerate() {
+    let ids = batch_of(&repo, &path, &mut run, 1..=3);
+    for (done, &i) in reviews.iter().enumerate() {
         offer_run(&repo, &path, &ids[i], Some("sub-model"));
         // No verifier is offered while a review session is open.
         if done < 2 {
             assert_eq!(listed(&repo, &path).len(), 2 - done);
         }
     }
-    let ids = batch_of_three(&repo, &path, &mut run, 4);
-    for &i in &order {
+    let ids = batch_of(&repo, &path, &mut run, 4..=5);
+    for i in verifiers {
         offer_run(&repo, &path, &ids[i], Some("sub-model"));
     }
+    // The third is offered only now that the first two disagree.
+    let ids = batch_of(&repo, &path, &mut run, 6..=6);
+    offer_run(&repo, &path, &ids[0], Some("sub-model"));
     let (seen, ok) = run.rest(&repo, &path);
     assert!(ok, "{seen:?}");
     seen.into_iter()
@@ -1211,8 +1218,8 @@ fn review_with_verifiers(order: [usize; 3]) -> Vec<Value> {
 #[test]
 fn the_verifiers_of_a_supervised_review_are_offered_together_and_judged_whatever_order_they_end_in()
 {
-    let in_order = review_with_verifiers([0, 1, 2]);
-    let shuffled = review_with_verifiers([2, 0, 1]);
+    let in_order = review_with_verifiers([0, 1, 2], [0, 1]);
+    let shuffled = review_with_verifiers([2, 0, 1], [1, 0]);
     let moved = in_order.iter().find(|l| l["from"] == "review").unwrap();
     assert_eq!(
         (&moved["to"], &moved["findings"], &moved["not_confirmed"]),
@@ -1224,7 +1231,7 @@ fn the_verifiers_of_a_supervised_review_are_offered_together_and_judged_whatever
 #[test]
 fn one_review_offer_given_up_does_not_cancel_the_others_and_the_review_goes_wrong() {
     let (repo, path, mut run) = at_review(&Fakes::passing(), &[]);
-    let ids = batch_of_three(&repo, &path, &mut run, 1);
+    let ids = batch_of(&repo, &path, &mut run, 1..=3);
     assert!(ns_out(&repo, &path, &["session", "start", &ids[1]])
         .status
         .success());
@@ -1240,7 +1247,7 @@ fn one_review_offer_given_up_does_not_cancel_the_others_and_the_review_goes_wron
 }
 
 #[test]
-fn a_verifier_whose_time_runs_out_goes_wrong_as_it_would_alone_and_the_others_end() {
+fn a_verifier_whose_time_runs_out_goes_wrong_as_it_would_alone_and_the_other_ends() {
     let fakes = Fakes {
         review_fails_in: "Maintainability",
         finding: true,
@@ -1248,17 +1255,16 @@ fn a_verifier_whose_time_runs_out_goes_wrong_as_it_would_alone_and_the_others_en
         ..Fakes::passing()
     };
     let (repo, path, mut run) = at_review(&fakes, &["--harness-timeout-seconds", "5"]);
-    let ids = batch_of_three(&repo, &path, &mut run, 1);
+    let ids = batch_of(&repo, &path, &mut run, 1..=3);
     for id in &ids {
         offer_run(&repo, &path, id, Some("sub-model"));
     }
-    let ids = batch_of_three(&repo, &path, &mut run, 4);
+    let ids = batch_of(&repo, &path, &mut run, 4..=5);
     // Claimed, and never ended.
     assert!(ns_out(&repo, &path, &["session", "start", &ids[0]])
         .status
         .success());
     offer_run(&repo, &path, &ids[1], Some("sub-model"));
-    offer_run(&repo, &path, &ids[2], Some("sub-model"));
     let moved = run.until(|l| l["from"] == "review");
     assert_eq!(moved["reason"], "went_wrong", "{moved}");
     run.kill();
@@ -1267,7 +1273,7 @@ fn a_verifier_whose_time_runs_out_goes_wrong_as_it_would_alone_and_the_others_en
 #[test]
 fn a_usage_limit_on_one_offer_of_a_batch_offers_only_that_one_again_after_the_reset() {
     let (repo, path, mut run) = at_review(&Fakes::passing(), &[]);
-    let ids = batch_of_three(&repo, &path, &mut run, 1);
+    let ids = batch_of(&repo, &path, &mut run, 1..=3);
     assert!(ns_out(&repo, &path, &["session", "start", &ids[1]])
         .status
         .success());
@@ -1297,7 +1303,7 @@ fn a_usage_limit_on_one_offer_of_a_batch_offers_only_that_one_again_after_the_re
 #[test]
 fn unit_wait_called_again_after_each_exit_reports_each_offer_of_a_batch_once() {
     let (repo, path, mut run) = at_review(&Fakes::passing(), &[]);
-    let ids = batch_of_three(&repo, &path, &mut run, 1);
+    let ids = batch_of(&repo, &path, &mut run, 1..=3);
     // The timeout is only a hang guard for the calls that find an offer; the last one has none.
     let wait = |timeout: &str| {
         ns_out(
@@ -1323,7 +1329,7 @@ fn unit_wait_called_again_after_each_exit_reports_each_offer_of_a_batch_once() {
 #[test]
 fn unit_wait_started_after_an_offer_was_made_again_reports_it() {
     let (repo, path, mut run) = at_review(&Fakes::passing(), &[]);
-    let ids = batch_of_three(&repo, &path, &mut run, 1);
+    let ids = batch_of(&repo, &path, &mut run, 1..=3);
     let wait = || {
         ns_out(
             &repo,
@@ -1371,7 +1377,7 @@ fn the_verifiers_of_two_failing_sessions_are_offered_together_and_the_review_is_
     let (repo, path, mut run) =
         at_verify_with(&two_failing_sessions(), &[], "[review]\nverifiers = 2\n");
     offer_run(&repo, &path, "5-verify-1", Some("sub-model"));
-    let ids = batch_of_three(&repo, &path, &mut run, 1);
+    let ids = batch_of(&repo, &path, &mut run, 1..=3);
     for (done, i) in [1, 2, 0].into_iter().enumerate() {
         offer_run(&repo, &path, &ids[i], Some("sub-model"));
         // No verifier is offered while a review session is open.
@@ -1379,13 +1385,13 @@ fn the_verifiers_of_two_failing_sessions_are_offered_together_and_the_review_is_
             assert_eq!(listed(&repo, &path).len(), 2 - done);
         }
     }
-    // Two verifiers for each of the two findings.
-    let ids: Vec<String> = (4..8).map(|n| format!("5-review-{n}")).collect();
-    let offered: Vec<String> = (0..4).map(|_| run.offer()).collect();
-    assert_eq!(offered, ids);
-    assert_eq!(listed(&repo, &path), ids);
-    for i in [3, 0, 2, 1] {
-        offer_run(&repo, &path, &ids[i], Some("sub-model"));
+    // One verifier for each of the two findings, then the second of each, as the first confirmed
+    // it and a tie would not.
+    for numbers in [4..=5, 6..=7] {
+        let ids = batch_of(&repo, &path, &mut run, numbers);
+        for i in [1, 0] {
+            offer_run(&repo, &path, &ids[i], Some("sub-model"));
+        }
     }
     let supervised = run.until(|l| l["from"] == "review");
     run.kill();

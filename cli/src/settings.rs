@@ -93,7 +93,7 @@ pub const SETTINGS: &[Setting] = &[
     set("run", "rebase_on_resume", "true", "Whether a unit is rebased onto a base branch that moved when it resumes in build, verify or review and before each verify and review: true or false; false leaves the new base to ship."),
     set("run", "transcript_days", "7", "Days a session's transcript is kept: a whole number; 0 keeps them for ever."),
     set("review", "sessions", "3", "Review sessions that share the six review areas: 1, 3 or 6."),
-    set("review", "verifiers", "3", "Verifier sessions that check each finding of a review: a whole number; 0 turns the check off."),
+    set("review", "verifiers", "3", "The most verifier sessions that check each finding of a review: a whole number; 0 turns the check off."),
     set("review", "max_rounds", "5", "Rounds a unit's review gets before its open findings go to a person: a whole number of at least 1."),
     set("merge", "queue", "true", "Whether ship serializes merges, one unit at a time under a lock; a conflicting change request is rebased either way: true or false."),
     set("merge", "reserve_after_conflict", "true", "Whether a unit that a rebase conflict in ship sent back to build merges next, while the others wait for it in ship: true or false; false lets units merge in the order they are ready. Needs `queue = true`."),

@@ -5661,7 +5661,7 @@ fn one_finding(verifiers: &'static str) -> Fakes {
 }
 
 #[test]
-fn a_finding_three_verifiers_do_not_confirm_is_kept_marked_and_the_unit_ships_with_no_attempt_spent(
+fn a_finding_two_verifiers_reject_needs_no_third_is_kept_marked_and_the_unit_ships_with_no_attempt_spent(
 ) {
     let repo = Repo::new();
     let out = run(&repo, &tools(&repo, &one_finding("nnc")))
@@ -5678,11 +5678,11 @@ fn a_finding_three_verifiers_do_not_confirm_is_kept_marked_and_the_unit_ships_wi
         (&review["findings"], &review["not_confirmed"]),
         (&0.into(), &1.into())
     );
-    assert_eq!(verifier_prompts(&repo), 3);
+    assert_eq!(verifier_prompts(&repo), 2);
     assert!(read(&repo, "review-1.md").contains(
         "- thing.txt:1 the thing is wrong\n- Fix level: none\n\
-         - Verification: not confirmed (1 of 3 verifiers confirmed it): \
-         the code is right | the code is right | it is wrong\n\n\
+         - Verification: not confirmed (0 of 2 verifiers confirmed it): \
+         not confirmed, the code is right | not confirmed, the code is right\n\n\
          No finding of this session was confirmed, so it passes.\nVERDICT: PASS\n"
     ));
 }
@@ -5730,7 +5730,7 @@ fn a_finding_a_majority_confirms_fails_the_review_and_goes_to_the_build() {
         build.contains(
             "- thing.txt:1 the thing is wrong\n- Fix level: none\n\
          - Verification: confirmed (2 of 3 verifiers confirmed it): \
-         the code is right | it is wrong | no answer, so it counts as confirmed"
+         not confirmed, the code is right | confirmed, it is wrong | no answer, so it counts as confirmed"
         ),
         "{build}"
     );
@@ -5743,7 +5743,8 @@ fn one_verifier_decides_alone() {
     run(&repo, &tools(&repo, &one_finding("n"))).success();
     assert_eq!(verifier_prompts(&repo), 1);
     assert!(read(&repo, "review-1.md").contains(
-        "- Verification: not confirmed (0 of 1 verifiers confirmed it): the code is right"
+        "- Verification: not confirmed (0 of 1 verifiers confirmed it): \
+         not confirmed, the code is right"
     ));
 }
 
