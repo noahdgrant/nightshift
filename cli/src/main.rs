@@ -51,6 +51,7 @@ mod triage;
 mod troubleshoot;
 mod ui;
 mod until;
+mod user_skill;
 mod vcs;
 mod versions;
 mod workspace;

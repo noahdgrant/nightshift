@@ -40,6 +40,50 @@ const FACTORY_PAGES: [(&str, &str); 1] = [(
     "# Labels\n\nWhat the repository's labels mean. Read by `ns-triage` and `ns-idea-to-units`.\n\nReplace this with the labels the repository uses and when each applies.\n",
 )];
 
+/// How a line of a page starts that asks a person to write something in its place.
+const PLACEHOLDERS: [&str; 3] = [
+    "Replace this with ",
+    "<!-- Say ",
+    "<!-- Make this specific ",
+];
+
+fn placeholders(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .filter(|line| PLACEHOLDERS.iter().any(|start| line.starts_with(start)))
+}
+
+/// The pages of the repository at `root` in which a line that asks to be replaced still stands, each
+/// with the numbers of those lines: those `layer` gives it, and the one about deploys. A page the
+/// repository does not have is not one of them.
+pub fn pages_unfilled(
+    root: &std::path::Path,
+    layer: Layer,
+) -> Result<Vec<(&'static str, Vec<usize>)>> {
+    let factory: &[_] = match layer {
+        Layer::Framework => &[],
+        Layer::Factory => &FACTORY_PAGES,
+    };
+    let deploy = [(deploy_page::PATH, deploy_page::TEMPLATE)];
+    let mut unfilled = Vec::new();
+    for (rel, template) in FRAMEWORK_PAGES.iter().chain(factory).chain(&deploy) {
+        let have = match std::fs::read(root.join(rel)) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e).with_context(|| format!("cannot read {rel}")),
+        };
+        let lines: Vec<usize> = have
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| placeholders(template).any(|asks| asks == line.trim()))
+            .map(|(index, _)| index + 1)
+            .collect();
+        if !lines.is_empty() {
+            unfilled.push((*rel, lines));
+        }
+    }
+    Ok(unfilled)
+}
+
 /// Writes each of `files`, a path from the repository root and its text, that is missing, and
 /// returns how many it wrote. An existing file is the repository's and is left alone.
 fn files_write(root: &std::path::Path, files: &[(&str, &str)]) -> Result<usize> {
@@ -636,6 +680,48 @@ mod tests {
         let read = |n: &str| std::fs::read_to_string(d.path().join("docs/agents").join(n)).unwrap();
         assert_eq!(read("stack.md"), "mine\n");
         assert!(read("how-to-run.md").contains("`.nightshift/check`"));
+    }
+
+    #[test]
+    fn a_page_is_unfilled_until_each_line_that_asks_to_be_replaced_is_gone() {
+        let d = dir();
+        let unfilled = |layer| pages_unfilled(d.path(), layer).unwrap();
+        assert!(unfilled(Layer::Factory).is_empty());
+        let deploy = [(deploy_page::PATH, deploy_page::TEMPLATE)];
+        for pages in [&FRAMEWORK_PAGES[..], &FACTORY_PAGES, &deploy] {
+            files_write(d.path(), pages).unwrap();
+        }
+        let framework = [
+            ("docs/agents/stack.md", vec![5]),
+            ("docs/agents/how-to-run.md", vec![7]),
+            ("REVIEW.md", vec![7, 11, 15, 19]),
+        ];
+        let labels = [("docs/agents/labels.md", vec![5])];
+        let deploys = [("docs/agents/deploy.md", vec![13, 17, 22, 27])];
+        assert_eq!(
+            unfilled(Layer::Framework),
+            [&framework[..], &deploys].concat()
+        );
+        assert_eq!(
+            unfilled(Layer::Factory),
+            [&framework[..], &labels, &deploys].concat()
+        );
+        for (page, _) in FRAMEWORK_PAGES.iter().chain(&FACTORY_PAGES).chain(&deploy) {
+            let path = d.path().join(page);
+            let text = std::fs::read_to_string(&path).unwrap();
+            let filled: Vec<&str> = text
+                .lines()
+                .map(|line| match placeholders(line).next() {
+                    Some(_) => "`make it`",
+                    None => line,
+                })
+                .collect();
+            std::fs::write(&path, filled.join("\n")).unwrap();
+        }
+        assert!(unfilled(Layer::Factory).is_empty());
+        // A command that is filled in and never run still says so.
+        let page = std::fs::read_to_string(d.path().join(deploy_page::PATH)).unwrap();
+        assert_eq!(page.matches("\n`make it`\n(not proven)").count(), 3);
     }
 
     #[test]

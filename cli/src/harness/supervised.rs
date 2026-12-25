@@ -2,7 +2,7 @@
 //! needs becomes an offer that a supervisor runs, and the run waits until the offer ends. What a
 //! session saved is read by the harness the supervisor's sessions run in.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -291,6 +291,10 @@ impl Harness for Supervised {
 
     fn skills_dir(&self) -> &'static str {
         self.inner.skills_dir()
+    }
+
+    fn user_skills_dir(&self) -> Result<PathBuf> {
+        self.inner.user_skills_dir()
     }
 
     fn instructions_read(&self, root: &Path, file: &Path) -> bool {

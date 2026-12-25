@@ -23,6 +23,7 @@ pub const REQUIREMENTS: &str = "ns-requirements";
 pub const DESIGN_DOC: &str = "ns-design-doc";
 pub const TROUBLESHOOT: &str = "ns-troubleshoot";
 pub const SUPERVISE: &str = "ns-supervise";
+pub const SETUP: &str = "ns-setup";
 
 /// The skills `ns` runs as sessions of its own for a unit. One that started by itself in the
 /// session of another would do that one's work twice, or answer in its place.
@@ -38,6 +39,10 @@ const STATES: [&str; 7] = [
 
 /// The skills that are only about the factory.
 const FACTORY_ONLY: [&str; 2] = [TRIAGE, SUPERVISE];
+
+/// The skill that is needed before a repository has any, so `ns self install` puts it with the user's
+/// own skills. No repository gets it, or a session there would find it twice.
+const USER_ONLY: [&str; 1] = [SETUP];
 
 /// What each skill's session is told on top of the skill when it is for a unit. `ns-triage` is only
 /// about units, so its skill says all of it.
@@ -90,9 +95,12 @@ pub fn embedded() -> &'static [(&'static str, &'static str)] {
 
 /// The skills a repository with `layer` gets.
 pub fn embedded_for(layer: Layer) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
-    embedded().iter().filter(move |(name, _)| match layer {
-        Layer::Framework => !FACTORY_ONLY.contains(name),
-        Layer::Factory => true,
+    embedded().iter().filter(move |(name, _)| {
+        !USER_ONLY.contains(name)
+            && match layer {
+                Layer::Framework => !FACTORY_ONLY.contains(name),
+                Layer::Factory => true,
+            }
     })
 }
 
@@ -296,7 +304,12 @@ mod tests {
             .filter(|n| !framework.contains(n))
             .collect();
         assert_eq!(left, ["ns-supervise", "ns-triage"]);
-        assert_eq!(embedded_for(Layer::Factory).count(), embedded().len());
+        let nowhere: Vec<&str> = embedded()
+            .iter()
+            .map(|(n, _)| *n)
+            .filter(|n| !embedded_for(Layer::Factory).any(|(f, _)| f == n))
+            .collect();
+        assert_eq!(nowhere, ["ns-setup"]);
     }
 
     /// What only a unit's session can do or be given, in the words the prompts of `ns` use.

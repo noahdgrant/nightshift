@@ -301,6 +301,7 @@ fn self_install(repo: &Repo, home: &Path, bin: &Path) -> assert_cmd::assert::Ass
         .unwrap()
         .args(["self", "install", "9.9.9"])
         .env("NS_HOME", home)
+        .env("CLAUDE_CONFIG_DIR", home.join("claude"))
         .env("PATH", path)
         .current_dir(&repo.path)
         .assert()
@@ -349,6 +350,75 @@ fn a_version_that_is_installed_is_not_downloaded_again() {
     let log = gh_serving_release(&tmp.path().join("bin"), "right");
     self_install(&repo, &home, &tmp.path().join("bin")).success();
     assert!(!log.exists());
+}
+
+/// Runs `ns self install` with no version for a user whose home is `user`.
+fn skill_install(user: &Path) -> serde_json::Value {
+    let out = Command::cargo_bin("ns")
+        .unwrap()
+        .args(["self", "install"])
+        .env("HOME", user)
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .current_dir(user)
+        .assert()
+        .success();
+    serde_json::from_slice(&out.get_output().stdout).unwrap()
+}
+
+#[test]
+fn self_install_puts_the_setup_skill_with_the_users_own_and_leaves_theirs_alone() {
+    let user = tempfile::tempdir().unwrap();
+    let file = user.path().join(".claude/skills/ns-setup/SKILL.md");
+    let said = skill_install(user.path());
+    assert_eq!(said["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(said["skills"][0]["harness"], "claude");
+    assert_eq!(said["skills"][0]["path"], file.to_str().unwrap());
+    assert_eq!(said["skills"][0]["result"], "written");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\nname: ns-setup\n"), "{text}");
+    assert_eq!(skill_install(user.path())["skills"][0]["result"], "current");
+
+    let theirs = "---\nname: ns-setup\n---\nmine\n";
+    std::fs::write(&file, theirs).unwrap();
+    let said = skill_install(user.path());
+    assert_eq!(said["skills"][0]["result"], "left_alone");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+}
+
+#[test]
+fn installing_a_version_puts_the_setup_skill_there_too() {
+    let repo = Repo::bare();
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    installed(&home, "9.9.9");
+    self_install(&repo, &home, &tmp.path().join("bin")).success();
+    assert!(home.join("claude/skills/ns-setup/SKILL.md").is_file());
+}
+
+#[test]
+fn a_skill_that_cannot_be_written_fails_only_an_install_of_the_skill_alone() {
+    let repo = Repo::bare();
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    installed(&home, "9.9.9");
+    // A file where the directory should be.
+    std::fs::write(home.join("claude"), "").unwrap();
+    let out = self_install(&repo, &home, &tmp.path().join("bin")).success();
+    let said: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(said["version"], "9.9.9");
+    assert_eq!(said["skills"][0]["result"], "failed");
+    let err = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+    assert!(
+        err.contains("the `ns-setup` skill was not installed"),
+        "{err}"
+    );
+    Command::cargo_bin("ns")
+        .unwrap()
+        .args(["self", "install"])
+        .env("CLAUDE_CONFIG_DIR", home.join("claude"))
+        .current_dir(&repo.path)
+        .assert()
+        .failure();
 }
 
 #[test]

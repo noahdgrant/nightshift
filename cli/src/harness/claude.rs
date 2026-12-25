@@ -281,15 +281,23 @@ pub struct Claude {
     hidden: Vec<PathBuf>,
 }
 
+/// Where Claude Code keeps its files, from the values of `CLAUDE_CONFIG_DIR` and `HOME`. An empty
+/// one counts as unset: a path made from it would be in the directory `ns` runs in.
+fn config_dir(own: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    let set = |value: Option<OsString>| value.filter(|v| !v.is_empty()).map(PathBuf::from);
+    set(own).or_else(|| set(home).map(|home| home.join(".claude")))
+}
+
 impl Claude {
     pub fn new(os: Box<dyn Os>) -> Claude {
         Claude::with_program("claude", os)
     }
 
     pub fn with_program(program: impl Into<OsString>, os: Box<dyn Os>) -> Claude {
-        let config = std::env::var_os("CLAUDE_CONFIG_DIR")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".claude")));
+        let config = config_dir(
+            std::env::var_os("CLAUDE_CONFIG_DIR"),
+            std::env::var_os("HOME"),
+        );
         Claude {
             program: program.into(),
             os,
@@ -615,6 +623,11 @@ impl Harness for Claude {
 
     fn skills_dir(&self) -> &'static str {
         ".claude/skills"
+    }
+
+    fn user_skills_dir(&self) -> Result<PathBuf> {
+        let config = self.config.as_ref().context("HOME is not set")?;
+        Ok(config.join("skills"))
     }
 
     fn instructions_read(&self, root: &Path, file: &Path) -> bool {
@@ -967,6 +980,17 @@ mod tests {
             env: Default::default(),
             events: None,
         }
+    }
+
+    #[test]
+    fn an_empty_config_directory_or_home_counts_as_unset() {
+        let dir = |own: Option<&str>, home: Option<&str>| {
+            config_dir(own.map(OsString::from), home.map(OsString::from))
+        };
+        assert_eq!(dir(Some("/c"), Some("/h")), Some("/c".into()));
+        assert_eq!(dir(Some(""), Some("/h")), Some("/h/.claude".into()));
+        assert_eq!(dir(None, Some("/h")), Some("/h/.claude".into()));
+        assert_eq!(dir(Some(""), Some("")), None);
     }
 
     #[test]

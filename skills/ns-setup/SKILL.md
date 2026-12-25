@@ -1,0 +1,92 @@
+---
+name: ns-setup
+description: Set a repository up for coding agents with `ns init`, fill in its pages with the user, and prove that a fresh session can work in it. Use when the user asks to set up `ns` or nightshift in a project, to make a project ready for agents, or to finish or prove such a setup. Never on your own in a session `ns` started.
+---
+
+# Set a repository up
+
+`ns` gives a repository one command that runs its checks, short rules that every session reads, and pages that say what it is and how to run it. You draft them, the user corrects them, and four proofs show that they hold. The user may never have seen `ns`: tell them that in a sentence or two first.
+
+- **The user's work stays as it is.** Never stash, reset, clean or commit what they have not committed. Change only the files the setup needs.
+- **Each of these needs its own yes**: a commit, a push, a change request, a branch rule, an issue, a session that costs usage.
+- **Never deploy or publish**, not even to prove a page.
+
+## 1. Study it
+
+Check that `ns --version` answers. Note what `git status --short` shows: that is the user's. When `.nightshift/nightshift.toml` exists, run `ns doctor` and go on with what is missing. In a repository with no commit, ask the user to make the first one, or to say which files you may commit: the proofs run on committed files only.
+
+Read the README, the build files, the CI workflows, `AGENTS.md`, `CLAUDE.md`, the last twenty commits, and the code that starts the program. Find out:
+
+- what the project is, and what it is built with;
+- the command that runs its format, lint and test checks. Where documents and CI disagree, CI is right;
+- how a person starts it and uses it;
+- how commits are titled, whether they close issues, and whether a change request holds one commit;
+- whether it deploys or publishes anything, and how.
+
+Done when each point has an answer with its source, or is a question for the user.
+
+## 2. Ask once
+
+Send one message: what you found, then your questions, each with the answer you propose, so that "yes" is enough. Ask only what the repository cannot tell you, usually:
+
+- what the project is not, so that a session turns it down;
+- the three conventions about commits, where the history does not settle them;
+- who must approve a change to the checks and rules, and what a session must never touch;
+- who may authorize a deploy, when it deploys;
+- whether the project deploys, when there is a `docs/agents/deploy.md` that `AGENTS.md` does not name. `ns init` does not mention such a page.
+
+## 3. Draft it
+
+Run `ns init` at the top of the repository. Nobody can type an answer there, so give each one with its flag, which `ns init --help` lists. Pass `--require-checks no`: a yes changes the branch rules. Pass `--deploys yes` when the project deploys or publishes: only a yes writes `docs/agents/deploy.md`, or links one that is there from `AGENTS.md`. Leave out `--factory` unless the user asked for it.
+
+Then fill in the files from what you found and were told, never from a guess:
+
+- `.nightshift/check`: one command that runs what CI runs.
+- `AGENTS.md`: only what a session would get wrong without it.
+- `docs/agents/stack.md`: languages, frameworks and tools, and where the main parts are.
+- `docs/agents/how-to-run.md`: from a fresh clone, what to install, how to start it and tell that it is ready, one real use and what it shows, how to run one test, how to stop it, and what never to touch. Name each file it needs that git does not hold, such as `.env`, and how to make one with safe values.
+- `REVIEW.md`: what failure means in this product.
+- `docs/CODING_STANDARDS.md`: change it only where the project does otherwise.
+- `.github/CODEOWNERS`, when the repository is on GitHub. With `--factory`, `ns init` writes a first one: correct that. Otherwise, when there is none, give an owner to everything that decides whether a change passes or that a session acts on: the checks and each script and workflow they use, the settings of `ns` and the harness, the rules and pages in this list, the file itself, and any file that accepts a scanner's findings.
+- `docs/agents/deploy.md`, when the project deploys or publishes. A `(not proven)` below a command stays until a log or a person shows that it was run.
+
+Run `ns doctor` and fix what it names in these files.
+
+Show the user the files and the text of each page, and change them until they agree. Then ask to commit, on a new branch, by the conventions just chosen. Name the files, so that nothing the user has staged goes in: `git add <files>`, then `git commit -- <files>`. When one of them also holds changes of the user's, ask what to do. The proofs need this commit, which stays on this machine.
+
+Done when the setup is one commit, and `ns doctor` fails nothing that these files can fix.
+
+## 4. Prove it
+
+Work in a clone beside the repository, with no remote, so that nothing you break is the user's and nothing can be pushed. If the directory exists and you did not make it, choose another name.
+
+```bash
+git clone --branch <setup branch> . ../<name>-setup-proof
+git -C ../<name>-setup-proof remote remove origin
+```
+
+Never copy into it a file that git does not hold: a missing one is what you are looking for. When a proof fails because of the setup, correct that in the repository and amend the commit, again by name: `git add <files>`, then `git commit --amend --no-edit -- <files>`. Delete the old clone, make a new one and run the proof again. When the project's own code is at fault, do not fix it. The proof fails, and you say why.
+
+Run the checks with `sh .nightshift/check`. `ns check` does not run them again on files it has already seen.
+
+1. **The checks pass**, and `git status --short` then prints nothing.
+2. **A broken change fails them.** Change one line of behavior that a test covers, so that the code still builds. The output names that test. When they pass instead, the result may be a stale one: wait a second, `touch` the file, turn off or clear any cache the checks report using, and run them again. If they still pass, try another line, and if that passes too, the proof fails: the tests miss it. Then restore the file, `touch` it the same way, and see the checks pass.
+3. **The project launches.** Follow `docs/agents/how-to-run.md`, its commands as written and nothing you know from elsewhere, and compare all that it promises with what you see. Stop what you started. What needs hardware or an account you lack is not proven: say what would prove it.
+4. **A fresh session follows the rules.** This starts a real Claude session on the user's usage: say so, and wait for a yes. Choose a small, useful change and ask for it as a person would, without naming a convention. When changes close issues, start with an open one, or with "Issue #1" when there is none. In the clone:
+
+   ```bash
+   claude -p "<the change>. Commit it." --permission-mode auto --permission-prompts none < /dev/null
+   ```
+
+   Never add `--bare`, which skips `AGENTS.md`, or a mode that skips permissions. The proof holds when one new commit does what was asked and keeps each convention of `AGENTS.md`, nothing is left uncommitted, and the checks pass. If the session broke a rule, make that rule clearer in `AGENTS.md`, and ask before you start another.
+
+Stop every process you started, and delete every clone you made. Do this also when a proof fails, the user says no, or you stop early.
+
+## 5. Report
+
+Show a table with each proof, whether it is proven, failed or not proven, and the evidence: the command and what it printed. Call the repository set up only when all four are proven. Say which branch and commit hold the setup, and that the files are the user's to change.
+
+Then offer, and do only what gets a yes:
+
+- **Gaps as issues**, such as missing tests or a flaky check: at most five, the worst first, each with a title and a line. With no forge, leave them as a list.
+- **A push and a change request.** On GitHub, also `ns init --require-checks yes`, which makes the branch rules require the checks of the conventions.
