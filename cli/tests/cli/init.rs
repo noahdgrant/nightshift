@@ -1049,9 +1049,9 @@ fn a_project_that_deploys_gets_the_page_once_with_a_line_that_leads_to_it() {
     for part in [
         "\nA session does not deploy, publish or roll back anything without the authorization this page names.",
         "\n| Environment or channel | Who may authorize a deploy to it |\n",
-        "\n## Deploy\n\n[Fill in: the command",
-        "\n## Healthy\n\n[Fill in: ",
-        "\n## Roll back\n\n[Fill in: ",
+        "\n## Deploy\n\nReplace this with the command",
+        "\n## Healthy\n\nReplace this with ",
+        "\n## Roll back\n\nReplace this with ",
         "Where there is no way back, as with some firmware or a published version, say so, and say what is checked before the deploy instead.",
     ] {
         assert!(text.contains(part), "{part}: {text}");

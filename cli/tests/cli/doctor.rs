@@ -284,7 +284,7 @@ fn a_complete_setup_passes_every_check() {
             "instructions",
             "standards",
             "review",
-            "deploy",
+            "pages",
             "tools",
             "settings",
             "containment",
@@ -315,6 +315,21 @@ fn a_complete_setup_passes_every_check() {
         check(&report, "settings")["detail"],
         "every setting ns reads is in .nightshift/nightshift.toml"
     );
+}
+
+#[test]
+fn a_page_that_still_holds_its_placeholder_text_fails_the_pages_check() {
+    let setup = Setup::new();
+    let page = setup.repo.path.join("docs/agents/stack.md");
+    std::fs::create_dir_all(page.parent().unwrap()).unwrap();
+    std::fs::write(
+        &page,
+        "# Stack\n\nReplace this with the languages, frameworks and tools the repository uses.\n",
+    )
+    .unwrap();
+    only_fails(&setup, "pages", "docs/agents/stack.md on line 3;");
+    std::fs::write(&page, "# Stack\n\nRust.\n").unwrap();
+    assert!(setup.doctor().0);
 }
 
 #[test]
@@ -349,7 +364,7 @@ fn a_repository_with_only_the_framework_is_checked_for_nothing_of_the_factory() 
             "instructions",
             "standards",
             "review",
-            "deploy",
+            "pages",
             "tools",
             "settings"
         ]
@@ -1040,17 +1055,18 @@ fn a_review_page_at_the_old_path_fails_and_names_the_new_one() {
 fn a_deploy_page_fails_only_while_it_has_text_to_fill_in() {
     let setup = Setup::new();
     let (_, report) = setup.doctor();
-    let none = check(&report, "deploy")["detail"].as_str().unwrap();
+    let none = check(&report, "pages")["detail"].as_str().unwrap();
     assert!(none.contains("`ns init --deploys yes`"), "{none}");
     let page = setup.repo.path.join("docs/agents/deploy.md");
     std::fs::create_dir_all(page.parent().unwrap()).unwrap();
-    std::fs::write(&page, "# Deploy\n\n[Fill in: a]\n\nb [Fill in: c]\n").unwrap();
-    only_fails(&setup, "deploy", "on line 3, 5;");
+    let asks = "Replace this with the command that deploys to each, or what starts it, such as a tag or a merge.";
+    std::fs::write(&page, format!("# Deploy\n\n{asks}\n\n{asks}\n")).unwrap();
+    only_fails(&setup, "pages", "docs/agents/deploy.md on line 3, 5;");
     // A command that nobody has run is no fault.
     std::fs::write(&page, "# Deploy\n\n`make ship` (not proven)\n").unwrap();
     let (ok, report) = setup.doctor();
     assert!(ok, "{report}");
-    assert_eq!(check(&report, "deploy")["detail"], "docs/agents/deploy.md");
+    assert_eq!(check(&report, "pages")["detail"], "each is filled in");
 }
 
 #[test]

@@ -1369,6 +1369,9 @@ mod tests {
         fn skills_dir(&self) -> &'static str {
             unreachable!()
         }
+        fn user_skills_dir(&self) -> anyhow::Result<std::path::PathBuf> {
+            unreachable!()
+        }
         fn instructions_read(&self, _: &std::path::Path, _: &std::path::Path) -> bool {
             unreachable!()
         }

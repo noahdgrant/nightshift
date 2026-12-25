@@ -78,7 +78,7 @@ pub enum Command {
     /// Read the run log: every unit's moves, however each was started.
     #[command(subcommand, arg_required_else_help = true)]
     Event(Event),
-    /// Install the versions of ns this machine runs.
+    /// Install the versions of ns this machine runs, and the skill that sets a repository up.
     #[command(name = "self", subcommand, arg_required_else_help = true)]
     Self_(Self_),
     /// Set how ns reaches the forge on this machine.
@@ -220,7 +220,8 @@ pub enum Event {
 
 #[derive(Subcommand)]
 pub enum Self_ {
-    /// Download a version of ns from its release, so a repository pinned to it can run.
+    /// Download a version of ns from its release, so a repository pinned to it can run, and put this
+    /// ns's `ns-setup` skill with your own skills. With no version, only the skill.
     Install(self_::Args),
 }
 

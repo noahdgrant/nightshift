@@ -9,6 +9,7 @@ use anyhow::{bail, Result};
 use clap::Args as ClapArgs;
 use serde_json::json;
 
+use crate::commands::init;
 use crate::conventions::Convention;
 use crate::forge::codeowners::{self, Owners};
 use crate::forge::{Forge, NotSetUp};
@@ -61,7 +62,7 @@ pub fn run(_args: Args) -> Result<()> {
         instructions_reach(&root),
         standards(&root),
         review(&root),
-        deploy(&root),
+        pages(&root, layer),
         tools(&root),
         settings_complete(&root, layer),
     ];
@@ -708,33 +709,37 @@ fn review(root: &Path) -> Check {
     }
 }
 
-/// A page about deploys must be filled in. A repository may have none.
-fn deploy(root: &Path) -> Check {
-    const NAME: &str = "deploy";
-    const PATH: &str = deploy_page::PATH;
-    let text = match std::fs::read(root.join(PATH)) {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return pass(
-                NAME,
-                format!("there is no {PATH}; if the project deploys or publishes anything, run `ns init --deploys yes`"),
-            )
-        }
-        Err(e) => return fail(NAME, format!("{PATH} cannot be read: {e}")),
+/// No page may still hold a line of its first version that asks to be replaced: a session reads the
+/// page and learns nothing from it. A repository may have no page about deploys.
+fn pages(root: &Path, layer: Layer) -> Check {
+    const NAME: &str = "pages";
+    const DEPLOY: &str = deploy_page::PATH;
+    let unfilled = match init::pages_unfilled(root, layer) {
+        Ok(unfilled) => unfilled,
+        Err(e) => return fail(NAME, format!("{e:#}")),
     };
-    let open: Vec<String> = deploy_page::placeholders(&text)
-        .iter()
-        .map(usize::to_string)
-        .collect();
-    if open.is_empty() {
-        pass(NAME, PATH)
-    } else {
-        fail(
+    if !unfilled.is_empty() {
+        let list: Vec<String> = unfilled
+            .iter()
+            .map(|(page, lines)| {
+                let lines: Vec<String> = lines.iter().map(usize::to_string).collect();
+                format!("{page} on line {}", lines.join(", "))
+            })
+            .collect();
+        return fail(
             NAME,
             format!(
-                "{PATH} still has text to fill in, on line {}; write there what it asks for, then commit it",
-                open.join(", ")
+                "text to replace is left in {}; write there what it asks for, then commit it, or ask a session to set the repository up with the `ns-setup` skill, which `ns self install` installs",
+                list.join("; ")
             ),
+        );
+    }
+    if root.join(DEPLOY).symlink_metadata().is_ok() {
+        pass(NAME, "each is filled in")
+    } else {
+        pass(
+            NAME,
+            format!("each is filled in; there is no {DEPLOY}, so if the project deploys or publishes anything, run `ns init --deploys yes`"),
         )
     }
 }

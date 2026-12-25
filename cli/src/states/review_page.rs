@@ -8,8 +8,8 @@ pub const PATH: &str = "REVIEW.md";
 /// Where the page was before it moved to `PATH`. Nothing reads it there.
 pub const OLD_PATH: &str = "docs/agents/review.md";
 
-/// The first version `ns init` writes. It holds as it is, until a person makes it specific. How to
-/// review is in `ns-review` and not here.
+/// The first version `ns init` writes. A review can use it as it is, and `ns doctor` fails until a
+/// person has made it specific. How to review is in `ns-review` and not here.
 pub const TEMPLATE: &str = "# Review
 
 What a review of a change here must know. Read by `ns-review`, by the risk classifier that says whether a person must look at a change before it merges, and by Claude Code's `/code-review`.

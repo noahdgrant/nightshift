@@ -29,6 +29,8 @@ fn sync_writes_every_skill_where_claude_finds_it() {
     assert_eq!(report["synced"][0]["harness"], "claude");
     assert_eq!(report["synced"][0]["dir"], ".claude/skills");
     assert_eq!(report["synced"][0]["written"], 19);
+    // `ns self install` puts it with the user's own, and a session would find it twice.
+    assert!(!skill_file(&repo, "ns-setup").exists());
     assert_eq!(
         std::fs::read_to_string(skill_file(&repo, "ns-grilling")).unwrap(),
         shipped("ns-grilling")

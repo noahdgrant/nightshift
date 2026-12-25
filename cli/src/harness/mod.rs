@@ -177,6 +177,9 @@ pub trait Harness {
     /// Where, relative to a repository's top, this harness looks for skills.
     fn skills_dir(&self) -> &'static str;
 
+    /// Where this harness looks for the user's own skills, which it finds in every repository.
+    fn user_skills_dir(&self) -> Result<PathBuf>;
+
     /// Whether a session a person starts at `root` reads `file`, the repository's instructions.
     fn instructions_read(&self, root: &Path, file: &Path) -> bool;
 
@@ -627,6 +630,8 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub const ALL: [Kind; 1] = [Kind::Claude];
+
     pub fn name(self) -> &'static str {
         match self {
             Kind::Claude => "claude",
@@ -806,6 +811,9 @@ mod tests {
             unreachable!()
         }
         fn skills_dir(&self) -> &'static str {
+            unreachable!()
+        }
+        fn user_skills_dir(&self) -> Result<PathBuf> {
             unreachable!()
         }
         fn instructions_read(&self, _: &std::path::Path, _: &std::path::Path) -> bool {

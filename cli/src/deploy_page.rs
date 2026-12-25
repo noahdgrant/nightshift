@@ -12,36 +12,37 @@ use crate::instructions::{self, Added};
 /// Where the page is, from the repository root.
 pub const PATH: &str = "docs/agents/deploy.md";
 
-/// How each place of [`TEMPLATE`] that a person fills in starts.
-const PLACEHOLDER: &str = "[Fill in:";
-
-/// The first version. `(not proven)` stands after each command from the start, so one that is
-/// filled in and never run says so.
+/// The first version. Each place to fill in is a line of its own that starts as the other pages' do,
+/// by which `ns doctor` finds it. `(not proven)` stands on the line below each command from the start,
+/// so it stays when the line is replaced, and a command never run says so.
 pub const TEMPLATE: &str = "# Deploy
 
 How the project is deployed or published, how to tell that it is healthy, and how to go back.
 
 A session does not deploy, publish or roll back anything without the authorization this page names. Where the page names none, it asks a person first.
 
-`(not proven)` after a command means that nobody has run it yet. Take the mark away once it has worked.
+`(not proven)` below a command means that nobody has run it yet. Take the mark away once it has worked.
 
 ## Where it goes
 
 | Environment or channel | Who may authorize a deploy to it |
 | --- | --- |
-| [Fill in: a row for each, such as staging, production, a package registry or a firmware channel.] | [Fill in: a person, a role or a rule, and whether a session may act on it alone, such as \"the release manager, never a session\" or \"any person or session, once the checks pass\".] |
+Replace this with a row for each, such as staging, production, a package registry or a firmware channel. Who may authorize it is a person, a role or a rule, and whether a session may act on it alone, such as \"the release manager, never a session\" or \"any person or session, once the checks pass\".
 
 ## Deploy
 
-[Fill in: the command that deploys to each, or what starts it, such as a tag or a merge.] (not proven)
+Replace this with the command that deploys to each, or what starts it, such as a tag or a merge.
+(not proven)
 
 ## Healthy
 
-[Fill in: what to look at after a deploy, such as a health address, a log or an install of the published package, and what it shows when all is well.] (not proven)
+Replace this with what to look at after a deploy, such as a health address, a log or an install of the published package, and what it shows when all is well.
+(not proven)
 
 ## Roll back
 
-[Fill in: the command that brings the version before back. Where there is no way back, as with some firmware or a published version, say so, and say what is checked before the deploy instead.] (not proven)
+Replace this with the command that brings the version before back. Where there is no way back, as with some firmware or a published version, say so, and say what is checked before the deploy instead.
+(not proven)
 ";
 
 /// The line of the repository's instructions that leads to the page.
@@ -108,15 +109,6 @@ pub fn link(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The numbers of the lines of `text`, a repository's page, that still hold a placeholder.
-pub fn placeholders(text: &str) -> Vec<usize> {
-    text.lines()
-        .enumerate()
-        .filter(|(_, line)| line.contains(PLACEHOLDER))
-        .map(|(index, _)| index + 1)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,21 +138,6 @@ mod tests {
             let said = settled(first, given, typed);
             assert_eq!(said, (page, asked), "{first} {given:?} {typed:?}");
         }
-    }
-
-    #[test]
-    fn the_first_version_is_all_placeholders_to_doctor_until_each_is_filled_in() {
-        let open = placeholders(TEMPLATE);
-        let headings = TEMPLATE.lines().filter(|l| l.starts_with("## ")).count();
-        assert_eq!((open.len(), headings), (4, 4));
-        let filled: String = TEMPLATE
-            .lines()
-            .map(|line| match line.split_once(PLACEHOLDER) {
-                Some((before, _)) => format!("{before}`make it` (not proven)\n"),
-                None => format!("{line}\n"),
-            })
-            .collect();
-        assert_eq!(placeholders(&filled), Vec::<usize>::new());
     }
 
     #[test]
