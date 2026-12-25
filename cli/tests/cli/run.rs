@@ -305,10 +305,11 @@ case "$1 $2" in
 "pr list") branch=ns/5; prev=; for a in "$@"; do [ "$prev" = --head ] && branch=$a; prev=$a; done
   merged_at=null; if [ -e "{bin}/merged" ] && {{ [ ! -s "{bin}/merged" ] || grep -qx "$branch" "{bin}/merged"; }}; then state=MERGED; merged_at='"2026-11-06T12:00:00Z"'; elif [ -e "{bin}/closed" ]; then state=CLOSED; else state=OPEN; fi
   head=$(cat "{bin}/pr-head" 2>/dev/null || git rev-parse "refs/heads/$branch" 2>/dev/null)
+  merged_as=null; [ -e "{bin}/merged-as" ] && merged_as='{{"oid":"'$(cat "{bin}/merged-as")'"}}'
   older=; [ -e "{bin}/older-closed" ] && older=',{{"number":3,"url":"https://forge.example/3","state":"CLOSED","headRefOid":"'$head'","mergedAt":null}}'
   title=$(cat "{bin}/pr-title" 2>/dev/null || echo 'Add a thing')
   body=$(cat "{bin}/pr-body" 2>/dev/null || echo '""')
-  if [ -e "{bin}/opened" ]; then echo '[{{"number":9,"url":"https://forge.example/9","title":"'"$title"'","body":'"$body"',"state":"'$state'","headRefOid":"'$head'","mergedAt":'$merged_at'}}'$older']'; else echo '[]'; fi;;
+  if [ -e "{bin}/opened" ]; then echo '[{{"number":9,"url":"https://forge.example/9","title":"'"$title"'","body":'"$body"',"state":"'$state'","headRefOid":"'$head'","mergeCommit":'$merged_as',"mergedAt":'$merged_at'}}'$older']'; else echo '[]'; fi;;
 "pr create") touch "{bin}/opened"; rm -f "{bin}/closed"; echo https://forge.example/9;;
 "pr checks") [ -x "{bin}/checks-answer" ] && "{bin}/checks-answer" && exit 0; {checks};;
 "issue create") echo https://github.com/o/r/issues/12;;
@@ -7720,6 +7721,53 @@ fn a_grade_line_is_kept_in_grades_jsonl_with_every_field() {
     for s in grade["sessions"].as_array().unwrap() {
         assert!(s["model"].is_null() && s["tokens"].is_null(), "{s}");
     }
+}
+
+/// Has the forge's merge do what a squash merge does: another unit's commit lands on the origin's
+/// `main`, then one commit with the change of `ns/5`. The forge names that commit and still knows
+/// the head of the change request once its branch is gone.
+fn squash_merges(repo: &Repo) {
+    let bin = repo.path.parent().unwrap().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    script(
+        &bin,
+        "on-pr-merge",
+        &format!(
+            r#"set -e
+git rev-parse ns/5 > "{bin}/pr-head"
+{advance}
+git fetch -q origin ns/5
+git -c user.name=t -c user.email=t@t merge -q --squash FETCH_HEAD
+git -c user.name=t -c user.email=t@t commit -q -m "feat: add a thing"
+git push -q origin main
+git rev-parse HEAD > "{bin}/merged-as""#,
+            bin = bin.display(),
+            advance = base_advance_script(repo, "other.txt", "other"),
+        ),
+    );
+}
+
+#[test]
+fn a_unit_graded_after_its_merge_gives_a_replay_case_without_its_change() {
+    let repo = Repo::new();
+    git(
+        &repo.path,
+        &["push", "-q", "--set-upstream", "origin", "main"],
+    );
+    let before = git(&repo.path, &["rev-parse", "main"]).trim().to_string();
+    squash_merges(&repo);
+    run_merged(&repo, &Fakes::passing(), &[]).success();
+    // The merge really is on the base branch, two commits on, when the unit is graded.
+    let files = |rev: &str| git(&origin(&repo), &["ls-tree", "--name-only", rev]);
+    assert!(files("main").contains("thing.txt"), "{}", files("main"));
+    assert_eq!(grades(&repo).len(), 4);
+    assert!(grades(&repo).iter().all(|g| g["base"] == before.as_str()));
+
+    let path = tools(&repo, &Fakes::passing());
+    run_args(&repo, &path, &["replay", "add", "5", "thing"]).success();
+    let base = std::fs::read_to_string(repo.path.join("evals/replay/thing/base")).unwrap();
+    assert_eq!(base.trim(), before);
+    assert!(!files(base.trim()).contains("thing.txt"));
 }
 
 #[test]

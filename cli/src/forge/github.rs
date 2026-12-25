@@ -538,7 +538,7 @@ impl Forge for GitHub {
                 "--limit",
                 "1",
                 "--json",
-                "number,url,title,body,state,headRefOid,mergedAt",
+                "number,url,title,body,state,headRefOid,mergedAt,mergeCommit",
             ],
         )?;
         let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
@@ -564,6 +564,7 @@ impl Forge for GitHub {
                 .as_str()
                 .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
                 .map(|t| t.timestamp()),
+            merged_as: pr["mergeCommit"]["oid"].as_str().map(String::from),
         }))
     }
 
@@ -1335,17 +1336,19 @@ mod tests {
         assert_eq!(pr.number, 9);
         assert_eq!(pr.state, ChangeState::Merged);
         assert_eq!(pr.merged_at, None);
+        assert_eq!(pr.merged_as, None);
     }
 
     #[test]
-    fn the_time_a_change_request_merged_is_read_in_seconds() {
+    fn when_a_change_request_merged_and_as_which_commit_is_read() {
         let tmp = tempfile::tempdir().unwrap();
         let gh = fake(
             tmp.path(),
-            r#"[{"number":9,"url":"u","state":"MERGED","mergedAt":"2026-11-06T12:00:00Z"}]"#,
+            r#"[{"number":9,"url":"u","state":"MERGED","mergedAt":"2026-11-06T12:00:00Z","mergeCommit":{"oid":"abc"}}]"#,
         );
         let pr = gh.change_request_get(tmp.path(), "ns/u1").unwrap().unwrap();
         assert_eq!(pr.merged_at, Some(1_793_966_400));
+        assert_eq!(pr.merged_as.as_deref(), Some("abc"));
     }
 
     /// A stand-in for `gh` that fails `failures` times, then prints `stdout`. It counts its calls

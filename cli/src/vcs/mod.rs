@@ -132,6 +132,13 @@ pub trait Vcs {
     /// request's head. The workspace at `path` fetches `head` when it does not have it.
     fn commit_contains(&self, path: &Path, head: &str, commit: &str) -> Result<bool>;
 
+    /// The commit a merged change was made on, given `head`, the last commit of its branch, and
+    /// `merged_as`, the commit of the base branch it merged as: the last commit the branch has in
+    /// common with the base branch as it was before the merge. It holds for a squash, a rebase and a
+    /// merge commit, also when others merged in between. The repository at `path` fetches a commit it
+    /// does not have.
+    fn change_base_find(&self, path: &Path, head: &str, merged_as: &str) -> Result<String>;
+
     /// Whether `commit` is part of the workspace's branch.
     fn workspace_contains(&self, path: &Path, commit: &str) -> Result<bool>;
 

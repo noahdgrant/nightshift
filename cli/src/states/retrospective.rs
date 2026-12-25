@@ -7,7 +7,7 @@ use super::build_summary::BuildSummary;
 use super::{after_merge, session_run, Context, BUILT_SNAPSHOT};
 use crate::approvals::{Approvals, FileApprovals};
 use crate::artifact::{self, DIR};
-use crate::forge::{ChangeRequest, ChangeState};
+use crate::forge::{ChangeRequest, ChangeState, Forge};
 use crate::grades;
 use crate::harness::{unclaimed_of, usage_limit_of, Task};
 use crate::manifest::{self, Retrospective};
@@ -16,6 +16,7 @@ use crate::rubric::{self, Rubric};
 use crate::runlog::{self, RunLog};
 use crate::state::{Outcome, State};
 use crate::transcripts::Transcripts;
+use crate::vcs::Vcs;
 use crate::workspace;
 
 /// The most a session's text may be in the retrospective's prompt, in bytes. A longer one is cut
@@ -238,11 +239,13 @@ fn grade(
             "the reply has no valid `GRADE: <rubric> <score> <reason>` line for {name}"
         ));
     }
-    // The base branch's commit when graded; the main checkout's own when the remote has none.
-    let base = match ctx.vcs.base_fetch(root).ok().flatten() {
-        Some(tip) => tip,
-        None => ctx.vcs.workspace_head_find(root)?,
-    };
+    // The forge can have moved the branch onto a newer commit than the workspace is on, so what
+    // merged says it best. The workspace's own base never holds the change either.
+    let base =
+        change_base_find(ctx.vcs.as_ref(), ctx.forge.as_ref(), root, &id).unwrap_or_else(|e| {
+            eprintln!("ns: unit {id} is graded with the base its workspace records: {e:#}");
+            base
+        });
     // Read again: the retrospective's own session is kept only now.
     let used = grades::with_retrospective(grades::sessions_use(
         &kept.sessions(&id).unwrap_or_default(),
@@ -261,6 +264,31 @@ fn grade(
         store.append(&line)?;
     }
     Ok(())
+}
+
+/// The commit the merged change of `unit` was made on, which does not hold the change. Read from the
+/// change request on the forge, so it does not matter what happened to the base branch since.
+pub fn change_base_find(
+    vcs: &dyn Vcs,
+    forge: &dyn Forge,
+    root: &Path,
+    unit: &str,
+) -> Result<String> {
+    let branch = workspace::locate(root, unit)?.branch;
+    let Some(cr) = forge.change_request_get(root, &branch)? else {
+        bail!("unit {unit} has no change request");
+    };
+    if cr.state != ChangeState::Merged {
+        bail!("change request {} has not merged", cr.number);
+    }
+    let merged_as = cr.merged_as.with_context(|| {
+        format!(
+            "the forge does not say which commit change request {} merged as",
+            cr.number
+        )
+    })?;
+    vcs.change_base_find(root, &cr.head, &merged_as)
+        .with_context(|| format!("cannot find the commit the change of unit {unit} was made on"))
 }
 
 /// The notes the states left under `.ns/<unit>/`, other than the build summary and the snapshot,
@@ -353,6 +381,7 @@ mod tests {
             state: ChangeState::Merged,
             head: "abc".into(),
             merged_at: Some(100),
+            merged_as: None,
         };
         merged_note(&log, &approvals, "7", &cr).unwrap();
         assert_eq!(approvals.approval_find(7, at(1, 9)).unwrap(), None);

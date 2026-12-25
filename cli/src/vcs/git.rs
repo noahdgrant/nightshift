@@ -47,6 +47,14 @@ impl Git {
             |r| retry::error_says(r, &TRANSIENT),
         )
     }
+
+    /// Fetches `commit` from the remote when the repository at `path` does not have it.
+    fn commit_fetch(&self, path: &Path, commit: &str) -> Result<()> {
+        if !succeeds(path, &["cat-file", "-e", &format!("{commit}^{{commit}}")]) {
+            self.remote_run(path, &["fetch", "-q", "origin", commit])?;
+        }
+        Ok(())
+    }
 }
 
 impl Vcs for Git {
@@ -496,13 +504,18 @@ impl Vcs for Git {
     fn commit_contains(&self, path: &Path, head: &str, commit: &str) -> Result<bool> {
         // The forge can move a branch by itself, as its "Update branch" does, to a commit no
         // local branch has.
-        if !succeeds(path, &["cat-file", "-e", &format!("{head}^{{commit}}")]) {
-            self.remote_run(path, &["fetch", "-q", "origin", head])?;
-        }
+        self.commit_fetch(path, head)?;
         Ok(succeeds(
             path,
             &["merge-base", "--is-ancestor", commit, head],
         ))
+    }
+
+    fn change_base_find(&self, path: &Path, head: &str, merged_as: &str) -> Result<String> {
+        self.commit_fetch(path, head)?;
+        self.commit_fetch(path, merged_as)?;
+        // Not the merged commit itself: a merge commit holds the whole branch.
+        run(path, &["merge-base", head, &format!("{merged_as}^1")])
     }
 
     fn workspace_contains(&self, path: &Path, commit: &str) -> Result<bool> {
@@ -1177,6 +1190,74 @@ mod tests {
         commit_file(&ws, "w.txt", "w\n");
         vcs.workspace_base_anchor(&root, &ws).unwrap();
         assert_eq!(vcs.workspace_base_find(&ws).unwrap(), first);
+    }
+
+    #[test]
+    fn the_base_of_a_merged_change_is_the_commit_it_was_made_on_however_it_merged() {
+        let ways: [(&str, &[&[&str]]); 3] = [
+            (
+                "squash",
+                &[
+                    &["merge", "-q", "--squash", "ns/1"],
+                    &["commit", "-q", "-m", "squashed"],
+                ],
+            ),
+            ("rebase", &[&["cherry-pick", "main..ns/1"]]),
+            ("merge", &[&["merge", "-q", "--no-ff", "ns/1"]]),
+        ];
+        for (way, merge) in ways {
+            let (tmp, root, ws) = repo_with_workspace();
+            let base = run(&ws, &["rev-parse", "HEAD"]).unwrap();
+            commit_file(&ws, "one.txt", "1\n");
+            let head = commit_file(&ws, "two.txt", "2\n");
+            commit_file(&root, "other.txt", "o\n");
+            for args in merge {
+                git(&root, args);
+            }
+            let merged_as = run(&root, &["rev-parse", "HEAD"]).unwrap();
+            commit_file(&root, "later.txt", "l\n");
+            git(&root, &["push", "-q", "origin", "main", "ns/1"]);
+            assert_eq!(
+                Git::new()
+                    .change_base_find(&root, &head, &merged_as)
+                    .unwrap(),
+                base,
+                "{way}"
+            );
+
+            // A repository that has neither commit fetches both.
+            let empty = tmp.path().join("empty");
+            git(tmp.path(), &["init", "-q", "empty"]);
+            let origin = tmp.path().join("origin.git");
+            git(
+                &empty,
+                &["remote", "add", "origin", &origin.to_string_lossy()],
+            );
+            assert_eq!(
+                Git::new()
+                    .change_base_find(&empty, &head, &merged_as)
+                    .unwrap(),
+                base,
+                "{way}, fetched"
+            );
+        }
+    }
+
+    #[test]
+    fn a_change_whose_branch_took_in_the_base_branch_was_made_on_what_it_took_in() {
+        let (_tmp, root, ws) = repo_with_workspace();
+        commit_file(&ws, "mine.txt", "m\n");
+        let taken = commit_file(&root, "other.txt", "o\n");
+        git(&ws, &["merge", "-q", "--no-edit", "main"]);
+        let head = run(&ws, &["rev-parse", "HEAD"]).unwrap();
+        commit_file(&root, "more.txt", "m\n");
+        let merged_as = commit_file(&root, "mine.txt", "m\n");
+        assert_eq!(
+            Git::new()
+                .change_base_find(&root, &head, &merged_as)
+                .unwrap(),
+            taken
+        );
     }
 
     #[test]
