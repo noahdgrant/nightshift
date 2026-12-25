@@ -396,9 +396,12 @@ fn follow_up_file(
     let unit = ctx.unit;
     let title = format!("fix: {} of unit {unit} does not hold after merge", item.id);
     let body = format!(
-        "{DISCLOSURE}\n\nThe change of #{unit} merged ({url}), and a check after the merge found \
-         that part of it does not hold:\n\n{reason}\n\n## What the verification left to the \
-         merge\n\n{}\n\n## Done when\n\n- What the `AFTER MERGE` line above says is true.\n",
+        "{DISCLOSURE}\n\n## What happens\n\nThe change of #{unit} merged ({url}), and a check after \
+         the merge found that part of it does not hold:\n\n{reason}\n\n## What should happen\n\n\
+         What the `AFTER MERGE` line under Evidence says is true.\n\n## How to reproduce it\n\nLook \
+         at what that line says to look at, now that the change has merged.\n\n## Impact\n\nUnknown\n\n\
+         ## Evidence\n\nWhat the verification left to the merge:\n\n{}\n\n## Since when\n\nSeen \
+         in a check after that merge. Whether it held before is unknown.\n",
         item.section
     );
     ctx.forge

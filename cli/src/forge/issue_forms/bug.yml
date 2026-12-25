@@ -1,0 +1,40 @@
+name: Bug report
+description: Something does not work as it should
+body:
+  - type: markdown
+    attributes:
+      value: Say what you saw, in your own words. Write "Unknown" where you do not know, and do not guess. Take out passwords, keys and personal data.
+  - type: textarea
+    id: happens
+    attributes:
+      label: What happens
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What should happen
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce it
+      description: The steps, commands or input that show it.
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact
+      description: Who does it hit, how badly and how often?
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: Messages, logs or screenshots, as they are.
+  - type: textarea
+    id: since
+    attributes:
+      label: Since when
+      description: The version, change or date it started with.

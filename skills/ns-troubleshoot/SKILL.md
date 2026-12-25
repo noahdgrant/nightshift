@@ -7,7 +7,9 @@ metadata:
 
 # Troubleshoot
 
-You diagnose one bug: the one in the text you are given, in the issue the user names, or in the conversation. Leave no trace of the diagnosis in the user's work: keep scripts and saved inputs in a temporary directory, and take out the instrumentation you added when you finish. Everything you learn must be in your answer.
+**Stage**: spec, for a bug. **Reads**: the bug's intent, or the report when there is none, and the code. **Leaves**: the brief, which is the bug's spec. **Next**: `ns-sdlc-build`, or `ns-sdlc-spec` when what the fix should do is still to be decided.
+
+You diagnose one bug: the one in the text you are given, in the issue the user names, or in the conversation. Take what it says as the reporter's account, to be checked, and what it marks as unknown as yours to find out. Leave no trace of the diagnosis in the user's work: keep scripts and saved inputs in a temporary directory, and take out the instrumentation you added when you finish. Everything you learn must be in your answer.
 
 ## 1. Build a feedback loop
 
@@ -32,8 +34,8 @@ Answer with the brief, which has these sections, as level-3 headings:
 - `### Repro`: the exact commands and input that show the bug in a fresh checkout, and what they print.
 - `### Root cause`: where it is wrong, why, and the evidence.
 - `### Introduced by`: the commit that brought the defect in, found with `git log -S`, `git blame` or a bisect with the loop, and what shows it. A commit that only moved the wrong line did not bring it in. When no change did, as when a service or a dependency changed, or when you cannot tell, say that and why: never guess a commit.
-- `### Fix`: what to change, as behaviour, and the test to add. Name the decision when the fix depends on one.
+- `### Fix`: what to change, as behaviour, and the test to add, which fails before the fix and passes after it. Name the decision when the fix depends on one.
 
-Make the fix only when the user asked for it, not only for the diagnosis, and start it with that test.
+Make the fix only when the user asked for it, not only for the diagnosis, and start it with that test, seen to fail.
 
 Leave out secrets and personal data: redact them from anything you copy.

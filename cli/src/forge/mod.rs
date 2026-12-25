@@ -3,6 +3,7 @@
 
 pub mod codeowners;
 mod github;
+pub mod issue_forms;
 pub mod workflow;
 
 use std::path::Path;

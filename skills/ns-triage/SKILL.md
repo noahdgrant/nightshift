@@ -15,16 +15,16 @@ Done when you can say in one sentence what the unit asks for and where in the co
 
 ## 2. Choose the route
 
-- **build**: the intent is clear and one person could do it in a sitting. A bug has a known way to reproduce it.
-- **define**: the intent is unclear, the change is large, or a design decision is open (a format, interface or tool the unit leaves to the implementer, or whether a list it adds to an interface can grow without bound, when neither the unit nor the code says).
-- **repro**: a bug with no reliable reproduction yet.
-- **info**: you cannot proceed without something only the reporter knows.
+- **build**: the description says what passes or fails, or leaves no doubt about it, and one person could do it in a sitting. A bug says what should happen and has a known way to reproduce it.
+- **define**: the description does not say what passes or fails, as when it is an intent that says what is wanted and why and no more; one of its open questions changes what gets built, and the code does not answer it; the change is large; or a design decision is open (a format, interface or tool the unit leaves to the implementer, or whether a list it adds to an interface can grow without bound, when neither the unit nor the code says).
+- **repro**: a bug with no reliable reproduction yet, such as one that says `Unknown` or nothing on how to reproduce it.
+- **info**: you cannot proceed without something only the reporter knows. An `Unknown` in a bug's impact, evidence or since when is no reason by itself.
 - **human**: it needs a judgement call, credentials or access you do not have.
 - **wontfix**: it is out of scope or already done.
 
 Before you choose **wontfix** or **define**, hold the unit against what `AGENTS.md` says the project is and is not. What that rules out is **wontfix**, not a design decision to settle; what it covers is not out of scope. When it says neither, judge scope by the code and the docs.
 
-When two routes fit, take the one that asks less of a person.
+When two routes fit, take the one that asks less of a person. **build** does not fit a unit you would have to write requirements for.
 
 ## 3. Say why
 

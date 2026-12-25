@@ -8,7 +8,7 @@ use crate::checks::{self, COMMAND_FILE};
 use crate::conventions::Ask;
 use crate::deploy_page::Page;
 use crate::enforcement::Hosting;
-use crate::forge::codeowners;
+use crate::forge::{codeowners, issue_forms};
 use crate::harness::Link;
 use crate::layer::{self, Layer, Recorded};
 use crate::{
@@ -211,7 +211,9 @@ fn labels_failed(recorded: Recorded) -> &'static str {
 /// the coding standards, `REVIEW.md` and the pages of `docs/agents/`, the one about deploys only for
 /// a project that does (see `deploy_page`). With a remote on the forge it writes the
 /// workflows that check the conventions chosen, and offers to have the forge require them (see
-/// `enforcement`): the only thing it asks the forge for, so the framework needs none.
+/// `enforcement`), and writes the issue forms when the repository has no templates (see
+/// `issue_forms`). It asks the forge for nothing else and goes on when it fails, so the framework
+/// needs none.
 ///
 /// The factory adds its page, a first `.github/CODEOWNERS`, which says what a person
 /// must merge, when the repository has none, the hooks that hold a session that supervises `ns` to
@@ -280,6 +282,10 @@ pub fn run(args: Args) -> Result<()> {
             files_write(&root, &enforcement::files(&chosen))?
         }
     };
+    let issue_forms_written = match hosting {
+        Hosting::NoRemote | Hosting::Elsewhere => 0,
+        Hosting::Served => issue_forms_write(forge::get().as_ref(), &root, &ensured.created)?,
+    };
     match layer {
         Layer::Framework => {}
         Layer::Factory => {
@@ -325,6 +331,7 @@ pub fn run(args: Args) -> Result<()> {
             "skills_written": synced.iter().map(|s| s.written).sum::<usize>(),
             "hooks": hooks,
             "workflows_written": workflows_written,
+            "issue_forms_written": issue_forms_written,
             "instruction_files": instruction_files,
             "instructions_linked": instructions_linked,
             "conventions": conventions,
@@ -340,6 +347,39 @@ pub fn run(args: Args) -> Result<()> {
         })
     );
     Ok(())
+}
+
+/// Writes the issue forms unless the repository has templates of its own, or once committed one of
+/// the forms and has since deleted them, and returns how many. They
+/// name labels the forge has, `created` among them, which its list may not show yet. A forge that
+/// cannot say gets forms without labels, since the framework works without it.
+fn issue_forms_write(
+    forge: &dyn forge::Forge,
+    root: &std::path::Path,
+    created: &[String],
+) -> Result<usize> {
+    if issue_forms::exist(root)? {
+        return Ok(0);
+    }
+    for path in issue_forms::paths() {
+        if vcs::get().workspace_file_known(root, path)? {
+            return Ok(0);
+        }
+    }
+    let mut have = created.to_vec();
+    let native = match forge.labels_list(root) {
+        Ok(labels) => {
+            have.extend(labels.into_iter().map(|l| l.name));
+            forge::unit_types_get(forge, root)
+        }
+        Err(e) => {
+            eprintln!("ns: the issue forms may lack labels, for those of the repository cannot be read: {e:#}");
+            Vec::new()
+        }
+    };
+    let forms = issue_forms::files(&have, &native);
+    let files: Vec<(&str, &str)> = forms.iter().map(|f| (f.path, f.text.as_str())).collect();
+    files_write(root, &files)
 }
 
 /// The repository's usual checks command, by the first of its files that names one.

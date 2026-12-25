@@ -345,6 +345,22 @@ impl Vcs for Git {
             .collect())
     }
 
+    fn workspace_file_known(&self, path: &Path, file: &str) -> Result<bool> {
+        if !succeeds(path, &["rev-parse", "--verify", "--quiet", "HEAD"]) {
+            return Ok(false);
+        }
+        let args = [
+            "log",
+            "-1",
+            "--format=%H",
+            "--full-history",
+            "HEAD",
+            "--",
+            file,
+        ];
+        Ok(!run(path, &args)?.is_empty())
+    }
+
     fn commit_find(&self, path: &Path, rev: &str) -> Result<String> {
         let spec = format!("{rev}^{{commit}}");
         run(path, &["rev-parse", "--verify", "--end-of-options", &spec])

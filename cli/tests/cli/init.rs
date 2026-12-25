@@ -323,6 +323,8 @@ fn the_skills_init_writes_are_not_changes_but_the_manifest_hook_agents_file_stan
         [
             ".claude/settings.json",
             ".github/CODEOWNERS",
+            ".github/ISSUE_TEMPLATE/bug.yml",
+            ".github/ISSUE_TEMPLATE/feature.yml",
             ".github/scripts/check-conventions.sh",
             ".github/workflows/closes-unit.yml",
             ".github/workflows/one-commit.yml",
@@ -705,7 +707,8 @@ fn an_agents_file_that_cannot_be_read_fails_init_and_is_left_as_it_is() {
 fn init_writes_the_check_of_each_chosen_convention_and_no_other() {
     let workflows = |repo: &Repo| -> Vec<String> {
         let all = changes(repo).into_iter();
-        all.filter(|f| f.starts_with(".github/")).collect()
+        all.filter(|f| f.starts_with(".github/") && !f.contains("ISSUE_TEMPLATE"))
+            .collect()
     };
     const SCRIPT: &str = ".github/scripts/check-conventions.sh";
     for (flags, written) in [
@@ -738,8 +741,8 @@ fn init_writes_the_check_of_each_chosen_convention_and_no_other() {
         assert_eq!(workflows(&repo), written);
         assert_eq!(report["workflows_written"], written.len());
         assert_eq!(framework_in(&repo)["workflows_written"], 0);
-        // Nobody was there to ask, so the forge was not.
-        assert_eq!(gh_log(&repo), "");
+        // Nobody was there to ask, so only the labels for the issue forms were read, once.
+        assert_eq!(gh_log(&repo), FORMS_READ);
     }
 }
 
@@ -775,6 +778,67 @@ fn on_github_without_gh_init_writes_the_workflows_and_says_to_install_it() {
     assert_eq!(report["checks_required"], "by_hand");
     assert_eq!(report["workflows_written"], 4);
     assert!(err.contains("install it from"), "{err}");
+    assert_eq!(report["issue_forms_written"], 2);
+    assert!(!form(&repo, "bug").contains("\nlabels:"));
+    assert!(err.contains("the issue forms may lack labels"), "{err}");
+}
+
+/// What `ns init` asks the forge for before it writes the issue forms.
+const FORMS_READ: &str =
+    "label list --limit 1000 --json name,description\napi orgs/{owner}/issue-types\n";
+
+fn form(repo: &Repo, name: &str) -> String {
+    let path = format!(".github/ISSUE_TEMPLATE/{name}.yml");
+    std::fs::read_to_string(repo.path.join(path)).unwrap()
+}
+
+#[test]
+fn on_github_init_writes_two_issue_forms_with_the_labels_the_repository_has() {
+    let factory = Repo::bare();
+    let report = init_in(&factory);
+    assert_eq!(report["issue_forms_written"], 2);
+    // The label it has just made, which the forge's list does not show yet, and no type.
+    for name in ["feature", "bug"] {
+        assert!(form(&factory, name).contains("\nlabels: [\"status:needs-triage\"]\nbody:\n"));
+    }
+
+    let framework = Repo::bare();
+    gh(&framework);
+    std::fs::write(
+        framework.path.parent().unwrap().join("labels.json"),
+        labels_json(&["bug"]),
+    )
+    .unwrap();
+    assert_eq!(framework_in(&framework)["issue_forms_written"], 2);
+    assert!(form(&framework, "bug").contains("\nlabels: [\"bug\"]\n"));
+    assert!(!form(&framework, "feature").contains("\nlabels:"));
+}
+
+#[test]
+fn init_leaves_a_repository_with_a_template_of_its_own_as_it_is() {
+    let repo = Repo::bare();
+    let dir = repo.path.join(".github/ISSUE_TEMPLATE");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("bug.yml"), "mine\n").unwrap();
+    let report = framework_in(&repo);
+    assert_eq!(report["issue_forms_written"], 0);
+    assert_eq!(form(&repo, "bug"), "mine\n");
+    assert!(!dir.join("feature.yml").exists());
+    assert_eq!(gh_log(&repo), "");
+
+    // One it wrote and a person then deleted stays deleted, and so do both once committed.
+    let repo = Repo::bare();
+    framework_in(&repo);
+    std::fs::remove_file(repo.path.join(".github/ISSUE_TEMPLATE/feature.yml")).unwrap();
+    assert_eq!(framework_in(&repo)["issue_forms_written"], 0);
+    let git = |args: &[&str]| crate::common::git(&repo.path, args);
+    git(&["add", ".github/ISSUE_TEMPLATE"]);
+    git(&["commit", "-q", "-m", "chore: add the bug form"]);
+    git(&["rm", "-q", "-r", ".github/ISSUE_TEMPLATE"]);
+    assert_eq!(framework_in(&repo)["issue_forms_written"], 0);
+    git(&["commit", "-q", "-m", "chore: remove the bug form"]);
+    assert_eq!(framework_in(&repo)["issue_forms_written"], 0);
+    assert!(!repo.path.join(".github/ISSUE_TEMPLATE").exists());
 }
 
 #[test]
@@ -825,7 +889,7 @@ fn init_has_the_forge_require_the_checks_once_when_told_yes_and_never_when_told_
     unruled_gh(&repo);
     let (report, _) = said(cmd.args(["--require-checks", "no"]));
     assert_eq!(report["checks_required"], "declined");
-    assert_eq!(gh_log(&repo), "");
+    assert!(!gh_log(&repo).contains("rules"), "{}", gh_log(&repo));
     let run = |answer: &str| {
         let mut cmd = framework_cmd(&repo);
         unruled_gh(&repo);

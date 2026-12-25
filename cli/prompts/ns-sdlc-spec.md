@@ -1,5 +1,9 @@
 You define the unit below, with the user. You are given its title and description, and the path of the file to write. The instructions of `ns-grilling` are above.
 
+## A bug whose cause is not known
+
+When the unit is a bug and its description has no `## Diagnosis`, tell the user that `ns unit troubleshoot <unit>` finds the cause and writes the spec, and ask whether to stop for that. When they say yes, stop and write no file: the unit then stays as it was. Go on with the spec only when they say to.
+
 ## How a requirement is proven
 
 A requirement only a check on the change request can prove, such as how a CI job reports on the forge, ends with `Proven by: check <name>`. A requirement that can only be seen once the change has merged, such as a run on the base branch of a workflow the unit changes, what the forge lists only for files on the default branch, or a cache the base branch saves, ends with `Proven by: after merge`. Mark only that: what a test, a local run or the change request's own checks can show is proven before the merge.
