@@ -17,8 +17,8 @@ const WORKFLOWS: [(&str, &str); 2] = [(CLOSES_UNIT_PATH, CLOSES_UNIT), (PR_TITLE
 /// The name the workflow's check reports, which the branch protection must require.
 pub(crate) const CLOSES_UNIT_CHECK: &str = "Closes a unit";
 
-/// The pages of `docs/agents/` in the framework: path from the repository root, and text. Each is
-/// a fixed template for a person to fill in.
+/// The framework's pages: path from the repository root, and text. Each is a fixed template for a
+/// person to fill in.
 const FRAMEWORK_PAGES: [(&str, &str); 3] = [
     (
         "docs/agents/stack.md",
@@ -30,7 +30,7 @@ const FRAMEWORK_PAGES: [(&str, &str); 3] = [
     ),
     (
         crate::states::review_page::PATH,
-        "# Review\n\nWhat review reads hardest and leaves out. Read by `ns-review`.\n\n## Where review looks hardest\n\n<!-- Paths or kinds of change that need the closest read, and why. -->\n\n## What to leave out\n\n<!-- Kinds of finding the repository does not want, such as style a linter already owns. -->\n",
+        crate::states::review_page::TEMPLATE,
     ),
 ];
 
@@ -87,8 +87,8 @@ fn layer_choose(recorded: Recorded, factory: bool) -> Result<Layer> {
 /// records the layer, the harnesses and every setting the layer reads with its default. It writes
 /// the skills and the hook that keeps them current, `.nightshift/check` (given by `--check`, or
 /// else proposed from what the repository holds and confirmed by the user), `AGENTS.md` and
-/// `CLAUDE.md` when the repository has neither, a pointer to the coding standards, and the pages of
-/// `docs/agents/`. It never asks the forge for anything, so it needs none.
+/// `CLAUDE.md` when the repository has neither, a pointer to the coding standards, `REVIEW.md` and
+/// the pages of `docs/agents/`. It never asks the forge for anything, so it needs none.
 ///
 /// The factory adds its page and workflows, the hooks that hold a session that supervises `ns` to
 /// the rules of `ns-supervise` (unless `[supervise] hooks` turns that off), and the labels the

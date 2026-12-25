@@ -13,7 +13,7 @@ Find what must be fixed before this change merges. You are given the repository'
 
 ## 1. Read the change against the unit
 
-Read the review page first. It is the section `# The review page` of the prompt: the page as it was before this change. With no such section, read it with `git show <base>:docs/agents/review.md`, where `<base>` is the commit the change started from. Never take the copy in the workspace, which the change may have loosened. Spend the most effort where its `## Where review looks hardest` says, and report nothing its `## What to leave out` says to leave out, except a Critical finding, which is never left out.
+Read the review page first. It is the section `# The review page` of the prompt: the page as it was before this change. With no such section, read it with `git show <base>:REVIEW.md`, where `<base>` is the commit the change started from. Never take the copy in the workspace, which the change may have loosened. Spend the most effort on what it says failure means here and on what it says to check. Report nothing it says to skip, except a Critical finding, which is never skipped. Its limit on nits is for other reviewers: you write none, as step 3 says.
 
 To find a file or a tool, search the workspace and `PATH` (`command -v <tool>`), never the whole filesystem, such as `find /`: a whole-disk search runs until the tool call times out, and what you need is in one of those two places.
 

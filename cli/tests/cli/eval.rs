@@ -260,8 +260,7 @@ fn the_review_prompt_carries_the_case() {
 #[test]
 fn the_eval_review_prompt_carries_the_review_page_and_the_shipped_standards() {
     let repo = Repo::new();
-    std::fs::create_dir_all(repo.path.join("docs/agents")).unwrap();
-    std::fs::write(repo.path.join("docs/agents/review.md"), "the page\n").unwrap();
+    std::fs::write(repo.path.join("REVIEW.md"), "the page\n").unwrap();
     case(&repo, "good", Some("PASS"));
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::create_dir_all(&bin).unwrap();

@@ -104,7 +104,7 @@ How much of `ns` a repository has: the framework alone, or the framework and the
 _Avoid_: Mode, profile, tier
 
 **Framework**:
-What any session in a repository follows, whether or not `ns` started it: the checks command, the coding standards, `AGENTS.md`, the pages of `docs/agents/` and the skills. It needs git and no forge, and never depends on the factory.
+What any session in a repository follows, whether or not `ns` started it: the checks command, the coding standards, `AGENTS.md`, `REVIEW.md`, the pages of `docs/agents/` and the skills. It needs git and no forge, and never depends on the factory.
 _Avoid_: Base, core, template
 
 **Factory**:

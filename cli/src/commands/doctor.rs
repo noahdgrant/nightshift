@@ -13,6 +13,7 @@ use crate::commands::init::{CLOSES_UNIT_CHECK, CLOSES_UNIT_PATH};
 use crate::forge::Forge;
 use crate::layer::{self, Layer, Recorded};
 use crate::os::{self, Os, RunnerState};
+use crate::states::review_page;
 use crate::{
     checks, config, forge, harness, labels, manifest, settings, skill, status, supervise, vcs,
 };
@@ -55,6 +56,7 @@ pub fn run(_args: Args) -> Result<()> {
         harness(&root),
         checks_command(&root),
         standards(&root),
+        review(&root),
         tools(&root),
         settings_complete(&root, layer),
     ];
@@ -541,5 +543,40 @@ fn standards(root: &Path) -> Check {
             "standards",
             format!("{PATH} is missing; run `ns repository sync`, then commit it"),
         ),
+    }
+}
+
+/// The review page must not be where `ns` no longer reads it, nor be tracked under a name in another
+/// case: a disk that ignores case finds that one, but the VCS, which a review reads it with, does
+/// not. A repository may have none.
+fn review(root: &Path) -> Check {
+    const PATH: &str = review_page::PATH;
+    const OLD: &str = review_page::OLD_PATH;
+    let has = |path: &str| root.join(path).symlink_metadata().is_ok();
+    let tracked = match vcs::get().workspace_files_list(root) {
+        Ok(tracked) => tracked,
+        Err(e) => return fail("review", format!("{e:#}")),
+    };
+    let miscased = tracked
+        .iter()
+        .find(|f| f.as_str() != PATH && f.eq_ignore_ascii_case(PATH));
+    if let Some(name) = miscased {
+        return fail(
+            "review",
+            format!("{name} is not read under that name; rename it to {PATH}, then commit it"),
+        );
+    }
+    if has(OLD) {
+        fail(
+            "review",
+            format!("{OLD} is no longer read; move what it says to {PATH}, delete {OLD}, name {PATH} in `[merge] human_review` if that names {OLD}, then commit"),
+        )
+    } else if has(PATH) {
+        pass("review", PATH)
+    } else {
+        pass(
+            "review",
+            format!("there is no {PATH}, so a review has only its own rules"),
+        )
     }
 }
