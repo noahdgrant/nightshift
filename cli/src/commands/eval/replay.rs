@@ -1,4 +1,4 @@
-//! `ns replay run`: replay past units on other models, and show quality against cost.
+//! `ns replay run`: replay past units on other models and efforts, and show quality against cost.
 
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use super::{case_name_check, case_names_list};
 use crate::grades::{self, Entry};
-use crate::harness::{usage_limit_of, Harness, Reply, Task, TimedOut};
+use crate::harness::{usage_limit_of, Harness, Reply, RunsOn, Task, TimedOut};
 use crate::runlog::RunLog;
 use crate::states::build_summary::BuildSummary;
 use crate::states::{build, retrospective};
@@ -27,6 +27,14 @@ pub struct ReplayArgs {
         value_parser = clap::builder::NonEmptyStringValueParser::new()
     )]
     model: Vec<String>,
+    /// The effort to replay the cases with. Give more than one, repeated or separated by commas, to
+    /// compare them: each model is then replayed at each. Without it the harness's own is used.
+    #[arg(
+        long,
+        value_delimiter = ',',
+        value_parser = clap::builder::NonEmptyStringValueParser::new()
+    )]
+    effort: Vec<String>,
     /// How many times to replay each case on each model.
     #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
     runs: u32,
@@ -43,7 +51,7 @@ pub struct ReplayArgs {
     /// Refuse to start when the sessions it would run are more than this.
     #[arg(long)]
     max_runs: Option<u64>,
-    /// Print one JSON line for each model instead of text.
+    /// Print one JSON line for each model and effort instead of text.
     #[arg(long)]
     json: bool,
 }
@@ -197,7 +205,7 @@ fn session(env: &Env, task: &Task, tokens: &mut Option<u64>) -> Result<Option<Re
 
 static REPLAYS: AtomicU32 = AtomicU32::new(0);
 
-fn replay_one(env: &Env, case: &Case, model: &str) -> Result<Replayed> {
+fn replay_one(env: &Env, case: &Case, on: RunsOn) -> Result<Replayed> {
     let mut tokens = None;
     let fail = |tokens| {
         Ok(Replayed {
@@ -233,7 +241,8 @@ fn replay_one(env: &Env, case: &Case, model: &str) -> Result<Replayed> {
             dir: path.clone(),
             prompt,
             write: true,
-            model: Some(model.to_string()),
+            model: on.model.map(str::to_string),
+            effort: on.effort.map(str::to_string),
             timeout: env.timeout,
             resume: None,
             needs: crate::harness::Needs::Anything,
@@ -281,7 +290,8 @@ fn replay_one(env: &Env, case: &Case, model: &str) -> Result<Replayed> {
             dir: path,
             prompt,
             write: false,
-            model: Some(model.to_string()),
+            model: on.model.map(str::to_string),
+            effort: on.effort.map(str::to_string),
             timeout: env.timeout,
             resume: None,
             needs: crate::harness::Needs::Anything,
@@ -305,10 +315,12 @@ fn replay_one(env: &Env, case: &Case, model: &str) -> Result<Replayed> {
     Ok(Replayed { passed, tokens })
 }
 
-/// One model's figures over all its replays.
+/// The figures of one model at one effort over all its replays.
 #[derive(Debug, PartialEq)]
 struct Summary {
     model: String,
+    /// `None` is the harness's own.
+    effort: Option<String>,
     replays: usize,
     pass_rate: f64,
     lowest: f64,
@@ -317,7 +329,7 @@ struct Summary {
 }
 
 /// `runs` is one entry for each run: the replays of every case in it.
-fn summarize(model: &str, runs: &[Vec<Replayed>]) -> Summary {
+fn summarize(model: &str, effort: Option<&str>, runs: &[Vec<Replayed>]) -> Summary {
     let rate = |r: &[Replayed]| r.iter().filter(|x| x.passed).count() as f64 / r.len() as f64;
     let rates: Vec<f64> = runs.iter().map(|r| rate(r)).collect();
     let all: Vec<&Replayed> = runs.iter().flatten().collect();
@@ -330,6 +342,7 @@ fn summarize(model: &str, runs: &[Vec<Replayed>]) -> Summary {
     };
     Summary {
         model: model.to_string(),
+        effort: effort.map(str::to_string),
         replays: all.len(),
         pass_rate: all.iter().filter(|r| r.passed).count() as f64 / all.len() as f64,
         lowest: rates.iter().copied().fold(f64::INFINITY, f64::min),
@@ -342,6 +355,7 @@ impl Summary {
     fn to_json(&self) -> Value {
         json!({
             "model": self.model,
+            "effort": self.effort,
             "replays": self.replays,
             "pass_rate": self.pass_rate,
             "lowest": self.lowest,
@@ -355,8 +369,11 @@ impl Summary {
             .median_tokens
             .map_or("unknown".to_string(), |t| t.to_string());
         format!(
-            "{}: {} replays, pass rate {:.0}% (lowest {:.0}%, highest {:.0}% over the runs), median tokens {}",
+            "{}{}: {} replays, pass rate {:.0}% (lowest {:.0}%, highest {:.0}% over the runs), median tokens {}",
             self.model,
+            self.effort
+                .as_ref()
+                .map_or(String::new(), |effort| format!(" ({effort} effort)")),
             self.replays,
             self.pass_rate * 100.0,
             self.lowest * 100.0,
@@ -427,15 +444,34 @@ pub fn run(args: ReplayArgs) -> Result<()> {
     for line in invalid {
         eprintln!("ns: {line}");
     }
-    let replays = cases.len() as u64 * args.model.len() as u64 * u64::from(args.runs);
+    let harness = harness::get();
+    for model in &args.model {
+        for effort in &args.effort {
+            harness
+                .effort_check(effort, Some(model))
+                .context("`--effort` cannot be used")?;
+        }
+    }
+    // With no effort given, each model is replayed once, at the harness's own.
+    let efforts: Vec<Option<&str>> = if args.effort.is_empty() {
+        vec![None]
+    } else {
+        args.effort.iter().map(|e| Some(e.as_str())).collect()
+    };
+    let passes = args.model.len() as u64 * efforts.len() as u64 * u64::from(args.runs);
+    let replays = cases.len() as u64 * passes;
     let sessions = replays * 2;
     let events = RunLog::sibling_open(&*vcs, &top, retrospective::GRADES_FILE)?.events()?;
     let (tokens, unknown) = estimate(&cases, &grades::parse(&events));
-    let estimated = tokens * args.model.len() as u64 * u64::from(args.runs);
+    let estimated = tokens * passes;
     eprintln!(
-        "{} cases on {} models, {} runs: {replays} replays, up to {sessions} sessions (a build and a grading session each).",
+        "{} cases on {} models{}, {} runs: {replays} replays, up to {sessions} sessions (a build and a grading session each).",
         cases.len(),
         args.model.len(),
+        match args.effort.len() {
+            0 => String::new(),
+            n => format!(" at {n} efforts"),
+        },
         args.runs
     );
     eprintln!(
@@ -455,7 +491,6 @@ pub fn run(args: ReplayArgs) -> Result<()> {
         eprintln!("ns: not started");
         return Ok(());
     }
-    let harness = harness::get();
     let env = Env {
         vcs: &*vcs,
         harness: harness.as_ref(),
@@ -463,16 +498,24 @@ pub fn run(args: ReplayArgs) -> Result<()> {
         rubrics: &rubrics,
         timeout: Duration::from_secs(args.harness_timeout_seconds),
     };
-    for model in &args.model {
+    let pairs = args
+        .model
+        .iter()
+        .flat_map(|model| efforts.iter().map(move |&effort| (model, effort)));
+    for (model, effort) in pairs {
+        let on = RunsOn {
+            model: Some(model),
+            effort,
+        };
         let mut runs = Vec::new();
         for _ in 0..args.runs {
             let mut run = Vec::new();
             for case in &cases {
-                run.push(replay_one(&env, case, model)?);
+                run.push(replay_one(&env, case, on)?);
             }
             runs.push(run);
         }
-        let summary = summarize(model, &runs);
+        let summary = summarize(model, effort, &runs);
         if args.json {
             println!("{}", summary.to_json());
         } else {
@@ -523,7 +566,10 @@ mod tests {
             vec![replayed(Some(100)), replayed(None)],
             vec![replayed(Some(200))],
         ];
-        assert_eq!(summarize("m", &runs).median_tokens, Some(150));
-        assert_eq!(summarize("m", &[vec![replayed(None)]]).median_tokens, None);
+        assert_eq!(summarize("m", None, &runs).median_tokens, Some(150));
+        assert_eq!(
+            summarize("m", None, &[vec![replayed(None)]]).median_tokens,
+            None
+        );
     }
 }

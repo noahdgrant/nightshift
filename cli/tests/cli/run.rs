@@ -848,6 +848,24 @@ pub fn models_used(repo: &Repo, kind: &str) -> Vec<String> {
         .collect()
 }
 
+/// What each session of `kind` was given from `--model` on, in order; empty when it got neither a
+/// model nor an effort.
+pub fn runs_on(repo: &Repo, kind: &str) -> Vec<String> {
+    std::fs::read_to_string(repo.path.parent().unwrap().join("bin/claude.calls"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.strip_prefix(kind)?.strip_prefix(' '))
+        .map(|args| {
+            ["--model ", "--effort "]
+                .iter()
+                .find_map(|flag| args.find(flag))
+                .map_or("", |at| &args[at..])
+                .trim_end()
+                .to_string()
+        })
+        .collect()
+}
+
 pub fn read(repo: &Repo, file: &str) -> String {
     std::fs::read_to_string(repo.workspace("5").join(".ns/5").join(file)).unwrap()
 }
@@ -5916,6 +5934,95 @@ fn the_model_option_beats_every_key() {
     );
 }
 
+#[test]
+fn with_no_effort_table_no_session_is_given_an_effort() {
+    let repo = Repo::new();
+    run(&repo, &tools(&repo, &Fakes::passing())).success();
+    for (kind, sessions) in [("build", 1), ("verify", 1), ("review", 3)] {
+        assert_eq!(runs_on(&repo, kind), vec![""; sessions], "{kind}");
+    }
+}
+
+#[test]
+fn each_states_sessions_get_its_effort_else_the_default() {
+    let repo = Repo::new();
+    set_manifest(
+        &repo,
+        "[model]\nbuild = \"opus\"\n[effort]\ndefault = \"low\"\nreview = \"high\"\n",
+    );
+    run(&repo, &tools(&repo, &Fakes::passing())).success();
+    assert_eq!(runs_on(&repo, "build"), ["--model opus --effort low"]);
+    assert_eq!(runs_on(&repo, "verify"), ["--effort low"]);
+    assert_eq!(runs_on(&repo, "review"), ["--effort high"; 3]);
+}
+
+#[test]
+fn the_verifiers_of_a_review_get_its_effort() {
+    let repo = Repo::new();
+    set_manifest(&repo, "[effort]\nreview = \"high\"\n");
+    run(&repo, &tools(&repo, &one_finding("nn"))).success();
+    assert_eq!(runs_on(&repo, "verifier"), ["--effort high"; 2]);
+}
+
+#[test]
+fn a_bad_effort_stops_ns_run_before_anything_runs() {
+    for (text, extra, says) in [
+        ("[effort]\nbuidl = \"high\"\n", &[][..], "effort.buidl"),
+        ("[effort]\nreview = \"hgih\"\n", &[], "low, medium, high"),
+        // The model a flag names counts, and a state this run does not start does too when its
+        // level is no level at all.
+        (
+            "[effort]\nverify = \"xhigh\"\n",
+            &["--model", "claude-opus-4-6"],
+            "claude-opus-4-6",
+        ),
+        ("[effort]\ntriage = \"hgih\"\n", &[], "effort.triage"),
+    ] {
+        let repo = Repo::new();
+        set_manifest(&repo, text);
+        let out = run_with(&repo, &tools(&repo, &Fakes::passing()), extra).failure();
+        let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
+        assert!(err.contains(says), "{text}: {err}");
+        assert!(err.contains("nightshift.toml"), "{text}: {err}");
+        assert!(out.get_output().stdout.is_empty(), "{text}");
+        assert!(!repo.workspace("5").exists(), "{text}");
+    }
+}
+
+#[test]
+fn the_run_log_and_the_transcripts_keep_the_effort_beside_the_model() {
+    let repo = Repo::new();
+    set_manifest(
+        &repo,
+        "[model]\nbuild = \"opus\"\n[effort]\nbuild = \"high\"\n",
+    );
+    run(&repo, &tools(&repo, &Fakes::passing())).success();
+    let log = std::fs::read_to_string(repo.path.join(".git/ns/runs.jsonl")).unwrap();
+    let efforts = |key: &str, state: &str| -> Vec<serde_json::Value> {
+        log.lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .filter(|e| e[key] == state && (key == "from" || e["session"] == "start"))
+            .map(|e| e.get("effort").cloned().expect("an effort"))
+            .collect()
+    };
+    for key in ["state", "from"] {
+        assert_eq!(efforts(key, "build"), ["high"], "{key}");
+        assert_eq!(efforts(key, "verify"), [serde_json::Value::Null], "{key}");
+    }
+    let out = Command::cargo_bin("ns")
+        .unwrap()
+        .args(["unit", "log", "5"])
+        .current_dir(&repo.path)
+        .assert()
+        .success();
+    let out = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert!(out.contains("== build 1 (opus, high effort) =="), "{out}");
+    assert!(
+        out.contains("== verify 1 (harness default model) =="),
+        "{out}"
+    );
+}
+
 pub fn origin(repo: &Repo) -> std::path::PathBuf {
     repo.path.parent().unwrap().join("origin.git")
 }
@@ -8090,6 +8197,17 @@ fn a_disabled_retrospective_runs_no_session_and_the_run_log_says_why() {
     let skips = skipped(&repo);
     assert_eq!(skips.len(), 1);
     assert_eq!(skips[0]["reason"], "disabled");
+}
+
+#[test]
+fn a_grade_line_names_the_effort_of_each_session_that_was_given_one() {
+    let repo = Repo::new();
+    manifest_append(&repo, "[effort]\nbuild = \"high\"\n");
+    run_merged(&repo, &Fakes::passing(), &[]).success();
+    for s in grades(&repo)[0]["sessions"].as_array().unwrap() {
+        let want = (s["state"] == "build").then_some("high");
+        assert_eq!(s["effort"].as_str(), want, "{s}");
+    }
 }
 
 #[test]

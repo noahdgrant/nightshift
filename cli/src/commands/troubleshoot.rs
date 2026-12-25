@@ -31,15 +31,24 @@ pub fn run(args: Args) -> Result<()> {
     let timeout = Duration::from_secs(args.harness_timeout_seconds);
     // Read here so a bad value stops `ns` before it runs anything.
     let model = manifest::model_read(&root, Place::Troubleshoot, args.model.as_deref())?;
+    let harness = harness::get();
+    let effort = manifest::effort_read(
+        &root,
+        Place::Troubleshoot,
+        None,
+        &*harness,
+        model.as_deref(),
+    )?;
     let failed = units_troubleshoot(
         forge::get().as_ref(),
-        harness::get().as_ref(),
+        harness.as_ref(),
         vcs.as_ref(),
         &root,
         &[args.unit],
         &Sessions {
             timeout,
             model: model.as_deref(),
+            effort: effort.as_deref(),
         },
         &mut Streak::new(0),
     );
@@ -66,15 +75,7 @@ pub fn units_troubleshoot(
         if streak.reached() || os::runner_stop_requested().is_some() {
             break;
         }
-        match troubleshoot::run(
-            forge,
-            harness,
-            vcs,
-            root,
-            *unit,
-            limits.timeout,
-            limits.model,
-        ) {
+        match troubleshoot::run(forge, harness, vcs, root, *unit, limits) {
             Ok(diagnosis) => {
                 streak.record(*unit, false);
                 println!(

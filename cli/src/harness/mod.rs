@@ -98,6 +98,11 @@ pub trait Harness {
     /// The version the harness reports. An error when it cannot be started.
     fn version_get(&self) -> Result<String>;
 
+    /// An error, saying what it takes instead, when the harness does not take `effort`, or knows
+    /// that `model` does not. It does not know every model: `None` and a name it cannot place pass
+    /// with any effort it takes.
+    fn effort_check(&self, effort: &str, model: Option<&str>) -> Result<()>;
+
     /// What holds a headless session that writes, in a sentence for a person.
     fn containment_get(&self) -> String;
 
@@ -300,6 +305,9 @@ pub struct Task {
     pub write: bool,
     /// The model to use. `None` takes the harness's own default.
     pub model: Option<String>,
+    /// The effort to use, one [`Harness::effort_check`] passed. `None` takes the harness's own
+    /// default.
+    pub effort: Option<String>,
     /// How long the session may take. A session still running then is killed and is an error.
     pub timeout: Duration,
     /// The session to carry on, by the id its reply gave. `None` starts a new one.
@@ -315,6 +323,23 @@ pub struct Task {
     /// Variables the session gets on top of the environment `ns` was started with. A supervised
     /// session's offer tells it to export them, for `ns` does not start its process.
     pub env: std::collections::BTreeMap<String, String>,
+}
+
+impl Task {
+    /// What the session is asked to run on.
+    pub fn runs_on(&self) -> RunsOn<'_> {
+        RunsOn {
+            model: self.model.as_deref(),
+            effort: self.effort.as_deref(),
+        }
+    }
+}
+
+/// What a session runs on. `None` is the harness's own default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunsOn<'a> {
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
 }
 
 /// What a session's reply must hold for its state to use it.
@@ -382,9 +407,10 @@ pub struct Events {
 }
 
 impl Events {
-    pub fn session_start(&self, n: usize, model: Option<&str>) {
+    pub fn session_start(&self, n: usize, on: RunsOn) {
         (self.emit)(serde_json::json!({
-            "unit": self.unit, "session": "start", "state": self.state, "n": n, "model": model
+            "unit": self.unit, "session": "start", "state": self.state, "n": n,
+            "model": on.model, "effort": on.effort
         }));
     }
 
@@ -415,6 +441,8 @@ pub struct Sessions<'a> {
     pub timeout: Duration,
     /// The model each session uses. `None` takes the harness's own default.
     pub model: Option<&'a str>,
+    /// The effort each session uses. `None` takes the harness's own default.
+    pub effort: Option<&'a str>,
 }
 
 #[derive(Debug)]
@@ -692,6 +720,9 @@ mod tests {
     }
 
     impl Harness for Scripted {
+        fn effort_check(&self, _: &str, _: Option<&str>) -> Result<()> {
+            unreachable!()
+        }
         fn containment_get(&self) -> String {
             unreachable!()
         }
@@ -779,6 +810,7 @@ mod tests {
             prompt: prompt.into(),
             write: false,
             model: None,
+            effort: None,
             timeout: Duration::ZERO,
             resume: None,
             needs,

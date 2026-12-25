@@ -328,12 +328,12 @@ fn a_session_whose_transcript_is_not_found_still_counts_with_the_model_it_was_en
     assert_eq!(
         sessions,
         json!([
-            {"state": "build", "model": "sub-model", "tokens": null},
-            {"state": "verify", "model": "sub-model", "tokens": null},
-            {"state": "review", "model": "sub-model", "tokens": null},
-            {"state": "review", "model": "sub-model", "tokens": null},
-            {"state": "review", "model": "sub-model", "tokens": null},
-            {"state": "retrospective", "model": "sub-model", "tokens": null},
+            {"state": "build", "model": "sub-model", "effort": null, "tokens": null},
+            {"state": "verify", "model": "sub-model", "effort": null, "tokens": null},
+            {"state": "review", "model": "sub-model", "effort": null, "tokens": null},
+            {"state": "review", "model": "sub-model", "effort": null, "tokens": null},
+            {"state": "review", "model": "sub-model", "effort": null, "tokens": null},
+            {"state": "retrospective", "model": "sub-model", "effort": null, "tokens": null},
         ])
     );
 }
@@ -361,12 +361,12 @@ fn a_session_ended_without_a_model_is_kept_with_none() {
     assert_eq!(
         sessions,
         json!([
-            {"state": "build", "model": null, "tokens": null},
-            {"state": "verify", "model": null, "tokens": null},
-            {"state": "review", "model": null, "tokens": null},
-            {"state": "review", "model": null, "tokens": null},
-            {"state": "review", "model": null, "tokens": null},
-            {"state": "retrospective", "model": null, "tokens": null},
+            {"state": "build", "model": null, "effort": null, "tokens": null},
+            {"state": "verify", "model": null, "effort": null, "tokens": null},
+            {"state": "review", "model": null, "effort": null, "tokens": null},
+            {"state": "review", "model": null, "effort": null, "tokens": null},
+            {"state": "review", "model": null, "effort": null, "tokens": null},
+            {"state": "retrospective", "model": null, "effort": null, "tokens": null},
         ])
     );
 }
@@ -438,6 +438,7 @@ fn shown(repo: &Repo, unit: &str, id: &str, claimed: bool) -> Value {
         "workspace": repo.workspace(unit).display().to_string(),
         "write": true,
         "model": null,
+        "effort": null,
         "claimed": claimed,
     })
 }

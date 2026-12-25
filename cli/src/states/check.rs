@@ -19,7 +19,7 @@ use crate::state::{Outcome, State};
 ///   nothing about the build: the evidence ends in an error verdict, the state goes wrong, and the
 ///   state's next run is told what happened and must put it right.
 ///
-/// `state` is the checking state, which names the session's transcript, and `place` is where its model comes from. `write` is whether the harness may change files, which running the build needs.
+/// `state` is the checking state, which names the session's transcript, and `place` is where its model and effort come from. `write` is whether the harness may change files, which running the build needs.
 pub fn run(
     ctx: &mut Context,
     state: State,
@@ -195,6 +195,7 @@ fn task_of(
         prompt,
         write,
         model: ctx.model_find(place)?,
+        effort: ctx.effort_find(place)?,
         timeout: ctx.harness_timeout,
         resume,
         needs,

@@ -521,6 +521,20 @@ fn triage_uses_its_own_model_then_the_default_and_the_option_beats_both() {
 }
 
 #[test]
+fn triage_uses_its_effort_and_a_bad_one_runs_nothing() {
+    let repo = Repo::new();
+    crate::run::set_manifest(&repo, "[effort]\ntriage = \"low\"\n");
+    triage(&repo, BUILD_REPLY, &[]).success();
+    assert!(claude_args(&repo).contains("--effort low"));
+
+    let repo = Repo::new();
+    crate::run::set_manifest(&repo, "[effort]\ntriage = \"hgih\"\n");
+    let err = stderr(&triage(&repo, BUILD_REPLY, &[]).failure());
+    assert!(err.contains("effort.triage"), "{err}");
+    assert!(!repo.path.parent().unwrap().join("bin/claude.args").exists());
+}
+
+#[test]
 fn triage_with_a_bad_model_table_names_the_key_and_runs_nothing() {
     let repo = Repo::new();
     crate::run::set_manifest(&repo, "[model]\ntriage = 3\n");

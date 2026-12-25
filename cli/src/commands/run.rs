@@ -188,6 +188,12 @@ pub fn run(mut args: Args) -> Result<()> {
     manifest::review_max_rounds_read(&root)?;
     manifest::retrospective_share_read(&root)?;
     manifest::model_read(&root, Place::Build, None)?;
+    manifest::efforts_check(
+        &root,
+        &[Place::Build, Place::Verify, Place::Review],
+        &*harness::get(),
+        args.options.model.as_deref(),
+    )?;
     manifest::retrospective_read(&root)?;
     manifest::human_review_refuse(&root)?;
     let queue = manifest::merge_queue_read(&root)?;
@@ -446,14 +452,17 @@ pub fn run(mut args: Args) -> Result<()> {
             }
         }
     };
+    let harness = harness::get();
     let mut sink = |mut event: Value| -> Result<()> {
         if let Some(place) = event["from"]
             .as_str()
             .and_then(State::parse)
             .and_then(session_place)
         {
-            event["model"] =
-                manifest::model_read(&root, place, args.options.model.as_deref())?.into();
+            let model = manifest::model_read(&root, place, args.options.model.as_deref())?;
+            event["effort"] =
+                manifest::effort_read(&root, place, None, &*harness, model.as_deref())?.into();
+            event["model"] = model.into();
         }
         println!("{}", runlog::event_printed(&event));
         log.append(&event)
@@ -617,7 +626,7 @@ fn place_wait(places: &Places, log: &RunLog, unit: u64) -> Result<UnitLock> {
         })
 }
 
-/// Where the sessions of `state` take their model from, for a state that starts any.
+/// Where the sessions of `state` take their model and effort from, for a state that starts any.
 fn session_place(state: State) -> Option<Place> {
     match state {
         State::Build => Some(Place::Build),

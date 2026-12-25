@@ -219,7 +219,10 @@ fn check(
             String::new()
         }
     };
-    let reply = ctx.model_find(Place::Verify).and_then(|model| {
+    let on = ctx
+        .model_find(Place::Verify)
+        .and_then(|model| Ok((model, ctx.effort_find(Place::Verify)?)));
+    let reply = on.and_then(|(model, effort)| {
         // A headless harness does not hold a session to `keeps_workspace`, and a file left here
         // would make `clean_up` keep the workspace and leave the merged unit stuck.
         let saved = ctx.vcs.workspace_save(&dir)?;
@@ -232,6 +235,7 @@ fn check(
                 // Reading the forge runs commands, which a session that only reads may not.
                 write: true,
                 model,
+                effort,
                 timeout: ctx.harness_timeout,
                 resume: None,
                 needs: Needs::Anything,

@@ -137,6 +137,8 @@ fn troubleshoot_uses_no_model_its_own_key_the_default_or_the_option() {
     assert!(troubleshoot_with(both, &[]).contains("--model opus"));
     assert!(troubleshoot_with("[model]\ndefault = \"sonnet\"\n", &[]).contains("--model sonnet"));
     assert!(troubleshoot_with(both, &["--model", "haiku"]).contains("--model haiku"));
+    let effort = "[effort]\ntroubleshoot = \"high\"\n";
+    assert!(troubleshoot_with(effort, &[]).contains("--effort high"));
 }
 
 #[test]

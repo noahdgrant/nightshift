@@ -48,6 +48,7 @@ pub fn unit_plan(
         prompt: prompt(&skill::load_for_unit(skill::DESIGN_DOC)?, unit),
         write: false,
         model: None,
+        effort: None,
         timeout,
         resume: None,
         needs: crate::harness::Needs::Anything,

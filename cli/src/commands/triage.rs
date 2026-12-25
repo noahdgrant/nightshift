@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::auto::Streak;
 use crate::forge::Forge;
-use crate::harness::Harness;
+use crate::harness::{Harness, Sessions};
 use crate::manifest::{self, Place};
 use crate::{auto, forge, harness, os, triage, vcs};
 
@@ -36,6 +36,7 @@ pub fn run(args: Args) -> Result<()> {
     // Read here so a bad value stops `ns` before it runs anything.
     let model = manifest::model_read(&root, Place::Triage, args.model.as_deref())?;
     let (forge, harness) = (forge::get(), harness::get());
+    let effort = manifest::effort_read(&root, Place::Triage, None, &*harness, model.as_deref())?;
     let units: Vec<u64> = match args.unit {
         Some(unit) => vec![unit],
         None => {
@@ -60,8 +61,11 @@ pub fn run(args: Args) -> Result<()> {
         harness.as_ref(),
         &root,
         &units,
-        Duration::from_secs(args.harness_timeout_seconds),
-        model.as_deref(),
+        &Sessions {
+            timeout: Duration::from_secs(args.harness_timeout_seconds),
+            model: model.as_deref(),
+            effort: effort.as_deref(),
+        },
         &mut Streak::new(0),
     );
     if failed > 0 {
@@ -78,8 +82,7 @@ pub fn units_triage(
     harness: &dyn Harness,
     root: &Path,
     units: &[u64],
-    timeout: Duration,
-    model: Option<&str>,
+    limits: &Sessions,
     streak: &mut Streak,
 ) -> usize {
     let mut failed = 0;
@@ -87,7 +90,7 @@ pub fn units_triage(
         if streak.reached() || os::runner_stop_requested().is_some() {
             break;
         }
-        match triage::run(forge, harness, root, *unit, timeout, model) {
+        match triage::run(forge, harness, root, *unit, limits) {
             Ok(triaged) => {
                 streak.record(*unit, false);
                 println!(

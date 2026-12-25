@@ -106,6 +106,8 @@ pub struct Offer {
     pub keeps_workspace: bool,
     /// The model `ns` would choose for it. `None` is the harness's own.
     pub model: Option<String>,
+    /// The effort `ns` would choose for it. `None` is the harness's own.
+    pub effort: Option<String>,
     /// What the session is told to do.
     pub prompt: String,
     /// The variables the session is told to run its commands with, as `ns` would set them on a
@@ -147,6 +149,7 @@ impl Offer {
             "workspace": self.workspace.display().to_string(),
             "write": self.write,
             "model": self.model,
+            "effort": self.effort,
             "claimed": self.status == Status::Claimed,
         })
     }
@@ -169,6 +172,7 @@ impl Offer {
             "write": self.write,
             "keeps_workspace": self.keeps_workspace,
             "model": self.model,
+            "effort": self.effort,
             "prompt": self.prompt,
             "env": self.env,
             "status": self.status.name(),
@@ -200,6 +204,7 @@ impl Offer {
             write: v["write"].as_bool()?,
             keeps_workspace: v["keeps_workspace"].as_bool()?,
             model: v["model"].as_str().map(String::from),
+            effort: v["effort"].as_str().map(String::from),
             prompt: v["prompt"].as_str()?.to_string(),
             // An offer an older `ns` made has none.
             env: match v.get("env") {
@@ -547,6 +552,7 @@ pub(crate) mod tests {
             write: true,
             keeps_workspace: false,
             model: Some("opus".into()),
+            effort: Some("high".into()),
             prompt: "Build it.".into(),
             env: [("A".to_string(), "it's".to_string())].into(),
             status: Status::Open,
@@ -585,6 +591,20 @@ pub(crate) mod tests {
         };
         std::fs::create_dir_all(&offers.dir).unwrap();
         std::fs::write(offers.path(&offer.id), json.to_string()).unwrap();
+    }
+
+    #[test]
+    fn an_offer_without_an_effort_reads_as_having_none() {
+        let (_tmp, offers) = store();
+        let older = Offer {
+            effort: None,
+            ..offer(5, "build", 1)
+        };
+        let mut json = older.to_json();
+        json.as_object_mut().unwrap().remove("effort");
+        std::fs::create_dir_all(&offers.dir).unwrap();
+        std::fs::write(offers.path(&older.id), json.to_string()).unwrap();
+        assert_eq!(offers.get("5-build-1").unwrap(), Some(older));
     }
 
     #[test]

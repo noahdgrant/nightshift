@@ -48,6 +48,7 @@ pub fn run(args: Args) -> Result<()> {
             sessions: &Sessions {
                 timeout: Duration::from_secs(args.harness_timeout_seconds),
                 model: args.model.as_deref(),
+                effort: None,
             },
         },
     )

@@ -216,6 +216,7 @@ fn grade(
             prompt,
             write: false,
             model: model.clone(),
+            effort: None,
             timeout: ctx.harness_timeout,
             resume: None,
             needs: crate::harness::Needs::Anything,

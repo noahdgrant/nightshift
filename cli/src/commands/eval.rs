@@ -101,9 +101,14 @@ pub struct RunArgs {
     /// its `verify` key for `ns eval run verify`. Run again with another to compare models.
     #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
     model: Option<String>,
+    /// The effort to run the cases with, instead of the one `[effort]` names under the same key as
+    /// the model. Run again with another to compare efforts: the report names the model and the
+    /// effort.
+    #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    effort: Option<String>,
     /// Run each case also with the skill as it was at this commit, and print the counts of both.
     /// Both texts are read from the repository's `skills/`, so the other one is the file as it is
-    /// now, committed or not.
+    /// now, committed or not. Both run with the same model and effort.
     #[arg(long, value_name = "COMMIT", value_parser = clap::builder::NonEmptyStringValueParser::new())]
     against: Option<String>,
 }
@@ -153,11 +158,19 @@ pub fn run(args: RunArgs) -> Result<()> {
     let model = manifest::model_read(&root, place, args.model.as_deref())?;
     // A session could read a case's expected verdict in the repository `ns` runs from.
     let harness = harness::hiding(vec![root.join(EVALS), vcs.root_find(&root)?.join(EVALS)]);
+    let effort = manifest::effort_read(
+        &root,
+        place,
+        args.effort.as_deref(),
+        &*harness,
+        model.as_deref(),
+    )?;
     let limits = Sessions {
         timeout: Duration::from_secs(args.harness_timeout_seconds),
         model: model.as_deref(),
+        effort: effort.as_deref(),
     };
-    let report = match args.skill {
+    let mut report = match args.skill {
         Skill::Review => {
             let cases = cases_load(&dir, only)?;
             let focuses = review::focuses(manifest::review_sessions_read(&root)?);
@@ -186,6 +199,18 @@ pub fn run(args: RunArgs) -> Result<()> {
             measure(args.skill, &versions, &cases, args.runs, &run)
         }
     };
+    // As asked for: `null` is the harness's own.
+    report["model"] = model.as_deref().into();
+    report["effort"] = effort.as_deref().into();
+    if args.against.is_some() {
+        eprintln!(
+            "ns: both versions of the skill ran with {} and {}",
+            model.map_or("the harness's own model".into(), |m| format!(
+                "the model {m}"
+            )),
+            effort.map_or("its own effort".into(), |e| format!("the effort {e}")),
+        );
+    }
     println!("{report}");
     if report["ok"] != true {
         std::process::exit(1);
@@ -950,6 +975,7 @@ fn session_run(
         prompt,
         write,
         model: limits.model.map(str::to_string),
+        effort: limits.effort.map(str::to_string),
         timeout: limits.timeout,
         resume: None,
         needs: crate::harness::Needs::Anything,

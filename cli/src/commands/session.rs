@@ -23,8 +23,8 @@ pub struct ListArgs {}
 #[derive(ClapArgs)]
 #[command(after_help = "\
 Prints the offer as one JSON line: offer, unit, state, workspace, write (whether the session may
-change files), model (the one ns would choose; null is the harness's own) and claimed. Changes
-nothing. Exits 0, and 1 when there is no such offer.
+change files), model and effort (the ones ns would choose; null is the harness's own) and claimed.
+Changes nothing. Exits 0, and 1 when there is no such offer.
 
 Example: ns session show 5-build-1")]
 pub struct ShowArgs {
