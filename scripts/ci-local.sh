@@ -3,8 +3,10 @@
 # CI runs this script through `ns check`, so it cannot call `ns check` itself.
 # --fast skips the tests.
 set -eu
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
-  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
+# A hook inherits what git was run with, such as `git -c`, and the tests run git in repositories of
+# their own. Git lists the variables that belong to one repository, all but the namespace.
+# shellcheck disable=SC2046 # each name is a word
+unset GIT_NAMESPACE $(git rev-parse --local-env-vars)
 cd "$(dirname "$0")/../cli"
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
