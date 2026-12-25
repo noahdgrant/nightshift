@@ -110,12 +110,17 @@ pub enum Added {
     LinksAway,
 }
 
+/// Whether `path`, the repository's instructions, is a link to a file outside the repository.
+pub fn links_away(root: &Path, path: &Path) -> Result<bool> {
+    Ok(!path.canonicalize()?.starts_with(root.canonicalize()?))
+}
+
 /// Adds to the end of the repository's instructions the pointers they lack, then `lines`.
 pub fn lines_add(root: &Path, lines: &[String]) -> Result<Added> {
     let Some((path, have)) = read(root)? else {
         return Ok(Added::LinksAway);
     };
-    if !path.canonicalize()?.starts_with(root.canonicalize()?) {
+    if links_away(root, &path)? {
         return Ok(Added::LinksAway);
     }
     let pointers = POINTERS

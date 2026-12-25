@@ -302,8 +302,9 @@ impl Pattern {
 
 fn parts_reach(parts: &[Part], end: &End, dir: &[&str]) -> bool {
     match (parts.split_first(), dir.split_first()) {
-        (_, None) | (Some((Part::Directories, _)), Some(_)) => true,
-        (None, Some(_)) => *end != End::Nothing,
+        // `/*` can match `dir` itself, and then no path in it.
+        (None, _) => *end != End::Nothing,
+        (Some(_), None) | (Some((Part::Directories, _)), Some(_)) => true,
         (Some((Part::Name(pattern), rest)), Some((name, below))) => {
             name_matches(
                 &pattern.chars().collect::<Vec<_>>(),
@@ -727,6 +728,8 @@ apps/ @octocat
             ("*.yml @me", false),
             ("/.github/ @me\n*.md", false),
             ("/.github/ @me\n/.github/a/b/", false),
+            ("/.github @me\n/*", true),
+            ("/.github @me\n/.github/*", false),
             ("*.md\n/.github/ @me", true),
             ("", false),
         ] {

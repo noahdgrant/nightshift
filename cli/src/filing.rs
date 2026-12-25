@@ -122,19 +122,25 @@ pub fn run(forge: &dyn Forge, root: &Path, draft: &Draft, mode: Mode) -> Result<
         }
     }
     if let Some(parent) = parent {
-        match forge.unit_parent_set(root, number, parent.number) {
-            Ok(()) => filed.parent = Some(parent.number),
-            Err(e) => filed.faults.push(format!(
-                "it is not under its parent {}: {e:#}",
-                parent.number
-            )),
+        let (parent, label) = (parent.number, status::SPLIT);
+        let linked = forge.unit_parent_set(root, number, parent);
+        let labeled = status::unit_status_set(forge, root, parent, label);
+        match linked {
+            Ok(()) => filed.parent = Some(parent),
+            Err(e) => {
+                let still = match labeled {
+                    Ok(()) => format!(", which is labeled {label} all the same"),
+                    Err(_) => String::new(),
+                };
+                filed
+                    .faults
+                    .push(format!("it is not under its parent {parent}{still}: {e:#}"))
+            }
         }
-        if let Err(e) = status::unit_status_set(forge, root, parent.number, status::SPLIT) {
-            filed.faults.push(format!(
-                "its parent {} is not labeled {}: {e:#}",
-                parent.number,
-                status::SPLIT
-            ));
+        if let Err(e) = labeled {
+            filed
+                .faults
+                .push(format!("its parent {parent} is not labeled {label}: {e:#}"));
         }
     }
     Ok(filed)

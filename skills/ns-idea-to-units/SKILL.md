@@ -61,4 +61,4 @@ Write each description to a file in a temporary directory, then try the first un
 
 **`ns` is missing, or says the repository lacks the factory or that it cannot reach a forge**: write all the units to one file, `docs/plans/<idea>.md`, or where the repository keeps its plans. Put the parent first and the children in order, each under its title as a heading, with a line for its priority and areas and one for `Blocked by:` with the titles that block it.
 
-Done when every approved unit is filed or in the file. End with the list again, with each number, or the file's path.
+Done when every approved unit is filed or in the file. End with the list again, with each number, or the file's path. When you filed a parent, tell the user to close it once its children are done, for `ns` does not.

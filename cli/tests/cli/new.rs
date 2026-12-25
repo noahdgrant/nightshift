@@ -17,7 +17,7 @@ struct Forge {
 
 /// A repository whose fake forge has every label of `ns`, `area:cli`, `area:docs` and
 /// `breaking change`, and the open units 4 (ready), 5 and 6 (in progress), and the
-/// closed unit 7. It files unit 9.
+/// closed unit 7 and the change request 8. It files unit 9.
 fn repo(forge: Forge) -> Repo {
     let repo = Repo::new();
     let bin = repo.path.parent().unwrap().join("bin");
@@ -42,8 +42,17 @@ fn repo(forge: Forge) -> Repo {
     .unwrap();
     let mut seven = unit(7, "status:wontfix");
     seven["state"] = "closed".into();
+    let mut eight = unit(8, "");
+    eight["pull_request"] = json!({});
     let nine = unit(9, "status:needs-triage");
-    for (number, unit) in [(4, four), (5, five), (6, six), (7, seven), (9, nine)] {
+    for (number, unit) in [
+        (4, four),
+        (5, five),
+        (6, six),
+        (7, seven),
+        (8, eight),
+        (9, nine),
+    ] {
         std::fs::write(bin.join(format!("{number}.json")), unit.to_string()).unwrap();
     }
     let types = match forge.types {
@@ -63,7 +72,7 @@ case "$*" in
 "api orgs/"*) {types};;
 "issue create"*) echo https://github.com/o/r/issues/9;;
 "api --method"*) ;;
-"api repos/{{owner}}/{{repo}}/issues/"[45679]) cat "${{2##*/}}.json";;
+"api repos/{{owner}}/{{repo}}/issues/"[4-9]) cat "${{2##*/}}.json";;
 esac"#,
             bin = bin.display(),
             first = forge.first,
@@ -200,6 +209,10 @@ fn a_unit_that_is_wrong_is_refused_before_anything_is_filed() {
             "unit 7 is closed",
         ),
         (
+            &["fix: a", "unit.md", "--parent", "8", "--dry-run"],
+            "8 is a change request, not a unit",
+        ),
+        (
             &["fix: a", "unit.md", "--parent", "4", "--blocked-by", "4"],
             "cannot be blocked by its parent 4",
         ),
@@ -253,7 +266,11 @@ fn a_unit_filed_without_one_of_its_links_is_printed_and_said_not_to_be_filed_aga
         err.contains("unit 9 was filed, so do not file it again"),
         "{err}"
     );
-    assert!(err.contains("it is not under its parent 4"), "{err}");
+    assert!(
+        err.contains("it is not under its parent 4, which is labeled status:split all the same"),
+        "{err}"
+    );
+    assert!(gh_log(&repo).contains("issue edit 4 --add-label status:split"));
 }
 
 #[test]

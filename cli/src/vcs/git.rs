@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fs::File;
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
@@ -10,7 +11,7 @@ use super::{
     Before, CommitChange, Compared, Conflict, FileKind, OnConflict, Rebase, Rework, Unfinished, Vcs,
 };
 use crate::containment::Guarded;
-use crate::{lock, retry};
+use crate::{lock, os, retry};
 
 /// What git says when a call to the remote failed for a reason that can pass.
 const TRANSIENT: [&str; 10] = [
@@ -31,15 +32,21 @@ const TRANSIENT: [&str; 10] = [
 const STAGED: &str = "ns: work staged and not committed, held for a rebase";
 const UNSTAGED: &str = "ns: work not staged, held for a rebase";
 
+/// The most time a fetch of one commit gets: a remote may take the call and then say nothing.
+const COMMIT_FETCH_LIMIT: Duration = Duration::from_secs(5 * 60);
+
 pub struct Git {
     /// How long to wait before the second attempt of a call to the remote.
     retry_delay: Duration,
+    /// [`COMMIT_FETCH_LIMIT`], which a test sets lower.
+    commit_fetch_limit: Duration,
 }
 
 impl Git {
     pub fn new() -> Git {
         Git {
             retry_delay: retry::DELAY,
+            commit_fetch_limit: COMMIT_FETCH_LIMIT,
         }
     }
 
@@ -53,10 +60,16 @@ impl Git {
         )
     }
 
-    /// Fetches `commit` from the remote when the repository at `path` does not have it.
+    /// Fetches `commit` from the remote when the repository at `path` does not have it. Not what its
+    /// submodules are at, for a failure there reads as one of `commit`.
     fn commit_fetch(&self, path: &Path, commit: &str) -> Result<()> {
         if !succeeds(path, &["cat-file", "-e", &format!("{commit}^{{commit}}")]) {
-            self.remote_run(path, &["fetch", "-q", "origin", commit])?;
+            let args = ["fetch", "-q", "--no-recurse-submodules", "origin", commit];
+            retry::retry(
+                self.retry_delay,
+                || run_within(path, &args, self.commit_fetch_limit),
+                |r| retry::error_says(r, &TRANSIENT),
+            )?;
         }
         Ok(())
     }
@@ -891,18 +904,24 @@ fn exclude(root: &Path, pattern: &str) -> Result<()> {
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?;
     let common = Path::new(&common);
-    // Units that start at once would each write back what they read, and lose a line.
-    let _lock = lock::lock_wait(&common.join("ns"), "exclude.lock")?;
     let file = common.join("info").join("exclude");
     // A link stays a link: what it points to is replaced.
     let file = file.canonicalize().unwrap_or(file);
     // Bytes, for git takes patterns that are not UTF-8.
-    let mut text = match std::fs::read(&file) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(e).with_context(|| format!("cannot read {}", file.display())),
+    let read = || match std::fs::read(&file) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e).with_context(|| format!("cannot read {}", file.display())),
     };
-    if text.split(|b| *b == b'\n').any(|l| l == pattern.as_bytes()) {
+    let there = |text: &[u8]| text.split(|b| *b == b'\n').any(|l| l == pattern.as_bytes());
+    // Before the lock, which writes: a repository that has the line may be one `ns` cannot write to.
+    if there(&read()?) {
+        return Ok(());
+    }
+    // Units that start at once would each write back what they read, and lose a line.
+    let _lock = lock::lock_wait(&common.join("ns"), "exclude.lock")?;
+    let mut text = read()?;
+    if there(&text) {
         return Ok(());
     }
     if !text.is_empty() && !text.ends_with(b"\n") {
@@ -913,7 +932,18 @@ fn exclude(root: &Path, pattern: &str) -> Result<()> {
     std::fs::create_dir_all(file.parent().context("no info directory")?)?;
     // Renamed into place, so git never reads half of it.
     let new = file.with_extension("ns-new");
-    std::fs::write(&new, text).with_context(|| format!("cannot write {}", new.display()))?;
+    // One a killed `ns` left may not be writable, for it has the mode of the file.
+    let _ = std::fs::remove_file(&new);
+    let write = || {
+        let mut out = std::fs::File::create(&new)?;
+        out.write_all(&text)?;
+        match std::fs::metadata(&file) {
+            Ok(old) => out.set_permissions(old.permissions()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    };
+    write().with_context(|| format!("cannot write {}", new.display()))?;
     std::fs::rename(&new, &file).with_context(|| format!("cannot write {}", file.display()))
 }
 
@@ -1234,6 +1264,35 @@ fn run_with_env(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<Strin
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// Like [`run`], and killed with what it started once `limit` has passed.
+fn run_within(dir: &Path, args: &[&str], limit: Duration) -> Result<String> {
+    // A file, for the seam that runs a process with a limit reads only its stdout.
+    let mut said = tempfile::tempfile().context("cannot create a temporary file")?;
+    let mut cmd = command(dir, args);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(said.try_clone().context("cannot use a temporary file")?);
+    let done = os::get().process_run(cmd, &[], limit)?;
+    let shown = args.join(" ");
+    match done.success {
+        Some(true) => Ok(String::from_utf8_lossy(&done.stdout).trim().to_string()),
+        Some(false) => {
+            let mut text = Vec::new();
+            said.rewind()?;
+            said.read_to_end(&mut text)?;
+            bail!(
+                "git {shown} failed: {}",
+                String::from_utf8_lossy(&text).trim()
+            )
+        }
+        // Not worth another attempt, which would wait as long again.
+        None => bail!(
+            "git {shown} was stopped: it did not finish in {} seconds",
+            limit.as_secs()
+        ),
+    }
+}
+
 /// Whether `git args` in `dir` exits 0.
 fn succeeds(dir: &Path, args: &[&str]) -> bool {
     command(dir, args)
@@ -1357,6 +1416,31 @@ mod tests {
         lines.sort();
         let want: Vec<String> = (0..WRITERS).map(|n| format!("/{n}/")).collect();
         assert_eq!(lines, want.iter().map(|l| l.as_bytes()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn exclude_writes_nothing_when_the_line_is_there() {
+        let (_tmp, root, _) = repo_with_workspace();
+        exclude(&root, "/a/").unwrap();
+        // No lock can be made where its directory should be.
+        std::fs::remove_dir_all(root.join(".git/ns")).unwrap();
+        std::fs::write(root.join(".git/ns"), "").unwrap();
+        exclude(&root, "/a/").unwrap();
+        assert!(exclude(&root, "/b/").is_err());
+    }
+
+    #[test]
+    fn exclude_keeps_the_mode_of_the_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_tmp, root, _) = repo_with_workspace();
+        let file = root.join(".git/info/exclude");
+        for (mode, line) in [("600", "/a/"), ("444", "/b/")] {
+            let set = Command::new("chmod").arg(mode).arg(&file).status().unwrap();
+            assert!(set.success());
+            exclude(&root, line).unwrap();
+            let kept = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(format!("{kept:o}"), mode);
+        }
     }
 
     #[test]
@@ -1672,6 +1756,56 @@ mod tests {
         std::fs::rename(&away, &origin).unwrap();
         assert!(!gone(&first).unwrap());
         assert_eq!(Git::new().commit_find(&clone, &first).unwrap(), first);
+    }
+
+    #[test]
+    fn a_commit_the_remote_has_is_not_gone_when_its_submodule_commit_is() {
+        let (tmp, root, _ws) = repo_with_workspace();
+        let origin = |name: &str| format!("file://{}", tmp.path().join(name).display());
+        let files = ["-c", "protocol.file.allow=always"];
+        let part = tmp.path().join("part");
+        std::fs::create_dir(&part).unwrap();
+        git(&part, &["init", "-q", "-b", "main"]);
+        commit_file(&part, "p.txt", "p\n");
+        let url = origin("part");
+        git(
+            &root,
+            &[&files[..], &["submodule", "add", "-q", &url, "part"]].concat(),
+        );
+        // A commit of the submodule that was never pushed.
+        let lost = format!("160000,{:040},part", 1);
+        git(&root, &["update-index", "--cacheinfo", &lost]);
+        git(&root, &["commit", "-q", "-m", "lost"]);
+        let wanted = run(&root, &["rev-parse", "HEAD"]).unwrap();
+        git(&root, &["add", "part"]);
+        git(&root, &["commit", "-q", "-m", "found"]);
+        git(&root, &["push", "-q", "origin", "main"]);
+        let clone = ["clone", "-q", "--depth", "1", "--recurse-submodules"];
+        git(
+            tmp.path(),
+            &[&files[..], &clone, &[&origin("origin.git"), "clone"]].concat(),
+        );
+        let clone = tmp.path().join("clone");
+        for dir in [clone.clone(), clone.join("part")] {
+            git(&dir, &["config", "protocol.file.allow", "always"]);
+        }
+        assert!(!Git::new().commit_gone(&clone, &wanted).unwrap());
+        assert_eq!(Git::new().commit_find(&clone, &wanted).unwrap(), wanted);
+    }
+
+    #[test]
+    fn a_remote_that_never_answers_does_not_keep_the_fetch_of_a_commit() {
+        let (_tmp, root, _ws) = repo_with_workspace();
+        // The system takes the connection, and nobody reads it.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("git://{}/x.git", silent.local_addr().unwrap());
+        git(&root, &["remote", "set-url", "origin", &url]);
+        let vcs = Git {
+            commit_fetch_limit: Duration::from_millis(100),
+            ..Git::new()
+        };
+        let error = vcs.commit_gone(&root, &format!("{:040}", 1)).unwrap_err();
+        assert!(error.to_string().contains("did not finish"), "{error:#}");
     }
 
     #[test]

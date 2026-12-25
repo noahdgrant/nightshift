@@ -115,15 +115,22 @@ impl Written {
         self.bytes.lock().unwrap().clone()
     }
 
-    fn all(self) -> Vec<u8> {
-        self.reader.join().unwrap();
-        let bytes = self.bytes.lock().unwrap().clone();
-        bytes
+    /// All of it, once the pipe closed. `None` when that is not before `until`, as when a process
+    /// the child left behind holds it open.
+    fn all(&self, until: Instant) -> Option<Vec<u8>> {
+        while !self.reader.is_finished() {
+            if Instant::now() >= until {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Some(self.so_far())
     }
 }
 
-/// Waits for `child`, whose stdout and stderr are piped, to end. One that hangs is killed, and
-/// the test fails with what it printed.
+/// Waits for `child`, whose stdout and stderr are piped, to end and both to close. One that hangs is
+/// killed, and the test fails with what it printed. What the child started is not killed: a harness
+/// has a process group of its own, which only `ns` knows.
 pub fn output_wait(child: Child) -> Output {
     output_wait_for(child, HANG)
 }
@@ -131,27 +138,33 @@ pub fn output_wait(child: Child) -> Output {
 fn output_wait_for(mut child: Child, limit: Duration) -> Output {
     let stdout = Written::of(child.stdout.take().unwrap());
     let stderr = Written::of(child.stderr.take().unwrap());
-    let started = Instant::now();
+    let until = Instant::now() + limit;
+    let hung = |why: &str| -> ! {
+        // Not read to the end: a process the child started may still hold the pipes open.
+        panic!(
+            "{why}\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&stdout.so_far()),
+            String::from_utf8_lossy(&stderr.so_far())
+        )
+    };
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
-        if started.elapsed() >= limit {
+        if Instant::now() >= until {
             child.kill().unwrap();
             child.wait().unwrap();
-            // Not read to the end: a process the child started may still hold the pipes open.
-            panic!(
-                "killed, for it never ended\nstdout: {}\nstderr: {}",
-                String::from_utf8_lossy(&stdout.so_far()),
-                String::from_utf8_lossy(&stderr.so_far())
-            );
+            hung("killed, for it never ended");
         }
         std::thread::sleep(Duration::from_millis(20));
     };
+    let (Some(out), Some(err)) = (stdout.all(until), stderr.all(until)) else {
+        hung("it ended, but something it started never closed its output");
+    };
     Output {
         status,
-        stdout: stdout.all(),
-        stderr: stderr.all(),
+        stdout: out,
+        stderr: err,
     }
 }
 
@@ -348,6 +361,19 @@ fn a_child_that_hangs_is_killed_and_what_it_printed_is_told() {
         }
         limit *= 2;
     }
+}
+
+#[test]
+fn a_child_that_leaves_its_output_open_does_not_hang_the_test() {
+    let child = Command::new("sh")
+        .args(["-c", "sleep 20 & exit 0"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let limit = Duration::from_millis(100);
+    let failed = std::panic::catch_unwind(|| output_wait_for(child, limit));
+    assert!(failed.unwrap_err().downcast::<String>().is_ok());
 }
 
 /// A `PATH` on which `git` is the only program, for a machine that lacks the others.

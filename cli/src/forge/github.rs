@@ -629,6 +629,10 @@ impl Forge for GitHub {
             &["api", &format!("repos/{{owner}}/{{repo}}/issues/{number}")],
         )?;
         let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
+        // The forge numbers both alike and answers for either here.
+        if v.get("pull_request").is_some() {
+            bail!("{number} is a change request, not a unit");
+        }
         unit_from(&v)
     }
 

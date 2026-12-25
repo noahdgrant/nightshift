@@ -516,7 +516,9 @@ fn check_scripts_find(root: &std::path::Path, command: &str) -> CheckScripts {
         ("just", "justfile"),
     ];
     let words: Vec<&str> = command
-        .split(|c: char| c.is_whitespace() || ";&|()<>=\"'`".contains(c))
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .flat_map(|line| line.split(|c: char| c.is_whitespace() || ";&|()<>=\"'`".contains(c)))
         .filter(|word| !word.is_empty())
         .collect();
     let mut dirs = vec![""];
@@ -735,7 +737,7 @@ mod tests {
         assert_eq!(
             check_scripts_find(
                 d.path(),
-                "./scripts/ci.sh --fast && (cd cli; bash lint.sh) && npm test && ls scripts/ ./... 2>/dev/null"
+                "#!/usr/bin/env bash\n  # as docs/foo says\n./scripts/ci.sh --fast && (cd cli; bash lint.sh) && npm test && ls scripts/ ./... 2>/dev/null"
             ),
             CheckScripts {
                 found: ["scripts/ci.sh", "cli/lint.sh", "package.json"]
