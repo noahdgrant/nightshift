@@ -9,6 +9,7 @@ use chrono::NaiveTime;
 use toml_edit::{value, Array, DocumentMut, Item};
 
 use crate::harness::{Harness, Kind};
+use crate::states::risk;
 use crate::ui::{App, Ui};
 
 pub(crate) fn file_find(root: &Path) -> PathBuf {
@@ -236,15 +237,17 @@ pub enum Place {
     Build,
     Verify,
     Review,
+    Risk,
 }
 
 impl Place {
-    pub const ALL: [Place; 5] = [
+    pub const ALL: [Place; 6] = [
         Place::Triage,
         Place::Troubleshoot,
         Place::Build,
         Place::Verify,
         Place::Review,
+        Place::Risk,
     ];
 
     /// The key of `[model]` and `[effort]` that names this place.
@@ -255,6 +258,7 @@ impl Place {
             Place::Build => "build",
             Place::Verify => "verify",
             Place::Review => "review",
+            Place::Risk => "risk",
         }
     }
 }
@@ -393,6 +397,24 @@ pub fn reserve_after_conflict_read(root: &Path) -> Result<bool> {
             file_find(root).display()
         )
     })
+}
+
+/// What the risk classifier's answer does: `[merge] risk`, or only recorded when the key is
+/// missing. Any other value than a mode's word is an error.
+pub fn risk_mode_read(root: &Path) -> Result<risk::Mode> {
+    let document = document_read(root)?;
+    let Some(item) = document.get("merge").and_then(|m| m.get("risk")) else {
+        return Ok(risk::Mode::Record);
+    };
+    risk::Mode::ALL
+        .into_iter()
+        .find(|mode| item.as_str() == Some(mode.word()))
+        .with_context(|| {
+            format!(
+                "`merge.risk` in {} is not \"off\", \"record\" or \"hold\"",
+                file_find(root).display()
+            )
+        })
 }
 
 /// Whether `ns init --factory` and `ns repository sync` install the hooks that hold a session supervising `ns` to the

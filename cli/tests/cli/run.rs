@@ -92,6 +92,10 @@ pub struct Fakes {
     /// What the session that checks what only a merge could show answers, one line of `printf %b`;
     /// `"fail"` makes it exit non-zero and `"limit"` ends it on a usage limit with no reset.
     pub after_merge: &'static str,
+    /// What the risk classifier answers, one line of `printf %b`; `"exit"` makes it exit non-zero,
+    /// `"too-long"` with the harness's words for a prompt that is too long,
+    /// `"limit"` ends it on a usage limit that resets in the year 2100 and `"hang"` never finishes.
+    pub risk: &'static str,
     pub summary: Summary,
     /// Whether a resumed squash or checks fix marks its reply as the summary.
     pub resume_marks: bool,
@@ -221,6 +225,7 @@ impl Fakes {
             retro: "",
             told: "",
             after_merge: "",
+            risk: "RISK: PASS it only adds a text file",
             summary: Summary::Final,
             resume_marks: false,
         }
@@ -431,12 +436,15 @@ esac"#,
 reviewed="{bin}/reviewed"
 p="$(cat)"
 kind=build
-case "$p" in *"You check what only a merge could show"*) kind=after_merge;; *"ended with no build summary"*) kind=ask;; *"Rewrite the build summary"*) kind=summary;; *"Check the rewritten build summary"*) kind=recheck;; *"Check one review finding"*) kind=verifier;; *"You diagnose one bug"*) kind=troubleshoot;; *"decide what happens to one unit"*) kind=triage;; *"Find what must be fixed before this change merges"*) kind=review;; *"Run the real thing and record what you saw"*) kind=verify;; *"You grade how one unit went"*) kind=retrospective;; esac
+case "$p" in *"The risk of one change"*) kind=risk;; *"You check what only a merge could show"*) kind=after_merge;; *"ended with no build summary"*) kind=ask;; *"Rewrite the build summary"*) kind=summary;; *"Check the rewritten build summary"*) kind=recheck;; *"Check one review finding"*) kind=verifier;; *"You diagnose one bug"*) kind=troubleshoot;; *"decide what happens to one unit"*) kind=triage;; *"Find what must be fixed before this change merges"*) kind=review;; *"Run the real thing and record what you saw"*) kind=verify;; *"You grade how one unit went"*) kind=retrospective;; esac
 echo "$kind $*" >> "{bin}/claude.calls"
 # Marks what follows as the build summary, in a session that was not resumed unless it should.
 mark() {{ case "$args" in *--resume*) [ '{resume_marks}' = true ] || return 0;; esac; echo '<!-- ns:summary -->'; }}
 args="$*"
 case "$p" in
+*"The risk of one change"*)
+  n=$(ls "{bin}"/risk.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/risk.prompt.$((n+1))"; pwd > "{bin}/risk.dir"; ls -A > "{bin}/risk.files"
+  case '{risk}' in exit) exit 1;; too-long) echo 'Prompt is too long'; exit 1;; limit) echo 'Claude AI usage limit reached|4102444800'; exit 1;; hang) exec sleep 600;; *) printf '%b\n' '{risk}';; esac;;
 *"ended with no build summary"*) printf %s "$p" > "{bin}/ask.prompt"; if [ '{answers}' = yes ]; then echo '<!-- ns:summary -->'; echo 'the summary, when asked'; else echo 'Still nothing to add.'; fi;;
 *"You check what only a merge could show"*) printf %s "$p" > "{bin}/after.prompt"; [ -x "{bin}/on-after-merge" ] && "{bin}/on-after-merge"; case '{after_merge}' in fail) exit 1;; limit) echo 'Claude AI usage limit reached'; exit 1;; *) printf '%b\n' '{after_merge}';; esac;;
 *"did not end with a verdict line"*) case '{told}' in dies) echo 'VERDICT: PASS'; exit 3;; 'first dies') echo 'VERDICT: PASS';; *) echo '{told}';; esac;;
@@ -496,6 +504,7 @@ exit {exit}"#,
             retro = fakes.retro,
             told = fakes.told,
             after_merge = fakes.after_merge,
+            risk = fakes.risk,
             review_fails_in = fakes.review_fails_in,
             review_fails_rounds = fakes.review_fails_rounds,
             review_dies_in = fakes.review_dies_in,
@@ -3444,7 +3453,7 @@ fn run_log_moves(repo: &Repo) -> Vec<serde_json::Value> {
 }
 
 /// The run log with the lines a harness session writes to it.
-fn run_log_all(repo: &Repo) -> Vec<serde_json::Value> {
+pub fn run_log_all(repo: &Repo) -> Vec<serde_json::Value> {
     let path = repo.path.join(".git/ns/runs.jsonl");
     lines(&std::fs::read(path).unwrap_or_default())
 }
@@ -3565,7 +3574,11 @@ fn a_stuck_unit_with_a_change_request_a_person_opened_goes_to_ship_and_is_cleane
         ],
         "no build, verify or review"
     );
-    assert_eq!(sessions(), before + 1, "only the retrospective ran");
+    assert_eq!(
+        sessions(),
+        before + 2,
+        "only the risk classifier and the retrospective ran"
+    );
     assert!(gh_log(&repo).contains("pr merge"));
     assert!(!repo.workspace("5").exists());
     assert!(!repo.branches().contains(&"ns/5".to_string()));
@@ -3785,7 +3798,11 @@ fn a_unit_stuck_in_verify_with_a_change_request_a_person_opened_is_taken_over() 
     let events = lines(&out);
     assert_eq!(events[0], serde_json::json!({"unit": 5, "took_over": 9}));
     assert!(events.iter().all(|e| e["from"] != "stuck"), "{events:?}");
-    assert_eq!(sessions(), before + 1, "only the retrospective ran");
+    assert_eq!(
+        sessions(),
+        before + 2,
+        "only the risk classifier and the retrospective ran"
+    );
     assert!(gh_log(&repo).contains("pr merge"));
     assert!(!repo.workspace("5").exists());
 }

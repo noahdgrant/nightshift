@@ -194,6 +194,8 @@ queue = true
 reserve_after_conflict = true
 # Times the base branch may move while one change request is merged before the unit is stuck: a whole number of at least 1.
 max_base_moves = 3
+# What the risk classifier's answer on a change `ns` is about to merge does: "off" asks no session, "record" writes the answer to the run log, "hold" also leaves a change it holds for a person.
+risk = "record"
 
 [ship]
 # Seconds ship waits for the change request's checks: a whole number above 0. `--ci-timeout-seconds` wins over it.
@@ -244,6 +246,8 @@ retrospective_share = 25.0
 # verify = "<model>"  # unset: `default`, else the harness's default model
 # The model of review sessions: the harness's model name or alias.
 # review = "<model>"  # unset: `default`, else the harness's default model
+# The model of the risk classifier, one short session for each unit that `ns` may merge: the harness's model name or alias; the cheapest one that answers well.
+# risk = "<model>"  # unset: `default`, else the harness's default model
 
 [effort]
 # The effort of every session without a key of its own: a level the harness has, for Claude Code low, medium, high, xhigh or max.
@@ -258,6 +262,8 @@ retrospective_share = 25.0
 # verify = "<effort>"  # unset: `default`, else the harness's default effort
 # The effort of review sessions: a level the harness has, for Claude Code low, medium, high, xhigh or max.
 # review = "<effort>"  # unset: `default`, else the harness's default effort
+# The effort of the risk classifier: a level the harness has, for Claude Code low, medium, high, xhigh or max.
+# risk = "<effort>"  # unset: `default`, else the harness's default effort
 
 [retrospective]
 # The model of the retrospective's session: the harness's model name or alias.
@@ -345,7 +351,7 @@ until = "06:00"
 
 Both keys are optional and those are the defaults, a first guess. Only Linux with systemd is supported.
 
-With `--merge`, `ns unit run` and `ns runner start` merge a change request once its checks pass, unless it touches a path that has an owner in `CODEOWNERS`. Then it is left ready to merge, labeled `needs-human-merge`, and the unit is `status:waiting-for-human`.
+With `--merge`, `ns unit run` and `ns runner start` merge a change request once its checks pass, unless it touches a path that has an owner in `CODEOWNERS` or, once you turn that on, the risk classifier holds it (below). Then it is left ready to merge, labeled `needs-human-merge`, and the unit is `status:waiting-for-human`.
 
 A held change request that a person approved with `ns unit approve` is merged by `--merge` too, once its checks pass, as one that is not held: `ns unit run --merge` merges a unit already waiting for a merge as soon as its change request is approved, and `ns runner start --merge` runs such a unit first, so the units it blocks run the same night. A unit's approval is used up by its merge; an all-units approval stays until its time. Each such merge is written to the run log as an `attention` entry of `merge_approved` and listed in the night's summary under "Merged with an approval". Without `--merge` an approval changes nothing, and a change request whose checks fail is never merged, approval or not.
 
@@ -381,9 +387,34 @@ The file `ns init --factory` writes holds what decides that a change passes: `.g
 | `*.{js,ts}` | `*.js @you` and `*.ts @you`, a line each |
 | `[]`, which held nothing | `*`, with no owner |
 
+### The risk classifier
+
+Paths say which files need a person, not which changes do. So before `ns` merges a change that no path holds, one more session reads `REVIEW.md` as the base branch has it and the change's diff, and says whether a person must look, with one sentence of reason. The session did not build the change, only reads, and works in an empty directory, where nothing the change wrote is read as instructions. A change that tells it the change is safe gives it a reason to hold.
+
+`[merge] risk` says what the answer does:
+
+- `"record"`, the default: it goes to the run log as a `risk` entry, and nothing waits, is labeled or is written on the change request for it. A session that fails, runs out of time or meets a usage limit is recorded as `failed`, and the change merges as before.
+- `"hold"`: a change it holds also waits for a person.
+- `"off"`: no session is asked.
+
+It costs one session for each unit that `ns` is about to merge, recording or not, and one more when the unit comes back with another change; a rebase that leaves the change as it was costs none. A unit that waits for a person anyway costs none, nor does a run without `--merge`, nor a supervised run while it only records. A session gets five minutes, or the harness timeout when that is less, and one that the service's overload ended is started again. No unit waits for it but those that wait for this one to merge next after a conflict. Set `[model] risk` to the cheapest model that answers well.
+
+To let it hold changes:
+
+1. Say in `REVIEW.md` what the product is, where its risks are and what is costly to fix. A short description works better than a list of rules.
+2. Run `ns replay run --risk`, which asks it about the units you already merged, and read which ones it would have held. When you do not agree with it, edit `REVIEW.md` and run it again.
+3. Set `risk`:
+
+   ```toml
+   [merge]
+   risk = "hold"
+   ```
+
+Then a change it holds waits for a person as one to an owned path does. Its change request is labeled `needs-human-merge` and its description says why, and `ns unit approve` lets `ns` merge it. An answer `ns` cannot read is a hold, and so is a session that fails or runs out of time; a usage limit stops the run, as in any state. The risk classifier can only add a hold: it frees no path that has an owner. A hold is for the change it was given for, however often the unit runs or is rebased, and also when it was recorded before you set `"hold"`. When the unit comes back with another change, the risk classifier is asked again, and when that one passes and nothing else holds it, the reason comes off the change request, and so does the label if the risk classifier put it there.
+
 ### How `ns` merges
 
-Before it pushes, `ns` rebases the unit's branch onto the base branch when that has moved, and, unless `[ship] recheck_locally` is `false` (below), runs `.nightshift/check` on the result. A conflict or a failing check sends the unit back to `build`; `verify` and `review` do not run again for a clean rebase. A unit that is going to merge (`--merge`, and no file in the change has an owner) takes a lock on the repository before it fetches the base branch and holds it until it is merged or leaves `ship`, so units merge one at a time, each rebased onto a base branch that holds the one before. A unit that passed review and that a conflict there sends back to `build` merges next: the others wait for it in `ship`, without the lock, until it merges, is stuck, is stopped or is closed, and `ns unit show` and `ns unit wait` say which unit they wait for ([`docs/STATES.md`](docs/STATES.md) has the rules). `[merge] reserve_after_conflict = false` (default `true`) turns that off: units then merge in the order they are ready, and a unit a conflict sent back can be overtaken again. A unit waits for the lock without a limit; the wait for the change request's checks under it is bounded by the timeout for checks. It fetches the base branch again before the merge, and if a merge from outside `ns` moved it, the unit goes round again; the merge names the head commit the checks passed. `[merge] queue` serializes merges (default `true`); set it `false` for a repository with GitHub's own merge queue or one that wants units to ship in parallel. Then `ns` takes no lock, no unit waits for another, and nothing is rebased until the forge refuses a merge because the change request conflicts with the base branch, or a check that `verify` left a requirement to does not run and the base branch has moved: it rebases then, and handles the result as above, a clean rebase being pushed and its checks waited for again before the merge. `[merge] max_base_moves` is how many times the base branch may move, by merges from outside `ns`, while one change request is merged before the unit is stuck (default 3, a whole number of at least 1). A value of the wrong type or range is an error, and `ns` stops before it runs anything.
+Before it pushes, `ns` rebases the unit's branch onto the base branch when that has moved, and, unless `[ship] recheck_locally` is `false` (below), runs `.nightshift/check` on the result. A conflict or a failing check sends the unit back to `build`; `verify` and `review` do not run again for a clean rebase. A unit that is going to merge (`--merge`, and nothing holds its change for a person) takes a lock on the repository before it fetches the base branch and holds it until it is merged or leaves `ship`, so units merge one at a time, each rebased onto a base branch that holds the one before. A unit that passed review and that a conflict there sends back to `build` merges next: the others wait for it in `ship`, without the lock, until it merges, is stuck, is stopped or is closed, and `ns unit show` and `ns unit wait` say which unit they wait for ([`docs/STATES.md`](docs/STATES.md) has the rules). `[merge] reserve_after_conflict = false` (default `true`) turns that off: units then merge in the order they are ready, and a unit a conflict sent back can be overtaken again. A unit waits for the lock without a limit; the wait for the change request's checks under it is bounded by the timeout for checks. It fetches the base branch again before the merge, and if a merge from outside `ns` moved it, the unit goes round again; the merge names the head commit the checks passed. `[merge] queue` serializes merges (default `true`); set it `false` for a repository with GitHub's own merge queue or one that wants units to ship in parallel. Then `ns` takes no lock, no unit waits for another, and nothing is rebased until the forge refuses a merge because the change request conflicts with the base branch, or a check that `verify` left a requirement to does not run and the base branch has moved: it rebases then, and handles the result as above, a clean rebase being pushed and its checks waited for again before the merge. `[merge] max_base_moves` is how many times the base branch may move, by merges from outside `ns`, while one change request is merged before the unit is stuck (default 3, a whole number of at least 1). A value of the wrong type or range is an error, and `ns` stops before it runs anything.
 
 ```toml
 [merge]
@@ -433,7 +464,7 @@ verifiers = 3
 max_rounds = 5
 ```
 
-Each place a headless session starts can use its own model. `[model]` in `.nightshift/nightshift.toml` has the keys `default`, `triage`, `troubleshoot`, `build`, `verify` and `review`. A session uses its own key, then `default`, then the harness's own default model. All of a review's sessions use `review`. `--model <name>` on `ns unit run`, `ns runner start`, `ns unit triage`, `ns unit troubleshoot`, `ns eval run review` and `ns eval run verify` beats every key for that command. A value is the harness's own model name or alias, passed through as it is; `ns` does not check that the harness knows it, and a name the harness rejects fails the session. A key `ns` does not know, or a value that is not a non-empty string, is an error, and `ns` stops before it runs anything. The run log records the model of each move out of `build`, `verify` and `review`, and `ns unit log` prints it beside each session.
+Each place a headless session starts can use its own model. `[model]` in `.nightshift/nightshift.toml` has the keys `default`, `triage`, `troubleshoot`, `build`, `verify`, `review` and `risk` (the risk classifier). A session uses its own key, then `default`, then the harness's own default model. All of a review's sessions use `review`. `--model <name>` on `ns unit run`, `ns runner start`, `ns unit triage`, `ns unit troubleshoot`, `ns eval run review` and `ns eval run verify` beats every key for that command. A value is the harness's own model name or alias, passed through as it is; `ns` does not check that the harness knows it, and a name the harness rejects fails the session. A key `ns` does not know, or a value that is not a non-empty string, is an error, and `ns` stops before it runs anything. The run log records the model of each move out of `build`, `verify` and `review`, and `ns unit log` prints it beside each session.
 
 ```toml
 [model]
@@ -493,6 +524,8 @@ A case's session does not get the expected verdicts. It runs in a temporary copy
 
 A replay costs subscription time: a build session, which is the cost of a whole `build`, and a grading session. Before it starts, `ns replay run` prints on stderr how many sessions it will run and an estimate of the tokens, taken from the tokens the grade lines record for each case's unit (all of that unit's sessions, so it is an upper bound), and counts the cases with no recorded usage as unknown. It then asks `Start? [y/N]`; `--yes` skips the question, and without a terminal and without `--yes` it refuses to start. `--max-runs <n>` refuses to start when it would run more than n sessions.
 
+`ns replay run --risk [<model>...] [--unit <n>]... [--runs <n>]` replays the risk classifier instead, to see what it would have held before `[merge] risk` lets it hold anything. It asks about each unit in the run log whose change request merged, or only those `--unit` names, once each unless `--runs` says otherwise, needs no case in `evals/replay`, and works whatever `[merge] risk` is. It uses `REVIEW.md` as it is in your checkout, so you can try an edit, `[model] risk` when no model is named, and `[effort] risk`. A unit whose files have an owner in `CODEOWNERS` as it is now is counted and not asked about. It costs one session for each unit, model and run, prints how many before it starts, and takes `--yes`, `--max-runs`, `--harness-timeout-seconds` and `--json` as above. Each answer is printed as it comes, as `hold` or `pass` (or `failed`) with the unit, its title, the reason and the change request's address, and then, for each model, how many it held. Whether each hold is right is for you to say: read them against the change requests. It changes nothing in the repository, the run log or the forge.
+
 ## What a session is kept from
 
 A session that `ns` starts and that may write (`build`, `verify`, a troubleshoot, the check after a merge, an eval) runs in Claude Code's [auto mode](https://code.claude.com/docs/en/permission-modes), not with its permission checks off. A classifier reviews what the session does, and what it blocks is refused, not asked, so the session goes on without it. A session that only reads, such as a review, runs in plan mode, where the same classifier reviews its commands. On top of that `ns` passes rules to both that refuse:
@@ -535,7 +568,7 @@ on = ["stuck", "waiting_for_human", "merged", "night_ended"]
 - `merged`: a unit's change request merged.
 - `night_ended`: `ns runner start` finished writing its summary, whether by hand or from the runner. A dry run tells nothing.
 - `stopped`: a unit's run ended without moving it, for a usage limit, `ns unit stop` or the runner's stop. The unit sits in its state with no run, and `ns unit run` resumes it. The reason says which.
-- `not_merged`: `ship` did not merge the change request, because the change touches a path that has an owner in `CODEOWNERS`, or the unit's recorded base was refused or could not be checked. The reason is why.
+- `not_merged`: `ship` did not merge the change request, because the change touches a path that has an owner in `CODEOWNERS`, the risk classifier held it, or the unit's recorded base was refused or could not be checked. The reason is why.
 
 The command gets the move and its facts in its environment, and never on its command line, so the text of a unit cannot become part of it: `NS_NOTIFY_MOVE`, `NS_NOTIFY_UNIT`, `NS_NOTIFY_TITLE`, `NS_NOTIFY_STATE`, `NS_NOTIFY_REASON` and `NS_NOTIFY_URL` (the change request's address, or the unit's before it has one). For `merged`, the reason is empty unless something only the merge could show failed or is left for you to check. `night_ended` has `NS_NOTIFY_SUMMARY`, the path of the summary file, and no unit. Its input and output are discarded.
 

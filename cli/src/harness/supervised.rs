@@ -332,6 +332,10 @@ impl Harness for Supervised {
         true
     }
 
+    fn sessions_offered(&self) -> bool {
+        true
+    }
+
     /// Makes every offer before it waits on any, so a supervisor can run them at once, and waits
     /// until each has ended. One that fails, times out or is stopped is its own error, and does not
     /// end the wait for the others; the results are in the order of `tasks`, whatever order the

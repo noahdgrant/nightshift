@@ -1,5 +1,7 @@
 //! `ns replay run`: replay past units on other models and efforts, and show quality against cost.
 
+mod risk;
+
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -20,9 +22,10 @@ use crate::{harness, rubric, vcs};
 
 #[derive(ClapArgs)]
 pub struct ReplayArgs {
-    /// The models to replay the cases on. Give more than one to compare them.
+    /// The models to replay the cases on. Give more than one to compare them. With `--risk` and
+    /// none, the one `[model]` names for `risk`.
     #[arg(
-        required = true,
+        required_unless_present = "risk",
         num_args = 1..,
         value_parser = clap::builder::NonEmptyStringValueParser::new()
     )]
@@ -31,16 +34,24 @@ pub struct ReplayArgs {
     /// compare them: each model is then replayed at each. Without it the harness's own is used.
     #[arg(
         long,
+        conflicts_with = "risk",
         value_delimiter = ',',
         value_parser = clap::builder::NonEmptyStringValueParser::new()
     )]
     effort: Vec<String>,
-    /// How many times to replay each case on each model.
-    #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
+    /// How many times to replay each case on each model. With `--risk` it is 1 unless given.
+    #[arg(long, default_value_t = 3, default_value_if("risk", "true", "1"), value_parser = clap::value_parser!(u32).range(1..))]
     runs: u32,
     /// Replay only this case.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "risk")]
     case: Option<String>,
+    /// Instead of the cases, ask the risk classifier about each past unit whose change merged, with
+    /// `REVIEW.md` as it is here, and print what it would have held and why. One session for each unit.
+    #[arg(long)]
+    risk: bool,
+    /// With `--risk`, ask only about this unit. Give it again for more.
+    #[arg(long, requires = "risk")]
+    unit: Vec<u64>,
     /// How long one session, and the checks, may take before they are killed and the replay
     /// fails.
     #[arg(long, default_value_t = 1800)]
@@ -427,6 +438,9 @@ fn start_decided(yes: bool, terminal: bool, read: &mut dyn BufRead) -> Result<bo
 }
 
 pub fn run(args: ReplayArgs) -> Result<()> {
+    if args.risk {
+        return risk::run(args);
+    }
     let vcs = vcs::get();
     let cwd = std::env::current_dir()?;
     let top = vcs.workspace_find(&cwd)?;

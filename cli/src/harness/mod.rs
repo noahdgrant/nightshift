@@ -150,6 +150,11 @@ pub trait Harness {
         false
     }
 
+    /// Whether a session is offered to someone, who may take as long as they like to claim it.
+    fn sessions_offered(&self) -> bool {
+        false
+    }
+
     /// Runs `tasks` and returns each one's result, in the order given. The default runs them one
     /// after another and stops at the first that fails, or that a check session did not finish,
     /// the rest being [`NotRun`]; a harness that

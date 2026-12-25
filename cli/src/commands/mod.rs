@@ -198,7 +198,8 @@ pub enum Eval {
 #[derive(Subcommand)]
 pub enum Replay {
     /// Replay the cases in evals/replay on each model and show how many pass, against the tokens
-    /// they cost. Every replay is a build and a grading session and costs subscription time.
+    /// they cost. Every replay is a build and a grading session and costs subscription time. With
+    /// `--risk`, ask the risk classifier about changes that merged instead, one session each.
     Run(eval::ReplayArgs),
     /// Keep a past unit as a case in evals/replay: its text and the commit its change request was
     /// made on.

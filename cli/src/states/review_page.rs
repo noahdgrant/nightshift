@@ -12,11 +12,23 @@ pub const OLD_PATH: &str = "docs/agents/review.md";
 /// review is in `ns-review` and not here.
 pub const TEMPLATE: &str = "# Review
 
-What a review of a change here must know. Read by `ns-review` and by Claude Code's `/code-review`.
+What a review of a change here must know. Read by `ns-review`, by the risk classifier that says whether a person must look at a change before it merges, and by Claude Code's `/code-review`.
+
+## What this is
+
+<!-- Say in a few sentences what the product is, who uses it and how a change reaches them. -->
+
+## Where the risks are
+
+<!-- Say in plain sentences which parts hurt somebody when they break: logins, money, people's data, what is released. A short description works better than a list of rules. -->
+
+## What is costly to fix
+
+<!-- Say what a later change cannot simply put right, such as lost data or a release already installed, and what is cheap to fix, so that safe changes are not held. -->
 
 ## What failure means here
 
-<!-- Make this specific: what the product is, where its risks are and what is costly to fix. -->
+<!-- Make this specific to the risks above. -->
 
 A change fails here when it breaks something that works today, loses or leaks data, or cannot be undone.
 

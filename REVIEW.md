@@ -1,6 +1,20 @@
 # Review
 
-What a review of a change here must know. Read by `ns-review` and by Claude Code's `/code-review`.
+What a review of a change here must know. Read by `ns-review`, by the risk classifier that says whether a person must look at a change before it merges, and by Claude Code's `/code-review`.
+
+## What this is
+
+Nightshift is a set of skills and a command-line tool, `ns`, that takes a unit of work, an issue on GitHub, to a merged change with coding agents. It runs on a developer's own Linux machine, often overnight with nobody watching, with that person's logins to GitHub and to the coding agent. Nobody hosts it: a release is a binary that each machine installs and each repository pins, so a change reaches people when they move their pin.
+
+## Where the risks are
+
+The risk is in what `ns` does by itself with a person's rights. It merges into the main branch, pushes branches, edits issues, starts agents that run commands, and deletes workspaces and branches. So the parts that matter most are the ones that decide whether a change may merge or waits for a person, those that choose what a session is told and what it may do, those that delete or overwrite something, those that handle a login, and those that write to GitHub. The workflows and scripts that build a release matter as much, for everyone installs what they make.
+
+## What is costly to fix
+
+A bad merge into somebody's main branch, work that was deleted, a secret that got out, and a command run on somebody's machine cannot be taken back by a later release. A change to the files `ns` keeps, or to what it prints for scripts, is costly too once a release has it, for repositories and scripts depend on it.
+
+Most other things are cheap. Wrong wording, a doc, a test, a report that prints badly, or a command that stops with an error is seen by the person who runs it and fixed in the next release.
 
 ## What failure means here
 

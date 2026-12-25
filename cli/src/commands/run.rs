@@ -190,7 +190,7 @@ pub fn run(mut args: Args) -> Result<()> {
     manifest::model_read(&root, Place::Build, None)?;
     manifest::efforts_check(
         &root,
-        &[Place::Build, Place::Verify, Place::Review],
+        &[Place::Build, Place::Verify, Place::Review, Place::Risk],
         &*harness::get(),
         args.options.model.as_deref(),
     )?;
@@ -200,6 +200,7 @@ pub fn run(mut args: Args) -> Result<()> {
     let reserve_after_conflict = manifest::reserve_after_conflict_read(&root)?;
     let max_base_moves = manifest::max_base_moves_read(&root)?;
     let recheck_locally = manifest::recheck_locally_read(&root)?;
+    let risk = manifest::risk_mode_read(&root)?;
     let rebase_on_resume = manifest::rebase_on_resume_read(&root)?;
     // Held until the function ends. Taken before anything of the unit's is read or deleted, and
     // a stop is caught from here on.
@@ -283,6 +284,7 @@ pub fn run(mut args: Args) -> Result<()> {
             max_base_moves,
             recheck_locally,
             reserve_after_conflict,
+            risk,
         },
         harness_timeout: Duration::from_secs(args.options.harness_timeout_seconds),
         checks_timeout: Duration::from_secs(args.options.checks_timeout_seconds),
