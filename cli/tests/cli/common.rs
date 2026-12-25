@@ -223,21 +223,6 @@ impl Repo {
         git(&self.path, &["commit", "-q", "-m", "set the checks"]);
     }
 
-    /// Commits the coding standards `ns repository sync` keeps in a repository, as a pinned one has them, so
-    /// that a sync leaves the working tree as it was.
-    pub fn standards_commit(&self) {
-        let shipped =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../standards/ns-coding-standards.md");
-        std::fs::create_dir_all(self.path.join(".nightshift")).unwrap();
-        std::fs::write(
-            self.path.join(".nightshift/coding-standards.md"),
-            std::fs::read(shipped).unwrap(),
-        )
-        .unwrap();
-        git(&self.path, &["add", ".nightshift/coding-standards.md"]);
-        git(&self.path, &["commit", "-q", "-m", "commit the standards"]);
-    }
-
     /// Commits the settings holding the hooks `ns repository sync` installs for a session that supervises
     /// `ns`, as a pinned repository has them, so that a sync leaves the working tree as it was.
     #[allow(dead_code)]

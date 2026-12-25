@@ -3,8 +3,12 @@ use clap::Args as ClapArgs;
 use serde_json::json;
 
 use crate::checks::COMMAND_FILE;
+use crate::harness::Link;
 use crate::layer::{self, Layer, Recorded};
-use crate::{forge, labels, manifest, settings, skill, status, supervise, sync, vcs};
+use crate::{
+    conventions, forge, harness, instructions, labels, manifest, settings, status, supervise, sync,
+    vcs,
+};
 
 /// The check that fails a change request which closes no unit.
 const CLOSES_UNIT: &str = include_str!("../../../.github/workflows/closes-unit.yml");
@@ -17,9 +21,10 @@ const WORKFLOWS: [(&str, &str); 2] = [(CLOSES_UNIT_PATH, CLOSES_UNIT), (PR_TITLE
 /// The name the workflow's check reports, which the branch protection must require.
 pub(crate) const CLOSES_UNIT_CHECK: &str = "Closes a unit";
 
-/// The framework's pages: path from the repository root, and text. Each is a fixed template for a
-/// person to fill in.
-const FRAMEWORK_PAGES: [(&str, &str); 3] = [
+/// The pages of the framework: path from the repository root, and text. Each is a first version for
+/// a person to change: the coding standards, and templates to fill in.
+const FRAMEWORK_PAGES: [(&str, &str); 4] = [
+    (instructions::STANDARDS_PATH, instructions::STANDARDS),
     (
         "docs/agents/stack.md",
         "# Stack\n\nWhat the repository is built with. Read by `ns-triage` and `ns-design-doc`.\n\nReplace this with the languages, frameworks and tools the repository uses.\n",
@@ -65,6 +70,8 @@ pub struct Args {
     /// workflows, hooks and settings. A repository with only the framework gets what is missing.
     #[arg(long)]
     factory: bool,
+    #[command(flatten)]
+    conventions: conventions::Flags,
 }
 
 /// The layer to set the repository up with. `--factory` adds the factory; without it the
@@ -80,6 +87,45 @@ fn layer_choose(recorded: Recorded, factory: bool) -> Result<Layer> {
     }
 }
 
+/// Makes a session of each of `kinds` read the repository's instructions, says what it did, and
+/// returns the files it added a line to.
+fn instructions_link(root: &std::path::Path, kinds: &[harness::Kind]) -> Result<Vec<String>> {
+    let Some((file, _)) = instructions::read(root)? else {
+        return Ok(Vec::new());
+    };
+    let shown = |path: &std::path::Path| {
+        path.strip_prefix(root)
+            .unwrap_or(path)
+            .display()
+            .to_string()
+    };
+    let mut linked = Vec::new();
+    for kind in kinds {
+        let (name, file) = (kind.name(), shown(&file));
+        match harness::of(*kind).instructions_link(root, &root.join(&file))? {
+            Link::Already => {}
+            Link::Added { path, import } => {
+                let path = shown(&path);
+                eprintln!("ns: a {name} session would not have read {file}, so the line `{import}` was added at the end of {path}");
+                linked.push(path);
+            }
+            Link::ByHand { path, import } => eprintln!(
+                "ns: a {name} session does not read {file}, and ns cannot safely change {}; add the line `{import}` to it",
+                shown(&path)
+            ),
+        }
+    }
+    Ok(linked)
+}
+
+/// What a failure to create the labels means for the repository `recorded` describes.
+fn labels_failed(recorded: Recorded) -> &'static str {
+    match recorded {
+        Recorded::NotSetUp | Recorded::Named(Layer::Framework) => "the labels were not created, so the factory was not set up; run `ns init --factory` again",
+        Recorded::Unnamed | Recorded::Named(Layer::Factory) => "the labels were not created, so the factory the repository has was not brought up to date; run `ns init --factory` again",
+    }
+}
+
 /// Sets the repository up with the framework, and with the factory too when `--factory` asks for it
 /// or the repository has it. Run again, it changes only what is missing.
 ///
@@ -87,23 +133,31 @@ fn layer_choose(recorded: Recorded, factory: bool) -> Result<Layer> {
 /// records the layer, the harnesses and every setting the layer reads with its default. It writes
 /// the skills and the hook that keeps them current, `.nightshift/check` (given by `--check`, or
 /// else proposed from what the repository holds and confirmed by the user), `AGENTS.md` and
-/// `CLAUDE.md` when the repository has neither, a pointer to the coding standards, `REVIEW.md` and
-/// the pages of `docs/agents/`. It never asks the forge for anything, so it needs none.
+/// `CLAUDE.md` when the repository has neither, the conventions it asks for (see `conventions`),
+/// the coding standards, `REVIEW.md` and the pages of `docs/agents/`. It never asks the forge for
+/// anything, so it needs none.
 ///
 /// The factory adds its page and workflows, the hooks that hold a session that supervises `ns` to
 /// the rules of `ns-supervise` (unless `[supervise] hooks` turns that off), and the labels the
 /// forge lacks.
 pub fn run(args: Args) -> Result<()> {
     let root = vcs::get().workspace_find(&std::env::current_dir()?)?;
-    let layer = layer_choose(layer::read(&root)?, args.factory)?;
-    check_write(&root, args.check, &mut prompt_terminal)?;
+    let recorded = layer::read(&root)?;
+    let layer = layer_choose(recorded, args.factory)?;
+    check_write(&root, args.check, &mut check_ask)?;
+    let remote = if vcs::get().remote_exists(&root)? {
+        conventions::Remote::Present
+    } else {
+        conventions::Remote::Absent
+    };
+    let answers = conventions::settle(&root, layer, remote, &args.conventions, &mut line_ask)?;
     // Before the layer is saved: a forge that refuses leaves the repository with the layer it had,
     // so plain `ns init` still works.
     let ensured = match layer {
         Layer::Framework => labels::Ensured::default(),
-        Layer::Factory => labels::ensure(forge::get().as_ref(), &root).context(
-            "the labels were not created, so the factory was not set up; run `ns init --factory` again",
-        )?,
+        Layer::Factory => {
+            labels::ensure(forge::get().as_ref(), &root).with_context(|| labels_failed(recorded))?
+        }
     };
     let mut pin = manifest::pin_read(&root)?;
     pin.version = Some(env!("CARGO_PKG_VERSION").to_string());
@@ -111,8 +165,9 @@ pub fn run(args: Args) -> Result<()> {
     layer::write(&root, layer)?;
     settings::file_complete(&root, layer)?;
     let synced = sync::run(&root, &pin.harness)?;
-    let instruction_files = sync::instruction_files_write(&root)?;
-    agents_point(&root)?;
+    let instruction_files = instructions::files_write(&root)?;
+    answers.write(&root, !instruction_files.is_empty())?;
+    let instructions_linked = instructions_link(&root, &pin.harness)?;
     files_write(&root, &FRAMEWORK_PAGES)?;
     let synced_hooks = sync::hook_install(&root, &pin.harness)?;
     // After the `ns repository sync` hook, so a session syncs before it is told where the units stand.
@@ -129,6 +184,17 @@ pub fn run(args: Args) -> Result<()> {
             files_write(&root, &WORKFLOWS)?
         }
     };
+    let conventions: serde_json::Map<_, _> = answers
+        .conventions
+        .iter()
+        .map(|a| {
+            let chosen = a.choice == conventions::Choice::Yes;
+            (
+                a.convention.key().to_string(),
+                json!({ "chosen": chosen, "source": a.source.name() }),
+            )
+        })
+        .collect();
     if ensured.both_left {
         eprintln!(
             "ns: the repository has both {} and {}; left both alone. Move the units from the old one and delete it",
@@ -147,6 +213,8 @@ pub fn run(args: Args) -> Result<()> {
             "hooks": hooks,
             "workflows_written": workflows_written,
             "instruction_files": instruction_files,
+            "instructions_linked": instructions_linked,
+            "conventions": conventions,
             "labels_created": ensured.created,
             "labels_described": ensured.described.len(),
             "labels_renamed": ensured.renamed,
@@ -183,29 +251,35 @@ fn check_detect(root: &std::path::Path) -> Option<&'static str> {
     }
 }
 
-/// Asks on the terminal for the checks command, offering `proposal`. An empty answer accepts the
-/// proposal. `None` when there is no terminal to ask.
-fn prompt_terminal(proposal: Option<&str>) -> Result<Option<String>> {
+/// Asks `question` on the terminal and returns the line typed, trimmed. `None` when there is no
+/// terminal to ask, or the input ended (Ctrl-D), which is not an answer.
+fn line_ask(question: &str) -> Result<Option<String>> {
     use std::io::{BufRead, IsTerminal, Write};
     if !std::io::stdin().is_terminal() {
         return Ok(None);
     }
-    match proposal {
-        Some(p) => eprint!("Command that runs the checks [{p}]: "),
-        None => eprint!("Command that runs the checks: "),
-    }
+    eprint!("{question}");
     std::io::stderr().flush()?;
     let mut line = String::new();
-    std::io::stdin().lock().read_line(&mut line)?;
-    let answer = line.trim();
-    Ok(Some(
-        if answer.is_empty() {
-            proposal.unwrap_or("")
-        } else {
-            answer
-        }
-        .to_string(),
-    ))
+    if std::io::stdin().lock().read_line(&mut line)? == 0 {
+        eprintln!();
+        return Ok(None);
+    }
+    Ok(Some(line.trim().to_string()))
+}
+
+/// Asks for the checks command, offering `proposal`. An empty answer accepts the proposal.
+fn check_ask(proposal: Option<&str>) -> Result<Option<String>> {
+    let question = match proposal {
+        Some(p) => format!("Command that runs the checks [{p}]: "),
+        None => "Command that runs the checks: ".to_string(),
+    };
+    Ok(
+        line_ask(&question)?.map(|answer| match (answer.is_empty(), proposal) {
+            (true, Some(p)) => p.to_string(),
+            (true, None) | (false, _) => answer,
+        }),
+    )
 }
 
 /// Writes `.nightshift/check` unless it exists. The command is `given`, else what `ask` returns
@@ -242,32 +316,6 @@ fn check_write(
     std::fs::create_dir_all(path.parent().context("the check file has no directory")?)?;
     std::fs::write(&path, format!("{command}\n"))
         .with_context(|| format!("cannot write {}", path.display()))
-}
-
-/// Makes sure the repository's `AGENTS.md`, or its `CLAUDE.md` when that is all it has, points to
-/// the coding standards that `ns repository sync` writes, and leaves the rest of the file as it is.
-/// It creates nothing: a repository with neither file is given both by `instruction_files_write`.
-fn agents_point(root: &std::path::Path) -> Result<()> {
-    let file = skill::STANDARDS_PATH;
-    let Some(path) = ["AGENTS.md", "CLAUDE.md"]
-        .map(|name| root.join(name))
-        .into_iter()
-        .find(|p| p.symlink_metadata().is_ok())
-    else {
-        return Ok(());
-    };
-    let have = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        // A link to nothing is the owner's; writing would create what it points to.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
-    };
-    if have.contains(file) {
-        return Ok(());
-    }
-    let line = format!("- **Coding standards**: `{file}`, which holds in any language.\n");
-    let text = format!("{}\n\n{line}", have.trim_end());
-    std::fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))
 }
 
 #[cfg(test)]
@@ -391,7 +439,7 @@ mod tests {
         let d = dir();
         std::fs::create_dir_all(d.path().join("docs/agents")).unwrap();
         std::fs::write(d.path().join("docs/agents/stack.md"), "mine\n").unwrap();
-        assert_eq!(files_write(d.path(), &FRAMEWORK_PAGES).unwrap(), 2);
+        assert_eq!(files_write(d.path(), &FRAMEWORK_PAGES).unwrap(), 3);
         let read = |n: &str| std::fs::read_to_string(d.path().join("docs/agents").join(n)).unwrap();
         assert_eq!(read("stack.md"), "mine\n");
         assert!(read("how-to-run.md").contains("`.nightshift/check`"));
@@ -412,6 +460,25 @@ mod tests {
         }
         let error = layer_choose(Recorded::Unnamed, false).unwrap_err();
         assert!(error.to_string().contains("`ns init --factory`"), "{error}");
+    }
+
+    #[test]
+    fn a_failure_on_the_labels_says_whether_the_factory_was_there_already() {
+        for (recorded, said) in [
+            (Recorded::NotSetUp, "the factory was not set up"),
+            (
+                Recorded::Named(Layer::Framework),
+                "the factory was not set up",
+            ),
+            (Recorded::Unnamed, "was not brought up to date"),
+            (
+                Recorded::Named(Layer::Factory),
+                "was not brought up to date",
+            ),
+        ] {
+            let text = labels_failed(recorded);
+            assert!(text.contains(said), "{recorded:?}: {text}");
+        }
     }
 
     #[test]

@@ -9,12 +9,13 @@ use anyhow::{bail, Context, Result};
 use chrono::{Local, TimeZone};
 
 use super::{
-    Decision, Found, Harness, Hook, HookEvent, KeptModel, Message, Reply, ShellCommand, Task,
+    Decision, Found, Harness, Hook, HookEvent, KeptModel, Link, Message, Reply, ShellCommand, Task,
     TimedOut, Usage, UsageLimit, SESSION_ENV,
 };
 use crate::os::{Os, Streamed};
 use crate::retry;
 
+mod instructions;
 mod transcript;
 
 /// What a session that ended badly prints when the service behind it had a bad moment. A session
@@ -262,6 +263,14 @@ impl Harness for Claude {
 
     fn skills_dir(&self) -> &'static str {
         ".claude/skills"
+    }
+
+    fn instructions_read(&self, root: &Path, file: &Path) -> bool {
+        instructions::read(root, file)
+    }
+
+    fn instructions_link(&self, root: &Path, file: &Path) -> Result<Link> {
+        instructions::link(root, file)
     }
 
     fn session_start_hook_install(&self, root: &Path, command: &str) -> Result<bool> {

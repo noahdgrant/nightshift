@@ -396,6 +396,9 @@ mod tests {
         fn workspace_find(&self, _: &Path) -> Result<PathBuf> {
             unreachable!()
         }
+        fn remote_exists(&self, _: &Path) -> Result<bool> {
+            unreachable!()
+        }
         fn workspace_create(&self, _: &Path, _: &Path, _: &str, _: Option<&str>) -> Result<()> {
             unreachable!()
         }

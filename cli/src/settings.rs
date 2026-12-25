@@ -101,6 +101,9 @@ pub const SETTINGS: &[Setting] = &[
     set("merge", "human_review", "[\"**\"]", "Globs of the files whose change a person must merge: a list of globs; [] lets every change merge. Include the scripts `.nightshift/check` calls, or a unit can loosen its own checks and merge."),
     set("ship", "ci_timeout_seconds", "1800", "Seconds ship waits for the change request's checks: a whole number above 0. `--ci-timeout-seconds` wins over it."),
     set("ship", "recheck_locally", "true", "Whether ship runs the checks itself on a branch it rebased before it pushes: true or false; false leaves it to the change request's checks. false can spend CI time on a change that fails; true holds the merge lock for two runs."),
+    unset("conventions", "conventional_titles", "true", "nobody has answered, and `ns init` asks", "Whether the title of each commit and change request is a Conventional Commit: true or false. `AGENTS.md` says what each convention asks, and the factory needs all of them."),
+    unset("conventions", "closes_issue", "true", "nobody has answered, and `ns init` asks", "Whether each change closes an issue: true or false."),
+    unset("conventions", "one_commit", "true", "nobody has answered, and `ns init` asks", "Whether a change request holds exactly one commit: true or false."),
     unset("check", "tools", "[\"cargo\"]", "no tool is checked", "Commands the checks need, which `ns doctor` runs with `--version`: a list of command names."),
     set("check", "tools_timeout_seconds", "30", "Seconds `ns doctor` waits for each tool's `--version`: a whole number above 0."),
     unset("ui", "paths", "[\"web/**\"]", "no file is UI, and verify takes no screenshots", "Globs of the files of the repository's web UI, whose change verify shows in screenshots: a list of globs."),
@@ -135,7 +138,7 @@ pub struct Retired {
 pub const RETIRED: &[Retired] = &[];
 
 /// The tables the framework reads. Every other one is the factory's.
-const FRAMEWORK_TABLES: [&str; 2] = ["", "check"];
+const FRAMEWORK_TABLES: [&str; 3] = ["", crate::conventions::TABLE, "check"];
 
 /// The tables of `SETTINGS` that `layer` reads, in order, each once.
 fn tables(layer: Layer) -> Vec<&'static str> {
@@ -382,6 +385,43 @@ pub fn audit(document: &DocumentMut, layer: Layer) -> Completed {
     found
 }
 
+/// Sets the true or false setting `table.key`, in place of the commented-out line [`complete`]
+/// writes for it while it is unset.
+pub fn flag_set(document: &mut DocumentMut, table: &str, key: &str, on: bool) -> Result<()> {
+    if document
+        .get(table)
+        .and_then(|t| t.get(key))
+        .and_then(Item::as_bool)
+        == Some(on)
+    {
+        return Ok(());
+    }
+    let setting = SETTINGS
+        .iter()
+        .find(|s| s.table == table && s.key == key)
+        .with_context(|| format!("ns has no setting `{table}.{key}`"))?;
+    if let Some(line) = setting.unset_line() {
+        let own = format!("# {}\n{line}\n", setting.comment);
+        *document = document.to_string().replace(&own, "").parse()?;
+    }
+    let table = document
+        .entry(table)
+        .or_insert(Item::Table(Table::new()))
+        .as_table_like_mut()
+        .with_context(|| format!("`{table}` in nightshift.toml is not a table"))?;
+    match table.get_mut(key) {
+        // Replacing the item, not the key, keeps the comment above the key.
+        Some(item) => *item = toml_edit::value(on),
+        None => {
+            table.insert(key, toml_edit::value(on));
+        }
+    }
+    if let Some(key) = table.key_mut(key) {
+        give_comment(key, setting.comment);
+    }
+    Ok(())
+}
+
 /// A default that changed in a version of `ns`.
 pub struct DefaultChange {
     /// The first version with the new default.
@@ -515,7 +555,7 @@ mod tests {
         complete(&mut document, Layer::Framework);
         let text = document.to_string();
         let tables: Vec<&str> = text.lines().filter(|l| l.starts_with('[')).collect();
-        assert_eq!(tables, ["[check]"], "{text}");
+        assert_eq!(tables, ["[conventions]", "[check]"], "{text}");
         assert!(text.contains("\nharness = [\"claude\"]\n"), "{text}");
         assert_eq!(audit(&document, Layer::Framework), Completed::default());
         assert!(audit(&document, Layer::Factory)
@@ -691,6 +731,29 @@ mod tests {
         assert!(!text.contains("# build ="), "{text}");
         assert!(!done.added.contains(&"model.build".to_string()));
         assert!(done.added.contains(&"model.review".to_string()));
+    }
+
+    #[test]
+    fn a_flag_replaces_its_commented_out_line_and_changing_it_keeps_a_persons_comment() {
+        let mut document: DocumentMut = reference().parse().unwrap();
+        for key in ["conventional_titles", "closes_issue", "one_commit"] {
+            flag_set(&mut document, "conventions", key, true).unwrap();
+        }
+        let text = document.to_string();
+        assert!(
+            text.contains("\n\n[conventions]\n# Whether the title of each commit and change request is a Conventional Commit: true or false. `AGENTS.md` says what each convention asks, and the factory needs all of them.\nconventional_titles = true\n# Whether each change closes an issue: true or false.\ncloses_issue = true\n# Whether a change request holds exactly one commit: true or false.\none_commit = true\n\n[check]\n"),
+            "{text}"
+        );
+        let (done, again) = completed(&text);
+        assert_eq!((done, again), (Completed::default(), text));
+        let mut document: DocumentMut = "[conventions]\n# mine\none_commit = true\n"
+            .parse()
+            .unwrap();
+        flag_set(&mut document, "conventions", "one_commit", false).unwrap();
+        assert_eq!(
+            document.to_string(),
+            "[conventions]\n# mine\none_commit = false\n"
+        );
     }
 
     #[test]

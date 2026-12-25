@@ -101,6 +101,13 @@ pub trait Harness {
     /// Where, relative to a repository's top, this harness looks for skills.
     fn skills_dir(&self) -> &'static str;
 
+    /// Whether a session a person starts at `root` reads `file`, the repository's instructions.
+    fn instructions_read(&self, root: &Path, file: &Path) -> bool;
+
+    /// Makes every session started at `root` read `file`, the repository's instructions, by a line
+    /// in a file meant to be committed. The rest of that file is kept.
+    fn instructions_link(&self, root: &Path, file: &Path) -> Result<Link>;
+
     /// Makes the harness run `command` whenever a session starts in the repository at `root`, by
     /// a file meant to be committed. Does nothing when it already does. Returns whether it wrote.
     fn session_start_hook_install(&self, root: &Path, command: &str) -> Result<bool>;
@@ -185,6 +192,17 @@ pub trait Harness {
     /// Starts a session the user takes part in, on their terminal, that begins with `prompt`.
     /// Returns when the user ends it, and whether it ended normally.
     fn session_interact(&self, dir: &Path, prompt: &str) -> Result<bool>;
+}
+
+/// What [`Harness::instructions_link`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Link {
+    /// A session reads the instructions already.
+    Already,
+    /// The line `import` was added at the end of `path`.
+    Added { path: PathBuf, import: String },
+    /// `path` needs the line `import`, and `ns` cannot safely add it.
+    ByHand { path: PathBuf, import: String },
 }
 
 /// Set in the environment of every harness session `ns` starts, so that a hook meant for a
@@ -675,6 +693,16 @@ mod tests {
             unreachable!()
         }
         fn skills_dir(&self) -> &'static str {
+            unreachable!()
+        }
+        fn instructions_read(&self, _: &std::path::Path, _: &std::path::Path) -> bool {
+            unreachable!()
+        }
+        fn instructions_link(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+        ) -> Result<crate::harness::Link> {
             unreachable!()
         }
         fn session_start_hook_install(&self, _: &std::path::Path, _: &str) -> Result<bool> {

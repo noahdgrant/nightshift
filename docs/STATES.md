@@ -160,7 +160,7 @@ The build's session does not run the repository's full checks: its prompt says t
 
 The sessions of `build`, `verify` and `review` are shown the unit's comments from the team after its description, oldest first, each with its author and date, and those `ns` posted marked as its own. Comments from outside the team are left out. When their text comes to more than `COMMENTS_LIMIT` in `cli/src/forge/mod.rs`, the oldest are left out and a line says how many and where to read them. Every comment `ns` posts starts with its disclosure line, which is how it tells its own.
 
-The sessions of `build` and `review`, and the review's verifiers, are given the same coding standards, read by `standards::read` in `cli/src/states/standards.rs`: the standards `ns` ships, then each file the repository's `AGENTS.md` (or its `CLAUDE.md`) names in backticks, so a rule the review enforces is one the build has read.
+The sessions of `build` and `review`, and the review's verifiers, are given the same coding standards, read by `standards::read` in `cli/src/states/standards.rs`: the repository's `AGENTS.md` (or its `CLAUDE.md`), then each file it names in backticks. They are the files a session started by hand reads, and a rule the review enforces is one the build has read.
 
 The sessions of `review` are also given the repository's review page, at `review_page::PATH` in `cli/src/states/review_page.rs`, as it is on the unit's recorded base and not as the unit's workspace has it, so a unit cannot loosen its own review.
 

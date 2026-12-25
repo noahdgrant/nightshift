@@ -45,13 +45,26 @@ Log in to Claude with your Claude subscription (`claude /login`).
 In the project, run `ns init` and commit what it leaves:
 
 - `.nightshift/check`, the command `ns` runs as the repository's checks. `ns init` looks for it (`make check` when a `Makefile` has a `check` target, else the usual checks for `Cargo.toml`, a `package.json` with a `test` script, `go.mod` or `pyproject.toml`), proposes it, and asks you to accept or edit it; when it finds nothing it asks with no proposal. `--check '<command>'` gives the command and skips the question. With no terminal, no `--check` and nothing found, `ns init` fails rather than leave the repository with no checks. If the command is wrong, replace it with the one that runs format, lint and tests, such as `scripts/ci-local.sh`.
-- `.nightshift/coding-standards.md`, the standards that hold in any language, and `AGENTS.md`, which points to them. When the repository has neither `AGENTS.md` nor `CLAUDE.md`, `ns` writes both, `CLAUDE.md` holding `@AGENTS.md`; an existing one is only given the pointer.
+- `AGENTS.md`, the short rules every session follows, whether or not `ns` started it: the checks, the coding standards, the project pages and the conventions you choose (below). When the repository has neither `AGENTS.md` nor `CLAUDE.md`, `ns` writes both, `CLAUDE.md` holding `@AGENTS.md`; an existing one keeps its text and is given the lines it lacks at its end. When both exist and `CLAUDE.md` does not lead to `AGENTS.md`, a Claude Code session would read only the first, so `ns init` adds the line `@AGENTS.md` to its end and says so.
+- `docs/CODING_STANDARDS.md`, a first version of the coding standards. It is yours to change: `ns` never writes it again.
 - Two short pages for a person to fill in: `docs/agents/stack.md` (read by `ns-triage` and `ns-design-doc`) and `docs/agents/how-to-run.md` (read by `ns-verify`).
 - `REVIEW.md`, what a review must know about the repository: what failure means there, what to skip and how many nits to allow. `ns-review` and [Claude Code's `/code-review`](https://code.claude.com/docs/en/code-review) both read it, each as it is before the change under review. Make its first section specific to your product.
 - `.claude/settings.json`, whose hook keeps the skills current in a Claude Code session. In a session, type `/ns-grilling` or any other skill.
 - `.nightshift/nightshift.toml`, which pins the repository to this version of `ns` and names the layer: `layer = "framework"`.
 
-Run again, `ns init` writes only what is missing. It leaves the files you edited as they are, except `.nightshift/coding-standards.md`, which always equals the pinned version's.
+`ns init` asks how the repository works, and each answer has a flag, `yes` or `no`:
+
+| Question | Flag |
+| --- | --- |
+| Are commit and change request titles Conventional Commits? | `--conventional-titles` |
+| Does each change close an issue? | `--closes-issue` |
+| Does a change request hold exactly one commit? | `--one-commit` |
+
+The default is yes, except that in a repository with no remote a change does not have to close an issue. Each one you accept becomes a line of `AGENTS.md`, and the answers are kept in `[conventions]` of `.nightshift/nightshift.toml`. With no terminal, a question no flag answers takes its default, and the `conventions` of the printed JSON name the source of each answer, such as `default`. `--factory` turns all three on without asking, because the factory works by them. `ns` knows each line by its label, such as `- **Titles**`, so you can reword the rest. An answer turned to no later is saved, but its line in `AGENTS.md` is yours to remove, and `ns init` says so.
+
+It also asks, once, what the project is and what it is not (`--project-is`, `--project-is-not`). Both are optional. An answer becomes a line of `AGENTS.md`, which `ns-triage` reads before it turns a unit down or sends it to be defined.
+
+Run again, `ns init` writes only what is missing and leaves the files you edited as they are.
 
 ### The factory
 
@@ -87,7 +100,7 @@ MAX_RETRIES = 3
 # ns:human-review end
 ```
 
-Run `ns doctor` to confirm the setup. It prints a JSON object with one check each for the pin, the `layer`, the harness, `.nightshift/check`, the coding standards (the file must equal the pinned version's), the `review` page (not left at its old path, `docs/agents/review.md`, nor named in another case), the `tools`, and the `settings` (`.nightshift/nightshift.toml` must hold every setting the layer reads and none `ns` no longer reads). In a repository with the factory it also checks the forge login, the labels, the protection of the default branch (classic branch protection or an active ruleset, which together must require the `Closes a unit` check), the `closes-unit` workflow, the `hooks` (the settings of each harness must hold this version's hooks for a supervising session, or none when they are turned off), the `runner` (when one is installed, its unit must match `[runner]` in the settings and the running `ns`), the `notify` command's program and the `env` values. It says how to fix any that fails, and exits 1 when one does. It changes nothing.
+Run `ns doctor` to confirm the setup. It prints a JSON object with one check each for the pin, the `layer`, the harness, `.nightshift/check`, the `instructions` (a session you start must read `AGENTS.md`, and it must hold a line for each convention chosen), the coding standards (`docs/CODING_STANDARDS.md` must exist, and `.nightshift/coding-standards.md`, which an earlier `ns` kept, must be gone; `ns` never deletes it), the `review` page (not left at its old path, `docs/agents/review.md`, nor named in another case), the `tools`, and the `settings` (`.nightshift/nightshift.toml` must hold every setting the layer reads and none `ns` no longer reads). In a repository with the factory it also checks the forge login, the labels, the protection of the default branch (classic branch protection or an active ruleset, which together must require the `Closes a unit` check), the `closes-unit` workflow, the `hooks` (the settings of each harness must hold this version's hooks for a supervising session, or none when they are turned off), the `runner` (when one is installed, its unit must match `[runner]` in the settings and the running `ns`), the `notify` command's program and the `env` values. It says how to fix any that fails, and exits 1 when one does. It changes nothing.
 
 Harness sessions get the environment `ns` runs with, so where `ns` runs without a login shell (a runner, `systemd-run`, `nohup`, cron) a tool the check needs, such as `cargo` in `~/.cargo/bin`, may be missing from `PATH`, and every session would rediscover it. List those tools in `.nightshift/nightshift.toml`:
 
@@ -129,7 +142,7 @@ To move a repository to a newer `ns`, install it, then run `ns pin set <version>
 
 ### Settings
 
-`.nightshift/nightshift.toml` holds every setting the repository's layer reads, each with a comment above it that says what it does and its valid values. `ns init` writes them all with their defaults: `harness` and `[check]` for the framework, and with `--factory` the rest. `ns repository sync` and `ns pin set` add the settings the file lacks, with their defaults, and remove the keys of these tables that `ns` no longer reads; a value already in the file is never changed, and your comments and order are kept. A key whose default is no value is a commented-out line that says what leaving it unset means; set it by removing the `#` and giving a value. A value in the file is the value used, even when it equals the default, so a later version that changes a default leaves your file as it is: `ns pin set` lists each key whose default changed, under `defaults_changed`, with the old default, the new default and the file's value, so you can choose. `ns repository sync` run in a unit's own session leaves the file as committed. `ns doctor` fails its `settings` check on a missing key or one `ns` no longer reads, and says to run `ns repository sync`. A file with every setting at its default looks like this:
+`.nightshift/nightshift.toml` holds every setting the repository's layer reads, each with a comment above it that says what it does and its valid values. `ns init` writes them all with their defaults: `harness`, `[conventions]` and `[check]` for the framework, and with `--factory` the rest. `ns repository sync` and `ns pin set` add the settings the file lacks, with their defaults, and remove the keys of these tables that `ns` no longer reads; a value already in the file is never changed, and your comments and order are kept. A key whose default is no value is a commented-out line that says what leaving it unset means; set it by removing the `#` and giving a value. A value in the file is the value used, even when it equals the default, so a later version that changes a default leaves your file as it is: `ns pin set` lists each key whose default changed, under `defaults_changed`, with the old default, the new default and the file's value, so you can choose. `ns repository sync` run in a unit's own session leaves the file as committed. `ns doctor` fails its `settings` check on a missing key or one `ns` no longer reads, and says to run `ns repository sync`. A file with every setting at its default looks like this:
 
 ```toml
 # The harnesses that run the sessions: a list of harness names; only "claude" is supported.
@@ -174,6 +187,14 @@ human_review = ["**"]
 ci_timeout_seconds = 1800
 # Whether ship runs the checks itself on a branch it rebased before it pushes: true or false; false leaves it to the change request's checks. false can spend CI time on a change that fails; true holds the merge lock for two runs.
 recheck_locally = true
+
+[conventions]
+# Whether the title of each commit and change request is a Conventional Commit: true or false. `AGENTS.md` says what each convention asks, and the factory needs all of them.
+# conventional_titles = true  # unset: nobody has answered, and `ns init` asks
+# Whether each change closes an issue: true or false.
+# closes_issue = true  # unset: nobody has answered, and `ns init` asks
+# Whether a change request holds exactly one commit: true or false.
+# one_commit = true  # unset: nobody has answered, and `ns init` asks
 
 [check]
 # Commands the checks need, which `ns doctor` runs with `--version`: a list of command names.
@@ -305,7 +326,7 @@ A file that matches `human_review` is held whole. Besides that, before it merges
 
 ```toml
 [merge]
-human_review = [".github/**", ".nightshift/**", "REVIEW.md", "scripts/**", "skills/**"]
+human_review = [".github/**", ".nightshift/**", "AGENTS.md", "CLAUDE.md", "REVIEW.md", "docs/CODING_STANDARDS.md", "scripts/**", "skills/**"]
 ```
 
 A list you narrow has to hold what judges a unit: `.nightshift/**`, the scripts `.nightshift/check` calls (`scripts/**` in this example), the CI workflows and `REVIEW.md`. Otherwise a unit can loosen its own checks and merge without a person.

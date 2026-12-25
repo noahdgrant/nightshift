@@ -28,7 +28,7 @@ fn sync_writes_every_skill_where_claude_finds_it() {
     let report = sync_in(&repo.path);
     assert_eq!(report["synced"][0]["harness"], "claude");
     assert_eq!(report["synced"][0]["dir"], ".claude/skills");
-    assert_eq!(report["synced"][0]["written"], 20);
+    assert_eq!(report["synced"][0]["written"], 19);
     assert_eq!(
         std::fs::read_to_string(skill_file(&repo, "ns-grilling")).unwrap(),
         shipped("ns-grilling")
@@ -214,7 +214,6 @@ fn a_hooks_setting_that_is_not_true_or_false_fails_sync() {
 #[test]
 fn the_skills_are_not_changes_to_the_repository() {
     let repo = Repo::bare();
-    repo.standards_commit();
     sync_in(&repo.path);
     assert_eq!(git(&repo.path, &["status", "--porcelain"]), "");
 }
@@ -238,7 +237,6 @@ fn a_skill_of_the_users_own_is_left_alone_and_one_this_version_lacks_is_removed(
 #[test]
 fn a_workspace_of_the_repository_ignores_the_skills_too() {
     let repo = Repo::bare();
-    repo.standards_commit();
     sync_in(&repo.path);
     let workspace = repo.path.parent().unwrap().join("other");
     git(
@@ -260,7 +258,6 @@ fn a_workspace_of_the_repository_ignores_the_skills_too() {
 #[test]
 fn sync_in_a_units_session_leaves_the_supervise_hooks_alone() {
     let repo = Repo::new();
-    repo.standards_commit();
     let workspace = repo.path.parent().unwrap().join("other");
     git(
         &repo.path,
@@ -306,7 +303,6 @@ fn source_skill(repo: &Repo, name: &str, text: &str) {
 #[test]
 fn in_development_a_skill_is_a_link_to_the_repositorys_own_so_an_edit_shows_at_once() {
     let repo = Repo::bare();
-    repo.standards_commit();
     source_skill(&repo, "ns-build", "FIRST\n");
     sync_dev(&repo);
     let link = repo.path.join(".claude/skills/ns-build");
@@ -370,39 +366,16 @@ fn crate_file_for_session(name: &str) -> String {
     text.replacen("\n---\n", "\ndisable-model-invocation: true\n---\n", 1)
 }
 
-fn standards_file(repo: &Repo) -> std::path::PathBuf {
-    repo.path.join(".nightshift/coding-standards.md")
-}
-
-fn shipped_standards() -> String {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../standards");
-    std::fs::read_to_string(dir.join("ns-coding-standards.md")).unwrap()
-}
-
 #[test]
-fn sync_writes_the_coding_standards_to_a_committable_file_and_repairs_an_edit() {
+fn sync_writes_no_coding_standards_and_leaves_the_file_an_older_ns_kept() {
     let repo = Repo::new();
+    let old = repo.path.join(".nightshift/coding-standards.md");
     sync_in(&repo.path);
-    assert_eq!(
-        std::fs::read_to_string(standards_file(&repo)).unwrap(),
-        shipped_standards()
-    );
-    assert!(git(&repo.path, &["status", "--porcelain"]).contains(".nightshift/"));
-    assert!(
-        !std::fs::read_to_string(repo.path.join(".git/info/exclude"))
-            .unwrap_or_default()
-            .contains("coding-standards")
-    );
-    assert!(!repo
-        .path
-        .join(".claude/skills/ns-coding-standards.md")
-        .exists());
-    std::fs::write(standards_file(&repo), "EDITED\n").unwrap();
-    assert_eq!(sync_in(&repo.path)["synced"][0]["written"], 1);
-    assert_eq!(
-        std::fs::read_to_string(standards_file(&repo)).unwrap(),
-        shipped_standards()
-    );
+    assert!(!old.exists());
+    assert!(!repo.path.join("docs/CODING_STANDARDS.md").exists());
+    std::fs::write(&old, "mine\n").unwrap();
+    sync_in(&repo.path);
+    assert_eq!(std::fs::read_to_string(&old).unwrap(), "mine\n");
 }
 
 #[test]
@@ -423,7 +396,6 @@ fn linked_skills(repo: &Repo, target: &str) {
 #[test]
 fn skills_written_through_a_symlinked_skills_folder_are_not_changes_to_the_repository() {
     let repo = Repo::bare();
-    repo.standards_commit();
     let mine = repo.path.join(".agents/skills/mine");
     std::fs::create_dir_all(&mine).unwrap();
     std::fs::write(mine.join("SKILL.md"), "MINE\n").unwrap();
@@ -487,7 +459,6 @@ fn a_relative_skills_link_that_climbs_out_of_the_repository_is_an_error_and_writ
 #[test]
 fn an_absolute_skills_link_into_the_repository_is_excluded_like_a_relative_one() {
     let repo = Repo::new();
-    repo.standards_commit();
     std::fs::create_dir_all(repo.path.join(".agents/skills")).unwrap();
     let target = repo.path.join(".agents/skills");
     linked_skills(&repo, target.to_str().unwrap());
@@ -503,7 +474,6 @@ fn an_absolute_skills_link_into_the_repository_is_excluded_like_a_relative_one()
 #[test]
 fn a_skills_link_to_a_sibling_folder_is_excluded_from_the_top() {
     let repo = Repo::new();
-    repo.standards_commit();
     std::fs::create_dir_all(repo.path.join(".claude/real")).unwrap();
     linked_skills(&repo, "./real");
     sync_in(&repo.path);
@@ -586,12 +556,12 @@ fn sync_in_a_repository_with_only_the_framework_writes_nothing_of_the_factory() 
     let repo = Repo::bare();
     manifest_write(&repo, "layer = \"framework\"\n");
     let report = sync_in(&repo.path);
-    assert_eq!(report["synced"][0]["written"], 20);
+    assert_eq!(report["synced"][0]["written"], 19);
     assert_eq!(report["hooks"][0]["written"], false);
     assert!(!repo.path.join(".claude/settings.json").exists());
     let text = manifest(&repo);
     let tables: Vec<&str> = text.lines().filter(|l| l.starts_with('[')).collect();
-    assert_eq!(tables, ["[check]"], "{text}");
+    assert_eq!(tables, ["[conventions]", "[check]"], "{text}");
 }
 
 #[test]

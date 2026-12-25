@@ -1,7 +1,5 @@
-//! Repeating a call that failed for a reason that can pass, as the shipped coding standards
-//! (`standards/ns-coding-standards.md`) say, and `docs/CODING_STANDARDS.md` says where in the
-//! seam. The caller decides which calls are safe to
-//! repeat and which failures can pass.
+//! Repeating a call that failed for a reason that can pass, as `docs/CODING_STANDARDS.md`
+//! says. The caller decides which calls are safe to repeat and which failures can pass.
 
 use std::time::Duration;
 

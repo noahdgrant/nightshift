@@ -59,7 +59,8 @@ impl Setup {
         setup.labels(&ALL_LABELS);
         setup.protection(Some(&["Closes a unit"]));
         setup.workflow(true);
-        setup.standards(true);
+        setup.standards();
+        setup.instructions("the rules\n");
         setup.repo.hooks_commit();
         setup.gh_login("octo");
         setup.claude("echo 2.0.0");
@@ -155,19 +156,17 @@ impl Setup {
         }
     }
 
-    fn standards(&self, current: bool) {
-        let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../standards/ns-coding-standards.md");
-        let text = std::fs::read_to_string(shipped).unwrap();
+    fn standards(&self) {
+        std::fs::create_dir_all(self.repo.path.join("docs")).unwrap();
         std::fs::write(
-            self.repo.path.join(".nightshift/coding-standards.md"),
-            if current {
-                text
-            } else {
-                "EDITED\n".to_string()
-            },
+            self.repo.path.join("docs/CODING_STANDARDS.md"),
+            "the repository's own\n",
         )
         .unwrap();
+    }
+
+    fn instructions(&self, text: &str) {
+        std::fs::write(self.repo.path.join("AGENTS.md"), text).unwrap();
     }
 
     fn gh_login(&self, login: &str) {
@@ -274,6 +273,7 @@ fn a_complete_setup_passes_every_check() {
             "layer",
             "harness",
             "checks",
+            "instructions",
             "standards",
             "review",
             "tools",
@@ -331,6 +331,7 @@ fn a_repository_with_only_the_framework_is_checked_for_nothing_of_the_factory() 
             "layer",
             "harness",
             "checks",
+            "instructions",
             "standards",
             "review",
             "tools",
@@ -624,7 +625,7 @@ fn doctor_changes_nothing() {
     let status = crate::common::git(&setup.repo.path, &["status", "--porcelain", "-uall"]);
     assert_eq!(
         status.trim(),
-        "?? .github/workflows/closes-unit.yml\n?? .nightshift/coding-standards.md\n?? .nightshift/nightshift.toml"
+        "?? .github/workflows/closes-unit.yml\n?? .nightshift/nightshift.toml\n?? AGENTS.md\n?? docs/CODING_STANDARDS.md"
     );
 }
 
@@ -902,17 +903,53 @@ fn a_workflow_that_still_cancels_or_runs_on_labels_fails_and_says_what_to_remove
 }
 
 #[test]
-fn standards_that_differ_from_the_pinned_versions_fail_and_say_to_sync() {
+fn the_standards_file_an_older_ns_kept_fails_says_what_to_do_and_is_not_deleted() {
     let setup = Setup::new();
-    setup.standards(false);
-    only_fails(&setup, "standards", "ns repository sync");
+    let old = setup.repo.path.join(".nightshift/coding-standards.md");
+    std::fs::write(&old, "old\n").unwrap();
+    only_fails(
+        &setup,
+        "standards",
+        "move what you want to keep there, point AGENTS.md to it instead of .nightshift/coding-standards.md, then delete",
+    );
+    assert!(old.exists());
 }
 
 #[test]
-fn missing_standards_fail_and_say_to_sync() {
+fn instructions_a_session_does_not_read_fail_and_say_to_init() {
     let setup = Setup::new();
-    std::fs::remove_file(setup.repo.path.join(".nightshift/coding-standards.md")).unwrap();
-    only_fails(&setup, "standards", "ns repository sync");
+    let claude = setup.repo.path.join("CLAUDE.md");
+    std::fs::write(&claude, "mine\n").unwrap();
+    only_fails(
+        &setup,
+        "instructions",
+        "a claude session does not read AGENTS.md, so it follows none of the repository's rules; run `ns init`",
+    );
+    std::fs::write(&claude, "mine\n\n@AGENTS.md\n").unwrap();
+    assert!(setup.doctor().0);
+    std::fs::remove_file(setup.repo.path.join("AGENTS.md")).unwrap();
+    std::os::unix::fs::symlink("gone.md", setup.repo.path.join("AGENTS.md")).unwrap();
+    only_fails(&setup, "instructions", "repair the link");
+}
+
+#[test]
+fn a_chosen_convention_with_no_line_fails_and_a_reworded_line_passes() {
+    let setup = Setup::new();
+    setup.manifest_edit("# one_commit = true", "one_commit = true");
+    only_fails(
+        &setup,
+        "instructions",
+        "AGENTS.md has no line for `conventions.one_commit` (a line that starts `- **One commit**`)",
+    );
+    setup.instructions("- **One commit**: squash it, please.\n");
+    assert!(setup.doctor().0);
+}
+
+#[test]
+fn missing_standards_fail_and_say_to_init() {
+    let setup = Setup::new();
+    std::fs::remove_file(setup.repo.path.join("docs/CODING_STANDARDS.md")).unwrap();
+    only_fails(&setup, "standards", "run `ns init`");
 }
 
 #[test]

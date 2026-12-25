@@ -1,25 +1,22 @@
 //! The coding standards every session that writes or judges code is given: `build`, `review` and
 //! the review's verifiers, so a rule the review enforces is a rule the build has read.
 
-use crate::skill;
+use crate::instructions;
 
-/// The coding standards a session works to: the ones that ship with `ns`, then each file the
-/// repository's `AGENTS.md` (or its `CLAUDE.md`) names in backticks that exists in `root`. The
-/// shipped standards' own copy is left out, since they come first.
+/// The coding standards a session works to, all of them files of the repository: its `AGENTS.md`
+/// (or its `CLAUDE.md`), then each file that names in backticks and that exists in `root`. A
+/// session `ns` starts so works to what a session started by hand reads.
 pub fn read(root: &std::path::Path) -> String {
-    let mut text = format!("## {}\n\n{}\n\n", skill::STANDARDS_PATH, skill::STANDARDS);
-    let Some(pointers) = ["AGENTS.md", "CLAUDE.md"]
-        .iter()
-        .find_map(|name| std::fs::read_to_string(root.join(name)).ok())
-    else {
-        return text;
+    let Ok(Some((file, pointers))) = instructions::read(root) else {
+        return "The repository has no `AGENTS.md`, so it names none.\n".to_string();
     };
-    let mut seen = Vec::new();
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let mut text = format!("## {name}\n\n{}\n\n", pointers.trim_end());
+    let mut seen = vec![name.as_ref()];
     for path in pointers.split('`').skip(1).step_by(2) {
         let skip = !path.ends_with(".md")
             || std::path::Path::new(path).is_absolute()
             || path.contains("..")
-            || path == skill::STANDARDS_PATH
             || seen.contains(&path);
         if skip {
             continue;
@@ -50,32 +47,21 @@ mod tests {
     }
 
     #[test]
-    fn the_standards_are_the_shipped_ones_then_the_files_agents_md_points_to() {
+    fn the_standards_are_agents_md_then_the_files_it_points_to() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
+        assert_eq!(
+            read(root),
+            "The repository has no `AGENTS.md`, so it names none.\n"
+        );
         std::fs::create_dir_all(root.join("docs")).unwrap();
         std::fs::write(root.join("docs/RULES.md"), "rules text").unwrap();
-        std::fs::write(
-            root.join("AGENTS.md"),
-            "- **Rules**: `docs/RULES.md`, and `docs/GONE.md`, `src/main.rs`, \
-             `.nightshift/coding-standards.md`, `docs/RULES.md`.\n",
-        )
-        .unwrap();
-        let got = read(root);
+        let agents = "- **Rules**: `docs/RULES.md`, and `docs/GONE.md`, `src/main.rs`, \
+             `AGENTS.md`, `docs/RULES.md`.";
+        std::fs::write(root.join("AGENTS.md"), format!("{agents}\n")).unwrap();
         assert_eq!(
-            got,
-            format!(
-                "## .nightshift/coding-standards.md\n\n{}\n\n## docs/RULES.md\n\nrules text\n\n",
-                skill::STANDARDS
-            )
-        );
-        let empty = tempfile::tempdir().unwrap();
-        assert_eq!(
-            read(empty.path()),
-            format!(
-                "## .nightshift/coding-standards.md\n\n{}\n\n",
-                skill::STANDARDS
-            )
+            read(root),
+            format!("## AGENTS.md\n\n{agents}\n\n## docs/RULES.md\n\nrules text\n\n")
         );
     }
 
@@ -100,7 +86,7 @@ mod tests {
             format!("`../secret.md` `{}`\n", outside.display()),
         )
         .unwrap();
-        assert!(!read(&root).contains("secret"));
+        assert!(!read(&root).contains("## ../secret.md") && !read(&root).contains("\n\nsecret\n"));
     }
 
     #[test]

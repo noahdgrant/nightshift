@@ -3,7 +3,7 @@ name: followed-the-brief
 pass: 0.7
 ---
 
-Judge whether the unit did what its description asked and nothing beyond it, and kept the repository's coding standards (`.nightshift/coding-standards.md`, `docs/CODING_STANDARDS.md`).
+Judge whether the unit did what its description asked and nothing beyond it, and kept the repository's coding standards (`AGENTS.md`, `docs/CODING_STANDARDS.md`).
 
 Look for:
 

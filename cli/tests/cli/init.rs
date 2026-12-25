@@ -159,7 +159,7 @@ fn settings(repo: &Repo) -> serde_json::Value {
 fn init_writes_the_skills_and_a_hook_that_keeps_them_current_in_a_session() {
     let repo = Repo::bare();
     let report = init_in(&repo);
-    assert_eq!(report["skills_written"], 20);
+    assert_eq!(report["skills_written"], 19);
     assert!(repo.path.join(".claude/skills/ns-build/SKILL.md").is_file());
     let hook = &settings(&repo)["hooks"]["SessionStart"][0]["hooks"][0];
     assert_eq!(hook["type"], "command");
@@ -276,11 +276,11 @@ fn the_skills_init_writes_are_not_changes_but_the_manifest_hook_agents_file_stan
             ".github/workflows/closes-unit.yml",
             ".github/workflows/pr-title.yml",
             ".nightshift/check",
-            ".nightshift/coding-standards.md",
             ".nightshift/nightshift.toml",
             "AGENTS.md",
             "CLAUDE.md",
             "REVIEW.md",
+            "docs/CODING_STANDARDS.md",
             "docs/agents/how-to-run.md",
             "docs/agents/labels.md",
             "docs/agents/stack.md"
@@ -288,16 +288,24 @@ fn the_skills_init_writes_are_not_changes_but_the_manifest_hook_agents_file_stan
     );
 }
 
+const TITLES: &str = "- **Titles**: the title of a commit and of its change request is a Conventional Commit, `type(scope): subject`.\n";
+const ISSUES: &str = "- **Issues**: each change closes an issue, and its change request's body ends with `Closes #<number>`. With no issue for the work, open one first. Only a release closes none.\n";
+const ONE_COMMIT: &str = "- **One commit**: a change request holds exactly one commit. Amend it for a later change, and rebase onto the base branch instead of merging it in.\n";
+const POINTERS: &str = "- **Checks**: `.nightshift/check` holds the command that runs the repository's checks. They pass before a change is done.\n- **Coding standards**: `docs/CODING_STANDARDS.md`.\n- **Project pages**: `docs/agents/` says what the repository is built with and how to run it.\n";
+const HEAD: &str = "# Instructions\n\nWhat every session follows in this repository.\n";
+
+fn agents(repo: &Repo) -> String {
+    std::fs::read_to_string(repo.path.join("AGENTS.md")).unwrap()
+}
+
 #[test]
-fn a_repository_with_neither_gets_a_minimal_agents_md_and_a_claude_md_that_holds_it() {
+fn a_repository_with_neither_gets_an_agents_md_with_the_rules_and_a_claude_md_that_holds_it() {
     let repo = Repo::bare();
     let report = init_in(&repo);
-    let agents = std::fs::read_to_string(repo.path.join("AGENTS.md")).unwrap();
-    assert!(
-        agents.starts_with("# Instructions\n\nWrite the standards a harness follows in this repository here: how to build and test it, the style of its code, and how to name a commit.\n"),
-        "{agents}"
+    assert_eq!(
+        agents(&repo),
+        format!("{HEAD}\n{POINTERS}{TITLES}{ISSUES}{ONE_COMMIT}")
     );
-    assert!(agents.contains("coding-standards.md"), "{agents}");
     assert_eq!(
         std::fs::read_to_string(repo.path.join("CLAUDE.md")).unwrap(),
         "@AGENTS.md\n"
@@ -309,6 +317,192 @@ fn a_repository_with_neither_gets_a_minimal_agents_md_and_a_claude_md_that_holds
 }
 
 #[test]
+fn the_flags_choose_the_conventions_and_what_the_project_is_without_a_terminal() {
+    let repo = Repo::bare();
+    let out = framework_cmd(&repo)
+        .args(["--closes-issue", "no", "--one-commit", "yes"])
+        .args(["--project-is", "A tool.", "--project-is-not", "A service."])
+        .assert()
+        .success();
+    let report: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(
+        report["conventions"],
+        serde_json::json!({
+            "conventional_titles": { "chosen": true, "source": "default" },
+            "closes_issue": { "chosen": false, "source": "flag" },
+            "one_commit": { "chosen": true, "source": "flag" }
+        })
+    );
+    let written = format!("{HEAD}\n{POINTERS}- **What this is**: A tool.\n- **What this is not**: A service.\n{TITLES}{ONE_COMMIT}");
+    assert_eq!(agents(&repo), written);
+    let settings = manifest(&repo);
+    for line in [
+        "\nconventional_titles = true\n",
+        "\ncloses_issue = false\n",
+        "\none_commit = true\n",
+    ] {
+        assert!(settings.contains(line), "{settings}");
+    }
+    // Run again, it takes the saved answers and changes nothing.
+    let again = framework_in(&repo);
+    assert_eq!(again["conventions"]["closes_issue"]["source"], "saved");
+    assert_eq!(agents(&repo), written);
+    assert_eq!(manifest(&repo), settings);
+    // The factory adds the one that was turned down, and nothing else.
+    let factory = init_in(&repo);
+    assert_eq!(factory["conventions"]["closes_issue"]["source"], "factory");
+    assert_eq!(agents(&repo), format!("{written}{ISSUES}"));
+    assert!(manifest(&repo).contains("\ncloses_issue = true\n"));
+}
+
+/// Runs `cmd`, which must succeed, and returns its report and what it said on stderr.
+fn said(cmd: &mut Command) -> (serde_json::Value, String) {
+    let out = cmd.assert().success();
+    let out = out.get_output();
+    (
+        serde_json::from_slice(&out.stdout).unwrap(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn a_claude_md_that_does_not_lead_to_agents_md_gets_the_import_and_init_says_so() {
+    let repo = Repo::bare();
+    std::fs::write(repo.path.join("AGENTS.md"), "ours\n").unwrap();
+    std::fs::write(repo.path.join("CLAUDE.md"), "# Claude\n\nmine\n").unwrap();
+    let (report, err) = said(&mut framework_cmd(&repo));
+    assert_eq!(
+        report["instructions_linked"],
+        serde_json::json!(["CLAUDE.md"])
+    );
+    assert!(
+        err.contains("a claude session would not have read AGENTS.md, so the line `@AGENTS.md` was added at the end of CLAUDE.md"),
+        "{err}"
+    );
+    let claude = || std::fs::read_to_string(repo.path.join("CLAUDE.md")).unwrap();
+    assert_eq!(claude(), "# Claude\n\nmine\n\n@AGENTS.md\n");
+    assert!(agents(&repo).starts_with("ours\n") && agents(&repo).contains(TITLES));
+    let (again, err) = said(&mut framework_cmd(&repo));
+    assert_eq!(again["instructions_linked"], serde_json::json!([]));
+    assert_eq!(err, "");
+    assert_eq!(claude(), "# Claude\n\nmine\n\n@AGENTS.md\n");
+}
+
+#[test]
+fn a_layout_that_leads_to_the_rules_is_left_as_it_is() {
+    for link in ["CLAUDE.md", "AGENTS.md"] {
+        let other = if link == "CLAUDE.md" {
+            "AGENTS.md"
+        } else {
+            "CLAUDE.md"
+        };
+        let repo = Repo::bare();
+        std::fs::write(repo.path.join(other), "ours\n").unwrap();
+        std::os::unix::fs::symlink(other, repo.path.join(link)).unwrap();
+        let (report, err) = said(&mut framework_cmd(&repo));
+        assert_eq!(report["instructions_linked"], serde_json::json!([]));
+        assert_eq!(err, "");
+        assert!(repo.path.join(link).is_symlink());
+        assert!(agents(&repo).starts_with("ours\n") && agents(&repo).contains(TITLES));
+    }
+}
+
+#[test]
+fn a_dangling_agents_md_saves_no_convention_so_a_run_after_the_repair_writes_them() {
+    let repo = Repo::bare();
+    std::os::unix::fs::symlink("rules.md", repo.path.join("AGENTS.md")).unwrap();
+    let (_, err) = said(&mut framework_cmd(&repo));
+    assert!(
+        err.contains("repair the link and run `ns init` again"),
+        "{err}"
+    );
+    assert!(!manifest(&repo).contains("\none_commit = "));
+    std::fs::write(repo.path.join("rules.md"), "ours\n").unwrap();
+    framework_in(&repo);
+    assert_eq!(
+        agents(&repo),
+        format!("ours\n\n{POINTERS}{TITLES}{ISSUES}{ONE_COMMIT}")
+    );
+    assert!(manifest(&repo).contains("\none_commit = true\n"));
+}
+
+#[test]
+fn a_reworded_line_is_known_by_its_label_and_never_doubled() {
+    let repo = Repo::bare();
+    framework_in(&repo);
+    let mine = agents(&repo).replace(TITLES, "- **Titles**: like `fix: a thing`.\n");
+    std::fs::write(repo.path.join("AGENTS.md"), &mine).unwrap();
+    let (_, err) = said(framework_cmd(&repo).args(["--conventional-titles", "no"]));
+    assert!(
+        err.contains("remove it: - **Titles**: like `fix: a thing`."),
+        "{err}"
+    );
+    let (_, err) = said(framework_cmd(&repo).args(["--conventional-titles", "yes"]));
+    assert!(
+        err.contains("already has a line that starts `- **Titles**`"),
+        "{err}"
+    );
+    assert_eq!(agents(&repo), mine);
+}
+
+#[test]
+fn without_a_remote_only_the_factory_has_each_change_close_an_issue() {
+    let repo = Repo::bare();
+    crate::common::git(&repo.path, &["remote", "remove", "origin"]);
+    let closes = |report: serde_json::Value| report["conventions"]["closes_issue"].clone();
+    assert_eq!(
+        closes(framework_in(&repo)),
+        serde_json::json!({ "chosen": false, "source": "default" })
+    );
+    assert!(!agents(&repo).contains("**Issues**"));
+    assert_eq!(
+        closes(init_in(&repo)),
+        serde_json::json!({ "chosen": true, "source": "factory" })
+    );
+    assert!(agents(&repo).contains(ISSUES));
+}
+
+#[test]
+fn a_convention_turned_off_later_is_saved_and_its_line_is_left_for_a_person() {
+    let repo = Repo::bare();
+    framework_in(&repo);
+    let before = agents(&repo);
+    let out = framework_cmd(&repo)
+        .args(["--one-commit", "no"])
+        .assert()
+        .success();
+    let err = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+    assert!(err.contains(ONE_COMMIT.trim_end()), "{err}");
+    assert!(manifest(&repo).contains("\none_commit = false\n"));
+    assert_eq!(agents(&repo), before);
+}
+
+#[test]
+fn the_factory_refuses_to_turn_a_convention_off_and_changes_nothing() {
+    let repo = Repo::bare();
+    let out = init_cmd(&repo, &repo.path)
+        .args(["--one-commit", "no"])
+        .assert()
+        .failure();
+    let err = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+    assert!(err.contains("the factory needs"), "{err}");
+    assert_eq!(changes(&repo), [".nightshift/check"]);
+}
+
+#[test]
+fn the_coding_standards_are_written_once_and_never_changed_again() {
+    let repo = Repo::bare();
+    framework_in(&repo);
+    let file = repo.path.join("docs/CODING_STANDARDS.md");
+    assert!(std::fs::read_to_string(&file)
+        .unwrap()
+        .starts_with("# Coding standards\n"));
+    std::fs::write(&file, "mine\n").unwrap();
+    init_in(&repo);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine\n");
+}
+
+#[test]
 fn a_repository_with_either_file_keeps_its_text_gets_the_pointer_and_no_other_file() {
     for have in ["AGENTS.md", "CLAUDE.md"] {
         let repo = Repo::bare();
@@ -316,8 +510,10 @@ fn a_repository_with_either_file_keeps_its_text_gets_the_pointer_and_no_other_fi
         let report = init_in(&repo);
         assert_eq!(report["instruction_files"], serde_json::json!([]));
         let kept = std::fs::read_to_string(repo.path.join(have)).unwrap();
-        assert!(kept.starts_with("mine\n"), "{kept}");
-        assert_eq!(kept.matches("coding-standards.md").count(), 1, "{kept}");
+        assert_eq!(
+            kept,
+            format!("mine\n\n{POINTERS}{TITLES}{ISSUES}{ONE_COMMIT}")
+        );
         let other = if have == "AGENTS.md" {
             "CLAUDE.md"
         } else {
@@ -430,26 +626,16 @@ fn labels_that_cannot_be_created_fail_init_and_leave_the_layer_so_plain_init_sti
 }
 
 #[test]
-fn init_writes_an_agents_file_that_points_to_the_shipped_coding_standards() {
-    let repo = Repo::bare();
-    init_in(&repo);
-    let agents = std::fs::read_to_string(repo.path.join("AGENTS.md")).unwrap();
-    assert!(
-        agents.contains("`.nightshift/coding-standards.md`"),
-        "{agents}"
-    );
-    assert!(repo.path.join(".nightshift/coding-standards.md").is_file());
-}
-
-#[test]
-fn init_adds_the_pointer_once_to_an_agents_file_the_repository_has() {
+fn init_adds_its_lines_once_to_an_agents_file_the_repository_has() {
     let repo = Repo::bare();
     std::fs::write(repo.path.join("AGENTS.md"), "# Mine\n\n- Be kind.\n").unwrap();
     init_in(&repo);
     init_in(&repo);
     let agents = std::fs::read_to_string(repo.path.join("AGENTS.md")).unwrap();
-    assert!(agents.starts_with("# Mine\n\n- Be kind.\n"), "{agents}");
-    assert_eq!(agents.matches("coding-standards.md").count(), 1, "{agents}");
+    assert_eq!(
+        agents,
+        format!("# Mine\n\n- Be kind.\n\n{POINTERS}{TITLES}{ISSUES}{ONE_COMMIT}")
+    );
 }
 
 #[test]
@@ -716,11 +902,11 @@ fn init_sets_up_only_the_framework_and_never_asks_the_forge() {
         [
             ".claude/settings.json",
             ".nightshift/check",
-            ".nightshift/coding-standards.md",
             ".nightshift/nightshift.toml",
             "AGENTS.md",
             "CLAUDE.md",
             "REVIEW.md",
+            "docs/CODING_STANDARDS.md",
             "docs/agents/how-to-run.md",
             "docs/agents/stack.md"
         ]
@@ -729,7 +915,7 @@ fn init_sets_up_only_the_framework_and_never_asks_the_forge() {
     let text = manifest(&repo);
     assert!(text.contains("\nlayer = \"framework\"\n"), "{text}");
     let tables: Vec<&str> = text.lines().filter(|l| l.starts_with('[')).collect();
-    assert_eq!(tables, ["[check]"], "{text}");
+    assert_eq!(tables, ["[conventions]", "[check]"], "{text}");
     let hooks = settings(&repo)["hooks"].to_string();
     assert!(hooks.contains("ns repository sync"), "{hooks}");
     assert!(!hooks.contains("ns hook"), "{hooks}");
@@ -776,10 +962,11 @@ fn init_run_again_without_the_flag_keeps_the_factory() {
 fn init_run_again_leaves_the_files_a_repository_edited() {
     let repo = Repo::bare();
     framework_in(&repo);
-    let agents = "# Mine\n\nSee `.nightshift/coding-standards.md`.\n";
+    let agents =
+        "# Mine\n\nSee `docs/CODING_STANDARDS.md`, `.nightshift/check` and `docs/agents/`.\n";
     let mine = [
         ("AGENTS.md", agents),
-        ("CLAUDE.md", "mine\n"),
+        ("CLAUDE.md", "mine, and @AGENTS.md\n"),
         (".nightshift/check", "mine\n"),
         ("docs/agents/stack.md", "mine\n"),
         ("docs/agents/how-to-run.md", "mine\n"),
@@ -849,7 +1036,6 @@ fn a_command_that_needs_the_factory_says_so_and_how_to_add_it() {
 #[test]
 fn what_a_factory_left_behind_can_be_stopped_and_removed_without_it() {
     let repo = Repo::new();
-    repo.standards_commit();
     let ns = |words: &[&str]| {
         Command::cargo_bin("ns")
             .unwrap()
