@@ -1,0 +1,7 @@
+# Advisories scripts/scan-dependencies.sh accepts. Each has a reason, and a date after which
+# the scan fails on it again so that someone looks. Take a fixed version instead when there is one.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+effectiveUntil = 2027-06-30
+reason = "chrono is unmaintained, and no vulnerability in it is known. Replacing it is work of its own."

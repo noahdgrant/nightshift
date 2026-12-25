@@ -1,0 +1,25 @@
+# Findings of scripts/scan-secrets.sh that are accepted. Each line is the fingerprint of one
+# value, which is ignored wherever it appears, under a comment that says why it is accepted.
+#
+# Accept a value only when it is not a secret, or when it was one and has been revoked: a
+# secret that was pushed stays readable after the line is gone. This asks for the value without
+# showing it, and prints its fingerprint:
+#   "$(scripts/scanner.sh path betterleaks)" fingerprint
+
+# Made-up credentials in the tests of a redactor that has since been deleted. The tests fed
+# it one value of each shape, and none was ever issued.
+457643f44d19aed85fd756aa50cc0cd6b57376d4e8f5a72f9f85972a522002a3
+533bc27a9e1eb5c9099758be3ba8ecdefb277a044ffe37dea977df0cf80d91c9
+5e8a6a8b9d10a937179bda8192ed390733120e7b5478608152094a09b4975ec8
+67e7f5210a113bda7a2afc063cdf9607f458299c072fc587ab9bcd7fe015ed8d
+7ee921a78463bf0eacdc7576274c354bbbd58e9dd8e2eb03cef2bc739eadf94e
+ba20eef0dcd2c4b8852c877160724cfc4f8e966d2e70bafaa8233af3a9314bf4
+f69dd4d362c170fef1605922bdfc1bf713a7db2fa78060e2354c42fe6ee775c3
+ff33043793dc9e0b4ef2e1e8bd79b8d4c182e97666a66888e7e4e041b962f130
+
+# Not a key: a test's code that builds one, key markers around a filler line in a loop.
+c94b3f7023a559b8998b752e6010dbe0a47da5cb1df682f84ae2691758c40ae4
+
+# Placeholder passwords in URLs, in tests that read the host of a remote.
+2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b
+30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4

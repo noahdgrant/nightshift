@@ -1,0 +1,68 @@
+name: Scan
+
+# Looks for secrets in the commits and for known vulnerabilities in the locked dependencies.
+# The daily run is for the dependencies: an advisory arrives without a commit. GitHub mails a
+# failed one to whoever last changed the schedule.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: scan-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    name: No secrets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # The whole history, so a secret that a later commit removes is found too.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/scanner.sh install
+      - run: scripts/scan-secrets.sh
+
+  changes:
+    name: What changed
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      dependencies: ${{ steps.changed.outputs.dependencies }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: changed
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          dependencies="$(scripts/scan-dependencies.sh --changed "$BASE")"
+          echo "dependencies=$dependencies" >> "$GITHUB_OUTPUT"
+
+  dependencies:
+    name: No vulnerable dependencies
+    needs: changes
+    # Skipped only when the first job says that nothing this reads changed. When that job
+    # failed or did not run, this one runs.
+    if: ${{ !cancelled() && needs.changes.outputs.dependencies != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/scanner.sh install
+      - run: scripts/scan-dependencies.sh
