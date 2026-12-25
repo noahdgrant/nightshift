@@ -112,6 +112,10 @@ pub trait Forge {
     /// The newest change request opened from `branch`, if there is one.
     fn change_request_get(&self, repo: &Path, branch: &str) -> Result<Option<ChangeRequest>>;
 
+    /// The merged change request that brought `commit` into the base branch, or `None` when none
+    /// did, also when the forge does not have the commit.
+    fn change_request_by_commit(&self, repo: &Path, commit: &str) -> Result<Option<CameFrom>>;
+
     /// What `words`, one command of a shell script, does to a change request when it is the
     /// forge's own command-line tool closing or merging one; `None` when it is not.
     fn change_request_action_read(&self, words: &[String]) -> Option<ChangeRequestAction>;
@@ -350,6 +354,15 @@ pub struct ChangeRequest {
     /// The commit of the base branch it merged as, the last of them when there are several. `None`
     /// while it has not merged, or when the forge names none.
     pub merged_as: Option<String>,
+}
+
+/// The change request a commit came from.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CameFrom {
+    /// Its head branch.
+    pub branch: String,
+    /// Its description.
+    pub body: String,
 }
 
 /// A change request named as a person names it to the forge's own command-line tool.
@@ -604,6 +617,13 @@ mod tests {
         fn change_request_get(&self, _: &Path, _: &str) -> Result<Option<ChangeRequest>> {
             unreachable!()
         }
+        fn change_request_by_commit(
+            &self,
+            _: &Path,
+            _: &str,
+        ) -> Result<Option<crate::forge::CameFrom>> {
+            unreachable!()
+        }
         fn change_request_create(
             &self,
             _: &Path,
@@ -740,6 +760,13 @@ mod tests {
             unreachable!()
         }
         fn change_request_get(&self, _: &Path, _: &str) -> Result<Option<ChangeRequest>> {
+            unreachable!()
+        }
+        fn change_request_by_commit(
+            &self,
+            _: &Path,
+            _: &str,
+        ) -> Result<Option<crate::forge::CameFrom>> {
             unreachable!()
         }
         fn change_request_create(

@@ -64,6 +64,8 @@ pub struct Fakes {
     pub refuses_assignee: bool,
     /// Whether the forge refuses to add a comment to a unit.
     pub refuses_comment: bool,
+    /// Whether the forge answers nothing while the unit that moved last is in `retrospective`.
+    pub down_in_retrospective: bool,
     /// The file the build writes, relative to the workspace.
     pub builds: &'static str,
     /// The text the build writes to that file.
@@ -210,6 +212,7 @@ impl Fakes {
             chain: false,
             refuses_assignee: false,
             refuses_comment: false,
+            down_in_retrospective: false,
             builds: "thing.txt",
             content: "thing\n",
             sessions: "",
@@ -291,9 +294,14 @@ labels() {{
   esac
 }}
 [ -x "{bin}/on-$1-$2" ] && "{bin}/on-$1-$2"
+[ "{down}" = yes ] && grep '"to":' "{runs}" | tail -1 | grep -q '"to":"retrospective"' && {{ echo "the forge is down" >&2; exit 1; }}
 [ -e "{bin}/fails-$1-$2" ] && {{ echo "the forge is down" >&2; exit 1; }}
 case "$1 $2" in "pr create"|"pr edit") prev=; for a in "$@"; do [ "$prev" = --title ] && printf %s "$a" > "{bin}/pr-title"; prev=$a; done;; esac
 case "$*" in *issues/6/dependencies/blocked_by*) [ "{chain}" = yes ] && {{ if [ -e "{bin}/merged" ]; then echo '[[]]'; else echo '[[{{"number":5,"state":"open"}}]]'; fi; exit 0; }};; esac
+case "$*" in */commits/0000*) echo "gh: No commit found for SHA (HTTP 422)" >&2; exit 1;; esac
+[ -e "{bin}/silent-commit" ] && case "$*" in */commits/"$(cat "{bin}/silent-commit")"/*) echo "the forge is down" >&2; exit 1;; esac
+[ -e "{bin}/unknown-commit" ] && case "$*" in */commits/"$(cat "{bin}/unknown-commit")"/*) echo '[]'; exit 0;; esac
+case "$*" in */commits/*/pulls*) cat "{bin}/commit-pulls" 2>/dev/null && exit 0; echo "the forge is down" >&2; exit 1;; esac
 case "$*" in */milestones*) echo '[[{{"title":"v1"}}]]'; exit 0;; esac
 case "$*" in *dependencies/blocked_by*) {blocked_by};; */comments*) echo '{comments}'; exit 0;; esac
 case "$1 $2" in
@@ -303,7 +311,7 @@ case "$1 $2" in
 "api repos/{{owner}}/{{repo}}/issues/"*) labels "${{2##*/}}"; closed=open; [ -e "{bin}/issue-closed-${{2##*/}}" ] && closed=closed; echo '{{"number":'"${{2##*/}}"',"state":"'$closed'","title":"Add a thing","body":"Make the thing.","labels":'"$l"',"author_association":"OWNER"}}';;
 "api --paginate") {label_calls} echo '[[{listed}]]';;
 "pr list") branch=ns/5; prev=; for a in "$@"; do [ "$prev" = --head ] && branch=$a; prev=$a; done
-  merged_at=null; if [ -e "{bin}/merged" ] && {{ [ ! -s "{bin}/merged" ] || grep -qx "$branch" "{bin}/merged"; }}; then state=MERGED; merged_at='"2026-11-06T12:00:00Z"'; elif [ -e "{bin}/closed" ]; then state=CLOSED; else state=OPEN; fi
+  merged_at=null; if [ -e "{bin}/merged" ] && {{ [ ! -s "{bin}/merged" ] || grep -qx "$branch" "{bin}/merged"; }}; then state=MERGED; merged_at='"'$(cat "{bin}/merged-at" 2>/dev/null || echo 2026-11-06T12:00:00Z)'"'; elif [ -e "{bin}/closed" ]; then state=CLOSED; else state=OPEN; fi
   head=$(cat "{bin}/pr-head" 2>/dev/null || git rev-parse "refs/heads/$branch" 2>/dev/null)
   merged_as=null; [ -e "{bin}/merged-as" ] && merged_as='{{"oid":"'$(cat "{bin}/merged-as")'"}}'
   older=; [ -e "{bin}/older-closed" ] && older=',{{"number":3,"url":"https://forge.example/3","state":"CLOSED","headRefOid":"'$head'","mergedAt":null}}'
@@ -317,6 +325,8 @@ case "$1 $2" in
 "run view") [ -e "{bin}/silent-run-view" ] || echo "lint	run lint	error: the lint of run $3 failed";;
 esac"#,
             bin = bin.display(),
+            down = if fakes.down_in_retrospective { "yes" } else { "no" },
+            runs = repo.path.join(".git/ns/runs.jsonl").display(),
             checks = checks,
             blocked_by = match fakes.blocked_by {
                 Some(pages) => format!("echo '{pages}'; exit 0"),
@@ -7919,6 +7929,569 @@ fn a_unit_graded_after_its_merge_gives_a_replay_case_without_its_change() {
     let base = std::fs::read_to_string(repo.path.join("evals/replay/thing/base")).unwrap();
     assert_eq!(base.trim(), before);
     assert!(!files(base.trim()).contains("thing.txt"));
+}
+
+/// Commits a change to the repository's `main` with `message` and pushes it; returns its id.
+fn main_commit(repo: &Repo, message: &str) -> String {
+    git(
+        &repo.path,
+        &["commit", "-q", "--allow-empty", "-m", message],
+    );
+    git(
+        &repo.path,
+        &["push", "-q", "--set-upstream", "origin", "main"],
+    );
+    git(&repo.path, &["rev-parse", "main"]).trim().to_string()
+}
+
+/// Has the build commit as a build does, and end its summary on `line`.
+fn build_says(repo: &Repo, path: &str, line: &str) {
+    let bin = repo.path.parent().unwrap().join("bin");
+    let claude = std::fs::read_to_string(bin.join("claude")).unwrap();
+    let said = claude.replace(
+        "mark; echo built the thing",
+        &format!("mark; echo built the thing; echo '{line}'"),
+    );
+    assert_ne!(claude, said);
+    script(&bin, "claude", said.trim_start_matches("#!/bin/sh\n"));
+    assert!(path.starts_with(&*bin.to_string_lossy()));
+}
+
+/// Runs unit 5 to its merge with a build that says `line`, and gives what is kept of the origin of
+/// the defect it fixed.
+fn origins_after(repo: &Repo, fakes: &Fakes, line: &str) -> Vec<serde_json::Value> {
+    codeowners_set(repo, SOURCE_FREE);
+    squash_merges(repo);
+    let path = tools(repo, fakes);
+    build_says(repo, &path, line);
+    run_with(repo, &path, &["--merge"]).success();
+    assert!(!repo.workspace("5").exists());
+    grades(repo)
+        .into_iter()
+        .filter(|g| g.get("origin").is_some())
+        .collect()
+}
+
+#[test]
+fn the_change_that_introduced_the_defect_is_kept_with_the_unit_its_commit_closes() {
+    let repo = Repo::new();
+    let commit = main_commit(&repo, "feat: guard\n\nWhy.\n\nCloses #3\n");
+    let line = format!("INTRODUCED BY: {} it dropped the guard", &commit[..9]);
+    let kept = origins_after(&repo, &Fakes::passing(), &line);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0]["unit"], "5");
+    assert_eq!(kept[0]["origin"], "commit");
+    assert_eq!(kept[0]["commit"], commit.as_str());
+    assert_eq!(kept[0]["introduced_in"], "3");
+    assert_eq!(kept[0]["why"], "it dropped the guard");
+    // It is no grade, so the unit was still graded.
+    assert_eq!(grades(&repo).len(), 5);
+}
+
+/// Who merges the change request of the unit that introduces the defect.
+#[derive(Clone, Copy, PartialEq)]
+enum MergedBy {
+    Ns,
+    APerson,
+}
+
+/// Two units on the fake forge: unit 5 merges with a defect, and unit 6 fixes it later.
+struct DefectAndFix {
+    repo: Repo,
+}
+
+impl DefectAndFix {
+    /// Runs unit 5 until it merged and is cleaned up.
+    fn introduced(fakes: &Fakes, manifest: &str, by: MergedBy) -> DefectAndFix {
+        let repo = Repo::new();
+        codeowners_set(&repo, SOURCE_FREE);
+        main_commit(&repo, "feat: start");
+        manifest_append(&repo, manifest);
+        let path = tools(&repo, fakes);
+        let bin = repo.path.parent().unwrap().join("bin");
+        let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        std::fs::write(bin.join("merged-at"), now).unwrap();
+        // A squash merge, whose commit closes no unit, as `gh pr merge --squash` may leave it.
+        script(
+            &bin,
+            "on-pr-merge",
+            &format!(
+                r#"set -e
+branch=$(git rev-parse --abbrev-ref HEAD)
+git rev-parse HEAD > "{bin}/pr-head"
+[ -d "{other}" ] || git clone -q "{origin}" "{other}"
+cd "{other}" && git pull -q origin main && git fetch -q origin "$branch"
+git -c user.name=t -c user.email=t@t merge -q --squash FETCH_HEAD
+git -c user.name=t -c user.email=t@t commit -q -m "feat: add a thing"
+git push -q origin main
+git rev-parse HEAD > "{bin}/merged-as""#,
+                bin = bin.display(),
+                other = repo.path.parent().unwrap().join("other").display(),
+                origin = origin(&repo).display(),
+            ),
+        );
+        let units = DefectAndFix { repo };
+        match by {
+            MergedBy::Ns => units.unit_run(&path, "5", &["--merge"]),
+            MergedBy::APerson => {
+                units.unit_run(&path, "5", &[]);
+                let merged = std::process::Command::new(bin.join("on-pr-merge"))
+                    .current_dir(units.repo.workspace("5"))
+                    .status()
+                    .unwrap();
+                assert!(merged.success());
+                std::fs::write(bin.join("merged"), "ns/5\n").unwrap();
+                units.unit_run(&path, "5", &[]);
+            }
+        }
+        assert!(!units.repo.workspace("5").exists());
+        units
+    }
+
+    fn unit_run(&self, path: &str, unit: &str, extra: &[&str]) {
+        let mut args = vec!["unit", "run", unit, "--gates", "auto"];
+        args.extend(["--ci-poll-seconds", "0"]);
+        args.extend(extra);
+        run_args(&self.repo, path, &args).success();
+    }
+
+    /// The commit unit 5 merged as.
+    fn commit(&self) -> String {
+        bin_file(&self.repo, "merged-as").trim().to_string()
+    }
+
+    /// Takes from the run log what an `ns` from before the merged commit was kept did not write.
+    fn as_an_older_ns_left_it(&self) {
+        let log = self.repo.path.join(".git/ns/runs.jsonl");
+        let text = std::fs::read_to_string(&log).unwrap();
+        let older: String = text
+            .lines()
+            .filter(|l| !l.contains("merged_as"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert_ne!(older, text);
+        std::fs::write(&log, older).unwrap();
+    }
+
+    /// Has the forge say that unit 5's commit came from its change request.
+    fn forge_says(&self) {
+        let bin = self.repo.path.parent().unwrap().join("bin");
+        std::fs::write(
+            bin.join("commit-pulls"),
+            r#"[{"number":8,"merged_at":null,"head":{"ref":"ns/7"},"body":""},{"number":9,"merged_at":"2026-11-06T12:00:00Z","head":{"ref":"ns/5"},"body":"Words.\n\nCloses #5\n"}]"#,
+        )
+        .unwrap();
+    }
+
+    /// Runs unit 6, whose build names unit 5's commit, until it merged. Returns the origin kept.
+    fn fixed(&self) -> serde_json::Value {
+        let commit = self.commit();
+        let line = format!("INTRODUCED BY: {commit} it dropped the guard");
+        self.merged_next("6", "fix.txt", &line, Fakes::passing());
+        let kept = self.origins();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0]["unit"], "6");
+        assert_eq!(kept[0]["commit"], commit.as_str());
+        kept[0].clone()
+    }
+
+    fn origins(&self) -> Vec<serde_json::Value> {
+        grades(&self.repo)
+            .into_iter()
+            .filter(|g| g.get("origin").is_some())
+            .collect()
+    }
+
+    /// Runs `unit`, whose build writes the file `builds` and says `line`, until it merged.
+    fn merged_next(&self, unit: &str, builds: &'static str, line: &str, fakes: Fakes) {
+        let bin = self.repo.path.parent().unwrap().join("bin");
+        for left in ["opened", "pr-head", "merged-as"] {
+            std::fs::remove_file(bin.join(left)).unwrap();
+        }
+        let fakes = Fakes { builds, ..fakes };
+        let path = tools(&self.repo, &fakes);
+        build_says(&self.repo, &path, line);
+        self.unit_run(&path, unit, &["--merge"]);
+        assert!(!self.repo.workspace(unit).exists());
+    }
+
+    fn ns(&self, args: &[&str]) -> String {
+        let bin = self.repo.path.parent().unwrap().join("bin");
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let out = run_args(&self.repo, &path, args).success();
+        String::from_utf8(out.get_output().stdout.clone()).unwrap()
+    }
+}
+
+#[test]
+fn a_defect_is_traced_to_its_unit_whether_or_not_the_unit_was_graded_and_whoever_merged_it() {
+    let failed = Fakes {
+        retro: "fail",
+        ..Fakes::passing()
+    };
+    let disabled = "[retrospective]\nenabled = false\n";
+    for (fakes, manifest, by) in [
+        (Fakes::passing(), "", MergedBy::Ns),
+        (Fakes::passing(), "", MergedBy::APerson),
+        (Fakes::passing(), disabled, MergedBy::Ns),
+        (Fakes::passing(), disabled, MergedBy::APerson),
+        (failed, "", MergedBy::Ns),
+    ] {
+        let units = DefectAndFix::introduced(&fakes, manifest, by);
+        let merges: Vec<_> = run_log(&units.repo)
+            .into_iter()
+            .filter(|e| e.get("merged_as").is_some())
+            .collect();
+        assert_eq!(merges.len(), 1, "{merges:?}");
+        assert_eq!(merges[0]["unit"], "5");
+        assert_eq!(merges[0]["merged_as"], units.commit().as_str());
+        assert!(merges[0]["merged_at"].is_i64());
+        assert_eq!(units.fixed()["introduced_in"], "5");
+        assert!(!gh_log(&units.repo).contains("/pulls"), "the log says it");
+        let list = units.ns(&["grade", "list"]);
+        assert!(
+            list.contains("1 in 2 units (50.0 for each 100) *\n"),
+            "{list}"
+        );
+        assert!(!list.contains("left out of escaped defects"), "{list}");
+        let offered = units.ns(&["eval", "suggest"]);
+        assert!(
+            offered.contains("introduced the defect unit 6 fixed"),
+            "{offered}"
+        );
+    }
+}
+
+#[test]
+fn a_unit_merged_by_an_older_ns_is_found_through_the_forge_and_is_not_in_the_rate() {
+    let units = DefectAndFix::introduced(&Fakes::passing(), "", MergedBy::Ns);
+    units.as_an_older_ns_left_it();
+    units.forge_says();
+    assert_eq!(units.fixed()["introduced_in"], "5");
+    assert_eq!(gh_log(&units.repo).matches("/pulls").count(), 1);
+    let list = units.ns(&["grade", "list"]);
+    assert!(
+        list.contains("0 in 1 units (0.0 for each 100) *\n"),
+        "{list}"
+    );
+    assert!(
+        list.contains(
+            "\nleft out of escaped defects: 1 units: the run log does not hold the commit they merged as\n\
+             left out of escaped defects: 1 defects: a unit whose merged commit the run log does not hold introduced them\n"
+        ),
+        "{list}"
+    );
+    let offered = units.ns(&["eval", "suggest"]);
+    assert!(offered.starts_with("#5 Add a thing"), "{offered}");
+    assert_eq!(gh_log(&units.repo).matches("/pulls").count(), 1, "kept");
+}
+
+#[test]
+fn a_forge_that_does_not_answer_leaves_the_defect_out_and_says_so() {
+    let units = DefectAndFix::introduced(&Fakes::passing(), "", MergedBy::Ns);
+    units.as_an_older_ns_left_it();
+    let kept = units.fixed();
+    assert_eq!(kept["forge_silent"], true);
+    assert!(kept.get("introduced_in").is_none());
+    let list = units.ns(&["grade", "list"]);
+    assert!(
+        list.contains("1 defects: the forge did not say which unit introduced them\n"),
+        "{list}"
+    );
+    assert!(!list.contains("of no unit the run log saw merge"), "{list}");
+}
+
+/// The run log's lines that hold the commit `unit` merged as.
+fn merge_records(repo: &Repo, unit: &str) -> usize {
+    run_log(repo)
+        .iter()
+        .filter(|e| e["unit"] == unit && e.get("merged_as").is_some())
+        .count()
+}
+
+#[test]
+fn a_forge_down_for_the_whole_retrospective_loses_neither_the_merge_nor_a_fix_with_no_line() {
+    let fix = Fakes {
+        labels: r#"[{"name":"status:ready-for-agent"},{"name":"type:fix"}]"#,
+        labels_follow_edits: false,
+        down_in_retrospective: true,
+        ..Fakes::passing()
+    };
+    for by in [MergedBy::Ns, MergedBy::APerson] {
+        let units = DefectAndFix::introduced(&fix, "", by);
+        assert_eq!(merge_records(&units.repo, "5"), 1);
+        let kept = units.origins();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0]["unit"], "5");
+        assert_eq!(kept[0]["origin"], "not_known");
+        assert_eq!(kept[0]["why"], "the build did not say");
+    }
+}
+
+#[test]
+fn a_later_retrospective_asks_a_forge_that_was_down_which_unit_introduced_the_defect() {
+    let units = DefectAndFix::introduced(&Fakes::passing(), "", MergedBy::Ns);
+    units.as_an_older_ns_left_it();
+    units.forge_says();
+    let commit = units.commit();
+    let line = format!("INTRODUCED BY: {commit} it dropped the guard");
+    let down = || Fakes {
+        down_in_retrospective: true,
+        ..Fakes::passing()
+    };
+    let asked = || gh_log(&units.repo).matches("/pulls").count();
+    units.merged_next("6", "fix.txt", &line, down());
+    assert_eq!((units.origins().len(), asked()), (1, 1));
+    // One question about the earlier defects while it is down, kept as tried, and one about its own.
+    units.merged_next("7", "more.txt", &line, down());
+    assert_eq!((units.origins().len(), asked()), (3, 3));
+    let silent = units.origins();
+    assert!(
+        silent.iter().all(|o| o["forge_silent"] == true),
+        "{silent:?}"
+    );
+
+    units.merged_next("8", "other-thing.txt", "no origin", Fakes::passing());
+    let kept = units.origins();
+    assert_eq!((kept.len(), asked()), (5, 5));
+    for (said, unit) in kept[3..].iter().zip(["6", "7"]) {
+        assert_eq!(said["unit"], unit);
+        assert_eq!(said["introduced_in"], "5");
+        assert_eq!(said["commit"], commit.as_str());
+        assert_eq!(said["why"], "it dropped the guard");
+        assert!(said.get("forge_silent").is_none());
+    }
+    let list = units.ns(&["grade", "list"]);
+    assert!(!list.contains("the forge did not say"), "{list}");
+    let offered = units.ns(&["eval", "suggest"]);
+    assert!(offered.contains("#5 Add a thing"), "{offered}");
+
+    units.merged_next("9", "last-thing.txt", "no origin", Fakes::passing());
+    assert_eq!((units.origins().len(), asked()), (5, 5));
+    for unit in ["6", "7", "8", "9"] {
+        assert_eq!(merge_records(&units.repo, unit), 1, "{unit}");
+    }
+}
+
+/// Runs units 6 and 7 after `bad` and then unit 5's commit were each kept as one the forge did not
+/// say the unit of. Gives the origins of the defects of `bad`, and checks unit 5's was answered.
+fn asked_after(bad: &[String], units: &DefectAndFix) -> Vec<serde_json::Value> {
+    units.as_an_older_ns_left_it();
+    units.forge_says();
+    let good = units.commit();
+    let kept: String = bad
+        .iter()
+        .chain([&good])
+        .enumerate()
+        .map(|(n, commit)| {
+            let line = serde_json::json!({
+                "unit": (100 + n).to_string(), "origin": "commit", "commit": commit,
+                "why": "bisected", "forge_silent": true, "at": 1_790_000_000,
+            });
+            format!("{line}\n")
+        })
+        .collect();
+    let path = units.repo.path.join(".git/ns/grades.jsonl");
+    let graded = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, graded + &kept).unwrap();
+    units.merged_next("6", "fix.txt", "no origin", Fakes::passing());
+    units.merged_next("7", "more.txt", "no origin", Fakes::passing());
+    let last = |n: usize| {
+        let unit = (100 + n).to_string();
+        let of_unit = |o: &serde_json::Value| o["unit"] == unit.as_str();
+        units.origins().into_iter().rfind(of_unit).unwrap()
+    };
+    assert_eq!(last(bad.len())["introduced_in"], "5");
+    (0..bad.len()).map(last).collect()
+}
+
+#[test]
+fn a_commit_the_forge_never_answers_for_does_not_keep_a_later_one_from_being_asked_about() {
+    let units = DefectAndFix::introduced(&Fakes::passing(), "", MergedBy::Ns);
+    let bad = git(&units.repo.path, &["rev-list", "--max-parents=0", "HEAD"]);
+    let bad = bad.trim().to_string();
+    let bin = units.repo.path.parent().unwrap().join("bin");
+    std::fs::write(bin.join("silent-commit"), &bad).unwrap();
+    let left = asked_after(&[bad], &units);
+    assert_eq!(left[0]["forge_silent"], true, "{left:?}");
+}
+
+/// A commit that closes unit 5 and is on the remote only, on no branch, so that nothing fetches it
+/// but a fetch of the commit itself.
+fn remote_only_commit(units: &DefectAndFix) -> String {
+    let other = units.repo.path.parent().unwrap().join("other");
+    let message = "feat: old\n\nCloses #5";
+    let author = ["-c", "user.name=t", "-c", "user.email=t@t"];
+    let commit = ["commit", "-q", "--allow-empty", "-m", message];
+    git(&other, &[&author[..], &commit[..]].concat());
+    git(&other, &["push", "-q", "origin", "HEAD:refs/kept/old"]);
+    let commit = git(&other, &["rev-parse", "HEAD"]).trim().to_string();
+    git(&other, &["reset", "-q", "--hard", "HEAD~1"]);
+    commit
+}
+
+#[test]
+fn a_commit_only_the_remote_has_is_not_settled_while_the_forge_is_down() {
+    let units = DefectAndFix::introduced(&Fakes::passing(), "", MergedBy::Ns);
+    let bad = remote_only_commit(&units);
+    let bin = units.repo.path.parent().unwrap().join("bin");
+    std::fs::write(bin.join("silent-commit"), &bad).unwrap();
+    let left = asked_after(std::slice::from_ref(&bad), &units);
+    assert_eq!(left[0]["forge_silent"], true, "{left:?}");
+    std::fs::remove_file(bin.join("silent-commit")).unwrap();
+    units.merged_next("8", "other-thing.txt", "no origin", Fakes::passing());
+    let last = units.origins().into_iter().rfind(|o| o["unit"] == "100");
+    assert_eq!(last.unwrap()["introduced_in"], "5");
+}
+
+#[test]
+fn a_commit_only_the_remote_has_is_not_settled_while_the_fetch_fails_and_is_found_after_it() {
+    let units = DefectAndFix::introduced(&Fakes::passing(), "", MergedBy::Ns);
+    let bad = remote_only_commit(&units);
+    let bin = units.repo.path.parent().unwrap().join("bin");
+    // The forge has no change request for it, so only its own message names the unit.
+    std::fs::write(bin.join("unknown-commit"), &bad).unwrap();
+    // The remote is away for the first retrospective, which asks for the change request first.
+    script(
+        &bin,
+        "on-pr-list",
+        &format!(
+            r#"if [ ! -e "{bin}/was-away" ] && grep '"to":' "{runs}" | tail -1 | grep -q '"to":"retrospective"'; then
+  mv "{origin}" "{origin}.away"; touch "{bin}/was-away"
+elif [ -e "{origin}.away" ] && grep '"to":' "{runs}" | tail -1 | grep -q '"to":"clean_up"'; then
+  mv "{origin}.away" "{origin}"
+fi"#,
+            bin = bin.display(),
+            origin = origin(&units.repo).display(),
+            runs = units.repo.path.join(".git/ns/runs.jsonl").display(),
+        ),
+    );
+    let left = asked_after(std::slice::from_ref(&bad), &units);
+    assert!(bin.join("was-away").exists());
+    assert_eq!(left[0]["forge_silent"], true, "{left:?}");
+    // The second retrospective fetched it, and the third reads its closing line.
+    units.merged_next("8", "other-thing.txt", "no origin", Fakes::passing());
+    let last = units.origins().into_iter().rfind(|o| o["unit"] == "100");
+    assert_eq!(last.unwrap()["introduced_in"], "5");
+}
+
+#[test]
+fn commits_no_longer_in_the_repository_are_not_known_and_a_later_one_is_asked_about() {
+    let units = DefectAndFix::introduced(&Fakes::passing(), "", MergedBy::Ns);
+    let gone: Vec<String> = (1..6).map(|n| format!("{n:040}")).collect();
+    for (origin, commit) in asked_after(&gone, &units).iter().zip(&gone) {
+        assert_eq!(origin["origin"], "not_known");
+        assert_eq!(
+            origin["why"],
+            format!("commit {commit} is no longer in the repository; the session said: bisected")
+        );
+        assert!(origin.get("forge_silent").is_none());
+    }
+}
+
+#[test]
+fn a_commit_of_the_fix_itself_is_no_escaped_defect() {
+    let repo = Repo::new();
+    main_commit(&repo, "feat: guard");
+    let kept = origins_after(
+        &repo,
+        &Fakes::passing(),
+        // With its closing line, so that ns does not reword the commit after the session named it.
+        "INTRODUCED BY: '$(git commit -q --amend -m thing -m \"Closes #5\"; git rev-parse HEAD)' I made it",
+    );
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0]["origin"], "no_change", "{kept:?}");
+    assert!(kept[0]["why"]
+        .as_str()
+        .unwrap()
+        .ends_with("is the unit's own"));
+}
+
+#[test]
+fn a_commit_that_is_not_on_the_base_branch_before_the_fix_is_refused() {
+    let repo = Repo::new();
+    main_commit(&repo, "feat: guard");
+    git(&repo.path, &["checkout", "-q", "-b", "side"]);
+    git(
+        &repo.path,
+        &["commit", "-q", "--allow-empty", "-m", "side\n\nCloses #3"],
+    );
+    let side = git(&repo.path, &["rev-parse", "side"]).trim().to_string();
+    git(&repo.path, &["checkout", "-q", "main"]);
+    let kept = origins_after(
+        &repo,
+        &Fakes::passing(),
+        &format!("INTRODUCED BY: {side} it looks like it"),
+    );
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0]["origin"], "not_known");
+    assert_eq!(
+        kept[0]["why"],
+        format!("commit {side} is not on the base branch before the fix; the session said: it looks like it")
+    );
+    assert!(kept[0].get("introduced_in").is_none());
+}
+
+#[test]
+fn a_commit_that_does_not_exist_is_refused_and_the_origin_is_kept_with_grading_disabled() {
+    let repo = Repo::new();
+    main_commit(&repo, "feat: guard");
+    manifest_append(&repo, "[retrospective]\nenabled = false\n");
+    let kept = origins_after(
+        &repo,
+        &Fakes::passing(),
+        "INTRODUCED BY: 1234567890 a guess",
+    );
+    assert_eq!(grades(&repo).len(), 1);
+    assert_eq!(kept[0]["origin"], "not_known");
+    assert_eq!(
+        kept[0]["why"],
+        "there is no commit 1234567890; the session said: a guess"
+    );
+}
+
+#[test]
+fn a_fix_whose_build_names_no_origin_is_not_known_and_another_unit_has_no_line() {
+    let fix = Fakes {
+        labels: r#"[{"name":"status:ready-for-agent"},{"name":"type:fix"}]"#,
+        labels_follow_edits: false,
+        ..Fakes::passing()
+    };
+    let repo = Repo::new();
+    main_commit(&repo, "feat: guard");
+    let kept = origins_after(&repo, &fix, "no origin");
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0]["origin"], "not_known");
+    assert_eq!(kept[0]["why"], "the build did not say");
+    let repo = Repo::new();
+    main_commit(&repo, "feat: guard");
+    assert!(origins_after(&repo, &Fakes::passing(), "no origin").is_empty());
+}
+
+#[test]
+fn the_line_of_the_diagnosis_counts_when_the_build_repeats_none() {
+    let repo = Repo::new();
+    let commit = main_commit(&repo, "feat: guard\n\nCloses #3\n");
+    codeowners_set(&repo, SOURCE_FREE);
+    let path = tools(&repo, &Fakes::passing());
+    let bin = repo.path.parent().unwrap().join("bin");
+    let gh = std::fs::read_to_string(bin.join("gh")).unwrap();
+    let diagnosed = gh.replace(
+        r#""body":"Make the thing.""#,
+        &format!(
+            r#""body":"It broke.\\n\\n## Diagnosis\\n\\n### Introduced by\\nINTRODUCED BY: {commit} bisected\\n""#
+        ),
+    );
+    assert_ne!(gh, diagnosed);
+    script(&bin, "gh", diagnosed.trim_start_matches("#!/bin/sh\n"));
+    run_with(&repo, &path, &["--merge"]).success();
+    let kept: Vec<_> = grades(&repo)
+        .into_iter()
+        .filter(|g| g.get("origin").is_some())
+        .collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0]["introduced_in"], "3");
+    assert_eq!(kept[0]["why"], "bisected");
 }
 
 #[test]

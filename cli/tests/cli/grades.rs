@@ -224,9 +224,11 @@ fn review_rounds_are_shown_from_the_run_log_also_with_no_grades() {
     let week = format!("{}-W{:02}", week.year(), week.week());
     let table = format!(
         "\nReview rounds\n\
-         week      units  passed first  passed by second  median rounds  not confirmed\n\
-         {week}  2      50%           50%               1.0            25% (4)\n\
-         not confirmed: share of the findings raised (their number in brackets), only from reviews that logged their verifiers' counts\n"
+         week      units  passed first  passed by second  median rounds  not confirmed  escaped defects\n\
+         {week}  2      50%           50%               1.0            25% (4)        -\n\
+         not confirmed: share of the findings raised (their number in brackets), only from reviews that logged their verifiers' counts\n\
+         escaped defects: those found so far that the units merged in the week introduced\n\
+         * a recent week looks better than it is: more of its defects may not have been found yet\n"
     );
     assert_eq!(
         grades(&repo, &[]),
@@ -239,4 +241,59 @@ fn review_rounds_are_shown_from_the_run_log_also_with_no_grades() {
     let graded = grades(&repo, &[]);
     assert!(graded.starts_with("week "), "{graded}");
     assert!(graded.ends_with(&table), "{graded}");
+}
+
+#[test]
+fn escaped_defects_are_counted_in_the_week_their_unit_merged_beside_older_records() {
+    let repo = Repo::new();
+    let dir = repo.path.join(".git/ns");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (at, old) = (now(), now() - 42 * 86_400);
+    std::fs::write(
+        dir.join("runs.jsonl"),
+        format!(
+            "{{\"unit\":\"1\",\"change_request\":9,\"merged_at\":{old},\"merged_as\":\"c1\",\"at\":{old}}}\n\
+             {{\"unit\":\"2\",\"change_request\":9,\"merged_at\":{old},\"merged_as\":\"c2\",\"at\":{old}}}\n\
+             {{\"unit\":\"3\",\"change_request\":9,\"merged_at\":{at},\"merged_as\":\"c3\",\"at\":{at}}}\n"
+        ),
+    )
+    .unwrap();
+    // A grade as an older `ns` kept it, one with an effort, then two fixes: one traced, one not known.
+    keep(&repo, "efficiency", true, 0, "0.18.0");
+    keep_sessions(
+        &repo,
+        "2",
+        true,
+        r#"[{"state":"build","model":"opus","effort":"high","tokens":null}]"#,
+    );
+    let mut kept = std::fs::read_to_string(dir.join("grades.jsonl")).unwrap();
+    kept.push_str(&format!(
+        "{{\"unit\":\"3\",\"origin\":\"commit\",\"commit\":\"abc\",\"introduced_in\":\"1\",\"why\":\"w\",\"at\":{at}}}\n\
+         {{\"unit\":\"4\",\"origin\":\"not_known\",\"why\":\"w\",\"at\":{at}}}\n"
+    ));
+    std::fs::write(dir.join("grades.jsonl"), kept).unwrap();
+    let out = grades(&repo, &[]);
+    assert!(out.contains("1 in 2 units (50.0 for each 100)\n"), "{out}");
+    assert!(out.contains("0 in 1 units (0.0 for each 100) *\n"), "{out}");
+    assert!(
+        out.contains(
+            "\nleft out of escaped defects: 1 defects: which change introduced them is not known\n"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("100% (2)"), "{out}");
+    // Only unit 1 is left out: the lines of the defects are no grades.
+    assert!(
+        out.contains(
+            "model        efficiency\nopus (high)  100% (1)\n1 units left out: their build session names no model\n"
+        ),
+        "{out}"
+    );
+    let json = grades(&repo, &["--json"]);
+    assert!(
+        json.contains(
+            r#""kind":"escaped_left_out","no_unit":0,"not_known":1,"of_such_units":0,"units":0}"#
+        ),
+        "{json}"
+    );
 }

@@ -481,6 +481,9 @@ mod tests {
         fn commit_contains(&self, _: &Path, _: &str, _: &str) -> Result<bool> {
             unreachable!()
         }
+        fn commit_gone(&self, _: &Path, _: &str) -> Result<bool> {
+            unreachable!()
+        }
         fn change_base_find(&self, _: &Path, _: &str, _: &str) -> Result<String> {
             unreachable!()
         }
@@ -653,6 +656,13 @@ mod tests {
             unreachable!()
         }
         fn change_request_get(&self, _: &Path, _: &str) -> Result<Option<ChangeRequest>> {
+            unreachable!()
+        }
+        fn change_request_by_commit(
+            &self,
+            _: &Path,
+            _: &str,
+        ) -> Result<Option<crate::forge::CameFrom>> {
             unreachable!()
         }
         fn change_request_create(

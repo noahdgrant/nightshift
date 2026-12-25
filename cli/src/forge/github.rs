@@ -10,8 +10,9 @@ use serde_json::{json, Value};
 use yaml_rust2::{Yaml, YamlLoader};
 
 use super::{
-    ChangeRequest, ChangeRequestAction, ChangeRequestName, ChangeRequestVerb, ChangeState, Checks,
-    ChecksRequired, Comment, Forge, HeadAndLabels, Label, Merge, NotSetUp, Rerun, Unit,
+    CameFrom, ChangeRequest, ChangeRequestAction, ChangeRequestName, ChangeRequestVerb,
+    ChangeState, Checks, ChecksRequired, Comment, Forge, HeadAndLabels, Label, Merge, NotSetUp,
+    Rerun, Unit,
 };
 use crate::containment::Guarded;
 use crate::{config, retry};
@@ -797,6 +798,26 @@ impl Forge for GitHub {
                 .map(|t| t.timestamp()),
             merged_as: pr["mergeCommit"]["oid"].as_str().map(String::from),
         }))
+    }
+
+    fn change_request_by_commit(&self, repo: &Path, commit: &str) -> Result<Option<CameFrom>> {
+        let path = format!("repos/{{owner}}/{{repo}}/commits/{commit}/pulls");
+        let said = self.gh(repo, &["api", &path]);
+        // A commit the forge does not have came from none of its change requests.
+        if retry::error_says(&said, &["no commit found"]).is_some() {
+            return Ok(None);
+        }
+        let v: Value = serde_json::from_str(&said?).context("gh printed invalid JSON")?;
+        let found = v
+            .as_array()
+            .context("gh did not print a list of change requests")?;
+        Ok(found
+            .iter()
+            .find(|pr| pr["merged_at"].is_string())
+            .map(|pr| CameFrom {
+                branch: text(&pr["head"]["ref"]),
+                body: text(&pr["body"]),
+            }))
     }
 
     fn change_request_create(
@@ -1870,6 +1891,24 @@ esac
         gh.retry_delay = Duration::ZERO;
         let units = gh.unit_list(tmp.path()).unwrap();
         assert_eq!(units.len(), 1);
+    }
+
+    #[test]
+    fn a_commit_the_forge_does_not_have_came_from_no_change_request_and_a_silent_forge_is_an_error()
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("gh");
+        let ask = |says: &str| {
+            let text = format!("#!/bin/sh\necho 'gh: {says}' >&2; exit 1\n");
+            crate::testutil::program_write(&path, text);
+            let mut gh = GitHub::with_program(path.clone());
+            gh.retry_delay = Duration::ZERO;
+            gh.change_request_by_commit(tmp.path(), "abc")
+        };
+        let answer = ask("No commit found for SHA: abc (HTTP 422)");
+        assert!(answer.unwrap().is_none());
+        assert!(ask("Server Error (HTTP 502)").is_err());
+        assert!(ask("Not Found (HTTP 404)").is_err());
     }
 
     #[test]

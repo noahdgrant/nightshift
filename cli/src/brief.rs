@@ -59,6 +59,11 @@ pub fn is_diagnosed(body: &str) -> bool {
     body.lines().any(|l| l.trim() == DIAGNOSIS)
 }
 
+/// The diagnosis `body` holds, without its heading.
+pub fn diagnosis(body: &str) -> Option<&str> {
+    Some(body.split_once(&format!("\n{DIAGNOSIS}\n"))?.1.trim())
+}
+
 /// `body` with the `diagnosis` of a troubleshooting session added at the end.
 pub fn body_diagnosed(body: &str, diagnosis: &str) -> Result<String> {
     if is_diagnosed(body) {
@@ -136,6 +141,8 @@ mod tests {
         assert!(body.starts_with(DISCLOSURE));
         assert!(body.ends_with("It crashes.\n\n## Diagnosis\n\n### Repro\nrun it\n"));
         assert!(body_diagnosed(&body, "again").is_err());
+        assert_eq!(diagnosis(&body), Some("### Repro\nrun it"));
+        assert_eq!(diagnosis("It crashes."), None);
     }
 
     #[test]

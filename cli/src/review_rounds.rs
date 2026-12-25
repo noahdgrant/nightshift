@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
+use crate::escapes::{self, Defect, MadeFor, Merge, Origin};
 use crate::grades::{grid, quantile, week_of, weeks_back};
 use crate::runlog::{Reason, VERIFY_FULL};
 
@@ -20,6 +21,155 @@ pub struct Row {
     pub median_rounds: Option<f64>,
     /// `None` when no review of the week logged what its verifiers said.
     pub checked: Option<Checked>,
+    pub escaped: Escaped,
+}
+
+/// The defects found so far that the changes merged in one week introduced.
+#[derive(Debug, Default, PartialEq)]
+pub struct Escaped {
+    pub defects: usize,
+    /// The units merged in the week whose merged commit is known, whenever their first review ended.
+    pub merged: usize,
+    pub week: Settled,
+}
+
+/// Whether a week's defects have had time to be found.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Settled {
+    /// One of the last [`RECENT_WEEKS`].
+    #[default]
+    Recent,
+    Older,
+}
+
+/// How many of the latest weeks are marked as looking better than they are. A defect can be found
+/// at any time, so this is a first guess and not a promise about the older ones.
+const RECENT_WEEKS: u32 = 4;
+
+impl Escaped {
+    /// `None` when no unit merged in the week.
+    fn per_100(&self) -> Option<f64> {
+        (self.merged > 0).then(|| 100.0 * self.defects as f64 / self.merged as f64)
+    }
+}
+
+/// What the escaped defects of the weeks shown do not count.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    /// The units merged in these weeks whose merged commit the run log does not hold. A defect of one
+    /// may have been found with nobody to say so, so none of them counts as a unit without defects.
+    pub units: usize,
+    /// The fixes merged in these weeks whose defect such a unit introduced, whenever it merged.
+    pub of_such_units: usize,
+    /// The fixes nobody could name the change for.
+    pub not_known: usize,
+    /// The fixes of a change that is of no unit the run log saw merge.
+    pub no_unit: usize,
+    /// The fixes of a change whose unit the forge did not say.
+    pub forge_silent: usize,
+}
+
+impl LeftOut {
+    pub fn is_empty(&self) -> bool {
+        *self == LeftOut::default()
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "kind": "escaped_left_out",
+            "units": self.units,
+            "of_such_units": self.of_such_units,
+            "not_known": self.not_known,
+            "no_unit": self.no_unit,
+            "forge_silent": self.forge_silent,
+        })
+    }
+
+    /// The lines that say so, one for each reason there is.
+    pub fn note(&self) -> String {
+        [
+            (
+                self.units,
+                "units: the run log does not hold the commit they merged as",
+            ),
+            (
+                self.of_such_units,
+                "defects: a unit whose merged commit the run log does not hold introduced them",
+            ),
+            (
+                self.not_known,
+                "defects: which change introduced them is not known",
+            ),
+            (
+                self.no_unit,
+                "defects: the change that introduced them is of no unit the run log saw merge",
+            ),
+            (
+                self.forge_silent,
+                "defects: the forge did not say which unit introduced them",
+            ),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| format!("left out of escaped defects: {n} {what}\n"))
+        .collect()
+    }
+}
+
+/// How the unit that introduced a defect stands in the rate.
+enum Standing {
+    /// It counts, in the week it merged at this time.
+    Counted(i64),
+    UnitLeftOut,
+    NoUnit,
+    ForgeSilent,
+    NotKnown,
+    /// Nothing escaped.
+    NoChange,
+}
+
+fn standing(defect: &Defect, merges: &BTreeMap<&str, Merge>) -> Standing {
+    match &defect.origin {
+        Origin::NotKnown => Standing::NotKnown,
+        Origin::NoChange => Standing::NoChange,
+        Origin::Commit { made_for, .. } => match made_for {
+            MadeFor::NoUnit => Standing::NoUnit,
+            MadeFor::NotSaid => Standing::ForgeSilent,
+            MadeFor::Unit(unit) => match merges.get(unit.as_str()) {
+                None => Standing::NoUnit,
+                Some(Merge { commit: None, .. }) => Standing::UnitLeftOut,
+                Some(Merge {
+                    commit: Some(_),
+                    at,
+                }) => Standing::Counted(*at),
+            },
+        },
+    }
+}
+
+/// What the escaped defects of the last `weeks` weeks up to `now` leave out. A unit is there by the
+/// week it merged, and a defect by the week its fix merged.
+pub fn left_out(events: &[Value], defects: &[Defect], now: i64, weeks: u32) -> LeftOut {
+    let merges = escapes::merges(events);
+    let keys = weeks_back(now, weeks);
+    let shown = |at: i64| week_of(at).is_some_and(|w| keys.contains(&w));
+    let mut out = LeftOut {
+        units: merges
+            .values()
+            .filter(|m| m.commit.is_none() && shown(m.at))
+            .count(),
+        ..LeftOut::default()
+    };
+    for defect in defects.iter().filter(|d| shown(d.at)) {
+        match standing(defect, &merges) {
+            Standing::Counted(_) | Standing::NoChange => {}
+            Standing::UnitLeftOut => out.of_such_units += 1,
+            Standing::NoUnit => out.no_unit += 1,
+            Standing::ForgeSilent => out.forge_silent += 1,
+            Standing::NotKnown => out.not_known += 1,
+        }
+    }
+    out
 }
 
 /// The findings of the reviews that logged how many their verifiers did not confirm.
@@ -36,7 +186,7 @@ struct Column {
     cell: fn(&Row) -> String,
 }
 
-const COLUMNS: [Column; 6] = [
+const COLUMNS: [Column; 7] = [
     Column {
         name: "week",
         cell: |r| r.period.clone(),
@@ -69,6 +219,21 @@ const COLUMNS: [Column; 6] = [
             Some(_) | None => "-".to_string(),
         },
     },
+    Column {
+        name: "escaped defects",
+        cell: |r| match r.escaped.per_100() {
+            Some(per_100) => format!(
+                "{} in {} units ({per_100:.1} for each 100){}",
+                r.escaped.defects,
+                r.escaped.merged,
+                match r.escaped.week {
+                    Settled::Recent => " *",
+                    Settled::Older => "",
+                }
+            ),
+            None => "-".to_string(),
+        },
+    },
 ];
 
 /// `part` of `whole` as a percentage; `-` of nothing.
@@ -90,13 +255,20 @@ impl Row {
             "median_rounds": self.median_rounds,
             "findings": self.checked.as_ref().map(|c| c.findings),
             "not_confirmed": self.checked.as_ref().map(|c| c.not_confirmed),
+            "merged": self.escaped.merged,
+            "escaped": self.escaped.defects,
+            "escaped_per_100": self.escaped.per_100(),
+            "escaped_recent": self.escaped.week == Settled::Recent,
         })
     }
 }
 
 /// What the table cannot say in a header.
 const NOTE: &str = "not confirmed: share of the findings raised (their number in brackets), only \
-                    from reviews that logged their verifiers' counts\n";
+                    from reviews that logged their verifiers' counts\n\
+                    escaped defects: those found so far that the units merged in the week introduced\n\
+                    * a recent week looks better than it is: more of its defects may not have been \
+                    found yet\n";
 
 /// `rows` as a plain-text table with a note under it.
 pub fn table(rows: &[Row]) -> String {
@@ -151,8 +323,9 @@ struct Reviewed {
 }
 
 /// The review rounds of the last `weeks` weeks up to `now`, from the run log's `events`. A unit
-/// that has not passed counts the rounds it has had. A week with no review has no row.
-pub fn rows(events: &[Value], now: i64, weeks: u32) -> Vec<Row> {
+/// that has not passed counts the rounds it has had. Each of the `defects` is counted in the week the
+/// unit that introduced it merged. A week with no review and no counted merge has no row.
+pub fn rows(events: &[Value], defects: &[Defect], now: i64, weeks: u32) -> Vec<Row> {
     let mut reviewed: BTreeMap<&str, Reviewed> = BTreeMap::new();
     let mut checked: BTreeMap<String, Checked> = BTreeMap::new();
     // The units rebased for a review that has not started. When the checks then fail, the unit
@@ -199,12 +372,30 @@ pub fn rows(events: &[Value], now: i64, weeks: u32) -> Vec<Row> {
             by_week.entry(week).or_default().push(unit);
         }
     }
+    let merges = escapes::merges(events);
+    let mut escaped: BTreeMap<String, Escaped> = BTreeMap::new();
+    let counted = merges.values().filter(|m| m.commit.is_some());
+    for week in counted.filter_map(|m| week_of(m.at)) {
+        escaped.entry(week).or_default().merged += 1;
+    }
+    for defect in defects {
+        if let Standing::Counted(at) = standing(defect, &merges) {
+            if let Some(week) = week_of(at) {
+                escaped.entry(week).or_default().defects += 1;
+            }
+        }
+    }
+    let recent = weeks_back(now, RECENT_WEEKS);
     weeks_back(now, weeks)
         .into_iter()
         .filter_map(|period| {
+            let mut escaped = escaped.remove(&period).unwrap_or_default();
+            if !recent.contains(&period) {
+                escaped.week = Settled::Older;
+            }
             let units = by_week.remove(&period).unwrap_or_default();
             let checked = checked.remove(&period);
-            if units.is_empty() && checked.is_none() {
+            if units.is_empty() && checked.is_none() && escaped.merged == 0 {
                 return None;
             }
             let passed_within = |rounds| {
@@ -222,6 +413,7 @@ pub fn rows(events: &[Value], now: i64, weeks: u32) -> Vec<Row> {
                 passed_by_second: passed_within(2),
                 median_rounds: (!rounds.is_empty()).then(|| quantile(&rounds, 0.5)),
                 checked,
+                escaped,
             })
         })
         .collect()
@@ -251,7 +443,7 @@ mod tests {
     }
 
     fn only(events: &[Value]) -> Row {
-        let mut rows = rows(events, NOW, 8);
+        let mut rows = rows(events, &[], NOW, 8);
         assert_eq!(rows.len(), 1, "{rows:?}");
         rows.remove(0)
     }
@@ -277,6 +469,7 @@ mod tests {
                 passed_by_second: 2,
                 median_rounds: Some(1.5),
                 checked: None,
+                escaped: Escaped::default(),
             }
         );
     }
@@ -290,6 +483,7 @@ mod tests {
                 passed("2", NOW),
                 passed("3", NOW - 9 * WEEK),
             ],
+            &[],
             NOW,
             8,
         );
@@ -390,6 +584,7 @@ mod tests {
                 with_findings(passed("1", NOW), 0, 1),
                 with_findings(json!({"unit": "1", "waiting": "ship", "at": NOW}), 0, 1),
             ],
+            &[],
             NOW,
             8,
         );
@@ -412,15 +607,18 @@ mod tests {
                 passed("2", NOW - WEEK),
                 with_findings(failed("1", NOW), 3, 1),
             ],
+            &[],
             NOW,
             8,
         );
         assert_eq!(
             table(&rows),
-            "week      units  passed first  passed by second  median rounds  not confirmed\n\
-             2026-W44  2      50%           50%               1.5            -\n\
-             2026-W45  0      -             -                 -              25% (4)\n\
-             not confirmed: share of the findings raised (their number in brackets), only from reviews that logged their verifiers' counts\n"
+            "week      units  passed first  passed by second  median rounds  not confirmed  escaped defects\n\
+             2026-W44  2      50%           50%               1.5            -              -\n\
+             2026-W45  0      -             -                 -              25% (4)        -\n\
+             not confirmed: share of the findings raised (their number in brackets), only from reviews that logged their verifiers' counts\n\
+             escaped defects: those found so far that the units merged in the week introduced\n\
+             * a recent week looks better than it is: more of its defects may not have been found yet\n"
         );
     }
 
@@ -431,8 +629,100 @@ mod tests {
             json!({
                 "kind": "review_rounds", "period": "2026-W45", "units": 1, "passed_first": 1,
                 "passed_by_second": 1, "median_rounds": 1.0, "findings": null,
-                "not_confirmed": null,
+                "not_confirmed": null, "merged": 0, "escaped": 0, "escaped_per_100": null,
+                "escaped_recent": true,
             })
         );
+    }
+
+    fn merged(unit: &str, at: i64) -> Value {
+        json!({"unit": unit, "change_request": 9, "merged_at": at, "merged_as": unit, "at": at})
+    }
+
+    fn defect(origin: Origin, at: i64) -> Defect {
+        Defect {
+            fixed_by: "90".into(),
+            origin,
+            at,
+        }
+    }
+
+    fn by(unit: Option<&str>) -> Origin {
+        Origin::Commit {
+            commit: "abc".into(),
+            made_for: unit.map_or(MadeFor::NoUnit, |u| MadeFor::Unit(u.into())),
+        }
+    }
+
+    #[test]
+    fn a_defect_is_in_the_week_the_unit_that_introduced_it_merged() {
+        let log = [
+            merged("1", NOW - 5 * WEEK),
+            merged("2", NOW - 5 * WEEK),
+            merged("3", NOW - 5 * WEEK),
+            merged("4", NOW - 5 * WEEK),
+            merged("90", NOW),
+        ];
+        let rows = rows(&log, &[defect(by(Some("1")), NOW)], NOW, 8);
+        let cells: Vec<String> = rows.iter().map(COLUMNS[6].cell).collect();
+        assert_eq!(
+            cells,
+            [
+                "1 in 4 units (25.0 for each 100)",
+                "0 in 1 units (0.0 for each 100) *"
+            ]
+        );
+        let line = rows[0].to_json();
+        assert_eq!(line["period"], "2026-W40");
+        assert_eq!((&line["merged"], &line["escaped"]), (&json!(4), &json!(1)));
+        assert_eq!(line["escaped_per_100"], 25.0);
+        assert_eq!(line["escaped_recent"], false);
+    }
+
+    #[test]
+    fn what_the_rate_leaves_out_is_told_with_each_reason() {
+        let older = |unit: &str, at: i64| json!({"unit": unit, "from": "ship", "to": "retrospective", "at": at});
+        let log = [
+            merged("1", NOW - 20 * WEEK),
+            older("2", NOW - WEEK),
+            older("3", NOW - 20 * WEEK),
+        ];
+        let silent = Origin::Commit {
+            commit: "abc".into(),
+            made_for: MadeFor::NotSaid,
+        };
+        let defects = [
+            defect(by(Some("1")), NOW),
+            defect(by(Some("2")), NOW),
+            defect(by(Some("3")), NOW),
+            defect(by(Some("7")), NOW),
+            defect(by(None), NOW),
+            defect(silent, NOW),
+            defect(Origin::NotKnown, NOW),
+            defect(Origin::NotKnown, NOW - 20 * WEEK),
+            defect(Origin::NoChange, NOW),
+        ];
+        // A unit that cannot be told to have no defect is no unit without one.
+        assert_eq!(rows(&log, &defects, NOW, 8), []);
+        let out = left_out(&log, &defects, NOW, 8);
+        assert_eq!(
+            out,
+            LeftOut {
+                units: 1,
+                of_such_units: 2,
+                not_known: 1,
+                no_unit: 2,
+                forge_silent: 1,
+            }
+        );
+        assert_eq!(out.note().lines().count(), 5);
+        assert!(
+            out.note().starts_with(
+                "left out of escaped defects: 1 units: the run log does not hold the commit they merged as\n"
+            ),
+            "{}",
+            out.note()
+        );
+        assert_eq!(left_out(&log[..1], &[], NOW, 8).note(), "");
     }
 }

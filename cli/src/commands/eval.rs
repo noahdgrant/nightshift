@@ -653,6 +653,7 @@ pub fn suggest(args: SuggestArgs) -> Result<()> {
     let found = crate::suggest::suggest(
         &runs,
         &crate::grades::parse(&grades),
+        &crate::escapes::parse(&grades),
         now,
         args.weeks,
         args.rounds,
