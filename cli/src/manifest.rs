@@ -1164,6 +1164,24 @@ mod tests {
     }
 
     #[test]
+    fn this_repository_holds_what_judges_a_unit_for_a_person() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let policy = human_review_read(&root).unwrap();
+        for file in [
+            ".nightshift/check",
+            "scripts/ci-local.sh",
+            ".githooks/pre-push",
+            crate::states::review_page::PATH,
+        ] {
+            assert_ne!(
+                policy.verdict(&[file.to_string()]).unwrap(),
+                crate::merge::Verdict::Merge,
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
     fn human_review_that_is_not_a_list_of_strings_is_an_error() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join(".nightshift")).unwrap();

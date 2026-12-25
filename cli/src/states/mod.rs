@@ -11,6 +11,7 @@ pub mod rebase;
 mod resolution;
 pub mod retrospective;
 pub mod review;
+pub mod review_page;
 mod rounds;
 mod setup;
 pub mod ship;

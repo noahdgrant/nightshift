@@ -4,7 +4,7 @@ use super::build_summary::{self, BuildSummary, Missing};
 use super::resolution::{self, Lap};
 use super::rounds::Rounds;
 use super::verdict::{self, Verdict, FAIL_LINE, PASS_LINE};
-use super::{check, findings, standards, Context, Done, Facts, SessionVerdict};
+use super::{check, findings, review_page, standards, Context, Done, Facts, SessionVerdict};
 use crate::artifact;
 use crate::manifest::{self, Place};
 use crate::runlog::RunLog;
@@ -155,6 +155,11 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let base = ctx.vcs.workspace_base_find(&dir)?;
     let diff = ctx.vcs.workspace_diff(&dir, &base)?;
     let skill = skill::load(skill::REVIEW)?;
+    // From the base, not the workspace, whose copy the unit may have changed.
+    let page = ctx
+        .vcs
+        .workspace_file_read(&dir, &base, review_page::PATH)?;
+    let skill = format!("{skill}\n\n{}", review_page::section(page.as_deref()));
     let standards = standards::read(&root);
     let skill = standards::instructions(&skill, &standards);
     let id = ctx.unit.to_string();

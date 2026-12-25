@@ -32,7 +32,7 @@ const AGENT_PAGES: [(&str, &str); 4] = [
         "# Labels\n\nWhat the repository's labels mean. Read by `ns-triage`.\n\nReplace this with the labels the repository uses and when each applies.\n",
     ),
     (
-        "docs/agents/review.md",
+        crate::states::review_page::PATH,
         "# Review\n\nWhat review reads hardest and leaves out. Read by `ns-review`.\n\n## Where review looks hardest\n\n<!-- Paths or kinds of change that need the closest read, and why. -->\n\n## What to leave out\n\n<!-- Kinds of finding the repository does not want, such as style a linter already owns. -->\n",
     ),
 ];

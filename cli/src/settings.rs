@@ -95,7 +95,7 @@ pub const SETTINGS: &[Setting] = &[
     set("merge", "queue", "true", "Whether ship serializes merges, one unit at a time under a lock; a conflicting change request is rebased either way: true or false."),
     set("merge", "reserve_after_conflict", "true", "Whether a unit that a rebase conflict in ship sent back to build merges next, while the others wait for it in ship: true or false; false lets units merge in the order they are ready. Needs `queue = true`."),
     set("merge", "max_base_moves", "3", "Times the base branch may move while one change request is merged before the unit is stuck: a whole number of at least 1."),
-    set("merge", "human_review", "[\"**\"]", "Globs of the files whose change a person must merge: a list of globs; [] lets every change merge."),
+    set("merge", "human_review", "[\"**\"]", "Globs of the files whose change a person must merge: a list of globs; [] lets every change merge. Include the scripts `.nightshift/check` calls, or a unit can loosen its own checks and merge."),
     set("ship", "ci_timeout_seconds", "1800", "Seconds ship waits for the change request's checks: a whole number above 0. `--ci-timeout-seconds` wins over it."),
     set("ship", "recheck_locally", "true", "Whether ship runs the checks itself on a branch it rebased before it pushes: true or false; false leaves it to the change request's checks. false can spend CI time on a change that fails; true holds the merge lock for two runs."),
     unset("check", "tools", "[\"cargo\"]", "no tool is checked", "Commands the checks need, which `ns doctor` runs with `--version`: a list of command names."),

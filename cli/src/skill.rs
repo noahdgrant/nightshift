@@ -195,9 +195,8 @@ mod tests {
     }
 
     #[test]
-    fn the_review_skill_reads_the_review_page_and_never_leaves_out_a_critical_finding() {
+    fn the_review_skill_never_leaves_out_a_critical_finding() {
         let text = load(REVIEW).unwrap();
-        assert!(text.contains("docs/agents/review.md"));
         assert!(text.contains("except a Critical finding"));
     }
 

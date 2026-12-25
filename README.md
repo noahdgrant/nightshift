@@ -139,7 +139,7 @@ queue = true
 reserve_after_conflict = true
 # Times the base branch may move while one change request is merged before the unit is stuck: a whole number of at least 1.
 max_base_moves = 3
-# Globs of the files whose change a person must merge: a list of globs; [] lets every change merge.
+# Globs of the files whose change a person must merge: a list of globs; [] lets every change merge. Include the scripts `.nightshift/check` calls, or a unit can loosen its own checks and merge.
 human_review = ["**"]
 
 [ship]
@@ -274,8 +274,10 @@ A file that matches `human_review` is held whole. Besides that, before it merges
 
 ```toml
 [merge]
-human_review = [".github/**", ".nightshift/**", "skills/**"]
+human_review = [".github/**", ".nightshift/**", "scripts/**", "skills/**"]
 ```
+
+A list you narrow has to hold what judges a unit: `.nightshift/**`, the scripts `.nightshift/check` calls (`scripts/**` in this example), the CI workflows and `docs/agents/review.md`. Otherwise a unit can loosen its own checks and merge without a person.
 
 Before it pushes, `ns` rebases the unit's branch onto the base branch when that has moved, and, unless `[ship] recheck_locally` is `false` (below), runs the checks on the result (the human-review markers first, then `.nightshift/check`). A conflict or a failing check sends the unit back to `build`; `verify` and `review` do not run again for a clean rebase. A unit that is going to merge (`--merge`, and no file in the change matches `human_review` or changes a human-review region) takes a lock on the repository before it fetches the base branch and holds it until it is merged or leaves `ship`, so units merge one at a time, each rebased onto a base branch that holds the one before. A unit that passed review and that a conflict there sends back to `build` merges next: the others wait for it in `ship`, without the lock, until it merges, is stuck, is stopped or is closed, and `ns unit show` and `ns unit wait` say which unit they wait for ([`docs/STATES.md`](docs/STATES.md) has the rules). `[merge] reserve_after_conflict = false` (default `true`) turns that off: units then merge in the order they are ready, and a unit a conflict sent back can be overtaken again. A unit waits for the lock without a limit; the wait for the change request's checks under it is bounded by the timeout for checks. It fetches the base branch again before the merge, and if a merge from outside `ns` moved it, the unit goes round again; the merge names the head commit the checks passed. `[merge] queue` serializes merges (default `true`); set it `false` for a repository with GitHub's own merge queue or one that wants units to ship in parallel. Then `ns` takes no lock, no unit waits for another, and nothing is rebased until the forge refuses a merge because the change request conflicts with the base branch, or a check that `verify` left a requirement to does not run and the base branch has moved: it rebases then, and handles the result as above, a clean rebase being pushed and its checks waited for again before the merge. `[merge] max_base_moves` is how many times the base branch may move, by merges from outside `ns`, while one change request is merged before the unit is stuck (default 3, a whole number of at least 1). A value of the wrong type or range is an error, and `ns` stops before it runs anything.
 
