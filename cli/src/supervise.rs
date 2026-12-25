@@ -461,6 +461,9 @@ mod tests {
         fn commit_contains(&self, _: &Path, _: &str, _: &str) -> Result<bool> {
             unreachable!()
         }
+        fn change_base_find(&self, _: &Path, _: &str, _: &str) -> Result<String> {
+            unreachable!()
+        }
         fn workspace_rebasing(&self, _: &Path) -> Result<Option<Unfinished>> {
             unreachable!()
         }

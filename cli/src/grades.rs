@@ -403,17 +403,6 @@ pub fn unit_tokens(entries: &[Entry], unit: &str) -> Option<u64> {
     entry_tokens(&latest.sessions)
 }
 
-/// The commit the last grade line of `unit` in `events` names as its `base`. `None` when the
-/// unit has no grade line or its lines name none.
-pub fn unit_base(events: &[Value], unit: &str) -> Option<String> {
-    events
-        .iter()
-        .rfind(|v| v["unit"].as_str() == Some(unit) && v["rubric"].is_string())
-        .and_then(|v| v["base"].as_str())
-        .filter(|b| !b.is_empty())
-        .map(String::from)
-}
-
 /// The input plus output tokens of the `retrospective` sessions of a grade line; 0 for none.
 fn retro_tokens(sessions: &[SessionUse]) -> u64 {
     sessions

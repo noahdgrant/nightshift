@@ -105,15 +105,15 @@ pub fn add(args: AddReplayArgs) -> Result<()> {
     }
     let unit = args.unit.to_string();
     let lines = RunLog::sibling_open(&*vcs, &top, retrospective::GRADES_FILE)?.events()?;
-    let Some(base) = grades::unit_base(&lines, &unit) else {
-        bail!("unit {unit} has no grade line with a base commit in grades.jsonl");
-    };
-    let base = vcs
-        .commit_find(&top, &base)
-        .with_context(|| format!("the base {base} of unit {unit} is not a commit here"))?;
-    let read = crate::forge::get()
+    if !grades::parse(&lines).iter().any(|e| e.unit == unit) {
+        bail!("unit {unit} has no grade line in grades.jsonl");
+    }
+    let forge = crate::forge::get();
+    let read = forge
         .unit_get(&top, args.unit)
         .with_context(|| format!("cannot read unit {}", args.unit))?;
+    // Not the `base` of the grade line: an older `ns` wrote a commit there that holds the change.
+    let base = retrospective::change_base_find(&*vcs, &*forge, &top, &unit)?;
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let files = [
         (

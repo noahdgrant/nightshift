@@ -347,16 +347,42 @@ fn case_runs_only_that_case_and_the_text_report_names_the_figures() {
     );
 }
 
-/// Runs `ns replay add` with `extra` arguments. The fake `gh` knows unit 4 only.
-fn add(repo: &Repo, extra: &[&str]) -> assert_cmd::assert::Assert {
+/// What the fake `gh` answers for the change request of unit 4.
+enum Change<'a> {
+    None,
+    Open { head: &'a str },
+    Merged { head: &'a str, merged_as: &'a str },
+    MergedWithNoCommit { head: &'a str },
+}
+
+/// Runs `ns replay add` with `extra` arguments. The fake `gh` knows unit 4 only, and `change` as
+/// its change request.
+fn add(repo: &Repo, change: &Change, extra: &[&str]) -> assert_cmd::assert::Assert {
+    let answer = |state: &str, head: &str, merged_as: &str| {
+        format!(
+            r#"[{{"number":7,"url":"u","state":"{state}","headRefOid":"{head}","mergeCommit":{merged_as}}}]"#
+        )
+    };
+    let change = match change {
+        Change::None => "[]".to_string(),
+        Change::Open { head } => answer("OPEN", head, "null"),
+        Change::Merged { head, merged_as } => {
+            answer("MERGED", head, &format!(r#"{{"oid":"{merged_as}"}}"#))
+        }
+        Change::MergedWithNoCommit { head } => answer("MERGED", head, "null"),
+    };
     let b = bin(repo);
     script(
         &b,
         "gh",
-        r#"case "$1 $2" in
-"api repos/{owner}/{repo}/issues/4") printf '%s\n' '{"number":4,"title":"feat: a title","body":"A description.\n\nMore.","labels":[],"author_association":"OWNER","html_url":"https://github.com/o/r/issues/4"}';;
+        &format!(
+            r#"case "$*" in
+"api repos/{{owner}}/{{repo}}/issues/4"*) printf '%s\n' '{{"number":4,"title":"feat: a title","body":"A description.\n\nMore.","labels":[],"author_association":"OWNER","html_url":"https://github.com/o/r/issues/4"}}';;
+"pr list --head ns/4 "*) echo '{change}';;
+"pr list "*) echo '[]';;
 *) echo 'not found' >&2; exit 1;;
-esac"#,
+esac"#
+        ),
     );
     Command::cargo_bin("ns")
         .unwrap()
@@ -370,17 +396,57 @@ esac"#,
         .assert()
 }
 
+/// The commits of a unit's change that was squash-merged after another unit's.
+struct Squashed {
+    /// The commit the change was made on.
+    base: String,
+    /// The head of its change request.
+    head: String,
+    /// The commit it merged as, whose parent is the other unit's commit.
+    merged_as: String,
+}
+
+impl Squashed {
+    fn change(&self) -> Change<'_> {
+        Change::Merged {
+            head: &self.head,
+            merged_as: &self.merged_as,
+        }
+    }
+}
+
+fn squashed(repo: &Repo) -> Squashed {
+    let at = |rev: &str| git(&repo.path, &["rev-parse", rev]).trim().to_string();
+    let commit = |file: &str| {
+        std::fs::write(repo.path.join(file), "x\n").unwrap();
+        git(&repo.path, &["add", file]);
+        git(&repo.path, &["commit", "-q", "-m", file]);
+        at("HEAD")
+    };
+    let base = at("HEAD");
+    git(&repo.path, &["checkout", "-q", "-b", "ns/4"]);
+    let head = commit("mine.txt");
+    git(&repo.path, &["checkout", "-q", "main"]);
+    commit("other.txt");
+    let merged_as = commit("mine.txt");
+    Squashed {
+        base,
+        head,
+        merged_as,
+    }
+}
+
 fn read(repo: &Repo, case: &str, file: &str) -> String {
     std::fs::read_to_string(repo.path.join("evals/replay").join(case).join(file)).unwrap()
 }
 
 #[test]
-fn add_writes_the_unit_text_and_the_commit_of_its_grade_line() {
+fn add_writes_the_unit_text_and_the_commit_its_change_was_made_on() {
     let repo = Repo::new();
-    let base = git(&repo.path, &["rev-parse", "HEAD"]).trim().to_string();
-    grade_line(&repo, "4", "somethingelse", None);
-    grade_line(&repo, "4", &base, None);
-    let out = add(&repo, &["4", "first-case"]).success();
+    let commits = squashed(&repo);
+    // As an older `ns` wrote it: the base branch after the merge.
+    grade_line(&repo, "4", &commits.merged_as, None);
+    let out = add(&repo, &commits.change(), &["4", "first-case"]).success();
     assert_eq!(
         json_lines(&out),
         [serde_json::json!({
@@ -392,17 +458,20 @@ fn add_writes_the_unit_text_and_the_commit_of_its_grade_line() {
         read(&repo, "first-case", "unit.md"),
         "feat: a title\n\nA description.\n\nMore.\n"
     );
-    assert_eq!(read(&repo, "first-case", "base"), format!("{base}\n"));
+    assert_eq!(
+        read(&repo, "first-case", "base"),
+        format!("{}\n", commits.base)
+    );
 }
 
 #[test]
 fn add_that_cannot_write_a_case_writes_nothing() {
     let repo = Repo::new();
-    let base = git(&repo.path, &["rev-parse", "HEAD"]).trim().to_string();
-    grade_line(&repo, "4", &base, None);
-    grade_line(&repo, "9", &base, None);
-    grade_line(&repo, "8", &"0".repeat(40), None);
-    add(&repo, &["4", "taken"]).success();
+    let commits = squashed(&repo);
+    let head = commits.head.as_str();
+    grade_line(&repo, "4", &commits.merged_as, None);
+    grade_line(&repo, "9", &commits.merged_as, None);
+    add(&repo, &commits.change(), &["4", "taken"]).success();
     let before = read(&repo, "taken", "unit.md");
     let cases = repo.path.join("evals/replay");
     let names = || {
@@ -413,17 +482,37 @@ fn add_that_cannot_write_a_case_writes_nothing() {
         n.sort();
         n
     };
-    for (args, said) in [
-        (vec!["4", "taken"], "already exists"),
+    let lost = "0".repeat(40);
+    for (change, args, said) in [
+        (commits.change(), ["4", "taken"], "already exists"),
         (
-            vec!["4", "Bad Name"],
+            commits.change(),
+            ["4", "Bad Name"],
             "lowercase letters, digits and hyphens",
         ),
-        (vec!["6", "ungraded"], "unit 6 has no grade line"),
-        (vec!["8", "lost"], "is not a commit"),
-        (vec!["9", "orphan"], "cannot read unit 9"),
+        (
+            commits.change(),
+            ["6", "ungraded"],
+            "unit 6 has no grade line",
+        ),
+        (commits.change(), ["9", "orphan"], "cannot read unit 9"),
+        (Change::None, ["4", "none"], "has no change request"),
+        (Change::Open { head }, ["4", "open"], "7 has not merged"),
+        (
+            Change::MergedWithNoCommit { head },
+            ["4", "unnamed"],
+            "does not say which commit",
+        ),
+        (
+            Change::Merged {
+                head: &lost,
+                merged_as: &commits.merged_as,
+            },
+            ["4", "lost"],
+            "cannot find the commit the change of unit 4 was made on",
+        ),
     ] {
-        let out = add(&repo, &args).failure();
+        let out = add(&repo, &change, &args).failure();
         assert!(stderr(&out).contains(said), "{said}: {}", stderr(&out));
         assert_eq!(names(), ["taken"], "{said}");
     }

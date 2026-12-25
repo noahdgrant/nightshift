@@ -315,6 +315,9 @@ pub struct ChangeRequest {
     /// When it merged, in seconds since the epoch. `None` while it has not, or when the forge
     /// gives no time.
     pub merged_at: Option<i64>,
+    /// The commit of the base branch it merged as, the last of them when there are several. `None`
+    /// while it has not merged, or when the forge names none.
+    pub merged_as: Option<String>,
 }
 
 /// A change request named as a person names it to the forge's own command-line tool.
