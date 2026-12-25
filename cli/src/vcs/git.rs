@@ -1,7 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{Read, Seek, Write};
 use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
@@ -9,7 +10,8 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 
 use super::{
-    Before, CommitChange, Compared, Conflict, FileKind, OnConflict, Rebase, Rework, Unfinished, Vcs,
+    Before, CommitChange, Compared, Conflict, FileKind, OnConflict, Rebase, Rework, Unfinished,
+    Vcs, Written,
 };
 use crate::containment::Guarded;
 use crate::{lock, os, retry};
@@ -418,6 +420,62 @@ impl Vcs for Git {
         })();
         let _ = std::fs::remove_file(&index);
         tree
+    }
+
+    fn workspace_uncommitted_list(&self, path: &Path) -> Result<Vec<PathBuf>> {
+        // It writes no index, for the session may be using it.
+        let entries = listed(
+            path,
+            &[
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v2",
+                "-z",
+                "--no-renames",
+                "--untracked-files=all",
+            ],
+        )?;
+        let paths = entries.into_iter().map(|entry| {
+            // The fields before the path, by the kind of the entry.
+            let fields = match entry[0] {
+                b'1' => 8,
+                b'u' => 10,
+                _ => 1,
+            };
+            let name = entry.splitn(fields + 1, |b| *b == b' ').nth(fields);
+            name.map(path_of).context("git printed a bad status")
+        });
+        paths.collect()
+    }
+
+    fn workspace_writes_list(&self, path: &Path, since: i64) -> Result<Vec<Written>> {
+        let mut files = BTreeSet::from_iter(self.workspace_uncommitted_list(path)?);
+        for (old, new) in commits_made(path, since / 1_000_000_000)? {
+            let mut args = vec!["diff-tree", "-r", "-z", "--no-commit-id", "--name-only"];
+            match &old {
+                Some(old) => args.extend([old.as_str(), &new]),
+                None => args.extend(["--root", &new]),
+            }
+            files.extend(listed(path, &args)?.iter().map(|name| path_of(name)));
+        }
+        let mut written = Vec::new();
+        for file in files {
+            let there = path.join(&file);
+            let nanos = |seconds: i64, nanos: i64| seconds * 1_000_000_000 + nanos;
+            let (at, gone) = match there.symlink_metadata() {
+                // Not the time of its text, which a copy or a move can keep.
+                Ok(m) => (nanos(m.ctime(), m.ctime_nsec()), false),
+                Err(_) => {
+                    let there = there.ancestors().skip(1).find_map(|d| d.metadata().ok());
+                    let there = there.context("the workspace is gone")?;
+                    (nanos(there.mtime(), there.mtime_nsec()), true)
+                }
+            };
+            if gone || at >= since {
+                written.push(Written { file, at });
+            }
+        }
+        Ok(written)
     }
 
     fn workspace_save(&self, path: &Path) -> Result<String> {
@@ -1314,6 +1372,74 @@ fn run_with(dir: &Path, args: &[&str], index: &Path) -> Result<String> {
 fn run_with_env(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String> {
     let printed = printed(args, output(dir, args, index)?)?;
     Ok(String::from_utf8_lossy(&printed).trim().to_string())
+}
+
+fn path_of(name: &[u8]) -> PathBuf {
+    std::ffi::OsString::from_vec(name.to_vec()).into()
+}
+
+/// The entries `git args`, which ends each with a zero byte, prints for the checkout `path` is in.
+fn listed(path: &Path, args: &[&str]) -> Result<Vec<Vec<u8>>> {
+    let out = command_at(path, args)?.output().context("cannot run git")?;
+    let entries = printed(args, out)?;
+    let entries = entries.split(|b| *b == 0).filter(|entry| !entry.is_empty());
+    Ok(entries.map(<[u8]>::to_vec).collect())
+}
+
+/// The commits made in the workspace at `path` since `since`, in seconds since the epoch, that it
+/// has not moved away from, newest first, each after the commit it was made on. The log of where the
+/// workspace has been tells them from commits that were fetched, also once they are pushed. With
+/// no such log there are none.
+fn commits_made(path: &Path, since: i64) -> Result<Vec<(Option<String>, String)>> {
+    // More than one prompt leads to; the log can be long.
+    let args = [
+        "log",
+        "-g",
+        "-n",
+        "200",
+        "--date=unix",
+        "--format=%H %gd %gs",
+        "HEAD",
+        "--",
+    ];
+    let out = command_at(path, &args)?
+        .output()
+        .context("cannot run git")?;
+    if !out.status.success() {
+        return Ok(Vec::new());
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut entries = text
+        .lines()
+        .filter_map(|line| {
+            let (id, rest) = line.split_once(' ')?;
+            let (at, what) = rest.split_once(' ')?;
+            let at: i64 = at.strip_prefix("HEAD@{")?.strip_suffix('}')?.parse().ok()?;
+            Some((id, at, what))
+        })
+        .peekable();
+    let mut made = Vec::new();
+    while let Some((id, at, what)) = entries.next() {
+        let before = entries.peek().map(|(id, _, _)| id.to_string());
+        if at < since {
+            break;
+        }
+        if before.as_deref() == Some(id) {
+            continue;
+        }
+        let action = what.split(':').next().unwrap_or_default();
+        let ends = ["(start)", "(finish)", "(abort)"];
+        match action.split(' ').next().unwrap_or_default() {
+            "commit" | "cherry-pick" | "revert" | "am" | "rebase"
+                if !ends.iter().any(|end| action.contains(end)) =>
+            {
+                made.push((before, id.to_string()))
+            }
+            "merge" | "pull" => {}
+            _ => break,
+        }
+    }
+    Ok(made)
 }
 
 /// What `git args` that ended as `out` printed. An error with all it said when it failed.

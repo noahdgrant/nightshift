@@ -275,6 +275,26 @@ impl Repo {
         ],
         "matcher": "Bash"
       }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "command": "command -v ns >/dev/null 2>&1 && ns hook run prompt || true",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "command -v ns >/dev/null 2>&1 && ns hook run finish || true",
+            "type": "command"
+          }
+        ]
+      }
     ]
   }
 }

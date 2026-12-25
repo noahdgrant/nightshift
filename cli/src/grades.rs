@@ -1415,6 +1415,18 @@ mod tests {
         fn hook_decision_write(&self, _: &crate::harness::Decision) -> String {
             unreachable!()
         }
+        fn hook_prompt_read(&self, _: &str) -> Option<crate::harness::Prompt> {
+            unreachable!()
+        }
+        fn hook_finish_read(&self, _: &str) -> Option<crate::harness::Finish> {
+            unreachable!()
+        }
+        fn hook_ending_write(&self, _: &crate::harness::Ending) -> String {
+            unreachable!()
+        }
+        fn transcript_interrupted(&self, _: &str) -> bool {
+            unreachable!()
+        }
         fn task_run(&self, _: &crate::harness::Task) -> anyhow::Result<crate::harness::Reply> {
             unreachable!()
         }

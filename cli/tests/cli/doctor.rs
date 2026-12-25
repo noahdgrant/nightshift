@@ -71,6 +71,21 @@ impl Setup {
         setup
     }
 
+    /// The hooks a repository with only the framework has, and no other.
+    fn framework_hooks(&self) {
+        let hook = |name: &str| {
+            let command = format!("command -v ns >/dev/null 2>&1 && ns hook run {name} || true");
+            serde_json::json!([{ "hooks": [{ "type": "command", "command": command }] }])
+        };
+        let hooks =
+            serde_json::json!({ "UserPromptSubmit": hook("prompt"), "Stop": hook("finish") });
+        std::fs::write(
+            self.repo.path.join(".claude/settings.json"),
+            serde_json::json!({ "hooks": hooks }).to_string(),
+        )
+        .unwrap();
+    }
+
     fn tmp(&self) -> &std::path::Path {
         self.repo.path.parent().unwrap()
     }
@@ -307,6 +322,7 @@ fn a_complete_setup_passes_every_check() {
             "pages",
             "tools",
             "settings",
+            "hooks",
             "containment",
             "sessions",
             "forge",
@@ -314,7 +330,6 @@ fn a_complete_setup_passes_every_check() {
             "protection",
             "workflow",
             "codeowners",
-            "hooks",
             "runner",
             "notify",
             "env"
@@ -359,11 +374,12 @@ fn a_repository_with_only_the_framework_is_checked_for_nothing_of_the_factory() 
     std::fs::write(
         &file,
         format!(
-            "version = \"{}\"\nlayer = \"framework\"\nharness = [\"claude\"]\n[check]\ntools_timeout_seconds = 30\n",
+            "version = \"{}\"\nlayer = \"framework\"\nharness = [\"claude\"]\n[check]\nbefore_finish = true\ntools_timeout_seconds = 30\n",
             env!("CARGO_PKG_VERSION")
         ),
     )
     .unwrap();
+    setup.framework_hooks();
     setup.workflow(false);
     setup.gh_down();
     let (ok, report) = setup.doctor();
@@ -386,7 +402,8 @@ fn a_repository_with_only_the_framework_is_checked_for_nothing_of_the_factory() 
             "review",
             "pages",
             "tools",
-            "settings"
+            "settings",
+            "hooks"
         ]
     );
     assert_eq!(check(&report, "layer")["detail"], "framework");
@@ -507,6 +524,26 @@ fn hooks_off(setup: &Setup) {
     std::fs::write(file, text.replace("\nhooks = true\n", "\nhooks = false\n")).unwrap();
 }
 
+fn before_finish_off(setup: &Setup) {
+    let file = setup.repo.path.join(".nightshift/nightshift.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let off = text.replace("\nbefore_finish = true\n", "\nbefore_finish = false\n");
+    assert_ne!(off, text);
+    std::fs::write(file, off).unwrap();
+}
+
+#[test]
+fn a_missing_hook_that_holds_a_session_to_the_checks_fails_and_says_so() {
+    let setup = Setup::new();
+    hooks_off(&setup);
+    std::fs::remove_file(setup.repo.path.join(".claude/settings.json")).unwrap();
+    only_fails(
+        &setup,
+        "hooks",
+        "the hooks of claude that tell a session to run the checks before it finishes are missing",
+    );
+}
+
 #[test]
 fn a_hooks_setting_that_is_not_true_or_false_fails_the_hooks() {
     let setup = Setup::new();
@@ -524,9 +561,10 @@ fn settings_that_are_not_json_fail_the_hooks() {
 }
 
 #[test]
-fn supervise_hooks_turned_off_and_absent_pass() {
+fn hooks_turned_off_and_absent_pass() {
     let setup = Setup::new();
     hooks_off(&setup);
+    before_finish_off(&setup);
     std::fs::remove_file(setup.repo.path.join(".claude/settings.json")).unwrap();
     let (ok, report) = setup.doctor();
     assert!(ok, "{report}");
@@ -534,9 +572,10 @@ fn supervise_hooks_turned_off_and_absent_pass() {
 }
 
 #[test]
-fn supervise_hooks_turned_off_but_still_installed_fail() {
+fn hooks_turned_off_but_still_installed_fail() {
     let setup = Setup::new();
     hooks_off(&setup);
+    before_finish_off(&setup);
     only_fails(&setup, "hooks", "run `ns repository sync`, then commit");
 }
 
@@ -768,9 +807,9 @@ fn a_setup_broken_only_in_a_linked_worktree_fails_there_and_not_in_the_main_chec
             "checks",
             "instructions",
             "standards",
+            "hooks",
             "workflow",
             "codeowners",
-            "hooks",
             "runner",
             "env"
         ],
@@ -997,12 +1036,13 @@ fn the_framework_alone_is_checked_for_the_conventions_it_chose() {
     let setup = Setup::new();
     let manifest = |conventions: &str| {
         let text = format!(
-            "version = \"{}\"\nlayer = \"framework\"\nharness = [\"claude\"]\n[conventions]\n{conventions}[check]\ntools_timeout_seconds = 30\n",
+            "version = \"{}\"\nlayer = \"framework\"\nharness = [\"claude\"]\n[conventions]\n{conventions}[check]\nbefore_finish = true\ntools_timeout_seconds = 30\n",
             env!("CARGO_PKG_VERSION")
         );
         std::fs::write(setup.repo.path.join(".nightshift/nightshift.toml"), text).unwrap();
     };
     manifest("conventional_titles = false\ncloses_issue = false\none_commit = true\n");
+    setup.framework_hooks();
     setup.instructions("- **One commit**: one\n");
     setup.protection(Some(&["One commit"]));
     let one = ".github/workflows/one-commit.yml";

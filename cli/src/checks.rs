@@ -2,11 +2,12 @@
 //! remembered by what the workspace holds, so checking the same work twice runs them once.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use sha2::{Digest, Sha256};
 
 use crate::artifact;
 use crate::os::Os;
@@ -33,6 +34,55 @@ pub fn command_find(workspace: &Path) -> Result<Option<String>> {
     }
 }
 
+/// The last run of the checks on a workspace, for the hook that looks as a session finishes: it
+/// must be quick, so it goes by times and reads no file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastRun {
+    pub passed: bool,
+    /// When it ended, in nanoseconds since the epoch.
+    pub ended: i64,
+}
+
+/// The SHA-256 of `bytes`, in hex.
+pub fn digest(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn last_run_file(vcs: &dyn Vcs, root: &Path, workspace: &Path) -> Result<PathBuf> {
+    let name = digest(workspace.as_os_str().as_encoded_bytes());
+    Ok(vcs.state_dir_find(root)?.join("checks-ran").join(name))
+}
+
+/// The last run of the checks on the workspace at `workspace`, if there was one.
+pub fn last_run_find(vcs: &dyn Vcs, root: &Path, workspace: &Path) -> Result<Option<LastRun>> {
+    let file = last_run_file(vcs, root, workspace)?;
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return Ok(None);
+    };
+    Ok(text.trim().split_once(' ').and_then(|(ended, result)| {
+        Some(LastRun {
+            passed: result == "passed",
+            ended: ended.parse().ok()?,
+        })
+    }))
+}
+
+fn last_run_write(
+    vcs: &dyn Vcs,
+    os: &dyn Os,
+    root: &Path,
+    workspace: &Path,
+    passed: bool,
+) -> Result<()> {
+    let file = last_run_file(vcs, root, workspace)?;
+    std::fs::create_dir_all(file.parent().context("the file has no directory")?)?;
+    let result = if passed { "passed" } else { "failed" };
+    let ended = os.time_now().timestamp_nanos_opt().unwrap_or_default();
+    std::fs::write(&file, format!("{ended} {result}\n"))
+        .with_context(|| format!("cannot write {}", file.display()))
+}
+
 /// Runs the checks on the workspace at `workspace`, unless they already passed on exactly what it
 /// holds. `None` when the repository has no checks. With `stream`, the checks print as they run
 /// and the report's output is empty. Checks still running after `timeout` are killed and failed.
@@ -52,6 +102,7 @@ pub fn run(
     let remembered = vcs.state_dir_find(root)?.join("checks-passed");
     let entry = remembered.join(vcs.workspace_snapshot(workspace)?);
     if std::fs::read_to_string(&entry).is_ok_and(|c| c == command) {
+        last_run_write(vcs, os, root, workspace, true)?;
         return Ok(Some(Report {
             passed: true,
             cached: true,
@@ -63,6 +114,7 @@ pub fn run(
         std::fs::create_dir_all(&remembered)?;
         std::fs::write(&entry, &command)?;
     }
+    last_run_write(vcs, os, root, workspace, passed)?;
     Ok(Some(Report {
         passed,
         cached: false,

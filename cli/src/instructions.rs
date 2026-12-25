@@ -22,7 +22,7 @@ const POINTERS: [(&str, &str, &str); 4] = [
     (
         "- **Checks**",
         crate::checks::COMMAND_FILE,
-        "- **Checks**: `.nightshift/check` holds the command that runs the repository's checks. They pass before a change is done.",
+        "- **Checks**: `ns check` runs the repository's checks, the command in `.nightshift/check`. They pass before a change is done.",
     ),
     (
         "- **Coding standards**",
@@ -220,7 +220,7 @@ mod tests {
         assert_eq!(
             added,
             Added::Done(vec![
-                "ns: AGENTS.md already has a line that starts `- **Checks**`, so it was left alone, but it does not name `.nightshift/check`; check that it says this: - **Checks**: `.nightshift/check` holds the command that runs the repository's checks. They pass before a change is done.".to_string(),
+                "ns: AGENTS.md already has a line that starts `- **Checks**`, so it was left alone, but it does not name `.nightshift/check`; check that it says this: - **Checks**: `ns check` runs the repository's checks, the command in `.nightshift/check`. They pass before a change is done.".to_string(),
                 "ns: AGENTS.md already has a line that starts `- **Coding standards**`, so it was left alone, but it does not name `docs/CODING_STANDARDS.md`; check that it says this: - **Coding standards**: `docs/CODING_STANDARDS.md`.".to_string(),
             ])
         );

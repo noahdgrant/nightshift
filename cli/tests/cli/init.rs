@@ -343,7 +343,7 @@ fn the_skills_init_writes_are_not_changes_but_the_manifest_hook_agents_file_stan
 const TITLES: &str = "- **Titles**: the title of a commit is a Conventional Commit, `type(scope): subject`, and its change request has the same title.\n";
 const ISSUES: &str = "- **Issues**: each change closes an issue, with the line `Closes #<number>` in its commit's body and at the end of its change request's. With no issue for the work, open one first. Only a release closes none.\n";
 const ONE_COMMIT: &str = "- **One commit**: a change request holds exactly one commit. Amend it for a later change, and rebase onto the base branch instead of merging it in.\n";
-const POINTERS: &str = "- **Checks**: `.nightshift/check` holds the command that runs the repository's checks. They pass before a change is done.\n- **Coding standards**: `docs/CODING_STANDARDS.md`.\n- **Project pages**: `docs/agents/` says what the repository is built with and how to run it.\n- **Stages**: a change goes from intent to spec, plan, build, verify and review. Each stage has a skill, `ns-sdlc-<stage>`, and a small change can start at build.\n";
+const POINTERS: &str = "- **Checks**: `ns check` runs the repository's checks, the command in `.nightshift/check`. They pass before a change is done.\n- **Coding standards**: `docs/CODING_STANDARDS.md`.\n- **Project pages**: `docs/agents/` says what the repository is built with and how to run it.\n- **Stages**: a change goes from intent to spec, plan, build, verify and review. Each stage has a skill, `ns-sdlc-<stage>`, and a small change can start at build.\n";
 const HEAD: &str = "# Instructions\n\nWhat every session follows in this repository.\n";
 
 fn agents(repo: &Repo) -> String {
@@ -1306,6 +1306,35 @@ fn init_sets_up_only_the_framework_and_never_asks_the_forge() {
     assert_eq!(tables, ["[conventions]", "[check]"], "{text}");
     let hooks = settings(&repo)["hooks"].to_string();
     assert!(hooks.contains("ns repository sync"), "{hooks}");
+    assert!(hooks.contains("ns hook run finish"), "{hooks}");
+    assert!(!hooks.contains("ns hook run session-start"), "{hooks}");
+    assert!(!hooks.contains("ns hook run pre-tool"), "{hooks}");
+}
+
+#[test]
+fn init_told_no_leaves_out_the_hooks_that_hold_a_session_to_the_checks_and_keeps_the_answer() {
+    let repo = Repo::bare();
+    crate::common::git(&repo.path, &["remote", "remove", "origin"]);
+    let report = framework_in(&repo);
+    assert_eq!(
+        report["check_before_finish"],
+        serde_json::json!({ "chosen": true, "source": "default" })
+    );
+    assert!(manifest(&repo).contains("\nbefore_finish = true\n"));
+    Command::cargo_bin("ns")
+        .unwrap()
+        .args(["init", "--check-before-finish", "no"])
+        .current_dir(&repo.path)
+        .assert()
+        .success();
+    let text = manifest(&repo);
+    assert!(text.contains("\nbefore_finish = false\n"), "{text}");
+    let again = framework_in(&repo);
+    assert_eq!(
+        again["check_before_finish"],
+        serde_json::json!({ "chosen": false, "source": "saved" })
+    );
+    let hooks = settings(&repo)["hooks"].to_string();
     assert!(!hooks.contains("ns hook"), "{hooks}");
 }
 

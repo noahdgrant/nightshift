@@ -444,6 +444,33 @@ pub fn supervise_hooks_read(root: &Path) -> Result<SuperviseHooks> {
     })
 }
 
+/// Whether a session that changed files is told to run the checks before it finishes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckBeforeFinish {
+    On,
+    Off,
+}
+
+/// `[check] before_finish`, or on when the key is missing. A value that is not a boolean is an
+/// error.
+pub fn check_before_finish_read(root: &Path) -> Result<CheckBeforeFinish> {
+    let document = document_read(root)?;
+    let Some(item) = document.get("check").and_then(|c| c.get("before_finish")) else {
+        return Ok(CheckBeforeFinish::On);
+    };
+    let on = item.as_bool().with_context(|| {
+        format!(
+            "`check.before_finish` in {} is not true or false",
+            file_find(root).display()
+        )
+    })?;
+    Ok(if on {
+        CheckBeforeFinish::On
+    } else {
+        CheckBeforeFinish::Off
+    })
+}
+
 /// How many times the base branch may move while one change request is merged, when the person
 /// gives no number.
 const MAX_BASE_MOVES_DEFAULT: u32 = 3;

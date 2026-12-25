@@ -9,8 +9,8 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Local};
 
 use super::{
-    Decision, Events, Found, Harness, Hook, KeptModel, Kinds, Link, Message, Reply, ShellCommand,
-    Start, Task, TimedOut, Tokens, Unclaimed, Usage, UsageLimit,
+    Decision, Ending, Events, Finish, Found, Harness, Hook, KeptModel, Kinds, Link, Message,
+    Prompt, Reply, ShellCommand, Start, Task, TimedOut, Tokens, Unclaimed, Usage, UsageLimit,
 };
 use crate::offers::{Offer, Offers, Status};
 use crate::os::Os;
@@ -327,6 +327,22 @@ impl Harness for Supervised {
 
     fn hook_decision_write(&self, decision: &Decision) -> String {
         self.inner.hook_decision_write(decision)
+    }
+
+    fn hook_prompt_read(&self, input: &str) -> Option<Prompt> {
+        self.inner.hook_prompt_read(input)
+    }
+
+    fn hook_finish_read(&self, input: &str) -> Option<Finish> {
+        self.inner.hook_finish_read(input)
+    }
+
+    fn hook_ending_write(&self, ending: &Ending) -> String {
+        self.inner.hook_ending_write(ending)
+    }
+
+    fn transcript_interrupted(&self, transcript: &str) -> bool {
+        self.inner.transcript_interrupted(transcript)
     }
 
     /// Makes the offer `<unit>-<state>-<n>`, says so, and waits until it ends. Its transcript is

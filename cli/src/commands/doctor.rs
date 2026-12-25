@@ -67,6 +67,7 @@ pub fn run(_args: Args) -> Result<()> {
         pages(&root, layer),
         tools(&root),
         settings_complete(&root, layer),
+        hooks(&root),
     ];
     let forge = forge::get();
     // An answer that is not true or false fails the instructions check.
@@ -92,7 +93,6 @@ pub fn run(_args: Args) -> Result<()> {
                 protection(&root, forge.as_ref(), &chosen, layer),
                 workflow(&root, &chosen),
                 owners(&root),
-                hooks(&root),
                 runner(&root, &vcs::get().root_find(&here)?),
                 notify(),
                 unit_env(&root),
@@ -567,21 +567,26 @@ fn owners(root: &Path) -> Check {
     }
 }
 
-/// The settings of each harness must hold exactly this version's hooks for a session that
-/// supervises `ns`, or none when `[supervise] hooks` turns them off.
+/// The settings of each harness must hold exactly the hooks of this version that the repository
+/// wants: those that hold a session to the checks, and with the factory those for a session that
+/// supervises `ns`, each unless a setting turns them off.
 fn hooks(root: &Path) -> Check {
     const FIX: &str = "run `ns repository sync`, then commit the settings it changes";
     // The harness check already fails on harnesses it cannot read.
     let Ok(kinds) = manifest::harness_read(root) else {
         return pass("hooks", "not checked: the harnesses cannot be read");
     };
+    // Nor does the layer check pass on a layer it cannot read.
+    if layer::read(root).is_err() {
+        return pass("hooks", "not checked: the layer cannot be read");
+    }
     let wanted = match supervise::hooks_wanted(root) {
         Ok(wanted) => wanted,
         Err(e) => return fail("hooks", format!("{e:#}")),
     };
     let mut stale = Vec::new();
     for kind in &kinds {
-        match harness::of(*kind).hooks_current(root, wanted, supervise::OWNED) {
+        match harness::of(*kind).hooks_current(root, &wanted, supervise::OWNED) {
             Ok(true) => {}
             Ok(false) => stale.push(kind.name()),
             Err(e) => return fail("hooks", format!("{e:#}")),
@@ -600,15 +605,16 @@ fn hooks(root: &Path) -> Check {
         (false, true) => fail(
             "hooks",
             format!(
-                "the settings of {} still hold the hooks `[supervise] hooks` turns off; {FIX}",
+                "the settings of {} still hold hooks of ns that the repository does not have or turned off; {FIX}",
                 names(&stale)
             ),
         ),
         (false, false) => fail(
             "hooks",
             format!(
-                "the hooks of {} that hold a session supervising ns to ns-supervise are missing or differ from this version's; {FIX}",
-                names(&stale)
+                "the hooks of {} that {} are missing or differ from this version's; {FIX}",
+                names(&stale),
+                supervise::hooks_describe(&wanted)
             ),
         ),
     }
