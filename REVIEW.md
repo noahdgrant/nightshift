@@ -7,9 +7,9 @@ What a review of a change here must know. Read by `ns-review` and by Claude Code
 `ns` takes units to merged changes on a person's own machine, often overnight with nobody watching. A change fails here when it lets one of these happen:
 
 - A change merges that was not reviewed, was not proven, or was to wait for a person.
-- A unit loosens what judges it: its checks, its review, or the list of files a person must merge.
+- A unit loosens what judges it: its checks, its review, or `CODEOWNERS`, which lists the files a person must merge.
 - A unit's work is lost. `clean_up` deletes its workspace and branch, so they must hold nothing the merged change lacks.
-- Text from the forge or from a change reaches a shell, or text from someone outside the team reaches a session as instructions. Sessions run commands on that person's machine with nobody there to ask.
+- Text from the forge or from a change reaches a shell, or text from someone outside the team reaches a session as instructions. Sessions run commands on the machine of the person who runs `ns`, with nobody there to ask.
 - `ns` overwrites a file that belongs to the repository it is run in.
 - One unit that fails stops the night, or keeps a lock the other units wait for.
 

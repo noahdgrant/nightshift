@@ -27,8 +27,6 @@ max_rounds = 5
 queue = true
 # Times the base branch may move while one change request is merged before the unit is stuck: a whole number of at least 1.
 max_base_moves = 3
-# Globs of the files whose change a person must merge: a list of globs; [] lets every change merge. Include the scripts `.nightshift/check` calls, or a unit can loosen its own checks and merge.
-human_review = [".betterleaksignore", ".githooks/**", ".github/**", ".nightshift/**", "AGENTS.md", "CLAUDE.md", "REVIEW.md", "cli/osv-scanner.toml", "cli/prompts/**", "docs/CODING_STANDARDS.md", "release-please-config.json", ".release-please-manifest.json", "rust-toolchain.toml", "scripts/**", "skills/**"]
 # Whether a unit that a rebase conflict in ship sent back to build merges next, while the others wait for it in ship: true or false; false lets units merge in the order they are ready. Needs `queue = true`.
 reserve_after_conflict = true
 

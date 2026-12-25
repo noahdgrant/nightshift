@@ -459,7 +459,7 @@ fn unit_detail(
     } else {
         ReviewHold::NotHeld
     };
-    if let Some(needs) = needs_find(vcs, root, &dir, &id, stuck, held)? {
+    if let Some(needs) = needs_find(vcs, &dir, &id, stuck, held)? {
         described["needs"] = needs;
     }
     described["artifacts"] = artifacts_list(&dir, &id);
@@ -470,12 +470,11 @@ fn unit_detail(
 }
 
 /// What a person must do, when `ns` knows: for a change request that waits for a person, the files
-/// and regions that make them merge it; for a unit stuck as inconclusive, the requirements still
+/// that make them merge it; for a unit stuck as inconclusive, the requirements still
 /// unproven. A unit that waits for another reason (hardware, credentials, a decision) has none, for
 /// `ns` does not know what the person must do then.
 fn needs_find(
     vcs: &dyn Vcs,
-    root: &std::path::Path,
     dir: &std::path::Path,
     id: &str,
     stuck: Option<crate::runlog::Move>,
@@ -488,7 +487,7 @@ fn needs_find(
             .map(|unproven| json!({ "unproven": unproven })));
     }
     if held == ReviewHold::Held {
-        let holds = ship::holds_list(vcs, root, dir)?;
+        let holds = ship::holds_list(vcs, dir)?;
         if !holds.is_empty() {
             return Ok(Some(json!({ "review": holds })));
         }

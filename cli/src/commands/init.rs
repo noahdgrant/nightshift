@@ -2,7 +2,8 @@ use anyhow::{Context, Result};
 use clap::Args as ClapArgs;
 use serde_json::json;
 
-use crate::checks::COMMAND_FILE;
+use crate::checks::{self, COMMAND_FILE};
+use crate::forge::codeowners;
 use crate::harness::Link;
 use crate::layer::{self, Layer, Recorded};
 use crate::{
@@ -137,13 +138,17 @@ fn labels_failed(recorded: Recorded) -> &'static str {
 /// the coding standards, `REVIEW.md` and the pages of `docs/agents/`. It never asks the forge for
 /// anything, so it needs none.
 ///
-/// The factory adds its page and workflows, the hooks that hold a session that supervises `ns` to
+/// The factory adds its page and workflows, a first `.github/CODEOWNERS`, which says what a person
+/// must merge, when the repository has none, the hooks that hold a session that supervises `ns` to
 /// the rules of `ns-supervise` (unless `[supervise] hooks` turns that off), and the labels the
 /// forge lacks.
 pub fn run(args: Args) -> Result<()> {
     let root = vcs::get().workspace_find(&std::env::current_dir()?)?;
     let recorded = layer::read(&root)?;
     let layer = layer_choose(recorded, args.factory)?;
+    if layer == Layer::Factory {
+        manifest::human_review_refuse(&root)?;
+    }
     check_write(&root, args.check, &mut check_ask)?;
     let remote = if vcs::get().remote_exists(&root)? {
         conventions::Remote::Present
@@ -159,6 +164,10 @@ pub fn run(args: Args) -> Result<()> {
             labels::ensure(forge::get().as_ref(), &root).with_context(|| labels_failed(recorded))?
         }
     };
+    if layer == Layer::Factory {
+        let tracked = vcs::get().workspace_files_list(&root)?;
+        codeowners_write(&root, &tracked, &|| forge::get().login_get(&root))?;
+    }
     let mut pin = manifest::pin_read(&root)?;
     pin.version = Some(env!("CARGO_PKG_VERSION").to_string());
     manifest::pin_write(&root, &pin)?;
@@ -318,6 +327,137 @@ fn check_write(
         .with_context(|| format!("cannot write {}", path.display()))
 }
 
+/// Writes a first `CODEOWNERS`, owned by the login `login` finds, unless the repository has the file
+/// in one of its places, and says on stderr what it did. One it has is its own: what it leaves
+/// without an owner that the first version holds is named instead, also of `tracked`, the files of the repository. So is each script of the checks
+/// command that was not found, for a person must give it an owner.
+fn codeowners_write(
+    root: &std::path::Path,
+    tracked: &[String],
+    login: &dyn Fn() -> Result<String>,
+) -> Result<()> {
+    let command = checks::command_find(root)?.unwrap_or_default();
+    let CheckScripts { found, not_found } = check_scripts_find(root, &command);
+    let there = codeowners::PLACES
+        .into_iter()
+        .find(|place| root.join(place).symlink_metadata().is_ok());
+    let place = match there {
+        Some(place) => {
+            let text =
+                std::fs::read(root.join(place)).with_context(|| format!("cannot read {place}"))?;
+            let text = String::from_utf8_lossy(&text);
+            let free = codeowners::first_unowned(place, &text, &found, tracked);
+            if !free.is_empty() {
+                eprintln!(
+                    "ns: {place} does not give an owner to all of {}, so `ns` may merge a change there with no person; give each an owner",
+                    free.join(", ")
+                );
+            }
+            place
+        }
+        None => {
+            let place = codeowners::PLACES[0];
+            let owner = login().with_context(|| {
+                format!(
+                    "the first {place} needs an owner; run `ns init --factory` again, or write the file yourself"
+                )
+            })?;
+            files_write(root, &[(place, &codeowners::first_version(&owner, &found))])?;
+            let scripts = if found.is_empty() {
+                format!("no script of {COMMAND_FILE}, for it found none")
+            } else {
+                format!(
+                    "what {COMMAND_FILE} runs: {}. Add the scripts these call",
+                    found.join(", ")
+                )
+            };
+            eprintln!("ns: wrote {place}, which says what a person must merge. It holds {scripts}");
+            place
+        }
+    };
+    if !not_found.is_empty() {
+        eprintln!(
+            "ns: {COMMAND_FILE} names {}, which ns did not find; give each script it runs an owner in {place}, or a unit can loosen its own checks",
+            not_found.join(", ")
+        );
+    }
+    Ok(())
+}
+
+/// The scripts a checks command names.
+#[derive(Debug, PartialEq, Eq)]
+struct CheckScripts {
+    /// Those that are files of the repository, by their paths from its top.
+    found: Vec<String>,
+    /// The words that look like a script and are no file of the repository, as they are written.
+    not_found: Vec<String>,
+}
+
+/// Whether `word` of a command, which names no file, looks like the path of a script.
+fn looks_like_script(word: &str) -> bool {
+    const ENDS: [&str; 9] = [
+        ".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".ts", ".rb", ".pl",
+    ];
+    ENDS.iter().any(|end| word.ends_with(end))
+        || (word.contains('/')
+            && !word.starts_with(['-', '@'])
+            && !word.starts_with("/dev/")
+            && !word.contains("://")
+            // `go test ./...` names packages.
+            && !word.ends_with("..."))
+}
+
+/// The files that `command`, the repository's checks command, runs: each file it names, from the top
+/// or from a directory it changes to, and the file a task runner it calls reads its tasks from.
+fn check_scripts_find(root: &std::path::Path, command: &str) -> CheckScripts {
+    const TASKS: [(&str, &str); 6] = [
+        ("make", "Makefile"),
+        ("npm", "package.json"),
+        ("pnpm", "package.json"),
+        ("yarn", "package.json"),
+        ("bun", "package.json"),
+        ("just", "justfile"),
+    ];
+    let words: Vec<&str> = command
+        .split(|c: char| c.is_whitespace() || ";&|()<>=\"'`".contains(c))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let mut dirs = vec![""];
+    dirs.extend(words.windows(2).filter(|w| w[0] == "cd").map(|w| w[1]));
+    let tasks = TASKS
+        .iter()
+        .filter(|(runner, _)| words.contains(runner))
+        .map(|(_, file)| *file);
+    let mut found = Vec::new();
+    let mut not_found: Vec<String> = Vec::new();
+    for word in words.iter().copied().chain(tasks) {
+        let mut exists = false;
+        for dir in &dirs {
+            let path = std::path::Path::new(dir).join(word);
+            // Drops each `.`; a path that leaves the repository, or is not in it, is not a file of it.
+            let names: Option<Vec<&str>> = path
+                .components()
+                .filter(|part| *part != std::path::Component::CurDir)
+                .map(|part| match part {
+                    std::path::Component::Normal(name) => name.to_str(),
+                    _ => None,
+                })
+                .collect();
+            let Some(names) = names else { continue };
+            let file = names.join("/");
+            exists |= root.join(&file).exists();
+            if root.join(&file).is_file() && !found.contains(&file) {
+                found.push(file);
+            }
+        }
+        let missing = looks_like_script(word) || TASKS.iter().any(|(_, file)| *file == word);
+        if !exists && missing && !not_found.iter().any(|w| w == word) {
+            not_found.push(word.to_string());
+        }
+    }
+    CheckScripts { found, not_found }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,6 +583,65 @@ mod tests {
         let read = |n: &str| std::fs::read_to_string(d.path().join("docs/agents").join(n)).unwrap();
         assert_eq!(read("stack.md"), "mine\n");
         assert!(read("how-to-run.md").contains("`.nightshift/check`"));
+    }
+
+    #[test]
+    fn the_first_codeowners_holds_the_scripts_the_checks_command_runs() {
+        let d = dir();
+        for file in ["scripts/ci.sh", "cli/lint.sh", "package.json", "other.sh"] {
+            let path = d.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        assert_eq!(
+            check_scripts_find(
+                d.path(),
+                "./scripts/ci.sh --fast && (cd cli; bash lint.sh) && npm test && ls scripts/ ./... 2>/dev/null"
+            ),
+            CheckScripts {
+                found: ["scripts/ci.sh", "cli/lint.sh", "package.json"]
+                    .map(String::from)
+                    .to_vec(),
+                not_found: Vec::new(),
+            }
+        );
+        // The script is there, and the command says where in a way that is not read.
+        assert_eq!(
+            check_scripts_find(
+                d.path(),
+                "bash \"$(git rev-parse --show-toplevel)/scripts/ci.sh\" && gone.sh && ../x && make a"
+            ),
+            CheckScripts {
+                found: Vec::new(),
+                not_found: ["/scripts/ci.sh", "gone.sh", "../x", "Makefile"]
+                    .map(String::from)
+                    .to_vec(),
+            }
+        );
+        let none = check_scripts_find(d.path(), CARGO);
+        assert!(none.found.is_empty() && none.not_found.is_empty());
+
+        check_write(d.path(), Some("scripts/ci.sh".into()), &mut |_| Ok(None)).unwrap();
+        codeowners_write(d.path(), &[], &|| Ok("me".into())).unwrap();
+        let text = std::fs::read_to_string(d.path().join(".github/CODEOWNERS")).unwrap();
+        assert!(text.contains("\n/scripts/ci.sh @me\n"), "{text}");
+        assert!(text.contains("\n/.nightshift/ @me\n"), "{text}");
+    }
+
+    #[test]
+    fn a_codeowners_in_any_of_its_places_is_left_alone_and_no_owner_is_asked_for() {
+        for place in codeowners::PLACES {
+            let d = dir();
+            let path = d.path().join(place);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "* @team\n").unwrap();
+            codeowners_write(d.path(), &[], &|| panic!("asked")).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "* @team\n");
+            let there = codeowners::PLACES
+                .iter()
+                .filter(|p| d.path().join(p).exists());
+            assert_eq!(there.count(), 1);
+        }
     }
 
     #[test]

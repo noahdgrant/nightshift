@@ -98,7 +98,6 @@ pub const SETTINGS: &[Setting] = &[
     set("merge", "queue", "true", "Whether ship serializes merges, one unit at a time under a lock; a conflicting change request is rebased either way: true or false."),
     set("merge", "reserve_after_conflict", "true", "Whether a unit that a rebase conflict in ship sent back to build merges next, while the others wait for it in ship: true or false; false lets units merge in the order they are ready. Needs `queue = true`."),
     set("merge", "max_base_moves", "3", "Times the base branch may move while one change request is merged before the unit is stuck: a whole number of at least 1."),
-    set("merge", "human_review", "[\"**\"]", "Globs of the files whose change a person must merge: a list of globs; [] lets every change merge. Include the scripts `.nightshift/check` calls, or a unit can loosen its own checks and merge."),
     set("ship", "ci_timeout_seconds", "1800", "Seconds ship waits for the change request's checks: a whole number above 0. `--ci-timeout-seconds` wins over it."),
     set("ship", "recheck_locally", "true", "Whether ship runs the checks itself on a branch it rebased before it pushes: true or false; false leaves it to the change request's checks. false can spend CI time on a change that fails; true holds the merge lock for two runs."),
     unset("conventions", "conventional_titles", "true", "nobody has answered, and `ns init` asks", "Whether the title of each commit and change request is a Conventional Commit: true or false. `AGENTS.md` says what each convention asks, and the factory needs all of them."),
@@ -134,7 +133,8 @@ pub struct Retired {
 }
 
 /// Every setting `ns` no longer reads, with the comment it was written with. A setting taken out
-/// of `SETTINGS` moves here, so a sync removes its comment with it.
+/// of `SETTINGS` moves here, so a sync removes its comment with it. One whose value a person must
+/// move elsewhere is refused instead, as `manifest::human_review_refuse` does.
 pub const RETIRED: &[Retired] = &[];
 
 /// The tables the framework reads. Every other one is the factory's.
@@ -485,8 +485,12 @@ pub fn defaults_changed(
 }
 
 /// Completes the repository's settings file with the settings of `layer`, and writes it when that
-/// changed anything.
+/// changed anything. The factory's settings are not completed while a key that must be moved by hand
+/// is among them, for completing them would remove it.
 pub fn file_complete(root: &Path, layer: Layer) -> Result<Completed> {
+    if layer == Layer::Factory {
+        crate::manifest::human_review_refuse(root)?;
+    }
     let mut document = crate::manifest::document_read(root)?;
     let before = document.to_string();
     let done = complete(&mut document, layer);
@@ -528,7 +532,6 @@ mod tests {
             text.contains("\n[merge]\n# Whether ship serializes merges, one unit at a time under a lock; a conflicting change request is rebased either way: true or false.\nqueue = true\n"),
             "{text}"
         );
-        assert!(text.contains("\nhuman_review = [\"**\"]\n"), "{text}");
         assert!(
             text.ends_with("[runner]\n# Time of day the runner starts working through the units: like \"22:00\".\nstart = \"22:00\"\n# Time of day `ns runner start` stops starting units: like \"06:00\".\nuntil = \"06:00\"\n"),
             "{text}"
@@ -830,10 +833,6 @@ mod tests {
         assert_eq!(
             manifest::max_base_moves_read(e).unwrap(),
             manifest::max_base_moves_read(f).unwrap()
-        );
-        assert_eq!(
-            manifest::human_review_read(e).unwrap(),
-            manifest::human_review_read(f).unwrap()
         );
         assert_eq!(
             manifest::ci_timeout_read(e).unwrap(),

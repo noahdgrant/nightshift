@@ -2,17 +2,18 @@
 
 mod git;
 
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-/// A run of lines a change touched: the 1-based lines it removed from the old version and the
-/// lines it put in the new one, each empty when the change only added or only removed.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Hunk {
-    pub old: Range<usize>,
-    pub new: Range<usize>,
+/// What a commit has at a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileKind {
+    Missing,
+    /// A file whose text is its own.
+    Plain,
+    /// A directory, a link or another repository.
+    Other,
 }
 
 pub trait Vcs {
@@ -78,9 +79,8 @@ pub trait Vcs {
     /// repository. A file that moved is listed under both names.
     fn workspace_files_changed(&self, path: &Path, base: &str) -> Result<Vec<String>>;
 
-    /// The hunks of `file` that the workspace's branch changed since `base`, in order, with no
-    /// context lines around them. A file that is binary has none.
-    fn workspace_hunks(&self, path: &Path, base: &str, file: &str) -> Result<Vec<Hunk>>;
+    /// What commit `rev` has at `file`, relative to the top of the repository.
+    fn workspace_file_kind(&self, path: &Path, rev: &str, file: &str) -> Result<FileKind>;
 
     /// The text of `file` at commit `rev`, or `None` when the commit has no such file.
     fn workspace_file_read(&self, path: &Path, rev: &str, file: &str) -> Result<Option<String>>;

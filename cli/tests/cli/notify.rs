@@ -1,6 +1,6 @@
 use crate::auto::auto_env;
 use crate::common::Repo;
-use crate::run::{lines, manifest_set, tools, Fakes};
+use crate::run::{codeowners_set, lines, manifest_set, tools, Fakes};
 
 use assert_cmd::Command;
 
@@ -205,7 +205,7 @@ fn a_change_request_ready_to_merge_tells_waiting_for_human_with_its_url() {
 #[test]
 fn a_merged_unit_tells_merged_once_and_not_waiting() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\".github/**\"]\n");
+    codeowners_set(&repo, "/.github/ @owner\n");
     let (config, calls_file) = machine(&repo, None);
     run_with_config(
         &repo,

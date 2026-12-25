@@ -189,7 +189,7 @@ Printed, and nothing else runs, when other units have taken an area of a unit th
 
 ### `ns unit run: not_merged`
 
-Printed when `ship` does not merge the change request, so a person does: the change falls under `[merge] human_review`, or the base branch kept moving. Also written to the run log, except when the base branch kept moving.
+Printed when `ship` does not merge the change request, so a person does: the change touches a path that has an owner in `CODEOWNERS`, or the base branch kept moving. Also written to the run log, except when the base branch kept moving.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -371,7 +371,7 @@ The last line: what became of grading the unit.
 
 ### `ns unit wait: unit`
 
-A unit moved: `stuck`, `waiting_for_human`, `merged`, `stopped`, `not_merged` or `waits_for_unit`. Its fields are the facts a `[notify]` command gets. `stopped` is a run that ended without moving the unit, for a usage limit, `ns unit stop` or the runner's stop; the unit sits in its state with no run, and `ns unit run` resumes it there. `not_merged` is `ship` leaving the change request to a person because the change falls under `[merge] human_review`, with the reason `ship` gave; it comes just before `waiting_for_human` for the same unit, which a supervisor that listens for both reads second. A merge that the base branch kept moving from leaves the unit `stuck` with `base_moved` and has no `not_merged` move. `waits_for_unit` is a unit that waits in `ship` for another that merges next; it goes on by itself, and no `[notify]` command is run for it.
+A unit moved: `stuck`, `waiting_for_human`, `merged`, `stopped`, `not_merged` or `waits_for_unit`. Its fields are the facts a `[notify]` command gets. `stopped` is a run that ended without moving the unit, for a usage limit, `ns unit stop` or the runner's stop; the unit sits in its state with no run, and `ns unit run` resumes it there. `not_merged` is `ship` leaving the change request to a person because the change touches a path that has an owner in `CODEOWNERS`, with the reason `ship` gave; it comes just before `waiting_for_human` for the same unit, which a supervisor that listens for both reads second. A merge that the base branch kept moving from leaves the unit `stuck` with `base_moved` and has no `not_merged` move. `waits_for_unit` is a unit that waits in `ship` for another that merges next; it goes on by itself, and no `[notify]` command is run for it.
 
 | Field | Type | Meaning |
 |---|---|---|

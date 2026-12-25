@@ -189,6 +189,7 @@ pub fn run(mut args: Args) -> Result<()> {
     manifest::retrospective_share_read(&root)?;
     manifest::model_read(&root, Place::Build, None)?;
     manifest::retrospective_read(&root)?;
+    manifest::human_review_refuse(&root)?;
     let queue = manifest::merge_queue_read(&root)?;
     let reserve_after_conflict = manifest::reserve_after_conflict_read(&root)?;
     let max_base_moves = manifest::max_base_moves_read(&root)?;

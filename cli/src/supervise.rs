@@ -303,7 +303,7 @@ mod tests {
 
     use crate::approvals::Covers;
     use crate::forge::*;
-    use crate::vcs::{CommitChange, Hunk, OnConflict, Rebase, Unfinished};
+    use crate::vcs::{CommitChange, FileKind, OnConflict, Rebase, Unfinished};
     use chrono::TimeZone;
     use std::path::PathBuf;
     use std::process::Command;
@@ -437,7 +437,7 @@ mod tests {
         ) -> Result<crate::vcs::Rework> {
             unreachable!()
         }
-        fn workspace_hunks(&self, _: &Path, _: &str, _: &str) -> Result<Vec<Hunk>> {
+        fn workspace_file_kind(&self, _: &Path, _: &str, _: &str) -> Result<FileKind> {
             unreachable!()
         }
         fn workspace_file_read(&self, _: &Path, _: &str, _: &str) -> Result<Option<String>> {

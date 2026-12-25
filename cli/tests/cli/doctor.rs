@@ -62,6 +62,7 @@ impl Setup {
         setup.standards();
         setup.instructions("the rules\n");
         setup.repo.hooks_commit();
+        crate::run::codeowners_set(&setup.repo, "* @octo\n");
         setup.gh_login("octo");
         setup.claude("echo 2.0.0");
         setup
@@ -282,6 +283,7 @@ fn a_complete_setup_passes_every_check() {
             "labels",
             "protection",
             "workflow",
+            "codeowners",
             "hooks",
             "runner",
             "notify",
@@ -959,7 +961,7 @@ fn a_review_page_at_the_old_path_fails_and_names_the_new_one() {
     std::fs::create_dir_all(old.parent().unwrap()).unwrap();
     std::fs::write(&old, "# Review\n").unwrap();
     only_fails(&setup, "review", "move what it says to REVIEW.md");
-    only_fails(&setup, "review", "`[merge] human_review`");
+    only_fails(&setup, "review", "give REVIEW.md an owner in `CODEOWNERS`");
     std::fs::write(setup.repo.path.join("REVIEW.md"), "# Review\n").unwrap();
     only_fails(&setup, "review", "delete docs/agents/review.md");
     std::fs::remove_file(&old).unwrap();
@@ -974,6 +976,14 @@ fn a_tracked_review_page_named_in_another_case_fails_and_says_to_rename_it() {
     std::fs::write(setup.repo.path.join("review.md"), "# Review\n").unwrap();
     crate::common::git(&setup.repo.path, &["add", "review.md"]);
     only_fails(&setup, "review", "rename it to REVIEW.md");
+    // With both there is nothing to rename it to.
+    std::fs::write(setup.repo.path.join("REVIEW.md"), "# Review\n").unwrap();
+    crate::common::git(&setup.repo.path, &["add", "REVIEW.md"]);
+    only_fails(
+        &setup,
+        "review",
+        "move what it says to REVIEW.md, delete review.md, then commit",
+    );
 }
 
 #[test]
@@ -1211,4 +1221,22 @@ fn a_failing_tool_that_leaves_a_process_running_is_still_reported() {
         "`tool --version` fails: it exits with failure and prints nothing; \
          harness sessions get the PATH ns runs with, so put each tool on it or fix it"
     );
+}
+
+#[test]
+fn a_missing_or_unreadable_codeowners_fails_and_says_that_every_change_waits() {
+    let setup = Setup::new();
+    crate::run::codeowners_set(&setup.repo, "* octo\n");
+    only_fails(
+        &setup,
+        "codeowners",
+        "line 1 of .github/CODEOWNERS cannot be read",
+    );
+    crate::common::git(
+        &setup.repo.path,
+        &["rm", "-q", "--cached", ".github/CODEOWNERS"],
+    );
+    crate::common::git(&setup.repo.path, &["commit", "-q", "-m", "drop the owners"]);
+    // The file is still there, but nothing reads one that is not committed.
+    only_fails(&setup, "codeowners", "run `ns init --factory`");
 }
