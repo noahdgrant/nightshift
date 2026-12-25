@@ -6,13 +6,14 @@ use serde_json::json;
 
 use crate::checks::{self, COMMAND_FILE};
 use crate::conventions::Ask;
+use crate::deploy_page::Page;
 use crate::enforcement::Hosting;
 use crate::forge::codeowners;
 use crate::harness::Link;
 use crate::layer::{self, Layer, Recorded};
 use crate::{
-    conventions, enforcement, forge, harness, instructions, labels, manifest, settings, status,
-    supervise, sync, vcs,
+    conventions, deploy_page, enforcement, forge, harness, instructions, labels, manifest,
+    settings, status, supervise, sync, vcs,
 };
 
 /// The pages of the framework: path from the repository root, and text. Each is a first version for
@@ -66,9 +67,13 @@ pub struct Args {
     factory: bool,
     #[command(flatten)]
     conventions: conventions::Flags,
+    /// Whether the project deploys or publishes anything. `yes` writes `docs/agents/deploy.md`, a
+    /// page to fill in, and links it from `AGENTS.md`; a page that is there is left alone.
+    #[arg(long, value_name = "ANSWER")]
+    deploys: Option<conventions::Choice>,
     /// Whether the forge requires the checks of those conventions before a change merges into the
     /// default branch. `yes` adds them to the branch's rule, or makes one; without it a terminal is
-    /// asked.
+    /// asked. `yes` changes nothing when the forge takes the repository for another than `origin`.
     #[arg(long, value_name = "ANSWER")]
     require_checks: Option<conventions::Choice>,
 }
@@ -117,6 +122,26 @@ fn instructions_link(root: &std::path::Path, kinds: &[harness::Kind]) -> Result<
     Ok(linked)
 }
 
+/// Writes the page about deploys and links it, as `page` says. The page goes first, so the same
+/// command run again finishes one that failed in between.
+fn deploy_page_write(root: &std::path::Path, page: Page) -> Result<()> {
+    match page {
+        Page::Written => {
+            files_write(root, &[(deploy_page::PATH, deploy_page::TEMPLATE)])?;
+            deploy_page::link(root)
+        }
+        Page::Linked => deploy_page::link(root),
+        Page::There | Page::Declined => Ok(()),
+        Page::NotAsked => {
+            eprintln!(
+                "ns: {} was not written; if the project deploys or publishes anything, run `ns init --deploys yes`",
+                deploy_page::PATH
+            );
+            Ok(())
+        }
+    }
+}
+
 /// What a failure to create the labels means for the repository `recorded` describes.
 fn labels_failed(recorded: Recorded) -> &'static str {
     match recorded {
@@ -133,7 +158,8 @@ fn labels_failed(recorded: Recorded) -> &'static str {
 /// the skills and the hook that keeps them current, `.nightshift/check` (given by `--check`, or
 /// else proposed from what the repository holds and confirmed by the user), `AGENTS.md` and
 /// `CLAUDE.md` when the repository has neither, the conventions it asks for (see `conventions`),
-/// the coding standards, `REVIEW.md` and the pages of `docs/agents/`. With a remote on the forge it writes the
+/// the coding standards, `REVIEW.md` and the pages of `docs/agents/`, the one about deploys only for
+/// a project that does (see `deploy_page`). With a remote on the forge it writes the
 /// workflows that check the conventions chosen, and offers to have the forge require them (see
 /// `enforcement`): the only thing it asks the forge for, so the framework needs none.
 ///
@@ -155,6 +181,7 @@ pub fn run(args: Args) -> Result<()> {
         Hosting::Elsewhere | Hosting::Served => conventions::Remote::Present,
     };
     let answers = conventions::settle(&root, layer, remote, &args.conventions, &mut line_ask)?;
+    let deploy_page = deploy_page::settle(&root, answers.first, args.deploys, &mut line_ask)?;
     // Before the layer is saved: a forge that refuses leaves the repository with the layer it had,
     // so plain `ns init` still works.
     let ensured = match layer {
@@ -175,6 +202,7 @@ pub fn run(args: Args) -> Result<()> {
     let synced = sync::run(&root, &pin.harness)?;
     let instruction_files = instructions::files_write(&root)?;
     answers.write(&root, !instruction_files.is_empty())?;
+    deploy_page_write(&root, deploy_page)?;
     let instructions_linked = instructions_link(&root, &pin.harness)?;
     files_write(&root, &FRAMEWORK_PAGES)?;
     let synced_hooks = sync::hook_install(&root, &pin.harness)?;
@@ -208,6 +236,7 @@ pub fn run(args: Args) -> Result<()> {
     let mut line_ask = line_ask;
     let ask: Option<Ask> = std::io::stdin().is_terminal().then_some(&mut line_ask);
     let offer = enforcement::offer(
+        vcs::get().as_ref(),
         forge::get().as_ref(),
         &root,
         hosting,
@@ -246,6 +275,7 @@ pub fn run(args: Args) -> Result<()> {
             "instruction_files": instruction_files,
             "instructions_linked": instructions_linked,
             "conventions": conventions,
+            "deploy_page": deploy_page.name(),
             "checks_required": offer.name(),
             "labels_created": ensured.created,
             "labels_described": ensured.described.len(),

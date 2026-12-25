@@ -30,6 +30,9 @@ pub trait Vcs {
     /// The address of each remote of the repository `path` is in. With none it has no forge either.
     fn remote_addresses_list(&self, path: &Path) -> Result<Vec<String>>;
 
+    /// The address of the remote the repository `path` is in was cloned from and pushes to, if any.
+    fn origin_address_get(&self, path: &Path) -> Result<Option<String>>;
+
     /// Adds a workspace at `path` on `branch` for the repository at `root`. A branch that
     /// exists is checked out; otherwise it is created from `base`, or from the current
     /// commit when `base` is `None`.

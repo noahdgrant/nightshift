@@ -16,6 +16,7 @@ REVIEW.md @noahdgrant
 CODEOWNERS @noahdgrant
 /docs/CODING_STANDARDS.md @noahdgrant
 /docs/agents/how-to-run.md @noahdgrant
+/docs/agents/deploy.md @noahdgrant
 /rust-toolchain.toml @noahdgrant
 
 # The findings of the scanners that are accepted.

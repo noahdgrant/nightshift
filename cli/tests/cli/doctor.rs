@@ -284,6 +284,7 @@ fn a_complete_setup_passes_every_check() {
             "instructions",
             "standards",
             "review",
+            "deploy",
             "tools",
             "settings",
             "containment",
@@ -347,6 +348,7 @@ fn a_repository_with_only_the_framework_is_checked_for_nothing_of_the_factory() 
             "instructions",
             "standards",
             "review",
+            "deploy",
             "tools",
             "settings"
         ]
@@ -995,6 +997,23 @@ fn a_review_page_at_the_old_path_fails_and_names_the_new_one() {
     let (ok, report) = setup.doctor();
     assert!(ok, "{report}");
     assert_eq!(check(&report, "review")["detail"], "REVIEW.md");
+}
+
+#[test]
+fn a_deploy_page_fails_only_while_it_has_text_to_fill_in() {
+    let setup = Setup::new();
+    let (_, report) = setup.doctor();
+    let none = check(&report, "deploy")["detail"].as_str().unwrap();
+    assert!(none.contains("`ns init --deploys yes`"), "{none}");
+    let page = setup.repo.path.join("docs/agents/deploy.md");
+    std::fs::create_dir_all(page.parent().unwrap()).unwrap();
+    std::fs::write(&page, "# Deploy\n\n[Fill in: a]\n\nb [Fill in: c]\n").unwrap();
+    only_fails(&setup, "deploy", "on line 3, 5;");
+    // A command that nobody has run is no fault.
+    std::fs::write(&page, "# Deploy\n\n`make ship` (not proven)\n").unwrap();
+    let (ok, report) = setup.doctor();
+    assert!(ok, "{report}");
+    assert_eq!(check(&report, "deploy")["detail"], "docs/agents/deploy.md");
 }
 
 #[test]

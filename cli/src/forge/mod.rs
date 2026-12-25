@@ -17,6 +17,14 @@ pub trait Forge {
     /// Whether this forge serves the remote at `address`, known without calling the forge.
     fn remote_served(&self, address: &str) -> bool;
 
+    /// The name of the repository on the forge that `repo` stands for, with its host and owner. With
+    /// several remotes, as in a fork, it may not be the one a person has in mind.
+    fn repository_name_get(&self, repo: &Path) -> Result<String>;
+
+    /// Why the repository that a call for `repo` would change is not surely the one at `origin`,
+    /// the address of the remote it was cloned from, and how to go on. `None` when it is.
+    fn origin_problem(&self, repo: &Path, origin: Option<&str>) -> Option<String>;
+
     /// The default branch of the repository at `repo`.
     fn default_branch_get(&self, repo: &Path) -> Result<String>;
 
@@ -553,6 +561,12 @@ mod tests {
         fn merge_queue_exists(&self, _: &Path, _: &str) -> Result<bool> {
             unreachable!()
         }
+        fn repository_name_get(&self, _: &Path) -> Result<String> {
+            unreachable!()
+        }
+        fn origin_problem(&self, _: &Path, _: Option<&str>) -> Option<String> {
+            unreachable!()
+        }
         fn default_branch_get(&self, _: &Path) -> Result<String> {
             unreachable!()
         }
@@ -683,6 +697,12 @@ mod tests {
             unreachable!()
         }
         fn merge_queue_exists(&self, _: &Path, _: &str) -> Result<bool> {
+            unreachable!()
+        }
+        fn repository_name_get(&self, _: &Path) -> Result<String> {
+            unreachable!()
+        }
+        fn origin_problem(&self, _: &Path, _: Option<&str>) -> Option<String> {
             unreachable!()
         }
         fn default_branch_get(&self, _: &Path) -> Result<String> {

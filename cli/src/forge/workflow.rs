@@ -60,6 +60,11 @@ fn strings(yaml: &Yaml) -> Vec<&str> {
 /// is no part of it.
 fn job_doubt(workflow: &Hash, check: &str) -> Option<String> {
     let jobs = get(workflow, "jobs").and_then(Yaml::as_hash);
+    if let Some(stuck) = jobs.and_then(job_stuck) {
+        return Some(format!(
+            "has `needs` in the job `{stuck}` that names no job, or one that waits for it in turn"
+        ));
+    }
     let job = jobs.into_iter().flatten().find_map(|(id, job)| {
         let name = match job.as_hash().and_then(|job| get(job, "name")) {
             Some(name) => name,
@@ -81,10 +86,49 @@ fn job_doubt(workflow: &Hash, check: &str) -> Option<String> {
             "calls another workflow in the job `{check}`, whose checks have longer names"
         ));
     }
-    if get(job, "runs-on").is_none() || get(job, "steps").is_none() {
+    if is_empty(get(job, "runs-on")) || is_empty(get(job, "steps")) {
         return Some(format!(
-            "has no `runs-on` or no `steps` in the job `{check}`, so it cannot run"
+            "has no `runs-on` or no `steps` in the job `{check}`, or an empty one, so it cannot run"
         ));
+    }
+    None
+}
+
+/// Whether a key is missing or has no value.
+fn is_empty(value: Option<&Yaml>) -> bool {
+    match value {
+        None | Some(Yaml::Null) => true,
+        Some(Yaml::String(text)) => text.trim().is_empty(),
+        Some(Yaml::Array(list)) => list.is_empty(),
+        Some(Yaml::Hash(keys)) => keys.is_empty(),
+        Some(_) => false,
+    }
+}
+
+/// The first of `jobs` that could never start, since a job it needs is not there or needs it back.
+fn job_stuck(jobs: &Hash) -> Option<&str> {
+    let mut waiting: Vec<(&str, Vec<&str>)> = jobs
+        .iter()
+        .map(|(id, job)| {
+            let needs = match job.as_hash().and_then(|job| get(job, "needs")) {
+                None => Vec::new(),
+                // One that is no name, such as a number or nothing, is no job's.
+                Some(Yaml::Array(list)) => list.iter().map(|n| n.as_str().unwrap_or("")).collect(),
+                Some(one) => vec![one.as_str().unwrap_or("")],
+            };
+            (id.as_str().unwrap_or("?"), needs)
+        })
+        .collect();
+    let mut started: Vec<&str> = Vec::new();
+    while !waiting.is_empty() {
+        let (ready, rest): (Vec<_>, Vec<_>) = waiting
+            .into_iter()
+            .partition(|(_, needs)| needs.iter().all(|need| started.contains(need)));
+        if ready.is_empty() {
+            return rest.first().map(|(id, _)| *id);
+        }
+        started.extend(ready.iter().map(|(id, _)| *id));
+        waiting = rest;
     }
     None
 }
@@ -164,8 +208,48 @@ mod tests {
             ),
             ("  One:\n    uses: ./a.yml\n".into(), "another workflow"),
             ("  One:\n    steps: [{ run: a }]\n".into(), "cannot run"),
+            (
+                "  One:\n    runs-on:\n    steps: [{ run: a }]\n".into(),
+                "cannot run",
+            ),
+            (
+                "  One:\n    runs-on: ''\n    steps: [{ run: a }]\n".into(),
+                "cannot run",
+            ),
+            ("  One:\n    runs-on: x\n    steps:\n".into(), "cannot run"),
+            (
+                "  One:\n    runs-on: x\n    steps: []\n".into(),
+                "cannot run",
+            ),
         ] {
             assert!(job(&text).unwrap().contains(why), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_job_that_needs_one_that_never_starts_spoils_the_whole_file() {
+        let jobs = |one: &str, two: &str| {
+            job(&format!(
+                "  One:\n{one}{JOB}  two:\n{two}{JOB}  three:\n{JOB}"
+            ))
+        };
+        for (one, two) in [
+            ("", ""),
+            ("    needs: two\n", "    needs: [three]\n"),
+            ("    needs: [two, three]\n", ""),
+        ] {
+            assert_eq!(jobs(one, two), None, "{one}{two}");
+        }
+        for (one, two, stuck) in [
+            ("    needs: gone\n", "", "`One`"),
+            ("    needs: [two, gone]\n", "", "`One`"),
+            ("    needs: One\n", "", "`One`"),
+            ("    needs:\n", "", "`One`"),
+            ("", "    needs: gone\n", "`two`"),
+            ("    needs: two\n", "    needs: One\n", "`One`"),
+        ] {
+            let said = jobs(one, two).unwrap();
+            assert!(said.contains(stuck), "{one}{two}: {said}");
         }
     }
 

@@ -16,8 +16,8 @@ use crate::layer::{self, Layer, Recorded};
 use crate::os::{self, Os, RunnerState};
 use crate::states::review_page;
 use crate::{
-    checks, config, conventions, enforcement, forge, harness, instructions, labels, manifest,
-    settings, status, supervise, vcs,
+    checks, config, conventions, deploy_page, enforcement, forge, harness, instructions, labels,
+    manifest, settings, status, supervise, vcs,
 };
 
 #[derive(ClapArgs)]
@@ -60,6 +60,7 @@ pub fn run(_args: Args) -> Result<()> {
         instructions_reach(&root),
         standards(&root),
         review(&root),
+        deploy(&root),
         tools(&root),
         settings_complete(&root, layer),
     ];
@@ -679,6 +680,37 @@ fn review(root: &Path) -> Check {
         pass(
             "review",
             format!("there is no {PATH}, so a review has only its own rules"),
+        )
+    }
+}
+
+/// A page about deploys must be filled in. A repository may have none.
+fn deploy(root: &Path) -> Check {
+    const NAME: &str = "deploy";
+    const PATH: &str = deploy_page::PATH;
+    let text = match std::fs::read(root.join(PATH)) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return pass(
+                NAME,
+                format!("there is no {PATH}; if the project deploys or publishes anything, run `ns init --deploys yes`"),
+            )
+        }
+        Err(e) => return fail(NAME, format!("{PATH} cannot be read: {e}")),
+    };
+    let open: Vec<String> = deploy_page::placeholders(&text)
+        .iter()
+        .map(usize::to_string)
+        .collect();
+    if open.is_empty() {
+        pass(NAME, PATH)
+    } else {
+        fail(
+            NAME,
+            format!(
+                "{PATH} still has text to fill in, on line {}; write there what it asks for, then commit it",
+                open.join(", ")
+            ),
         )
     }
 }
