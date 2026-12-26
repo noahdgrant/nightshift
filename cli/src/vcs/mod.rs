@@ -25,6 +25,19 @@ pub struct Written {
     pub at: i64,
 }
 
+/// The error of a directory that no checkout is around, which is not one the version control refuses
+/// to read.
+#[derive(Debug)]
+pub struct NoCheckout(pub String);
+
+impl std::fmt::Display for NoCheckout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoCheckout {}
+
 pub trait Vcs {
     /// The root of the main checkout of the repository `from` is in, even when `from` is
     /// another workspace of it.
@@ -35,6 +48,7 @@ pub trait Vcs {
 
     /// The top of the checkout `from` is in, which is a workspace's own directory inside one. The
     /// directory alone decides it, never the environment, which a hook gets from the version control.
+    /// With no checkout there the error is a [`NoCheckout`].
     fn workspace_find(&self, from: &Path) -> Result<PathBuf>;
 
     /// The address of each remote of the repository `path` is in. With none it has no forge either.

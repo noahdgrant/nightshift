@@ -247,6 +247,192 @@ fn outside_a_repository_there_is_no_pin() {
         .success();
 }
 
+/// `ns args` in `dir` as if another user owned every repository there, which git refuses.
+fn refused(dir: &Path, home: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::cargo_bin("ns").unwrap();
+    cmd.args(args)
+        .env("NS_HOME", home)
+        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        // The machine may trust every directory.
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("NS_DISPATCHED")
+        .env_remove("NS_DEV")
+        .env_remove("NS_SESSION")
+        .current_dir(dir);
+    cmd
+}
+
+/// What this machine's git, whose words differ by version, says when `ns` asks it for the checkout
+/// `dir` is in.
+fn git_says(dir: &Path, ns: &Command) -> String {
+    let mut git = std::process::Command::new("git");
+    git.args(["rev-parse", "--show-toplevel"]).current_dir(dir);
+    for (name, value) in ns.get_envs() {
+        match value {
+            Some(value) => git.env(name, value),
+            None => git.env_remove(name),
+        };
+    }
+    let said = String::from_utf8(git.output().unwrap().stderr).unwrap();
+    assert!(!said.trim().is_empty());
+    said.trim().to_string()
+}
+
+/// Asserts that `ns` in `dir` stops, saying that it cannot tell the pin and then all that git says.
+fn stops_with_what_git_says(dir: &Path, home: &Path, args: &[&str]) {
+    let mut ns = refused(dir, home, args);
+    let said = git_says(dir, &ns);
+    let assert = ns.assert().failure();
+    assert!(assert.get_output().stdout.is_empty(), "{args:?}");
+    let err = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+    assert!(
+        err.starts_with("ns: cannot tell which ns this repository is pinned to: ")
+            && err.contains(&said),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_checkout_git_refuses_stops_with_what_git_says_and_not_without_its_pin() {
+    let repo = Repo::bare();
+    let home = tempfile::tempdir().unwrap();
+    pin(&repo, "9.9.9");
+    installed(home.path(), "9.9.9");
+    let sub = repo.path.join("docs");
+    std::fs::create_dir(&sub).unwrap();
+    stops_with_what_git_says(&repo.path, home.path(), &["--version"]);
+    stops_with_what_git_says(&sub, home.path(), &["unit", "plan", "--help"]);
+}
+
+#[test]
+fn a_checkout_whose_repository_is_gone_stops_with_what_git_says() {
+    let repo = Repo::bare();
+    let home = tempfile::tempdir().unwrap();
+    pin(&repo, "9.9.9");
+    std::fs::remove_dir_all(repo.path.join(".git")).unwrap();
+    std::fs::write(repo.path.join(".git"), "gitdir: /nowhere/at/all\n").unwrap();
+    stops_with_what_git_says(&repo.path, home.path(), &["--version"]);
+}
+
+#[test]
+fn a_refused_checkout_is_told_from_none_whatever_words_git_uses() {
+    let repo = Repo::bare();
+    let tmp = tempfile::tempdir().unwrap();
+    pin(&repo, "9.9.9");
+    let path = std::env::var_os("PATH").unwrap();
+    let git = std::env::split_paths(&path)
+        .map(|dir| dir.join("git"))
+        .find(|git| git.is_file())
+        .unwrap();
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    script(
+        &bin,
+        "git",
+        &format!(
+            "'{}' \"$@\" 2>/dev/null || {{ code=$?; echo 'Nein.' >&2; exit $code; }}",
+            git.display()
+        ),
+    );
+    let version = |dir: &Path| {
+        refused(dir, tmp.path(), &["--version"])
+            .env("PATH", format!("{}:{}", bin.display(), path.display()))
+            .assert()
+    };
+    let assert = version(&repo.path).failure();
+    let err = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+    assert!(err.contains("Nein."), "{err}");
+    version(tmp.path()).success().stdout(format!("ns {OWN}\n"));
+}
+
+#[test]
+fn a_checkout_git_refuses_still_has_the_commands_that_hand_over_nothing() {
+    let repo = Repo::bare();
+    let home = tempfile::tempdir().unwrap();
+    pin(&repo, "9.9.9");
+    refused(&repo.path, home.path(), &["doctor", "--help"])
+        .assert()
+        .success();
+}
+
+#[test]
+fn a_session_that_starts_in_a_checkout_git_refuses_is_told_what_git_says() {
+    let repo = Repo::bare();
+    let home = tempfile::tempdir().unwrap();
+    pin(&repo, "9.9.9");
+    let mut hook = refused(&repo.path, home.path(), &["hook", "run", "session-start"]);
+    let said = git_says(&repo.path, &hook);
+    let out = stdout(hook.assert().success());
+    assert!(
+        out.starts_with("`ns unit list` failed") && out.contains(&said),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_checkout_git_refuses_does_not_let_a_merge_past_the_hook() {
+    let repo = Repo::bare();
+    let home = tempfile::tempdir().unwrap();
+    pin(&repo, "9.9.9");
+    let bin = home.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    script(
+        &bin,
+        "gh",
+        r#"echo '{"headRefName":"ns/12","labels":[{"name":"needs-human-merge"}]}'"#,
+    );
+    let call = serde_json::json!({
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": { "command": "gh pr merge 34" },
+        "cwd": repo.path,
+    });
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let out = stdout(
+        refused(&repo.path, home.path(), &["hook", "run", "pre-tool"])
+            .env("PATH", path)
+            .env("NS_CONFIG", home.path().join("config.toml"))
+            .env_remove("GH_TOKEN")
+            .write_stdin(call.to_string())
+            .assert()
+            .success(),
+    );
+    assert!(out.contains(r#""permissionDecision":"ask""#), "{out}");
+}
+
+#[test]
+fn with_no_checkout_or_no_git_this_version_runs() {
+    let repo = Repo::bare();
+    pin(&repo, "9.9.9");
+    let sub = repo.path.join("docs");
+    std::fs::create_dir(&sub).unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    // Git passes by a `.git` that holds nothing.
+    let hollow = tempfile::tempdir().unwrap();
+    std::fs::create_dir(hollow.path().join(".git")).unwrap();
+    let version = |dir: &Path| {
+        let mut cmd = Command::cargo_bin("ns").unwrap();
+        cmd.arg("--version")
+            .env_remove("NS_DISPATCHED")
+            .env_remove("NS_DEV")
+            .current_dir(dir);
+        cmd
+    };
+    let runs = |cmd: &mut Command| {
+        cmd.assert().success().stdout(format!("ns {OWN}\n"));
+    };
+    let bare = repo.path.parent().unwrap().join("origin.git");
+    runs(&mut version(&bare));
+    // A bare repository has no pin to skip, so it does not matter that git refuses it.
+    runs(&mut refused(&bare, empty.path(), &["--version"]));
+    runs(&mut version(&repo.path.join(".git/refs")));
+    runs(&mut version(hollow.path()));
+    // Git is told not to look as far up as the checkout.
+    runs(version(&sub).env("GIT_CEILING_DIRECTORIES", &repo.path));
+    runs(version(empty.path()).env("PATH", empty.path()));
+}
+
 /// A `bin` with a `gh` that serves release 9.9.9: a tarball holding a fake `ns`, and the checksum
 /// it is published with, which `checksum` can spoil. It logs its arguments.
 fn gh_serving_release(bin: &Path, checksum: &str) -> PathBuf {

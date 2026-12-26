@@ -10,8 +10,8 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 
 use super::{
-    Before, CommitChange, Compared, Conflict, FileKind, OnConflict, Rebase, Rework, Unfinished,
-    Vcs, Written,
+    Before, CommitChange, Compared, Conflict, FileKind, NoCheckout, OnConflict, Rebase, Rework,
+    Unfinished, Vcs, Written,
 };
 use crate::containment::Guarded;
 use crate::{lock, os, retry};
@@ -135,7 +135,11 @@ impl Vcs for Git {
     fn workspace_find(&self, from: &Path) -> Result<PathBuf> {
         let args = ["rev-parse", "--show-toplevel"];
         let out = command_at(from, &args)?.output();
-        let mut top = printed(&args, out.context("cannot run git")?)?;
+        let mut top = match printed(&args, out.context("cannot run git")?) {
+            Ok(top) => top,
+            Err(e) if checkout_refused(from)? => return Err(e),
+            Err(e) => return Err(NoCheckout(format!("{e:#}")).into()),
+        };
         // Only the line's end: a path may end in a space, and need not be UTF-8.
         if top.last() == Some(&b'\n') {
             top.pop();
@@ -1365,6 +1369,43 @@ fn command_at(dir: &Path, args: &[&str]) -> Result<Command> {
         }
     }
     Ok(cmd)
+}
+
+/// Whether a checkout is around `dir`, in which git could not find the top, and not just nothing. Git
+/// ends the same way for both, and what it says differs by version and language, so this looks where
+/// git does.
+fn checkout_refused(dir: &Path) -> Result<bool> {
+    // Git answers among the repository's own files, where there is no checkout.
+    let args = ["rev-parse", "--is-inside-work-tree"];
+    let out = command_at(dir, &args)?.output();
+    if out.context("cannot run git")?.status.success() {
+        return Ok(false);
+    }
+    let dir = dir
+        .canonicalize()
+        .with_context(|| format!("cannot find {}", dir.display()))?;
+    let ceilings: Vec<PathBuf> = std::env::var_os("GIT_CEILING_DIRECTORIES")
+        .iter()
+        .flat_map(std::env::split_paths)
+        .map(|ceiling| ceiling.canonicalize().unwrap_or(ceiling))
+        .collect();
+    let device = |at: &Path| at.metadata().map(|m| m.dev()).ok();
+    let across = std::env::var_os("GIT_DISCOVERY_ACROSS_FILESYSTEM").is_some();
+    Ok(dir
+        .ancestors()
+        .take_while(|at| *at == dir || !ceilings.iter().any(|ceiling| ceiling == at))
+        .take_while(|at| across || device(at) == device(&dir))
+        .any(|at| repository_named(&at.join(".git"))))
+}
+
+/// Whether `entry`, the `.git` of a directory, stands for a repository: a file that names one, or a
+/// directory with a `HEAD`. Git passes by any other directory. One that cannot be looked into counts.
+fn repository_named(entry: &Path) -> bool {
+    let missing = |path: &Path| {
+        path.symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    };
+    !missing(entry) && (!entry.is_dir() || !missing(&entry.join("HEAD")))
 }
 
 /// Each file of `patch`, a plain `git diff` with no renames, with the lines of its change. The
