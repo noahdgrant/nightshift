@@ -1117,13 +1117,15 @@ mod tests {
             .find(|(n, _)| *n == "ns-supervise")
             .unwrap()
             .1;
-        assert!(text.lines().count() <= 70);
+        assert!(text.lines().count() <= 75);
         assert!(!file_for_session("ns-supervise", text, Checkout::Own)
             .contains("disable-model-invocation"));
         let front = frontmatter("ns-supervise", text).unwrap();
         let description = front["description"].as_str().unwrap();
         assert!(description.contains("driving `ns`"));
         for needed in [
+            "Never approve for the user",
+            "neither stands for the other",
             "main checkout",
             "`NS_DEV",
             "`PATH`",

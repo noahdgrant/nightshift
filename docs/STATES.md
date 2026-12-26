@@ -27,20 +27,20 @@ stateDiagram
     triage --> human : waiting-for-human
     triage --> wontfix : closed
     triage --> ready : ready-for-agent
-    define --> ready : has a plan
+    define --> ready : has an approved spec and a plan
     define --> human : cut into child units to approve
     repro --> ready
     repro --> define
     repro --> info
     repro --> human
-    ready --> run : ns unit run starts, by ns runner start or a human
+    ready --> run : ns unit run starts, by ns runner start or a human, when nothing waits for an approval
     ready --> wait : ns unit hold
     wait --> ready : ns unit release
     wait --> run : a human runs ns unit run
     info --> triage : answered
     run --> [*] : done, in-progress removed
     run --> stuck : stuck or error
-    run --> human : gate or merge-ready
+    run --> human : gate, merge-ready, or its spec or plan changed
     stuck --> run : a human runs ns unit run again
     human --> run : a human runs ns unit run again
     human --> triage : a human runs ns unit triage on it
@@ -59,6 +59,8 @@ Each of those moves, and `ns runner start`'s `night_ended`, is also written to t
 
 `ns unit show <unit>` prints one JSON object for one unit and changes nothing; `ns unit list` prints the list above. The object has `unit`, `title`, `status`, `state`, `moved_at`, `running`, `approved` and `change_request` as in the list, and:
 
+- `records`: `spec` and `plan`, each `null` or its `text`, its `fingerprint`, `approved` (`by`, `at` and `words`, or `null`) and `cleared` (the same, for a clearance by `ns`).
+- `waits_for_approval` and `next`, for a unit that waits for an approval of its spec or its plan: why it waits, and what a person does.
 - `attempt` and `max_attempts`: which attempt of its state the unit is in, or was stuck in, and `[run] max_attempts`. The run log records the attempt every move leads to, as `ns unit run` counts it, so a run stopped at a gate and resumed starts again at 1. `null` for a unit that never ran or is `done`.
 - `change_request.checks`, for an open change request: `{"state":"passing"}`, `{"state":"pending"}` (also when no check is reported yet) or `{"state":"failing","failing":[names]}`.
 - `conflict_returns`: how many times a rebase conflict sent the unit back to `build`, over every run the run log holds.
@@ -78,10 +80,12 @@ A unit that does not exist is an error that names it, with a non-zero exit.
 
 - `merge`: waiting for a person, with an open change request. `what` ends with the first reason of `needs` in `ns unit show <unit>`, when it gives one, or says that the reasons could not be read. `where` is its address, and `checks` is as in `ns unit show <unit>`.
 - `stuck`: carries `status:stuck`. `where` is `ns unit show <unit>`, and `stopped` is as in `ns unit show <unit>` when the run log's last move is to `stuck`. For the reason `unreviewed`, `what` ends with the `why` of `unreviewed` in `ns unit show <unit>`.
+- `approve`: ready, waiting for a person with no open change request, or `status:needs-define`, and its spec, its plan, its cut into child units or its lack of a spec waits for a person. `what` says which, and `where` how to approve it or have it judged.
+- `plan`: `status:needs-define` with an approved spec and no plan. `where` is `ns unit plan <unit>`.
 - `gate`: waiting for a person, with no open change request, after a run that stopped at a gate. `where` is `ns unit run <unit>`, and `waiting` names the state it runs next.
-- `decide`: `status:needs-info` (`where` is the unit's address), `status:needs-define` (`where` is `ns unit define <unit>`), or waiting for a person for another reason, such as hardware, credentials or a decision (`where` is the unit's address).
+- `decide`: `status:needs-info` (`where` is the unit's address), any other `status:needs-define` (`where` is `ns unit define <unit>`), or waiting for a person for another reason, such as hardware, credentials or a decision (`where` is the unit's address).
 
-A unit that waits only on other units, is ready, running, or whose run reached `done` and waits for `ns` to grade a change request a person merged is left out. One stopped at a gate after its change request merged is a `gate`.
+A unit that waits only on other units, is ready with nothing to approve, running, or whose run reached `done` and waits for `ns` to grade a change request a person merged is left out. One stopped at a gate after its change request merged is a `gate`.
 
 ## `ns unit run`
 
@@ -170,9 +174,25 @@ The build's session does not run the repository's full checks: its prompt says t
 
 A build's commit closes its unit: when no line of its message does, `ns` adds `Closes #<unit>` to it before the checks run, ahead of trailers such as `Co-Authored-By`. A rebase, in `ship` or before a state, keeps the message, so the line reaches the base branch with the commit.
 
-A unit's description is its intent, which `ns` never changes. Its spec and its plan are one comment each, told from the rest by the marker each starts with (`marker` in `cli/src/record.rs`). `ns unit define` writes the spec, `ns unit troubleshoot` the diagnosis at the end of it, and `ns unit plan` the plan; each edits the comment there is, and adds one only when there is none. A person or their session may write or edit one too. Only a comment by someone on the team counts, only when nothing but a line that says an agent posted it comes before the marker, and when several do, the newest posted: the older ones are shown to no session. A plan that is too large for one change lists child units instead of slices, and its unit waits for a person, who files them once they approve the cut. Define and plan take a unit on only from the statuses in `MOVES_ON` of `cli/src/define.rs` and `cli/src/plan.rs`; any other status stays, such as a hold. A unit whose description already holds its spec and slices, as an earlier `ns` wrote them, builds from that.
+A unit's description is its intent, which `ns` never changes. Its spec and its plan are one comment each, told from the rest by the marker each starts with (`marker` in `cli/src/record.rs`). `ns unit define` writes the spec, `ns unit troubleshoot` the diagnosis at the end of it, and `ns unit plan` the plan; each edits the comment there is, and adds one only when there is none. A person or their session may write or edit one too. Only a comment by someone on the team counts, only when nothing but a line that says an agent posted it comes before the marker, and when several do, the newest posted: the older ones are shown to no session. A plan that is too large for one change lists child units instead of slices, and its unit waits for a person, who files them once they approve the cut. Define and plan take a unit on only from the statuses in `MOVES_ON` of `cli/src/define.rs` and `cli/src/plan.rs`; any other status stays, such as a hold. A unit whose description already holds its spec and slices, as an earlier `ns` wrote them, builds from that once `ns unit triage <unit>` has cleared it.
 
-The sessions of `build`, `verify` and `review` are given the unit's description, its spec and its plan, always whole. When the forge cannot give the comments the state goes wrong, since a session without the spec would work from half of what was asked. After these they are shown the unit's other comments from the team, oldest first, each with its author and date, and those `ns` posted marked as its own. Comments from outside the team are left out. When the text of these others comes to more than `COMMENTS_LIMIT` in `cli/src/forge/mod.rs`, the oldest are left out and a line says how many and where to read them. Every comment `ns` posts starts with its disclosure line, which is how it tells its own.
+What an approval or a clearance is for, and what waits without one (`cli/src/record_approval.rs`):
+
+| The unit has | It is built when |
+|---|---|
+| a spec and no plan | a person approved the spec |
+| a spec and a plan | a person approved the spec, and a person approved the plan or `ns` cleared it |
+| a plan and no spec | `ns` cleared the plan |
+| neither | `ns` cleared the intent. Not asked of a unit whose run has begun, which only a move in the run log says and not a workspace |
+| a cut into child units | never: a person approves the cut in a session, which files the child units |
+
+Each is a comment on the unit by someone on the team, never edited since, whose first line is `<!-- ns:approved <spec or plan> <fingerprint> -->` or `<!-- ns:cleared <plan or intent> <fingerprint> -->`. The fingerprint is of the text: the spec; the plan with the spec it was made from, or with the title and the description when there is none; or the title and the description. So when a text changes the comment no longer counts, and a new spec asks for the plan again too. A comment whose first line is `/approve spec` or `/approve plan` is an approval by hand. It names no text, so it counts only when it was posted later than the last change of the spec, and for a plan of the plan too. One that a line of an agent opens does not count, nor does one the forge shows as code, indented by a tab or four spaces. Since it names no text, it goes to an older spec or plan when somebody on the team deletes the comment it was given for and an older one is left; `ns` cannot see a deletion. An approval through `ns unit approve` names its text, so it never does.
+
+`ns unit plan` plans no unit whose spec waits. It judges the plan it wrote, and clears it or says on the unit why it waits; one that cannot be judged waits. A plan of a unit with no spec that comes out risky sends the unit to `status:needs-define`. `ns unit triage` judges a unit that it would send to `build` with no spec in the same way, by the files its session names: it clears the intent and says that the spec was skipped and why, or sends the unit to `define`. A change is judged as `cli/src/plan_risk.rs` says: by the files it is said to touch, by `CODEOWNERS` as the remote has it, and by the risk classifier, whatever `[merge] risk` is. The files are those the items under `## What changes` name before their colon, below its subheadings too, or those on the `TOUCHES:` lines of triage. A line there that names no file as such an item does, and is not indented below one, makes the change risky, and so does a file that the base branch does not have and that is not marked `(new)`. A plan also waits when any word of its text is the path of a file with an owner: a word with a slash, or one that is a file at the top of the base branch. A page under `docs/policies/` does not count in the paragraph or list that starts **Policies**, which says what was applied. Not seen are a file at the top that does not exist yet, a file named without its directory, a list in braces, a pattern, a path with a character that splits words, such as a blank, and one such as `src/../src/x.rs`; the merge is judged again, by the real diff.
+
+Waiting changes no status, so a unit can be `status:ready-for-agent` and wait: `ns runner start` passes over it, `ns unit run` refuses to start it, and `ns unit list --attention` lists it. A unit that was planned or ready before `ns` asked for approvals waits in the same way until its spec is approved, or `ns unit triage` or `ns unit plan` clears it. `build`, `verify` and `review` look again before each session: when the spec or the plan has changed and waits, the run stops there with no attempt spent, the unit becomes `status:waiting-for-human`, and `ns unit run` resumes it once a person approved. `ns unit define` and `ns unit plan` write nothing when somebody changed the description, the spec or the plan during their session.
+
+The sessions of `build`, `verify` and `review` are given the unit's description, its spec and its plan, always whole. When the forge cannot give the comments the state goes wrong, since a session without the spec would work from half of what was asked. After these they are shown the unit's other comments from the team, oldest first, each with its author and date, and those `ns` posted marked as its own, without its clearances. Comments from outside the team are left out. When the text of these others comes to more than `COMMENTS_LIMIT` in `cli/src/forge/mod.rs`, the oldest are left out and a line says how many and where to read them. Every comment `ns` posts starts with its disclosure line, which is how it tells its own.
 
 The sessions of `build` and `review`, and the review's verifiers, are given the same coding standards, read by `standards::read` in `cli/src/states/standards.rs`: the repository's `AGENTS.md` (or its `CLAUDE.md`), then each file it names in backticks. They are the files a session started by hand reads, and a rule the review enforces is one the build has read.
 

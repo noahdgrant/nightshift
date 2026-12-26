@@ -53,8 +53,20 @@ A session a supervised run waits for a supervisor to run, named `<unit>-<state>-
 _Avoid_: Request, ticket
 
 **Approval**:
-A person's word, recorded ahead of time, that `ns` may merge a unit's change request that waits for a person. `ns unit approve` records it for named units or, until a time, for every unit; the supervisor hook then lets the merge run. It is not a review on the forge.
+A person's word that something of a unit may go on. Say which one it is:
+
+- The **approval of a spec** or **of a plan** lets `ns` plan the unit from that spec or build it from that plan. It is a comment on the unit, for exactly the text it was given for. A person approves every spec, and the plan of a risky change.
+- The **approval of a merge** is recorded ahead of time and lets `ns` merge a unit's change request that waits for a person. `ns unit approve` records it for named units or, until a time, for every unit; the supervisor hook then lets the merge run. It is not a review on the forge.
+
 _Avoid_: Grant, allow
+
+**Clearance**:
+A comment with which `ns` says that a plan waits for no person, or that a unit may be built with no spec, because the change is not risky. Like the approval of a spec or a plan, it is for exactly the text it was given for.
+_Avoid_: Automatic approval
+
+**Risky change**:
+A change that touches a path with an owner in `CODEOWNERS`, or that the risk classifier says does what the review page calls a risk. A change whose files are not named, or cannot be judged, counts as one.
+_Avoid_: Dangerous, sensitive
 
 **Place**:
 Room for one more unit to run in a repository, which has `[run] max_running` of them. A unit has one while a process runs it, whoever started it; one that finds none free waits in turn.
@@ -97,7 +109,7 @@ A verification that proves again only what a change since an earlier one could a
 _Avoid_: Partial, incremental, delta
 
 **Risk classifier**:
-The session that reads the review page and the diff of a change `ns` is about to merge, which it did not build, and answers whether a person must look at it. It can add a hold and never remove one, and its answer is only recorded unless `[merge] risk` is `hold`.
+The session that reads the review page and the diff of a change `ns` is about to merge, which it did not build, and answers whether a person must look at it. It can add a hold and never remove one, and its answer is only recorded unless `[merge] risk` is `hold`. It is asked the same of a change that is not built yet, given what the change is to be built from, and that answer always counts.
 _Avoid_: Risk review, gatekeeper
 
 **Attempt**:

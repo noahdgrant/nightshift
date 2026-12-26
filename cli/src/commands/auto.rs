@@ -25,6 +25,7 @@ use crate::notify::{self, Facts, Move as Notice};
 use crate::offers::Offers;
 use crate::os::Os;
 use crate::places::{self, Asked, Places, Wait};
+use crate::record_approval::{waits_find, waits_of, Begun, Waits};
 use crate::runlog::{Move, Reason, Resume, RunLog};
 use crate::scans::{self, Scan, Scanner};
 use crate::signals::{Checked, Looker};
@@ -444,12 +445,18 @@ fn night_run(
     let forge = forge::get();
     let filter = args.filter();
     let open = forge.unit_list(root)?;
-    let plan = auto::plan(
+    let mut plan = auto::plan(
         &open,
         &blockers_read(forge.as_ref(), root, &open),
         &filter,
         &areas.taken(&open)?,
     );
+    plan.queue_hold(|unit| {
+        Some(format!(
+            "waits for an approval: {}",
+            approval_waits_find(forge.as_ref(), root, unit)?
+        ))
+    });
     let Mode::Live {
         log,
         ended,
@@ -571,6 +578,7 @@ fn night_run(
     failed += triage::units_triage(
         forge.as_ref(),
         harness.as_ref(),
+        vcs,
         root,
         &waiting,
         &triage_sessions,
@@ -641,6 +649,7 @@ fn night_run(
                     triage::units_triage(
                         forge.as_ref(),
                         harness.as_ref(),
+                        vcs,
                         root,
                         units,
                         &triage_sessions,
@@ -896,6 +905,24 @@ fn blockers_read(forge: &dyn Forge, root: &Path, open: &[forge::Unit]) -> HashMa
         .collect()
 }
 
+/// Why the ready `unit` waits for a person to approve its spec or its plan, and what they do, or
+/// `None` when it may run. One whose comments cannot be read is not run either.
+fn approval_waits_find(forge: &dyn Forge, root: &Path, unit: &forge::Unit) -> Option<String> {
+    let find = || -> Result<Option<Waits>> {
+        let comments = forge.unit_comments_list(root, unit.number)?;
+        if waits_find(unit, &comments, Begun::No).is_none() {
+            return Ok(None);
+        }
+        let log = RunLog::open(vcs::get().as_ref(), root)?;
+        let begun = super::run::unit_begun(&log, unit.number)?;
+        Ok(waits_find(unit, &comments, begun))
+    };
+    match find() {
+        Ok(waits) => waits.map(|w| format!("{}. Next: {}", w.why, w.next)),
+        Err(e) => Some(format!("what it waits for cannot be read: {e:#}")),
+    }
+}
+
 /// Whether a unit's run moved it into `stuck` because a state kept going wrong. `before` and
 /// `after` are its last move in the run log before and after the run: a move the run did not write
 /// says nothing about it.
@@ -1096,9 +1123,20 @@ struct Started {
     running: HashSet<u64>,
     /// The ready units passed over for the areas they wait for, as last said.
     passed_over: BTreeMap<u64, Vec<areas::Wait>>,
+    /// The ready units that wait for an approval, and why, as last said.
+    unapproved: BTreeMap<u64, String>,
 }
 
 impl Started {
+    /// Says that the ready `unit` waits for an approval, as `why` does, once until that changes.
+    fn unapproved_say(&mut self, unit: u64, why: &str) {
+        if self.unapproved.get(&unit).is_none_or(|said| said != why) {
+            println!("{}", json!({ "unit": unit, "waits_for_approval": why }));
+            eprintln!("ns: passed over #{unit}, which waits for an approval: {why}");
+            self.unapproved.insert(unit, why.to_string());
+        }
+    }
+
     /// Says which ready units are passed over for an area, each once until what it waits for
     /// changes.
     fn passed_over_say(&mut self, passed_over: BTreeMap<u64, Vec<areas::Wait>>) {
@@ -1345,13 +1383,23 @@ fn unit_next(
                         .map(|(u, waits)| (u.number, waits))
                         .filter(|(n, _)| !ran(n) && free(n))
                         .collect();
-                    let next = plan
+                    let ready: Vec<&forge::Unit> = plan
                         .queue
-                        .iter()
-                        .map(|u| u.number)
-                        .find(|n| !ran(n) && free(n))
-                        .map(|unit| (unit, Source::Queue));
+                        .into_iter()
+                        .filter(|u| !ran(&u.number) && free(&u.number))
+                        .collect();
                     started.passed_over_say(passed_over);
+                    // Only those before the one that runs are asked about, each look anew.
+                    let mut next = None;
+                    for unit in ready {
+                        match approval_waits_find(forge, root, unit) {
+                            Some(why) => started.unapproved_say(unit.number, &why),
+                            None => {
+                                next = Some((unit.number, Source::Queue));
+                                break;
+                            }
+                        }
+                    }
                     next
                 }
             }
@@ -1429,6 +1477,11 @@ fn end_settle(
         Err(e) if harness::unclaimed_of(e).is_some() => {
             eprintln!("ns: unit {unit}: {e:#}");
             unclaimed = harness::unclaimed_of(e).map(|u| u.offer.clone());
+        }
+        // A person changed its spec or its plan, which waits for them now.
+        Err(e) if waits_of(e).is_some() => {
+            eprintln!("ns: unit {unit}: {e:#}");
+            streak.record(unit, false);
         }
         Err(e) => {
             eprintln!("ns: unit {unit}: {e:#}");
@@ -1628,8 +1681,24 @@ mod tests {
         fn unit_labels_set(&self, _: &Path, _: u64, _: &[String], _: &[String]) -> Result<()> {
             unreachable!()
         }
-        fn unit_comments_list(&self, _: &Path, _: u64) -> Result<Vec<crate::forge::Comment>> {
-            unreachable!()
+        /// Each unit may skip its spec.
+        fn unit_comments_list(
+            &self,
+            root: &Path,
+            number: u64,
+        ) -> Result<Vec<crate::forge::Comment>> {
+            let unit = self
+                .unit_list(root)?
+                .into_iter()
+                .find(|u| u.number == number);
+            Ok(vec![crate::forge::Comment {
+                id: number,
+                author: String::new(),
+                at: 0,
+                changed_at: 0,
+                body: crate::record_approval::intent_cleared_line(&unit.unwrap()),
+                from_team: true,
+            }])
         }
         fn unit_comment_add(&self, _: &Path, _: u64, _: &str) -> Result<()> {
             unreachable!()

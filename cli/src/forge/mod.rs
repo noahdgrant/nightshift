@@ -11,6 +11,7 @@ use std::path::Path;
 use anyhow::Result;
 
 use crate::record::{self, Records};
+use crate::record_approval::{self, Begun};
 
 pub trait Forge {
     /// The login the forge sees `ns` as when it works on the repository at `repo`. An error
@@ -220,10 +221,15 @@ pub fn unit_types_get(forge: &dyn Forge, repo: &Path) -> Vec<String> {
 }
 
 /// The unit `number` as the sessions that work on it read it: its body is followed by its spec, its
-/// plan and its other comments from the team, as [`described`] shows them.
+/// plan and its other comments from the team, as [`described`] shows them. An error that holds a
+/// [`Waits`](crate::record_approval::Waits) when no person approved the spec or the plan as it is
+/// now: no session works from a text that waits.
 pub fn unit_described_get(forge: &dyn Forge, repo: &Path, number: u64) -> Result<Unit> {
     let mut unit = forge.unit_get(repo, number)?;
     let comments = forge.unit_comments_list(repo, number)?;
+    if let Some(waits) = record_approval::waits_find(&unit, &comments, Begun::Yes) {
+        return Err(waits.into());
+    }
     unit.body = described(&unit.body, &unit.url, &comments);
     Ok(unit)
 }
@@ -257,12 +263,13 @@ pub const COMMENTS_LIMIT: usize = 20_000;
 /// A unit's `body`, then its spec and its plan in full, then its other `comments` from the team,
 /// oldest first, each under a heading with its author and date. A comment `ns` posted itself is marked so. When their bodies come to more than
 /// [`COMMENTS_LIMIT`], the oldest are left out and a line says how many, and where to read them.
-/// Comments from outside the team are left out, as units from outside it are.
+/// Comments from outside the team are left out, as units from outside it are, and so is one with which
+/// `ns` cleared an intent or a plan, which tells a session nothing.
 pub fn described(body: &str, url: &str, comments: &[Comment]) -> String {
     let body = Records::of(comments).after(body);
     let team: Vec<&Comment> = comments
         .iter()
-        .filter(|c| c.from_team && !record::is_record(c))
+        .filter(|c| c.from_team && !record::is_record(c) && !record_approval::is_clearance(c))
         .collect();
     if team.is_empty() {
         return body;

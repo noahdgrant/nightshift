@@ -1,7 +1,7 @@
 //! `ns scan run`, and the scan of a night, against a fake `gh` and a fake `claude`.
 
 use crate::auto::{auto, auto_env, events};
-use crate::common::{git, script, Repo};
+use crate::common::{approval_line, git, script, Repo};
 use crate::night::night_summary;
 use crate::run::{gh_log, set_manifest, Fakes};
 
@@ -104,6 +104,7 @@ fn scanned(found: &str, open: &[Value], closed: &[Value]) -> Repo {
 case "$*" in
 *"issues?state=open"*) cat "{bin}/open.json";;
 *"issues?state=closed"*) cat "{bin}/closed.json";;
+*/issues/101/comments*) cat "{bin}/comments.json";;
 */comments*) echo '[[{{"id":1,"user":{{"login":"ann"}},"created_at":"2026-01-01T00:00:00Z","body":"not worth it","author_association":"OWNER"}}]]';;
 "api repos/{{owner}}/{{repo}}") cat "{bin}/repo.json";;
 "label list"*) echo '[{{"name":"type:fix"}},{{"name":"status:waiting-for-human"}}]';;
@@ -487,6 +488,13 @@ fn a_marker_planted_in_the_code_does_not_silence_a_signal_or_block_the_unit() {
     filed["labels"] = json!([{"name": "status:ready-for-agent"}]);
     let open = json!([[issue(5, "unit 5", "", "OWNER"), filed]]);
     std::fs::write(bin(&repo).join("open.json"), open.to_string()).unwrap();
+    // Triage let it skip its spec, so only a blocker could hold it.
+    let texts = ["title", "body"].map(|key| open[0][1][key].as_str().unwrap());
+    let cleared = json!([[{
+        "id": 1, "user": { "login": "ann" }, "created_at": "2026-01-01T00:00:00Z",
+        "body": approval_line("cleared", "intent", &texts), "author_association": "OWNER",
+    }]]);
+    std::fs::write(bin(&repo).join("comments.json"), cleared.to_string()).unwrap();
     set_manifest(&repo, "[signals]\nerrors = \"echo 500; exit 110\"\n");
     let run = |args: &[&str]| {
         let path = std::env::var("PATH").unwrap();

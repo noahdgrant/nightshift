@@ -9,6 +9,7 @@ use crate::auto::Streak;
 use crate::forge::Forge;
 use crate::harness::{Harness, Sessions};
 use crate::manifest::{self, Place};
+use crate::vcs::Vcs;
 use crate::{auto, forge, harness, os, triage, vcs};
 
 #[derive(ClapArgs)]
@@ -59,6 +60,7 @@ pub fn run(args: Args) -> Result<()> {
     let failed = units_triage(
         forge.as_ref(),
         harness.as_ref(),
+        vcs::get().as_ref(),
         &root,
         &units,
         &Sessions {
@@ -80,6 +82,7 @@ pub fn run(args: Args) -> Result<()> {
 pub fn units_triage(
     forge: &dyn Forge,
     harness: &dyn Harness,
+    vcs: &dyn Vcs,
     root: &Path,
     units: &[u64],
     limits: &Sessions,
@@ -90,7 +93,7 @@ pub fn units_triage(
         if streak.reached() || os::runner_stop_requested().is_some() {
             break;
         }
-        match triage::run(forge, harness, root, *unit, limits) {
+        match triage::run(forge, harness, vcs, root, *unit, limits) {
             Ok(triaged) => {
                 streak.record(*unit, false);
                 println!(

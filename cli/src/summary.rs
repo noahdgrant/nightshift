@@ -110,7 +110,8 @@ pub fn entry_find(
         Outcome::Stuck(reason)
     } else if has(status::WAITING_FOR_HUMAN) || has(status::LEGACY_READY_FOR_HUMAN) {
         Outcome::Waiting(
-            "a person merges it or decides: a merge, hardware, credentials or a decision".into(),
+            "a person merges it or decides: a merge, an approval, hardware, credentials or a decision"
+                .into(),
         )
     } else if let Some(error) = error {
         Outcome::Stuck(error.to_string())

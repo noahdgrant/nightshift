@@ -1,4 +1,4 @@
-use crate::common::{script, wait_until, Repo};
+use crate::common::{cleared_arms, script, wait_until, Repo};
 use crate::run::{
     base_advanced, check_runs, codeowners_set, counted_check, gate_on_heartbeat, gh_log,
     main_published, models_used, origin, run_with, runs_on, set_manifest, tools, transcript_keep,
@@ -14,7 +14,12 @@ pub fn dry_run(issues: &str) -> serde_json::Value {
     let repo = Repo::new();
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    script(&bin, "gh", &format!("cat <<'EOF'\n[[{issues}]]\nEOF"));
+    let cleared = cleared_arms(issues);
+    script(
+        &bin,
+        "gh",
+        &format!("case \"$*\" in\n{cleared}*) cat <<'EOF'\n[[{issues}]]\nEOF\n;;\nesac"),
+    );
     let out = Command::cargo_bin("ns")
         .unwrap()
         .args(["runner", "start", "--dry-run"])
@@ -68,12 +73,13 @@ fn filtered_dry_run(issues: &str, extra: &[&str]) -> assert_cmd::assert::Assert 
     let repo = Repo::new();
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
+    let cleared = cleared_arms(issues);
     script(
         &bin,
         "gh",
         &format!(
             r#"case "$*" in
-*/milestones*) echo '[[{{"title":"v1"}},{{"title":"v2"}}]]';;
+{cleared}*/milestones*) echo '[[{{"title":"v1"}},{{"title":"v2"}}]]';;
 "label list"*) echo '[{{"name":"area:cli","description":""}}]';;
 *dependencies/blocked_by*) echo '[[]]';;
 *) cat <<'EOF'
@@ -1161,6 +1167,7 @@ fn a_unit_the_forge_says_is_blocked_waits_and_is_named_in_the_dry_run() {
         unit(3, &["status:ready-for-agent"], "OWNER"),
     ]
     .join(",");
+    let cleared = cleared_arms(&issues);
     // Unit 1 has an open blocker and a closed one, unit 2 a closed one, unit 3 none; the call for
     // unit 3 fails.
     script(
@@ -1168,7 +1175,7 @@ fn a_unit_the_forge_says_is_blocked_waits_and_is_named_in_the_dry_run() {
         "gh",
         &format!(
             r#"case "$*" in
-*issues/1/dependencies*) echo '[[{{"number":7,"state":"open"}},{{"number":8,"state":"closed"}}]]';;
+{cleared}*issues/1/dependencies*) echo '[[{{"number":7,"state":"open"}},{{"number":8,"state":"closed"}}]]';;
 *issues/2/dependencies*) echo '[[{{"number":8,"state":"closed"}}]]';;
 *issues/3/dependencies*) echo 'HTTP 404' >&2; exit 1;;
 *) echo '[[{issues}]]';;
@@ -1196,6 +1203,7 @@ esac"#
 #[test]
 fn auto_gives_triage_troubleshoot_and_the_states_their_own_models() {
     let repo = Repo::new();
+    codeowners_set(&repo, "/.github/ @owner\n");
     set_manifest(
         &repo,
         "[model]\ndefault = \"sonnet\"\ntriage = \"haiku\"\ntroubleshoot = \"fable\"\nbuild = \"opus\"\n",
@@ -1230,6 +1238,7 @@ fn auto_troubleshoots_with_the_troubleshoot_model() {
 #[test]
 fn the_model_option_of_auto_beats_every_key_for_every_session() {
     let repo = Repo::new();
+    codeowners_set(&repo, "/.github/ @owner\n");
     set_manifest(&repo, "[model]\ndefault = \"sonnet\"\ntriage = \"haiku\"\n");
     let fakes = Fakes {
         labels: UNTRIAGED,
@@ -1246,6 +1255,7 @@ fn the_model_option_of_auto_beats_every_key_for_every_session() {
 fn auto_gives_triage_troubleshoot_and_the_states_their_own_efforts() {
     let table = "[effort]\ndefault = \"low\"\ntriage = \"medium\"\ntroubleshoot = \"max\"\n";
     let repo = Repo::new();
+    codeowners_set(&repo, "/.github/ @owner\n");
     set_manifest(&repo, table);
     let fakes = Fakes {
         labels: UNTRIAGED,

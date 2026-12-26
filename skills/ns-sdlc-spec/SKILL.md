@@ -5,7 +5,7 @@ description: Turn a vague idea or issue into a spec a builder can work from, by 
 
 # Spec
 
-**Stage**: spec, after intent. **Reads**: the intent, or the request when there is none, and the code it touches. **Leaves**: the spec the user approved, as one comment on the issue or in the file of the intent. **Next**: `ns-sdlc-plan`, or `ns-sdlc-build` when there is nothing to cut.
+**Stage**: spec, after intent. **Reads**: the intent, or the request when there is none, and the code it touches. **Leaves**: the spec and the user's approval of it, as one comment on the issue or in the file of the intent. **Next**: `ns-sdlc-plan`, or `ns-sdlc-build` when there is nothing to cut.
 
 **Policies**: when the repository has `docs/policies/`, read each page there whose **Stages** line names `spec` before you start, and work to its rules. Make each rule that applies a requirement, and end the spec with a line that starts **Policies**: the pages you applied, and each rule that cannot be met and why, which the user must accept.
 
@@ -42,5 +42,15 @@ Show the user the whole spec in the conversation, the concerns first, and ask th
 - **For an issue**: as one comment on it, with `<!-- ns:spec -->` alone on the first line and the spec below. When someone on the team already left such a comment, edit the newest in place, so there is one current spec. Never change the description: it is the intent, in the words of the person who asked.
 - **Without a forge**: in the file that holds the intent, below it, under the heading `# Spec`, in place of the one there. With no such file, make one: `docs/plans/<idea>.md`, or where the repository keeps its plans.
 - **With neither an issue nor a file to go by**, ask where to keep it, with the approval.
+
+## 4. Record the approval
+
+Only a person approves a spec, and nothing is planned or built from one that none did. Skip this step when you were given a file to write: `ns` then asks them itself. Record the approval only when the user said, in this conversation and after they saw the whole text, that they approve it. Silence, a "looks good" about one part, or your own judgement is no approval.
+
+- **For an issue, with `ns`**: `ns unit show <unit>` gives the spec as it is kept, with its fingerprint. When it is the text the user approved, run `ns unit approve <unit> --spec <fingerprint> --note "<their words>"`. When `ns` says that the repository lacks the factory, do as without `ns`.
+- **For an issue, without `ns`**: add a comment that says an agent posted it, that the user approved the spec, on which date, and their words.
+- **In a file**: under the heading, a line `**Approved**: <who>, <date>`.
+
+An approval is for the text they saw. When the spec changes afterwards, in anything but its marker, show it and ask again; in a file, take the line out first.
 
 Then stop: building it is a new request.

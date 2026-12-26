@@ -32,6 +32,21 @@ pub fn spec_diagnosed(spec: &str, diagnosis: &str) -> String {
         .to_string()
 }
 
+/// Whether `plan`, one a unit has, is a cut into child units.
+pub fn is_cut(plan: &str) -> bool {
+    plan.lines().any(|l| l.trim_end() == CHILD_UNITS)
+}
+
+/// The lines of `plan` under its heading `## What changes`, up to the next heading of that level or a
+/// higher one.
+pub fn changes_section(plan: &str) -> Vec<&str> {
+    let mut lines = plan.lines();
+    lines.any(|l| l.trim_end() == PLAN_SECTIONS[0]);
+    lines
+        .take_while(|l| !l.starts_with("# ") && !l.starts_with("## "))
+        .collect()
+}
+
 /// The plan in a planning session's `reply`: all from the first heading of a plan on.
 pub fn plan_parse(reply: &str) -> Result<Plan> {
     let lines: Vec<&str> = reply.lines().map(str::trim_end).collect();

@@ -120,7 +120,8 @@ pub enum Unit {
     Wait(wait::Args),
     /// Grade a unit whose change request a person merged, once.
     Grade(retro::Args),
-    /// Approve ahead of time the merge of change requests that wait for a person, or revoke it.
+    /// Approve a unit's spec or plan, or ahead of time the merge of change requests that wait for a
+    /// person.
     Approve(approve::Args),
     /// Hold ready units back from the runner, so it skips them until they are released.
     Hold(hold::HoldArgs),

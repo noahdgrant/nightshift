@@ -19,11 +19,11 @@ What the repository's labels mean. Read by `ns-triage` and `ns-sdlc-intent`.
   - `status:needs-triage`: new, not yet triaged.
   - `status:needs-info`: waiting on the reporter.
   - `status:needs-repro`: a bug with no reliable failure yet; goes to `ns-troubleshoot`.
-  - `status:needs-define`: the description does not say what passes or fails, or the change is large; goes to `ns unit define`.
-  - `status:ready-for-agent`: has a spec, or an intent that already says what passes or fails; `ns runner start` takes it.
+  - `status:needs-define`: the description does not say what passes or fails, or the change is large; goes to `ns unit define`. Also a unit whose spec is not planned yet.
+  - `status:ready-for-agent`: has a spec, or an intent that already says what passes or fails; `ns runner start` takes it, unless its spec or its plan waits for a person to approve it (`ns unit list --attention` says so).
   - `status:wait`: ready for an agent, but held back for now. `ns unit hold <unit>` sets it on a ready unit, and `ns` leaves the unit alone until `ns unit release <unit>` makes it `status:ready-for-agent` again.
   - `status:in-progress`: `ns unit run` is working on it.
-  - `status:waiting-for-human`: a person has to act and the unit is not stuck: a change request waiting for a merge, or work that needs hardware, credentials or a decision.
+  - `status:waiting-for-human`: a person has to act and the unit is not stuck: a change request waiting for a merge, a spec or a plan that changed while the unit ran, or work that needs hardware, credentials or a decision.
   - `status:stuck`: a state failed every attempt, the verification could not prove the change, or the review still failed after its last round; a person looks first and resumes it with `ns unit run <unit>`.
   - `status:split`: split into child units; close it when they are done. `ns unit new --parent <unit>` sets it on that unit.
   - `status:wontfix`: closed as not planned.

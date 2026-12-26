@@ -10,4 +10,4 @@ A requirement only a check on the change request can prove, such as how a CI job
 
 ## Where the spec goes
 
-Write the approved spec to the file you were given, without the marker line, then stop; `ns` records it as the comment on the unit. Do not ask where to keep it, never edit the issue yourself, and never write a file anywhere else.
+Write the approved spec to the file you were given, without the marker line, then stop; `ns` records it as the comment on the unit and asks the user itself whether they approve it, so record no approval. Do not ask where to keep it, never edit the issue yourself, and never write a file anywhere else.

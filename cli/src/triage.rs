@@ -9,7 +9,9 @@ use anyhow::{anyhow, bail, Context, Result};
 use crate::auto::STATE_PREFIX;
 use crate::forge::{self, Forge, Unit};
 use crate::harness::{self, Harness, Sessions, Task};
-use crate::{labels, skill};
+use crate::states::risk::Risk;
+use crate::vcs::Vcs;
+use crate::{labels, plan_risk, record, record_approval, skill};
 
 /// The labels a harness may ask for. A state is for `ns` to set, from the route.
 pub const CHOSEN_PREFIXES: [&str; 3] = ["type:", "priority:", "area:"];
@@ -81,14 +83,17 @@ pub struct Triaged {
     pub why: String,
     /// The numbers of the units it said must be done first. After [`run`], only those recorded.
     pub blocked_by: Vec<u64>,
+    /// The files it said the change touches, as it wrote them. Empty when it named none.
+    pub touches: String,
 }
 
-/// Reads the answer: why, then a `LABELS:` line, a `ROUTE:` line and optionally a `BLOCKED_BY:`
-/// line of unit numbers.
+/// Reads the answer: why, then a `LABELS:` line, a `ROUTE:` line and optionally `TOUCHES:` lines of
+/// files and a `BLOCKED_BY:` line of unit numbers.
 pub fn parse(reply: &str) -> Result<Triaged> {
     let mut route = None;
     let mut labels = Vec::new();
     let mut blocked_by = Vec::new();
+    let mut touches = Vec::new();
     let mut why = Vec::new();
     for line in reply.lines() {
         if let Some(r) = line.trim().strip_prefix("ROUTE:") {
@@ -99,6 +104,8 @@ pub fn parse(reply: &str) -> Result<Triaged> {
                 .map(|l| l.trim().to_string())
                 .filter(|l| !l.is_empty())
                 .collect();
+        } else if let Some(t) = line.trim().strip_prefix("TOUCHES:") {
+            touches.push(t.trim());
         } else if let Some(b) = line.trim().strip_prefix("BLOCKED_BY:") {
             blocked_by = b
                 .split(|c: char| !c.is_ascii_digit())
@@ -128,18 +135,25 @@ pub fn parse(reply: &str) -> Result<Triaged> {
         labels,
         why,
         blocked_by,
+        touches: touches.join(","),
     })
 }
 
-/// Triages unit `number` of the repository at `root`: asks the harness, then sets the labels.
+/// Triages unit `number` of the repository at `root`: asks the harness, then sets the labels. A unit
+/// it sends to be built with no spec is judged first, and a risky one goes to `define` instead.
 pub fn run(
     forge: &dyn Forge,
     harness: &dyn Harness,
+    vcs: &dyn Vcs,
     root: &Path,
     number: u64,
     limits: &Sessions,
 ) -> Result<Triaged> {
-    let unit = forge::unit_recorded_get(forge, root, number)?;
+    let mut unit = forge.unit_get(root, number)?;
+    let records = record::records_get(forge, root, number)?;
+    // Of the description alone, for the clearance is for the text the session is given.
+    let intent_line = record_approval::intent_cleared_line(&unit);
+    unit.body = records.after(&unit.body);
     if !unit.from_team {
         bail!("the author of unit {number} is not on the team");
     }
@@ -164,6 +178,24 @@ pub fn run(
         )));
     }
     let mut triaged = parse(&reply.text)?;
+    let mut skips_spec = None;
+    if triaged.route == Route::Build && records.spec.is_none() {
+        let named = plan_risk::Named::by_triage(&triaged.touches);
+        let whole = format!("# {}\n\n{}", unit.title, unit.body);
+        // An error leaves the unit as it was, to be triaged again.
+        match plan_risk::judge(vcs, harness, root, named, &whole, limits.timeout)
+            .map_err(harness::session_failed)?
+        {
+            Risk::Pass(reason) => skips_spec = Some(record_approval::quoted(&reason)),
+            Risk::Hold(why) => {
+                triaged.route = Route::Define;
+                triaged.why.push_str(&format!(
+                    "\n\nIt cannot skip the spec, because the change is risky: {}",
+                    record_approval::quoted(&why)
+                ));
+            }
+        }
+    }
     let remove: Vec<String> = unit
         .labels
         .iter()
@@ -179,7 +211,14 @@ pub fn run(
     }
     forge.unit_labels_set(root, number, &add, &remove)?;
     // Before a wontfix unit is closed, so the reason is on it when it is read closed.
-    let body = comment(&triaged, split.native.as_deref(), &add);
+    let mut body = comment(&triaged, split.native.as_deref(), &add);
+    if let Some(reason) = skips_spec {
+        body = format!(
+            "{intent_line}\n{body}\nThe spec is skipped: the intent itself says what passes or fails, no \
+             path it names has an owner in `CODEOWNERS`, and the risk classifier passed it. \
+             Its reason: {reason}\n"
+        );
+    }
     if let Err(e) = forge::unit_comment_post(forge, root, number, &body) {
         eprintln!("ns: unit {number} got no comment with the reason: {e:#}");
     }

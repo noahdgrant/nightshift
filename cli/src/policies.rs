@@ -14,6 +14,9 @@ use crate::vcs::Vcs;
 /// Where the pages are, from the repository root. A project with no policy has no such directory.
 pub const DIR: &str = "docs/policies";
 
+/// What starts the paragraph of a plan that says which pages it applied.
+pub const APPLIED: &str = "**Policies";
+
 const OWNER: &str = "**Owner**:";
 const STAGES: &str = "**Stages**:";
 /// What follows a rule that must always hold: the check or hook that enforces it, or that none does.

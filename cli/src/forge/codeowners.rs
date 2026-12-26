@@ -94,25 +94,37 @@ impl Owners {
     /// top: one sentence for each file that has an owner, or one for all of them when the file that
     /// names the owners is missing or cannot be read. Empty when nobody has to.
     pub fn holds(&self, files: &[String]) -> Vec<String> {
+        let so = match self {
+            Owners::Missing => {
+                "so a person merges every change; `ns init --factory` writes a first one"
+            }
+            Owners::Unreadable { .. } => "so a person merges every change",
+            Owners::Read { .. } => "so a person merges it",
+        };
+        let reasons = self.reasons(files).into_iter();
+        reasons.map(|why| format!("{why}, {so}")).collect()
+    }
+
+    /// What makes `files` a person's to decide on, before a merge as well as at one: what
+    /// [`Owners::holds`] says, without the merge.
+    pub fn reasons(&self, files: &[String]) -> Vec<String> {
         match self {
-            Owners::Missing => vec![format!(
-                "the base branch has no {NAME} file, so a person merges every change; `ns init --factory` writes a first one"
-            )],
-            Owners::Unreadable { why } => vec![format!("{why}, so a person merges every change")],
+            Owners::Missing => vec![format!("the base branch has no {NAME} file")],
+            Owners::Unreadable { why } => vec![why.clone()],
             Owners::Read { place, rules } => files
                 .iter()
-                .filter_map(|file| hold_find(place, rules, file))
+                .filter_map(|file| reason_find(place, rules, file))
                 .collect(),
         }
     }
 }
 
-/// Why a person must merge a change to `file`: the last rule that matches it names an owner.
-fn hold_find(place: &str, rules: &[Rule], file: &str) -> Option<String> {
+/// Why a change to `file` is a person's to decide on: the last rule that matches it names an owner.
+fn reason_find(place: &str, rules: &[Rule], file: &str) -> Option<String> {
     let last = rules.iter().rev().find(|r| r.pattern.matches(file));
     if let Some(rule) = last.filter(|r| r.has_owner) {
         return Some(format!(
-            "{file} has an owner in {place} (line {}: {}), so a person merges it",
+            "{file} has an owner in {place} (line {}: {})",
             rule.line, rule.text
         ));
     }
@@ -120,7 +132,7 @@ fn hold_find(place: &str, rules: &[Rule], file: &str) -> Option<String> {
     // in a place that is looked in first.
     PLACES
         .contains(&file)
-        .then(|| format!("{file} says what a person must merge, so a person merges it"))
+        .then(|| format!("{file} says what a person must merge"))
 }
 
 /// The rule in `content`, the text of line `line`, or `None` when it is empty or a comment. The
@@ -784,6 +796,8 @@ apps/ @octocat
             "cli/src/commands/hook.rs",
             "cli/src/containment.rs",
             "cli/src/forge/codeowners.rs",
+            "cli/src/plan_risk.rs",
+            "cli/src/record_approval.rs",
             "cli/src/states/base.rs",
             "cli/src/states/passed.rs",
             "cli/src/states/ship.rs",

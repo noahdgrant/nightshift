@@ -158,6 +158,18 @@ pub fn plan<'a>(
     plan
 }
 
+impl Plan<'_> {
+    /// Takes each unit that `why` gives a reason for out of the queue, and skips it for that.
+    pub fn queue_hold(&mut self, why: impl Fn(&Unit) -> Option<String>) {
+        for unit in std::mem::take(&mut self.queue) {
+            match why(unit) {
+                Some(why) => self.skipped.push((unit, why)),
+                None => self.queue.push(unit),
+            }
+        }
+    }
+}
+
 /// Highest priority first, then lowest number. A unit with no priority goes last.
 pub fn order(unit: &Unit) -> (usize, u64) {
     let rank = PRIORITIES

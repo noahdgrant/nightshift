@@ -6,6 +6,7 @@ use crate::approvals::{approval_in_force, FileApprovals};
 use crate::areas::{self, Areas, Taken};
 use crate::forge::{ChangeState, Checks, Forge, Unit};
 use crate::offers::{self, Offers};
+use crate::record_approval::{self, Begun, Waits};
 use crate::runlog::{Reason, Resume, RunLog};
 use crate::state::State;
 use crate::states::{self, findings, ship};
@@ -37,7 +38,8 @@ enum ReviewHold {
 #[derive(ClapArgs)]
 pub struct ListArgs {
     /// List only the units a person must act on, each with what to do and where: a change
-    /// request to merge, a stuck unit to read, a gate to pass, or a decision on the unit.
+    /// request to merge, a spec or a plan to approve, a stuck unit to read, a gate to pass, or a
+    /// decision on the unit.
     #[arg(long)]
     attention: bool,
     /// With `--attention`, print one JSON line for each unit instead of text.
@@ -295,8 +297,32 @@ fn checks_describe(checks: Checks) -> Value {
     }
 }
 
+/// Why `unit` waits for a person to approve its spec or its plan, when its status is one from which
+/// it would be planned or built next.
+fn approval_waits_find(
+    forge: &dyn Forge,
+    log: &RunLog,
+    root: &std::path::Path,
+    unit: &Unit,
+) -> Result<Option<Waits>> {
+    let has = |label: &str| unit.labels.iter().any(|l| l == label);
+    let builds = has(auto::READY) || has(status::WAITING_FOR_HUMAN);
+    if !builds && !has(status::NEEDS_DEFINE) {
+        return Ok(None);
+    }
+    let comments = forge.unit_comments_list(root, unit.number)?;
+    if !builds {
+        // Without a spec it waits for one, and with an approved one for a plan.
+        return Ok(record_approval::spec_waits_find(unit, &comments));
+    }
+    let begun = super::run::unit_begun(log, unit.number)?;
+    // One that waits for a person and never ran waits for something else, unless it has a record.
+    let begun = if has(auto::READY) { begun } else { Begun::Yes };
+    Ok(record_approval::waits_find(unit, &comments, begun))
+}
+
 /// What a person must do next on `unit`, in a few words, and where to do it, or `None` when the
-/// unit needs nobody: it is ready, running, waiting on other units, or its run reached `done` and
+/// unit needs nobody: it is ready with nothing to approve, running, waiting on other units, or its run reached `done` and
 /// it waits only for `ns` to grade a change request a person merged. The status label says whether a person is needed; the run log
 /// and the change request say which action.
 fn attention_find(
@@ -317,7 +343,21 @@ fn attention_find(
             &unit.url,
         )));
     }
+    let approve = |waits: Waits| Ok(Some(item("approve", &waits.why, &waits.next)));
+    if has(auto::READY) {
+        return approval_waits_find(forge, log, root, unit)?.map_or(Ok(None), approve);
+    }
     if has(status::NEEDS_DEFINE) {
+        if let Some(waits) = approval_waits_find(forge, log, root, unit)? {
+            return approve(waits);
+        }
+        if record_approval::plan_due(unit, &forge.unit_comments_list(root, n)?) {
+            return Ok(Some(item(
+                "plan",
+                "plan it from its approved spec",
+                &format!("ns unit plan {n}"),
+            )));
+        }
         return Ok(Some(item(
             "decide",
             "define what to build with the agent",
@@ -403,6 +443,9 @@ fn attention_find(
         }
         Some(_) | None => {}
     }
+    if let Some(waits) = approval_waits_find(forge, log, root, unit)? {
+        return approve(waits);
+    }
     // A run stopped at a gate leaves the unit's last move into the state it runs next.
     let gate = log
         .last_move(&id)?
@@ -426,7 +469,8 @@ fn attention_find(
     }))
 }
 
-/// One unit in full: what `unit_describe` gives, with the attempt it is in out of the most a state
+/// One unit in full: what `unit_describe` gives, with its spec and its plan and who approved them, the
+/// approval it waits for, the attempt it is in out of the most a state
 /// may have, how often a rebase conflict sent it back to `build`, the unit it waits for when that
 /// one merges next, why it stopped when it is stuck, the commit `ship` found that no review has
 /// judged, what a person must do when the unit waits for one, the tokens of its kept sessions, the
@@ -447,6 +491,12 @@ fn unit_detail(
     // Only a ready unit that has not started can wait, so no other costs a look at every unit.
     if unit.labels.iter().any(|l| l == auto::READY) && areas.due(unit.number)? {
         area_waits_describe(&mut described, unit, &areas.taken(&forge.unit_list(root)?)?);
+    }
+    let comments = forge.unit_comments_list(root, unit.number)?;
+    described["records"] = record_approval::describe(unit, &comments);
+    if let Some(waits) = approval_waits_find(forge, log, root, unit)? {
+        described["waits_for_approval"] = waits.why.into();
+        described["next"] = waits.next.into();
     }
     described["attempt"] = json!(log.attempt(&id)?);
     described["max_attempts"] = manifest::max_attempts_read(root)?.into();

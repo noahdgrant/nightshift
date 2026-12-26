@@ -1,4 +1,4 @@
-use crate::common::{git, script, Repo};
+use crate::common::{cleared_arms, git, script, Repo};
 
 use assert_cmd::Command;
 use serde_json::{json, Value};
@@ -61,13 +61,14 @@ fn run_ns(
             format!("*/issues/{number}) cat <<'EOF'\n{issue}\nEOF\n;;\n")
         })
         .collect();
+    let cleared = cleared_arms(&issues.join(","));
     script(
         &bin,
         "gh",
         &format!(
             r#"case "$1" in
 api) case "$*" in
-{one}*/issues/*) echo "gh: Not Found (HTTP 404)" >&2; exit 1;;
+{cleared}{one}*/issues/*) echo "gh: Not Found (HTTP 404)" >&2; exit 1;;
 *) cat <<'EOF'
 [[{}]]
 EOF
