@@ -2548,6 +2548,7 @@ fn closing_a_unit_out_of_review_rounds_closes_it_and_runs_nothing() {
         String::from_utf8(out).unwrap(),
         "{\"decided\":\"close\",\"unit\":5}\n"
     );
+    assert_eq!(findings_kept(&repo)["findings"][0]["outcome"], "unknown");
     let gh = gh_log(&repo);
     assert!(gh.contains("issue close 5 --reason not planned"), "{gh}");
     assert!(
@@ -8206,6 +8207,98 @@ pub fn run_merged(repo: &Repo, fakes: &Fakes, extra: &[&str]) -> assert_cmd::ass
     let mut args = vec!["--merge"];
     args.extend(extra);
     run_with(repo, &tools(repo, fakes), &args)
+}
+
+/// The one line of `findings.jsonl`, whose file nobody else may read.
+fn findings_kept(repo: &Repo) -> serde_json::Value {
+    use std::os::unix::fs::PermissionsExt;
+    let file = repo.path.join(".git/ns/findings.jsonl");
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let kept = lines(&std::fs::read(&file).unwrap());
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    kept[0].clone()
+}
+
+#[test]
+fn what_came_of_a_finding_outlives_the_workspace_and_only_its_count_is_shown() {
+    let repo = Repo::new();
+    let out = run_merged(&repo, &summary_finding(), &[]).success();
+    assert!(!repo.workspace("5").exists());
+    let kept = findings_kept(&repo);
+    assert_eq!(kept["unit"], "5");
+    let mut found = kept["findings"][0].clone();
+    let text = found["text"].take();
+    assert!(
+        text.as_str().unwrap().contains("the thing is wrong"),
+        "{text}"
+    );
+    assert_eq!(
+        found,
+        serde_json::json!({
+            "name": "F1-shs",
+            "round": 1,
+            "session": "Maintainability",
+            "areas": ["architecture", "docs and comments"],
+            "place": "thing.txt:1",
+            "votes": {"confirmed": 2, "of": 2},
+            "fix_level": "none",
+            "outcome": "fixed",
+            "text": null,
+        })
+    );
+    let listed = Command::cargo_bin("ns")
+        .unwrap()
+        .args(["grade", "list"])
+        .current_dir(&repo.path)
+        .assert()
+        .success();
+    let listed = String::from_utf8_lossy(&listed.get_output().stdout).into_owned();
+    assert!(
+        listed
+            .contains("  architecture, docs and comments  1 *       100%   0%     0%        0%\n"),
+        "{listed}"
+    );
+    let printed = out.get_output();
+    let printed = [&printed.stdout, &printed.stderr].map(|b| String::from_utf8_lossy(b));
+    for said in [&listed, &*printed[0], &*printed[1]] {
+        assert!(!said.contains("the thing is wrong"), "{said}");
+    }
+}
+
+#[test]
+fn what_a_review_that_failed_with_no_finding_in_the_form_said_is_kept_with_what_came_of_it() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        first_review: FAIL,
+        ..Fakes::passing()
+    };
+    run_merged(&repo, &fakes, &[]).success();
+    let found = findings_kept(&repo)["findings"].clone();
+    assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+    assert_eq!(
+        (&found[0]["name"], &found[0]["outcome"]),
+        (&"F1-shs".into(), &"fixed".into())
+    );
+    let text = found[0]["text"].as_str().unwrap();
+    assert!(text.contains("\n> reviewed the diff\n"), "{text}");
+}
+
+#[test]
+fn a_finding_open_when_a_person_accepts_the_change_is_accepted_once_it_merged() {
+    let repo = Repo::new();
+    codeowners_set(&repo, SOURCE_FREE);
+    let path = out_of_rounds(&repo);
+    run_with(&repo, &path, &["--decide", "accept", "--merge"]).success();
+    let found = findings_kept(&repo)["findings"].clone();
+    // The second round left the one of the first open and raised its own.
+    let outcomes: Vec<_> = found
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| &f["outcome"])
+        .collect();
+    assert_eq!(outcomes, ["accepted", "accepted"], "{found}");
 }
 
 /// Adds `text` to the repository's manifest.

@@ -481,10 +481,11 @@ impl RunLog {
             .max())
     }
 
-    /// Every event in the file, none when it does not exist; a line that is not JSON is left out.
+    /// Every event in the file, none when it does not exist; a line that is not JSON is left out,
+    /// as one is that a full disk cut, also inside a character.
     pub fn events(&self) -> Result<Vec<Value>> {
-        let text = match std::fs::read_to_string(&self.path) {
-            Ok(text) => text,
+        let text = match std::fs::read(&self.path) {
+            Ok(raw) => String::from_utf8_lossy(&raw).into_owned(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => {
                 return Err(e).with_context(|| format!("cannot read {}", self.path.display()))
@@ -653,6 +654,19 @@ mod tests {
         let path = tmp.path().join("runs.jsonl");
         std::fs::write(&path, text).unwrap();
         (tmp, RunLog { path })
+    }
+
+    #[test]
+    fn a_line_cut_inside_a_character_costs_only_itself() {
+        let (_tmp, log) = log_with("{\"unit\":\"7\"}\n");
+        let mut raw = std::fs::read(&log.path).unwrap();
+        raw.extend(b"{\"text\":\"caf\xc3\n{\"unit\":\"8\"}\n");
+        std::fs::write(&log.path, raw).unwrap();
+        let expected = [
+            serde_json::json!({"unit": "7"}),
+            serde_json::json!({"unit": "8"}),
+        ];
+        assert_eq!(log.events().unwrap(), expected);
     }
 
     #[test]

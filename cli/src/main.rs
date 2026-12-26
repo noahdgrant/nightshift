@@ -20,6 +20,7 @@ mod escapes;
 mod filing;
 mod filter;
 mod finding;
+mod finding_outcomes;
 mod finish;
 mod forge;
 mod grades;

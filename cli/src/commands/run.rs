@@ -28,7 +28,8 @@ use crate::states::{
 };
 use crate::transcripts::Transcripts;
 use crate::{
-    auto, config, forge, harness, manifest, os, record, status, two_approvals, vcs, workspace,
+    auto, config, finding_outcomes, forge, harness, manifest, os, record, status, two_approvals,
+    vcs, workspace,
 };
 
 #[derive(ClapArgs)]
@@ -876,13 +877,18 @@ fn decided(
 }
 
 /// Closes a unit a person decided not to go on with after its review ran out of rounds, and takes
-/// its status away. Its workspace and branch stay. The decision is printed and logged.
+/// its status away. Its workspace and branch stay. The decision is printed and logged, and what came
+/// of the findings of its reviews is kept, for the unit is done.
 fn unit_close(ctx: &Context, log: &RunLog, root: &Path, unit: &str) -> Result<()> {
     ctx.forge.unit_close(root, ctx.unit)?;
     status::unit_status_clear(ctx.forge.as_ref(), root, ctx.unit)?;
     let event = json!({ "unit": unit, "decided": Decision::Close.name() });
     println!("{}", runlog::event_printed(&event));
-    log.append(&event)
+    log.append(&event)?;
+    if let Some(workspace) = &ctx.workspace {
+        finding_outcomes::last_keep(ctx.vcs.as_ref(), root, unit, &workspace.path);
+    }
+    Ok(())
 }
 
 /// The change request of the stuck unit's branch, if the forge has one.
