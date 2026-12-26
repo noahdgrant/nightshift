@@ -977,11 +977,12 @@ impl Forge for GitHub {
         if let ChangeRequestName::Given(name) = name {
             args.push(name);
         }
-        args.extend(["--json", "headRefName,labels"]);
+        args.extend(["--json", "headRefName,labels,isCrossRepository"]);
         let json = self.gh(dir, &args)?;
         let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
         Ok(HeadAndLabels {
             branch: text(&v["headRefName"]),
+            own: v["isCrossRepository"] == false,
             labels: v["labels"]
                 .as_array()
                 .into_iter()
@@ -992,6 +993,7 @@ impl Forge for GitHub {
     }
 
     fn change_request_own_list(&self, repo: &Path, branch: &str) -> Result<Vec<ChangeRequest>> {
+        const LISTED_MAX: usize = 1000;
         let json = self.gh(
             repo,
             &[
@@ -1004,14 +1006,16 @@ impl Forge for GitHub {
                 // `--head` goes by the name of the branch alone, so forks can put theirs before the
                 // repository's own. `gh` asks for a hundred at a time, and stops at the last one.
                 "--limit",
-                "1000",
+                &LISTED_MAX.to_string(),
                 "--json",
                 "number,url,title,body,state,headRefOid,mergedAt,mergeCommit,isCrossRepository",
             ],
         )?;
         let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        v.as_array()
-            .context("gh did not print a list of change requests")?
+        let listed = v
+            .as_array()
+            .context("gh did not print a list of change requests")?;
+        let own: Vec<ChangeRequest> = listed
             .iter()
             // Also true of one whose fork was deleted.
             .filter(|pr| pr["isCrossRepository"] == false)
@@ -1037,7 +1041,11 @@ impl Forge for GitHub {
                     merged_as: pr["mergeCommit"]["oid"].as_str().map(String::from),
                 })
             })
-            .collect()
+            .collect::<Result<_>>()?;
+        if own.is_empty() && listed.len() >= LISTED_MAX {
+            bail!("the newest {LISTED_MAX} change requests from a branch {branch} are all of forks, so whether the repository has one of its own is not known");
+        }
+        Ok(own)
     }
 
     fn change_request_by_commit(&self, repo: &Path, commit: &str) -> Result<Option<CameFrom>> {
@@ -2623,6 +2631,12 @@ esac
 
         let gh = fake(tmp.path(), &format!("[{}]", list[..2].join(",")));
         assert_eq!(gh.change_request_get(tmp.path(), "ns/1").unwrap(), None);
+
+        // As many as are asked for, so an own one may come after them.
+        let full = vec![pr(5, "CLOSED", true); 1000];
+        let gh = fake(tmp.path(), &format!("[{}]", full.join(",")));
+        let err = gh.change_request_get(tmp.path(), "ns/1").unwrap_err();
+        assert!(err.to_string().contains("is not known"), "{err:#}");
     }
 
     #[test]

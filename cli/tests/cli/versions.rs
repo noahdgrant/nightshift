@@ -380,7 +380,7 @@ fn a_checkout_git_refuses_does_not_let_a_merge_past_the_hook() {
     script(
         &bin,
         "gh",
-        r#"echo '{"headRefName":"ns/12","labels":[{"name":"needs-human-merge"}]}'"#,
+        r#"echo '{"headRefName":"ns/12","isCrossRepository":false,"labels":[{"name":"needs-human-merge"}]}'"#,
     );
     let call = serde_json::json!({
         "hook_event_name": "PreToolUse",

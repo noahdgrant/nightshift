@@ -57,7 +57,7 @@ pub fn tools_kept(repo: &Repo, fakes: &Fakes) -> String {
   --remove-label) rm "{bin}/label-$a";;
   esac; prev=$a; done;;
 "pr view") l=; [ -e "{bin}/label-needs-human-merge" ] && l='{{"name":"needs-human-merge"}}'
-  echo '{{"headRefName":"ns/5","labels":['"$l"']}}'; exit 0;;
+  echo '{{"headRefName":"ns/5","isCrossRepository":false,"labels":['"$l"']}}'; exit 0;;
 esac
 exec "{bin}/gh.plain" "$@""#,
             bin = bin.display()

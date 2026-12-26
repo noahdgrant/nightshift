@@ -25,11 +25,15 @@ fn gh(repo: &Repo) -> std::path::PathBuf {
 /// The change request `gh pr view` finds: its head branch and labels.
 fn change_request(repo: &Repo, branch: &str, labels: &[&str]) {
     let labels: Vec<_> = labels.iter().map(|l| json!({ "name": l })).collect();
-    std::fs::write(
-        repo.path.parent().unwrap().join("view.json"),
-        json!({ "headRefName": branch, "labels": labels }).to_string(),
-    )
-    .unwrap();
+    view(
+        repo,
+        &json!({ "headRefName": branch, "labels": labels, "isCrossRepository": false }),
+    );
+}
+
+fn view(repo: &Repo, says: &Value) {
+    let file = repo.path.parent().unwrap().join("view.json");
+    std::fs::write(file, says.to_string()).unwrap();
 }
 
 fn gh_log(repo: &Repo) -> String {
@@ -152,7 +156,7 @@ fn closing_a_unit_change_request_is_refused() {
     let (decision, reason) = decide(&repo, "gh pr close 34 --comment 'redo'").unwrap();
     assert_eq!(decision, "deny");
     assert!(reason.contains("ns unit run <unit> --fresh"), "{reason}");
-    assert!(gh_log(&repo).contains("pr view 34 --json headRefName,labels"));
+    assert!(gh_log(&repo).contains("pr view 34 --json headRefName,labels,isCrossRepository"));
 }
 
 #[test]
@@ -176,7 +180,7 @@ fn merging_a_change_request_held_for_a_person_asks_first() {
     let (decision, reason) = decide(&repo, "gh pr merge --squash 34").unwrap();
     assert_eq!(decision, "ask");
     assert!(reason.contains("needs-human-merge"), "{reason}");
-    assert!(gh_log(&repo).contains("pr view 34 --json headRefName,labels"));
+    assert!(gh_log(&repo).contains("pr view 34 --json headRefName,labels,isCrossRepository"));
 }
 
 /// Runs `ns unit approve` with `args` in `repo`.
@@ -213,6 +217,38 @@ fn an_approved_unit_merge_is_allowed_and_logged_with_the_note() {
     assert_eq!(logged[0]["change_request"], "34");
     assert_eq!(logged[0]["approval"], "unit");
     assert_eq!(logged[0]["note"], "12 is good to merge");
+}
+
+#[test]
+fn a_change_request_of_a_fork_is_not_the_units_whose_branch_name_it_has() {
+    // Of a fork, and one the forge does not say that of.
+    for of_fork in [json!(true), Value::Null] {
+        for approval in [&["12"][..], &["--all", "--until", "06:30"]] {
+            let repo = Repo::new();
+            let held = json!([{ "name": "needs-human-merge" }]);
+            view(
+                &repo,
+                &json!({ "headRefName": "ns/12", "labels": held, "isCrossRepository": of_fork }),
+            );
+            approve(&repo, approval).success();
+            for merge in ["gh pr merge 34 --squash", "gh pr merge"] {
+                assert_eq!(verdict(&repo, merge).as_deref(), Some("ask"), "{of_fork}");
+            }
+            assert!(merges_logged(&repo).is_empty());
+            assert_eq!(verdict(&repo, "gh pr close 34"), None, "{of_fork}");
+        }
+    }
+}
+
+#[test]
+fn an_approved_merge_is_allowed_however_the_units_own_change_request_is_named() {
+    let repo = Repo::new();
+    change_request(&repo, "ns/12", &["needs-human-merge"]);
+    approve(&repo, &["12"]).success();
+    for name in ["34", "https://github.com/o/r/pull/34", ""] {
+        let merge = format!("gh pr merge {name}");
+        assert_eq!(verdict(&repo, &merge).as_deref(), Some("allow"), "{name}");
+    }
 }
 
 #[test]
