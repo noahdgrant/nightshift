@@ -26,8 +26,8 @@ const PROBLEM: &str = "build.problem";
 const EARLIER_SUMMARY: &str = "# The summary of the earlier build\n\n\
     An earlier build of this unit left the summary below. Yours replaces it, so it must still \
     describe the unit's whole change: keep what still holds, among it the **Assumptions**, \
-    `## Defend this` and **How to undo it**, change what your work made untrue, and add what you \
-    changed.";
+    `## Risk`, `## How to revert` and `## Defend this`, change what your work made untrue, and add \
+    what you changed.";
 
 /// How many times a build hands failed checks back to its own session before it goes wrong.
 const CHECKS_FIXES: usize = 2;
@@ -201,6 +201,8 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     // After `ship` sent the unit back for a reason that was not the code, the code may be what the
     // last review passed: `verify` and `review` would judge it again for nothing.
     if let Some(seen) = review::passed_unchanged(ctx, &dir, &id)? {
+        // No review reads what this build wrote, and the change request shows a person the summary.
+        BuildSummary::reviewed_restore(&dir, &id)?;
         let (made, both) = (passed::Made::ByBuild, [seen.as_str(), &head]);
         let carried = passed::carry(ctx, &root, &dir, State::Build, made, both, None)?;
         if let passed::Carried::No(why) = carried {

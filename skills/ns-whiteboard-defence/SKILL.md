@@ -12,7 +12,7 @@ Reference and read-only: change nothing, and write no file. Answer in the shape 
 Follow the code the question is about to the commit that made it: `git log`, `git blame`, and `git log -S '<text>'` for code that has moved or gone. Then follow the commit to the change request and the unit it names, and read:
 
 - the unit's description and its discussion;
-- the change request's body: the build summary and its `## Defend this` section;
+- the change request's body: the build summary, whose `## Defend this`, `## Risk` and `## How to revert` say the most;
 - the kept sessions of the unit (`ns unit log <unit>`), when they are still there;
 - `docs/GLOSSARY.md` and the pages under `docs/`.
 

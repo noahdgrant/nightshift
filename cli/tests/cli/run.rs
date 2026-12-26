@@ -3782,7 +3782,8 @@ fn failed_checks_send_the_unit_back_to_build_with_their_names() {
     let moves = moves(out);
     assert!(moves.contains(&"ship>build".to_string()), "{moves:?}");
     assert_eq!(moves.last().unwrap(), "waiting merge");
-    assert_eq!(read(&repo, "build.md"), "rebuilt with the evidence\n");
+    // The rebuild left the code as it was, so its summary gives way to the one the review read.
+    assert_eq!(read(&repo, "build.md"), "built the thing\n");
     let log = gh_log(&repo);
     assert_eq!(
         log.matches("pr create").count(),
@@ -7206,8 +7207,8 @@ GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/nul
     assert!(
         after.contains(
             "Yours replaces it, so it must still describe the unit's whole change: keep what \
-             still holds, among it the **Assumptions**, `## Defend this` and **How to undo it**, \
-             change what your work made untrue, and add what you changed."
+             still holds, among it the **Assumptions**, `## Risk`, `## How to revert` and \
+             `## Defend this`, change what your work made untrue, and add what you changed."
         ),
         "{prompt}"
     );
@@ -10400,9 +10401,11 @@ fn an_open_change_request_is_given_the_screenshots_and_keeps_the_rest_of_its_des
     let log = gh_log(&repo);
     assert!(!log.contains("pr create"), "{log}");
     assert!(
-        log.contains(
-            "pr edit 9 --body A person's words.\n\n<!-- ns-screenshots -->\n## Screenshots\n"
-        ),
+        log.contains("<!-- /ns-build-summary -->\n\n<!-- ns-screenshots -->\n## Screenshots\n"),
+        "{log}"
+    );
+    assert!(
+        log.contains("pr edit 9 --body A person's words.\n\n"),
         "{log}"
     );
     assert!(
@@ -10426,7 +10429,9 @@ fn an_open_change_request_loses_the_screenshots_of_a_ui_it_no_longer_touches() {
     run(&repo, &path).success();
     let log = gh_log(&repo);
     assert!(
-        log.contains("pr edit 9 --body Summary.\n\nCloses #5\n"),
+        log.contains("pr edit 9 --body Summary.\n\n")
+            && log.contains("<!-- /ns-build-summary -->\n\nCloses #5\n")
+            && !log.contains("ns-screenshots"),
         "{log}"
     );
 }

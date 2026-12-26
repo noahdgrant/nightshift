@@ -3,7 +3,7 @@ use std::path::Path;
 use anyhow::{anyhow, bail, Context as _, Result};
 use serde_json::json;
 
-use super::build_summary::BuildSummary;
+use super::build_summary::{BuildSummary, REVIEWED};
 use super::{after_merge, escaped_case, session_run, Context, BUILT_SNAPSHOT};
 use crate::approvals::{Approvals, FileApprovals};
 use crate::artifact::{self, DIR};
@@ -325,7 +325,7 @@ pub fn change_base_find(
         .with_context(|| format!("cannot find the commit the change of unit {unit} was made on"))
 }
 
-/// The notes the states left under `.ns/<unit>/`, other than the build summary and the snapshot,
+/// The notes the states left under `.ns/<unit>/`, other than the build summary, its copy and the snapshot,
 /// each under its file name, in name order.
 fn notes_read(dir: &Path, unit: &str) -> Vec<(String, String)> {
     let Ok(entries) = std::fs::read_dir(dir.join(DIR).join(unit)) else {
@@ -334,7 +334,7 @@ fn notes_read(dir: &Path, unit: &str) -> Vec<(String, String)> {
     let mut names: Vec<String> = entries
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n != "build.md" && n != BUILT_SNAPSHOT)
+        .filter(|n| n != "build.md" && n != REVIEWED && n != BUILT_SNAPSHOT)
         .collect();
     names.sort();
     names

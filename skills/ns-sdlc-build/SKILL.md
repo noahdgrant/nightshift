@@ -50,10 +50,14 @@ Done when your work is exactly one commit and none of it is uncommitted, or the 
 End with a short summary:
 
 - **Changed**: what the commit does.
-- **Tests**: each requirement and the test that covers it.
+- **Testing**: what you ran and what it showed, with the test that covers each requirement, and what was not tested.
+- **Risk**: what could break, and for whom.
+- **How to revert**: whether reverting the commit is enough, and what else it takes when it is not, such as after a migration or a release.
 - **Policies**, when a page names this stage.
 - **Assumptions** and **Noticed**, when you have any.
 - **Introduced by**, when the change fixes a defect: the commit that brought the defect in, found with `git log -S` or `git blame`, and what shows it. A commit that only moved the wrong line did not bring it in. When no change did, or when you cannot tell, say that and why: never guess a commit.
+
+A change request you open has `## Testing`, `## Risk` and `## How to revert` as sections of its body, within the repository's template when it has one. A small change needs one line in each. The commit's body does not need them.
 
 ## When told something went wrong
 

@@ -1,6 +1,7 @@
 //! Code forges (units and change requests) behind one trait. Everything specific to one lives
 //! in its own file.
 
+pub mod change_request_template;
 pub mod codeowners;
 mod github;
 pub mod issue_forms;
@@ -12,6 +13,39 @@ use anyhow::Result;
 
 use crate::record::{self, Records};
 use crate::record_approval;
+
+/// The parts of a remote's address.
+struct Address {
+    by_ssh: bool,
+    /// In small letters, with no user and no port.
+    host: String,
+    /// What follows the host.
+    path: String,
+}
+
+impl Address {
+    /// `None` when `address` names no host, as a path does.
+    fn parse(address: &str) -> Option<Self> {
+        let (by_ssh, authority, path) = match address.split_once("://") {
+            Some((scheme, rest)) => {
+                let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+                (scheme.contains("ssh"), authority, path)
+            }
+            // `user@host:path`. With a slash before the colon it is a path.
+            None => match address.split_once(':') {
+                Some((host, path)) if !host.contains('/') => (true, host, path),
+                Some(_) | None => return None,
+            },
+        };
+        let host = authority.rsplit('@').next().unwrap_or_default();
+        let host = host.split(':').next().unwrap_or_default().to_lowercase();
+        (!host.is_empty()).then(|| Self {
+            by_ssh,
+            host,
+            path: path.to_string(),
+        })
+    }
+}
 
 pub trait Forge {
     /// The login the forge sees `ns` as when it works on the repository at `repo`. An error

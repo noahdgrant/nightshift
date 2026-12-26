@@ -10,7 +10,7 @@ This is part of the area spec, for a unit with a section `# The plan`, or slices
 
 ## The build summary
 
-This is part of the area docs and comments. The build summary ends with a `## Defend this` section, and it is true to the diff. A missing section, or one the diff contradicts, is a finding. (`ns-whiteboard-defence` reads it later, to explain the change when asked.) Check that **How to undo it** is present and true to the diff: a summary that says reverting the commit is enough, when the change writes a migration or leaves data behind, is a finding.
+This is part of the area docs and comments. The build summary has the sections `## Testing`, `## Risk`, `## How to revert` and `## Defend this`, and each is true to the diff. A missing or empty section, or one the diff contradicts, is a finding. (`ns-whiteboard-defence` reads them later, to explain the change when asked.) Check that `## How to revert` is present and true to the diff: a summary that says reverting the commit is enough, when the change writes a migration or leaves data behind, is a finding.
 
 ## Check the earlier findings
 

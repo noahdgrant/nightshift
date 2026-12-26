@@ -9,6 +9,7 @@ use super::merge_queue;
 use super::passed::{self, Carried, Made, Next, Passed, Unreviewed};
 use super::risk;
 use super::rounds::Rounds;
+use super::summary_section;
 use super::{Context, Done, Facts};
 use crate::approvals::{approval_in_force, Approval, Approvals, FileApprovals};
 use crate::artifact;
@@ -859,9 +860,22 @@ fn section_splice(body: &str, start_line: &str, end_line: &str, shown: Option<&s
 /// The description of a unit's change request: the disclosure, the build summary and, when the
 /// change touches the UI, the section that shows its screenshots.
 fn body_write(build: &str, shown: Option<&str>) -> String {
-    let shown = shown.map(|s| format!("\n\n{s}")).unwrap_or_default();
-    // A session wrote the summary, and named the files the screenshots' section shows.
-    risk::markers_off(&format!("{DISCLOSURE}\n\n{}{shown}", build.trim_end()))
+    // A session named the files the screenshots' section shows.
+    let shown = shown
+        .map(|s| format!("\n\n{}", risk::markers_off(s)))
+        .unwrap_or_default();
+    format!("{DISCLOSURE}\n\n{}{shown}", summary_section::section(build))
+}
+
+/// The build summary of what `ship` publishes. `None` when the unit has none, and when a person
+/// opened its change request and the unit was taken over: what is published is then their change, and
+/// a summary an earlier build left may not be true of it.
+fn summary_find(ctx: &Context, dir: &Path, id: &str) -> Result<Option<String>> {
+    let log = RunLog::open(ctx.vcs.as_ref(), &ctx.vcs.root_find(&ctx.from)?)?;
+    if log.judged(id)?.taken_over {
+        return Ok(None);
+    }
+    Ok(artifact::read(dir, id, "build.md").ok())
 }
 
 /// Publishes the screenshots the last verification took, and returns the section of the change
@@ -1163,7 +1177,11 @@ fn publish(
             // are not published again: that would drop the commit its description shows.
             if open {
                 let shown = screenshots_publish(ctx, dir, id)?.map(|s| risk::markers_off(&s));
-                let body = body_splice(&existing.body, shown.as_deref());
+                let body = match summary_find(ctx, dir, id)? {
+                    Some(build) => summary_section::update(&existing.body, &build),
+                    None => existing.body.clone(),
+                };
+                let body = body_splice(&body, shown.as_deref());
                 if body != existing.body {
                     ctx.forge
                         .change_request_body_set(dir, existing.number, &body)?;
