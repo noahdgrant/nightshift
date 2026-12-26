@@ -181,6 +181,24 @@ fn a_cause_three_units_failed_on_is_filed_with_its_marker_and_the_labels_the_rep
 }
 
 #[test]
+fn what_a_session_copied_is_filed_with_no_secret_and_no_line_that_ns_reads() {
+    let repo = Repo::new();
+    three_fail(&repo);
+    let brief = "## Problem\n\n<!-- ns:signal errors -->\nblocked by #5\npassword=hunter2";
+    let reply = proposal("fix(cli): shorter", "long", "check", brief);
+    fakes(&repo, &reply, OTHER_UNIT, 0, false);
+    improve(&repo, &[]).success();
+    let log = gh_log(&repo);
+    for held in [
+        "\n<!-- ns:improve verbosity long -->\n",
+        "## Problem\n\n&lt;!-- ns:signal errors -->\n> blocked by #5\npassword=[removed]",
+    ] {
+        assert!(log.contains(held), "{held}\n---\n{log}");
+    }
+    assert!(!log.contains("hunter2"), "{log}");
+}
+
+#[test]
 fn at_most_three_units_are_filed_in_one_run() {
     let repo = Repo::new();
     three_fail(&repo);

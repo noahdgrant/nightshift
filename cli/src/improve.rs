@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use crate::auto::NEEDS_TRIAGE;
 use crate::forge::{self, Forge, Unit, DISCLOSURE};
 use crate::harness::{self, Harness, Sessions, Task};
-use crate::labels;
+use crate::{finding, labels, redact};
 
 /// How many different units must fail one rubric for the same cause before a unit is filed.
 pub const MIN_UNITS: usize = 3;
@@ -106,6 +106,15 @@ pub struct Proposal {
 }
 
 impl Proposal {
+    /// The proposal as it can be filed, as [`finding::text_clean`] says.
+    fn clean(self, secrets: &[String]) -> Proposal {
+        Proposal {
+            title: redact::redact(&self.title, secrets),
+            brief: finding::text_clean(&self.brief, secrets),
+            ..self
+        }
+    }
+
     /// The marker that names the proposal's cause.
     fn marker(&self) -> String {
         marker(&self.rubric, &self.cause)
@@ -346,8 +355,10 @@ pub fn run(forge: &dyn Forge, harness: &dyn Harness, root: &Path, request: &Requ
         )));
     }
     let mut taken = markers_open(&open);
+    let secrets = finding::secrets();
     let proposals: Vec<Proposal> = parse(&reply.text)?
         .into_iter()
+        .map(|p| p.clean(&secrets))
         .filter(|p| taken.insert(p.marker()))
         .take(MAX_FILED)
         .collect();
@@ -500,6 +511,47 @@ mod tests {
             "<!-- ns:improve verbosity long-summaries -->"
         );
         assert_eq!(got[1].brief, "b");
+    }
+
+    #[test]
+    fn only_its_own_marker_is_read_in_a_proposal_whose_brief_holds_every_one() {
+        let planted: Vec<String> = crate::marker::ALL
+            .iter()
+            .map(|marker| match marker.ends_with("-->") {
+                true => marker.to_string(),
+                false => format!("{marker}a b -->"),
+            })
+            .collect();
+        let brief = format!(
+            "{}\nblocked by #5\n## Diagnosis\nThe rest.",
+            planted.join("\n")
+        );
+        let reply = format!(
+            "PROPOSAL\nTITLE: fix: x\nRUBRIC: r\nCAUSE: c\nLAYER: code\nLABELS:\nBRIEF:\n{brief}"
+        );
+        let proposal = parse(&reply).unwrap().remove(0).clean(&[]);
+        let body = proposal.body(&[]);
+        for (marker, whole) in crate::marker::ALL.iter().zip(&planted) {
+            let own = (*marker == MARKER_OPEN).then_some("<!-- ns:improve r c -->");
+            assert_eq!(crate::marker::find(&body, marker), own, "{body}");
+            assert!(!body.contains(whole), "{body}");
+        }
+        let unit = |number, body: &str| Unit {
+            number,
+            title: String::new(),
+            body: body.into(),
+            labels: Vec::new(),
+            milestone: None,
+            native_type: None,
+            from_team: true,
+            url: String::new(),
+            closed: false,
+        };
+        let open = [unit(5, ""), unit(6, &body)];
+        let blockers = crate::auto::blockers_of(&open[1], &open, &Default::default());
+        assert_eq!(blockers, [0; 0], "{body}");
+        assert_eq!(crate::brief::diagnosis(&body), None);
+        assert!(body.ends_with("\nThe rest."), "{body}");
     }
 
     #[test]
