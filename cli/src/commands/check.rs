@@ -20,7 +20,7 @@ pub fn run(args: Args) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&here)?;
     let top = vcs.workspace_find(&here)?;
-    let problems = rubric::repo_read(&root).1;
+    let problems = rubric::repo_read(&top).1;
     if !problems.is_empty() {
         eprintln!("{}", problems.join("\n"));
         println!(

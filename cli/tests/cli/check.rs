@@ -297,3 +297,21 @@ fn an_invalid_rubric_file_still_says_whether_this_worktree_has_checks() {
     std::fs::remove_file(ws.join(".nightshift/check")).unwrap();
     assert_eq!(configured(&ws), Some(false));
 }
+
+#[test]
+fn a_linked_worktree_is_held_to_its_own_rubric_files_and_not_the_main_checkouts() {
+    let (repo, ws) = with_files(&[("keep.txt", b"x\n")]);
+    let break_in = |top: &std::path::Path| {
+        let file = top.join("docs/agents/rubrics/bad.md");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "---\nname: other\npass: 0.5\n---\nJudge.\n").unwrap();
+        file
+    };
+    let main_only = break_in(&repo.path);
+    ns(&ws, &["check"]).success();
+    ns(&repo.path, &["check"]).failure();
+    std::fs::remove_file(main_only).unwrap();
+    break_in(&ws);
+    ns(&ws, &["check"]).failure();
+    ns(&repo.path, &["check"]).success();
+}
