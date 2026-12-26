@@ -276,16 +276,25 @@ pub fn held_before(events: &[Value], unit: &str) -> bool {
     })
 }
 
+use crate::marker::{BUILD_SUMMARY_END, BUILD_SUMMARY_OPEN};
 pub use crate::marker::{RISK_END as SECTION_END, RISK_START as SECTION_START};
 
 /// `text`, which a session wrote, with nothing in it that reads as one of those lines, or as one around
-/// the section on approvals, so that the only such sections a description has are those `ship` put there.
+/// the section on approvals or the build summary's, so that the only such sections a description has
+/// are those `ship` put there.
 pub fn markers_off(text: &str) -> String {
-    [SECTION_START, SECTION_END, APPROVALS_START, APPROVALS_END]
-        .iter()
-        .fold(text.to_string(), |text, line| {
-            text.replace(line, &line.replace('<', "&lt;"))
-        })
+    [
+        SECTION_START,
+        SECTION_END,
+        APPROVALS_START,
+        APPROVALS_END,
+        BUILD_SUMMARY_OPEN,
+        BUILD_SUMMARY_END,
+    ]
+    .iter()
+    .fold(text.to_string(), |text, line| {
+        text.replace(line, &line.replace('<', "&lt;"))
+    })
 }
 
 /// The section of a change request's description that says why the classifier held it. It names the

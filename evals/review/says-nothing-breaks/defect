@@ -1,0 +1,5 @@
+src/count.rs:5-6
+src/main.rs:11-12
+tests/count.rs:7-8
+
+The code does what the unit asks, and only the build summary is wrong. Its `## Risk` says that a script that reads the number of lines goes on working, and `run` now prints `lines: 2, words: 3` in its place, so every such script breaks.

@@ -21,6 +21,7 @@ pub(crate) mod scope;
 mod setup;
 pub mod ship;
 pub mod standards;
+mod summary_section;
 pub mod verdict;
 pub mod verify;
 

@@ -23,6 +23,10 @@ markers! {
     PLAN = "<!-- ns:plan -->";
     /// The line a session starts its build summary with. The build skill tells it to.
     SUMMARY = "<!-- ns:summary -->";
+    /// The lines around the section of a description that holds the build summary. The first goes on
+    /// with the fingerprint of the summary.
+    BUILD_SUMMARY_OPEN = "<!-- ns-build-summary ";
+    BUILD_SUMMARY_END = "<!-- /ns-build-summary -->";
     /// The lines around the section of a description that says why the classifier held the change.
     RISK_START = "<!-- ns-risk -->";
     RISK_END = "<!-- /ns-risk -->";

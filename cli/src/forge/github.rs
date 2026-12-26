@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use yaml_rust2::{Yaml, YamlLoader};
 
 use super::{
-    ApprovalsGiven, CameFrom, ChangeRequest, ChangeRequestAction, ChangeRequestName,
+    Address, ApprovalsGiven, CameFrom, ChangeRequest, ChangeRequestAction, ChangeRequestName,
     ChangeRequestVerb, ChangeState, Checks, ChecksRequired, Closed, Comment, Filed, Forge,
     HeadAndLabels, Label, Merge, NotSetUp, Rerun, Unit,
 };
@@ -121,28 +121,13 @@ fn address_served(
     hosts: &[String],
     ssh: &dyn Fn(&str) -> Option<String>,
 ) -> Option<Served> {
-    let (by_ssh, authority, path) = match address.split_once("://") {
-        Some((scheme, rest)) => {
-            let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-            (scheme.contains("ssh"), authority, path)
-        }
-        // `user@host:path`. With a slash before the colon it is a path.
-        None => match address.split_once(':') {
-            Some((host, path)) if !host.contains('/') => (true, host, path),
-            Some(_) | None => return None,
-        },
-    };
-    let host = authority.rsplit('@').next().unwrap_or_default();
-    let host = host.split(':').next().unwrap_or_default().to_lowercase();
+    let Address { by_ssh, host, path } = Address::parse(address)?;
     let known = |host: &str| {
         host == "github.com"
             || host.ends_with(".github.com")
             || host.ends_with(".ghe.com")
             || hosts.iter().any(|h| h.eq_ignore_ascii_case(host))
     };
-    if host.is_empty() {
-        return None;
-    }
     let host = if known(&host) {
         host
     } else if by_ssh {
@@ -159,10 +144,7 @@ fn address_served(
     } else {
         host
     };
-    Some(Served {
-        host,
-        path: path.to_string(),
-    })
+    Some(Served { host, path })
 }
 
 /// The address of the repository in `info`, what GitHub says of it, without the scheme: its host,

@@ -11,6 +11,8 @@ use crate::harness::{Harness, Reply};
 pub use crate::marker::SUMMARY as MARKER;
 
 const FILE: &str = "build.md";
+/// The summary the last review that passed judged.
+pub(super) const REVIEWED: &str = "build.reviewed.md";
 
 /// A unit's build summary. It is one a session marked or the one kept as `build.md`, never a
 /// session's last message as such.
@@ -36,6 +38,21 @@ impl BuildSummary {
     /// Keeps the summary as the unit's and returns its path.
     pub fn write(&self, workspace: &Path, unit: &str) -> Result<PathBuf> {
         artifact::write(workspace, unit, FILE, &self.0)
+    }
+
+    /// Keeps `text`, which a review that passes judged. A later build may leave the code as it is, and
+    /// no review reads the summary it writes.
+    pub fn reviewed_keep(workspace: &Path, unit: &str, text: &str) -> Result<()> {
+        artifact::write(workspace, unit, REVIEWED, text).map(drop)
+    }
+
+    /// Makes the summary that review judged the unit's again. Nothing when none was kept, as by an
+    /// `ns` from before it was.
+    pub fn reviewed_restore(workspace: &Path, unit: &str) -> Result<()> {
+        match artifact::read(workspace, unit, REVIEWED) {
+            Ok(text) => Self(text).write(workspace, unit).map(drop),
+            Err(_) => Ok(()),
+        }
     }
 
     pub fn as_str(&self) -> &str {

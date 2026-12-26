@@ -796,6 +796,10 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let passed = kept
         .iter()
         .all(|s| verdict::parse(&s.text) == Some(Verdict::Pass));
+    // Before the round is kept, which is what says that the review passed.
+    if passed {
+        BuildSummary::reviewed_keep(&dir, &id, &build)?;
+    }
     let done = conclude(
         &dir, &id, &log, &reviews, seen, &path, &kept, passed, max_rounds,
     )?;
@@ -826,6 +830,9 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let passed = kept
         .iter()
         .all(|s| verdict::parse(&s.text) == Some(Verdict::Pass));
+    if passed {
+        BuildSummary::reviewed_keep(&dir, &id, summary.as_str())?;
+    }
     let done = conclude(
         &dir, &id, &log, &reviews, seen, &path, &kept, passed, max_rounds,
     )?;

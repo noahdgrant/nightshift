@@ -325,6 +325,7 @@ fn the_skills_init_writes_are_not_changes_but_the_manifest_hook_agents_file_stan
             ".github/CODEOWNERS",
             ".github/ISSUE_TEMPLATE/bug.yml",
             ".github/ISSUE_TEMPLATE/feature.yml",
+            ".github/pull_request_template.md",
             ".github/scripts/check-conventions.sh",
             ".github/workflows/closes-unit.yml",
             ".github/workflows/one-commit.yml",
@@ -733,7 +734,7 @@ fn an_agents_file_that_cannot_be_read_fails_init_and_is_left_as_it_is() {
 fn init_writes_the_check_of_each_chosen_convention_and_no_other() {
     let workflows = |repo: &Repo| -> Vec<String> {
         let all = changes(repo).into_iter();
-        all.filter(|f| f.starts_with(".github/") && !f.contains("ISSUE_TEMPLATE"))
+        all.filter(|f| f.starts_with(".github/") && !f.to_lowercase().contains("_template"))
             .collect()
     };
     const SCRIPT: &str = ".github/scripts/check-conventions.sh";
@@ -778,6 +779,7 @@ fn without_a_remote_init_says_that_nothing_enforces_the_conventions() {
     crate::common::git(&repo.path, &["remote", "remove", "origin"]);
     let (report, err) = said(framework_cmd(&repo).args(["--require-checks", "yes"]));
     assert_eq!(report["checks_required"], "no_forge");
+    assert_eq!(report["change_request_template_written"], false);
     assert!(err.contains("nothing enforces its conventions"), "{err}");
     assert_eq!(gh_log(&repo), "");
 }
@@ -807,6 +809,64 @@ fn on_github_without_gh_init_writes_the_workflows_and_says_to_install_it() {
     assert_eq!(report["issue_forms_written"], 2);
     assert!(!form(&repo, "bug").contains("\nlabels:"));
     assert!(err.contains("the issue forms may lack labels"), "{err}");
+}
+
+#[test]
+fn init_writes_a_change_request_template_where_the_forge_of_the_repository_reads_it() {
+    for (address, path) in [
+        (
+            "https://github.com/o/r.git",
+            ".github/pull_request_template.md",
+        ),
+        (
+            "git@gitlab.example.com:o/r.git",
+            ".gitlab/merge_request_templates/Default.md",
+        ),
+    ] {
+        let repo = Repo::bare();
+        let init = || {
+            let mut cmd = framework_cmd(&repo);
+            remote_move(&repo, address);
+            said(&mut cmd).0["change_request_template_written"].clone()
+        };
+        assert_eq!(init(), true, "{address}");
+        let text = std::fs::read_to_string(repo.path.join(path)).unwrap();
+        let sections: Vec<_> = text.lines().filter(|l| l.starts_with('#')).collect();
+        assert_eq!(sections, ["## Testing", "## Risk", "## How to revert"]);
+
+        // The repository's from now on: an edit stays, and so does its removal once committed.
+        std::fs::write(repo.path.join(path), "mine\n").unwrap();
+        assert_eq!(init(), false, "{address}");
+        assert_eq!(
+            std::fs::read_to_string(repo.path.join(path)).unwrap(),
+            "mine\n"
+        );
+        let git = |args: &[&str]| crate::common::git(&repo.path, args);
+        git(&["add", path]);
+        git(&["commit", "-q", "-m", "docs: add the template"]);
+        git(&["rm", "-q", path]);
+        git(&["commit", "-q", "-m", "docs: remove the template"]);
+        assert_eq!(init(), false, "{address}");
+        assert!(!repo.path.join(path).exists());
+    }
+
+    let elsewhere = Repo::bare();
+    let mut cmd = framework_cmd(&elsewhere);
+    remote_move(&elsewhere, "https://bitbucket.org/o/r.git");
+    let (report, _) = said(&mut cmd);
+    assert_eq!(report["change_request_template_written"], false);
+}
+
+#[test]
+fn init_adds_no_change_request_template_beside_one_the_repository_has() {
+    let repo = Repo::bare();
+    std::fs::create_dir(repo.path.join("docs")).unwrap();
+    let own = repo.path.join("docs/PULL_REQUEST_TEMPLATE.md");
+    std::fs::write(&own, "mine\n").unwrap();
+    let report = framework_in(&repo);
+    assert_eq!(report["change_request_template_written"], false);
+    assert_eq!(std::fs::read_to_string(own).unwrap(), "mine\n");
+    assert!(!repo.path.join(".github/pull_request_template.md").exists());
 }
 
 /// What `ns init` asks the forge for before it writes the issue forms.

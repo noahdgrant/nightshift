@@ -174,9 +174,18 @@ fn a_push_after_the_first_approval_asks_for_both_again() {
     assert_eq!(head(&repo), first);
 
     // Without `--merge` a person has the change brought up to date, which pushes another commit.
+    let summary = repo.workspace("5").join(".ns/5/build.md");
+    std::fs::write(summary, "built anew").unwrap();
     run_with(&repo, &path, &[]).success();
     let second = head(&repo);
     assert_ne!(second, first);
+    let built = |body: String| {
+        (
+            body.contains("built the thing"),
+            body.contains("built anew"),
+        )
+    };
+    assert_eq!(built(body(&repo)), (false, true));
     shows(
         &repo,
         &format!("it waits for 2 more of 2 approvals of commit {second}: 0 counted so far"),
@@ -189,6 +198,9 @@ fn a_push_after_the_first_approval_asks_for_both_again() {
     reviewed(&repo, &[("ann", &second), ("bob", &second)]);
     assert_eq!(waits(&repo, &path), None);
     assert_eq!(merges(&repo), 1);
+    let merged = body(&repo);
+    assert!(!merged.contains("ns-approvals"), "{merged}");
+    assert_eq!(built(merged), (false, true));
     let log = gh_log(&repo);
     assert!(
         log.contains(&format!("--match-head-commit {second}")),

@@ -60,7 +60,7 @@ fn marker(word: Word, subject: Subject, fingerprint: &str) -> String {
 }
 
 /// The first 16 digits of the hash of `texts`, each kept apart from the next.
-fn fingerprint(texts: &[&str]) -> String {
+pub(crate) fn fingerprint(texts: &[&str]) -> String {
     let mut hash = Sha256::new();
     for text in texts {
         // A description edited in a browser has the line ends of a form.

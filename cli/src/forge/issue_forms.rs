@@ -47,6 +47,13 @@ pub struct File {
 /// Whether the repository at `root` has templates of its own, of any kind and in any of their
 /// places. A `config.yml` alone counts: it says how the repository wants its issues filed.
 pub fn exist(root: &Path) -> Result<bool> {
+    template_exists(root, "issue_template")
+}
+
+/// Whether the repository at `root` has a file or a directory `name`, in small letters, with any
+/// ending and in any of the places GitHub looks for a template: `issue_template/`,
+/// `ISSUE_TEMPLATE.md`, or one with no ending.
+pub(super) fn template_exists(root: &Path, name: &str) -> Result<bool> {
     for place in PLACES {
         let dir = root.join(place);
         let entries = match std::fs::read_dir(&dir) {
@@ -55,9 +62,8 @@ pub fn exist(root: &Path) -> Result<bool> {
             Err(e) => return Err(e).with_context(|| format!("cannot read {}", dir.display())),
         };
         for entry in entries {
-            let name = entry?.file_name().to_string_lossy().to_ascii_lowercase();
-            // `issue_template/`, `issue_template.md`, or one with no ending.
-            if name.split('.').next() == Some("issue_template") {
+            let file = entry?.file_name().to_string_lossy().to_ascii_lowercase();
+            if file.split('.').next() == Some(name) {
                 return Ok(true);
             }
         }

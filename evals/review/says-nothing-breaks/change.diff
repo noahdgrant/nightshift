@@ -1,0 +1,83 @@
+diff --git a/src/count.rs b/src/count.rs
+--- a/src/count.rs
++++ b/src/count.rs
+@@ -1,13 +1,14 @@
+-/// Prints the number of lines on stdin and returns the exit code.
++/// Prints the number of lines and words on stdin, as `lines: 2, words: 3`, and returns the exit code.
+ pub fn run() -> i32 {
+     match std::io::read_to_string(std::io::stdin()) {
+         Ok(text) => {
+-            println!("{}", text.lines().count());
++            let (lines, words) = (text.lines().count(), text.split_whitespace().count());
++            println!("lines: {lines}, words: {words}");
+             0
+         }
+         Err(e) => {
+             eprintln!("stdin: {e}");
+             1
+         }
+     }
+ }
+diff --git a/src/main.rs b/src/main.rs
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,21 +1,21 @@
+ use clap::{Parser, Subcommand};
+ 
+ #[derive(Parser)]
+ struct Cli {
+     #[command(subcommand)]
+     command: Command,
+ }
+ 
+ #[derive(Subcommand)]
+ enum Command {
+-    /// Print the number of lines on stdin, as in `tally count < notes.txt`. Exits 1 when stdin is
+-    /// not UTF-8.
++    /// Print the number of lines and words on stdin as `lines: 2, words: 3`, as in
++    /// `tally count < notes.txt`. Exits 1 when stdin is not UTF-8.
+     Count,
+ }
+ 
+ fn main() {
+     let code = match Cli::parse().command {
+         Command::Count => tally::count::run(),
+     };
+     std::process::exit(code);
+ }
+diff --git a/tests/count.rs b/tests/count.rs
+--- a/tests/count.rs
++++ b/tests/count.rs
+@@ -1,27 +1,30 @@
+ use assert_cmd::Command;
+ use predicates::str::contains;
+ 
+ #[test]
+-fn count_prints_the_lines() {
+-    for (text, count) in [("", "0\n"), ("one two\nthree\n", "2\n")] {
++fn count_prints_the_lines_and_the_words() {
++    for (text, count) in [
++        ("", "lines: 0, words: 0\n"),
++        ("one two\nthree\n", "lines: 2, words: 3\n"),
++    ] {
+         Command::cargo_bin("tally")
+             .unwrap()
+             .arg("count")
+             .write_stdin(text)
+             .assert()
+             .success()
+             .stdout(count);
+     }
+ }
+ 
+ #[test]
+ fn count_of_text_that_is_not_utf_8_exits_1_and_prints_nothing() {
+     Command::cargo_bin("tally")
+         .unwrap()
+         .arg("count")
+         .write_stdin(b"one\n\xe9\n".to_vec())
+         .assert()
+         .code(1)
+         .stdout("")
+         .stderr(contains("stdin: "));
+ }

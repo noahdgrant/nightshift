@@ -8,7 +8,7 @@ use crate::checks::{self, COMMAND_FILE};
 use crate::conventions::Ask;
 use crate::deploy_page::Page;
 use crate::enforcement::Hosting;
-use crate::forge::{codeowners, issue_forms};
+use crate::forge::{change_request_template, codeowners, issue_forms};
 use crate::harness::Link;
 use crate::layer::{self, Layer, Recorded};
 use crate::{
@@ -213,7 +213,8 @@ fn labels_failed(recorded: Recorded) -> &'static str {
 /// workflows that check the conventions chosen, and offers to have the forge require them (see
 /// `enforcement`), and writes the issue forms when the repository has no templates (see
 /// `issue_forms`). It asks the forge for nothing else and goes on when it fails, so the framework
-/// needs none.
+/// needs none. There and on GitLab it writes a template for change requests when the repository has
+/// none (see `change_request_template`).
 ///
 /// The factory adds its page, a first `.github/CODEOWNERS`, which says what a person
 /// must merge, when the repository has none, the hooks that hold a session that supervises `ns` to
@@ -285,6 +286,7 @@ pub fn run(args: Args) -> Result<()> {
         Hosting::NoRemote | Hosting::Elsewhere => 0,
         Hosting::Served => issue_forms_write(forge::get().as_ref(), &root, &ensured.created)?,
     };
+    let template_written = change_request_template_write(&root, hosting)?;
     match layer {
         Layer::Framework => {}
         Layer::Factory => {
@@ -331,6 +333,7 @@ pub fn run(args: Args) -> Result<()> {
             "hooks": hooks,
             "workflows_written": workflows_written,
             "issue_forms_written": issue_forms_written,
+            "change_request_template_written": template_written,
             "instruction_files": instruction_files,
             "instructions_linked": instructions_linked,
             "conventions": conventions,
@@ -379,6 +382,27 @@ fn issue_forms_write(
     let forms = issue_forms::files(&have, &native);
     let files: Vec<(&str, &str)> = forms.iter().map(|f| (f.path, f.text.as_str())).collect();
     files_write(root, &files)
+}
+
+/// Writes the template for change requests, unless the repository has one of its own or once
+/// committed this one and has since deleted it, and returns whether it did.
+fn change_request_template_write(root: &std::path::Path, hosting: Hosting) -> Result<bool> {
+    let path = match hosting {
+        Hosting::NoRemote => None,
+        Hosting::Served => Some(change_request_template::GITHUB),
+        Hosting::Elsewhere => {
+            let addresses = vcs::get().remote_addresses_list(root)?;
+            change_request_template::on_gitlab(root, &addresses)
+                .then_some(change_request_template::GITLAB)
+        }
+    };
+    let Some(path) = path else {
+        return Ok(false);
+    };
+    if change_request_template::exists(root)? || vcs::get().workspace_file_known(root, path)? {
+        return Ok(false);
+    }
+    Ok(files_write(root, &[(path, change_request_template::TEXT)])? == 1)
 }
 
 /// The repository's usual checks command, by the first of its files that names one.
