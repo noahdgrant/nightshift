@@ -9,6 +9,7 @@ use crate::escapes::{self, Defect};
 use crate::harness::{Harness, Tokens, Usage};
 use crate::review_rounds;
 use crate::rubric::Grade;
+use crate::stages;
 use crate::transcripts::Session;
 
 /// What one kept session of a unit used: the state it ran for and what its transcript says of
@@ -220,10 +221,12 @@ struct Tally {
     passed: usize,
 }
 
-/// One ISO week's units that waited for a person, by the week they were merged in.
+/// One ISO week's waits for a person's approval of one thing, by the week they ended in.
 #[derive(Debug, PartialEq)]
 pub struct WaitRow {
     pub period: String,
+    /// What waited: `spec`, `plan` or `merge`.
+    pub waited: &'static str,
     pub units: usize,
     pub median_hours: f64,
     pub p90_hours: f64,
@@ -259,6 +262,7 @@ pub struct UnmergedRow {
 
 pub struct Report {
     pub weeks: Vec<Cell>,
+    pub stages: Vec<stages::Row>,
     pub waits: Vec<WaitRow>,
     pub cycles: Vec<CycleRow>,
     pub unmerged: Vec<UnmergedRow>,
@@ -346,6 +350,7 @@ pub fn report(entries: &[Entry], now: i64, weeks: u32) -> Report {
     };
     Report {
         weeks: cells(&week_keys, count(&|k| Some(k.week.clone()))),
+        stages: Vec::new(),
         waits: Vec::new(),
         cycles: Vec::new(),
         unmerged: Vec::new(),
@@ -365,6 +370,9 @@ pub fn report(entries: &[Entry], now: i64, weeks: u32) -> Report {
     }
 }
 
+/// What waits when `ship` leaves a change request for a person.
+const MERGE: &str = "merge";
+
 /// The value at fraction `q` of the sorted `values`, between its neighbours when it falls
 /// between two.
 pub fn quantile(values: &[f64], q: f64) -> f64 {
@@ -373,10 +381,11 @@ pub fn quantile(values: &[f64], q: f64) -> f64 {
     values[low] + (values[high] - values[low]) * (at - low as f64)
 }
 
-/// How long units waited for a person, from the run log's `events`: from a unit's first
-/// `not_merged` line to the `merged_at` of its take-over, counted in the ISO week of `merged_at`
-/// and only when that is one of the last `weeks` weeks up to `now`. A unit with no `merged_at`
-/// is not counted; a week with no unit has no row.
+/// How long units waited for a person, from the run log's `events`: for the approval of their spec
+/// and their plan, as [`stages::approvals`] finds it, and for their merge, from a unit's first
+/// `not_merged` line to the `merged_at` of its take-over. A wait is counted in the ISO week it ended
+/// in and only when that is one of the last `weeks` weeks up to `now`. One that has not ended is not
+/// counted; a week with no wait has no row.
 fn waits(events: &[Value], now: i64, weeks: u32) -> Vec<WaitRow> {
     let mut first: BTreeMap<&str, i64> = BTreeMap::new();
     let mut merged: BTreeMap<&str, i64> = BTreeMap::new();
@@ -391,23 +400,32 @@ fn waits(events: &[Value], now: i64, weeks: u32) -> Vec<WaitRow> {
             merged.insert(unit, m);
         }
     }
-    let mut by_week: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    let mut by_week: BTreeMap<(String, &'static str), Vec<f64>> = BTreeMap::new();
+    let mut wait = |waited, ended: i64, seconds: i64| {
+        if let Some(week) = week_of(ended) {
+            by_week
+                .entry((week, waited))
+                .or_default()
+                .push(seconds.max(0) as f64 / 3600.0);
+        }
+    };
+    for approved in stages::approvals(events) {
+        wait(approved.record, approved.at, approved.seconds);
+    }
     for (unit, merged_at) in merged {
-        let (Some(from), Some(week)) = (first.get(unit), week_of(merged_at)) else {
-            continue;
-        };
-        by_week
-            .entry(week)
-            .or_default()
-            .push((merged_at - from).max(0) as f64 / 3600.0);
+        if let Some(from) = first.get(unit) {
+            wait(MERGE, merged_at, merged_at - from);
+        }
     }
     weeks_back(now, weeks)
         .into_iter()
-        .filter_map(|period| {
-            let mut hours = by_week.remove(&period)?;
+        .flat_map(|week| ["spec", "plan", MERGE].map(|waited| (week.clone(), waited)))
+        .filter_map(|(period, waited)| {
+            let mut hours = by_week.remove(&(period.clone(), waited))?;
             hours.sort_by(f64::total_cmp);
             Some(WaitRow {
                 period,
+                waited,
                 units: hours.len(),
                 median_hours: quantile(&hours, 0.5),
                 p90_hours: quantile(&hours, 0.9),
@@ -591,6 +609,12 @@ fn cycles(
 }
 
 impl Report {
+    /// Adds the `Stages` table.
+    pub fn with_stages(mut self, rows: Vec<stages::Row>) -> Report {
+        self.stages = rows;
+        self
+    }
+
     /// Adds the `Human wait` table, from the run log's `events`, for the same weeks.
     pub fn with_waits(mut self, events: &[Value], now: i64, weeks: u32) -> Report {
         self.waits = waits(events, now, weeks);
@@ -665,6 +689,10 @@ impl Report {
                 ));
             }
         }
+        if !self.stages.is_empty() {
+            out.push_str("\nStages\n");
+            out.push_str(&stages::table(&self.stages));
+        }
         if !self.reviews.is_empty() {
             out.push_str("\nReview rounds\n");
             out.push_str(&review_rounds::table(&self.reviews));
@@ -674,13 +702,14 @@ impl Report {
             out.push_str("\nHuman wait\n");
             out.push_str(&grid(
                 std::iter::once(
-                    ["week", "units", "median hours", "p90 hours"]
+                    ["week", "approval of", "units", "median hours", "p90 hours"]
                         .map(String::from)
                         .to_vec(),
                 )
                 .chain(self.waits.iter().map(|w| {
                     vec![
                         w.period.clone(),
+                        w.waited.to_string(),
                         w.units.to_string(),
                         format!("{:.1}", w.median_hours),
                         format!("{:.1}", w.p90_hours),
@@ -767,14 +796,19 @@ impl Report {
         let left_out = (!self.models.is_empty())
             .then(|| json!({"kind": "model_left_out", "units": self.unmodelled}).to_string());
         let waits = self.waits.iter().map(|w| {
-            json!({
+            let mut line = json!({
                 "kind": "human_wait",
                 "period": w.period,
                 "units": w.units,
                 "median_hours": w.median_hours,
                 "p90_hours": w.p90_hours,
-            })
-            .to_string()
+            });
+            // `human_wait` has always been the wait for a merge alone, one line for each week.
+            if w.waited != MERGE {
+                line["kind"] = "approval_wait".into();
+                line["approval_of"] = w.waited.into();
+            }
+            line.to_string()
         });
         let cycles = self.cycles.iter().map(|c| {
             json!({
@@ -806,6 +840,12 @@ impl Report {
             .chain(models)
             .map(|line| line.to_string())
             .chain(left_out)
+            .chain(
+                self.stages
+                    .iter()
+                    .flat_map(|r| r.to_json())
+                    .map(|line| line.to_string()),
+            )
             .chain(self.reviews.iter().map(|r| r.to_json().to_string()))
             .chain((!self.left_out.is_empty()).then(|| self.left_out.to_json().to_string()))
             .chain(waits)
@@ -946,6 +986,7 @@ mod tests {
             waits(&events, NOW, 2),
             [WaitRow {
                 period: "2026-W45".into(),
+                waited: "merge",
                 units: 1,
                 median_hours: 6.0,
                 p90_hours: 6.0
@@ -1013,13 +1054,45 @@ mod tests {
         let r = report(&entries, NOW, 1).with_waits(&events, NOW, 1);
         assert!(
             r.render()
-                .ends_with("\nHuman wait\nweek      units  median hours  p90 hours\n2026-W45  1      6.0           6.0\n"),
+                .ends_with("\nHuman wait\nweek      approval of  units  median hours  p90 hours\n2026-W45  merge        1      6.0           6.0\n"),
             "{}",
             r.render()
         );
         assert_eq!(
             r.json_lines().last().unwrap(),
             r#"{"kind":"human_wait","median_hours":6.0,"p90_hours":6.0,"period":"2026-W45","units":1}"#
+        );
+    }
+
+    #[test]
+    fn the_wait_for_a_spec_and_a_plan_is_shown_beside_the_one_for_a_merge() {
+        let approved = |hours_ago: i64, hours: i64| json!({"written": NOW - (hours_ago + hours) * H, "approved": NOW - hours_ago * H});
+        let events = [
+            log(
+                "1",
+                NOW,
+                json!({"records": {"spec": approved(6, 2), "plan": approved(5, 0)}}),
+            ),
+            log(
+                "2",
+                NOW,
+                json!({"records": {"spec": approved(6, 4), "plan": null}}),
+            ),
+            not_merged("1", NOW - 10 * H),
+            took_over("1", NOW, NOW - 4 * H),
+        ];
+        let r = report(&[], NOW, 1).with_waits(&events, NOW, 1);
+        assert_eq!(
+            r.render(),
+            "\nHuman wait\n\
+             week      approval of  units  median hours  p90 hours\n\
+             2026-W45  spec         2      3.0           3.8\n\
+             2026-W45  plan         1      0.0           0.0\n\
+             2026-W45  merge        1      6.0           6.0\n"
+        );
+        assert_eq!(
+            r.json_lines()[1],
+            r#"{"approval_of":"plan","kind":"approval_wait","median_hours":0.0,"p90_hours":0.0,"period":"2026-W45","units":1}"#
         );
     }
 

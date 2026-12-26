@@ -34,7 +34,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         .path
         .clone();
     let id = ctx.unit.to_string();
-    let unit = crate::forge::unit_described_get(ctx.forge.as_ref(), &dir, ctx.unit)?;
+    let unit = super::unit_described_get(ctx)?;
     let build = artifact::read(&dir, &id, "build.md")?;
     let skill = skill::load_for_unit(skill::VERIFY)?;
     let verifications = Rounds::new(&dir, &id, "verify");

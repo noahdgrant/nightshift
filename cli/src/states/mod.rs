@@ -39,10 +39,11 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Local};
 
-use crate::forge::Forge;
+use crate::forge::{self, Forge, Unit};
 use crate::harness::{self, Events, Harness, KeptModel, Reply, RunsOn, Task, TimedOut};
 use crate::manifest::{self, Place};
 use crate::os::Os;
+use crate::record_approval::{self, Begun};
 use crate::runlog::{self, RunLog};
 use crate::state::{Outcome, State};
 use crate::transcripts::Transcripts;
@@ -266,6 +267,28 @@ pub fn run(ctx: &mut Context, state: State) -> Result<Done> {
         State::CleanUp => clean_up::run(ctx).map(Done::from),
         _ => Ok(Outcome::Pass.into()),
     }
+}
+
+/// The unit as the sessions that work on it read it: its body is followed by its spec, its plan and
+/// its other comments from the team, as [`forge::described`] shows them. An error that holds a
+/// [`Waits`](crate::record_approval::Waits) when no person approved the spec or the plan as it is
+/// now: no session works from a text that waits. The run log is told which spec and plan they are,
+/// when they are not those it was told last.
+pub(crate) fn unit_described_get(ctx: &Context) -> Result<Unit> {
+    let root = ctx.vcs.root_find(&ctx.from)?;
+    let mut unit = ctx.forge.unit_get(&root, ctx.unit)?;
+    let comments = ctx.forge.unit_comments_list(&root, ctx.unit)?;
+    let log = RunLog::open(ctx.vcs.as_ref(), &root)?;
+    let id = ctx.unit.to_string();
+    let records = record_approval::entry(&unit, &comments);
+    if log.records_last(&id)?.as_ref() != Some(&records) {
+        log.append(&serde_json::json!({ "unit": id, "records": records }))?;
+    }
+    if let Some(waits) = record_approval::waits_find(&unit, &comments, Begun::Yes) {
+        return Err(waits.into());
+    }
+    unit.body = forge::described(&unit.body, &unit.url, &comments);
+    Ok(unit)
 }
 
 /// Runs a session of `state` and keeps its transcript, also when the session ran out of time,

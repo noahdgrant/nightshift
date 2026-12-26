@@ -347,4 +347,11 @@ fn a_spec_edited_while_the_unit_is_built_stops_the_run_for_a_person_and_an_appro
     let out = run(&repo, &path).success();
     let moved = lines(&out.get_output().stdout);
     assert_eq!(moved[0]["state"], "verify", "{moved:?}");
+
+    let list = run_args(&repo, &path, &["grade", "list", "--json"]).success();
+    let stage = lines(&list.get_output().stdout)
+        .into_iter()
+        .find(|l| l["stage"] == "spec")
+        .unwrap();
+    assert_eq!((&stage["units"], &stage["changes"]), (&json!(1), &json!(1)));
 }

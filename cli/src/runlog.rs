@@ -430,6 +430,16 @@ impl RunLog {
         Ok(noted.find_map(|e| RiskLabel::parse(e["risk_label"].as_str()?)))
     }
 
+    /// The spec and the plan the last session of the unit was to work from, as
+    /// `record_approval::entry` gives them.
+    pub fn records_last(&self, unit: &str) -> Result<Option<Value>> {
+        let events = self.events()?;
+        let last = events
+            .iter()
+            .rfind(|e| e["unit"] == unit && e.get("records").is_some());
+        Ok(last.map(|e| e["records"].clone()))
+    }
+
     /// Notes every reason a person must merge the unit's change request, as `ship` found them.
     pub fn holds_append(&self, unit: &str, holds: &[String]) -> Result<()> {
         self.append(&serde_json::json!({ "unit": unit, "state": "ship", "holds": holds }))

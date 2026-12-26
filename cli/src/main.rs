@@ -50,6 +50,7 @@ mod scans;
 mod settings;
 mod signals;
 mod skill;
+mod stages;
 mod state;
 mod states;
 mod status;

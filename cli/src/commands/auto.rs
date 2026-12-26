@@ -1618,6 +1618,9 @@ mod tests {
         fn unit_create(&self, _: &Path, _: &str, _: &str, _: &[String]) -> Result<u64> {
             unreachable!()
         }
+        fn unit_filed_list(&self, _: &Path, _: i64) -> Result<Vec<crate::forge::Filed>> {
+            unreachable!()
+        }
         fn unit_dismissed_list(&self, _: &Path) -> Result<Vec<Unit>> {
             unreachable!()
         }

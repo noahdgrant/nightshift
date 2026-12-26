@@ -511,7 +511,7 @@ case "$p" in
   echo checked it
   if [ -e "$seen" ]; then echo '{verdict}'; else touch "$seen"; echo '{first}'; fi;;
 *"VERDICT: FAIL"*) printf %s "$p" > "{bin}/rebuild.prompt"; [ -x "{bin}/on-rebuild" ] && "{bin}/on-rebuild"; mark; echo rebuilt with the evidence;;
-*"The checks failed:"*) touch "{bin}/fixed"; mark; echo fixed it;;
+*"The checks failed:"*) [ -f "{bin}/on-checks-fix" ] && . "{bin}/on-checks-fix"; touch "{bin}/fixed"; mark; echo fixed it;;
 *"left uncommitted changes"*) {when_told}mark; echo committed when told;;
 *"commits on the branch"*|*"Squash them into one commit"*) {squash}mark; echo squashed when told;;
 *) if [ -e "{bin}/gate" ]; then log="$(cat "{bin}/gate")"; i=0; while [ $i -lt 600 ] && ! grep -q '"heartbeat"' "$log" 2>/dev/null; do i=$((i+1)); sleep 0.05; done; fi; [ -x "{bin}/on-build" ] && "{bin}/on-build"; {limited}{drop}printf %s "$p" > "{bin}/build.prompt"; b=$(printf %s '{builds}' | sed "s/UNIT/$(basename "$PWD")/"); mkdir -p "$(dirname "$b")"; printf %s '{content}' > "$b"; {run_checks}{commit}{built};;
@@ -1646,9 +1646,20 @@ fn build_verify_and_review_are_given_the_intent_the_spec_and_the_plan_however_lo
     let repo = Repo::new();
     let fakes = Fakes {
         comments: long_thread(),
+        first_review: "**Departures from the plan**\n\n- Slice 2 came first.\n\nVERDICT: PASS",
         ..Fakes::passing()
     };
-    run(&repo, &tools(&repo, &fakes)).success();
+    let path = tools(&repo, &fakes);
+    run(&repo, &path).success();
+    let list = run_args(&repo, &path, &["grade", "list", "--json"]).success();
+    let stage = lines(&list.get_output().stdout)
+        .into_iter()
+        .find(|l| l["stage"] == "plan")
+        .unwrap();
+    assert_eq!(
+        (stage["units"].as_u64(), stage["departed"].as_u64()),
+        (Some(1), Some(1))
+    );
     let bin = repo.path.parent().unwrap().join("bin");
     for name in ["build.prompt", "verify.prompt.1", "review.prompt.1"] {
         let prompt = std::fs::read_to_string(bin.join(name)).unwrap();
@@ -2650,6 +2661,29 @@ fn failing_checks_are_handed_back_to_the_build_session_without_an_attempt() {
     assert_eq!(resumed.len(), 1, "{calls}");
     let log = std::fs::read_to_string(repo.path.join(".git/ns/runs.jsonl")).unwrap();
     assert_eq!(log.matches(r#""checks_fix":"resumed""#).count(), 1, "{log}");
+}
+
+#[test]
+fn failing_checks_are_in_the_run_log_also_when_the_session_that_fixes_them_is_cut_short() {
+    let repo = Repo::new();
+    set_checks(&repo, true);
+    let fakes = Fakes {
+        build_commits: BuildCommits::OneWithSession,
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    let bin = repo.path.parent().unwrap().join("bin");
+    let limit = "echo 'Claude AI usage limit reached'; exit 1";
+    std::fs::write(bin.join("on-checks-fix"), limit).unwrap();
+    let out = run(&repo, &path).failure();
+    let out = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert!(out.contains("usage_limit"), "{out}");
+    let log = std::fs::read_to_string(repo.path.join(".git/ns/runs.jsonl")).unwrap();
+    assert_eq!(
+        log.matches(r#""checks_fix":"unfinished""#).count(),
+        1,
+        "{log}"
+    );
 }
 
 #[test]

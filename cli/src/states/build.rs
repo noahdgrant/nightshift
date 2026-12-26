@@ -46,7 +46,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         .path
         .clone();
     let id = ctx.unit.to_string();
-    let unit = crate::forge::unit_described_get(ctx.forge.as_ref(), &dir, ctx.unit)?;
+    let unit = super::unit_described_get(ctx)?;
     let evidence = verdict::evidence_ending_in(&dir, &id, Verdict::Fail);
     let problem = artifact::read(&dir, &id, PROBLEM).ok();
     let earlier = BuildSummary::read(&dir, &id).ok();
@@ -280,15 +280,17 @@ fn checks_fix(
         "{problem} Keep your work as one commit on the branch, amending it, and leave nothing \
          uncommitted."
     );
-    let fixed = resume(ctx, dir, session.clone(), prompt)?;
+    let fixed = resume(ctx, dir, session.clone(), prompt);
+    // Also when the session was cut short, for the log has nothing else that says the checks failed.
     log.checks_fix_append(
         id,
-        if fixed.is_some() {
-            "resumed"
-        } else {
-            "unresumable"
+        match &fixed {
+            Ok(Some(_)) => "resumed",
+            Ok(None) => "unresumable",
+            Err(_) => "unfinished",
         },
     )?;
+    let fixed = fixed?;
     if let Some(id) = fixed.as_ref().and_then(|reply| reply.session.clone()) {
         *session = Some(id);
     }

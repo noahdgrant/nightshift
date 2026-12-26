@@ -154,7 +154,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let sessions = manifest::review_sessions_read(&root)?;
     let verifiers = manifest::review_verifiers_read(&root)?;
     let max_rounds = manifest::review_max_rounds_read(&root)?;
-    let unit = crate::forge::unit_described_get(ctx.forge.as_ref(), &dir, ctx.unit)?;
+    let unit = super::unit_described_get(ctx)?;
     let build = artifact::read(&dir, &ctx.unit.to_string(), "build.md")?;
     let head = ctx.vcs.workspace_head_find(&dir)?;
     let base = base::judged(ctx, State::Review, &head)?.commit();
@@ -396,14 +396,47 @@ fn conclude(
     let path = reviews.keep(&text)?;
     seen.keep(dir, id)?;
     let verdict = if passed { Verdict::Pass } else { Verdict::Fail };
-    log.append(&serde_json::json!({
+    let mut entry = serde_json::json!({
         "unit": id, "state": "review", "round": round,
         "judged": seen.head, "base": seen.base, "verdict": verdict.word(),
-    }))?;
+    });
+    let said: Vec<bool> = kept.iter().filter_map(|s| departed(&s.text)).collect();
+    if !said.is_empty() {
+        entry["departed"] = said.contains(&true).into();
+    }
+    log.append(&entry)?;
     Ok(Done {
         outcome: outcome(verdict, round, max_rounds),
         facts: facts(kept, &text, &path),
     })
+}
+
+/// The line under which a review lists where the change departs from the plan, as its prompt says.
+const DEPARTURES: &str = "Departures from the plan";
+
+/// Whether the review `text` lists a departure from the plan under [`DEPARTURES`], or says that there
+/// is none. `None` when it says neither.
+fn departed(text: &str) -> Option<bool> {
+    let markup = |c: char| c.is_whitespace() || "*_#`:.-".contains(c);
+    let mut lines = text.lines();
+    let rest = lines.find_map(|line| line.trim_start_matches(markup).strip_prefix(DEPARTURES))?;
+    let said = std::iter::once(rest)
+        .chain(lines)
+        .map(|line| line.trim_matches(markup))
+        .find(|line| !line.is_empty())?;
+    if said.starts_with("VERDICT") {
+        return None;
+    }
+    let said = said.to_lowercase();
+    let none = said.strip_prefix("none").is_some_and(|after| {
+        !after.starts_with(char::is_alphanumeric) && !after.trim_start().starts_with("of ")
+    });
+    // Alone or before punctuation, for "Nothing in slice 2 was built" is a departure.
+    let nothing = ["there is none", "there are none", "nothing"]
+        .iter()
+        .filter_map(|word| said.strip_prefix(word))
+        .any(|after| !after.starts_with(|c: char| c.is_alphanumeric() || c.is_whitespace()));
+    Some(!none && !nothing && !said.starts_with("no departure"))
 }
 
 /// How a review in `round` with the merged `verdict` ends: it passes, or it fails and the unit
@@ -1096,6 +1129,50 @@ mod tests {
 
     fn names(sessions: u32) -> Vec<&'static str> {
         focuses(sessions).iter().map(|f| f.name).collect()
+    }
+
+    #[test]
+    fn a_review_says_whether_the_change_departs_from_its_plan_or_does_not_say() {
+        let prompt = skill::load_for_unit(skill::REVIEW).unwrap();
+        assert!(prompt.contains(&format!("**{DEPARTURES}**")));
+        for (list, expected) in [
+            (
+                "**Departures from the plan**\n\n- Slice 2 came first.\n",
+                Some(true),
+            ),
+            (
+                "## Departures from the plan\n\n1. None of the slices is there.\n",
+                Some(true),
+            ),
+            ("**Departures from the plan**\n\nNone\n", Some(false)),
+            ("**Departures from the plan**: None.\n", Some(false)),
+            (
+                "- **Departures from the plan:**\n  - None, it follows the order.\n",
+                Some(false),
+            ),
+            (
+                "**Departures from the plan**\nNo departures.\n",
+                Some(false),
+            ),
+            (
+                "**Departures from the plan**\n\nThere is none.\n",
+                Some(false),
+            ),
+            (
+                "**Departures from the plan**\n\nThere are none.\n",
+                Some(false),
+            ),
+            ("**Departures from the plan**\n\n- Nothing.\n", Some(false)),
+            (
+                "**Departures from the plan**\n\n- Nothing in slice 2 was built.\n",
+                Some(true),
+            ),
+            ("**Departures from the plan**\n\n", None),
+            ("It says nothing of departures from the plan.\n", None),
+        ] {
+            let text = format!("Read it all.\n\n{list}\nVERDICT: PASS\n");
+            assert_eq!(departed(&text), expected, "{list}");
+        }
     }
 
     #[test]
