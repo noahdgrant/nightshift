@@ -1,4 +1,4 @@
-use crate::common::{git, Repo};
+use crate::common::{git, script, Repo};
 
 use assert_cmd::Command;
 
@@ -418,6 +418,33 @@ fn a_committed_copy_is_kept_wherever_the_skills_folder_really_is() {
     git(&inner, &["config", "user.email", "t@example.com"]);
     git(&inner, &["config", "user.name", "t"]);
     committed_copy_is_kept(&nested, &inner, "");
+}
+
+#[test]
+fn a_hook_in_a_linked_worktree_keeps_a_committed_copy() {
+    let repo = Repo::bare();
+    skill_put(&repo.path.join(".claude/skills"), "ns-design-doc", RELEASED);
+    git(&repo.path, &["add", "."]);
+    git(&repo.path, &["commit", "-q", "-m", "our own"]);
+    let linked = repo.path.parent().unwrap().join("linked");
+    let at = linked.to_string_lossy();
+    git(&repo.path, &["worktree", "add", "-q", "-b", "other", &at]);
+    // Git sends what a hook prints to its own stderr.
+    let said = linked.parent().unwrap().join("said.json");
+    let ns = assert_cmd::cargo::cargo_bin("ns");
+    let sync = format!(
+        "test -n \"$GIT_DIR\" && env -u NS_DEV NS_DISPATCHED=1 '{}' repository sync >'{}'",
+        ns.display(),
+        said.display()
+    );
+    let hooks = repo.path.join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    script(&hooks, "pre-commit", &sync);
+    git(&linked, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    let report: serde_json::Value = serde_json::from_slice(&std::fs::read(&said).unwrap()).unwrap();
+    assert_eq!(report["synced"][0]["removed"], 0);
+    let copy = linked.join(".claude/skills/ns-design-doc/SKILL.md");
+    assert!(copy.is_file());
 }
 
 #[test]
