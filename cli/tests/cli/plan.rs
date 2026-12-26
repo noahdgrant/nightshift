@@ -526,12 +526,16 @@ fn a_plan_that_touches_an_owned_path_or_names_none_that_can_be_read_waits_for_a_
 }
 
 /// Plans unit 4 with `plan` where `CODEOWNERS` holds `owners` and the base branch has a `Dockerfile`,
-/// and returns what the forge was told.
+/// `src/exact.rs` and `cli/Dockerfile`, and returns what the forge was told.
 fn planned_where(owners: &str, plan: &str) -> String {
     let repo = Repo::new();
     forge(&repo, "Vague.", &["status:needs-define"]);
     std::fs::write(repo.path.join("Dockerfile"), "FROM scratch\n").unwrap();
-    git(&repo.path, &["add", "Dockerfile"]);
+    for file in ["src/exact.rs", "cli/Dockerfile"] {
+        std::fs::create_dir_all(repo.path.join(file).parent().unwrap()).unwrap();
+        std::fs::write(repo.path.join(file), "x\n").unwrap();
+    }
+    git(&repo.path, &["add", "Dockerfile", "src", "cli"]);
     git(&repo.path, &["commit", "-q", "-m", "add an image"]);
     crate::run::codeowners_set(&repo, owners);
     comments(
@@ -563,6 +567,20 @@ fn a_plan_that_names_a_file_with_an_owner_anywhere_waits_and_an_ordinary_one_doe
         (slice, "in `src/exact.rs(12)`", "src/exact.rs"),
         (slice, "in `src/exact.rs:12-20`", "src/exact.rs"),
         (slice, "in [it](src/exact.rs)", "src/exact.rs"),
+        (slice, "in _src/exact.rs_.", "src/exact.rs"),
+        (slice, "in __owned/x.rs__...", "owned/x.rs"),
+        (slice, "in +owned/x.rs", "owned/x.rs"),
+        (slice, "in @src/exact.rs", "src/exact.rs"),
+        (slice, "in -src/exact.rs", "src/exact.rs"),
+        (slice, "in a/src/exact.rs", "src/exact.rs"),
+        (slice, "in a/Dockerfile", "Dockerfile"),
+        (slice, "in ../r/src/exact.rs", "src/exact.rs"),
+        (slice, "in `$ROOT/src/exact.rs`", "src/exact.rs"),
+        (
+            slice,
+            "in https://github.com/o/r/blob/main/src/exact.rs#L3.",
+            "src/exact.rs",
+        ),
         (slice, "in `owned/`", "owned/"),
         (slice, "in `owned/*.rs`", "owned/"),
         // Under what changes.
@@ -665,6 +683,22 @@ fn a_policy_page_holds_a_plan_unless_the_plan_only_says_that_it_applied_it() {
         assert_eq!(log.contains("ns:cleared plan"), holds.is_none(), "{log}");
         assert!(log.contains(holds.unwrap_or_default()), "{log}");
     }
+}
+
+#[test]
+fn a_path_that_ends_like_one_with_an_owner_is_a_file_of_its_own() {
+    let plan = PLAN
+        .replace(
+            "does b.",
+            "reads cli/Dockerfile and web/Dockerfile, not vendor/owned/x.rs, web/owned/ or ../x/.",
+        )
+        .replace("- `a.rs` (new)", "- `web/Dockerfile` (new)");
+    let log = planned_where("/owned/ @ann\n/Dockerfile @ann\n", &plan);
+    assert!(log.contains("ns:cleared plan"), "{log}");
+    // The rest of a path is owned under a rule for every file, and is no file.
+    let plan = PLAN.replace("does b.", "reads src/a/b.rs, src/../../b.rs and src/a/.");
+    let log = planned_where("* @ann\n/src/\na.rs\n", &plan);
+    assert!(log.contains("ns:cleared plan"), "{log}");
 }
 
 #[test]

@@ -97,8 +97,10 @@ fn words(plan: &str) -> Vec<String> {
             || (applied && !line.starts_with('#') && (in_list || !after_blank));
         after_blank = false;
         for word in line.split(|c: char| !c.is_alphanumeric() && !"/._-+@%".contains(c)) {
-            // Underscores around a word are emphasis, or a part of its name.
-            for word in [word, word.trim_matches('_')] {
+            // What stands around a word, as emphasis or the sign of a line of a diff, can also be a
+            // part of its name.
+            let word = word.trim_end_matches('.');
+            for word in [word, word.trim_matches(['_', '+', '-', '@', '%'])] {
                 let word = word.trim_end_matches('.').trim_start_matches("./");
                 let word = word.trim_start_matches('/');
                 let left_out = word.is_empty() || (applied && is_policy_page(word));
@@ -186,17 +188,32 @@ pub fn judge(
     if !owned.is_empty() {
         return Ok(Risk::Hold(owned.join("; ")));
     }
+    let is_file = |path: &str| {
+        // The version control takes such a path for a directory, or for one outside the repository.
+        if path.split('/').any(|part| ["", ".", ".."].contains(&part)) {
+            return Ok(false);
+        }
+        let kind = vcs.workspace_file_kind(root, &tip, path)?;
+        Ok::<_, anyhow::Error>(kind == FileKind::Plain)
+    };
+    let mentioned = |why: Vec<String>| {
+        let why = why.join("; ");
+        Ok(Risk::Hold(format!("the plan mentions a file: {why}")))
+    };
     for word in named.words {
         let why = owners.reasons(std::slice::from_ref(&word));
         // A word with no slash is any word, unless it is a file there.
-        if !why.is_empty()
-            && (word.contains('/')
-                || vcs.workspace_file_kind(root, &tip, &word)? == FileKind::Plain)
-        {
-            return Ok(Risk::Hold(format!(
-                "the plan mentions a file: {}",
-                why.join("; ")
-            )));
+        if !why.is_empty() && (word.contains('/') || is_file(&word)?) {
+            return mentioned(why);
+        }
+        // A link or a variable can stand before the path of a file there. Not in a word that is
+        // the path of another file.
+        for (slash, _) in word.match_indices('/') {
+            let end = &word[slash + 1..];
+            let why = owners.reasons(&[end.to_string()]);
+            if !why.is_empty() && is_file(end)? && !paths.contains(&word) && !is_file(&word)? {
+                return mentioned(why);
+            }
         }
     }
     let page = vcs.workspace_file_read(root, &tip, review_page::PATH)?;
