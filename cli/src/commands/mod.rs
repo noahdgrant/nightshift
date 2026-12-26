@@ -190,11 +190,14 @@ pub enum Signal {
 
 #[derive(Subcommand)]
 pub enum Eval {
-    /// Run the review, verifiers included, or the verify skill on its cases and report how often
-    /// it is right. Every run is one or more real harness calls and costs subscription time.
+    /// Run the intent, spec, plan, review (verifiers included) or verify skill on its cases and
+    /// report how often it is right. Every run is one or more real harness calls and costs
+    /// subscription time.
     ///
     /// Prints one JSON object. A run is right when it gives the expected verdict or, for a review
-    /// case that names its defect, when a finding of that defect was confirmed. Exits 0 when every
+    /// case that names its defect, when a finding of that defect was confirmed. A run of intent,
+    /// spec or plan is a conversation with a scripted person, and is right when its text holds what
+    /// the case says it should and lacks what it should not. Exits 0 when every
     /// run was right or, with `--against`, when no case is `worse` or `unclear`, and 1 otherwise. A run that went wrong
     /// itself counts under `errors`, not `wrong`. A usage limit ends the runs and is in no count.
     Run(eval::RunArgs),

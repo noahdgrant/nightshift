@@ -238,9 +238,12 @@ pub enum Place {
     Verify,
     Review,
     Risk,
+    /// Any other. It has no key of its own, so the default one names it.
+    Other,
 }
 
 impl Place {
+    /// Every place that has a key of its own.
     pub const ALL: [Place; 6] = [
         Place::Triage,
         Place::Troubleshoot,
@@ -259,6 +262,7 @@ impl Place {
             Place::Verify => "verify",
             Place::Review => "review",
             Place::Risk => "risk",
+            Place::Other => PLACE_DEFAULT_KEY,
         }
     }
 }

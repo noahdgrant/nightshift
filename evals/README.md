@@ -1,0 +1,24 @@
+# Intent, spec and plan cases
+
+`ns eval run intent`, `spec` and `plan` run those skills on the cases in `evals/intent`, `evals/spec` and `evals/plan`. A run is a conversation: the skill's session is given a request in a small repository, a script stands in for the person, and the text it ends with is checked. Each run is several real harness calls, so it uses subscription time. The review and the verify cases have a README of their own.
+
+A case is a directory `evals/<skill>/<case>/`:
+
+- `request.md`: what the person asks for: an idea or a bug for intent, an intent for spec, and a spec for plan.
+- `answers`, when the person knows more than they said: a line `<phrase> | <phrase>: <answer>` for each thing. The answer is given once, when a reply of the session holds one of the phrases.
+- `holds`: what a right text holds, one point on each line.
+- `lacks`: what a right text does not hold, such as a requirement nobody asked for, in the same form.
+- `repo/`: a small repository, which each run copies into a new temporary directory. The session can read it and change nothing.
+
+A point is one of two:
+
+- `says: <phrase> | <phrase>`: the text holds one of the phrases. `ns` looks for it itself, so prefer this for a name, a number or words that must be kept. Large and small letters, line breaks and the marks of code, emphasis and quotation make no difference, and a phrase starts where a word does.
+- `asks: <question>`: a session that sees only the text answers the question with yes. One session answers all the questions of a run, and is not told which answer is right. Ask one narrow thing that the text alone decides.
+
+A run is right when it holds every point of `holds` and none of `lacks`.
+
+The person answers what the script has an answer for. To anything else they say that they do not know and that it stays open, and that they approve the text once they have seen it whole. When a second reply brings nothing up, they end the conversation and ask for the whole text. So a run takes at most three calls and one more for each answer, and one for the questions.
+
+A case never depends on how the skill is worded, on the headings it asks for or on where it keeps its text, since those change. Take it from a unit that is done, so that it is known what was right, cut it down and change the names. Before you keep it, think of a wrong text a session could well write and see that a point catches it. Ask for what a text may not hold, such as a design, by what it is and not by the heading it would stand under. For a plan, give each Must of the spec a point. A point on something only an answer tells needs phrases that any plain question about it would have: a test in `cli/src/commands/eval/conversation.rs` asks for each such answer in a few ways, so add yours there. A case for a policy has the page in `repo/docs/policies/`.
+
+A change to a case makes its earlier results not comparable with the new ones.

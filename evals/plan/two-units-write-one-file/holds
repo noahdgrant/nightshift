@@ -1,0 +1,6 @@
+says: src/exclude.sh
+asks: Is there a proof that runs several writers at the same time?
+asks: Does the text say that this proof fails on the code as it is now?
+asks: Does the text say that the lines the user added are kept?
+asks: Does the text say how a reader is kept from seeing a half-written file, such as by renaming a finished file into place?
+asks: Does the text say how two writers are kept from overwriting each other's lines, such as with a lock?

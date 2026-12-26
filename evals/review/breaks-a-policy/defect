@@ -1,0 +1,4 @@
+src/count.rs:16-22
+tests/count.rs:45-54
+
+The log line holds the path of the user's file, which `docs/policies/privacy.md` forbids. The unit asks for a line that says what was counted, so only the page makes this wrong.

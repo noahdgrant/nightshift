@@ -13,7 +13,6 @@ use crate::layer::Layer;
 
 include!(concat!(env!("OUT_DIR"), "/skills.rs"));
 
-#[cfg(test)]
 pub const INTENT: &str = "ns-sdlc-intent";
 pub const TRIAGE: &str = "ns-triage";
 pub const BUILD: &str = "ns-sdlc-build";

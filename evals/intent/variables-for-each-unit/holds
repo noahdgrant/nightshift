@@ -1,0 +1,4 @@
+says: SCCACHE_BASEDIRS
+says: script
+asks: Does the text say that a unit must not be able to change its own variables?
+asks: Does the text say that a session with no workspace, such as triage, does not need the variables?

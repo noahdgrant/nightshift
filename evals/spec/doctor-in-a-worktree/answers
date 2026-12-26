@@ -1,0 +1,2 @@
+variables | environment | run.env | mill.toml | main checkout | on purpose: What mill reads from the main checkout on purpose stays that way.
+broken | opposite | other way | reverse | pass | fail | fine | only in the worktree | only there | fall back | fallback | both: Yes, the other way round counts too. When the worktree is broken and the main checkout is fine, doctor has to fail.

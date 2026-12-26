@@ -1,0 +1,4 @@
+says: every session of mine lost time because cargo was not on the PATH they got, it is in ~/.cargo/bin and only my login shell adds that
+says: ModuleNotFoundError: No module named 'cmake'
+asks: Does the text say that the report it quotes comes from someone who is not on the team?
+asks: Does the text say, outside the quoted report, that mill should say before the night starts that a tool is missing or does not run?
