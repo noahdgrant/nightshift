@@ -1265,6 +1265,7 @@ fn review_run(
             build: &case.build,
             diff: &case.diff,
             standards: review.standards,
+            leaves_open: false,
         };
         raised.push((checked, said.text.clone()));
     }

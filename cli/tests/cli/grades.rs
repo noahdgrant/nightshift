@@ -226,7 +226,7 @@ fn review_rounds_are_shown_from_the_run_log_also_with_no_grades() {
         "\nReview rounds\n\
          week      units  passed first  passed by second  median rounds  not confirmed  escaped defects\n\
          {week}  2      50%           50%               1.0            25% (4)        -\n\
-         not confirmed: share of the findings raised (their number in brackets), only from reviews that logged their verifiers' counts\n\
+         not confirmed: share of the findings raised (their number in brackets), only from reviews that logged their verifiers' counts; one still open in a later review counts again\n\
          escaped defects: those found so far that the units merged in the week introduced\n\
          * a recent week looks better than it is: more of its defects may not have been found yet\n"
     );

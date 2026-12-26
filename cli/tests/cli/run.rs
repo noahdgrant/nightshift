@@ -461,12 +461,15 @@ esac"#,
 reviewed="{bin}/reviewed"
 p="$(cat)"
 kind=build
-case "$p" in *"The risk of one change"*) kind=risk;; *"You check what only a merge could show"*) kind=after_merge;; *"ended with no build summary"*) kind=ask;; *"Rewrite the build summary"*) kind=summary;; *"Check the rewritten build summary"*) kind=recheck;; *"Check one review finding"*) kind=verifier;; *"You diagnose one bug"*) kind=troubleshoot;; *"decide what happens to one unit"*) kind=triage;; *"Find what must be fixed before this change merges"*) kind=review;; *"Run the real thing and record what you saw"*) kind=verify;; *"You grade how one unit went"*) kind=retrospective;; esac
+case "$p" in *"Give the missing statuses"*) kind=status;; *"The risk of one change"*) kind=risk;; *"You check what only a merge could show"*) kind=after_merge;; *"ended with no build summary"*) kind=ask;; *"Rewrite the build summary"*) kind=summary;; *"Check the rewritten build summary"*) kind=recheck;; *"Check one review finding"*) kind=verifier;; *"You diagnose one bug"*) kind=troubleshoot;; *"decide what happens to one unit"*) kind=triage;; *"Find what must be fixed before this change merges"*) kind=review;; *"Run the real thing and record what you saw"*) kind=verify;; *"You grade how one unit went"*) kind=retrospective;; esac
 echo "$kind $*" >> "{bin}/claude.calls"
 # Marks what follows as the build summary, in a session that was not resumed unless it should.
 mark() {{ case "$args" in *--resume*) [ '{resume_marks}' = true ] || return 0;; esac; echo '<!-- ns:summary -->'; }}
+# The status of each finding the prompt names: open in a session that ends in $1 and does not pass.
+statuses() {{ word=Fixed; case "$1" in *"VERDICT: PASS"*) ;; *) word='Still open';; esac; printf '%s\n' "$p" | sed -n "s/^- \`\(F[0-9]*-[a-z]*\)\`.*/\1: $word/p"; }}
 args="$*"
 case "$p" in
+*"Give the missing statuses"*) printf %s "$p" > "{bin}/status.prompt"; cat "{bin}/status-says";;
 *"The risk of one change"*)
   n=$(ls "{bin}"/risk.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/risk.prompt.$((n+1))"; pwd > "{bin}/risk.dir"; ls -A > "{bin}/risk.files"
   case '{risk}' in exit) exit 1;; too-long) echo 'Prompt is too long'; exit 1;; limit) echo 'Claude AI usage limit reached|4102444800'; exit 1;; hang) exec sleep 600;; *) printf '%b\n' '{risk}';; esac;;
@@ -479,7 +482,7 @@ case "$p" in
   echo '<!-- ns:summary -->'; echo 'the summary, rewritten';;
 *"Check the rewritten build summary"*)
   n=$(ls "{bin}"/recheck.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/recheck.prompt.$((n+1))"
-  echo '1. **Fixed**: the summary now says what the diff does.'; echo '{recheck}';;
+  [ -e "{bin}/status-says" ] || statuses '{recheck}'; echo 'The summary now says what the diff does.'; echo '{recheck}';;
 *"Scan one part of the code"*) if [ -f "{bin}/scan-says" ]; then cat "{bin}/scan-says"; else echo NOTHING; fi;;
 *"Check one finding of a scan"*) . "{bin}/scan-check";;
 *"Check one review finding"*)
@@ -490,9 +493,10 @@ case "$p" in
 *"Find what must be fixed before this change merges"*)
   n=$(ls "{bin}"/review.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/review.prompt.$((n+1))"
   if [ -n "{review_dies_in}" ] && [ ! -e "{bin}/review.died" ] && printf %s "$p" | grep -q "^{review_dies_in}: review only"; then touch "{bin}/review.died"; exit 9; fi
+  if [ -e "{bin}/review-later" ] && printf %s "$p" | grep -q '^# Findings from the previous review'; then cat "{bin}/review-later"; [ ! -e "{bin}/review-last" ] || mv "{bin}/review-last" "{bin}/review-later"; exit 0; fi
   if echo "$p" | grep -q thing.txt; then echo reviewed the diff; else echo saw no diff; fi
-  if [ -n "{review_fails_in}" ] && printf %s "$p" | grep -q "^{review_fails_in}: review only" && {{ [ {review_fails_rounds} -eq 0 ] || [ "$(grep -c '^build' "{bin}/claude.calls")" -le {review_fails_rounds} ]; }}; then {finding}echo '{fails_with}'
-  elif [ -e "$reviewed" ]; then echo '{review}'; else touch "$reviewed"; echo '{first_review}'; fi;;
+  if [ -n "{review_fails_in}" ] && printf %s "$p" | grep -q "^{review_fails_in}: review only" && {{ [ {review_fails_rounds} -eq 0 ] || [ "$(grep -c '^build' "{bin}/claude.calls")" -le {review_fails_rounds} ]; }}; then statuses '{fails_with}'; {finding}echo '{fails_with}'
+  elif [ -e "$reviewed" ]; then statuses '{review}'; echo '{review}'; else touch "$reviewed"; echo '{first_review}'; fi;;
 *"You grade how one unit went"*)
   if [ -e "{bin}/gate" ]; then log="$(cat "{bin}/gate")"; i=0; while [ $i -lt 600 ] && ! grep -q '"heartbeat"' "$log" 2>/dev/null; do i=$((i+1)); sleep 0.05; done; fi
   printf %s "$p" > "{bin}/retro.prompt"; [ -x "{bin}/on-retro" ] && "{bin}/on-retro"
@@ -1810,13 +1814,224 @@ fn a_first_review_has_no_previous_findings_and_a_review_after_a_failure_has_them
     );
     // Only the session that failed is shown its findings, and not the verdict of the review.
     assert!(review_prompt(&repo, 4).contains(&format!(
-        "{PREVIOUS}\n\nreviewed the diff\nVERDICT: FAIL\n\n# The change"
+        "{PREVIOUS}\n\nreviewed the diff\nVERDICT: FAIL\n\nGive each finding named below its status"
     )));
     // A session that kept its verdict keeps its section in the kept review.
-    assert_eq!(
-        read(&repo, "review-2.md"),
-        merged_review([PASS, PASS, PASS])
+    assert_eq!(read(&repo, "review-2.md"), settled_review());
+}
+
+/// Has a later review of `repo`, whose fake `claude` [`tools`] made, reply that all is fine with no
+/// status, and any session say `told` when it is asked for one.
+pub fn status_leave_out(repo: &Repo, told: &str) {
+    let bin = repo.path.parent().unwrap().join("bin");
+    let reply = r#"{"type":"result","result":"Looks fine.\nVERDICT: PASS","session_id":"sess-s"}"#;
+    std::fs::write(bin.join("review-later"), format!("{reply}\n")).unwrap();
+    std::fs::write(bin.join("status-says"), told).unwrap();
+}
+
+/// What a session was asked for the statuses it left out must hold: the finding, the change and what
+/// the session said.
+pub fn status_ask_check(asked: &str, needed: &[&str]) {
+    for needed in [
+        "# Give the missing statuses",
+        "\n\n- `F1-shs`\n\n",
+        "+thing",
+    ]
+    .iter()
+    .chain(needed)
+    {
+        assert!(asked.contains(needed), "{needed}: {asked}");
+    }
+}
+
+/// A unit whose first review fails and whose next one passes without a status for what it left open,
+/// and says `told` when it is asked for one.
+fn status_left_out(told: &str) -> (Repo, String) {
+    let repo = Repo::new();
+    set_manifest(&repo, "[review]\nmax_rounds = 2\n");
+    let fakes = Fakes {
+        first_review: FAIL,
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    status_leave_out(&repo, told);
+    (repo, path)
+}
+
+#[test]
+fn a_session_that_leaves_out_the_status_of_an_earlier_finding_is_asked_once_and_costs_no_round() {
+    let (repo, path) = status_left_out("F1-shs: Fixed\n");
+    run(&repo, &path).success();
+    assert_eq!(sessions_of(&repo, "status"), 1);
+    let asked = std::fs::read_to_string(repo.path.parent().unwrap().join("bin/status.prompt"));
+    let needed = [
+        "# What the session ended on\n\nLooks fine.\nVERDICT: PASS\n\n",
+        "# Findings from the previous review\n\nreviewed the diff\n",
+    ];
+    status_ask_check(&asked.unwrap(), &needed);
+    assert_eq!(review_rounds(&repo).len(), 2);
+    let kept = read(&repo, "review-2.md");
+    assert!(
+        kept.contains("- Finding status: F1-shs Fixed\n\nLooks fine.\nVERDICT: PASS\n"),
+        "{kept}"
     );
+}
+
+#[test]
+fn a_review_does_not_pass_while_an_earlier_finding_has_no_status() {
+    let (repo, path) = status_left_out("Finding 1 is fixed.\n");
+    let out = run(&repo, &path).failure().get_output().stdout.clone();
+    let events = events(out);
+    let last = events
+        .iter()
+        .rfind(|e| e["from"] == "review")
+        .expect("it left review");
+    assert_eq!(
+        (&last["to"], &last["reason"], &last["findings"]),
+        (&"stuck".into(), &"max_rounds".into(), &1.into())
+    );
+    assert_eq!(sessions_of(&repo, "status"), 1);
+    let kept = read(&repo, "review-2.md");
+    assert!(
+        kept.contains("- Finding status: F1-shs Still open\n"),
+        "{kept}"
+    );
+    assert!(kept.contains("> reviewed the diff\n"), "{kept}");
+}
+
+/// The last move out of review of a unit whose first review fails, and whose second, the last it may
+/// have, settles that and raises a finding titled `title` in the code and then `second`. The verifiers
+/// confirm the first and answer `votes` on the second.
+fn second_review_raises(title: &str, second: &str, votes: &str) -> (Repo, serde_json::Value) {
+    let repo = Repo::new();
+    set_manifest(&repo, "[review]\nmax_rounds = 2\n");
+    let verifiers: &'static str = String::leak(format!("cc{votes}"));
+    let fakes = Fakes {
+        first_review: FAIL,
+        verifiers,
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    let reply = format!(
+        "F1-shs: Fixed\nThe diff fixes it.\n\n### {title}\n- `thing.txt:1` it stays held\n\
+         - Fix level: code\n- Fix in: repository\n\n{second}\n\nVERDICT: FAIL\n"
+    );
+    let bin = repo.path.parent().unwrap().join("bin");
+    std::fs::write(bin.join("review-later"), reply).unwrap();
+    let out = run(&repo, &path).failure().get_output().stdout.clone();
+    let events = events(out);
+    let last = events.iter().rfind(|e| e["from"] == "review").cloned();
+    (repo, last.expect("it left review"))
+}
+
+#[test]
+fn a_new_finding_fails_the_review_whatever_the_session_calls_it() {
+    let guess = "- `thing.txt:2` a guess\n- Fix level: none";
+    for title in [
+        "F2-1: the lock is never released",
+        "The lock is never released",
+    ] {
+        let (repo, review) = second_review_raises(title, guess, "nn");
+        assert_eq!(
+            (
+                &review["to"],
+                &review["verdict"],
+                &review["findings"],
+                &review["not_confirmed"]
+            ),
+            (&"stuck".into(), &"FAIL".into(), &1.into(), &1.into()),
+            "{title}"
+        );
+        assert!(prompt_of(&repo, "verifier", 1).contains(&format!("### {title}\n")));
+    }
+}
+
+/// The move out of the third review, the last it may have, of a unit whose second one leaves the finding
+/// of the first open and raises two titled `titles`, which are confirmed. The third gives the
+/// `statuses`, raises a guess the verifiers reject, and says that the two are fixed when it is asked
+/// for a status it left out.
+fn third_review_says(titles: [&str; 2], statuses: &str) -> serde_json::Value {
+    let repo = Repo::new();
+    set_manifest(&repo, "[review]\nmax_rounds = 3\n");
+    let fakes = Fakes {
+        first_review: FAIL,
+        verifiers: "ccccnn",
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    let raised =
+        titles.map(|title| format!("### {title}\n- `thing.txt:1` it\n- Fix level: code\n"));
+    let second = format!(
+        "F1-shs: Still open\nHalf of it.\n\n{}\nVERDICT: FAIL",
+        raised.join("\n")
+    );
+    let third = format!(
+        "{statuses}\n\n### a guess\n- `thing.txt:3` guess\n- Fix level: none\n\nVERDICT: FAIL"
+    );
+    let bin = repo.path.parent().unwrap().join("bin");
+    for (file, said) in [("review-later", second), ("review-last", third)] {
+        let reply = serde_json::json!({"type": "result", "result": said, "session_id": "sess-s"});
+        std::fs::write(bin.join(file), format!("{reply}\n")).unwrap();
+    }
+    std::fs::write(bin.join("status-says"), "F2-xpc: Fixed\nF2-kbx: Fixed\n").unwrap();
+    let out = run(&repo, &path).failure().get_output().stdout.clone();
+    let events = events(out);
+    let last = events.iter().rfind(|e| e["from"] == "review").cloned();
+    let last = last.expect("it left review");
+    serde_json::json!([
+        last["to"],
+        last["verdict"],
+        last["findings"],
+        last["not_confirmed"]
+    ])
+}
+
+/// Titles a session gives its own findings, in the form of a name.
+const OWN_TITLES: [&str; 2] = ["F2-1: the lock", "F2-2: the leak"];
+
+#[test]
+fn a_review_does_not_pass_on_a_finding_still_open_under_its_own_title_alone() {
+    assert_eq!(
+        third_review_says(
+            OWN_TITLES,
+            "F1-shs: Fixed\nF2-1: **Still open**\nThe lock is held.\nF2-2: **Fixed**\nNo leak."
+        ),
+        serde_json::json!(["stuck", "FAIL", 0, 1])
+    );
+}
+
+#[test]
+fn a_review_does_not_pass_on_a_finding_still_open_under_its_own_title_beside_every_name() {
+    assert_eq!(
+        third_review_says(
+            OWN_TITLES,
+            "F1-shs: Fixed\nF2-xpc: Fixed\nF2-kbx: Fixed\nF2-1: Still open\nThe lock is held."
+        ),
+        serde_json::json!(["stuck", "FAIL", 0, 1])
+    );
+}
+
+#[test]
+fn a_review_does_not_pass_on_a_finding_still_open_under_the_name_it_was_given() {
+    assert_eq!(
+        third_review_says(
+            ["The lock", "The leak"],
+            "F1-shs: Fixed\nF2-xpc: Still open\nThe lock is held.\nF2-kbx: Fixed\nNo leak."
+        ),
+        serde_json::json!(["stuck", "FAIL", 1, 1])
+    );
+}
+
+#[test]
+fn a_new_finding_in_the_code_named_by_the_session_is_not_fixed_in_the_summary() {
+    let summary = "- `build.md` the defence is wrong\n- Fix level: prose\n- Fix in: summary";
+    let title = "F2-1: the lock is never released";
+    let (repo, review) = second_review_raises(title, summary, "cc");
+    assert_eq!(
+        (&review["to"], &review["findings"]),
+        (&"stuck".into(), &2.into())
+    );
+    assert_eq!(sessions_of(&repo, "summary"), 0);
 }
 
 #[test]
@@ -1967,7 +2182,16 @@ fn every_review_is_kept_as_review_n() {
         read(&repo, "review-1.md"),
         merged_review([FAIL, PASS, PASS])
     );
-    assert_eq!(read(&repo, "review-2.md"), merged_review([PASS; 3]));
+    assert_eq!(read(&repo, "review-2.md"), settled_review());
+}
+
+/// The review that passes after one whose first session failed with no finding to tell apart.
+fn settled_review() -> String {
+    merged_review([PASS; 3]).replacen(
+        "reviewed the diff\n",
+        "- Finding status: F1-shs Fixed\n\nreviewed the diff\nF1-shs: Fixed\n",
+        1,
+    )
 }
 
 #[test]
@@ -5899,7 +6123,8 @@ fn a_finding_two_verifiers_reject_needs_no_third_is_kept_marked_and_the_unit_shi
     assert!(read(&repo, "review-1.md").contains(
         "- thing.txt:1 the thing is wrong\n- Fix level: none\n\
          - Verification: not confirmed (0 of 2 verifiers confirmed it): \
-         not confirmed, the code is right | not confirmed, the code is right\n\n\
+         not confirmed, the code is right | not confirmed, the code is right\n\
+         - Finding name: F1-shs\n\n\
          No finding of this session was confirmed, so it passes.\nVERDICT: PASS\n"
     ));
 }
@@ -6964,16 +7189,14 @@ fn a_failed_short_lap_review_has_its_findings_checked_by_the_next_full_review() 
     assert_eq!(moves(out).last().unwrap(), "waiting merge");
     assert!(read(&repo, "review-2.md").starts_with("Path: short"));
     assert_eq!(review_prompts(&repo), 7);
-    for n in 5..=7 {
-        let review = review_prompt(&repo, n);
-        assert!(
-            review.contains(
-                "# Findings from the previous review\n\nreviewed the diff\n\n\
-                 - thing.txt:1 the thing is wrong\n"
-            ),
-            "{review}"
-        );
-    }
+    // One of the three answers for the finding of the session that does not run any more.
+    let shown = |n: usize| {
+        review_prompt(&repo, n).contains(
+            "# Findings from the previous review\n\nreviewed the diff\n\n\
+             - thing.txt:1 the thing is wrong\n",
+        )
+    };
+    assert_eq!([5, 6, 7].map(shown), [true, false, false]);
 }
 
 #[test]
@@ -9248,7 +9471,8 @@ fn a_finding_only_the_summary_must_change_for_is_fixed_without_a_build_attempt_o
     assert!(
         review_2.contains(
             "# Review session: Maintainability\n\n\
-         1. **Fixed**: the summary now says what the diff does.\nVERDICT: PASS\n\nVERDICT: PASS\n"
+         - Finding status: F1-shs Fixed\n\nF1-shs: Fixed\n\
+         The summary now says what the diff does.\nVERDICT: PASS\n\nVERDICT: PASS\n"
         ),
         "{review_2}"
     );

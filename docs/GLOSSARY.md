@@ -100,6 +100,10 @@ _Avoid_: Regression, leak
 One thing a review looks at: correctness, security, spec, tests, architecture, or docs and comments. A review session covers one, three or all six of them, as `[review] sessions` says.
 _Avoid_: Axis, aspect, dimension
 
+**Finding name**:
+What `ns` calls one finding of a review, such as `F1-mgt`, over all rounds of the unit. A later review gives the finding's status by it.
+_Avoid_: Finding number, finding ID
+
 **Verifier**:
 A session that checks one finding of a review that it did not raise, and answers confirmed or not confirmed. A finding fails the review only when a majority of its verifiers confirm it.
 _Avoid_: Judge, voter

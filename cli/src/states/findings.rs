@@ -4,7 +4,243 @@
 //! requirement section (`### R<n>`) that is FAIL or INCONCLUSIVE; a review's is as
 //! [`spans`] reads it. A review keeps a section per session, headed `# Review session: <name>`.
 
+use sha2::{Digest, Sha256};
+
 use super::verdict::after_label;
+
+/// The label of the line `ns` leaves under each finding with the finding's name.
+const NAME: &str = "Finding name:";
+
+/// The label of the line `ns` leaves in a session's section for each earlier finding it was asked
+/// about, with the finding's name and its status.
+const STATUS: &str = "Finding status:";
+
+/// What a later review says of an earlier finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Fixed,
+    StillOpen,
+    Withdrawn,
+}
+
+const STATUSES: [Status; 3] = [Status::Fixed, Status::StillOpen, Status::Withdrawn];
+
+impl Status {
+    fn word(self) -> &'static str {
+        match self {
+            Status::Fixed => "Fixed",
+            Status::StillOpen => "Still open",
+            Status::Withdrawn => "Withdrawn",
+        }
+    }
+}
+
+/// The letters of a tag. Without vowels none spells a word.
+const LETTERS: &[u8; 19] = b"bcdfghjkmnpqrstvwxz";
+
+/// The names for the new findings of one review. Each is [`name_of`] the next number, and none that is
+/// in a text of the unit's reviews already, so a name means one finding.
+pub struct Names {
+    round: usize,
+    count: usize,
+    taken: String,
+}
+
+impl Names {
+    /// The names of review `round`, with what the unit's reviews say up to it, itself included.
+    pub fn new(round: usize, taken: String) -> Names {
+        Names {
+            round,
+            count: 0,
+            taken,
+        }
+    }
+
+    pub fn round(&self) -> usize {
+        self.round
+    }
+
+    pub fn next(&mut self) -> String {
+        loop {
+            self.count += 1;
+            let name = name_of(self.round, self.count);
+            if !self.taken.contains(&name) {
+                self.taken.push_str(&format!("\n{name}"));
+                return name;
+            }
+        }
+    }
+
+    /// Whether `name` is of this round.
+    pub fn is_own(&self, name: &str) -> bool {
+        name.starts_with(&format!("F{}-", self.round))
+    }
+}
+
+/// The name of the `n`th finding of review `round`, such as `F1-shs`. It holds the round, so it stays
+/// the finding's own in every later one. It has a tag and not `n`, because a session numbers findings
+/// itself, as `F2-1`, and would come to the same name for another one.
+fn name_of(round: usize, n: usize) -> String {
+    let hash = Sha256::digest(format!("{round}-{n}"));
+    let tag: String = hash
+        .iter()
+        .take(3)
+        .map(|byte| char::from(LETTERS[usize::from(*byte) % LETTERS.len()]))
+        .collect();
+    format!("F{round}-{tag}")
+}
+
+/// The name `ns` gave `finding`.
+pub fn name(finding: &str) -> Option<&str> {
+    let line = finding.lines().find_map(|line| after_label(line, NAME))?;
+    Some(line.trim())
+}
+
+/// The line that gives a finding its `name`.
+pub fn name_line(name: &str) -> String {
+    format!("- {NAME} {name}")
+}
+
+/// `text`, of the review `names` are for, with a name under each finding that has none.
+pub fn named(text: &str, names: &mut Names) -> String {
+    let marks: Vec<Option<String>> = split(text)
+        .iter()
+        .map(|finding| match name(finding) {
+            Some(_) => None,
+            None => Some(name_line(&names.next())),
+        })
+        .collect();
+    marked(text, &marks)
+}
+
+/// What a session's reply says of one earlier finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Said {
+    One(Status),
+    /// No line in the form it was asked for, or one that says more than a status.
+    Missing,
+    /// Two lines that differ.
+    Differs,
+}
+
+/// `line` without what marks it as a list item, a heading or bold.
+fn bare(line: &str) -> String {
+    let line = line.replace(['*', '`'], "");
+    let line = line.trim_start_matches(|c: char| c.is_whitespace() || "-#".contains(c));
+    line.trim_end().to_string()
+}
+
+/// The status that `rest`, what follows a finding's name and its colon, is, when it is nothing else.
+fn status_of(rest: &str) -> Option<Status> {
+    let rest = rest.trim().trim_end_matches('.').to_lowercase();
+    STATUSES
+        .into_iter()
+        .find(|s| rest == s.word().to_lowercase())
+}
+
+/// What `reply` says of the finding `name`, from the lines `<name>: <status>` alone. A line that has a
+/// status and other words may take it back, so it makes the others count for nothing.
+pub fn status_said(reply: &str, name: &str) -> Said {
+    let mut said = Said::Missing;
+    for line in reply.lines().map(bare) {
+        let Some(rest) = line.strip_prefix(name).and_then(|l| l.strip_prefix(':')) else {
+            continue;
+        };
+        said = match (status_of(rest), said) {
+            (Some(status), Said::Missing) => Said::One(status),
+            (Some(status), Said::One(before)) if before == status => said,
+            (Some(_), Said::One(_) | Said::Differs) => Said::Differs,
+            (None, _) => {
+                let rest = rest.to_lowercase();
+                if STATUSES
+                    .iter()
+                    .any(|s| rest.contains(&s.word().to_lowercase()))
+                {
+                    return Said::Missing;
+                }
+                said
+            }
+        };
+    }
+    said
+}
+
+/// The line that keeps the `status` of the finding `name`.
+pub fn status_line(name: &str, status: Status) -> String {
+    format!("- {STATUS} {name} {}", status.word())
+}
+
+/// The lines of `text` that say nothing of the findings `asked`, without what `ns` quoted.
+fn unasked<'a>(text: &'a str, asked: &'a [&str]) -> impl Iterator<Item = &'a str> {
+    text.lines().filter(|line| {
+        let bare = bare(line);
+        !line.starts_with('>')
+            && !bare
+                .split_once(':')
+                .is_some_and(|(name, _)| asked.contains(&name))
+    })
+}
+
+/// Whether `text` says `<name>: Still open` with a name that is not one of `asked`. Whatever finding
+/// the session means, it says that one is open.
+pub fn open_unasked(text: &str, asked: &[&str]) -> bool {
+    unasked(text, asked).any(|line| {
+        bare(line)
+            .split_once(':')
+            .is_some_and(|(name, rest)| is_name(name) && status_of(rest) == Some(Status::StillOpen))
+    })
+}
+
+/// Whether `text` says still open in bold, as the review skill does, and not of one of `asked`.
+pub fn open_in_bold(text: &str, asked: &[&str]) -> bool {
+    unasked(text, asked).any(|line| bold(line, Status::StillOpen.word()))
+}
+
+/// Whether `section`, as a review keeps it, says outside its findings that something is still open
+/// which has no name `ns` gave.
+pub fn leaves_unnamed(section: &str) -> bool {
+    let lines: Vec<&str> = section.lines().collect();
+    let found = spans(&lines);
+    let rest: Vec<&str> = (0..lines.len())
+        .filter(|i| !found.iter().any(|span| span.contains(i)))
+        .map(|i| lines[i])
+        .collect();
+    let asked: Vec<&str> = rest
+        .iter()
+        .filter_map(|line| after_label(line, STATUS)?.split_whitespace().next())
+        .collect();
+    let rest = rest.join("\n");
+    open_unasked(&rest, &asked) || open_in_bold(&rest, &asked)
+}
+
+/// Whether `ns` gave names in `text`. A review kept by an `ns` that gave none has neither line.
+pub fn has_names(text: &str) -> bool {
+    text.lines()
+        .any(|line| labelled(line, NAME) || labelled(line, STATUS))
+}
+
+/// `reply` without the lines only `ns` writes, which a session can copy from its prompt.
+pub fn own_lines_removed(reply: &str) -> String {
+    let kept: Vec<&str> = reply
+        .lines()
+        .filter(|line| !labelled(line, NAME) && !labelled(line, STATUS))
+        .collect();
+    joined(reply, &kept)
+}
+
+/// The failed `section` of a session as one finding with `name`, for what it says and no finding of
+/// it holds. It is quoted, so nothing in it reads as the start or the end of a finding.
+pub fn whole(section: &str, name: &str) -> String {
+    let quoted: Vec<String> = section
+        .lines()
+        .map(|line| format!("> {line}").trim_end().to_string())
+        .collect();
+    format!(
+        "### What a failed review session said\n\n{}\n\n- Fix level: none\n{}",
+        quoted.join("\n"),
+        name_line(name)
+    )
+}
 
 /// What a review session found: its name, the text of each finding that stands and of each one its
 /// verifiers did not confirm.
@@ -62,12 +298,6 @@ pub fn standing(text: &str) -> Vec<String> {
     split(text).into_iter().filter(|f| confirmed(f)).collect()
 }
 
-/// Whether `text` gives an earlier finding the status still open, in bold as the review skill
-/// asks.
-pub fn still_open(text: &str) -> bool {
-    text.lines().any(|line| bold(line, STILL_OPEN))
-}
-
 /// The text of each requirement section of a verification that is FAIL or INCONCLUSIVE.
 pub fn verification(text: &str) -> Vec<String> {
     super::verdict::requirements(text)
@@ -119,17 +349,23 @@ pub fn confirmed(finding: &str) -> bool {
 
 /// `text` with `marks[k]` as a line of its own under the `k`th finding, each in its place.
 pub fn mark(text: &str, marks: &[String]) -> String {
+    let marks: Vec<Option<String>> = marks.iter().cloned().map(Some).collect();
+    marked(text, &marks)
+}
+
+/// [`mark`], where a finding whose mark is `None` stays as it is.
+fn marked(text: &str, marks: &[Option<String>]) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let ends: Vec<usize> = spans(&lines).into_iter().map(|span| span.end).collect();
     let mut out = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         if let Some(k) = ends.iter().position(|&end| end == i) {
-            out.extend(marks.get(k).map(String::as_str));
+            out.extend(marks.get(k).and_then(Option::as_deref));
         }
         out.push(line);
     }
     if let Some(k) = ends.iter().position(|&end| end == lines.len()) {
-        out.extend(marks.get(k).map(String::as_str));
+        out.extend(marks.get(k).and_then(Option::as_deref));
     }
     joined(text, &out)
 }
@@ -173,16 +409,31 @@ fn title(line: &str) -> bool {
             .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
 }
 
-/// Whether `line` gives an earlier finding its status, so the paragraph it starts is not part of a
-/// new finding.
+/// Whether `line` can give an earlier finding its status, so the paragraph it starts is not taken
+/// for the start of the finding after it. Sessions write it in bold too, as the review skill does.
+/// [`spans`] still finds a finding in that paragraph: what a session says of an earlier one and a
+/// new one can look the same, and a new one must not be lost.
 fn status(line: &str) -> bool {
-    ["Fixed", STILL_OPEN, "Withdrawn"]
-        .iter()
-        .any(|word| bold(line, word))
+    !line.starts_with('>')
+        && (labelled(line, STATUS)
+            || bare(line)
+                .split_once(':')
+                .is_some_and(|(name, rest)| is_name(name) && status_of(rest).is_some())
+            || STATUSES.iter().any(|s| bold(line, s.word())))
 }
 
-/// The status of an earlier finding that is not fixed.
-const STILL_OPEN: &str = "Still open";
+/// Whether `word` has the form of a finding's name: one [`name_of`] gives or, as `F2-1`, one a
+/// session makes up like it.
+fn is_name(word: &str) -> bool {
+    word.strip_prefix('F')
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(round, tag)| {
+            !round.is_empty()
+                && round.bytes().all(|b| b.is_ascii_digit())
+                && !tag.is_empty()
+                && tag.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+}
 
 /// Whether `line` has `word` in bold, at the start or the end of the bold text.
 fn bold(line: &str, word: &str) -> bool {
@@ -196,25 +447,33 @@ fn wall(line: &str) -> bool {
 }
 
 /// The lines of each finding in `lines`. A finding ends in its `Fix level:` line and takes the
-/// `Durable fix:`, `Fix in:` and `Verification:` lines after it, with the indented lines and the bold-labelled
-/// bullets that follow on. It starts at the last title before it, so blank lines and paragraphs
-/// inside it are kept; with no title, it starts where the text before it ended.
+/// `Durable fix:`, `Fix in:`, `Verification:` and `Finding name:` lines after it, with the indented
+/// lines and the bold-labelled bullets that follow on. It starts at the last title before it, so
+/// blank lines and paragraphs inside it are kept; with no title, it starts where the text before it
+/// ended. A paragraph that gives an earlier finding its [`status`] is text before it, unless it has
+/// a `Fix level:` line or a title of its own.
 fn spans(lines: &[&str]) -> Vec<std::ops::Range<usize>> {
     let mut found = Vec::new();
     let mut from = 0;
     let mut titled = None;
-    let mut earlier = false;
+    // Where the last status of the paragraph is.
+    let mut earlier = None;
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i];
         if line.trim().is_empty() {
-            earlier = false;
-        } else if wall(line) || earlier || status(line) {
-            earlier = !wall(line);
+            if earlier.take().is_some() {
+                from = i + 1;
+                titled = None;
+            }
+        } else if wall(line) {
             from = i + 1;
             titled = None;
+            earlier = None;
+        } else if status(line) {
+            earlier = Some(i);
         } else if labelled(line, "Fix level:") {
-            let mut start = titled.unwrap_or(from);
+            let mut start = titled.or(earlier).unwrap_or(from);
             while lines[start].trim().is_empty() {
                 start += 1;
             }
@@ -222,10 +481,12 @@ fn spans(lines: &[&str]) -> Vec<std::ops::Range<usize>> {
             found.push(start..end);
             from = end;
             titled = None;
+            earlier = None;
             i = end;
             continue;
         } else if title(line) {
             titled = Some(i);
+            earlier = None;
         }
         i += 1;
     }
@@ -244,7 +505,8 @@ fn finding_end(lines: &[&str], at: usize) -> usize {
         let follows = i == end;
         let label = labelled(line, "Durable fix:")
             || labelled(line, FIX_IN)
-            || labelled(line, VERIFICATION);
+            || labelled(line, VERIFICATION)
+            || labelled(line, NAME);
         let indented = line.starts_with([' ', '\t']);
         let bold_bullet = in_list && bulleted(line) && line[2..].trim_start().starts_with("**");
         if label || (follows && (indented || bold_bullet)) {
@@ -588,5 +850,164 @@ VERDICT: FAIL
             unconfirmed_removed(&marked),
             "\n### 1. one\n\n**Fix level:** `code`\n- Verification: confirmed (1 of 1)\n\nVERDICT: FAIL\n"
         );
+    }
+
+    #[test]
+    fn a_status_is_read_only_from_a_line_of_its_own_with_the_findings_name() {
+        for (reply, expected) in [
+            ("F1-2: Fixed\nThe diff frees it.", Said::One(Status::Fixed)),
+            (
+                "- **F1-2: Still open.**\nHalf.",
+                Said::One(Status::StillOpen),
+            ),
+            ("### `F1-2`: Withdrawn", Said::One(Status::Withdrawn)),
+            ("F1-2: Fixed\n\nF1-2: Fixed", Said::One(Status::Fixed)),
+            (
+                "### F1-2: the leak\n\nF1-2: Fixed",
+                Said::One(Status::Fixed),
+            ),
+            ("F1-2: Fixed\n\nF1-2: Still open", Said::Differs),
+            ("F1-2: Fixed\nF1-2: Withdrawn\nF1-2: Fixed", Said::Differs),
+            ("F1-2: Fixed for one test, but still open", Said::Missing),
+            ("F1-2: Fixed\nF1-2: Still open for the rest", Said::Missing),
+            ("F1-2: Fixed\nF1-2: not fixed for the rest", Said::Missing),
+            ("F1-2: still open", Said::One(Status::StillOpen)),
+            ("F1-21: Fixed\nF11-2: Fixed", Said::Missing),
+            ("Finding 2: Fixed\n1. **Fixed**: the leak", Said::Missing),
+            ("F1-1 and F1-2: Fixed", Said::Missing),
+            ("", Said::Missing),
+        ] {
+            assert_eq!(status_said(reply, "F1-2"), expected, "{reply}");
+        }
+    }
+
+    /// The names in `text`, and `text` with them, as review `round` keeps it.
+    fn named_in(text: &str, round: usize) -> (Vec<String>, String) {
+        let text = named(text, &mut Names::new(round, text.to_string()));
+        let names = split(&text)
+            .iter()
+            .map(|f| name(f).unwrap().to_string())
+            .collect();
+        (names, text)
+    }
+
+    #[test]
+    fn each_finding_gets_a_name_of_its_round_and_keeps_it() {
+        let (names, first) = named_in(TWINS, 1);
+        assert_eq!(names, ["F1-shs", "F1-mgt"]);
+        let later =
+            format!("{first}\n# Review session: Spec\n\n- `a.rs:3` new\n- Fix level: code\n");
+        assert_eq!(named_in(&later, 2).0, ["F1-shs", "F1-mgt", "F2-xpc"]);
+        // The name goes under what the verifiers said.
+        let (_, verified) = named_in(VERIFIED, 1);
+        assert!(verified.contains("confirmed, c\n- Finding name: F1-shs\n"));
+    }
+
+    #[test]
+    fn a_name_that_is_in_a_review_already_is_given_to_no_finding() {
+        let text = "### F1-shs: the lock\n- Fix level: code\n\nNot F1-mgt.\n\nVERDICT: FAIL\n";
+        assert_eq!(named_in(text, 1).0, ["F1-tdd"]);
+        let mut names = Names::new(1, String::new());
+        let given: std::collections::BTreeSet<String> = (0..300).map(|_| names.next()).collect();
+        assert_eq!(given.len(), 300);
+    }
+
+    #[test]
+    fn a_name_nobody_asked_about_or_bold_text_can_say_that_something_is_still_open() {
+        for (text, in_line, in_bold) in [
+            ("F2-1: Still open\nThe lock.", true, false),
+            ("- F2-1: **Still open**", true, true),
+            ("F2-kbx: still open.", true, false),
+            ("1. **Still open**: the leak", false, true),
+            ("F1-1: **Still open**", false, false),
+            ("> F2-1: **Still open**", false, false),
+            ("F2-1: Fixed", false, false),
+            ("The handle is still open", false, false),
+        ] {
+            assert_eq!(open_unasked(text, &["F1-1"]), in_line, "{text}");
+            assert_eq!(open_in_bold(text, &["F1-1"]), in_bold, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_kept_section_is_read_for_what_is_open_without_the_findings_in_it() {
+        let finding = "F1-1: Still open\n- `a.rs:3` wrong\n- Fix level: code";
+        let status = "- Finding status: F1-2 Still open";
+        for (text, expected) in [
+            (
+                format!("{status}\n\n{finding}\n\nF1-2: **Still open**\n"),
+                false,
+            ),
+            (format!("{status}\n\n{finding}\n\nF1-1: Still open\n"), true),
+            (
+                format!("{status}\n\n{finding}\n\n**Still open**: the leak\n"),
+                true,
+            ),
+        ] {
+            assert_eq!(leaves_unnamed(&text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_status_and_its_reason_are_not_part_of_the_new_finding_after_them() {
+        let text =
+            "F1-1: Still open\nHalf of it is there.\n\n- `a.rs:3` wrong\n- Fix level: code\n\n\
+                    VERDICT: FAIL\n";
+        assert_eq!(split(text), ["- `a.rs:3` wrong\n- Fix level: code"]);
+    }
+
+    #[test]
+    fn a_new_finding_is_seen_whatever_the_session_calls_it() {
+        let end = "- `a.rs:3` the lock stays held\n- Fix level: code";
+        for (text, start) in [
+            (
+                "F1-1: Fixed\nIt does.\n\n### F2-1: the lock\n",
+                "### F2-1: the lock\n",
+            ),
+            (
+                "F1-1: Fixed\nIt does.\n### F2-1: the lock\n",
+                "### F2-1: the lock\n",
+            ),
+            ("F1-1: Fixed\n\nF2-1: the lock\n", "F2-1: the lock\n"),
+            (
+                "F1-1: Fixed\n\nF1-1: the lock again\n",
+                "F1-1: the lock again\n",
+            ),
+            ("F1-1: Fixed\n\nF2-1: Still open\n", "F2-1: Still open\n"),
+            // It could be the reason of the status or a new finding, so it is a finding.
+            ("F1-1: Still open\n", "F1-1: Still open\n"),
+            (
+                "F1-1: Fixed\nF1-2: Still open\nHalf.\n",
+                "F1-2: Still open\nHalf.\n",
+            ),
+            (
+                "### 1. A **Fixed** size buffer\n",
+                "### 1. A **Fixed** size buffer\n",
+            ),
+        ] {
+            let found = split(&format!("{text}{end}\n\nVERDICT: FAIL\n"));
+            assert_eq!(found, [format!("{start}{end}")], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_section_with_no_finding_to_tell_apart_becomes_one_finding() {
+        let section =
+            "## Findings\n\n1. **Still open**: the leak.\nFix level: code\n\n# Top\nVERDICT: FAIL";
+        let text = whole(section, "F1-1");
+        let found = split(&format!("{text}\n\nVERDICT: FAIL\n"));
+        assert_eq!(found, std::slice::from_ref(&text));
+        assert_eq!(name(&text), Some("F1-1"));
+    }
+
+    #[test]
+    fn a_line_only_ns_writes_is_taken_out_of_a_reply() {
+        let reply = "- `a.rs:3` wrong\n- Fix level: code\n- Finding name: F1-1\n- **Finding status:** F1-1 Fixed\n";
+        assert_eq!(
+            own_lines_removed(reply),
+            "- `a.rs:3` wrong\n- Fix level: code\n"
+        );
+        assert!(has_names(reply));
+        assert!(!has_names(&own_lines_removed(reply)));
     }
 }

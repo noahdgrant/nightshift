@@ -10,8 +10,8 @@ use serde_json::{json, Value};
 
 use crate::common::Repo;
 use crate::run::{
-    codeowners_set, grades, lines, manifest_set, run_args, run_with, tools, BuildCommits, Fakes,
-    Summary,
+    codeowners_set, grades, lines, manifest_set, run_args, run_with, status_ask_check,
+    status_leave_out, tools, BuildCommits, Fakes, Summary,
 };
 
 /// `ns` with `args`, run in the repository with `path`, its stdout and stderr piped.
@@ -1446,4 +1446,56 @@ fn a_supervised_ask_for_a_missing_summary_offers_a_new_agent_all_it_needs() {
     ] {
         assert!(brief.contains(needed), "{needed}: {brief}");
     }
+}
+
+/// Runs each offer of `run` until one asks for a status that was left out, and returns what that one
+/// is told.
+fn status_ask_offered(repo: &Repo, path: &str, run: &mut Watched) -> String {
+    loop {
+        let id = run.offer();
+        offer_run(repo, path, &id, Some("sub-model"));
+        let asked = repo.path.parent().unwrap().join("bin/status.prompt");
+        if let Ok(asked) = std::fs::read_to_string(asked) {
+            return asked;
+        }
+    }
+}
+
+#[test]
+fn a_supervised_ask_for_a_missing_status_offers_a_new_agent_all_it_needs() {
+    let fakes = Fakes {
+        first_review: "VERDICT: FAIL",
+        ..Fakes::passing()
+    };
+    let (repo, path, mut run) = at_review(&fakes, &[]);
+    status_leave_out(&repo, "F1-shs: Fixed\n");
+    let asked = status_ask_offered(&repo, &path, &mut run);
+    let needed = [
+        "# What the session ended on\n\nLooks fine.\nVERDICT: PASS\n",
+        "# Findings from the previous review\n\nreviewed the diff\n",
+    ];
+    status_ask_check(&asked, &needed);
+    let (seen, ok) = run.rest(&repo, &path);
+    assert!(ok, "{seen:?}");
+}
+
+#[test]
+fn a_supervised_ask_after_a_summary_was_rewritten_holds_the_finding_and_the_new_summary() {
+    let fakes = Fakes {
+        review_fails_in: "Maintainability",
+        finding: true,
+        fix_in: "summary",
+        ..Fakes::passing()
+    };
+    let (repo, path, mut run) = at_review(&fakes, &[]);
+    status_leave_out(&repo, "F1-shs: Fixed\n");
+    let asked = status_ask_offered(&repo, &path, &mut run);
+    let needed = [
+        "# What the session ended on\n\nThe summary now says what the diff does.\n",
+        "- thing.txt:1 the thing is wrong\n",
+        "# The build summary\n\nthe summary, rewritten",
+    ];
+    status_ask_check(&asked, &needed);
+    let (seen, ok) = run.rest(&repo, &path);
+    assert!(ok, "{seen:?}");
 }
