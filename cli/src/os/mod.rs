@@ -14,6 +14,56 @@ use std::time::Duration;
 use anyhow::Result;
 use chrono::{DateTime, Local, NaiveTime};
 
+/// Words of the shell that a command may follow in a loop, a condition, a negation or a group. The
+/// shell takes them for no part of the command.
+pub const COMPOUND_WORDS: [&str; 11] = [
+    "!", "{", "do", "elif", "else", "function", "if", "then", "time", "until", "while",
+];
+
+/// Programs that run the command after them, as [`COMPOUND_WORDS`] do.
+pub const RUNNERS: [&str; 14] = [
+    "bash", "command", "dash", "env", "eval", "exec", "nice", "nohup", "sh", "sudo", "timeout",
+    "xargs", "zsh", "stdbuf",
+];
+
+/// Whether `word` of a command names a shell, or what runs its input or its words as one does.
+pub fn shell_named(word: &str) -> bool {
+    const SHELLS: [&str; 11] = [
+        "sh", "bash", "dash", "zsh", "ksh", "ash", "fish", "eval", "source", "ssh", "su",
+    ];
+    let name = word.rsplit('/').next().unwrap_or(word);
+    SHELLS.contains(&name) || matches!(name, "$SHELL" | "${SHELL}")
+}
+
+/// The command in `words`, one of [`Os::script_commands`], without the [`COMPOUND_WORDS`] before it
+/// and the variables set after those, the name of a `function` and the `-p` of `time`.
+pub fn compound_strip(words: &[String]) -> &[String] {
+    let mut rest = words;
+    while let Some((first, after)) = rest.split_first() {
+        let within = rest.len() < words.len();
+        if first == "function" {
+            rest = after.get(1..).unwrap_or_default();
+        } else if COMPOUND_WORDS.contains(&first.as_str())
+            || (within && (assigns(first) || first == "-p"))
+        {
+            rest = after;
+        } else {
+            break;
+        }
+    }
+    rest
+}
+
+/// Whether `word` sets a variable, or adds to one, when it stands before a command.
+pub fn assigns(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        let name = name.strip_suffix('+').unwrap_or(name);
+        !name.is_empty()
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
 pub trait Os {
     /// Starts `cmd` and waits for it, at most `timeout`. A piped stdin is fed `input` and closed;
     /// a piped stdout is collected. A child out of time is killed with everything it started.
@@ -50,9 +100,8 @@ pub trait Os {
     /// The simple commands of `script`, as the system's shell would split it, each as its words
     /// with the quoting taken off. Text inside quotes stays one word, so a command named only in
     /// an argument is not one of them. A redirection and its target are not words, and
-    /// substitutions are not read. The text of a here-document is left out only when nothing in
-    /// `script` is seen to run it; otherwise the commands of `script` read with it follow those read
-    /// without it.
+    /// substitutions are not read. The commands of a here-document follow the others when `script`
+    /// gives it to a shell, or runs the file it is written to.
     fn script_commands(&self, script: &str) -> Vec<Vec<String>>;
 
     /// The time of day by the clock on the wall.

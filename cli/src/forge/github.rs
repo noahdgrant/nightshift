@@ -1558,7 +1558,7 @@ const PR_VALUED: [&str; 13] = [
 /// merge through the API: `gh api` with `-X PUT` or `--method PUT` on `pulls/<n>/merge`.
 fn action_read(words: &[String]) -> Option<ChangeRequestAction> {
     let mut rest = words.iter();
-    if rest.next()?.rsplit('/').next() != Some("gh") {
+    if rest.next()?.rsplit('/').next() != Some("gh") || help_asked(words) {
         return None;
     }
     match after_options(&mut rest)? {
@@ -1566,6 +1566,26 @@ fn action_read(words: &[String]) -> Option<ChangeRequestAction> {
         "api" => api_merge_read(rest),
         _ => None,
     }
+}
+
+/// Whether `gh` only prints the help of the command. After an option that is not known to take no
+/// value, `--help` may be that value.
+fn help_asked(words: &[String]) -> bool {
+    const SWITCHES: [&str; 8] = [
+        "-d",
+        "--delete-branch",
+        "-s",
+        "--squash",
+        "-m",
+        "--merge",
+        "-r",
+        "--rebase",
+    ];
+    words.windows(2).any(|pair| {
+        let [before, word] = pair else { return false };
+        matches!(word.as_str(), "-h" | "--help")
+            && (!before.starts_with('-') || SWITCHES.contains(&before.as_str()))
+    })
 }
 
 /// A command [`sure_read`] knows the form of, and where its change request is.

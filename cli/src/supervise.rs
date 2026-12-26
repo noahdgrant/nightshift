@@ -13,7 +13,7 @@ use crate::forge::{ChangeRequestName, ChangeRequestVerb, Forge, HeadAndLabels};
 use crate::harness::{self, Decision, Hook, HookEvent, Kind};
 use crate::layer::{self, Layer, Recorded};
 use crate::manifest::{self, CheckBeforeFinish, SuperviseHooks};
-use crate::os::Os;
+use crate::os::{self, Os};
 use crate::record::Record;
 use crate::record_approval::{by_hand, MARKERS};
 use crate::runlog::RunLog;
@@ -204,8 +204,11 @@ fn approves(forge: &dyn Forge, script: &str, commands: &[Vec<String>]) -> bool {
 
 const MERGE: &str = "This change request is labeled needs-human-merge: merge it only when the person has said to, in this conversation. An approval with `ns unit approve` covers only a script of nothing but approved merges, each written as `gh pr merge <number or address>` with no option but `--squash`, `--merge`, `--rebase`, `--delete-branch` or `--match-head-commit <commit>`.";
 
+/// What is asked of a merge that does not say what it merges, and that the forge finds nothing for.
+const MERGE_UNKNOWN: &str = "It cannot be told which change request this merges, so not whether it is labeled needs-human-merge either: go on only when the person has said to merge it, in this conversation. Written as `gh pr merge <number>`, one command for each and not with a variable, it can be looked up.";
+
 /// What is asked of a close that does not say for certain what it closes.
-const CLOSE: &str = "It cannot be told for certain which change request this closes, and closing the one of an ns/<unit> branch by hand leaves the unit stuck. Write it as `gh pr close <number>`, with nothing before or after it and no option but `--comment <text>` and `--delete-branch`.";
+const CLOSE: &str = "It cannot be told for certain which change request this closes, and closing the one of an ns/<unit> branch by hand leaves the unit stuck. Write it as `gh pr close <number>`, with nothing before or after it and no option but `--comment <text>`, whose text holds no `$`, `>`, `<` or backtick, and `--delete-branch`.";
 
 /// What is asked when an approval covers the merge of a change that two people must approve: only
 /// `ns` looks whether they have, so the person says so here.
@@ -217,7 +220,8 @@ const MERGE_TWO: &str = "Two people must approve this change on the forge before
 /// each merge at the time `os` gives, and the script is nothing but merges sure to be of those units,
 /// it is allowed, and written to `log` when there is one. Only a command's own words are read, so
 /// text that mentions a unit's branch is not refused. A refusal wins over a question, and a question
-/// over an allowance. What the VCS or forge cannot say is let through.
+/// over an allowance. Each is also seen in a loop, a condition, a negation or a group.
+/// What the VCS or forge cannot say is let through, but for a merge or a close that is not read whole.
 pub fn shell_command_decide(
     os: &dyn Os,
     vcs: &dyn Vcs,
@@ -237,12 +241,14 @@ pub fn shell_command_decide(
     }
     // What stands before a merge or a close, or in it unseen, can make it act on another repository or
     // branch than it is looked up in here. The splitter does not report code a substitution, a
-    // redirection or an assignment hides in a command, so a script with any of them is not plain.
+    // redirection or an assignment hides in a command, so a script with any of them is not plain. A
+    // command in a loop, a condition or a group is not read here, so nothing is sure of one.
     let nothing_else = script_is_plain(script)
         && commands
             .iter()
             .all(|words| forge.change_request_action_read(words).is_some());
     for words in &commands {
+        let words = os::compound_strip(words);
         if let Ok(Some(branches)) = vcs.push_branches_find(dir, words) {
             if branches.iter().any(|b| unit_branch(b)) {
                 return Some(Decision::Refuse(PUSH.to_string()));
@@ -264,6 +270,13 @@ pub fn shell_command_decide(
             ask = Some(Decision::Ask(CLOSE.to_string()));
         }
         let Ok(found) = found else {
+            // The forge may only be out of reach, unless what was read may be no change request at
+            // all, such as the variable of a loop.
+            if action.verb == ChangeRequestVerb::Merge
+                && !forge.change_request_action_sure(dir, words)
+            {
+                ask = Some(Decision::Ask(MERGE_UNKNOWN.to_string()));
+            }
             continue;
         };
         match action.verb {
@@ -336,17 +349,10 @@ fn needs_two(log: Option<&RunLog>, unit: u64) -> bool {
 /// can run or change something the split commands do not show. Conservative: a quoted `$` or `>`
 /// also makes it not plain.
 fn script_is_plain(script: &str) -> bool {
-    let assignment = |token: &str| {
-        token.split_once('=').is_some_and(|(name, _)| {
-            !name.is_empty()
-                && !name.starts_with(|c: char| c.is_ascii_digit())
-                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        })
-    };
     !script.contains(['`', '$', '>', '<'])
         && !script
             .split(['&', ';', '|', '\n', '(', '{'])
-            .any(|command| command.split_whitespace().next().is_some_and(assignment))
+            .any(|command| command.split_whitespace().next().is_some_and(os::assigns))
 }
 
 /// The unit of a `ns/<unit>` branch and the approval that covers it now. `None` when the branch
