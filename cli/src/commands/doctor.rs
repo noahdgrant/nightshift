@@ -11,6 +11,7 @@ use serde_json::json;
 
 use crate::commands::init;
 use crate::conventions::Convention;
+use crate::enforcement::Workflow;
 use crate::forge::codeowners::{self, Owners};
 use crate::forge::{Forge, NotSetUp};
 use crate::harness::Start;
@@ -81,10 +82,7 @@ pub fn run(_args: Args) -> Result<()> {
             let hosting = enforcement::hosting(vcs::get().as_ref(), forge.as_ref(), &root, layer)?;
             match hosting.unenforced() {
                 Some(why) => results.push(pass("protection", why)),
-                None => results.extend([
-                    protection(&root, forge.as_ref(), &chosen, layer),
-                    workflow(&root, &chosen),
-                ]),
+                None => results.extend(enforced(&root, forge.as_ref(), &chosen, layer)),
             }
         }
         Layer::Factory => {
@@ -93,8 +91,9 @@ pub fn run(_args: Args) -> Result<()> {
                 sessions(&root),
                 forge_login(&root, forge.as_ref()),
                 labels_present(&root, forge.as_ref()),
-                protection(&root, forge.as_ref(), &chosen, layer),
-                workflow(&root, &chosen),
+            ]);
+            results.extend(enforced(&root, forge.as_ref(), &chosen, layer));
+            results.extend([
                 owners(&root),
                 runner(&root, &vcs::get().root_find(&here)?),
                 notify(),
@@ -483,10 +482,27 @@ fn labels_present(root: &Path, forge: &dyn Forge) -> Check {
     }
 }
 
-/// The forge must require the check of each convention in `chosen` of a change request before it
-/// merges into the default branch. The framework works on a machine that cannot call the forge, so
-/// that is no fault there.
-fn protection(root: &Path, forge: &dyn Forge, chosen: &[Convention], layer: Layer) -> Check {
+/// The forge must hold a change request to each convention in `chosen`.
+fn enforced(root: &Path, forge: &dyn Forge, chosen: &[Convention], layer: Layer) -> [Check; 2] {
+    match enforcement::workflows(root, chosen) {
+        Ok(workflows) => [
+            protection(root, forge, &workflows, layer),
+            workflow(root, &workflows),
+        ],
+        Err(e) => [
+            pass(
+                "protection",
+                "not checked: the settings of the workflows cannot be read",
+            ),
+            fail("workflow", format!("{e:#}")),
+        ],
+    }
+}
+
+/// The forge must require the check of each of `workflows` of a change request before it merges into
+/// the default branch. The framework works on a machine that cannot call the forge, so that is no
+/// fault there.
+fn protection(root: &Path, forge: &dyn Forge, workflows: &[Workflow], layer: Layer) -> Check {
     const NAME: &str = "protection";
     let unread = |what: &str, e: anyhow::Error| match layer {
         Layer::Framework if e.downcast_ref::<NotSetUp>().is_some() => pass(
@@ -502,16 +518,13 @@ fn protection(root: &Path, forge: &dyn Forge, chosen: &[Convention], layer: Laye
         Ok(branch) => branch,
         Err(e) => return unread("the default branch", e),
     };
-    let checks: Vec<&str> = chosen
-        .iter()
-        .map(|c| enforcement::workflow_of(*c).check)
-        .collect();
+    let checks = enforcement::checks_of(workflows);
     match forge.branch_checks_missing(root, &branch, &checks) {
         Ok(missing) if missing.is_empty() => {
-            match enforcement::queue_problems(forge, root, &branch, chosen) {
+            match enforcement::queue_problems(forge, root, &branch, workflows) {
                 Ok(problems) if problems.is_empty() => pass(NAME, branch),
                 Ok(problems) => {
-                    let problems: Vec<String> = problems.into_iter().map(|(_, p)| p).collect();
+                    let problems: Vec<String> = problems.into_iter().map(|p| p.why).collect();
                     fail(NAME, problems.join("; "))
                 }
                 Err(e) => unread(&format!("the merge queue of {branch}"), e),
@@ -528,20 +541,12 @@ fn protection(root: &Path, forge: &dyn Forge, chosen: &[Convention], layer: Laye
     }
 }
 
-/// The workflow of each convention in `chosen` must be there and report its check.
-fn workflow(root: &Path, chosen: &[Convention]) -> Check {
-    let problems: Vec<String> = chosen
-        .iter()
-        .filter_map(|c| enforcement::workflow_problem(root, *c))
-        .collect();
+/// Each of `workflows` must be there and report its check.
+fn workflow(root: &Path, workflows: &[Workflow]) -> Check {
+    let problems: Vec<String> = workflows.iter().filter_map(|w| w.problem(root)).collect();
     if problems.is_empty() {
-        let paths: Vec<&str> = chosen
-            .iter()
-            .map(|c| enforcement::workflow_of(*c).path)
-            .collect();
-        let others = chosen
-            .iter()
-            .filter_map(|c| enforcement::workflow_other(root, *c));
+        let paths: Vec<&str> = workflows.iter().map(|w| w.path.as_str()).collect();
+        let others = workflows.iter().filter_map(|w| w.other(root));
         let said: Vec<String> = std::iter::once(paths.join(", ")).chain(others).collect();
         pass("workflow", said.join("; "))
     } else {

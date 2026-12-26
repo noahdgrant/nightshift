@@ -1066,6 +1066,68 @@ fn an_existing_closes_unit_workflow_is_left_alone() {
     );
 }
 
+/// A repository whose settings name `closes-issue.yml`, which it has, as its own check that a change
+/// closes an issue.
+fn with_own_check() -> Repo {
+    let repo = Repo::bare();
+    let dir = repo.path.join(".github/workflows");
+    std::fs::create_dir_all(&dir).unwrap();
+    let own = "on: [pull_request, merge_group]\njobs:\n  a:\n    name: Closes an issue\n    runs-on: x\n    steps: [{ run: a }]\n";
+    std::fs::write(dir.join("closes-issue.yml"), own).unwrap();
+    std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
+    std::fs::write(
+        repo.path.join(".nightshift/nightshift.toml"),
+        "layer = \"framework\"\n[conventions]\ncloses_issue_check = { workflow = \".github/workflows/closes-issue.yml\", name = \"Closes an issue\" }\n",
+    )
+    .unwrap();
+    repo
+}
+
+#[test]
+fn a_check_of_the_repositorys_own_gets_no_second_one_and_is_required_by_its_own_name() {
+    let repo = with_own_check();
+    let run = || {
+        let mut cmd = framework_cmd(&repo);
+        unruled_gh(&repo);
+        said(cmd.args(["--require-checks", "yes"]))
+    };
+    let (report, err) = run();
+    // The workflows of the other two conventions and the script they call.
+    assert_eq!(report["workflows_written"], 3);
+    assert!(!repo.path.join(".github/workflows/closes-unit.yml").exists());
+    assert!(!err.contains("delete it"), "{err}");
+    assert_eq!(report["checks_required"], "created");
+    let log = gh_log(&repo);
+    assert!(
+        log.contains("\"Closes an issue\"") && !log.contains("Closes a unit"),
+        "{log}"
+    );
+    assert!(manifest(&repo).contains("closes_issue_check = { workflow"));
+    assert_eq!(run().0["workflows_written"], 0);
+}
+
+#[test]
+fn with_only_a_check_of_the_repositorys_own_init_writes_nothing_for_the_forge_to_run() {
+    let repo = with_own_check();
+    let args = ["--conventional-titles", "no", "--one-commit", "no"];
+    let (report, _) = said(framework_cmd(&repo).args(args));
+    assert_eq!(report["workflows_written"], 0);
+    assert!(!repo.path.join(".github/scripts").exists());
+}
+
+#[test]
+fn a_setting_of_an_own_check_that_cannot_be_read_stops_init_before_it_writes() {
+    let repo = Repo::bare();
+    std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
+    let text = "layer = \"framework\"\n[conventions]\none_commit_check = \"One\"\n";
+    std::fs::write(repo.path.join(".nightshift/nightshift.toml"), text).unwrap();
+    let assert = framework_cmd(&repo).assert().failure();
+    let err = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+    assert!(err.contains("`conventions.one_commit_check`"), "{err}");
+    assert_eq!(manifest(&repo), text);
+    assert!(!repo.path.join("AGENTS.md").exists());
+}
+
 #[test]
 fn init_writes_the_given_check_command_and_leaves_an_existing_file_alone() {
     let repo = Repo::bare();

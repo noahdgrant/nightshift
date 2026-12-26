@@ -1118,6 +1118,47 @@ fn a_repository_without_the_workflows_fails_and_says_to_init() {
 }
 
 #[test]
+fn a_check_of_the_repositorys_own_takes_the_place_of_the_one_init_writes() {
+    let setup = Setup::new();
+    let dir = setup.repo.path.join(".github/workflows");
+    std::fs::remove_file(dir.join("closes-unit.yml")).unwrap();
+    let example = "# closes_issue_check = { workflow = \".github/workflows/closes-issue.yml\", name = \"Closes an issue\" }";
+    setup.manifest_edit(example, &example[2..]);
+    setup.protection(Some(&[
+        "Conventional Commit title",
+        "Closes an issue",
+        "One commit",
+    ]));
+    only_fails(
+        &setup,
+        "workflow",
+        "closes-issue.yml, which `conventions.closes_issue_check` names, is missing",
+    );
+    let own = |name: &str| {
+        let text = format!("on: [pull_request, merge_group]\njobs:\n  a:\n    name: {name}\n    runs-on: x\n    steps: [{{ run: a }}]\n");
+        std::fs::write(dir.join("closes-issue.yml"), text).unwrap();
+    };
+    own("Another");
+    only_fails(
+        &setup,
+        "workflow",
+        "correct it, or name another in `conventions.closes_issue_check`",
+    );
+    own("Closes an issue");
+    let (ok, report) = setup.doctor();
+    assert!(ok, "{report}");
+    let detail = check(&report, "workflow")["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("closes-issue.yml") && !detail.contains("closes-issue.yml does not call"),
+        "{detail}"
+    );
+    setup.protection(Some(&CHECKS));
+    only_fails(&setup, "protection", "the checks Closes an issue, so");
+    setup.manifest_edit("name = \"Closes an issue\"", "job = \"a\"");
+    only_fails(&setup, "workflow", "`conventions.closes_issue_check`");
+}
+
+#[test]
 fn a_workflow_that_still_cancels_or_runs_on_labels_fails_and_says_what_to_remove() {
     for old in [
         "on:\n  pull_request:\n    types: [opened, labeled]\n",

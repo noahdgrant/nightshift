@@ -102,8 +102,11 @@ pub const SETTINGS: &[Setting] = &[
     set("ship", "ci_timeout_seconds", "1800", "Seconds ship waits for the change request's checks: a whole number above 0. `--ci-timeout-seconds` wins over it."),
     set("ship", "recheck_locally", "true", "Whether ship runs the checks itself on a branch it rebased before it pushes: true or false; false leaves it to the change request's checks. false can spend CI time on a change that fails; true holds the merge lock for two runs."),
     unset("conventions", "conventional_titles", "true", "nobody has answered, and `ns init` asks", "Whether the title of each commit and change request is a Conventional Commit: true or false. `AGENTS.md` says what each convention asks, and the factory needs all of them."),
+    unset("conventions", "conventional_titles_check", "{ workflow = \".github/workflows/titles.yml\", name = \"Titles\" }", "the workflow `ns init` writes checks it", "A workflow of the repository's own that checks the titles, in place of the one `ns init` writes: its path and the name its check reports."),
     unset("conventions", "closes_issue", "true", "nobody has answered, and `ns init` asks", "Whether each change closes an issue: true or false."),
+    unset("conventions", "closes_issue_check", "{ workflow = \".github/workflows/closes-issue.yml\", name = \"Closes an issue\" }", "the workflow `ns init` writes checks it", "A workflow of the repository's own that checks that each change closes an issue, in place of the one `ns init` writes: its path and the name its check reports."),
     unset("conventions", "one_commit", "true", "nobody has answered, and `ns init` asks", "Whether a change request holds exactly one commit: true or false."),
+    unset("conventions", "one_commit_check", "{ workflow = \".github/workflows/commits.yml\", name = \"Commits\" }", "the workflow `ns init` writes checks it", "A workflow of the repository's own that checks that a change request holds one commit, in place of the one `ns init` writes: its path and the name its check reports."),
     unset("check", "tools", "[\"cargo\"]", "no tool is checked", "Commands the checks need, which `ns doctor` runs with `--version`: a list of command names."),
     set("check", "before_finish", "true", "Whether a session a person drives that changed files is told to run the checks before it finishes, by hooks `ns init` and `ns repository sync` install: true or false."),
     set("check", "tools_timeout_seconds", "30", "Seconds `ns doctor` waits for each tool's `--version`: a whole number above 0."),
@@ -755,7 +758,7 @@ mod tests {
         }
         let text = document.to_string();
         assert!(
-            text.contains("\n\n[conventions]\n# Whether the title of each commit and change request is a Conventional Commit: true or false. `AGENTS.md` says what each convention asks, and the factory needs all of them.\nconventional_titles = true\n# Whether each change closes an issue: true or false.\ncloses_issue = true\n# Whether a change request holds exactly one commit: true or false.\none_commit = true\n\n[check]\n"),
+            text.contains("\n\n[conventions]\n# Whether the title of each commit and change request is a Conventional Commit: true or false. `AGENTS.md` says what each convention asks, and the factory needs all of them.\nconventional_titles = true\n# Whether each change closes an issue: true or false.\ncloses_issue = true\n# Whether a change request holds exactly one commit: true or false.\none_commit = true\n"),
             "{text}"
         );
         let (done, again) = completed(&text);
