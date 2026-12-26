@@ -8,7 +8,7 @@ Read each file of the part, and whatever it calls or is called by as far as you 
 
 Report every finding you would defend to the person who owns the code. The same mistake in several places is one finding that lists them all. A finding belongs to the file where its fix goes, which must be in the part: leave out one that belongs to another file, for that file's turn comes.
 
-Leave out a finding that is known already: one that an open unit below covers, and one that was dismissed, unless the reason for the dismissal no longer holds, and one that is withheld. Its lines may have moved and its words may differ. When you cannot tell whether it is the same, take it for the same. Say each one you left out, in a line of its own before everything else: `KNOWN: <its number or name> <what you saw, in a few words>`.
+Leave out a finding that is known already: one that an open unit below covers, and one that was dismissed, unless the reason for the dismissal no longer holds, and one that is withheld. The lines of any of them may have moved, and the words of a unit may differ. When you cannot tell whether a unit is about the same, take it for the same. Of a withheld one, a security fault, you are told only where it was, since what you answer may be published. Only a security fault at those lines, or where they have moved to, is the same one. Drift is not, nor is a fault elsewhere in the file, and when you cannot tell, it is another one. Say each one you left out, in a line of its own before everything else: `KNOWN: <its number> <what you saw, in a few words>`, and for a withheld one `KNOWN: <its name> <file>:<line>`, with the place of what you saw and no other word.
 
 `ns` files what you answer, where others may read it. Name nothing in one finding of another that is security or withheld. Never give a secret, a person's data or steps that make an attack easier than the code itself does. Put code and names in backticks, or an `@name` calls a stranger.
 
@@ -30,6 +30,6 @@ INTENT:
 ## Impact
 
 ## Evidence
-<what you saw in the code, each place with file and line, and the **Policies** line when it applies>
+<what you saw in the code, each place as `<file>:<line>`, and the **Policies** line when it applies>
 
 ## Since when

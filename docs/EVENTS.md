@@ -520,7 +520,7 @@ Printed once a scan has ended. Not written to the run log, but kept in `scans.js
 | `known_withheld` | `array` | For each finding that an earlier scan withheld, its file. |
 | `rejected` | `number` | How many findings the second session did not confirm. |
 | `left_out` | `number` | How many findings were none of these: past the most a scan files or checks, of a file in another part, with no clear answer from the second session, or not to be read. |
-| `findings` | `array` | Only from `ns scan list`: an object for each finding, with its `result`, which is `filed`, `withheld`, `known`, `rejected` or `left_out`; the `unit` or the `withheld` file that has it; its `title`, empty when it could not be read and left out for a withheld one; and the `reason` it was rejected or left out. |
+| `findings` | `array` | Only from `ns scan list`: an object for each finding, with its `result`, which is `filed`, `withheld`, `known`, `rejected` or `left_out`; the `unit` or the `withheld` file that has it; its `title`, empty when it could not be read and left out for a withheld one; for one that was taken for a withheld finding, its own `place`, such as `src/app.rs:200`, or `null` when none can be read; and the `reason` it was rejected or left out. |
 | `tokens` | `object` | What it cost: how many sessions have their tokens `known` and `unknown`, and the `input`, `output`, `cache_read` and `cache_write` of the known ones, left out when there are none. |
 | `reason` | `string` | Only with `failed`: why, in a sentence. |
 | `at` | `number` | Only from `ns scan list`: when it was kept, in seconds since the epoch. |
@@ -534,6 +534,7 @@ One for each withheld finding whose file is still there.
 | Field | Type | Meaning |
 |---|---|---|
 | `withheld` | `string` | The path of the file. |
+| `place` | `string or null` | The lines the finding is about, such as `src/app.rs:12-14`; `null` when its text names none that can be read. |
 
 ## `ns event list`
 
