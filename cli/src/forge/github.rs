@@ -11,8 +11,8 @@ use yaml_rust2::{Yaml, YamlLoader};
 
 use super::{
     CameFrom, ChangeRequest, ChangeRequestAction, ChangeRequestName, ChangeRequestVerb,
-    ChangeState, Checks, ChecksRequired, Comment, Forge, HeadAndLabels, Label, Merge, NotSetUp,
-    Rerun, Unit,
+    ChangeState, Checks, ChecksRequired, Closed, Comment, Filed, Forge, HeadAndLabels, Label,
+    Merge, NotSetUp, Rerun, Unit,
 };
 use crate::containment::Guarded;
 use crate::{config, retry};
@@ -825,6 +825,42 @@ impl Forge for GitHub {
         .collect()
     }
 
+    fn unit_filed_list(&self, repo: &Path, since: i64) -> Result<Vec<Filed>> {
+        let since = chrono::DateTime::from_timestamp(since, 0)
+            .context("the time is out of range")?
+            .to_rfc3339();
+        // Not the list of issues over REST, which has every change request in it too.
+        let json = self.gh_once(
+            repo,
+            &[
+                "api",
+                "graphql",
+                "--paginate",
+                "--slurp",
+                "-F",
+                "owner={owner}",
+                "-F",
+                "name={repo}",
+                "-f",
+                &format!("since={since}"),
+                "-f",
+                "query=query($owner:String!,$name:String!,$since:DateTime!,$endCursor:String){repository(owner:$owner,name:$name){issues(first:100,after:$endCursor,filterBy:{since:$since}){pageInfo{hasNextPage endCursor} nodes{createdAt authorAssociation state stateReason labels(first:50){nodes{name}}}}}}",
+            ],
+        )?;
+        let pages: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
+        let pages = pages.as_array().context("gh printed no list of pages")?;
+        let mut filed = Vec::new();
+        for page in pages {
+            let issues = page["data"]["repository"]["issues"]["nodes"]
+                .as_array()
+                .context("the forge did not list the units")?;
+            for issue in issues {
+                filed.push(filed_from(issue)?);
+            }
+        }
+        Ok(filed)
+    }
+
     fn unit_blockers_list(&self, repo: &Path, number: u64) -> Result<Vec<u64>> {
         let json = self.gh(
             repo,
@@ -1508,6 +1544,25 @@ fn unit_from(v: &Value) -> Result<Unit> {
         from_team: team(&v["author_association"]),
         url: text(&v["html_url"]),
         closed: v["state"] == "closed",
+    })
+}
+
+fn filed_from(v: &Value) -> Result<Filed> {
+    let at = chrono::DateTime::parse_from_rfc3339(v["createdAt"].as_str().unwrap_or_default())
+        .context("unit has no time")?;
+    Ok(Filed {
+        at: at.timestamp(),
+        from_team: team(&v["authorAssociation"]),
+        labels: v["labels"]["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|l| text(&l["name"]))
+            .collect(),
+        closed: (v["state"] == "CLOSED").then(|| match v["stateReason"].as_str() {
+            Some("NOT_PLANNED" | "DUPLICATE") => Closed::Dismissed,
+            Some(_) | None => Closed::Done,
+        }),
     })
 }
 
@@ -2216,6 +2271,47 @@ esac
         let units = gh.unit_dismissed_list(tmp.path()).unwrap();
         let seen: Vec<_> = units.iter().map(|u| u.number).collect();
         assert_eq!(seen, [4]);
+    }
+
+    #[test]
+    fn what_became_of_the_units_is_read_across_pages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let page = |nodes: &str| {
+            format!(r#"{{"data":{{"repository":{{"issues":{{"nodes":[{nodes}]}}}}}}}}"#)
+        };
+        let node = |state: &str, reason: &str| {
+            format!(
+                r#"{{"createdAt":"2026-11-06T21:20:00Z","authorAssociation":"OWNER","state":"{state}","stateReason":{reason},"labels":{{"nodes":[{{"name":"type:fix"}}]}}}}"#
+            )
+        };
+        let pages = format!(
+            "[{},{}]",
+            page(&[node("OPEN", "null"), node("CLOSED", r#""COMPLETED""#)].join(",")),
+            page(
+                &[
+                    node("CLOSED", r#""NOT_PLANNED""#),
+                    node("CLOSED", r#""DUPLICATE""#)
+                ]
+                .join(",")
+            )
+        );
+        let units = fake(tmp.path(), &pages)
+            .unit_filed_list(tmp.path(), 0)
+            .unwrap();
+        assert_eq!(
+            units[0],
+            Filed {
+                at: 1_794_000_000,
+                from_team: true,
+                labels: vec!["type:fix".into()],
+                closed: None,
+            }
+        );
+        let closed: Vec<_> = units[1..].iter().map(|u| u.closed).collect();
+        let dismissed = Some(Closed::Dismissed);
+        assert_eq!(closed, [Some(Closed::Done), dismissed, dismissed]);
+        let silent = fake(tmp.path(), r#"[{"data":{"repository":null}}]"#);
+        assert!(silent.unit_filed_list(tmp.path(), 0).is_err());
     }
 
     #[test]

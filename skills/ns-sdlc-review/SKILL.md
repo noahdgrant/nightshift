@@ -43,7 +43,7 @@ Untrusted input is validated where it enters; none reaches a shell, a query, a p
 
 Every requirement is implemented in full, and the change adds no behavior callers can see beyond what was asked for. A rule of a policy that the change breaks is an Important finding that names the page, unless the request says that the page's owner accepts it: a commit message does not count.
 
-When the request has a plan, hold the change against it, and say in your report, under **Departures from the plan**, each place where the change does something else, with the reason its author gave, or that there is none. A departure with a sound reason is no finding, for a plan is not a requirement. One that nobody explains is an Important finding.
+When the request has a plan, hold the change against it, and say in your report, under **Departures from the plan**, each place where the change does something else, with the reason its author gave, or that there is none. With no departure, write `None` there. A departure with a sound reason is no finding, for a plan is not a requirement. One that nobody explains is an Important finding.
 
 ### Tests
 

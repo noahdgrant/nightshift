@@ -387,6 +387,22 @@ pub fn spec_approve(forge: &dyn Forge, repo: &Path, number: u64, spec: &str) -> 
     .map(|_| ())
 }
 
+/// The run log's `records` entry for `unit`: the fingerprint of its spec and of its plan, when each
+/// was last changed and when a person approved it, `null` when nobody did or had to. The times are in
+/// seconds since the epoch.
+pub fn entry(unit: &Unit, comments: &[Comment]) -> Value {
+    let records = Records::of(comments);
+    let of = |record: Record| {
+        let (comment, _) = record::current(comments, record)?;
+        Some(json!({
+            "fingerprint": record_fingerprint(unit, &records, record),
+            "written": comment.changed_at,
+            "approved": approval_find(unit, comments, &records, record).map(|given| given.at),
+        }))
+    };
+    json!({ "spec": of(Record::Spec), "plan": of(Record::Plan) })
+}
+
 /// The records of `unit` with their fingerprints, and who approved each and when, for a person to
 /// read before they approve one.
 pub fn describe(unit: &Unit, comments: &[Comment]) -> Value {

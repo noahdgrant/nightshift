@@ -1,6 +1,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::common::Repo;
+use crate::common::{script, Repo};
 
 use assert_cmd::Command;
 use chrono::Datelike;
@@ -296,4 +296,78 @@ fn escaped_defects_are_counted_in_the_week_their_unit_merged_beside_older_record
         ),
         "{json}"
     );
+}
+
+/// `ns grade list` with a `gh` that does `body`, and what it printed on stdout and stderr.
+fn grades_with_forge(repo: &Repo, body: &str) -> (String, String) {
+    let bin = repo.path.parent().unwrap().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = bin.join("gh.log");
+    script(
+        &bin,
+        "gh",
+        &format!("echo \"$1 $2\" >> '{}'\n{body}", log.display()),
+    );
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let out = Command::cargo_bin("ns")
+        .unwrap()
+        .args(["grade", "list"])
+        .env("PATH", path)
+        .current_dir(&repo.path)
+        .assert()
+        .success();
+    let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(calls, "api graphql\n", "one call, never repeated");
+    std::fs::remove_file(&log).unwrap();
+    (
+        text(&out.get_output().stdout),
+        text(&out.get_output().stderr),
+    )
+}
+
+#[test]
+fn the_stages_have_a_number_each_and_a_silent_forge_costs_only_the_intents() {
+    let repo = Repo::new();
+    repo.set_check("true");
+    let dir = repo.path.join(".git/ns");
+    std::fs::create_dir_all(&dir).unwrap();
+    let at = now();
+    std::fs::write(
+        dir.join("runs.jsonl"),
+        format!("{{\"unit\":\"1\",\"from\":\"build\",\"to\":\"verify\",\"at\":{at}}}\n"),
+    )
+    .unwrap();
+    let time = chrono::DateTime::from_timestamp(at as i64, 0).unwrap();
+    let node = |reason: &str| {
+        format!(
+            r#"{{"createdAt":"{}","authorAssociation":"OWNER","state":"CLOSED","stateReason":"{reason}","labels":{{"nodes":[]}}}}"#,
+            time.to_rfc3339()
+        )
+    };
+    let answer = format!(
+        r#"[{{"data":{{"repository":{{"issues":{{"nodes":[{},{}]}}}}}}}}]"#,
+        node("COMPLETED"),
+        node("NOT_PLANNED")
+    );
+    let week = format!("{}-W{:02}", time.iso_week().year(), time.iso_week().week());
+    let (out, err) = grades_with_forge(&repo, &format!("echo '{answer}'"));
+    assert!(
+        out.starts_with(&format!(
+            "There are no grades yet.\n\nStages\n\
+             week      intent went on  spec changes  plan departed from  build passed first\n\
+             {week}  50% (2)         -             -                   100% (1)\n\
+             in brackets: the units a share is of; few of them say little\n"
+        )),
+        "{out}"
+    );
+    assert_eq!(err, "");
+    let (out, err) = grades_with_forge(&repo, "echo 'HTTP 502' >&2; exit 1");
+    assert!(
+        out.contains(&format!(
+            "{week}  -               -             -                   100% (1)\n"
+        )),
+        "{out}"
+    );
+    assert!(err.contains("the intent stage has no number"), "{err}");
 }

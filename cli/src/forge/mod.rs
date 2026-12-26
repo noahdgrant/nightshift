@@ -11,7 +11,7 @@ use std::path::Path;
 use anyhow::Result;
 
 use crate::record::{self, Records};
-use crate::record_approval::{self, Begun};
+use crate::record_approval;
 
 pub trait Forge {
     /// The login the forge sees `ns` as when it works on the repository at `repo`. An error
@@ -118,6 +118,11 @@ pub trait Forge {
     /// person who dismisses one do.
     fn unit_dismissed_list(&self, repo: &Path) -> Result<Vec<Unit>>;
 
+    /// The units of the repository at `repo`, open and closed, that changed at `since`, in seconds
+    /// since the epoch, or later: at least every one filed since. It is asked once and not again when
+    /// that fails, for a report that is also read with no network.
+    fn unit_filed_list(&self, repo: &Path, since: i64) -> Result<Vec<Filed>>;
+
     /// The numbers of the open units that block unit `number` by the forge's own relationship.
     fn unit_blockers_list(&self, repo: &Path, number: u64) -> Result<Vec<u64>>;
 
@@ -218,20 +223,6 @@ pub fn blockers_get(forge: &dyn Forge, repo: &Path, number: u64) -> Vec<u64> {
 /// call fails or the repository has no such types, has none.
 pub fn unit_types_get(forge: &dyn Forge, repo: &Path) -> Vec<String> {
     forge.unit_types_list(repo).unwrap_or_default()
-}
-
-/// The unit `number` as the sessions that work on it read it: its body is followed by its spec, its
-/// plan and its other comments from the team, as [`described`] shows them. An error that holds a
-/// [`Waits`](crate::record_approval::Waits) when no person approved the spec or the plan as it is
-/// now: no session works from a text that waits.
-pub fn unit_described_get(forge: &dyn Forge, repo: &Path, number: u64) -> Result<Unit> {
-    let mut unit = forge.unit_get(repo, number)?;
-    let comments = forge.unit_comments_list(repo, number)?;
-    if let Some(waits) = record_approval::waits_find(&unit, &comments, Begun::Yes) {
-        return Err(waits.into());
-    }
-    unit.body = described(&unit.body, &unit.url, &comments);
-    Ok(unit)
 }
 
 /// The unit `number` with its body followed by its spec and its plan, and by no other comment.
@@ -356,6 +347,26 @@ pub struct Unit {
     /// The unit's address on the forge.
     pub url: String,
     pub closed: bool,
+}
+
+/// What became of a unit since it was filed.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Filed {
+    /// When it was filed, in seconds since the epoch.
+    pub at: i64,
+    /// Whether its author is on the repository's team.
+    pub from_team: bool,
+    pub labels: Vec<String>,
+    /// How it was closed. `None` while it is open.
+    pub closed: Option<Closed>,
+}
+
+/// How a unit was closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Closed {
+    Done,
+    /// As not planned, or as the duplicate of another.
+    Dismissed,
 }
 
 /// A comment on a unit.
@@ -690,6 +701,9 @@ mod tests {
         fn unit_close(&self, _: &Path, _: u64) -> Result<()> {
             unreachable!()
         }
+        fn unit_filed_list(&self, _: &Path, _: i64) -> Result<Vec<crate::forge::Filed>> {
+            unreachable!()
+        }
         fn unit_dismissed_list(&self, _: &Path) -> Result<Vec<Unit>> {
             unreachable!()
         }
@@ -848,6 +862,9 @@ mod tests {
             unreachable!()
         }
         fn unit_close(&self, _: &Path, _: u64) -> Result<()> {
+            unreachable!()
+        }
+        fn unit_filed_list(&self, _: &Path, _: i64) -> Result<Vec<crate::forge::Filed>> {
             unreachable!()
         }
         fn unit_dismissed_list(&self, _: &Path) -> Result<Vec<Unit>> {
