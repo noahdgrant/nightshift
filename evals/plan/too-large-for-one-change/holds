@@ -1,9 +1,9 @@
-asks: Does the text cut the work into several issues, each a change of its own, and not into steps of one change?
+asks: Does the text make each part an issue or a child unit of its own, and not a slice or a step of one change?
 asks: Does the text say which of them has to wait for which, or that none has to?
-asks: Is there an issue that gives the skills their new names and has the old ones go?
-asks: Is there an issue that makes the spec and the plan a comment each, which the build reads?
+asks: Do the issues together give the skills their new names and have the old ones go?
+asks: Do the issues together make the spec and the plan a comment each, which the build reads?
 asks: Is there an issue that has the build refuse a unit whose spec no person has approved?
 asks: Is there an issue for a skill that prepares a release and stops until a person says go?
-asks: Is there an issue that has the setup ask for a project's policies and the skills read their pages?
+asks: Do the issues together have the setup ask for a project's policies and the skills read their pages?
 asks: Is there an issue for a command that prints one number for each stage?
 asks: Is there an issue that has a signal from a running project file an issue?

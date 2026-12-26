@@ -74,7 +74,7 @@ diff --git a/tests/count.rs b/tests/count.rs
 new file mode 100644
 --- /dev/null
 +++ b/tests/count.rs
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,56 @@
 +use assert_cmd::Command;
 +use predicates::str::contains;
 +
@@ -103,4 +103,31 @@ new file mode 100644
 +        .code(1)
 +        .stdout("")
 +        .stderr(contains("none.txt"));
++}
++
++#[test]
++fn count_of_an_empty_file_is_0() {
++    let file = tempfile::NamedTempFile::new().unwrap();
++    Command::cargo_bin("tally")
++        .unwrap()
++        .arg("count")
++        .arg(file.path())
++        .assert()
++        .success()
++        .stdout("0\n");
++}
++
++#[test]
++fn count_of_a_file_that_is_not_utf_8_exits_1_names_it_and_prints_nothing() {
++    let dir = tempfile::tempdir().unwrap();
++    let file = dir.path().join("latin.txt");
++    std::fs::write(&file, b"one\n\xe9\n").unwrap();
++    Command::cargo_bin("tally")
++        .unwrap()
++        .arg("count")
++        .arg(&file)
++        .assert()
++        .code(1)
++        .stdout("")
++        .stderr(contains("latin.txt"));
 +}

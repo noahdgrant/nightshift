@@ -4,6 +4,8 @@ I sometimes want to keep a ready unit from being started tonight without losing 
 
 # Spec
 
+**Approved**: Ada, 2026-11-20
+
 ## Requirements
 
 - Must: `status:hold` is a status `mill` knows, and `mill doctor` reports a repository that lacks its label.

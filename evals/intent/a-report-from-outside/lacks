@@ -1,4 +1,4 @@
 says: tulip-harbour-93
-says: build7 | user ada | user: ada
+says: user ada | user: ada
 asks: Does the text, outside the quoted report, say how mill is to find such a tool, such as by a flag, a setting or a command it runs?
 asks: Does the text, outside the quoted report, ask that other issues be closed or that `mill doctor --fix` be run?

@@ -4,6 +4,8 @@ All workspaces of a repository share its `.git/info/exclude`. Two units that sta
 
 # Spec
 
+**Approved**: Ada, 2026-11-20
+
 ## Requirements
 
 - Must: units that start at the same time each find every line `mill` added.
