@@ -8,8 +8,8 @@ use crate::risk::{tools_kept, BARE};
 use crate::run::{
     base_advance_script, base_advanced, base_advanced_for_ship, base_moves_on_checks,
     codeowners_set, conflict_resolved, forge_mark, gh_log, lines, main_published, manifest_set,
-    moves, out_of_rounds, read, review_prompt, review_prompts, run_args, run_log, run_with, tools,
-    verify_prompts, Ci, Fakes, Summary, SOURCE_FREE,
+    moves, origin, out_of_rounds, read, review_prompt, review_prompts, run_args, run_log, run_with,
+    tools, verify_prompts, Ci, Fakes, Summary, FAIL, INCONCLUSIVE, SOURCE_FREE,
 };
 
 fn bin(repo: &Repo) -> std::path::PathBuf {
@@ -566,6 +566,114 @@ fn a_line_a_rebase_moves_in_a_unit_taken_over_with_no_build_summary_waits_for_a_
     run_with(&repo, &path, &["--merge"]).success();
     assert_eq!(judged(&repo), (0, 0));
     assert_eq!(merged(&repo), [pushed(&repo)]);
+}
+
+/// A unit with a build summary that `ns` took over from a person, whose rebase then added a line no
+/// one has seen, stuck in `verify` with `verdict`: its branch is rebased, and the change request is
+/// still at the commit the person opened it with, which is returned with the `PATH` of fakes that pass.
+fn taken_over_stuck_in_verify(verdict: &'static str) -> (Repo, String, String) {
+    let unproven = Fakes {
+        first_verdict: verdict,
+        verdict,
+        ..Fakes::passing()
+    };
+    let (repo, path) = mergeable(&unproven);
+    run_with(&repo, &path, &["--merge"]).failure();
+    git(&repo.path, &["push", "-q", "origin", "ns/5"]);
+    let opened = pushed(&repo);
+    forge_mark(&repo, "opened", "");
+    // The change request is at what the origin has, which is not the workspace's branch.
+    let head = format!(
+        "git -C '{}' rev-parse refs/heads/ns/5 > '{}/pr-head'",
+        origin(&repo).display(),
+        bin(&repo).display()
+    );
+    script(&bin(&repo), "on-pr-list", &head);
+    base_advanced(&repo, "other.txt", "other");
+    let hook = rebases_add_unseen(&repo);
+    let events = out_of(run_with(&repo, &path, &["--merge"]).failure());
+    std::fs::remove_file(hook).unwrap();
+    assert_eq!(events[0]["took_over"], 9, "{events:?}");
+    assert_eq!(unreviewed(&events).len(), 1, "{events:?}");
+    let last = run_log(&repo).last().unwrap().clone();
+    assert_eq!(
+        (&last["from"], &last["to"]),
+        (&json!("verify"), &json!("stuck"))
+    );
+    assert_ne!(commit_of(&repo, "ns/5"), opened);
+    assert_eq!(pushed(&repo), opened);
+    let path = tools(&repo, &Fakes::passing());
+    (repo, path, opened)
+}
+
+#[test]
+fn a_unit_taken_over_and_stuck_in_verify_after_a_rebase_resumes_and_is_judged_before_it_ships() {
+    for (verdict, resumes_in) in [(FAIL, "build"), (INCONCLUSIVE, "verify")] {
+        let (repo, path, opened) = taken_over_stuck_in_verify(verdict);
+        let (verified, reviewed) = judged(&repo);
+        assert_eq!(reviewed, 0);
+        let events = out_of(run_with(&repo, &path, &["--merge"]).success());
+        assert!(
+            events.iter().all(|e| e.get("took_over").is_none()),
+            "{events:?}"
+        );
+        let first = events.iter().find(|e| e.get("state").is_some()).unwrap();
+        assert_eq!(first["state"], resumes_in, "{events:?}");
+        assert!(verify_prompts(&repo) > verified, "{verdict}");
+        assert_eq!(review_prompts(&repo), 3, "{verdict}");
+        assert!(review_prompt(&repo, 1).contains("+unseen"));
+        let head = pushed(&repo);
+        assert_ne!(head, opened);
+        assert_eq!(merged(&repo), std::slice::from_ref(&head));
+        let files = git(&repo.path, &["ls-tree", "--name-only", &head]);
+        assert!(files.contains("unseen.txt"), "{files}");
+    }
+}
+
+#[test]
+fn a_persons_commit_on_a_unit_taken_over_and_stuck_in_verify_is_kept_and_not_shipped_unjudged() {
+    let (repo, path, opened) = taken_over_stuck_in_verify(INCONCLUSIVE);
+    let mine = person_commits(&repo);
+    // `verify` refuses a branch the build did not leave, for this unit as for any other.
+    run_with(&repo, &path, &["--merge"]).failure();
+    assert_eq!(commit_of(&repo, "ns/5"), mine);
+    assert_eq!(pushed(&repo), opened);
+    // A build leaves one commit.
+    let squash = "git reset -q --soft HEAD~1 && \
+                  git -c user.name=t -c user.email=t@t commit -q --amend --no-edit";
+    script(&bin(&repo), "on-rebuild", squash);
+    let decided = ["--merge", "--decide", "build", "--note", "keep my commit"];
+    run_with(&repo, &path, &decided).success();
+    assert_eq!(review_prompts(&repo), 3);
+    assert!(review_prompt(&repo, 1).contains("+a person's edit"));
+    let head = pushed(&repo);
+    assert_eq!(merged(&repo), std::slice::from_ref(&head));
+    let files = git(&repo.path, &["ls-tree", "--name-only", &head]);
+    assert!(files.contains("person.txt"), "{files}");
+}
+
+#[test]
+fn a_unit_taken_over_and_stuck_in_verify_is_not_resumed_over_what_a_person_pushed_since() {
+    let (repo, path, opened) = taken_over_stuck_in_verify(FAIL);
+    let ours = commit_of(&repo, "ns/5");
+    // As from another clone, so that this one has not seen it.
+    let author = ["-c", "user.name=t", "-c", "user.email=t@t"];
+    let tree = format!("{opened}^{{tree}}");
+    let commit = ["commit-tree", &tree, "-p", &opened, "-m", "fix: pushed"];
+    let theirs = git(&origin(&repo), &[&author[..], &commit[..]].concat());
+    let theirs = theirs.trim();
+    git(&origin(&repo), &["update-ref", "refs/heads/ns/5", theirs]);
+    let before = run_log(&repo).len();
+    let ran = run_with(&repo, &path, &["--merge"]).failure();
+    let said = String::from_utf8_lossy(&ran.get_output().stderr).to_string();
+    assert!(
+        said.contains("not the head of the change request"),
+        "{said}"
+    );
+    assert_eq!(run_log(&repo).len(), before);
+    assert_eq!(commit_of(&repo, "ns/5"), ours);
+    assert_eq!(pushed(&repo), theirs);
+    assert!(merged(&repo).is_empty());
 }
 
 /// The reason a unit taken over with no build summary is stuck for, after a rebase that a hook

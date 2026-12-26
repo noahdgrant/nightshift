@@ -347,6 +347,17 @@ impl RunLog {
         }))
     }
 
+    /// Whether the last take-over of `unit` was of `change_request` at `commit`. One from before the
+    /// unit last left `setup` is of an earlier workspace, which `--fresh` threw away.
+    pub fn took_over_at(&self, unit: &str, change_request: u64, commit: &str) -> Result<bool> {
+        Ok(self
+            .events()?
+            .iter()
+            .filter(|e| e["unit"] == unit)
+            .rfind(|e| e.get("took_over").is_some() || e["from"] == State::Setup.to_string())
+            .is_some_and(|e| e["took_over"] == change_request && e["commit"] == commit))
+    }
+
     /// The commits the last verification and the last review of `unit` passed. A commit `ns` made
     /// from one of them, with the same change, stands for it, and so does the one a person accepted
     /// though its review failed, and the one a person had opened a change request for.
@@ -660,6 +671,29 @@ mod tests {
             serde_json::json!({"stopped": "until"}),
         ] {
             assert_eq!(event_printed(&event), event);
+        }
+    }
+
+    #[test]
+    fn only_the_last_take_over_of_the_units_workspace_counts() {
+        let setup = r#"{"unit":"5","from":"setup","to":"build"}"#;
+        let at_a = r#"{"unit":"5","took_over":9,"commit":"a"}"#;
+        let at_b = r#"{"unit":"5","took_over":9,"commit":"b"}"#;
+        let of_other = r#"{"unit":"6","took_over":9,"commit":"a"}"#;
+        let no_commit = r#"{"unit":"5","took_over":9}"#;
+        let moved = r#"{"unit":"5","from":"verify","to":"stuck"}"#;
+        for (events, counts) in [
+            (vec![setup, at_a, moved], true),
+            (vec![setup, at_b, at_a], true),
+            (vec![setup, at_a, at_b], false),
+            (vec![setup, at_a, setup, moved], false),
+            (vec![setup, of_other], false),
+            (vec![setup, no_commit], false),
+            (vec![], false),
+        ] {
+            let (_tmp, log) = log_with(&events.join("\n"));
+            assert_eq!(log.took_over_at("5", 9, "a").unwrap(), counts, "{events:?}");
+            assert!(!log.took_over_at("5", 8, "a").unwrap());
         }
     }
 
