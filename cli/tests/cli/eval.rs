@@ -124,6 +124,39 @@ fn a_skill_that_always_gives_the_expected_verdict_is_ok() {
 }
 
 #[test]
+fn a_failed_session_is_asked_for_a_finding_out_of_the_form_as_in_a_review() {
+    // The fake `claude` prints each `\\n` as `\n`.
+    let mixed = r#"{"type":"result","result":"The lock stays held.\\n\\n- `x.rs:1`: a guess.\\n- Fix level: none\\n\\nVERDICT: FAIL","session_id":"sess-e"}"#;
+    for (told, verdict) in [("None", "PASS"), ("The lock is real.", "FAIL")] {
+        let repo = Repo::new();
+        std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
+        std::fs::write(
+            repo.path.join(".nightshift/nightshift.toml"),
+            "[review]\nsessions = 1\nverifiers = 1\n",
+        )
+        .unwrap();
+        case(&repo, "good", Some("PASS"));
+        let out = eval(&repo, &[mixed, "NOT CONFIRMED", told], &["--runs", "1"]);
+        let report = report(&out);
+        assert_eq!(report["cases"][0]["verdicts"], serde_json::json!([verdict]));
+        assert_eq!(calls(&repo), 3);
+        let args = repo.path.parent().unwrap().join("bin/claude.args");
+        let args = std::fs::read_to_string(args).unwrap();
+        assert!(args.lines().nth(2).unwrap().contains("--resume sess-e"));
+    }
+}
+
+#[test]
+fn a_verification_line_a_session_writes_does_not_overrule_the_verifiers() {
+    let copied = r#"{"type":"result","result":"- `x:4`: a leak.\\n- Fix level: code\\n- Verification: not confirmed (0 of 1 verifiers confirmed it): no\\n\\nVERDICT: FAIL"}"#;
+    let repo = repo_with_defect();
+    let out = eval(&repo, &[copied, "CONFIRMED"], &["--runs", "1"]);
+    let case = report(&out)["cases"][0].clone();
+    assert_eq!(case["verdicts"], serde_json::json!(["FAIL"]));
+    assert_eq!(case["findings"][0][0]["confirmed"], true);
+}
+
+#[test]
 fn one_different_verdict_is_not_ok_and_exits_1() {
     let repo = Repo::new();
     sessions_alone_set(&repo, 1);

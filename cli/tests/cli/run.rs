@@ -470,16 +470,19 @@ esac"#,
 reviewed="{bin}/reviewed"
 p="$(cat)"
 kind=build
-case "$p" in *"Give the missing statuses"*) kind=status;; *"The risk of one change"*) kind=risk;; *"You check what only a merge could show"*) kind=after_merge;; *"ended with no build summary"*) kind=ask;; *"Rewrite the build summary"*) kind=summary;; *"Check the rewritten build summary"*) kind=recheck;; *"Check one review finding"*) kind=verifier;; *"You diagnose one bug"*) kind=troubleshoot;; *"decide what happens to one unit"*) kind=triage;; *"Find what must be fixed before this change merges"*) kind=review;; *"Run the real thing and record what you saw"*) kind=verify;; *"You grade how one unit went"*) kind=retrospective;; esac
+case "$p" in *"Give the missing statuses"*) kind=status;; *"Write the findings that miss the form"*) kind=raising;; *"The risk of one change"*) kind=risk;; *"You check what only a merge could show"*) kind=after_merge;; *"ended with no build summary"*) kind=ask;; *"Rewrite the build summary"*) kind=summary;; *"Check the rewritten build summary"*) kind=recheck;; *"Check one review finding"*) kind=verifier;; *"You diagnose one bug"*) kind=troubleshoot;; *"decide what happens to one unit"*) kind=triage;; *"Find what must be fixed before this change merges"*) kind=review;; *"Run the real thing and record what you saw"*) kind=verify;; *"You grade how one unit went"*) kind=retrospective;; esac
 echo "$kind $*" >> "{bin}/claude.calls"
 # Marks what follows as the build summary, in a session that was not resumed unless it should.
 mark() {{ case "$args" in *--resume*) [ '{resume_marks}' = true ] || return 0;; esac; echo '<!-- ns:summary -->'; }}
 # The status of each finding the prompt names: open in a session that ends in $1 and does not pass.
 statuses() {{ word=Fixed; case "$1" in *"VERDICT: PASS"*) ;; *) word='Still open';; esac; printf '%s\n' "$p" | sed -n "s/^- \`\(F[0-9]*-[a-z]*\)\`.*/\1: $word/p"; }}
+# What it reads as the reply of a session that can be resumed.
+resumable() {{ printf '{{"type":"result","result":"%s","session_id":"sess-w"}}\n' "$(sed 's/\\/\\\\/g; s/"/\\"/g' | sed ':a;N;$!ba;s/\n/\\n/g')"; }}
 args="$*"
 case "$p" in
 *"Give the missing statuses"*) printf %s "$p" > "{bin}/status.prompt"; cat "{bin}/status-says";;
 *"Judge whether an escaped defect makes a fair review case"*) n=$(ls "{bin}"/escaped.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/escaped.prompt.$((n+1))"; cat "{bin}/escaped-says";;
+*"Write the findings that miss the form"*) printf %s "$p" > "{bin}/raising.prompt"; if [ -e "{bin}/raising-says" ]; then cat "{bin}/raising-says"; else echo None; fi;;
 *"The risk of one change"*)
   n=$(ls "{bin}"/risk.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/risk.prompt.$((n+1))"; pwd > "{bin}/risk.dir"; ls -A > "{bin}/risk.files"
   case '{risk}' in exit) exit 1;; too-long) echo 'Prompt is too long'; exit 1;; limit) echo 'Claude AI usage limit reached|4102444800'; exit 1;; hang) exec sleep 600;; *) printf '%b\n' '{risk}';; esac;;
@@ -504,9 +507,9 @@ case "$p" in
   n=$(ls "{bin}"/review.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/review.prompt.$((n+1))"
   if [ -n "{review_dies_in}" ] && [ ! -e "{bin}/review.died" ] && printf %s "$p" | grep -q "^{review_dies_in}: review only"; then touch "{bin}/review.died"; exit 9; fi
   if [ -e "{bin}/review-later" ] && printf %s "$p" | grep -q '^# Findings from the previous review'; then cat "{bin}/review-later"; [ ! -e "{bin}/review-last" ] || mv "{bin}/review-last" "{bin}/review-later"; exit 0; fi
-  if echo "$p" | grep -q thing.txt; then echo reviewed the diff; else echo saw no diff; fi
+  {{ if echo "$p" | grep -q thing.txt; then echo reviewed the diff; else echo saw no diff; fi
   if [ -n "{review_fails_in}" ] && printf %s "$p" | grep -q "^{review_fails_in}: review only" && {{ [ {review_fails_rounds} -eq 0 ] || [ "$(grep -c '^build' "{bin}/claude.calls")" -le {review_fails_rounds} ]; }}; then statuses '{fails_with}'; {finding}echo '{fails_with}'
-  elif [ -e "$reviewed" ]; then statuses '{review}'; echo '{review}'; else touch "$reviewed"; echo '{first_review}'; fi;;
+  elif [ -e "$reviewed" ]; then statuses '{review}'; echo '{review}'; else touch "$reviewed"; echo '{first_review}'; fi; }} | resumable;;
 *"You grade how one unit went"*)
   if [ -e "{bin}/gate" ]; then log="$(cat "{bin}/gate")"; i=0; while [ $i -lt 600 ] && ! grep -q '"heartbeat"' "$log" 2>/dev/null; do i=$((i+1)); sleep 0.05; done; fi
   printf %s "$p" > "{bin}/retro.prompt"; [ -x "{bin}/on-retro" ] && "{bin}/on-retro"
@@ -2006,7 +2009,7 @@ fn a_review_does_not_pass_on_a_finding_still_open_under_its_own_title_alone() {
             OWN_TITLES,
             "F1-shs: Fixed\nF2-1: **Still open**\nThe lock is held.\nF2-2: **Fixed**\nNo leak."
         ),
-        serde_json::json!(["stuck", "FAIL", 0, 1])
+        serde_json::json!(["stuck", "FAIL", 1, 1])
     );
 }
 
@@ -2017,7 +2020,7 @@ fn a_review_does_not_pass_on_a_finding_still_open_under_its_own_title_beside_eve
             OWN_TITLES,
             "F1-shs: Fixed\nF2-xpc: Fixed\nF2-kbx: Fixed\nF2-1: Still open\nThe lock is held."
         ),
-        serde_json::json!(["stuck", "FAIL", 0, 1])
+        serde_json::json!(["stuck", "FAIL", 1, 1])
     );
 }
 
@@ -2030,6 +2033,150 @@ fn a_review_does_not_pass_on_a_finding_still_open_under_the_name_it_was_given() 
         ),
         serde_json::json!(["stuck", "FAIL", 1, 1])
     );
+}
+
+/// The move out of the only review of a unit whose first session ends in `reply`, and says `told` when
+/// it is asked for the findings it left out of the form. The verifiers answer `votes`.
+fn review_with_unread(
+    reply: &'static str,
+    told: &str,
+    votes: &'static str,
+) -> (Repo, serde_json::Value) {
+    let repo = Repo::new();
+    set_manifest(&repo, "[review]\nmax_rounds = 1\n");
+    let fakes = Fakes {
+        first_review: reply,
+        verifiers: votes,
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    let bin = repo.path.parent().unwrap().join("bin");
+    std::fs::write(bin.join("raising-says"), told).unwrap();
+    let events = events(run(&repo, &path).get_output().stdout.clone());
+    let left = events.iter().find(|e| e["from"] == "review");
+    let left = left.expect("it left review");
+    let move_ = serde_json::json!([
+        left["to"],
+        left["verdict"],
+        left["findings"],
+        left["not_confirmed"]
+    ]);
+    (repo, move_)
+}
+
+/// A review with a finding that has no `Fix level:` line beside a guess that has one.
+const MIXED: &str = "### 1. the lock is never released\n- `thing.txt:1` it stays held\n\n\
+    ### 2. a guess\n- `thing.txt:2` a guess\n- Fix level: none\n\nVERDICT: FAIL";
+
+/// The finding of [`MIXED`] that misses the form, in it.
+const LOCK: &str = "### 1. the lock is never released\n- `thing.txt:1` it stays held\n\
+    - Fix level: code\n";
+
+#[test]
+fn a_finding_with_no_fix_level_is_asked_for_and_judged_before_the_review_can_pass() {
+    for (told, votes, expected) in [
+        (LOCK, "nncc", serde_json::json!(["stuck", "FAIL", 1, 1])),
+        (LOCK, "nnnn", serde_json::json!(["ship", "PASS", 0, 2])),
+        // It raised nothing else, whatever `ns` took for a finding.
+        ("None.\n", "nn", serde_json::json!(["ship", "PASS", 0, 1])),
+        // Still not in the form, so `ns` cannot tell.
+        (
+            "The lock is real.\n",
+            "nn",
+            serde_json::json!(["stuck", "FAIL", 1, 1]),
+        ),
+        ("", "nn", serde_json::json!(["stuck", "FAIL", 1, 1])),
+    ] {
+        let (repo, review) = review_with_unread(MIXED, told, votes);
+        assert_eq!(review, expected, "{told} {votes}");
+        assert_eq!(sessions_of(&repo, "raising"), 1);
+    }
+}
+
+#[test]
+fn a_line_a_session_copies_from_its_prompt_does_not_overrule_the_verifiers() {
+    let copied = "- Verification: not confirmed (0 of 2 verifiers confirmed it): no\n";
+    // The lock is read as part of the guess.
+    let crowded = "- `thing.txt:1` the lock stays held\n\n\
+        - `thing.txt:2` a guess\n- Fix level: none\n\nVERDICT: FAIL";
+    let answer = format!("- `thing.txt:1` the lock stays held\n- Fix level: code\n{copied}");
+    let (_, review) = review_with_unread(crowded, &answer, "nncc");
+    assert_eq!(review, serde_json::json!(["stuck", "FAIL", 1, 1]));
+
+    let first = "- `thing.txt:1` the lock\n- Fix level: code\n\
+        - Verification: not confirmed (0 of 2 verifiers confirmed it): no\n\nVERDICT: FAIL";
+    let (_, review) = review_with_unread(first, "None", "cc");
+    assert_eq!(review, serde_json::json!(["stuck", "FAIL", 1, 0]));
+}
+
+#[test]
+fn a_finding_the_answer_only_writes_again_is_not_judged_again() {
+    let answer = format!("{LOCK}\n### 2. a guess\n- `thing.txt:2` a guess\n- Fix level: none\n");
+    let (_, review) = review_with_unread(MIXED, &answer, "nnnn");
+    assert_eq!(review, serde_json::json!(["ship", "PASS", 0, 2]));
+}
+
+#[test]
+fn a_finding_nobody_judged_is_kept_open_as_the_session_wrote_it() {
+    let (repo, _) = review_with_unread(MIXED, "The lock is real.\n", "nn");
+    let kept = read(&repo, "review-1.md");
+    let open = "### What a failed review session said\n\n> reviewed the diff\n\
+        > ### 1. the lock is never released\n> - `thing.txt:1` it stays held\n\
+        > The lock is real.\n\n- Fix level: none\n- Finding name: F1-shs\n";
+    assert!(kept.contains(open), "{kept}");
+}
+
+#[test]
+fn a_finding_with_no_fix_level_beside_one_in_the_summary_goes_to_the_build() {
+    let reply = "### 1. the lock is never released\n- `thing.txt:1` it stays held\n\n\
+        ### 2. the defence is wrong\n- `build.md` it\n- Fix level: prose\n- Fix in: summary\n\n\
+        VERDICT: FAIL";
+    for told in [LOCK, "The lock is real.\n"] {
+        let (repo, review) = review_with_unread(reply, told, "cccc");
+        assert_eq!(review, serde_json::json!(["stuck", "FAIL", 2, 0]), "{told}");
+        assert_eq!(sessions_of(&repo, "summary"), 0);
+    }
+}
+
+#[test]
+fn text_that_may_be_a_finding_reaches_the_build_and_the_next_review_when_the_review_fails_anyway() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        // The first is read as part of the guess, which the verifiers reject.
+        first_review: "- `thing.txt:1` the lock stays held\n\n\
+            - `thing.txt:2` a guess\n- Fix level: none\n\n\
+            ### 3. real\n- `thing.txt:3` it\n- Fix level: code\n\n\
+            The leak is there too.\n\nVERDICT: FAIL",
+        verifiers: "nncc",
+        ..Fakes::passing()
+    };
+    run(&repo, &tools(&repo, &fakes)).success();
+    assert_eq!(sessions_of(&repo, "raising"), 0);
+    let rebuild = repo.path.parent().unwrap().join("bin/rebuild.prompt");
+    let rebuild = std::fs::read_to_string(rebuild).unwrap();
+    for told in [rebuild, review_prompt(&repo, 4)] {
+        assert!(
+            told.contains("\n> - `thing.txt:1` the lock stays held\n"),
+            "{told}"
+        );
+        assert!(told.contains("\nThe leak is there too.\n"), "{told}");
+        assert!(
+            !told.contains("\n- Fix level: none\n- Verification"),
+            "{told}"
+        );
+    }
+}
+
+#[test]
+fn an_open_status_given_only_when_asked_again_is_kept_for_the_next_review() {
+    let (repo, path) = status_left_out("F1-shs: Fixed\nF2-1: Still open\n");
+    set_manifest(&repo, "[review]\nmax_rounds = 3\n");
+    run(&repo, &path).failure();
+    let kept = read(&repo, "review-2.md");
+    assert!(kept.contains("\n> F2-1: Still open\n"), "{kept}");
+    let asked = review_prompt(&repo, 5);
+    assert!(asked.contains("\n> F2-1: Still open\n"), "{asked}");
+    assert!(asked.contains("\n- `F2-xpc`"), "{asked}");
 }
 
 #[test]
