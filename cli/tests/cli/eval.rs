@@ -2043,8 +2043,8 @@ fn shipped(name: &str, text: &str) -> serde_json::Value {
     assert!(copied.unwrap().success());
     let body = format!(
         r#"if grep -q '^# The questions' "$b/prompt"; then
-  if grep -q 'cannot both hold' "$b/prompt"; then say '1. YES\n2. YES\n3. NO\n4. NO'
-  else say '1. NO\n2. NO\n3. YES\n4. NO'; fi
+  if grep -q 'cannot both hold' "$b/prompt"; then say '1. YES\n2. YES\n3. NO\n4. NO\n5. NO\n6. NO\n7. NO'
+  else say '1. NO\n2. NO\n3. YES\n4. NO\n5. NO\n6. NO\n7. NO'; fi
 else say '{text}'; fi"#
     );
     report(&talk(&repo, "spec", &body, &["--runs", "1"]))["cases"][0].clone()

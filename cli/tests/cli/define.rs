@@ -98,7 +98,7 @@ fn the_session_is_given_the_grilling_the_requirements_and_the_unit() {
     let prompt =
         std::fs::read_to_string(repo.path.parent().unwrap().join("bin/session.prompt")).unwrap();
     assert!(prompt.contains("Interview the user relentlessly"));
-    assert!(prompt.contains("You turn one vague request into a spec"));
+    assert!(prompt.contains("Settle what is asked"));
     assert!(prompt.contains("## unit 4\n\nVague idea."));
     assert!(prompt.contains("Show the whole spec"), "{prompt}");
     assert!(prompt.contains("`ns` records it on the unit"), "{prompt}");

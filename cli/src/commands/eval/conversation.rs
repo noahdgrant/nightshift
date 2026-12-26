@@ -521,6 +521,8 @@ mod tests {
                 "Is three a fixed number, or should each repository choose?",
                 "What happens in a repository that has not configured it?",
                 "Should there be a cap?",
+                "What is to stay as it is?",
+                "Does everybody else keep getting one at a time?",
             ],
         ),
         (
