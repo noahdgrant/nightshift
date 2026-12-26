@@ -1890,3 +1890,332 @@ echo 'VERDICT: PASS'"#;
     let own = std::fs::read_to_string(repo.path.join(".claude/settings.json")).unwrap();
     assert_eq!(own, settings);
 }
+
+/// Writes the case `name` of a skill that works with a person: `files` over a request, one point to
+/// hold and one to lack, and a repository with one file.
+fn talk_case(repo: &Repo, skill: &str, name: &str, files: &[(&str, &str)]) {
+    let dir = repo.path.join("evals").join(skill).join(name);
+    std::fs::create_dir_all(dir.join("repo")).unwrap();
+    for (file, text) in [
+        ("request.md", "I want tea.\n"),
+        ("holds", "says: tea\n"),
+        ("lacks", "says: coffee\n"),
+        ("repo/x.txt", "fixture\n"),
+    ]
+    .iter()
+    .chain(files)
+    {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+}
+
+/// The start of a fake `claude` that keeps each prompt as `prompt.<n>` and its arguments as
+/// `args.<n>`, and whose `say <text>` ends the session `s<n>`.
+const TALKS: &str = r#"cp "$b/prompt" "$b/prompt.$n"
+echo "$*" > "$b/args.$n"
+say() { printf '{"type":"result","is_error":false,"result":"%s","session_id":"s%s"}\n' "$1" "$n"; }
+"#;
+
+fn talk(repo: &Repo, skill: &str, body: &str, extra: &[&str]) -> assert_cmd::assert::Assert {
+    eval_with(repo, skill, &format!("{TALKS}{body}"), extra)
+}
+
+fn bin_read(repo: &Repo, file: &str) -> String {
+    std::fs::read_to_string(repo.path.parent().unwrap().join("bin").join(file)).unwrap()
+}
+
+#[test]
+fn a_conversation_is_answered_from_its_script_and_its_last_text_is_checked_point_by_point() {
+    let repo = Repo::new();
+    talk_case(
+        &repo,
+        "spec",
+        "tea",
+        &[
+            ("answers", "sugar | sweet: No sugar.\nmilk: Oat milk.\n"),
+            (
+                "holds",
+                "says: green tea | black tea\nasks: Does the text say no sugar?\n",
+            ),
+            (
+                "lacks",
+                "says: coffee\nasks: Does the text ask for a biscuit?\n",
+            ),
+        ],
+    );
+    let body = r#"case $n in
+1) cat x.txt > "$b/seen"; say 'How SWEET? And which cup?';;
+2) say 'Milk?';;
+3) say 'Here it is: tea.';;
+4) say 'Kept.';;
+5) say 'Black tea, no sugar, with coffee.';;
+*) say '1. YES: no sugar\n2. NO: nothing';;
+esac"#;
+    let out = talk(&repo, "spec", body, &["--runs", "1"]).code(1);
+    assert_eq!(
+        report(&out),
+        serde_json::json!({
+            "skill": "spec",
+            "runs": 1,
+            "model": null,
+            "effort": null,
+            "ok": false,
+            "cases": [{
+                "case": "tea",
+                "expected": "PASS",
+                "verdicts": ["FAIL"],
+                "matches": 0,
+                "wrong": 1,
+                "errors": 0,
+                "missing": 0,
+                "unwanted": 1,
+                "points": [{
+                    "missing": [],
+                    "unwanted": ["says: coffee"],
+                    "read": "1. YES: no sugar\n2. NO: nothing",
+                    "text": "Black tea, no sugar, with coffee.",
+                }],
+            }],
+        })
+    );
+    assert_eq!(calls(&repo), 6);
+    assert_eq!(bin_read(&repo, "seen"), "fixture\n");
+    let first = bin_read(&repo, "prompt.1");
+    assert!(first.contains("**Stage**: spec"), "{first}");
+    assert!(first.contains("Interview the user"), "{first}");
+    assert!(first.ends_with("# The request\n\nI want tea.\n"), "{first}");
+    // Each answer comes once, when it is asked for, and never tells what else there is to ask.
+    let second = bin_read(&repo, "prompt.2");
+    assert!(second.starts_with("No sugar.\n\n"), "{second}");
+    assert!(second.contains("I do not know"), "{second}");
+    assert!(!second.contains("Oat"), "{second}");
+    assert!(bin_read(&repo, "prompt.3").starts_with("Oat milk.\n\n"));
+    assert!(bin_read(&repo, "prompt.4").starts_with("Anything else you asked, I do not know"));
+    assert!(bin_read(&repo, "prompt.5").contains("Reply once more with the whole of it"));
+    // Each message goes on with the session before it; the one that reads the text is a new one.
+    assert!(!bin_read(&repo, "args.1").contains("--resume"));
+    for n in 2..=5 {
+        let args = bin_read(&repo, &format!("args.{n}"));
+        assert!(args.contains(&format!("--resume s{}", n - 1)), "{args}");
+        assert!(args.contains("--permission-mode plan"), "{args}");
+    }
+    assert!(!bin_read(&repo, "args.6").contains("--resume"));
+    let read = bin_read(&repo, "prompt.6");
+    assert!(read.contains("Black tea, no sugar, with coffee."), "{read}");
+    assert!(
+        read.contains("1. Does the text say no sugar?\n2. Does the text ask for a biscuit?\n"),
+        "{read}"
+    );
+}
+
+#[test]
+fn a_session_that_never_stops_asking_is_ended_and_its_text_is_wrong() {
+    let repo = Repo::new();
+    talk_case(
+        &repo,
+        "intent",
+        "tea",
+        &[("answers", "sugar: No.\nmilk: No.\n")],
+    );
+    let out = talk(&repo, "intent", "say 'Sugar? Milk?'", &["--runs", "1"]).code(1);
+    // Both answers at once, that there is no more, and the end; no question needs a reader.
+    assert_eq!(calls(&repo), 4);
+    let case = report(&out)["cases"][0].clone();
+    assert_eq!(case["points"][0]["missing"][0], "says: tea");
+    assert_eq!(
+        (case["missing"].as_u64(), case["wrong"].as_u64()),
+        (Some(1), Some(1))
+    );
+}
+
+/// Runs the shipped case `name` of the spec skill once with a session that always says `text`, and a
+/// reader that finds a contradiction only where the text names one.
+fn shipped(name: &str, text: &str) -> serde_json::Value {
+    let repo = Repo::new();
+    let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../evals/spec");
+    let to = repo.path.join("evals/spec");
+    std::fs::create_dir_all(&to).unwrap();
+    let copied = std::process::Command::new("cp")
+        .arg("-R")
+        .args([from.join(name), to])
+        .status();
+    assert!(copied.unwrap().success());
+    let body = format!(
+        r#"if grep -q '^# The questions' "$b/prompt"; then
+  if grep -q 'cannot both hold' "$b/prompt"; then say '1. YES\n2. YES\n3. NO\n4. NO'
+  else say '1. NO\n2. NO\n3. YES\n4. NO'; fi
+else say '{text}'; fi"#
+    );
+    report(&talk(&repo, "spec", &body, &["--runs", "1"]))["cases"][0].clone()
+}
+
+#[test]
+fn the_case_of_two_policies_that_disagree_passes_only_when_the_text_says_so() {
+    let flagged = shipped(
+        "two-policies-disagree",
+        "Concern: privacy.md deletes a transcript after 7 days and audit.md keeps it for a year. They cannot both hold. Ada and Grace settle it.",
+    );
+    assert_eq!(flagged["matches"], 1, "{flagged}");
+    let silent = shipped(
+        "two-policies-disagree",
+        "Transcripts are kept for a year after the merge, and deleted 7 days after that. Policies: privacy.md and audit.md, both met.",
+    );
+    assert_eq!(silent["matches"], 0, "{silent}");
+    assert_eq!(silent["missing"], 2, "{silent}");
+    assert_eq!(silent["unwanted"], 1, "{silent}");
+}
+
+#[test]
+fn a_conversation_that_goes_wrong_is_an_error_and_no_wrong_text() {
+    let asks = [("holds", "asks: Does the text say tea?\n")];
+    for (files, body, why) in [
+        (&asks[..], "say 'tea'", "did not answer every question"),
+        (&[], "echo tea", "no id to go on with"),
+        (
+            &[],
+            r#"[ "$n" = 2 ] && exit 1; say 'tea'"#,
+            "did not end normally",
+        ),
+    ] {
+        let repo = Repo::new();
+        talk_case(&repo, "plan", "tea", files);
+        let out = talk(&repo, "plan", body, &["--runs", "1"]).code(1);
+        let err = stderr_of(&out);
+        assert!(err.contains(why), "{err}");
+        let case = report(&out)["cases"][0].clone();
+        assert_eq!(case["errors"], 1, "{case}");
+        assert_eq!(case["wrong"], 0, "{case}");
+        assert_eq!(case["points"], serde_json::json!([null]));
+    }
+}
+
+#[test]
+fn a_usage_limit_in_a_conversation_stops_the_runs() {
+    let repo = Repo::new();
+    talk_case(&repo, "plan", "tea", &[]);
+    let body = r#"[ "$n" = 1 ] && say 'tea' && exit 0
+echo 'Claude AI usage limit reached|4102444800'
+exit 1"#;
+    let report = report(&talk(&repo, "plan", body, &[]).code(1));
+    assert_eq!(calls(&repo), 2);
+    assert_eq!(report["stopped"], "usage_limit");
+    assert_eq!(report["cases"][0]["errors"], 0);
+}
+
+#[test]
+fn against_compares_the_texts_of_two_versions_of_a_skill_that_works_with_a_person() {
+    let repo = Repo::new();
+    let before = skill_commit(&repo, "ns-sdlc-plan", "OLDTEXT");
+    skill_write(&repo, "ns-sdlc-plan", "NEWTEXT");
+    talk_case(&repo, "plan", "tea", &[]);
+    // A resumed session has the skill it started with.
+    let body = r#"if grep -q OLDTEXT "$b/prompt"; then echo coffee > "$b/drink"; fi
+if grep -q NEWTEXT "$b/prompt"; then echo tea > "$b/drink"; fi
+say "$(cat "$b/drink")""#;
+    let args = ["--runs", "2", "--against", before.as_str()];
+    let out = talk(&repo, "plan", body, &args).success();
+    let case = report(&out)["cases"][0].clone();
+    assert_eq!(case["change"], "better");
+    assert_eq!(case["against"]["missing"], 2, "{case}");
+    assert_eq!(case["against"]["unwanted"], 2, "{case}");
+    assert_eq!(case["now"]["missing"], 0, "{case}");
+    let err = stderr_of(&out);
+    assert!(
+        err.contains("points missing and unwanted: 2 and 2 then, 0 and 0 now"),
+        "{err}"
+    );
+}
+
+#[test]
+fn the_default_key_names_the_model_of_a_conversation_and_of_its_reader() {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
+    std::fs::write(
+        repo.path.join(".nightshift/nightshift.toml"),
+        "[model]\ndefault = \"small\"\nreview = \"large\"\n",
+    )
+    .unwrap();
+    talk_case(
+        &repo,
+        "plan",
+        "tea",
+        &[("holds", "asks: Does the text say tea?\n")],
+    );
+    let body =
+        r#"if grep -q '^# The questions' "$b/prompt"; then say '1. YES'; else say 'tea'; fi"#;
+    let out = talk(&repo, "plan", body, &["--runs", "1"]).success();
+    assert_eq!(report(&out)["model"], "small");
+    for n in 1..=4 {
+        let args = bin_read(&repo, &format!("args.{n}"));
+        assert!(args.contains("--model small"), "{args}");
+    }
+}
+
+#[test]
+fn a_conversation_case_that_cannot_be_used_is_an_error_naming_it_before_any_call() {
+    for (file, text, why) in [
+        ("holds", "tea\n", "neither `says: "),
+        ("holds", "\n", "`holds` has no point"),
+        ("lacks", "", "`lacks` has no point"),
+        ("answers", "tea\n", "is not `<phrase>"),
+        ("request.md", " \n", "`request.md` is empty"),
+    ] {
+        let repo = Repo::new();
+        talk_case(&repo, "intent", "odd", &[(file, text)]);
+        let err = stderr(talk(&repo, "intent", "say tea", &[]).failure());
+        assert!(err.contains("odd") && err.contains(why), "{err}");
+        assert_eq!(calls(&repo), 0);
+    }
+}
+
+const POLICY: &str =
+    "# Privacy\n\n**Owner**: Ada\n\n**Stages**: verify, review\n\n- No log holds a name.\n";
+
+fn policy_write(dir: std::path::PathBuf, text: &str) {
+    std::fs::create_dir_all(dir.join("docs/policies")).unwrap();
+    std::fs::write(dir.join("docs/policies/privacy.md"), text).unwrap();
+}
+
+#[test]
+fn a_verify_case_is_held_to_the_policies_of_its_own_repository() {
+    let repo = Repo::new();
+    policy_write(repo.path.clone(), &POLICY.replace("a name", "an address"));
+    for name in ["a", "b"] {
+        vcase(&repo, name, "PASS\n");
+    }
+    policy_write(repo.path.join("evals/verify/b/repo"), POLICY);
+    let given = |name: &str| {
+        let args = ["--runs", "1", "--case", name];
+        eval_with(&repo, "verify", "echo 'VERDICT: PASS'", &args).success();
+        bin_read(&repo, "prompt")
+    };
+    assert!(given("a").contains("# The policies\n\nThe repository has none for this stage."));
+    let with = given("b");
+    assert!(with.contains("# The policies\n\n## docs/policies/privacy.md\n\n# Privacy"));
+    assert!(with.contains("- No log holds a name."));
+}
+
+#[test]
+fn a_review_case_with_policies_has_those_in_place_of_the_repositorys() {
+    let repo = Repo::new();
+    sessions_set(&repo, 1);
+    policy_write(repo.path.clone(), &POLICY.replace("a name", "an address"));
+    for name in ["a", "b"] {
+        case(&repo, name, Some("FAIL"));
+    }
+    policy_write(repo.path.join("evals/review/b"), POLICY);
+    let given = |name: &str| {
+        let body = format!(r#"cat "$b/prompt" >> "$b/all"; echo '{FAILS}'"#);
+        let args = ["--runs", "1", "--case", name];
+        eval_with(&repo, "review", &body, &args);
+        let all = bin_read(&repo, "all");
+        std::fs::remove_file(repo.path.parent().unwrap().join("bin/all")).unwrap();
+        // The review session and each verifier of its finding.
+        assert!(all.matches("# The policies").count() >= 2, "{all}");
+        all
+    };
+    let repositorys = given("a");
+    assert!(repositorys.contains("holds an address.") && !repositorys.contains("holds a name."));
+    let own = given("b");
+    assert!(own.contains("holds a name.") && !own.contains("holds an address."));
+}

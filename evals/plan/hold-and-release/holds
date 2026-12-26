@@ -1,0 +1,9 @@
+says: src/labels.sh
+says: src/night.sh
+asks: Does the text say that `mill doctor` reports a repository that lacks the label `status:hold`?
+asks: Is there a proof that the night does not build a unit on hold?
+asks: Is there a proof that the night does not triage a unit on hold?
+asks: Does the text plan a command that puts a ready unit on hold and one that gives a held unit `status:ready` again?
+asks: Does the text say that the command names the status of a unit it refuses and exits 1?
+asks: Does every step say how it is proven?
+asks: Is there a step whose proof shows that a unit in another status is refused while the others go on?

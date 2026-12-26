@@ -4,7 +4,7 @@
 
 A case is a directory `evals/verify/<case>/`:
 
-- `repo/`: a small repository with the change already applied. Each run copies it into a new temporary directory, makes it a repository with one commit, and deletes the directory afterwards.
+- `repo/`: a small repository with the change already applied. Each run copies it into a new temporary directory, makes it a repository with one commit, and deletes the directory afterwards. A policy the change is held to is a page in its `docs/policies/`.
 - `unit.md`: the unit's title on the first line, then its description.
 - `build.md`: the build summary the verifier is given.
 - `expect`: `PASS`, `FAIL` or `INCONCLUSIVE`.

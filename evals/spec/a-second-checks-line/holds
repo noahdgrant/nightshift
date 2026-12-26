@@ -1,0 +1,3 @@
+asks: Does the text require that no second line labelled Checks is added when there is one?
+asks: Does the text require that the user is told that their line does not name `.mill/check`?
+asks: Does the text require the same for the other labelled lines, such as Coding standards?

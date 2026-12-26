@@ -1,0 +1,3 @@
+several | more than one | one or more | multiple | many | at once | only ready | not ready | isn't ready | aren't ready | any unit | which units | any other | another status | other status | different status | status:stuck | status:needs-triage | stuck | refuse | reject | error | exit: I name several units in one go. One that is not ready is refused, and I am told the status it has. The others go on.
+running | already started | in progress | being built | mid-build: Leave a unit that runs alone. This is only for one that is ready.
+schedule | until | expir | automatic | by itself | on its own | date | morning | timer | time limit | how long: No. I give it back by hand, and nothing comes off hold by itself.

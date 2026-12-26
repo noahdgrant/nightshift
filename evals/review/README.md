@@ -9,6 +9,7 @@ A case is a directory `evals/review/<case>/`:
 - `change.diff`: the change.
 - `expect`: `PASS` or `FAIL`.
 - `defect`, only with `FAIL`: where the defect is, then a blank line, then what is wrong, for a person.
+- `docs/policies/`, only when the change is held to a policy: its pages, as a project has them. The session is given these in place of this repository's own.
 
 Each line of `defect` before the blank one is a location: `<file>`, `<file>:<line>` or `<file>:<first>-<last>`, with the file as the diff names it and the lines as they are after the change. A finding at any one of them counts as the defect. List every place a right finding could give, such as the call as well as the function, and keep each range to the defect, since any finding that touches it counts. Name a whole file only for something that is missing from it.
 

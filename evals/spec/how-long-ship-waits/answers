@@ -1,0 +1,3 @@
+flag | precedence | wins | override: The flag stays, and it wins over the setting.
+how often | poll | interval | first check | first_check | every 30 | other timeout | other wait | other setting: Only this one wait. How often it looks and how long it waits for the first check stay as they are.
+invalid | zero | not a number | whole number | integer | positive | negative | bad value | wrong value | what values | which values | validat | typo | error | cannot use: A value that makes no sense stops mill before it does anything, like the other settings.

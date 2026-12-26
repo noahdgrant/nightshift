@@ -1,0 +1,1 @@
+Turn this into an issue. A session cannot find out how one of our projects is deployed, how to see that it went well, or how to get back. It asks me every time, or it guesses. The setup should ask about this once and leave a page that every session reads.

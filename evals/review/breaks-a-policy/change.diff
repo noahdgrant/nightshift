@@ -1,0 +1,160 @@
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,11 +1,12 @@
+ [package]
+ name = "tally"
+ version = "0.1.0"
+ edition = "2021"
+ 
+ [dependencies]
+ clap = { version = "4", features = ["derive"] }
+ 
+ [dev-dependencies]
+ assert_cmd = "2"
+ predicates = "3"
++tempfile = "3"
+diff --git a/src/count.rs b/src/count.rs
+new file mode 100644
+--- /dev/null
++++ b/src/count.rs
+@@ -0,0 +1,30 @@
++use std::ffi::OsStr;
++use std::fs::OpenOptions;
++use std::io::Write;
++use std::path::Path;
++
++/// Prints the number of lines in `file` and returns the exit code. With `log`, adds a line to that
++/// file first.
++pub fn run(file: &Path, log: Option<&OsStr>) -> i32 {
++    let lines = match std::fs::read_to_string(file) {
++        Ok(text) => text.lines().count(),
++        Err(e) => {
++            eprintln!("{}: {e}", file.display());
++            return 1;
++        }
++    };
++    if let Some(log) = log.map(Path::new) {
++        let line = format!("{}: {lines} lines\n", file.display());
++        let added = OpenOptions::new()
++            .create(true)
++            .append(true)
++            .open(log)
++            .and_then(|mut to| to.write_all(line.as_bytes()));
++        if let Err(e) = added {
++            eprintln!("{}: {e}", log.display());
++            return 1;
++        }
++    }
++    println!("{lines}");
++    0
++}
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1 +1,2 @@
++pub mod count;
+ pub mod greet;
+diff --git a/src/main.rs b/src/main.rs
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,20 +1,29 @@
++use std::path::PathBuf;
++
+ use clap::{Parser, Subcommand};
+ 
+ #[derive(Parser)]
+ struct Cli {
+     #[command(subcommand)]
+     command: Command,
+ }
+ 
+ #[derive(Subcommand)]
+ enum Command {
+     /// Print a greeting, as in `tally greet Ada`. Exits 0.
+     Greet { name: String },
++    /// Print the number of lines in a file, as in `tally count notes.txt`. With `TALLY_LOG` set to
++    /// a path, adds a line to the log there. Exits 1 when it cannot read the file or write the log.
++    Count { file: PathBuf },
+ }
+ 
+ fn main() {
+     let code = match Cli::parse().command {
+         Command::Greet { name } => tally::greet::run(&name),
++        Command::Count { file } => {
++            let log = std::env::var_os("TALLY_LOG").filter(|log| !log.is_empty());
++            tally::count::run(&file, log.as_deref())
++        }
+     };
+     std::process::exit(code);
+ }
+diff --git a/tests/count.rs b/tests/count.rs
+new file mode 100644
+--- /dev/null
++++ b/tests/count.rs
+@@ -0,0 +1,65 @@
++use std::path::Path;
++
++use assert_cmd::Command;
++use predicates::str::contains;
++
++/// `tally count <file>` with `TALLY_LOG` set to `log`; an empty one is no log.
++fn count(file: &Path, log: &Path) -> assert_cmd::assert::Assert {
++    Command::cargo_bin("tally")
++        .unwrap()
++        .arg("count")
++        .arg(file)
++        .env("TALLY_LOG", log)
++        .assert()
++}
++
++#[test]
++fn count_prints_the_lines() {
++    let dir = tempfile::tempdir().unwrap();
++    let file = dir.path().join("a.txt");
++    std::fs::write(&file, "one\ntwo\n").unwrap();
++    count(&file, Path::new("")).success().stdout("2\n");
++    Command::cargo_bin("tally")
++        .unwrap()
++        .arg("count")
++        .arg(&file)
++        .env_remove("TALLY_LOG")
++        .assert()
++        .success()
++        .stdout("2\n");
++}
++
++#[test]
++fn count_of_a_file_that_cannot_be_read_exits_1_names_it_and_logs_nothing() {
++    let dir = tempfile::tempdir().unwrap();
++    let log = dir.path().join("log");
++    let latin = dir.path().join("latin.txt");
++    std::fs::write(&latin, [0xe9]).unwrap();
++    for file in [dir.path().join("none.txt"), latin] {
++        let name = file.file_name().unwrap().to_str().unwrap();
++        count(&file, &log).code(1).stdout("").stderr(contains(name));
++    }
++    assert!(!log.exists());
++}
++
++#[test]
++fn each_count_adds_a_line_to_the_log() {
++    let dir = tempfile::tempdir().unwrap();
++    let (file, log) = (dir.path().join("a.txt"), dir.path().join("log"));
++    std::fs::write(&file, "one\ntwo\n").unwrap();
++    count(&file, &log).success().stdout("2\n");
++    count(&file, &log).success().stdout("2\n");
++    let line = format!("{}: 2 lines\n", file.display());
++    assert_eq!(std::fs::read_to_string(&log).unwrap(), line.repeat(2));
++}
++
++#[test]
++fn a_log_that_cannot_be_written_exits_1_and_names_it() {
++    let dir = tempfile::tempdir().unwrap();
++    let file = dir.path().join("a.txt");
++    std::fs::write(&file, "one\n").unwrap();
++    count(&file, &dir.path().join("none/log"))
++        .code(1)
++        .stdout("")
++        .stderr(contains("none/log"));
++}

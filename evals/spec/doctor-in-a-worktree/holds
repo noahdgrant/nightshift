@@ -1,0 +1,3 @@
+asks: Does the text require that doctor in a linked worktree checks the files of that worktree?
+asks: Does the text require that doctor fails when the setup is broken only in the worktree?
+asks: Does the text say that the variables of a unit are still read from the main checkout?

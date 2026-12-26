@@ -1,0 +1,3 @@
+warn | tell | told | silent | message | say so | say anything | say nothing | notice | notify | inform | report | print | output | stderr | mention: It tells me that my line does not name `.mill/check`, and goes on.
+other lines | other line | coding standards | label | same for | same rule | same apply | as well | only the checks | only for: The same goes for the other lines it adds with a label.
+rewrite | replace | change my | change your | change the | edit | update | overwrite | modify | touch | merge: No, it never touches my line.
