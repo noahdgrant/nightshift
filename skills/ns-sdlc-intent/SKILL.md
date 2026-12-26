@@ -9,17 +9,17 @@ description: Write an idea or a bug down as an intent, which says what is wanted
 
 **Policies**: when the repository has `docs/policies/`, read each page there whose **Stages** line names `intent` before you start, and work to its rules. End each description it bears on with a line that starts **Policies**: the pages you applied, and each rule the unit cannot meet and why.
 
-An intent holds no requirements and no design: the spec does. A unit is one piece of work, an issue on the forge. File and write nothing until the user has approved the intent.
+File and write nothing until the user has approved the intent.
 
 ## 1. Settle the idea
 
-Grill the user with `ns-grilling`, unless this conversation already did. For a bug, ask only for what its template below needs, and leave the cause to `ns-troubleshoot`. Read the code the idea touches, and look for units that already cover it. When one does, its description is the intent: leave it as its author wrote it, tell the user what it leaves open, and file nothing for that part. When its author is not on the team, `ns` will not work on it: say so, and offer to file an intent of the user's that quotes it.
+Grill the user with `ns-grilling`, unless this conversation already did, but only on what its template below needs, above all what goes wrong for them today and what is to stay as it is. Leave how it works to the spec, and the cause of a bug to `ns-troubleshoot`. Read the code the idea touches, and look for units that already cover it. When one does, its description is the intent: leave it as its author wrote it, tell the user what it leaves open, and file nothing for that part. When its author is not on the team, `ns` will not work on it: say so, and offer to file an intent of the user's that quotes it.
 
 Done when the user confirms you understand each other and still wants it.
 
 ## 2. Write the intent
 
-An idea is one intent, however large: `ns-sdlc-plan` proposes the cut of one that is too large for one change. It has:
+An idea is one intent, however large: `ns-sdlc-plan` proposes the cut of one too large for one change. It has:
 
 - **Title**: a Conventional Commit title, `type(scope): subject`, that says what is true once it is done.
 - **Priority and areas**: as `docs/agents/labels.md` says. When that page is missing or not filled in, leave them out.
