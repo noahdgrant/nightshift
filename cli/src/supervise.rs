@@ -202,7 +202,10 @@ fn approves(forge: &dyn Forge, script: &str, commands: &[Vec<String>]) -> bool {
         })
 }
 
-const MERGE: &str = "This change request is labeled needs-human-merge: merge it only when the person has said to, in this conversation.";
+const MERGE: &str = "This change request is labeled needs-human-merge: merge it only when the person has said to, in this conversation. An approval with `ns unit approve` covers only a script of nothing but approved merges, each written as `gh pr merge <number or address>` with no option but `--squash`, `--merge`, `--rebase`, `--delete-branch` or `--match-head-commit <commit>`.";
+
+/// What is asked of a close that does not say for certain what it closes.
+const CLOSE: &str = "It cannot be told for certain which change request this closes, and closing the one of an ns/<unit> branch by hand leaves the unit stuck. Write it as `gh pr close <number>`, with nothing before or after it and no option but `--comment <text>` and `--delete-branch`.";
 
 /// What is asked when an approval covers the merge of a change that two people must approve: only
 /// `ns` looks whether they have, so the person says so here.
@@ -210,10 +213,11 @@ const MERGE_TWO: &str = "Two people must approve this change on the forge before
 
 /// What the rules say about a session running `script` in `dir`: a push to a unit's branch and
 /// closing a unit's change request are refused, and merging a change request held for a person
-/// is asked first, as is an approval of a unit's spec or plan, unless an approval covers its unit at the time `os` gives: then, when the
-/// script is only such merges, it is allowed and written to `log` when there is one. Only a command's own words are read, so text that mentions a unit's
-/// branch is not refused. A refusal wins over a question, and a question over an allowance. What
-/// the VCS or forge cannot say is let through.
+/// is asked first, as is an approval of a unit's spec or plan. When an approval covers the unit of
+/// each merge at the time `os` gives, and the script is nothing but merges sure to be of those units,
+/// it is allowed, and written to `log` when there is one. Only a command's own words are read, so
+/// text that mentions a unit's branch is not refused. A refusal wins over a question, and a question
+/// over an allowance. What the VCS or forge cannot say is let through.
 pub fn shell_command_decide(
     os: &dyn Os,
     vcs: &dyn Vcs,
@@ -231,6 +235,13 @@ pub fn shell_command_decide(
     if approves(forge, script, &commands) {
         ask = Some(Decision::Ask(APPROVE.to_string()));
     }
+    // What stands before a merge or a close, or in it unseen, can make it act on another repository or
+    // branch than it is looked up in here. The splitter does not report code a substitution, a
+    // redirection or an assignment hides in a command, so a script with any of them is not plain.
+    let nothing_else = script_is_plain(script)
+        && commands
+            .iter()
+            .all(|words| forge.change_request_action_read(words).is_some());
     for words in &commands {
         if let Ok(Some(branches)) = vcs.push_branches_find(dir, words) {
             if branches.iter().any(|b| unit_branch(b)) {
@@ -240,7 +251,19 @@ pub fn shell_command_decide(
         let Some(action) = forge.change_request_action_read(words) else {
             continue;
         };
-        let Ok(found) = forge.change_request_find(dir, &action.name) else {
+        let found = forge.change_request_find(dir, &action.name);
+        // A merge can delete the current branch and leave the checkout on another.
+        let by_branch = action.name == ChangeRequestName::CurrentBranch;
+        let sure = || {
+            nothing_else
+                && (!by_branch || commands.len() == 1)
+                && forge.change_request_action_sure(dir, words)
+        };
+        if action.verb == ChangeRequestVerb::Close && !found.as_ref().is_ok_and(of_unit) && !sure()
+        {
+            ask = Some(Decision::Ask(CLOSE.to_string()));
+        }
+        let Ok(found) = found else {
             continue;
         };
         match action.verb {
@@ -253,7 +276,7 @@ pub fn shell_command_decide(
             ChangeRequestVerb::Merge
                 if found.labels.iter().any(|l| l == labels::NEEDS_HUMAN_MERGE) =>
             {
-                let approval = of_unit(&found)
+                let approval = (of_unit(&found) && sure())
                     .then(|| approval_find(approvals, log, os.time_now(), &found.branch));
                 match approval.flatten() {
                     Some((unit, _)) if needs_two(log, unit) => {
@@ -278,16 +301,13 @@ pub fn shell_command_decide(
             ChangeRequestVerb::Close | ChangeRequestVerb::Merge => {}
         }
     }
-    // Allowing skips the harness's own permission check for the whole script, so only a script
-    // that is nothing but approved merges is allowed; any other command is left to that check.
-    // The splitter does not report code a substitution, a redirection or an assignment hides in
-    // a command, so a script with any of them is not plain and is left to the check too.
-    if ask.is_some()
-        || allowed.is_empty()
-        || allowed.len() != commands.len()
-        || !script_is_plain(script)
-    {
+    if ask.is_some() || allowed.is_empty() {
         return ask;
+    }
+    // Allowing skips the harness's own permission check for the whole script, so only a script
+    // that is nothing but approved merges is allowed.
+    if allowed.len() != commands.len() {
+        return Some(Decision::Ask(MERGE.to_string()));
     }
     for entry in &allowed {
         let Some(log) = log else { break };
@@ -746,6 +766,9 @@ mod tests {
         fn milestones_list(&self, _: &Path) -> Result<Vec<String>> {
             unreachable!()
         }
+        fn change_request_action_sure(&self, _: &Path, _: &[String]) -> bool {
+            true
+        }
         fn change_request_action_read(&self, words: &[String]) -> Option<ChangeRequestAction> {
             let verb = match words.first()?.as_str() {
                 "merge" => ChangeRequestVerb::Merge,
@@ -1110,16 +1133,16 @@ mod tests {
     }
 
     #[test]
-    fn an_approved_merge_with_another_command_is_left_to_the_harness() {
+    fn an_approved_merge_with_another_command_is_asked() {
         let dir = tempfile::tempdir().unwrap();
         let log = log_in(&dir);
         assert_eq!(
-            decide(at(10, 9), &unit_12(), Some(&log), "merge 12 && curl x"),
-            None
+            decide(at(10, 9), &unit_12(), Some(&log), "merge 12 && curl x").as_deref(),
+            Some("ask")
         );
         assert_eq!(
-            decide(at(10, 9), &unit_12(), Some(&log), "curl x && merge 12"),
-            None
+            decide(at(10, 9), &unit_12(), Some(&log), "curl x && merge 12").as_deref(),
+            Some("ask")
         );
         assert_eq!(
             decide(at(10, 9), &unit_12(), Some(&log), "merge 12 && merge 12").as_deref(),
@@ -1129,22 +1152,21 @@ mod tests {
     }
 
     #[test]
-    fn an_approved_merge_with_hidden_code_or_no_command_is_left_to_the_harness() {
+    fn an_approved_merge_with_hidden_code_is_asked_and_no_command_is_left_to_the_harness() {
         let dir = tempfile::tempdir().unwrap();
         let log = log_in(&dir);
-        for script in [
-            "merge 12 \"$(echo x)\"",
-            "merge 12 `echo x`",
-            "merge 12 > f",
-            "merge 12 < f",
-            "X=1 merge 12",
-            "",
-            "> f",
-            "FOO=1",
+        for (script, expected) in [
+            ("merge 12 \"$(echo x)\"", Some("ask")),
+            ("merge 12 `echo x`", Some("ask")),
+            ("merge 12 > f", Some("ask")),
+            ("merge 12 < f", Some("ask")),
+            ("", None),
+            ("> f", None),
+            ("FOO=1", None),
         ] {
             assert_eq!(
-                decide(at(10, 9), &unit_12(), Some(&log), script),
-                None,
+                decide(at(10, 9), &unit_12(), Some(&log), script).as_deref(),
+                expected,
                 "{script}"
             );
         }

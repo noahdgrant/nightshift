@@ -1560,6 +1560,9 @@ mod tests {
         fn milestones_list(&self, _: &Path) -> Result<Vec<String>> {
             unreachable!()
         }
+        fn change_request_action_sure(&self, _: &Path, _: &[String]) -> bool {
+            unreachable!()
+        }
         fn change_request_action_read(
             &self,
             _: &[String],

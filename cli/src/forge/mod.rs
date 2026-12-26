@@ -153,6 +153,11 @@ pub trait Forge {
     /// forge's own command-line tool closing or merging one; `None` when it is not.
     fn change_request_action_read(&self, words: &[String]) -> Option<ChangeRequestAction>;
 
+    /// Whether `words`, a command [`Forge::change_request_action_read`] reads, run in `dir`, has one of
+    /// the few forms that are read whole, so that it acts on the change request that was read and on no
+    /// other. For a merge, that one is also in the repository of `dir`.
+    fn change_request_action_sure(&self, dir: &Path, words: &[String]) -> bool;
+
     /// What of the forge's own command-line tool a session that writes unattended is kept from.
     fn guarded_get(&self) -> crate::containment::Guarded;
 
@@ -650,6 +655,9 @@ mod tests {
         fn milestones_list(&self, _: &Path) -> Result<Vec<String>> {
             unreachable!()
         }
+        fn change_request_action_sure(&self, _: &Path, _: &[String]) -> bool {
+            unreachable!()
+        }
         fn change_request_action_read(
             &self,
             _: &[String],
@@ -822,6 +830,9 @@ mod tests {
             unreachable!()
         }
         fn milestones_list(&self, _: &Path) -> Result<Vec<String>> {
+            unreachable!()
+        }
+        fn change_request_action_sure(&self, _: &Path, _: &[String]) -> bool {
             unreachable!()
         }
         fn change_request_action_read(
