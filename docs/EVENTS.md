@@ -1,6 +1,6 @@
 # Events
 
-What `ns unit run`, `ns runner start`, `ns runner stop`, `ns unit grade`, `ns unit stop`, `ns unit wait`, `ns unit log --json`, `ns session list`, `ns session show` and `ns event list` print on stdout, for a session or a script that reads it. Each event is one JSON object on one line. What `ns` writes to stderr is not described here and is not a contract.
+What `ns unit run`, `ns runner start`, `ns runner stop`, `ns unit grade`, `ns unit stop`, `ns unit wait`, `ns unit log --json`, `ns session list`, `ns session show`, `ns signal run` and `ns event list` print on stdout, for a session or a script that reads it. Each event is one JSON object on one line. What `ns` writes to stderr is not described here and is not a contract.
 
 A test (`cli/tests/cli/events.rs`) runs the commands through the fakes and compares what they print with the tables below. It fails when `ns` prints an event or a field that is not listed, when a listed one is never printed, and when a field has a type that is not listed.
 
@@ -304,7 +304,7 @@ Printed when the harness has reached its usage limit or does not start sessions 
 
 ## `ns runner start`
 
-`ns runner start` prints the events of each unit it runs, as `ns unit run` does, and the events below.
+`ns runner start` prints the events of each unit it runs, as `ns unit run` does, and the events below. Before anything else it prints a `signal` event, as `ns signal run` does, for each signal the repository names.
 
 ### `ns runner start: plan`
 
@@ -475,6 +475,19 @@ The fields of `ns session list: offer`.
 | `model` | `string or null` | The model `ns` would choose for it; `null` is the harness's own. |
 | `effort` | `string or null` | The effort `ns` would choose for it; `null` is the harness's own. |
 | `claimed` | `boolean` | Whether `ns session start` has claimed it. |
+
+## `ns signal run`
+
+### `ns signal run: signal`
+
+Printed for each signal once it is known what came of it. Not written to the run log.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `signal` | `string` | The signal's name, its key in `[signals]`. |
+| `result` | `string` | `healthy`; `crossed`, only with `--dry-run`, which goes no further; `filed` when it crossed and `ns` filed a unit; `open` when it crossed and an open unit has it; `dismissed` when it crossed with a finding whose unit was closed as not planned, by a person or by `ns unit triage`; `not_filed` when it crossed and no unit could be filed; `could_not_run` when the command said nothing about health. |
+| `unit` | `number` | Only with `filed`, `open` and `dismissed`: that unit. |
+| `reason` | `string` | Only with `not_filed` and `could_not_run`: why, in a sentence. |
 
 ## `ns event list`
 

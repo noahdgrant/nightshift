@@ -6,7 +6,6 @@ use std::path::Path;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
-use crate::auto::NEEDS_TRIAGE;
 use crate::forge::{self, Forge, Unit, DISCLOSURE};
 use crate::{labels, status};
 
@@ -20,6 +19,8 @@ pub struct Draft {
     pub areas: Vec<String>,
     pub parent: Option<u64>,
     pub blocked_by: Vec<u64>,
+    /// Its state label: `status:needs-triage`, or what it waits for instead.
+    pub status: &'static str,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -62,7 +63,7 @@ impl Filed {
 }
 
 /// Files `draft` in the repository at `root`, or only checks it. Its labels are the type its title
-/// gives, its priority, its areas and `status:needs-triage`, and its parent becomes
+/// gives, its priority, its areas and its status, and its parent becomes
 /// `status:split`, so that nothing builds the parent itself. An error means that nothing was filed,
 /// unless it says otherwise.
 pub fn run(forge: &dyn Forge, root: &Path, draft: &Draft, mode: Mode) -> Result<Filed> {
@@ -78,7 +79,7 @@ pub fn run(forge: &dyn Forge, root: &Path, draft: &Draft, mode: Mode) -> Result<
         .map(|l| l.name)
         .collect();
     let mut set = split.labels;
-    set.push(NEEDS_TRIAGE.to_string());
+    set.push(draft.status.to_string());
     let needed = set.iter().map(String::as_str);
     labels_check(needed.chain(parent.as_ref().map(|_| status::SPLIT)), &have)?;
     if wanted.breaking && have.iter().any(|l| l == labels::BREAKING_CHANGE) {

@@ -5,6 +5,7 @@ use chrono::NaiveDate;
 
 use crate::os::Stop;
 use crate::runlog::Move;
+use crate::signals::Checked;
 use crate::state::State;
 use crate::status;
 use crate::token_totals::Sum;
@@ -156,7 +157,8 @@ pub fn approved_merges(events: &[serde_json::Value], since: u64) -> Vec<Approved
 
 /// The file's text. `stopped` is why the night ended before the units ran out, if it did.
 /// `approved` are the merges an approval allowed during the night, and `became_ready` the units
-/// it ran that were not ready when it started.
+/// it ran that were not ready when it started. `signals` is what came of each signal the
+/// repository names.
 pub fn render(
     date: NaiveDate,
     entries: &[Entry],
@@ -164,6 +166,7 @@ pub fn render(
     approved: &[ApprovedMerge],
     became_ready: &[u64],
     filter: Option<&str>,
+    signals: &[Checked],
 ) -> String {
     let mut text = format!("# ns runner, night of {date}\n");
     if let Some(filter) = filter {
@@ -171,6 +174,12 @@ pub fn render(
     }
     if let Some(why) = stopped {
         text.push_str(&format!("\nStopped early: {why}\n"));
+    }
+    if !signals.is_empty() {
+        text.push_str("\n## Signals\n\n");
+        for checked in signals {
+            text.push_str(&format!("- `{}`: {}\n", checked.signal, checked.describe()));
+        }
     }
     if entries.is_empty() {
         text.push_str("\nNo unit was ready to run.\n");
@@ -254,7 +263,7 @@ mod tests {
     #[test]
     fn a_night_with_no_unit_says_so() {
         assert_eq!(
-            render(date(), &[], None, &[], &[], None),
+            render(date(), &[], None, &[], &[], None, &[]),
             "# ns runner, night of 2026-03-10\n\nNo unit was ready to run.\n"
         );
     }
@@ -298,7 +307,7 @@ mod tests {
             },
         ];
         assert_eq!(
-            render(date(), &entries, Some("2 units in a row went wrong"), &[], &[], None),
+            render(date(), &entries, Some("2 units in a row went wrong"), &[], &[], None, &[]),
             "# ns runner, night of 2026-03-10\n\
              \n\
              Stopped early: 2 units in a row went wrong\n\
@@ -327,7 +336,7 @@ mod tests {
             outcome: Outcome::Merged,
             tokens: Sum::default(),
         }];
-        let text = render(date(), &entries, None, &[], &[], None);
+        let text = render(date(), &entries, None, &[], &[], None, &[]);
         assert!(text.contains("## Waiting for a human\n\nNone\n"), "{text}");
         assert!(text.contains("## Stuck\n\nNone\n"), "{text}");
     }
@@ -388,6 +397,7 @@ mod tests {
             &[],
             &[],
             None,
+            &[],
         );
         assert!(
             text.ends_with("## Stuck\n\nNone\n\n## Stopped\n\n- #5: left as it was\n  Tokens: no tokens known\n"),
@@ -466,7 +476,7 @@ mod tests {
                 note: Some("5 is good".into())
             }]
         );
-        let text = render(date(), &[], None, &approved, &[], None);
+        let text = render(date(), &[], None, &approved, &[], None, &[]);
         assert!(
             !text.contains("Merged with an approval"),
             "a night with no unit says only that: {text}"
@@ -476,14 +486,14 @@ mod tests {
             outcome: Outcome::Merged,
             tokens: Sum::default(),
         }];
-        let text = render(date(), &entries, None, &approved, &[], None);
+        let text = render(date(), &entries, None, &approved, &[], None, &[]);
         assert!(
             text.contains(
                 "## Merged with an approval\n\n- #5: a person's approval (unit) allowed the merge: 5 is good\n"
             ),
             "{text}"
         );
-        assert!(!render(date(), &entries, None, &[], &[], None).contains("approval"));
+        assert!(!render(date(), &entries, None, &[], &[], None, &[]).contains("approval"));
     }
 
     #[test]
@@ -493,11 +503,11 @@ mod tests {
             outcome: Outcome::Merged,
             tokens: Sum::default(),
         }];
-        let text = render(date(), &entries, None, &[], &[5, 8], None);
+        let text = render(date(), &entries, None, &[], &[5, 8], None, &[]);
         assert!(
             text.ends_with("## Stuck\n\nNone\n\n## Became ready during the night\n\n- #5\n- #8\n"),
             "{text}"
         );
-        assert!(!render(date(), &entries, None, &[], &[], None).contains("Became ready"));
+        assert!(!render(date(), &entries, None, &[], &[], None, &[]).contains("Became ready"));
     }
 }

@@ -21,6 +21,7 @@ mod run;
 mod runner;
 mod self_;
 mod session;
+mod signal;
 mod status;
 mod stop;
 mod sync;
@@ -66,6 +67,9 @@ pub enum Command {
     /// Read the units' grades and file units for what they keep failing on.
     #[command(subcommand, arg_required_else_help = true)]
     Grade(Grade),
+    /// Watch what the project runs, and file a unit for what goes wrong there.
+    #[command(subcommand, arg_required_else_help = true)]
+    Signal(Signal),
     /// Measure a skill on cases whose right answer is known. Makes real harness calls.
     #[command(subcommand, arg_required_else_help = true)]
     Eval(Eval),
@@ -179,6 +183,12 @@ pub enum Grade {
 }
 
 #[derive(Subcommand)]
+pub enum Signal {
+    /// Run the repository's signals, and file a unit for each that crossed its threshold.
+    Run(signal::Args),
+}
+
+#[derive(Subcommand)]
 pub enum Eval {
     /// Run the review, verifiers included, or the verify skill on its cases and report how often
     /// it is right. Every run is one or more real harness calls and costs subscription time.
@@ -240,7 +250,7 @@ fn factory_needed(command: &Command) -> bool {
             Workspace::New(_) => true,
             Workspace::Remove(_) | Workspace::Prune(_) => false,
         },
-        Command::Session(_) => true,
+        Command::Session(_) | Command::Signal(_) => true,
         Command::Grade(_) | Command::Replay(_) | Command::Event(_) => true,
         Command::Runner(verb) => match verb {
             Runner::Start(_) | Runner::Install => true,
@@ -306,6 +316,7 @@ pub fn run(command: Command) -> Result<()> {
             Grade::List(args) => grades::run(args),
             Grade::Improve(args) => improve::run(args),
         },
+        Command::Signal(Signal::Run(args)) => signal::run(args),
         Command::Eval(verb) => match verb {
             Eval::Run(args) => eval::run(args),
             Eval::Add(args) => eval::add(args),

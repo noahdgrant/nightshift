@@ -136,7 +136,7 @@ fn marker(rubric: &str, cause: &str) -> String {
 }
 
 /// Whether `text` is one word of letters, digits, `-` and `_`, as a marker needs.
-fn is_word(text: &str) -> bool {
+pub fn is_word(text: &str) -> bool {
     !text.is_empty()
         && text
             .chars()
@@ -144,18 +144,12 @@ fn is_word(text: &str) -> bool {
 }
 
 /// The cause markers the open units carry.
-fn markers_open(units: &[Unit]) -> BTreeSet<String> {
-    let mut found = BTreeSet::new();
-    for unit in units {
-        let mut rest = unit.body.as_str();
-        while let Some(at) = rest.find(MARKER_OPEN) {
-            rest = &rest[at..];
-            let Some(end) = rest.find("-->") else { break };
-            found.insert(rest[..end + 3].to_string());
-            rest = &rest[end + 3..];
-        }
-    }
-    found
+pub fn markers_open(units: &[Unit]) -> BTreeSet<String> {
+    units
+        .iter()
+        .filter_map(|unit| crate::marker::find(&unit.body, MARKER_OPEN))
+        .map(str::to_string)
+        .collect()
 }
 
 /// Reads the reply: `NOTHING`, or one or more `PROPOSAL` blocks. A block has `TITLE:`, `RUBRIC:`,
@@ -293,7 +287,7 @@ fn prompt(root: &Path, failures: &[Failure], open: &[Unit]) -> String {
     text.push_str("\n# The open improvement units\n\n");
     let improvements: Vec<&Unit> = open
         .iter()
-        .filter(|u| u.body.contains(MARKER_OPEN))
+        .filter(|u| crate::marker::find(&u.body, MARKER_OPEN).is_some())
         .collect();
     if improvements.is_empty() {
         text.push_str("(none)\n");
@@ -534,12 +528,13 @@ mod tests {
             closed: false,
         };
         let found = markers_open(&[
-            unit("x\n<!-- ns:improve a b -->\ny <!-- ns:improve c d -->"),
+            unit("x\r\n<!-- ns:improve a b -->\r\ny <!-- ns:improve c d -->"),
+            unit(">     <!-- ns:improve e f -->\n> <!-- ns:improve e f -->"),
             unit("<!-- ns:improve broken"),
         ]);
         assert_eq!(
             found.into_iter().collect::<Vec<_>>(),
-            ["<!-- ns:improve a b -->", "<!-- ns:improve c d -->"]
+            ["<!-- ns:improve a b -->"]
         );
     }
 }

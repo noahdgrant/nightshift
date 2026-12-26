@@ -24,6 +24,7 @@ pub const GRILLING: &str = "ns-grilling";
 pub const SPEC: &str = "ns-sdlc-spec";
 pub const PLAN: &str = "ns-sdlc-plan";
 pub const RELEASE: &str = "ns-sdlc-release";
+pub const MAINTAIN: &str = "ns-sdlc-maintain";
 pub const TROUBLESHOOT: &str = "ns-troubleshoot";
 pub const SUPERVISE: &str = "ns-supervise";
 pub const SETUP: &str = "ns-setup";
@@ -37,6 +38,9 @@ const FACTORY_ONLY: [&str; 2] = [TRIAGE, SUPERVISE];
 
 /// The skill that works by the deploy page, so only a repository that has the page gets it.
 const DEPLOY_ONLY: [&str; 1] = [RELEASE];
+
+/// The skill for what a project runs, so only a repository that names a signal gets it.
+const SIGNALS_ONLY: [&str; 1] = [MAINTAIN];
 
 /// The skill that is needed before a repository has any, so `ns self install` puts it with the user's
 /// own skills. No repository gets it, or a session there would find it twice.
@@ -70,11 +74,14 @@ pub enum Checkout {
 }
 
 /// Whether skill `name` runs in `checkout` only when the user types its name: the skill of any
-/// state in a unit's workspace, and the release, which no unit makes, and everywhere `ns-triage`, whose answer only `ns` reads.
+/// state in a unit's workspace, and those of the release and of what is running, which no unit
+/// touches, and everywhere `ns-triage`, whose answer only `ns` reads.
 pub fn typed_only(name: &str, checkout: Checkout) -> bool {
     match checkout {
         Checkout::Own => name == TRIAGE,
-        Checkout::Unit => STATES.contains(&name) || DEPLOY_ONLY.contains(&name),
+        Checkout::Unit => [&STATES[..], &DEPLOY_ONLY, &SIGNALS_ONLY]
+            .concat()
+            .contains(&name),
     }
 }
 
@@ -105,14 +112,23 @@ pub enum Deploys {
     No,
 }
 
+/// Whether a repository has what it runs watched, as its signals show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Watched {
+    Yes,
+    No,
+}
+
 /// The skills a repository with `layer` gets.
 pub fn embedded_for(
     layer: Layer,
     deploys: Deploys,
+    watched: Watched,
 ) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
     embedded().iter().filter(move |(name, _)| {
         !USER_ONLY.contains(name)
             && (deploys == Deploys::Yes || !DEPLOY_ONLY.contains(name))
+            && (watched == Watched::Yes || !SIGNALS_ONLY.contains(name))
             && match layer {
                 Layer::Framework => !FACTORY_ONLY.contains(name),
                 Layer::Factory => true,
@@ -301,6 +317,7 @@ mod tests {
             ("verify", "`ns-sdlc-review`"),
             ("review", "the merge"),
             ("release", "`ns-sdlc-intent`"),
+            ("maintain", "a person's triage"),
         ] {
             let skill = load(&format!("ns-sdlc-{stage}")).unwrap();
             let line = skill.lines().nth(2).unwrap();
@@ -333,6 +350,7 @@ mod tests {
             typed(Checkout::Unit),
             [
                 "ns-sdlc-build",
+                "ns-sdlc-maintain",
                 "ns-sdlc-plan",
                 "ns-sdlc-release",
                 "ns-sdlc-review",
@@ -352,10 +370,10 @@ mod tests {
 
     #[test]
     fn a_repository_with_only_the_framework_gets_no_factory_skill() {
-        let framework: Vec<&str> = embedded_for(Layer::Framework, Deploys::Yes)
+        let framework: Vec<&str> = embedded_for(Layer::Framework, Deploys::Yes, Watched::Yes)
             .map(|(n, _)| *n)
             .collect();
-        let left: Vec<&str> = embedded_for(Layer::Factory, Deploys::Yes)
+        let left: Vec<&str> = embedded_for(Layer::Factory, Deploys::Yes, Watched::Yes)
             .map(|(n, _)| *n)
             .filter(|n| !framework.contains(n))
             .collect();
@@ -363,11 +381,17 @@ mod tests {
         let nowhere: Vec<&str> = embedded()
             .iter()
             .map(|(n, _)| *n)
-            .filter(|n| !embedded_for(Layer::Factory, Deploys::Yes).any(|(f, _)| f == n))
+            .filter(|n| {
+                !embedded_for(Layer::Factory, Deploys::Yes, Watched::Yes).any(|(f, _)| f == n)
+            })
             .collect();
         assert_eq!(nowhere, ["ns-setup"]);
         assert!(framework.contains(&RELEASE));
-        assert!(!embedded_for(Layer::Factory, Deploys::No).any(|(n, _)| *n == RELEASE));
+        assert!(framework.contains(&MAINTAIN));
+        let neither: Vec<&str> = embedded_for(Layer::Factory, Deploys::No, Watched::No)
+            .map(|(n, _)| *n)
+            .collect();
+        assert!(!neither.contains(&RELEASE) && !neither.contains(&MAINTAIN));
     }
 
     /// What only a unit's session can do or be given, in the words the prompts of `ns` use.

@@ -109,6 +109,10 @@ pub trait Forge {
     /// Every open unit of the repository at `repo`.
     fn unit_list(&self, repo: &Path) -> Result<Vec<Unit>>;
 
+    /// Every unit of the repository at `repo` that was closed as not planned, as `unit_close` and a
+    /// person who dismisses one do.
+    fn unit_dismissed_list(&self, repo: &Path) -> Result<Vec<Unit>>;
+
     /// The numbers of the open units that block unit `number` by the forge's own relationship.
     fn unit_blockers_list(&self, repo: &Path, number: u64) -> Result<Vec<u64>>;
 
@@ -672,6 +676,9 @@ mod tests {
         fn unit_close(&self, _: &Path, _: u64) -> Result<()> {
             unreachable!()
         }
+        fn unit_dismissed_list(&self, _: &Path) -> Result<Vec<Unit>> {
+            unreachable!()
+        }
         fn unit_list(&self, _: &Path) -> Result<Vec<Unit>> {
             unreachable!()
         }
@@ -824,6 +831,9 @@ mod tests {
             unreachable!()
         }
         fn unit_close(&self, _: &Path, _: u64) -> Result<()> {
+            unreachable!()
+        }
+        fn unit_dismissed_list(&self, _: &Path) -> Result<Vec<Unit>> {
             unreachable!()
         }
         fn unit_list(&self, _: &Path) -> Result<Vec<Unit>> {

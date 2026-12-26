@@ -30,6 +30,7 @@ mod risk;
 pub mod run;
 mod scans;
 pub mod session;
+mod signal;
 mod status;
 pub mod stop;
 mod sync;

@@ -1522,6 +1522,30 @@ fn a_missing_or_unreadable_codeowners_fails_and_says_that_every_change_waits() {
 }
 
 #[test]
+fn a_signal_is_checked_only_when_there_is_one_and_is_not_run() {
+    let setup = Setup::new();
+    let (_, report) = setup.doctor();
+    let checks = report["checks"].as_array().unwrap();
+    assert!(checks.iter().all(|c| c["name"] != "signals"), "{report}");
+    let file = setup.repo.path.join(".nightshift/nightshift.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        &file,
+        format!("{text}\n[signals]\nerrors = \"touch ran\"\n"),
+    )
+    .unwrap();
+    let (_, report) = setup.doctor();
+    assert_eq!(check(&report, "signals")["ok"], true);
+    assert_eq!(check(&report, "signals")["detail"], "errors");
+    assert!(!setup.repo.path.join("ran").exists());
+    setup.manifest_edit("\"touch ran\"", "1");
+    let (ok, report) = setup.doctor();
+    assert!(!ok);
+    let detail = check(&report, "signals")["detail"].as_str().unwrap();
+    assert!(detail.contains("`signals.errors` in "), "{detail}");
+}
+
+#[test]
 fn a_policy_page_fails_until_it_is_filled_in_and_names_only_stages_that_exist() {
     let setup = Setup::new();
     let (ok, report) = setup.doctor();

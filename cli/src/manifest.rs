@@ -925,6 +925,51 @@ pub fn runner_read(root: &Path) -> Result<RunnerTimes> {
     })
 }
 
+/// A command that watches what the project runs, as `[signals]` names it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Signal {
+    pub name: String,
+    /// A command line for the system's shell.
+    pub command: String,
+}
+
+/// The signals of the repository at `root`, in the order of the file: each key of `[signals]`, whose
+/// value is its command. None when the table is missing. A name that is not one word, or a value
+/// that is not a command line, is an error.
+pub fn signals_read(root: &Path) -> Result<Vec<Signal>> {
+    let document = document_read(root)?;
+    let Some(item) = document.get("signals") else {
+        return Ok(Vec::new());
+    };
+    let file = file_find(root);
+    item.as_table_like()
+        .with_context(|| format!("`signals` in {} is not a table", file.display()))?
+        .iter()
+        .map(|(name, command)| {
+            // A filed unit carries the name in a marker.
+            if !crate::improve::is_word(name) {
+                anyhow::bail!(
+                    "the signal {name:?} in {} is not named with letters, digits, - and _ alone",
+                    file.display()
+                );
+            }
+            let command = command
+                .as_str()
+                .filter(|command| !command.trim().is_empty())
+                .with_context(|| {
+                    format!(
+                        "`signals.{name}` in {} is not a command line",
+                        file.display()
+                    )
+                })?;
+            Ok(Signal {
+                name: name.to_string(),
+                command: command.to_string(),
+            })
+        })
+        .collect()
+}
+
 /// Records the version of `ns` the repository uses, and its harnesses. A `[skills]` table from an
 /// `ns` that copied skills into the repository is dropped.
 pub fn pin_write(root: &Path, pin: &Pin) -> Result<()> {
