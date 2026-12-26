@@ -546,11 +546,10 @@ impl Vcs for Git {
     }
 
     fn workspace_files_list(&self, path: &Path) -> Result<Vec<String>> {
-        let names = run(path, &["ls-files", "-z"])?;
+        let names = listed(path, &["ls-files", "-z"])?;
         Ok(names
-            .split('\0')
-            .filter(|name| !name.is_empty())
-            .map(String::from)
+            .iter()
+            .map(|name| String::from_utf8_lossy(name).into_owned())
             .collect())
     }
 
