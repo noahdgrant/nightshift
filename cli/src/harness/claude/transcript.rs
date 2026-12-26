@@ -198,6 +198,25 @@ pub fn readable(raw: &str) -> bool {
             .all(|l| serde_json::from_str::<Value>(l).is_ok_and(|event| event["type"].is_string()))
 }
 
+/// What the sandbox of the session's commands printed when it could not run one, such as where the
+/// system lets no program make one. The session goes on then, with every command failing.
+pub fn sandbox_failed(raw: &str) -> Option<String> {
+    const FAILED: [&str; 3] = ["bwrap: ", "apply-seccomp: ", "Sandbox is required"];
+    let failed = |line: &str| FAILED.iter().any(|start| line.starts_with(start));
+    raw.lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .flat_map(|e| {
+            let blocks = e["message"]["content"].as_array();
+            blocks.cloned().unwrap_or_default()
+        })
+        .filter(|block| block["type"] == "tool_result" && block["is_error"] == true)
+        .find_map(|block| {
+            let said = result_text(&block["content"]);
+            let line = said.lines().find(|line| failed(line));
+            line.map(String::from)
+        })
+}
+
 /// The name of the last tool the assistant calls in one line of the stream, `None` for a line
 /// that calls none or is not an event.
 pub fn tool_name(line: &[u8]) -> Option<String> {
@@ -319,6 +338,30 @@ fn short(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sandbox_that_runs_no_command_is_told_from_a_command_that_fails() {
+        let result = |failed: bool, said: &str| {
+            let content = serde_json::json!([
+                { "type": "tool_result", "tool_use_id": "t", "is_error": failed, "content": said }
+            ]);
+            let event = serde_json::json!({ "type": "user", "message": { "content": content } });
+            sandbox_failed(&event.to_string())
+        };
+        // As claude 2.1.346 gives it on Ubuntu with its AppArmor profile for bwrap.
+        let seccomp = "apply-seccomp: write /proc/self/setgroups: Permission denied";
+        assert_eq!(
+            result(true, &format!("Exit code 1\n{seccomp}")).as_deref(),
+            Some(seccomp)
+        );
+        assert!(result(
+            true,
+            "Exit code 1\nbwrap: setting up uid map: Permission denied"
+        )
+        .is_some());
+        assert_eq!(result(true, "Exit code 1\ncat: x: Permission denied"), None);
+        assert_eq!(result(false, seccomp), None);
+    }
 
     const SESSION: &str = r#"{"type":"system","subtype":"init"}
 {"type":"assistant","message":{"content":[{"type":"text","text":"Let me look."},{"type":"tool_use","name":"Bash","input":{"command":"ls   -la\nsrc"}}]}}
