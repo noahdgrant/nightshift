@@ -336,6 +336,12 @@ case "$1 $2" in
 "api repos/{{owner}}/{{repo}}/issues/"*) labels "${{2##*/}}"; closed=open; [ -e "{bin}/issue-closed-${{2##*/}}" ] && closed=closed; echo '{{"number":'"${{2##*/}}"',"state":"'$closed'","title":"Add a thing","body":"Make the thing.","labels":'"$l"',"author_association":"OWNER"}}';;
 "api --paginate") {label_calls} echo '[[{listed}]]';;
 "pr list") branch=ns/5; prev=; for a in "$@"; do [ "$prev" = --head ] && branch=$a; prev=$a; done
+  # As GitHub does, closes a change request whose branch is deleted or put back into its base.
+  now=$(git ls-remote origin "refs/heads/$branch" 2>/dev/null | cut -f1); seen="{bin}/seen-${{branch##*/}}"
+  if [ -e "{bin}/opened" ] && [ ! -e "{bin}/merged" ]; then
+    if [ -n "$now" ]; then touch "$seen"; git merge-base --is-ancestor "$now" "$(git ls-remote origin refs/heads/main | cut -f1)" 2>/dev/null && touch "{bin}/closed"
+    elif [ -e "$seen" ]; then touch "{bin}/closed"; fi
+  fi
   merged_at=null; if [ -e "{bin}/merged" ] && {{ [ ! -s "{bin}/merged" ] || grep -qx "$branch" "{bin}/merged"; }}; then state=MERGED; merged_at='"'$(cat "{bin}/merged-at" 2>/dev/null || echo 2026-11-06T12:00:00Z)'"'; elif [ -e "{bin}/closed" ]; then state=CLOSED; else state=OPEN; fi
   head=$(cat "{bin}/pr-head" 2>/dev/null || git rev-parse "refs/heads/$branch" 2>/dev/null)
   merged_as=null; [ -e "{bin}/merged-as" ] && merged_as='{{"oid":"'$(cat "{bin}/merged-as")'"}}'

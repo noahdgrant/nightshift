@@ -181,13 +181,48 @@ pub trait Vcs {
     /// when everything is committed. Files `ns` keeps there are not counted.
     fn workspace_changes_list(&self, path: &Path) -> Result<Vec<String>>;
 
+    /// The commits in the history of `head`, itself first, that none of `others` has in its own. `head` is
+    /// fetched from the remote when it is not here.
+    fn commits_only_list(
+        &self,
+        path: &Path,
+        head: &str,
+        others: &[&str],
+    ) -> Result<Vec<OnlyCommit>>;
+
+    /// Whether `commit` does nothing but merge `base`, or a commit it comes from, into another: its files
+    /// are what git makes of the two with no conflict.
+    fn base_merge_is(&self, path: &Path, commit: &str, base: &str) -> bool;
+
+    /// The commands for a person who finds `branch` on the remote at `held`, run in the checkout at
+    /// `path`. `held` was made on `made_on`, a commit of its history, when that is known.
+    fn remote_commit_help(
+        &self,
+        path: &Path,
+        branch: &str,
+        held: &str,
+        made_on: Option<&str>,
+    ) -> RemoteCommitHelp;
+
+    /// The command that puts `branch` on the remote back from `held` to `to`, a commit the checkout at
+    /// `path` has.
+    fn branch_back_help(&self, path: &Path, branch: &str, held: &str, to: &str) -> String;
+
     /// Points `branch` on the remote at `commit`, which the repository at `path` has, wherever the
-    /// branch of that name here is by now.
-    fn branch_push(&self, path: &Path, commit: &str, branch: &str) -> Result<()>;
+    /// branch of that name here is by now. Refused when the remote's is not at `expected`, or, for
+    /// `None`, when the remote has one: whoever moved it would lose what they pushed.
+    fn branch_push(
+        &self,
+        path: &Path,
+        commit: &str,
+        branch: &str,
+        expected: Option<&str>,
+    ) -> Result<()>;
 
     /// Publishes `files`, paths relative to the workspace at `path`, as the only files of a new
     /// commit with no parent, each at the top of its tree under its own file name, and points
-    /// `branch` on the remote at it, whatever it held. Returns the commit. The workspace's own
+    /// `branch` on the remote at it, in place of the last one published there. Refused when the branch
+    /// is at a commit with a parent, which this never makes. Returns the commit. The workspace's own
     /// branch, index and files are left as they are.
     fn files_publish(
         &self,
@@ -405,6 +440,24 @@ pub struct Rework {
 /// The version control `ns` uses. The only place a tool is chosen.
 pub fn get() -> Box<dyn Vcs> {
     Box::new(git::Git::new())
+}
+
+/// One commit of a list for people.
+pub struct OnlyCommit {
+    pub id: String,
+    pub author: String,
+    pub subject: String,
+}
+
+/// The commands, each one line for a shell, that keep a commit a person pushed.
+pub struct RemoteCommitHelp {
+    /// Makes all that it changed since the commit it was made on one more commit of the checkout's branch.
+    /// `None` when that commit is not known.
+    pub bring: Option<String>,
+    /// Shows what it has that the checkout's commit does not, in the files it changed, or in all.
+    pub show: String,
+    /// Puts it on a branch of its own on the remote.
+    pub aside: String,
 }
 
 /// What one commit changed and said.

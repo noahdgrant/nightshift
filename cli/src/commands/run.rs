@@ -27,6 +27,7 @@ use crate::states::{
     self, after_merge, retrospective, review, ship, Context, Done, BUILT_SNAPSHOT,
 };
 use crate::transcripts::Transcripts;
+use crate::vcs::Vcs;
 use crate::{
     auto, config, finding_outcomes, forge, harness, manifest, os, record, status, two_approvals,
     vcs, workspace,
@@ -50,8 +51,9 @@ pub struct Args {
     gates: Gates,
     /// What to do with a unit whose review still found the work wanting after `[review]
     /// max_rounds` rounds. Without it such a unit does not run, unless a person merged its change
-    /// request: then it is taken over to `retrospective`. `build` also works on a unit stuck in
-    /// `build`, `verify`, `review` or `ship` for any other reason.
+    /// request: then it is taken over to `retrospective`. `build` also works on any other unit that
+    /// is in or stuck in `build`, `verify`, `review` or `ship`, waits for a merge, or is `done`
+    /// with its change request still open.
     #[arg(long, value_enum, conflicts_with = "fresh")]
     decide: Option<Decision>,
     /// What `build` is told, with the open findings, when `--decide build` sends the unit to it.
@@ -229,7 +231,23 @@ pub fn run(mut args: Args) -> Result<()> {
     // A decision is only for a unit that has begun, and is refused below for any other.
     let starts =
         args.decide.is_none() && (args.fresh || matches!(log.resume(&unit)?, Resume::Fresh));
+    // Before anything is deleted, rewritten or paid for.
+    let remote_check = |vcs: &dyn Vcs, state: State| -> Result<()> {
+        let workspace = workspace::locate(&root, &unit)?;
+        let (state, dir) = if args.fresh || !workspace.path.exists() {
+            (State::Setup, &root)
+        } else {
+            (state, &workspace.path)
+        };
+        let branch = ship::Branch {
+            id: &unit,
+            name: &workspace.branch,
+            dir,
+        };
+        ship::remote_start_check(vcs, &log, &branch, state)
+    };
     if starts {
+        remote_check(vcs.as_ref(), State::Setup)?;
         let sharing = if args.same_area {
             Sharing::Allowed
         } else {
@@ -266,20 +284,47 @@ pub fn run(mut args: Args) -> Result<()> {
                 ..
             })
         );
-    // `--decide build` sends a unit stuck for any reason back to `build`; the other decisions are
-    // about a review's findings. A unit stuck before `build` has nothing to build on yet.
+    // `--decide build` sends a unit back to `build` whatever it stopped for; the other decisions are
+    // about a review's findings. A unit before `build` has nothing to build on yet.
+    // One that an older `ns` left `done` with its change request open is not finished either.
+    let left_open = || -> Result<bool> {
+        let workspace = workspace::locate(&root, &unit)?;
+        Ok(workspace.path.exists()
+            && forge::get()
+                .change_request_get(&root, &workspace.branch)?
+                .is_some_and(|cr| cr.state == ChangeState::Open))
+    };
     let builds_again = args.decide == Some(Decision::Build)
-        && matches!(
+        && (matches!(
             resume,
             Resume::Stuck(State::Build | State::Verify | State::Review | State::Ship)
-        );
+                | Resume::At(State::Build | State::Verify | State::Review | State::Ship)
+                | Resume::WaitingForMerge
+        ) || (resume == Resume::Finished && left_open()?));
     if args.decide.is_some() && !out_of_rounds && !builds_again {
         bail!(
             "unit {unit} is not waiting for a decision: `--decide accept` and `--decide close` are \
-             for a review that ran out of rounds, and `--decide build` for a unit stuck in `build`, \
-             `verify`, `review` or `ship`; run it without --decide"
+             for a review that ran out of rounds, and `--decide build` for a unit in `build`, \
+             `verify`, `review` or `ship`, that waits for a merge, or that is `done` with its \
+             change request still open; run it without --decide"
         );
     }
+    // Where the decision finds the unit. From there it is one for a stuck unit.
+    let decided_in = match &resume {
+        Resume::Fresh | Resume::Stuck(_) => State::Stuck,
+        Resume::At(state) => *state,
+        Resume::WaitingForMerge => State::CleanUp,
+        Resume::Finished => State::Done,
+    };
+    let resume = match resume {
+        Resume::At(state) if builds_again => Resume::Stuck(state),
+        Resume::WaitingForMerge | Resume::Finished if builds_again => Resume::Stuck(State::Ship),
+        Resume::Fresh
+        | Resume::At(_)
+        | Resume::Stuck(_)
+        | Resume::WaitingForMerge
+        | Resume::Finished => resume,
+    };
     let mut ctx = Context {
         ship: ship::Options {
             merge: args.options.merge,
@@ -377,10 +422,16 @@ pub fn run(mut args: Args) -> Result<()> {
                     state: ChangeState::Open | ChangeState::Closed,
                     ..
                 })
-                | None => match decided(&ctx, &log, &unit, args.decide, args.note.as_deref())? {
-                    Next::Resume(state) => state,
-                    Next::Close => return unit_close(&ctx, &log, &root, &unit),
-                },
+                | None => {
+                    if args.decide == Some(Decision::Build) {
+                        remote_check(ctx.vcs.as_ref(), State::Build)?;
+                    }
+                    let note = args.note.as_deref();
+                    match decided(&ctx, &log, &unit, decided_in, args.decide, note)? {
+                        Next::Resume(state) => state,
+                        Next::Close => return unit_close(&ctx, &log, &root, &unit),
+                    }
+                }
             }
         }
         // `ns runner start` never resumes a stuck unit, so it never takes one over either. A unit stuck in
@@ -394,6 +445,9 @@ pub fn run(mut args: Args) -> Result<()> {
                 Some(cr) => takeover(&ctx, &log, &unit, cr, stuck_in)?,
                 None => None,
             };
+            if found.is_none() {
+                remote_check(ctx.vcs.as_ref(), stuck_in)?;
+            }
             match (found, stuck_in) {
                 (Some(state), _) => state,
                 (None, State::Verify | State::Review) => {
@@ -403,10 +457,12 @@ pub fn run(mut args: Args) -> Result<()> {
             }
         }
         Resume::Stuck(stuck_in @ (State::Verify | State::Review)) => {
+            remote_check(ctx.vcs.as_ref(), stuck_in)?;
             stuck_check_resume(&ctx, &log, &unit, stuck_in)?
         }
-        Resume::Fresh
-        | Resume::At(_)
+        // Looked at above, before its area was taken.
+        Resume::Fresh => planned,
+        Resume::At(_)
         | Resume::Finished
         | Resume::WaitingForMerge
         | Resume::Stuck(
@@ -417,7 +473,10 @@ pub fn run(mut args: Args) -> Result<()> {
             | State::CleanUp
             | State::Done
             | State::Stuck,
-        ) => planned,
+        ) => {
+            remote_check(ctx.vcs.as_ref(), planned)?;
+            planned
+        }
     };
     // What the unit was labeled before, to give back when a usage limit or the runner stops the run.
     let label_before = ctx
@@ -817,11 +876,12 @@ enum Next {
 /// Where a unit whose review ran out of rounds picks up, as the person `decision` says: `ship`
 /// for `accept`, `build` for `build`, which is told `note` before the open findings, and
 /// [`Next::Close`] for `close`, which the caller does. With no decision it is an error, and
-/// nothing runs. The move is printed and logged with the decision.
+/// nothing runs. The move, which is `from` where the unit is, is printed and logged with the decision.
 fn decided(
     ctx: &Context,
     log: &RunLog,
     unit: &str,
+    from: State,
     decision: Option<Decision>,
     note: Option<&str>,
 ) -> Result<Next> {
@@ -864,7 +924,7 @@ fn decided(
     };
     let mut event = json!({
         "unit": unit,
-        "from": State::Stuck.to_string(),
+        "from": from.to_string(),
         "to": to.to_string(),
         "decided": decision.name(),
     });
@@ -939,6 +999,33 @@ fn takeover(
     if state == stuck_in {
         return Ok(None);
     }
+    // The commit there is one `ns` told a person to put the branch back at, which is no word for it. When
+    // that was where the unit starts, the forge may have closed the change request for being empty.
+    if log.put_back(unit, &cr.head)? {
+        let empty = || {
+            let base = match ctx.vcs.base_fetch(&ctx.vcs.root_find(&ctx.from)?)? {
+                Some(tip) => tip,
+                None => ctx.vcs.workspace_base_find(&workspace.path)?,
+            };
+            ctx.vcs.commit_contains(&workspace.path, &base, &cr.head)
+        };
+        let ours = match cr.state {
+            ChangeState::Open => true,
+            ChangeState::Closed => empty()?,
+            ChangeState::Merged => false,
+        };
+        if ours {
+            if cr.state == ChangeState::Open && !shipped_by_ns(ctx, unit, &cr)? {
+                eprintln!(
+                    "ns: the change request {} is not taken over, for ns said to put its branch back at \
+                     {}: the unit goes on where it stopped. To skip `verify` and `review`, merge it \
+                     yourself",
+                    cr.url, cr.head
+                );
+            }
+            return Ok(None);
+        }
+    }
     // `ns`'s own change request is behind the workspace by the commits a conflict build made, which
     // `ship` pushes; it is no take-over.
     if cr.state == ChangeState::Open && shipped_by_ns(ctx, unit, &cr)? {
@@ -954,9 +1041,20 @@ fn takeover(
             if cr.state == ChangeState::Open && log.took_over_at(unit, cr.number, &cr.head)? {
                 return Ok(None);
             }
+            let todo = match cr.state {
+                ChangeState::Open => {
+                    "Put both at the commit you want, by a push to the change request or by moving \
+                     the workspace's branch, and run the unit again. ns then takes the change \
+                     request over and ships that commit without `verify` or `review`"
+                }
+                ChangeState::Merged | ChangeState::Closed => {
+                    "Keep what the workspace holds and the merge does not on another branch, move \
+                     the workspace's branch to the change request's commit, and run the unit again"
+                }
+            };
             bail!(
                 "the workspace of unit {unit} is at {head}, which is not the head of the \
-                 change request {}, at {}; nothing was changed",
+                 change request {}, at {}; nothing was changed. {todo}",
                 cr.url,
                 cr.head
             );

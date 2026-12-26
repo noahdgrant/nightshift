@@ -131,6 +131,24 @@ impl Judged {
 /// one.
 const TAKEN_OVER: &str = "TAKEN_OVER";
 
+/// What `ns` notes of a commit of the unit's branch on the remote.
+#[derive(Debug, Clone, Copy)]
+pub enum Published {
+    /// It is about to push the commit, which a run that is killed may still have done.
+    Pushing,
+    /// It pushed the commit.
+    Pushed,
+}
+
+impl Published {
+    fn name(self) -> &'static str {
+        match self {
+            Published::Pushing => "pushing",
+            Published::Pushed => "pushed",
+        }
+    }
+}
+
 /// Why a unit went back to a state or got stuck.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Reason {
@@ -345,6 +363,46 @@ impl RunLog {
             "unit": unit, "state": State::Ship.to_string(),
             "judged": commit, "base": base, "verdict": TAKEN_OVER,
         }))
+    }
+
+    /// Notes `published` of `commit`, for [`RunLog::published_list`].
+    pub fn published_append(&self, unit: &str, published: Published, commit: &str) -> Result<()> {
+        let mut event = serde_json::json!({ "unit": unit, "state": State::Ship.to_string() });
+        event[published.name()] = commit.into();
+        self.append(&event)
+    }
+
+    /// The commits the unit's branch on the remote may be at when nobody but `ns` has moved it: the
+    /// last one `ns` pushed there or took over, then those it began to push since. Empty when there is none.
+    pub fn published_list(&self, unit: &str) -> Result<Vec<String>> {
+        let mut list = Vec::new();
+        for event in self.events()?.iter().filter(|e| e["unit"] == unit) {
+            let text = |key: &str| event[key].as_str().map(String::from);
+            let taken = (event["verdict"] == TAKEN_OVER).then(|| text("judged"));
+            let known = text(Published::Pushed.name()).or(taken.flatten());
+            if let Some(commit) = known {
+                list = vec![commit];
+            } else if let Some(commit) = text(Published::Pushing.name()) {
+                list.push(commit);
+            }
+        }
+        Ok(list)
+    }
+
+    /// Notes that a person was told to put the branch of `unit` on the remote back at `commit`.
+    pub fn put_back_append(&self, unit: &str, commit: &str) -> Result<()> {
+        if self.put_back(unit, commit)? {
+            return Ok(());
+        }
+        self.append(&serde_json::json!({ "unit": unit, "put_back": commit }))
+    }
+
+    /// Whether a person was told to put the branch of `unit` on the remote back at `commit`.
+    pub fn put_back(&self, unit: &str, commit: &str) -> Result<bool> {
+        Ok(self
+            .events()?
+            .iter()
+            .any(|e| e["unit"] == unit && e["put_back"] == commit))
     }
 
     /// Whether the last take-over of `unit` was of `change_request` at `commit`. One from before the
@@ -670,6 +728,20 @@ mod tests {
     }
 
     #[test]
+    fn a_commit_to_put_the_branch_back_at_is_kept_once_for_each_unit() {
+        let (_tmp, log) = log_with("");
+        for _ in 0..2 {
+            log.put_back_append("5", "ours").unwrap();
+        }
+        assert_eq!(log.events().unwrap().len(), 1);
+        assert!(log.put_back("5", "ours").unwrap());
+        assert!(!log.put_back("5", "theirs").unwrap());
+        assert!(!log.put_back("6", "ours").unwrap());
+        // It says where the branch may be, and not that `ns` pushed it.
+        assert!(log.published_list("5").unwrap().is_empty());
+    }
+
+    #[test]
     fn an_event_is_printed_with_its_unit_a_number() {
         let event = serde_json::json!({"unit": "7", "state": "build"});
         assert_eq!(
@@ -686,6 +758,25 @@ mod tests {
         ] {
             assert_eq!(event_printed(&event), event);
         }
+    }
+
+    #[test]
+    fn the_remote_may_be_at_the_last_commit_ns_knows_of_there_and_those_it_began_to_push() {
+        let (tmp, log) = log_with("");
+        assert!(log.published_list("5").unwrap().is_empty());
+        let after = |list: &[&str]| assert_eq!(log.published_list("5").unwrap(), list);
+        log.published_append("5", Published::Pushing, "a").unwrap();
+        after(&["a"]);
+        log.published_append("5", Published::Pushed, "a").unwrap();
+        log.published_append("6", Published::Pushed, "other")
+            .unwrap();
+        after(&["a"]);
+        log.published_append("5", Published::Pushing, "b").unwrap();
+        log.published_append("5", Published::Pushing, "c").unwrap();
+        after(&["a", "b", "c"]);
+        log.taken_over_append("5", "e", "base").unwrap();
+        after(&["e"]);
+        drop(tmp);
     }
 
     #[test]
