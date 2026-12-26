@@ -195,12 +195,12 @@ fn outcomes(rounds: &[String], accepted: Accepted) -> Vec<Raised> {
 /// Whether `text`, which `session` has in `round`, is a finding of an earlier round that its verifiers
 /// rejected. A section an older `ns` kept without names got new ones when it was kept again.
 fn is_kept_again(all: &[Raised], session: &str, round: usize, text: &str) -> bool {
-    let text = findings::own_lines_removed(text);
+    let text = findings::unnamed(text);
     !findings::confirmed(&text)
         && all.iter().any(|raised| {
             raised.round < round
                 && raised.session == session
-                && findings::own_lines_removed(&raised.text) == text
+                && findings::unnamed(&raised.text) == text
         })
 }
 

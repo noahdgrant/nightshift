@@ -1117,6 +1117,8 @@ fn session_reply(harness: &dyn Harness, name: &str, task: &Task) -> Result<Optio
 struct Said {
     text: String,
     verdict: Verdict,
+    /// The id to resume its session by. `None` when the harness gave none.
+    session: Option<String>,
 }
 
 /// Like [`session_reply`], and reads the session's verdict: one that gives none went wrong too.
@@ -1138,6 +1140,7 @@ fn session_verdict(
     Ok(verdict.map(|verdict| Said {
         text: reply.text,
         verdict,
+        session: reply.session,
     }))
 }
 
@@ -1200,6 +1203,7 @@ fn review_run(
     limits: &Sessions,
 ) -> Result<CaseRun> {
     let mut said = Vec::new();
+    let mut prompts = Vec::new();
     for focus in review.focuses {
         let prompt = review::prompt(
             review.skill,
@@ -1214,10 +1218,11 @@ fn review_run(
             harness,
             &case.name,
             review.dir,
-            prompt,
+            prompt.clone(),
             Access::Read,
             limits,
         )?);
+        prompts.push(prompt);
     }
     let mut verdicts: Vec<_> = said
         .iter()
@@ -1251,22 +1256,38 @@ fn review_run(
             standards: review.standards,
             leaves_open: false,
         };
-        raised.push((checked, said.text.clone()));
+        raised.push((checked, findings::own_lines_removed(&said.text)));
     }
-    let texts = if review.verifiers == 0 {
-        raised.into_iter().map(|(_, text)| text).collect()
-    } else {
-        let checked = review::findings_verify(review.verifiers, &raised, |prompts| {
-            prompts
-                .into_iter()
-                .map(|prompt| harness.task_run(&task(review.dir, prompt, Access::Read, limits)))
-                .collect()
-        });
-        match checked {
-            Ok(texts) => texts,
-            Err(e) if halt_of(&e).is_some() => return Err(e),
-            Err(e) => return Ok(run_failed(&case.name, &format!("a verifier: {e:#}"))),
+    let look = |prompts: Vec<String>| -> Result<Vec<Reply>> {
+        prompts
+            .into_iter()
+            .map(|prompt| harness.task_run(&task(review.dir, prompt, Access::Read, limits)))
+            .collect()
+    };
+    let judged = || -> Result<Vec<String>> {
+        if review.verifiers == 0 {
+            return Ok(raised.iter().map(|(_, text)| text.clone()).collect());
         }
+        let mut texts = review::findings_verify(review.verifiers, &raised, look)?;
+        for ((&i, (checked, _)), text) in failed.iter().zip(&raised).zip(&mut texts) {
+            let Some(ask) = review::raising_ask(text, &prompts[i], &[]) else {
+                continue;
+            };
+            let mut again = task(review.dir, ask, Access::Read, limits);
+            again.resume = said[i].as_ref().and_then(|said| said.session.clone());
+            let answer = match again.resume {
+                Some(_) => harness.task_run(&again)?.text,
+                None => String::new(),
+            };
+            let verified = std::mem::take(text);
+            (*text, _) = review::raising_read(review.verifiers, *checked, verified, &answer, look)?;
+        }
+        Ok(texts)
+    };
+    let texts = match judged() {
+        Ok(texts) => texts,
+        Err(e) if halt_of(&e).is_some() => return Err(e),
+        Err(e) => return Ok(run_failed(&case.name, &format!("a verifier: {e:#}"))),
     };
     for (&i, text) in failed.iter().zip(&texts) {
         verdicts[i] = verdict::parse(text);

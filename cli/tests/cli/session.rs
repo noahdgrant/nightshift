@@ -1179,6 +1179,23 @@ fn a_supervised_review_offers_its_three_sessions_at_once_and_passes_whatever_ord
     transcripts_kept_check(&repo, &path, &seen, 6, 0);
 }
 
+/// Runs the offer numbered `n`, which asks a session that failed whether what the fake `claude` says
+/// before its finding raises one, and checks that a new agent has all it needs to answer.
+fn unread_ask(repo: &Repo, path: &str, run: &mut Watched, n: usize) {
+    let ids = batch_of(repo, path, run, n..=n);
+    offer_run(repo, path, &ids[0], Some("sub-model"));
+    let asked = repo.path.parent().unwrap().join("bin/raising.prompt");
+    let asked = std::fs::read_to_string(asked).unwrap();
+    for needed in [
+        "# Write the findings that miss the form",
+        "\n\n> reviewed the diff\n\n",
+        "# What the session ended on\n\nreviewed the diff\n\n- thing.txt:1 the thing is wrong\n",
+        "+thing",
+    ] {
+        assert!(asked.contains(needed), "{needed}: {asked}");
+    }
+}
+
 /// The review of a finding whose first two verifiers disagree, with the three review sessions and
 /// then those two verifiers ended in the order given (indexes into each batch), and every move the
 /// run made.
@@ -1205,6 +1222,8 @@ fn review_with_verifiers(reviews: [usize; 3], verifiers: [usize; 2]) -> Vec<Valu
     // The third is offered only now that the first two disagree.
     let ids = batch_of(&repo, &path, &mut run, 6..=6);
     offer_run(&repo, &path, &ids[0], Some("sub-model"));
+    // Its only finding is rejected, so the text before it decides.
+    unread_ask(&repo, &path, &mut run, 7);
     let (seen, ok) = run.rest(&repo, &path);
     assert!(ok, "{seen:?}");
     seen.into_iter()
