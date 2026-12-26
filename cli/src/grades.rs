@@ -6,6 +6,7 @@ use chrono::{DateTime, Datelike, Duration, NaiveDate};
 use serde_json::{json, Value};
 
 use crate::escapes::{self, Defect};
+use crate::finding_outcomes;
 use crate::harness::{Harness, Tokens, Usage};
 use crate::review_rounds;
 use crate::rubric::Grade;
@@ -269,6 +270,7 @@ pub struct Report {
     pub reviews: Vec<review_rounds::Row>,
     /// The units and the fixes that the escaped defects of `reviews` do not count.
     pub left_out: review_rounds::LeftOut,
+    pub findings: Vec<finding_outcomes::Row>,
     /// The level, in percent, above which a week's retrospective share is marked.
     pub retro_level: f64,
     pub versions: Vec<Cell>,
@@ -356,6 +358,7 @@ pub fn report(entries: &[Entry], now: i64, weeks: u32) -> Report {
         unmerged: Vec::new(),
         reviews: Vec::new(),
         left_out: review_rounds::LeftOut::default(),
+        findings: Vec::new(),
         retro_level: 0.0,
         versions: cells(&version_keys, count(&|k| Some(k.entry.version.clone()))),
         models: cells(
@@ -653,6 +656,12 @@ impl Report {
         self
     }
 
+    /// Adds the `Review findings` table.
+    pub fn with_findings(mut self, rows: Vec<finding_outcomes::Row>) -> Report {
+        self.findings = rows;
+        self
+    }
+
     /// Whether no grade was made in the weeks. The run log may still fill the other tables.
     pub fn has_no_grades(&self) -> bool {
         self.weeks.is_empty()
@@ -698,6 +707,10 @@ impl Report {
             out.push_str(&review_rounds::table(&self.reviews));
         }
         out.push_str(&self.left_out.note());
+        if !self.findings.is_empty() {
+            out.push_str("\nReview findings\n");
+            out.push_str(&finding_outcomes::table(&self.findings));
+        }
         if !self.waits.is_empty() {
             out.push_str("\nHuman wait\n");
             out.push_str(&grid(
@@ -848,6 +861,7 @@ impl Report {
             )
             .chain(self.reviews.iter().map(|r| r.to_json().to_string()))
             .chain((!self.left_out.is_empty()).then(|| self.left_out.to_json().to_string()))
+            .chain(self.findings.iter().map(|r| r.to_json().to_string()))
             .chain(waits)
             .chain(cycles)
             .chain(unmerged)

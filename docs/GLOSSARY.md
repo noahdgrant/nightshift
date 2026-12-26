@@ -105,6 +105,10 @@ _Avoid_: Axis, aspect, dimension
 What `ns` calls one finding of a review, such as `F1-mgt`, over all rounds of the unit. A later review gives the finding's status by it.
 _Avoid_: Finding number, finding ID
 
+**Finding outcome**:
+What came of a review's finding: `fixed`, `wrong`, `accepted` by a person who had the change ship with it, or `unknown`. It comes only from what `ns` has anyway: the votes, the last status a review gave it by its name and a person's decision.
+_Avoid_: Resolution, disposition
+
 **Verifier**:
 A session that checks one finding of a review that it did not raise, and answers confirmed or not confirmed. A finding fails the review only when a majority of its verifiers confirm it.
 _Avoid_: Judge, voter

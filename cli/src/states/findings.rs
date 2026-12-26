@@ -213,6 +213,23 @@ pub fn leaves_unnamed(section: &str) -> bool {
     open_unasked(&rest, &asked) || open_in_bold(&rest, &asked)
 }
 
+/// The status of each earlier finding, by its name, that [`status_line`] left in `section`, one
+/// session's.
+pub fn statuses(section: &str) -> Vec<(&str, Status)> {
+    section
+        .lines()
+        .filter_map(|line| {
+            let (name, said) = after_label(line, STATUS)?.trim().split_once(' ')?;
+            Some((name, status_of(said)?))
+        })
+        .collect()
+}
+
+/// The round that raised the finding `name`, from 1.
+pub fn raised_in(name: &str) -> Option<usize> {
+    name.strip_prefix('F')?.split_once('-')?.0.parse().ok()
+}
+
 /// Whether `ns` gave names in `text`. A review kept by an `ns` that gave none has neither line.
 pub fn has_names(text: &str) -> bool {
     text.lines()
@@ -269,6 +286,47 @@ pub fn verification_line(confirmed: bool, yes: usize, votes: &[String]) -> Strin
         votes.len(),
         votes.join(" | ")
     )
+}
+
+/// How the verifiers of a finding voted.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Votes {
+    pub confirmed: usize,
+    /// How many of them ran.
+    pub of: usize,
+}
+
+/// The votes in the [`verification_line`] of `finding`. `None` when no verifier checked it.
+pub fn votes(finding: &str) -> Option<Votes> {
+    let said = finding
+        .lines()
+        .find_map(|line| after_label(line, VERIFICATION))?;
+    let (confirmed, rest) = said.split_once('(')?.1.split_once(" of ")?;
+    Some(Votes {
+        confirmed: confirmed.parse().ok()?,
+        of: rest.split(' ').next()?.parse().ok()?,
+    })
+}
+
+/// `finding` without what its verifiers said.
+pub fn unverified(finding: &str) -> String {
+    let own: Vec<&str> = finding
+        .lines()
+        .filter(|line| !labelled(line, VERIFICATION))
+        .collect();
+    own.join("\n")
+}
+
+/// The level the `Fix level:` line of `finding` names, when it is one the review prompt lists.
+pub fn fix_level(finding: &str) -> Option<&'static str> {
+    let said = finding
+        .lines()
+        .find_map(|line| after_label(line, "Fix level:"))?
+        .trim_start_matches(|c: char| c.is_whitespace() || "*`".contains(c))
+        .to_lowercase();
+    ["code", "check", "prose", "none"]
+        .into_iter()
+        .find(|level| said.starts_with(level))
 }
 
 /// The label of the line that says where a finding's fix belongs: `repository` or `summary`.
@@ -594,6 +652,42 @@ VERDICT: FAIL
             sessions[0].findings[1],
             "- `b.rs:9`\n- also wrong\n- Fix level: none"
         );
+    }
+
+    #[test]
+    fn a_status_is_read_back_by_name_only_from_the_line_ns_wrote() {
+        let kept = format!(
+            "{}\n{}\n\nF1-mgt: Fixed\n**Finding 2: Fixed.**\n> - Finding status: F1-tdd Fixed\n",
+            status_line("F1-shs", Status::Withdrawn),
+            status_line("F1-mgt", Status::StillOpen),
+        );
+        assert_eq!(
+            statuses(&kept),
+            [("F1-shs", Status::Withdrawn), ("F1-mgt", Status::StillOpen)]
+        );
+        assert_eq!(statuses("- Finding status: F1-shs Gone"), []);
+    }
+
+    #[test]
+    fn a_name_says_which_round_raised_the_finding() {
+        assert_eq!(raised_in("F12-shs"), Some(12));
+        assert_eq!(raised_in("shs"), None);
+    }
+
+    #[test]
+    fn the_votes_and_the_fix_level_are_read_back_from_a_finding() {
+        let finding = |line: &str| format!("- `a.rs:3` wrong\n- **Fix level:** `check`\n{line}");
+        let line = verification_line(true, 2, &["a".into(), "b (1 of 9)".into(), "c".into()]);
+        let checked = finding(&line);
+        let voted = Votes {
+            confirmed: 2,
+            of: 3,
+        };
+        assert_eq!(votes(&checked), Some(voted));
+        assert_eq!(unverified(&checked), finding("").trim_end());
+        assert_eq!(votes(&finding("")), None);
+        assert_eq!(fix_level(&checked), Some("check"));
+        assert_eq!(fix_level("- Fix level: high"), None);
     }
 
     #[test]

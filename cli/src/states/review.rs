@@ -153,12 +153,12 @@ impl Raised<'_> {
 
 /// A finding the last review left open.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Open {
+pub struct Open {
     /// The session whose section holds it.
-    session: String,
-    name: String,
+    pub session: String,
+    pub name: String,
     /// The finding as the review keeps it, its name included.
-    text: String,
+    pub text: String,
     part: Part,
 }
 
@@ -171,16 +171,16 @@ enum Part {
 }
 
 /// The last review, which did not pass.
-struct Previous {
+pub struct Previous {
     /// Its text, with a name under each finding.
-    text: String,
-    open: Vec<Open>,
+    pub text: String,
+    pub open: Vec<Open>,
 }
 
 impl Previous {
     /// Reads the review `text`, which `names` are for. A review by an `ns` that gave no names gets
     /// the same ones each time it is read.
-    fn read(text: &str, mut names: Names) -> Previous {
+    pub fn read(text: &str, mut names: Names) -> Previous {
         let named = findings::named(text, &mut names);
         let mut open = Vec::new();
         // Before there were names, a status could be in any words, and a session could pass with one
@@ -288,7 +288,7 @@ impl Previous {
 }
 
 /// The areas of the session named `name`, none when this `ns` has no such session.
-fn areas_of(name: &str) -> &'static [Area] {
+pub fn areas_of(name: &str) -> &'static [Area] {
     ALL.iter()
         .chain(&GROUPS)
         .chain(&EACH)
@@ -787,11 +787,8 @@ fn departed(text: &str) -> Option<bool> {
     let none = said.strip_prefix("none").is_some_and(|after| {
         !after.starts_with(char::is_alphanumeric) && !after.trim_start().starts_with("of ")
     });
-    // Alone or before punctuation, for "Nothing in slice 2 was built" is a departure.
-    let nothing = ["there is none", "there are none", "nothing"]
-        .iter()
-        .filter_map(|word| said.strip_prefix(word))
-        .any(|after| !after.starts_with(|c: char| c.is_alphanumeric() || c.is_whitespace()));
+    // Alone, for "There is none, but slice 3 was dropped" lists a departure.
+    let nothing = ["there is none", "there are none", "nothing"].contains(&said.as_str());
     Some(!none && !nothing && !said.starts_with("no departure"))
 }
 
@@ -1395,6 +1392,26 @@ fn section_named<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     Some(section.trim())
 }
 
+/// What one session said in a kept review.
+#[derive(Debug)]
+pub struct SessionText {
+    pub session: String,
+    pub text: String,
+}
+
+/// What each session said in the kept review `text`, in its order.
+pub fn sections(text: &str) -> Vec<SessionText> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix(SECTION))
+        .filter_map(|session| {
+            Some(SessionText {
+                session: session.to_string(),
+                text: section_named(text, session)?.to_string(),
+            })
+        })
+        .collect()
+}
+
 /// The one verdict a set of sessions comes to, when each gave `verdicts`: `None` when a session
 /// gave none, ERROR when one said so, FAIL when any gave anything else but PASS, PASS otherwise.
 pub fn verdicts_merge(verdicts: &[Option<Verdict>]) -> Option<Verdict> {
@@ -1509,6 +1526,14 @@ mod tests {
             ("**Departures from the plan**\n\n- Nothing.\n", Some(false)),
             (
                 "**Departures from the plan**\n\n- Nothing in slice 2 was built.\n",
+                Some(true),
+            ),
+            (
+                "**Departures from the plan**\n\nThere is none, but slice 3 was dropped.\n",
+                Some(true),
+            ),
+            (
+                "**Departures from the plan**\n\n- Nothing: slice 2 is missing.\n",
                 Some(true),
             ),
             ("**Departures from the plan**\n\n", None),

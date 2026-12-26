@@ -3,6 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use clap::Args as ClapArgs;
 
+use crate::finding_outcomes::{self, FINDINGS_FILE};
 use crate::runlog::RunLog;
 use crate::stages::{self, Checks, Intents};
 use crate::states::retrospective::GRADES_FILE;
@@ -14,14 +15,15 @@ pub struct Args {
     /// How many ISO weeks back to show, the current one included.
     #[arg(long, default_value_t = 8)]
     weeks: u32,
-    /// Print one JSON line for each rubric and period, model, stage, review-round, wait, cycle and unmerged-token line instead of the tables.
+    /// Print one JSON line for each rubric and period, model, stage, review-round, finding-outcome, wait, cycle and unmerged-token line instead of the tables.
     #[arg(long)]
     json: bool,
 }
 
 /// Prints each rubric's pass rate and number of grades per ISO week, per `ns` version and per
 /// model of the unit's last `build` session, from `grades.jsonl`, then the tables per ISO week that
-/// the run log fills, one of them with the escaped defects of `grades.jsonl`. What became of the
+/// the run log fills, one of them with the escaped defects of `grades.jsonl`, and the one of what came
+/// of the review findings in [`FINDINGS_FILE`]. What became of the
 /// units filed in those weeks is asked of the forge, in one call. Changes nothing and starts no session.
 pub fn run(args: Args) -> Result<()> {
     let vcs = vcs::get();
@@ -31,6 +33,7 @@ pub fn run(args: Args) -> Result<()> {
     let entries = grades::parse(&events);
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
     let runs = RunLog::open(&*vcs, &root)?.events()?;
+    let findings = RunLog::sibling_open(&*vcs, &root, FINDINGS_FILE)?.events()?;
     let harness = harness::get();
     let transcripts = Transcripts::open(&*vcs, &root)?;
     // The tokens of a unit's kept sessions; `None` when none is kept or none says its tokens.
@@ -61,6 +64,7 @@ pub fn run(args: Args) -> Result<()> {
     let report = grades::report(&entries, now, args.weeks)
         .with_stages(stages::rows(&runs, &intents, checks, now, args.weeks))
         .with_reviews(&runs, &escapes::parse(&events), now, args.weeks)
+        .with_findings(finding_outcomes::rows(&findings, now, args.weeks))
         .with_waits(&runs, now, args.weeks)
         .with_cycles(&runs, &entries, &kept, now, args.weeks, level);
     if args.json {
