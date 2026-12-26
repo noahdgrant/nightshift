@@ -23,6 +23,8 @@ pub struct Written {
     pub file: PathBuf,
     /// When, in nanoseconds since the epoch. Of one that is gone, when its directory last changed.
     pub at: i64,
+    /// Whether it is as the workspace's commit has it, so that only a commit made here changed it.
+    pub committed: bool,
 }
 
 /// The error of a directory that no checkout is around, which is not one the version control refuses
@@ -72,12 +74,14 @@ pub trait Vcs {
     fn workspace_init(&self, path: &Path) -> Result<()>;
 
     /// A fingerprint of everything in the workspace at `path` that a commit would hold: tracked
-    /// files, untracked files that are not ignored, and their contents. Two snapshots are equal
+    /// files, untracked files that are not ignored, and their contents, also those of a repository
+    /// made inside it, which a commit would not hold. Two snapshots are equal
     /// exactly when nothing changed between them.
     fn workspace_snapshot(&self, path: &Path) -> Result<String>;
 
     /// The paths in the workspace at `path` of the files that differ from its commit, gone and
-    /// untracked ones too. A checkout inside it that is not part of it is none.
+    /// untracked ones too, also those of a repository made inside it. A linked worktree inside it is
+    /// none.
     fn workspace_uncommitted_list(&self, path: &Path) -> Result<Vec<PathBuf>>;
 
     /// The files of the workspace at `path` that were written since `since`, in nanoseconds since
@@ -93,7 +97,8 @@ pub trait Vcs {
 
     /// Puts the workspace at `path` back as [`Vcs::workspace_save`] saved it in `saved`, when it
     /// changed since, and returns whether it had. Files added since that are not ignored are
-    /// removed, and ignored files are left as they are.
+    /// removed, and ignored files are left as they are. So is what changed in a repository
+    /// made inside it.
     fn workspace_restore(&self, path: &Path, saved: &str) -> Result<bool>;
 
     /// A directory shared by all of the repository's workspaces where `ns` keeps what it

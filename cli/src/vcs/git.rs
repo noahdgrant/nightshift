@@ -1,7 +1,8 @@
 use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{Read, Seek, Write};
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -432,8 +433,9 @@ impl Vcs for Git {
     }
 
     fn workspace_snapshot(&self, path: &Path) -> Result<String> {
-        let git = |args: &[&str], index: Option<&Path>| {
+        let git = |args: &[&str], more: &[OsString], index: Option<&Path>| {
             let mut cmd = command_at(path, args)?;
+            cmd.args(more);
             if let Some(index) = index {
                 cmd.env("GIT_INDEX_FILE", index);
             }
@@ -442,49 +444,48 @@ impl Vcs for Git {
         };
         // A scratch index, so the workspace's own index is left alone. Each process has its own, for
         // a hook can look while the checks start.
-        let git_dir = git(&["rev-parse", "--absolute-git-dir"], None)?;
+        let git_dir = git(&["rev-parse", "--absolute-git-dir"], &[], None)?;
         let index = Path::new(&git_dir).join(format!("ns-snapshot-index-{}", std::process::id()));
         let _ = std::fs::remove_file(&index);
+        // Git adds such a repository by its commit alone, and fails when it has none.
+        let nested = nested_find(path, &changes_find(path)?);
         let tree = (|| {
-            git(&["read-tree", "HEAD"], Some(&index))?;
-            git(&["add", "--all"], Some(&index))?;
-            git(&["write-tree"], Some(&index))
+            if succeeds(path, &["rev-parse", "--verify", "--quiet", "HEAD"]) {
+                git(&["read-tree", "HEAD"], &[], Some(&index))?;
+            }
+            let left_out = |dir: &PathBuf| spelled(":(top,exclude,literal)", dir);
+            let left_out: Vec<OsString> = nested.iter().map(left_out).collect();
+            git(&["add", "--all", "--", ":/"], &left_out, Some(&index))?;
+            for dir in &nested {
+                let holds = self.workspace_snapshot(&path.join(dir))?;
+                let entry = [spelled(&format!("160000,{holds},"), dir)];
+                // The commit can still have files where the repository is now.
+                let add = ["update-index", "--add", "--replace", "--cacheinfo"];
+                git(&add, &entry, Some(&index))?;
+            }
+            git(&["write-tree"], &[], Some(&index))
         })();
         let _ = std::fs::remove_file(&index);
         tree
     }
 
     fn workspace_uncommitted_list(&self, path: &Path) -> Result<Vec<PathBuf>> {
-        // It writes no index, for the session may be using it.
-        let entries = listed(
-            path,
-            &[
-                "--no-optional-locks",
-                "status",
-                "--porcelain=v2",
-                "-z",
-                "--no-renames",
-                "--no-show-stash",
-                "--untracked-files=all",
-            ],
-        )?;
-        // An untracked directory is another checkout, whose files are its own.
-        let files = entries.into_iter().filter(|entry| !entry.ends_with(b"/"));
-        let paths = files.map(|entry| {
-            // The fields before the path, by the kind of the entry.
-            let fields = match entry[0] {
-                b'1' => 8,
-                b'u' => 10,
-                _ => 1,
-            };
-            let name = entry.splitn(fields + 1, |b| *b == b' ').nth(fields);
-            name.map(path_of).context("git printed a bad status")
-        });
-        paths.collect()
+        let changes = changes_find(path)?;
+        let nested = nested_find(path, &changes);
+        let mut files: Vec<PathBuf> = changes.into_iter().filter(|c| !is_checkout(c)).collect();
+        for dir in nested {
+            let inside = self.workspace_uncommitted_list(&path.join(&dir))?;
+            files.extend(inside.iter().map(|file| dir.join(file)));
+        }
+        Ok(files)
     }
 
     fn workspace_writes_list(&self, path: &Path, since: i64) -> Result<Vec<Written>> {
-        let mut files = BTreeSet::from_iter(self.workspace_uncommitted_list(path)?);
+        let changes = changes_find(path)?;
+        let nested = nested_find(path, &changes);
+        let uncommitted: BTreeSet<PathBuf> =
+            changes.into_iter().filter(|c| !is_checkout(c)).collect();
+        let mut files = uncommitted.clone();
         for (old, new) in commits_made(path, since / 1_000_000_000)? {
             let mut args = vec!["diff-tree", "-r", "-z", "--no-commit-id", "--name-only"];
             match &old {
@@ -507,8 +508,22 @@ impl Vcs for Git {
                 }
             };
             if gone || at >= since {
-                written.push(Written { file, at });
+                let committed = !uncommitted.contains(&file);
+                written.push(Written {
+                    file,
+                    at,
+                    committed,
+                });
             }
+        }
+        for dir in nested {
+            let inside = self.workspace_writes_list(&path.join(&dir), since)?;
+            written.extend(inside.into_iter().map(|w| Written {
+                file: dir.join(w.file),
+                at: w.at,
+                // Not by this workspace, whose commit has none of it.
+                committed: false,
+            }));
         }
         Ok(written)
     }
@@ -1446,7 +1461,60 @@ fn run_with_env(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<Strin
 }
 
 fn path_of(name: &[u8]) -> PathBuf {
-    std::ffi::OsString::from_vec(name.to_vec()).into()
+    OsString::from_vec(name.to_vec()).into()
+}
+
+/// The paths in the workspace at `path` that differ from its commit, gone and untracked ones too. An
+/// untracked checkout is one path, for which [`is_checkout`] holds.
+fn changes_find(path: &Path) -> Result<Vec<PathBuf>> {
+    // It writes no index, for the session may be using it.
+    let entries = listed(
+        path,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--no-renames",
+            "--no-show-stash",
+            "--untracked-files=all",
+        ],
+    )?;
+    let paths = entries.iter().map(|entry| {
+        // The fields before the path, by the kind of the entry.
+        let fields = match entry[0] {
+            b'1' => 8,
+            b'u' => 10,
+            _ => 1,
+        };
+        let name = entry.splitn(fields + 1, |b| *b == b' ').nth(fields);
+        name.map(path_of).context("git printed a bad status")
+    });
+    paths.collect()
+}
+
+/// Whether `change`, one of [`changes_find`], is an untracked checkout: git ends no other with a
+/// slash.
+fn is_checkout(change: &Path) -> bool {
+    change.as_os_str().as_bytes().ends_with(b"/")
+}
+
+/// The repositories made inside the workspace at `path`, of its `changes`. A linked worktree is none:
+/// its `.git` is a file, and its work is held where it is done.
+fn nested_find(path: &Path, changes: &[PathBuf]) -> Vec<PathBuf> {
+    let checkouts = changes.iter().filter(|change| is_checkout(change));
+    checkouts
+        .filter(|dir| path.join(dir).join(".git").is_dir())
+        // Without the slash, which the index has none of.
+        .map(|dir| dir.components().collect())
+        .collect()
+}
+
+/// `path` as an argument of git, after `before`.
+fn spelled(before: &str, path: &Path) -> OsString {
+    let mut argument = OsString::from(before);
+    argument.push(path);
+    argument
 }
 
 /// The entries `git args`, which ends each with a zero byte, prints for the checkout `path` is in.

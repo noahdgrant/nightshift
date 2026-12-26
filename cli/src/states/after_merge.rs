@@ -245,6 +245,9 @@ fn check(
             },
         );
         match ctx.vcs.workspace_restore(&dir, &saved) {
+            Ok(true) if !ctx.vcs.workspace_save(&dir).is_ok_and(|now| now == saved) => eprintln!(
+                "ns: put the workspace of unit {id} back, but not what the after-merge check changed in a repository inside it"
+            ),
             Ok(true) => eprintln!(
                 "ns: put the workspace of unit {id} back: the after-merge check changed it"
             ),
