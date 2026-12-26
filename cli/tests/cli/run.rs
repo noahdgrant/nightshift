@@ -10314,6 +10314,27 @@ fn a_workspace_that_cannot_be_put_back_is_said() {
 }
 
 #[test]
+fn a_change_in_a_repository_inside_the_workspace_is_not_said_to_be_put_back() {
+    let repo = Repo::new();
+    let path = tools(&repo, &outstanding("OUTSTANDING: R2 CONFIRMED listed"));
+    run(&repo, &path).success();
+    std::fs::write(repo.path.parent().unwrap().join("bin/merged"), "").unwrap();
+    git(&repo.workspace("5"), &["init", "-q", "web"]);
+    std::fs::write(repo.workspace("5").join("web/w"), "w").unwrap();
+    script(
+        &repo.path.parent().unwrap().join("bin"),
+        "on-after-merge",
+        "echo changed > web/w",
+    );
+    let out = retro(&repo, &path).success();
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr);
+    assert!(
+        stderr.contains("back, but not what the after-merge check changed in a repository inside"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn a_timed_out_after_merge_check_is_left_to_a_person() {
     let repo = Repo::new();
     let path = tools(&repo, &outstanding(""));

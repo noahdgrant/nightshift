@@ -367,8 +367,7 @@ fn unchecked_find(vcs: &dyn Vcs, kept: &Kept, top: &Path) -> Result<Option<Unche
             && kept.committed.is_some()
             && kept.committed == vcs.commit_snapshot(top, "HEAD").ok()
         {
-            let uncommitted = vcs.workspace_uncommitted_list(top)?;
-            written.retain(|w| uncommitted.contains(&w.file));
+            written.retain(|w| !w.committed);
         }
     }
     let Some(written_at) = written.iter().map(|w| w.at).max() else {

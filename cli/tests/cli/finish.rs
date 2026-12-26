@@ -327,6 +327,69 @@ fn a_worktree_inside_the_checkout_does_not_hold_the_session_of_the_checkout() {
 }
 
 #[test]
+fn work_in_a_repository_made_inside_the_checkout_holds_the_session_until_the_checks_pass() {
+    let repo = repo();
+    let web = repo.path.join("web");
+    prompt(&repo, &repo.path);
+    git(&repo.path, &["init", "-q", "web"]);
+    assert_eq!(finish(&repo.path), Value::Null, "it holds nothing yet");
+
+    prompt(&repo, &repo.path);
+    write(&web, "new");
+    held(finish(&repo.path));
+    check(&repo.path).success();
+    assert_eq!(finish(&repo.path), Value::Null);
+
+    prompt(&repo, &repo.path);
+    assert_eq!(finish(&repo.path), Value::Null, "it was there before");
+
+    // The checks have not passed on this, though they passed before.
+    prompt(&repo, &repo.path);
+    write_text(&web, "new", "other");
+    held(finish(&repo.path));
+    check(&repo.path).success();
+    commit(&web, "the first");
+    assert_eq!(finish(&repo.path), Value::Null, "it is as it passed");
+
+    prompt(&repo, &repo.path);
+    write(&web, "newer");
+    commit(&web, "the second");
+    held(finish(&repo.path));
+}
+
+#[test]
+fn the_checks_run_where_a_repository_takes_the_place_of_a_directory_that_was_committed() {
+    for (remove, make) in [
+        (&["rm", "-rq", "web"][..], &["clone", "-q", ".", "web"][..]),
+        (&["rm", "-rq", "--cached", "web"], &["init", "-q", "web"]),
+    ] {
+        let repo = repo();
+        write(&repo.path, "new");
+        std::fs::create_dir(repo.path.join("web")).unwrap();
+        write(&repo.path, "web/w");
+        commit(&repo.path, "web");
+        prompt(&repo, &repo.path);
+        git(&repo.path, remove);
+        git(&repo.path, make);
+        check(&repo.path).success();
+        assert_eq!(finish(&repo.path), Value::Null, "{make:?}");
+        prompt(&repo, &repo.path);
+        write_text(&repo.path, "web/w", "other");
+        held(finish(&repo.path));
+        check(&repo.path).success();
+        assert_eq!(finish(&repo.path), Value::Null, "{make:?}");
+    }
+}
+
+#[test]
+fn a_repository_that_was_cloned_into_the_checkout_holds_nobody() {
+    let (repo, _) = with_remote();
+    prompt(&repo, &repo.path);
+    git(&repo.path, &["clone", "-q", ".", "vendor"]);
+    assert_eq!(finish(&repo.path), Value::Null);
+}
+
+#[test]
 fn a_status_that_shows_the_stash_holds_nobody() {
     let repo = repo();
     git(&repo.path, &["config", "status.showStash", "true"]);
