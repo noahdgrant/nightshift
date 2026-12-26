@@ -2,10 +2,12 @@
 //! down with it.
 
 use std::io::{BufRead, BufReader, Write};
+use std::iter::Peekable;
 use std::ops::ControlFlow;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::str::Chars;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -201,16 +203,19 @@ impl Os for Linux {
 ///
 /// The text of a here-document is input, not commands, but a shell or a file written from it may run
 /// it. So it is left out only when [`texts_unused`] says that nothing does. Otherwise the commands
-/// of the script read with it follow those read without it: a quote in the text can hide the
-/// commands after it from the first, and nothing from the second.
+/// of the script read with the texts in it follow, as `<<` can also be a shift in arithmetic, and
+/// then those of each text on its own, for a quote in one can hide the next.
 fn commands_split(script: &str) -> Vec<Vec<String>> {
     let mut texts = Vec::new();
-    let mut commands = commands_split_with(script, &mut |document, text| {
-        texts.push((document.quoted, text.to_string()));
-        Text::LeftOut
-    });
+    let mut commands = commands_split_with(script, Texts::Apart(&mut texts));
     if !texts.is_empty() && !texts_unused(script, &texts, &commands) {
-        commands.extend(commands_split_with(script, &mut |_, _| Text::Read));
+        commands.extend(commands_split_with(script, Texts::InPlace));
+        // A text can hold here-documents too.
+        let mut next = 0;
+        while let Some((_, text)) = texts.get(next).cloned() {
+            commands.extend(commands_split_with(&text, Texts::Apart(&mut texts)));
+            next += 1;
+        }
     }
     commands
 }
@@ -255,18 +260,24 @@ fn texts_unused(script: &str, texts: &[(bool, String)], commands: &[Vec<String>]
         && !texts.iter().any(|(quoted, text)| !quoted && substitutes(text))
 }
 
-/// What is done with the text of a here-document.
-#[derive(PartialEq, Eq)]
-enum Text {
-    LeftOut,
-    Read,
+/// How the text of a here-document is read.
+enum Texts<'a> {
+    /// As any other line of the script.
+    InPlace,
+    /// Not with the script: it is added here, with whether its end was quoted. One in a substitution
+    /// between double quotes is a part of its word instead, as the rest of the substitution is.
+    Apart(&'a mut Vec<(bool, String)>),
 }
 
-/// [`commands_split`], with the text of each here-document left out or read as `text_do` says.
-fn commands_split_with(
-    script: &str,
-    text_do: &mut dyn FnMut(&Document, &str) -> Text,
-) -> Vec<Vec<String>> {
+/// Whether a here-document can open after `inside`: what was read of a `$(…)` between double quotes
+/// since it opened or since the last text in it. Not where that has ended, and not after what this
+/// does not read, such as an open single quote: a text seen where there is none would hide commands.
+fn substitution_open(inside: &str) -> bool {
+    inside.matches('\'').count().is_multiple_of(2) && !inside.contains([')', '(', '#', '\\'])
+}
+
+/// [`commands_split`], with the text of each here-document read as `texts` says.
+fn commands_split_with(script: &str, mut texts: Texts) -> Vec<Vec<String>> {
     let mut commands = Vec::new();
     let mut words: Vec<String> = Vec::new();
     let mut word: Option<String> = None;
@@ -274,6 +285,10 @@ fn commands_split_with(
     let mut target = false;
     // The here-documents whose text starts on the next line.
     let mut documents: Vec<Document> = Vec::new();
+    // The same of a `$(…)` between the double quotes of the word, and where in the word it is read
+    // from.
+    let mut inner: Vec<Document> = Vec::new();
+    let mut substitution: Option<usize> = None;
     let mut chars = script.chars().peekable();
     let end_word = |word: &mut Option<String>, words: &mut Vec<String>, target: &mut bool| {
         if let Some(w) = word.take() {
@@ -297,6 +312,10 @@ fn commands_split_with(
             }
         };
     while let Some(c) = chars.next() {
+        if word.is_none() {
+            substitution = None;
+            inner.clear();
+        }
         match c {
             ' ' | '\t' => end_word(&mut word, &mut words, &mut target),
             '>' | '<' => {
@@ -314,10 +333,8 @@ fn commands_split_with(
                     &['<', '&', '>']
                 };
                 if chars.next_if(|n| follows.contains(n)) == Some('<') && c == '<' {
-                    let tabs = chars.next_if_eq(&'-').is_some();
-                    if chars.peek() != Some(&'<') {
-                        documents.push(document_read(chars.clone(), tabs));
-                    }
+                    documents.extend(document_read(&mut chars.clone()));
+                    chars.next_if_eq(&'-');
                 }
                 target = true;
             }
@@ -332,11 +349,14 @@ fn commands_split_with(
                 end_command(&mut words, &mut commands, &mut target);
                 if c == '\n' {
                     for document in documents.drain(..) {
+                        let Texts::Apart(texts) = &mut texts else {
+                            continue;
+                        };
                         let rest: String = chars.clone().collect();
                         let length = document.length(&rest);
-                        let text: String = rest.chars().take(length).collect();
-                        if text_do(&document, &text) == Text::LeftOut {
-                            chars.by_ref().take(length).for_each(drop);
+                        let text: String = chars.by_ref().take(length).collect();
+                        if !text.is_empty() {
+                            texts.push((document.quoted, text));
                         }
                     }
                 }
@@ -358,6 +378,46 @@ fn commands_split_with(
                         '\\' if matches!(chars.peek(), Some('"' | '\\' | '$' | '`')) => {
                             w.extend(chars.next());
                         }
+                        '$' if chars.next_if_eq(&'(').is_some() => {
+                            w.push_str("$(");
+                            substitution = Some(w.len());
+                            inner.clear();
+                        }
+                        '<' if chars.next_if_eq(&'<').is_some() => {
+                            let mut after = chars.clone();
+                            let document = document_read(&mut after).filter(|document| {
+                                let below: String =
+                                    after.clone().skip_while(|c| *c != '\n').collect();
+                                document.length(below.get(1..).unwrap_or_default()) > 0
+                            });
+                            let open = matches!(texts, Texts::Apart(_))
+                                && substitution.is_some_and(|from| substitution_open(&w[from..]));
+                            w.push_str("<<");
+                            if let Some(document) = document.filter(|_| open) {
+                                // Its quotes are none of the word's.
+                                w.push_str(&document.end);
+                                inner.push(document);
+                                chars = after;
+                            }
+                        }
+                        // A quote in the text of a here-document ends nothing.
+                        '\n' => {
+                            // A comment may stand before the text.
+                            let open = substitution.is_some_and(|from| {
+                                let line = w[from..].rsplit('\n').next().unwrap_or_default();
+                                let read = w[from..].len() - line.len();
+                                let line = line.split_once(" #").map_or(line, |(line, _)| line);
+                                substitution_open(&w[from..from + read + line.len()])
+                            });
+                            w.push('\n');
+                            for document in inner.drain(..) {
+                                if open {
+                                    let rest: String = chars.clone().collect();
+                                    w.extend(chars.by_ref().take(document.length(&rest)));
+                                    substitution = Some(w.len());
+                                }
+                            }
+                        }
                         c => w.push(c),
                     }
                 }
@@ -369,15 +429,8 @@ fn commands_split_with(
                     }
                 }
             }
-            '#' if word.is_none() => {
-                for c in chars.by_ref() {
-                    if c == '\n' {
-                        break;
-                    }
-                }
-                end_word(&mut word, &mut words, &mut target);
-                end_command(&mut words, &mut commands, &mut target);
-            }
+            // Up to the end of its line, where the text of a here-document may start.
+            '#' if word.is_none() => while chars.next_if(|c| *c != '\n').is_some() {},
             c => word.get_or_insert_with(String::new).push(c),
         }
     }
@@ -417,18 +470,37 @@ impl Document {
     }
 }
 
-/// The here-document that `chars`, what follows its `<<` or `<<-`, name the end of.
-fn document_read(chars: impl Iterator<Item = char>, tabs: bool) -> Document {
-    let word: String = chars
-        .skip_while(|c| matches!(c, ' ' | '\t'))
-        .take_while(|c| !c.is_whitespace() && !";&|<>()".contains(*c))
-        .collect();
-    let end = word.replace(['\'', '"', '\\'], "");
-    Document {
-        quoted: end != word,
-        end,
-        tabs,
+/// The here-document that `chars`, what follows its `<<`, name the end of. `None` when it is `<<<`,
+/// which has no text on the next line. It takes what it reads.
+fn document_read(chars: &mut Peekable<Chars>) -> Option<Document> {
+    let tabs = chars.next_if_eq(&'-').is_some();
+    if chars.peek() == Some(&'<') {
+        return None;
     }
+    while chars.next_if(|c| matches!(c, ' ' | '\t')).is_some() {}
+    let mut end = String::new();
+    let mut quoted = false;
+    let mut open = None;
+    // What ends it is left.
+    let ends = |c: char, open: Option<char>| {
+        c == '\n' || open.is_none() && (c.is_whitespace() || ";&|<>()".contains(c))
+    };
+    while let Some(c) = chars.next_if(|c| !ends(*c, open)) {
+        match (c, open) {
+            (c, Some(quote)) if c == quote => open = None,
+            (c, Some(_)) => end.push(c),
+            ('\'' | '"', None) => {
+                quoted = true;
+                open = Some(c);
+            }
+            ('\\', None) => {
+                quoted = true;
+                end.extend(chars.next());
+            }
+            (c, None) => end.push(c),
+        }
+    }
+    Some(Document { end, quoted, tabs })
 }
 
 fn run(

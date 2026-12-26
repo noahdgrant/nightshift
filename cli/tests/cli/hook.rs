@@ -601,6 +601,54 @@ fn a_quote_in_a_here_document_hides_no_guarded_command_after_it() {
 }
 
 #[test]
+fn a_quote_in_one_here_document_hides_neither_what_follows_it_nor_the_text_of_another() {
+    let repo = Repo::new();
+    guard(&repo, "cargo publish");
+    let message =
+        |text: &str, after: &str| format!("git commit -m \"$(cat <<'EOF'\n{text}\nEOF\n)\"{after}");
+    let two = |first: &str| {
+        format!("cat > n.md <<{first}\nWhat's new\nEND NOTES\nbash <<'EOF'\ncargo publish\nEOF")
+    };
+    for script in [
+        message("fix: \"can't\" is said", " && cargo publish"),
+        message("fix: \"can't\" is said", "\ncargo publish"),
+        two("'END NOTES'"),
+        two("\"END NOTES\" # it's a note"),
+        two("END\\ NOTES"),
+        "cat > n.md <<'EOF' # it's a note\nWhat's new\nEOF\nmake x && cargo publish".into(),
+        message("say \"hi", " # it's a note\ncargo publish"),
+        "git commit -m \"$(cat <<'EOF' # it's\nsay \"hi\nEOF\n)\" && cargo publish".into(),
+        "git commit -m \"$(cat <<\"END NOTES\"\nsay \"hi\nEND NOTES\n)\" && cargo publish".into(),
+        // The text starts after the line that ends the quote.
+        "cat > n.md <<'EOF' && git commit -m \"one\n\ntwo\"\ntext\nEOF\ncargo publish".into(),
+        "git commit -m \"one\n\ntwo\" && cat > n.md <<'EOF'\ntext\nEOF\ncargo publish".into(),
+        "cat <<'EOF' > n && echo \"$(echo a\necho b)\"\ntext\nEOF\ncargo publish".into(),
+        "cat > n.md <<'EOF' && echo \"a\nb\" && cargo publish\ntext\nEOF".into(),
+        "bash <<'EOF' && echo \"a\nb\"\ncargo publish\nEOF".into(),
+        // Not in the substitution, which has ended, or in none.
+        "echo \"$(date) <<EOF\nx\" && cargo publish\nEOF".into(),
+        "echo \"$(echo '<<EOF\n')\" && cargo publish\nEOF".into(),
+        "echo \"$(date) of the day\" b\"<<EOF\nx\" && cargo publish\nEOF".into(),
+        "x=$((1<<n))\necho \"a\nn\n\"; cargo publish".into(),
+        "bash <<'A'\ncat > n.md <<'B'\nWhat's new\nB\ncargo publish\nA".into(),
+        "cat > a <<'A'\ncat > b <<'B'\ncargo publish\nB\nA\nbash a; bash b".into(),
+    ] {
+        assert_eq!(verdict(&repo, &script).as_deref(), Some("ask"), "{script}");
+    }
+    for script in [
+        message("fix: \"can't\" is said", " && git status"),
+        message("fix: \"a\ncargo publish\nb\"", ""),
+        message("fix: it's \"$(x)\"\n\ncargo publish", " && git push"),
+        "git commit -m \"$(cat <<-'EOF' | sed \"s/a/b/\"\n\tdon't\n\tcargo publish\n\tEOF\n)\""
+            .into(),
+        "cat > n.md <<'END NOTES' # it's a note\ncargo publish\nEND NOTES".into(),
+        "cat > a <<'A'\nWhat's new\nA\ncat > b <<'B'\ncargo publish\nB\ngit add a b".into(),
+    ] {
+        assert_eq!(verdict(&repo, &script), None, "{script}");
+    }
+}
+
+#[test]
 fn merging_the_release_change_request_asks_and_merging_another_does_not() {
     let repo = Repo::new();
     guard(&repo, "merge: release-please--*");

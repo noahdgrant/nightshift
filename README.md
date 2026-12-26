@@ -219,6 +219,7 @@ It catches a mistake. It is not a barrier, because it reads the text of a shell 
 - Each spelling of a push is a line of its own. `git push origin v*` does not cover `git push --tags`, `git push origin --tags`, `git push --follow-tags` or `git push origin main v1`, and `git push origin main` does not cover a bare `git push`.
 - It looks behind `sudo`, `env`, `timeout`, `xargs`, `if`, `sh -c` and the like, but not behind `setsid`, `uv run`, `mise exec`, `nix develop -c` or `find -exec`, nor in text piped to a shell with `echo '…' | sh` or `bash <<< '…'`.
 - The text of a here-document counts as commands unless the rest of the command only uses programs that are known not to run it, such as `cat`, `git commit` and `gh pr`. So a file written and run in one command is read, and a note beside, say, `cargo test` can ask once too often. A file that is written in one command and run in the next is not seen.
+- Quotes and here-documents inside a `$(…)` or backticks can hide a guarded command, in there or after it: in `git commit -m "$(echo "can't")" && cargo publish` it is not seen. The hook is a safety net and not a wall.
 - It looks a change request up in the repository the session is in, also when `-R` names another or a `cd` goes there first.
 - It does not see a tool that is no shell, such as one of an MCP server.
 - It does not know who says yes, and a `PermissionRequest` hook or a program that runs Claude Code can answer in your place.
