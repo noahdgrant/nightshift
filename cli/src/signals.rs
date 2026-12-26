@@ -11,16 +11,16 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
-use crate::filing::{self, Draft};
-use crate::forge::{self, Forge, Unit};
-use crate::harness::{self, Harness, Needs, Sessions, Task};
+use crate::finding::{self, Intent, DECISION, SECTIONS};
+use crate::forge::{Forge, Unit};
+use crate::harness::{Harness, Sessions};
 use crate::manifest::Signal;
 use crate::os::{self, Os};
 use crate::redact;
-use crate::{lock, marker, skill, status};
+use crate::{lock, marker, skill};
 
 /// The exit status of a command whose threshold is crossed. Not 1, nor another status that a program,
 /// the shell or a signal commonly gives when it goes wrong, for that says nothing about health. On
@@ -36,19 +36,6 @@ const EVIDENCE_LIMIT: usize = 4_000;
 
 /// The most bytes of a command's output that are read.
 const OUTPUT_LIMIT: u64 = 256 * 1024;
-
-/// Opens the marker of a unit a signal filed.
-const MARKER_OPEN: &str = "<!-- ns:signal ";
-
-/// The sections of a bug's intent, which `ns-sdlc-intent` describes.
-const SECTIONS: [&str; 6] = [
-    "What happens",
-    "What should happen",
-    "How to reproduce it",
-    "Impact",
-    "Evidence",
-    "Since when",
-];
 
 /// What the session is told after the skill.
 const INSTRUCTIONS: &str = include_str!("../prompts/ns-sdlc-maintain.md");
@@ -174,45 +161,22 @@ impl Looker<'_> {
             "signal.lock",
             "another ns is filing what a signal found",
         )?;
-        let from_team = |units: Vec<Unit>| units.into_iter().filter(|u| u.from_team);
-        let open: Vec<Unit> = from_team(self.forge.unit_list(self.root)?).collect();
+        let open = finding::open_list(self.forge, self.root)?;
         if let Some(unit) = open.iter().find(|u| is_of(u, signal)) {
             return Ok(Outcome::Open(unit.number));
         }
-        let mut dismissed: Vec<Unit> = from_team(self.forge.unit_dismissed_list(self.root)?)
-            .filter(|u| is_of(u, signal))
-            .collect();
-        let secrets = redact::secrets_of(std::env::vars_os().filter_map(|(name, value)| {
-            Some((name.into_string().ok()?, value.into_string().ok()?))
-        }));
+        let mut dismissed = finding::dismissed_list(self.forge, self.root)?;
+        dismissed.retain(|u| is_of(u, signal));
+        let secrets = finding::secrets();
         let evidence = Evidence::new(&redact::redact(output, &secrets));
         if let Some(unit) = dismissed.iter().find(|u| evidence.is_in(&u.body)) {
             return Ok(Outcome::Dismissed(unit.number));
         }
-        // The reason for the dismissal is a comment.
         for unit in &mut dismissed {
-            let comments = self
-                .forge
-                .unit_comments_list(self.root, unit.number)
-                .with_context(|| format!("cannot read why unit {} was dismissed", unit.number))?;
-            unit.body = forge::described(&unit.body, &unit.url, &comments);
+            finding::reason_add(self.forge, self.root, unit)?;
         }
-        let reply = self
-            .harness
-            .task_run(&Task {
-                dir: self.root.to_path_buf(),
-                prompt: prompt(signal, &evidence, &open, &dismissed)?,
-                write: false,
-                model: self.sessions.model.map(str::to_string),
-                effort: self.sessions.effort.map(str::to_string),
-                timeout: self.sessions.timeout,
-                resume: None,
-                needs: Needs::Anything,
-                keeps_workspace: false,
-                env: Default::default(),
-                events: None,
-            })
-            .map_err(harness::session_failed)?;
+        let prompt = prompt(signal, &evidence, &open, &dismissed)?;
+        let reply = finding::session_run(self.harness, self.root, prompt, self.sessions)?;
         if !reply.success {
             bail!("the harness did not finish looking into it");
         }
@@ -226,25 +190,11 @@ impl Looker<'_> {
             Answer::Covered(unit) => bail!(
                 "the session says unit {unit} covers it, which is neither open nor a dismissal of this signal"
             ),
-            Answer::Intent { title, text } => {
-                let intent = redact::redact(&text, &secrets);
-                let draft = Draft {
-                    title: redact::redact(&title, &secrets),
-                    description: description(signal, &intent, &evidence)?,
-                    priority: None,
-                    areas: Vec::new(),
-                    parent: None,
-                    blocked_by: Vec::new(),
-                    // The runner triages by itself what waits for triage, and this is a person's to
-                    // decide: the evidence may be an outsider's words.
-                    status: status::WAITING_FOR_HUMAN,
-                };
-                let filed = filing::run(self.forge, self.root, &draft, filing::Mode::File)?;
-                let number = filed.unit.context("the unit was not filed")?;
-                for fault in &filed.faults {
-                    eprintln!("ns: unit {number} was filed, but {fault}");
-                }
-                Ok(Outcome::Filed(number))
+            Answer::Intent(intent) => {
+                let intent = intent.clean(&secrets);
+                let description = description(signal, &intent.text, &evidence)?;
+                finding::file(self.forge, self.root, intent.title, description)
+                    .map(Outcome::Filed)
             }
         }
     }
@@ -298,12 +248,12 @@ fn command_run(os: &dyn Os, root: &Path, signal: &Signal, timeout: Duration) -> 
 
 /// The marker of a unit that is about `signal`.
 fn marker(signal: &Signal) -> String {
-    format!("{MARKER_OPEN}{} -->", signal.name)
+    format!("{}{} -->", marker::SIGNAL_OPEN, signal.name)
 }
 
 /// Whether `unit` is about `signal`: its first marker names it.
 fn is_of(unit: &Unit, signal: &Signal) -> bool {
-    marker::find(&unit.body, MARKER_OPEN) == Some(marker(signal).as_str())
+    marker::find(&unit.body, marker::SIGNAL_OPEN) == Some(marker(signal).as_str())
 }
 
 /// What a command printed, as a unit shows it.
@@ -370,10 +320,8 @@ fn description(signal: &Signal, intent: &str, evidence: &Evidence) -> Result<Str
         .split_once(&format!("\n{since}"))
         .with_context(|| format!("the session's intent has no {since}"))?;
     Ok(format!(
-        "{}\n\nThe signal `{}` crossed its threshold, and a session that only read looked into it. A \
-         person decides what happens to it: `ns unit triage` sends it on, or closes it as not planned \
-         when its session answers `wontfix`. To dismiss it yourself, close it as not planned with a \
-         comment that says why. Either way the same finding is not filed again.\n\n\
+        "{}\n\nThe signal `{}` crossed its threshold, and a session that only read looked into it. \
+         {DECISION}\n\n\
          {}\n\n{}\n\n{since}{after}",
         marker(signal),
         signal.name,
@@ -387,43 +335,19 @@ fn description(signal: &Signal, intent: &str, evidence: &Evidence) -> Result<Str
 enum Answer {
     /// This unit has the finding already.
     Covered(u64),
-    Intent {
-        title: String,
-        text: String,
-    },
+    Intent(Intent),
 }
 
 /// Reads the reply: a `COVERED:` line with a unit, or a `TITLE:` line and then `INTENT:` with a bug's
 /// intent below it, every section in its place.
 fn parse(reply: &str) -> Result<Answer> {
     let lines: Vec<&str> = reply.lines().collect();
-    let field = |lines: &[&str], name: &str| -> Option<String> {
-        let line = lines.iter().find_map(|l| l.trim().strip_prefix(name))?;
-        Some(line.trim().to_string())
-    };
-    let Some(at) = lines.iter().position(|l| l.trim() == "INTENT:") else {
-        let covered = field(&lines, "COVERED:")
-            .context("the session's answer has neither a COVERED: nor an INTENT: line")?;
-        let unit = covered.trim_start_matches('#').parse();
-        return unit
-            .map(Answer::Covered)
-            .map_err(|_| anyhow!("the session says {covered:?} covers it, which is no unit"));
-    };
-    let title = field(&lines[..at], "TITLE:").context("the session's intent has no TITLE: line")?;
-    let text = lines[at + 1..].join("\n");
-    let found: Vec<&str> = text
-        .lines()
-        .filter_map(|l| l.strip_prefix("## "))
-        .map(str::trim)
-        .collect();
-    if found != SECTIONS {
-        bail!(
-            "the session's intent has the sections {}, and a bug's has {}",
-            found.join(", "),
-            SECTIONS.join(", ")
-        );
+    if let Some(intent) = Intent::parse(&lines) {
+        return intent.map(Answer::Intent);
     }
-    Ok(Answer::Intent { title, text })
+    let covered = finding::field(&lines, "COVERED:")
+        .context("the session's answer has neither a COVERED: nor an INTENT: line")?;
+    finding::unit_parse(&covered).map(Answer::Covered)
 }
 
 fn prompt(
@@ -432,39 +356,23 @@ fn prompt(
     open: &[Unit],
     dismissed: &[Unit],
 ) -> Result<String> {
-    let mut text = format!(
-        "{}\n\n{}\n\n# The signal\n\nIts name is `{}` and its command is:\n\n    {}\n\n{}\n\n# The open units\n\n",
+    Ok(format!(
+        "{}\n\n{}\n\n# The signal\n\nIts name is `{}` and its command is:\n\n    {}\n\n{}\n\n\
+         # The open units\n\n{}\n# The dismissed findings of this signal\n\n{}",
         skill::load(skill::MAINTAIN)?.trim_end(),
         INSTRUCTIONS.trim_end(),
         signal.name,
         signal.command.trim().replace('\n', "\n    "),
-        evidence.section(signal)
-    );
-    if open.is_empty() {
-        text.push_str("(none)\n");
-    }
-    for unit in open {
-        text.push_str(&format!("- #{}: {}\n", unit.number, unit.title));
-    }
-    text.push_str("\n# The dismissed findings of this signal\n\n");
-    if dismissed.is_empty() {
-        text.push_str("(none)\n");
-    }
-    for unit in dismissed {
-        text.push_str(&format!(
-            "## #{}: {}\n\n{}\n\n",
-            unit.number,
-            unit.title,
-            unit.body.trim()
-        ));
-    }
-    Ok(text)
+        evidence.section(signal),
+        finding::titles_section(open),
+        finding::bodies_section(dismissed)
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{brief, record};
+    use crate::{brief, forge, record};
 
     fn signal(command: &str) -> Signal {
         Signal {
@@ -531,8 +439,7 @@ mod tests {
     }
 
     #[test]
-    fn the_sections_are_those_of_a_bugs_intent() {
-        assert_eq!(skill::intent_templates()[1], SECTIONS);
+    fn the_prompt_asks_for_every_section() {
         for section in SECTIONS {
             assert!(
                 INSTRUCTIONS.contains(&format!("## {section}\n")),
@@ -544,7 +451,7 @@ mod tests {
     #[test]
     fn an_answer_is_a_unit_that_covers_it_or_a_whole_intent() {
         assert_eq!(parse("Seen.\nCOVERED: #12").unwrap(), Answer::Covered(12));
-        let Answer::Intent { title, text } = parse(INTENT).unwrap() else {
+        let Answer::Intent(Intent { title, text }) = parse(INTENT).unwrap() else {
             panic!();
         };
         assert_eq!(title, "fix(api): x");
@@ -567,7 +474,7 @@ mod tests {
             evidence.quoted,
             ">     7 errors\n>\n>     <!-- ns:signal other -->\n>         # @ann"
         );
-        let Answer::Intent { text, .. } = parse(INTENT).unwrap() else {
+        let Answer::Intent(Intent { text, .. }) = parse(INTENT).unwrap() else {
             panic!();
         };
         let body = description(&signal("x"), &text, &evidence).unwrap();
@@ -598,7 +505,7 @@ mod tests {
             hostile.replace('\n', "\r"),
         ] {
             let evidence = Evidence::new(&redact::redact(&hostile, &[]));
-            let Answer::Intent { text, .. } = parse(INTENT).unwrap() else {
+            let Answer::Intent(Intent { text, .. }) = parse(INTENT).unwrap() else {
                 panic!();
             };
             let body = description(&signal("x"), &text, &evidence).unwrap();

@@ -1,6 +1,6 @@
 # Events
 
-What `ns unit run`, `ns runner start`, `ns runner stop`, `ns unit grade`, `ns unit stop`, `ns unit wait`, `ns unit log --json`, `ns session list`, `ns session show`, `ns signal run` and `ns event list` print on stdout, for a session or a script that reads it. Each event is one JSON object on one line. What `ns` writes to stderr is not described here and is not a contract.
+What `ns unit run`, `ns runner start`, `ns runner stop`, `ns unit grade`, `ns unit stop`, `ns unit wait`, `ns unit log --json`, `ns session list`, `ns session show`, `ns signal run`, `ns scan run`, `ns scan list` and `ns event list` print on stdout, for a session or a script that reads it. Each event is one JSON object on one line. What `ns` writes to stderr is not described here and is not a contract.
 
 A test (`cli/tests/cli/events.rs`) runs the commands through the fakes and compares what they print with the tables below. It fails when `ns` prints an event or a field that is not listed, when a listed one is never printed, and when a field has a type that is not listed.
 
@@ -304,7 +304,7 @@ Printed when the harness has reached its usage limit or does not start sessions 
 
 ## `ns runner start`
 
-`ns runner start` prints the events of each unit it runs, as `ns unit run` does, and the events below. Before anything else it prints a `signal` event, as `ns signal run` does, for each signal the repository names.
+`ns runner start` prints the events of each unit it runs, as `ns unit run` does, and the events below. Before anything else it prints a `signal` event, as `ns signal run` does, for each signal the repository names, and then a `scan` event, as `ns scan run` does, on a night the repository asks for one.
 
 ### `ns runner start: plan`
 
@@ -488,6 +488,42 @@ Printed for each signal once it is known what came of it. Not written to the run
 | `result` | `string` | `healthy`; `crossed`, only with `--dry-run`, which goes no further; `filed` when it crossed and `ns` filed a unit; `open` when it crossed and an open unit has it; `dismissed` when it crossed with a finding whose unit was closed as not planned, by a person or by `ns unit triage`; `not_filed` when it crossed and no unit could be filed; `could_not_run` when the command said nothing about health. |
 | `unit` | `number` | Only with `filed`, `open` and `dismissed`: that unit. |
 | `reason` | `string` | Only with `not_filed` and `could_not_run`: why, in a sentence. |
+
+## `ns scan run`
+
+`ns scan list` prints the event of each scan so far, oldest first, and then those of its own.
+
+### `ns scan run: scan`
+
+Printed once a scan has ended. Not written to the run log, but kept in `scans.jsonl` in the `ns` state directory, except with `--dry-run`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `scan` | `string` | `scanned`; `failed` when it went wrong or no answer could be read; `stopped` when it ended early because the runner was stopped; `planned`, only with `--dry-run`, which has none of the fields from `filed` on. |
+| `date` | `string` | The date whose part it read, like `2026-03-10`: of a night, the date it started on. |
+| `part` | `number` | Which part of the code it read, from 1. |
+| `parts` | `number` | How many parts there are. |
+| `files` | `array` | The paths of the part's files. |
+| `filed` | `array` | The units it filed, the worst finding first. |
+| `withheld` | `array` | The files of the findings it did not file, since each may be a security fault and the repository is not known to be private. |
+| `known` | `array` | For each finding that was filed or dismissed already, the unit that has it. |
+| `known_withheld` | `array` | For each finding that an earlier scan withheld, its file. |
+| `rejected` | `number` | How many findings the second session did not confirm. |
+| `left_out` | `number` | How many findings were none of these: past the most a scan files or checks, of a file in another part, with no clear answer from the second session, or not to be read. |
+| `findings` | `array` | Only from `ns scan list`: an object for each finding, with its `result`, which is `filed`, `withheld`, `known`, `rejected` or `left_out`; the `unit` or the `withheld` file that has it; its `title`, empty when it could not be read and left out for a withheld one; and the `reason` it was rejected or left out. |
+| `tokens` | `object` | What it cost: how many sessions have their tokens `known` and `unknown`, and the `input`, `output`, `cache_read` and `cache_write` of the known ones, left out when there are none. |
+| `reason` | `string` | Only with `failed`: why, in a sentence. |
+| `at` | `number` | Only from `ns scan list`: when it was kept, in seconds since the epoch. |
+
+## `ns scan list`
+
+### `ns scan list: withheld`
+
+One for each withheld finding whose file is still there.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `withheld` | `string` | The path of the file. |
 
 ## `ns event list`
 

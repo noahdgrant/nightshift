@@ -459,6 +459,8 @@ case "$p" in
 *"Check the rewritten build summary"*)
   n=$(ls "{bin}"/recheck.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/recheck.prompt.$((n+1))"
   echo '1. **Fixed**: the summary now says what the diff does.'; echo '{recheck}';;
+*"Scan one part of the code"*) if [ -f "{bin}/scan-says" ]; then cat "{bin}/scan-says"; else echo NOTHING; fi;;
+*"Check one finding of a scan"*) . "{bin}/scan-check";;
 *"Check one review finding"*)
   n=$(ls "{bin}"/verifier.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/verifier.prompt.$((n+1))"
   case "$(printf %s '{verifiers}' | cut -c$((n+1)))" in n) printf 'REASON: the code is right\nNOT CONFIRMED\n';; x) echo 'Ran out of ideas.';; e) exit 3;; w) touch stray.txt; printf 'REASON: it is wrong\nCONFIRMED\n';; *) printf 'REASON: it is wrong\nCONFIRMED\n';; esac;;

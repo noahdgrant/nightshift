@@ -7,7 +7,7 @@
 //!
 //! The skills are in the binary, so every install runs the skills that came with it.
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 
 use crate::layer::Layer;
 
@@ -184,6 +184,16 @@ pub fn body(skill: &str) -> &str {
         .strip_prefix("---\n")
         .and_then(|rest| rest.split_once("\n---\n"))
         .map_or(skill, |(_, body)| body.trim_start())
+}
+
+/// What the review skill says of the area `name`, for a session that judges code without a change.
+pub fn review_area(name: &str) -> Result<String> {
+    let skill = load(REVIEW)?;
+    let (_, from) = skill
+        .split_once(&format!("\n### {name}\n"))
+        .with_context(|| format!("the review skill has no area {name}"))?;
+    let end = from.find("\n### ").unwrap_or(from.len());
+    Ok(from[..end].trim().to_string())
 }
 
 /// The sections of each template in the intent skill, the feature's and then the bug's. What else

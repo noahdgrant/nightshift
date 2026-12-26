@@ -19,7 +19,7 @@ pub const MIN_UNITS: usize = 3;
 pub const MAX_FILED: usize = 3;
 
 /// Opens the marker a filed unit carries to name its cause.
-const MARKER_OPEN: &str = "<!-- ns:improve ";
+const MARKER_OPEN: &str = crate::marker::IMPROVE_OPEN;
 
 /// The prefixes of the labels a session may ask for. A state is for `ns` to set.
 const CHOSEN_PREFIXES: [&str; 3] = ["type:", "priority:", "area:"];

@@ -19,6 +19,7 @@ mod enforcement;
 mod escapes;
 mod filing;
 mod filter;
+mod finding;
 mod finish;
 mod forge;
 mod grades;
@@ -43,6 +44,7 @@ mod retry;
 mod review_rounds;
 mod rubric;
 mod runlog;
+mod scans;
 mod settings;
 mod signals;
 mod skill;
@@ -62,6 +64,7 @@ mod until;
 mod user_skill;
 mod vcs;
 mod versions;
+mod withheld;
 mod workspace;
 
 #[cfg(test)]

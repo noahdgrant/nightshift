@@ -24,6 +24,10 @@ pub trait Forge {
     /// several remotes, as in a fork, it may not be the one a person has in mind.
     fn repository_name_get(&self, repo: &Path) -> Result<String>;
 
+    /// Whether only the people given access to the repository on the forge that `repo` stands for can
+    /// read it, and what is filed there.
+    fn repository_is_private(&self, repo: &Path) -> Result<bool>;
+
     /// Why the repository that a call for `repo` would change is not surely the one at `origin`,
     /// the address of the remote it was cloned from, and how to go on. `None` when it is.
     fn origin_problem(&self, repo: &Path, origin: Option<&str>) -> Option<String>;
@@ -585,6 +589,9 @@ mod tests {
     struct Types(Result<Vec<String>, &'static str>);
 
     impl Forge for Types {
+        fn repository_is_private(&self, _: &Path) -> Result<bool> {
+            unreachable!()
+        }
         fn guarded_get(&self) -> crate::containment::Guarded {
             unreachable!()
         }
@@ -742,6 +749,9 @@ mod tests {
     }
 
     impl Forge for Blockers {
+        fn repository_is_private(&self, _: &Path) -> Result<bool> {
+            unreachable!()
+        }
         fn guarded_get(&self) -> crate::containment::Guarded {
             unreachable!()
         }

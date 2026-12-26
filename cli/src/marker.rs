@@ -1,5 +1,35 @@
-//! The markers `ns` leaves in a unit's description to know the unit again, as
-//! `<!-- ns:signal errors -->`.
+//! The markers `ns` leaves in a text on the forge to know the text, or a part of it, again.
+
+/// Every marker is declared here, so that the test that plants each one in a session's text knows
+/// them all.
+macro_rules! markers {
+    ($($(#[$doc:meta])* $name:ident = $text:literal;)*) => {
+        $($(#[$doc])* pub const $name: &str = $text;)*
+        #[cfg(test)]
+        pub const ALL: &[&str] = &[$($text),*];
+    };
+}
+
+markers! {
+    /// Opens the marker of a unit a signal filed, as `<!-- ns:signal errors -->`.
+    SIGNAL_OPEN = "<!-- ns:signal ";
+    /// Opens the marker of a unit a scan filed, which names the file the finding belongs to.
+    SCAN_OPEN = "<!-- ns:scan ";
+    /// Opens the marker of a proposal, which names a rubric and a cause.
+    IMPROVE_OPEN = "<!-- ns:improve ";
+    /// The line that opens a unit's spec in its comment.
+    SPEC = "<!-- ns:spec -->";
+    /// The line that opens a unit's plan in its comment.
+    PLAN = "<!-- ns:plan -->";
+    /// The line a session starts its build summary with. The build skill tells it to.
+    SUMMARY = "<!-- ns:summary -->";
+    /// The lines around the section of a description that says why the classifier held the change.
+    RISK_START = "<!-- ns-risk -->";
+    RISK_END = "<!-- /ns-risk -->";
+    /// The lines around the section of a description that shows the screenshots.
+    SCREENSHOTS_START = "<!-- ns-screenshots -->";
+    SCREENSHOTS_END = "<!-- /ns-screenshots -->";
+}
 
 /// The first marker in `body` that starts with `open`. A marker is a whole line, as `ns` writes it.
 /// Within a line, after a `>` or indented it is text someone shows, and names nothing.

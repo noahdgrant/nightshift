@@ -183,6 +183,14 @@ _Avoid_: Blocked command, protected command
 A command the repository names in `[signals]` to watch what it runs. Its exit status says that all is well, that a threshold is crossed, or, by any other, that it could not tell; no model decides that. `ns signal run` and each night run it, and one that crossed files a bug's intent for a person to triage.
 _Avoid_: Monitor, alert, alarm
 
+**Scan**:
+One look at a part of the code that merged long ago, for security faults and drift from the coding standards. One session reads the part and another checks each finding; the worst are filed as bugs' intents for a person to triage. `ns runner start` makes one on the nights `[scan]` names, and `ns scan run` one now. The secret and dependency scans that CI runs are always called by those names.
+_Avoid_: Audit, sweep
+
+**Withheld finding**:
+A finding of a scan that is not filed, since it may be a security fault and the repository is not known to be private. It is a file on the machine that made the scan, and deleting the file settles it.
+_Avoid_: Hidden finding, embargoed finding
+
 **Eval**:
 A measure of a skill on cases whose right answer is known.
 

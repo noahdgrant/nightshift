@@ -272,9 +272,7 @@ pub fn held_before(events: &[Value], unit: &str) -> bool {
     })
 }
 
-/// The lines around the section of a description that says why the classifier held the change.
-pub const SECTION_START: &str = "<!-- ns-risk -->";
-pub const SECTION_END: &str = "<!-- /ns-risk -->";
+pub use crate::marker::{RISK_END as SECTION_END, RISK_START as SECTION_START};
 
 /// `text`, which a session wrote, with nothing in it that reads as one of those lines, so that the only
 /// section a description has is the one `ship` put there.

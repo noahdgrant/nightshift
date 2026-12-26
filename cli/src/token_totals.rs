@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
-use crate::harness::{Harness, Tokens};
+use crate::harness::{Harness, Reply, TimedOut, Tokens};
 use crate::state::State;
 use crate::transcripts::Session;
 
@@ -29,6 +29,30 @@ impl Sum {
             }
             None => self.unknown += 1,
         }
+    }
+
+    /// Adds every session that ended in `result`, also those started again before the last one.
+    pub fn result_add(&mut self, harness: &dyn Harness, result: &anyhow::Result<Reply>) {
+        let (earlier, last) = match result {
+            Ok(reply) => (&reply.earlier[..], &reply.transcript[..]),
+            Err(e) => match e.downcast_ref::<TimedOut>() {
+                Some(timed_out) => (&timed_out.earlier[..], &timed_out.transcript[..]),
+                // It may have used some, and kept nothing that says so.
+                None => (&[][..], &[][..]),
+            },
+        };
+        for raw in earlier.iter().map(Vec::as_slice).chain([last]) {
+            self.add(
+                harness
+                    .transcript_usage(&String::from_utf8_lossy(raw))
+                    .tokens,
+            );
+        }
+    }
+
+    /// How many sessions there were.
+    pub fn sessions(&self) -> usize {
+        self.known + self.unknown
     }
 
     /// Adds `other`'s totals and counts to these.
@@ -214,5 +238,24 @@ mod tests {
             "input 1, output 2, cache_read 3, cache_write 4, 1 unreadable and left out"
         );
         assert_eq!(Sum::default().text(), "no tokens known");
+    }
+
+    #[test]
+    fn every_session_of_a_result_is_counted_also_when_it_ran_out_of_time() {
+        let raw = |output: u64| {
+            format!(r#"{{"type":"assistant","message":{{"id":"a","model":"m","content":[],"usage":{{"input_tokens":1,"output_tokens":{output}}}}}}}"#).into_bytes()
+        };
+        let timed_out = crate::harness::session_failed(anyhow::Error::new(TimedOut {
+            seconds: 3,
+            transcript: raw(20),
+            earlier: vec![raw(5)],
+        }));
+        let mut sum = Sum::default();
+        sum.result_add(crate::harness::get().as_ref(), &Err(timed_out));
+        assert_eq!((sum.sessions(), sum.tokens), (2, t(2, 25, 0, 0)));
+        // Another error keeps nothing of its session, which is not the same as none used.
+        let refused = anyhow::anyhow!("refused");
+        sum.result_add(crate::harness::get().as_ref(), &Err(refused));
+        assert_eq!((sum.known, sum.unknown), (2, 1));
     }
 }

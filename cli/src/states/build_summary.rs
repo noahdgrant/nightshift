@@ -8,8 +8,7 @@ use anyhow::Result;
 use crate::artifact;
 use crate::harness::{Harness, Reply};
 
-/// The line a session starts its build summary with. The build skill tells it to.
-pub const MARKER: &str = "<!-- ns:summary -->";
+pub use crate::marker::SUMMARY as MARKER;
 
 const FILE: &str = "build.md";
 

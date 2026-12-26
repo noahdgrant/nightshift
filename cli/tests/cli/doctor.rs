@@ -1546,6 +1546,25 @@ fn a_signal_is_checked_only_when_there_is_one_and_is_not_run() {
 }
 
 #[test]
+fn the_scan_is_checked_only_when_a_night_is_asked_for() {
+    let setup = Setup::new();
+    let (_, report) = setup.doctor();
+    let checks = report["checks"].as_array().unwrap();
+    assert!(checks.iter().all(|c| c["name"] != "scan"), "{report}");
+    let file = setup.repo.path.join(".nightshift/nightshift.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("{text}\n[scan]\nnights = [\"sun\"]\n")).unwrap();
+    let (_, report) = setup.doctor();
+    assert_eq!(check(&report, "scan")["ok"], true);
+    assert_eq!(check(&report, "scan")["detail"], "Sun");
+    setup.manifest_edit("\"sun\"", "\"someday\"");
+    let (ok, report) = setup.doctor();
+    assert!(!ok);
+    let detail = check(&report, "scan")["detail"].as_str().unwrap();
+    assert!(detail.contains("`scan.nights` in "), "{detail}");
+}
+
+#[test]
 fn a_policy_page_fails_until_it_is_filled_in_and_names_only_stages_that_exist() {
     let setup = Setup::new();
     let (ok, report) = setup.doctor();
