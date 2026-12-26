@@ -339,10 +339,12 @@ case "$1 $2" in
   merged_at=null; if [ -e "{bin}/merged" ] && {{ [ ! -s "{bin}/merged" ] || grep -qx "$branch" "{bin}/merged"; }}; then state=MERGED; merged_at='"'$(cat "{bin}/merged-at" 2>/dev/null || echo 2026-11-06T12:00:00Z)'"'; elif [ -e "{bin}/closed" ]; then state=CLOSED; else state=OPEN; fi
   head=$(cat "{bin}/pr-head" 2>/dev/null || git rev-parse "refs/heads/$branch" 2>/dev/null)
   merged_as=null; [ -e "{bin}/merged-as" ] && merged_as='{{"oid":"'$(cat "{bin}/merged-as")'"}}'
-  older=; [ -e "{bin}/older-closed" ] && older=',{{"number":3,"url":"https://forge.example/3","state":"CLOSED","headRefOid":"'$head'","mergedAt":null}}'
+  # As GitHub does, it gives those of every fork with a branch of that name, the newest first.
+  fork=; grep -qs "^$branch " "{bin}/fork" && fork='{{"number":30,"url":"https://forge.example/30","title":"theirs","body":"","state":"'$(cut -d' ' -f2 "{bin}/fork")'","headRefOid":"1111111111111111111111111111111111111111","mergeCommit":{{"oid":"2222222222222222222222222222222222222222"}},"mergedAt":"2026-11-06T12:00:00Z","isCrossRepository":true}}'
+  older=; [ -e "{bin}/older-closed" ] && older=',{{"isCrossRepository":false,"number":3,"url":"https://forge.example/3","state":"CLOSED","headRefOid":"'$head'","mergedAt":null}}'
   title=$(cat "{bin}/pr-title" 2>/dev/null || echo 'Add a thing')
   body=$(cat "{bin}/pr-body" 2>/dev/null || echo '""')
-  if [ -e "{bin}/opened" ]; then echo '[{{"number":9,"url":"https://forge.example/9","title":"'"$title"'","body":'"$body"',"state":"'$state'","headRefOid":"'$head'","mergeCommit":'$merged_as',"mergedAt":'$merged_at'}}'$older']'; else echo '[]'; fi;;
+  if [ -e "{bin}/opened" ]; then echo '['"$fork${{fork:+,}}"'{{"isCrossRepository":false,"number":9,"url":"https://forge.example/9","title":"'"$title"'","body":'"$body"',"state":"'$state'","headRefOid":"'$head'","mergeCommit":'$merged_as',"mergedAt":'$merged_at'}}'$older']'; else echo "[$fork]"; fi;;
 "pr create") touch "{bin}/opened"; rm -f "{bin}/closed"; echo https://forge.example/9;;
 "pr checks") [ -x "{bin}/checks-answer" ] && "{bin}/checks-answer" && exit 0; {checks};;
 "issue create") echo https://github.com/o/r/issues/12;;
@@ -4176,7 +4178,7 @@ fn stuck_in_review_as_before(repo: &Repo, path: &str) {
 }
 
 /// Sticks unit 5 in `state` by failing every check of it, then returns the `PATH` of fakes that pass.
-fn stuck_in(repo: &Repo, state: &str) -> String {
+pub fn stuck_in(repo: &Repo, state: &str) -> String {
     if state == "review" {
         let failing = Fakes {
             first_review: FAIL,
@@ -8453,7 +8455,9 @@ git rev-parse HEAD > "{bin}/merged-as""#,
         );
         let units = DefectAndFix { repo };
         match by {
-            MergedBy::Ns => units.unit_run(&path, "5", &["--merge"]),
+            MergedBy::Ns => {
+                units.unit_run(&path, "5", &["--merge"]);
+            }
             MergedBy::APerson => {
                 units.unit_run(&path, "5", &[]);
                 let merged = std::process::Command::new(bin.join("on-pr-merge"))
@@ -8469,11 +8473,13 @@ git rev-parse HEAD > "{bin}/merged-as""#,
         units
     }
 
-    fn unit_run(&self, path: &str, unit: &str, extra: &[&str]) {
+    /// Runs `unit`, and returns what `ns` wrote to stderr.
+    fn unit_run(&self, path: &str, unit: &str, extra: &[&str]) -> String {
         let mut args = vec!["unit", "run", unit, "--gates", "auto"];
         args.extend(["--ci-poll-seconds", "0"]);
         args.extend(extra);
-        run_args(&self.repo, path, &args).success();
+        let out = run_args(&self.repo, path, &args).success();
+        String::from_utf8(out.get_output().stderr.clone()).unwrap()
     }
 
     /// The commit unit 5 merged as.
@@ -8482,7 +8488,7 @@ git rev-parse HEAD > "{bin}/merged-as""#,
     }
 
     /// Takes from the run log what an `ns` from before the merged commit was kept did not write.
-    fn as_an_older_ns_left_it(&self) {
+    pub fn as_an_older_ns_left_it(&self) {
         let log = self.repo.path.join(".git/ns/runs.jsonl");
         let text = std::fs::read_to_string(&log).unwrap();
         let older: String = text
@@ -8505,7 +8511,7 @@ git rev-parse HEAD > "{bin}/merged-as""#,
     }
 
     /// Runs unit 6, whose build names unit 5's commit, until it merged. Returns the origin kept.
-    fn fixed(&self) -> serde_json::Value {
+    pub fn fixed(&self) -> serde_json::Value {
         let commit = self.commit();
         let line = format!("INTRODUCED BY: {commit} it dropped the guard");
         self.merged_next("6", "fix.txt", &line, Fakes::passing());
@@ -8524,7 +8530,13 @@ git rev-parse HEAD > "{bin}/merged-as""#,
     }
 
     /// Runs `unit`, whose build writes the file `builds` and says `line`, until it merged.
-    pub fn merged_next(&self, unit: &str, builds: &'static str, line: &str, fakes: Fakes) {
+    pub fn merged_next(
+        &self,
+        unit: &str,
+        builds: &'static str,
+        line: &str,
+        fakes: Fakes,
+    ) -> String {
         let bin = self.repo.path.parent().unwrap().join("bin");
         for left in ["opened", "pr-head", "merged-as"] {
             std::fs::remove_file(bin.join(left)).unwrap();
@@ -8532,8 +8544,9 @@ git rev-parse HEAD > "{bin}/merged-as""#,
         let fakes = Fakes { builds, ..fakes };
         let path = tools(&self.repo, &fakes);
         build_says(&self.repo, &path, line);
-        self.unit_run(&path, unit, &["--merge"]);
+        let err = self.unit_run(&path, unit, &["--merge"]);
         assert!(!self.repo.workspace(unit).exists());
+        err
     }
 
     fn ns(&self, args: &[&str]) -> String {

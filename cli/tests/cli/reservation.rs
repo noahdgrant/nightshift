@@ -515,6 +515,22 @@ fn a_change_request_closed_before_the_reservation_does_not_end_it() {
 }
 
 #[test]
+fn a_closed_change_request_of_a_fork_does_not_end_the_reservation() {
+    let repo = Repo::new();
+    let path = plain(&repo, &Fakes::passing());
+    mark(&repo, "opened");
+    std::fs::write(bin(&repo).join("fork"), "ns/6 CLOSED\n").unwrap();
+    let six = reserving(&repo, &json!({"order": 1, "ended_before": null}));
+    let mut five = start(&repo, &path, "5");
+    wait_until(&mut [&mut five], "the forge was asked twice", || {
+        gh_log(&repo).matches("pr list --head ns/6 ").count() >= 2
+    });
+    assert!(reservation(&repo, "6").exists());
+    drop(six);
+    succeeded(five);
+}
+
+#[test]
 fn a_forge_that_cannot_say_whether_the_unit_was_closed_keeps_the_reservation() {
     let repo = Repo::new();
     let path = plain(&repo, &Fakes::passing());

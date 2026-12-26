@@ -132,7 +132,8 @@ fn made_for_find(ctx: &Context, root: &Path, commit: &str) -> Result<MadeFor> {
         Ok(Some(from)) => {
             let own = from
                 .branch
-                .strip_prefix(workspace::BRANCH_PREFIX)
+                .as_deref()
+                .and_then(|branch| branch.strip_prefix(workspace::BRANCH_PREFIX))
                 .filter(|unit| unit.parse::<u64>().is_ok())
                 .map(String::from);
             (own.or_else(|| closed(&from.body)), MadeFor::NoUnit)

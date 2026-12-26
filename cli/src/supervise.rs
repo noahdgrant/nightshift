@@ -838,9 +838,6 @@ mod tests {
         fn change_request_own_list(&self, _: &Path, _: &str) -> Result<Vec<ChangeRequest>> {
             unreachable!()
         }
-        fn change_request_get(&self, _: &Path, _: &str) -> Result<Option<ChangeRequest>> {
-            unreachable!()
-        }
         fn change_request_by_commit(
             &self,
             _: &Path,

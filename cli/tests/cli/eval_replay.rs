@@ -402,7 +402,7 @@ enum Change<'a> {
 fn add(repo: &Repo, change: &Change, extra: &[&str]) -> assert_cmd::assert::Assert {
     let answer = |state: &str, head: &str, merged_as: &str| {
         format!(
-            r#"[{{"number":7,"url":"u","state":"{state}","headRefOid":"{head}","mergeCommit":{merged_as}}}]"#
+            r#"[{{"number":7,"url":"u","state":"{state}","headRefOid":"{head}","mergeCommit":{merged_as},"isCrossRepository":false}}]"#
         )
     };
     let change = match change {

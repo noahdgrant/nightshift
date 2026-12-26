@@ -611,7 +611,7 @@ fn past() -> (Repo, String) {
         git(&repo.path, &["commit", "-q", "-m", file]);
         let commit = git(&repo.path, &["rev-parse", "HEAD"]);
         cases.push_str(&format!(
-            r#"*"--head ns/{unit} "*) echo '[{{"number":9{unit},"url":"https://forge.example/9{unit}","title":"change {unit}","body":"","state":"MERGED","headRefOid":"{c}","mergeCommit":{{"oid":"{c}"}},"mergedAt":"2026-11-06T12:00:00Z"}}]';;"#,
+            r#"*"--head ns/{unit} "*) echo '[{{"number":9{unit},"url":"https://forge.example/9{unit}","title":"change {unit}","body":"","state":"MERGED","headRefOid":"{c}","mergeCommit":{{"oid":"{c}"}},"mergedAt":"2026-11-06T12:00:00Z","isCrossRepository":false}}]';;"#,
             c = commit.trim()
         ));
     }

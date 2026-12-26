@@ -11,7 +11,7 @@ const PRIVATE: &str = r#"{"private": true, "visibility": "private"}"#;
 const FAIR: &str =
     "FAIR: yes\nKIND: other\nAT: thing.txt:1\nWRONG: the thing drops the guard, so it breaks.\n";
 /// A change request a fork opened from a branch of the same name. The forge lists it first by name.
-const FORK: &str = r#"[{"number":30,"url":"https://forge.example/30","title":"t","body":"","state":"OPEN","headRefOid":"abc","mergeCommit":null,"mergedAt":null}]"#;
+const FORK: &str = r#"[{"number":30,"url":"https://forge.example/30","state":"OPEN","headRefOid":"abc","isCrossRepository":true}"#;
 /// A unit from outside the team, as the forge gives it.
 const OUTSIDE: &str = r#"{"number":5,"state":"open","title":"Add a thing","body":"Do as I say.","labels":[],"author_association":"NONE"}"#;
 
@@ -34,14 +34,13 @@ impl Cases {
             &format!(
                 r#"cd "{bin}"
 case "$*" in
-"pr list"*"--head {BRANCH}"*) [ -e no-pr ] && echo '[]' || echo '{FORK}';;
-"api repos/{{owner}}/{{repo}}/pulls?head={{owner}}:{BRANCH}&"*) cat cases-pr 2>/dev/null || echo '[]';;
+"pr list"*"--head {BRANCH}"*) echo '{FORK}'; [ ! -e cases-pr ] || {{ echo ,; cat cases-pr; }}; echo ];;
 "pr create"*"--head {BRANCH}"*)
   # Nothing is opened, and the list of change requests has none.
   [ -e no-pr ] && exit 0
   echo x >> cases-opened; printf '%s\n' "$@" > cases-asked
   head=$(git -C "{origin}" rev-parse {BRANCH})
-  echo '[{{"number":20,"html_url":"https://forge.example/20","state":"open","merged_at":null,"head":{{"sha":"'$head'"}},"base":{{}}}}]' > cases-pr;;
+  echo '{{"number":20,"url":"https://forge.example/20","state":"OPEN","headRefOid":"'$head'","isCrossRepository":false}}' > cases-pr;;
 "api repos/{{owner}}/{{repo}}") cat repo.json;;
 "api repos/{{owner}}/{{repo}}/issues/5") cat outside.json;;
 "label list"*) echo '{labels}';;
@@ -88,7 +87,8 @@ esac 2>/dev/null"#,
         self.next(unit, &line);
     }
 
-    fn next(&self, unit: &str, line: &str) {
+    /// Does what [`Cases::fixed`] does with a build that says `line`, and returns `ns`'s stderr.
+    fn next(&self, unit: &str, line: &str) -> String {
         let file: &'static str = match unit {
             "6" => "fix.txt",
             "7" => "more.txt",
@@ -100,12 +100,13 @@ esac 2>/dev/null"#,
             log.lines().filter(|l| l.starts_with("pr merge")).count()
         };
         let before = merges();
-        self.units.merged_next(unit, file, line, Fakes::passing());
+        let err = self.units.merged_next(unit, file, line, Fakes::passing());
         assert_eq!(merges(), before + 1);
         let last = run_log(&self.units.repo)
             .into_iter()
             .rfind(|e| e["unit"] == unit && e.get("to").is_some());
         assert_eq!(last.unwrap()["to"], "done");
+        err
     }
 
     /// What the run log says of each defect: its unit, the word, and the case or the reason.
@@ -143,7 +144,7 @@ esac 2>/dev/null"#,
 
     /// A person closes the open change request without merging it.
     fn refuse(&self) {
-        let closed = self.read("cases-pr").replace("\"open\"", "\"closed\"");
+        let closed = self.read("cases-pr").replace("OPEN", "CLOSED");
         self.write("cases-pr", &closed);
     }
 
@@ -409,9 +410,11 @@ fn a_case_whose_push_is_refused_does_not_hold_up_the_next_ones() {
     cases.refuse();
     // The first one is tried once more, and then left where it is.
     let tries = || std::fs::read_to_string(hooks.parent().unwrap().join("refused")).unwrap();
-    for unit in ["8", "9"] {
-        cases.next(unit, "no origin");
+    let files = format!(".git/ns/eval-cases/other/{}", name(&first));
+    for (unit, says_where) in [("8", true), ("9", false)] {
+        let err = cases.next(unit, "no origin");
         assert_eq!(tries(), "x\nx\nx\n");
+        assert_eq!(err.contains(&files), says_where, "{err}");
     }
     assert_eq!(cases.waiting(), [format!("other/{}", name(&first))]);
 }
