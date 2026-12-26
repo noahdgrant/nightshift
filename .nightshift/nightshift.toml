@@ -36,7 +36,7 @@ max_base_moves = 3
 # Whether a unit that a rebase conflict in ship sent back to build merges next, while the others wait for it in ship: true or false; false lets units merge in the order they are ready. Needs `queue = true`.
 reserve_after_conflict = true
 # What the risk classifier's answer on a change `ns` is about to merge does: "off" asks no session, "record" writes the answer to the run log, "hold" also leaves a change it holds for a person.
-risk = "record"
+risk = "hold"
 
 [ship]
 # Seconds ship waits for the change request's checks: a whole number above 0. `--ci-timeout-seconds` wins over it.
