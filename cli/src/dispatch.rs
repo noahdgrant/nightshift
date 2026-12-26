@@ -20,6 +20,12 @@ const UNPINNED: [&[&str]; 5] = [
     &["forge", "set"],
 ];
 
+/// The commands that run under the `ns` that was started where the pin cannot be found.
+const REFUSED: [&[&str]; 2] = [
+    &["hook", "run", "pre-tool"],
+    &["hook", "run", "session-start"],
+];
+
 /// The first version whose commands are `ns <noun> <verb>`.
 const NOUN_VERB: &str = "0.12.0";
 
@@ -75,8 +81,13 @@ pub fn run(args: &[OsString]) -> Result<()> {
     if skipped {
         return Ok(());
     }
-    let Ok(top) = vcs::get().workspace_find(&std::env::current_dir()?) else {
-        return Ok(());
+    let top = match vcs::get().workspace_find(&std::env::current_dir()?) {
+        Ok(top) => top,
+        Err(e) if e.is::<vcs::NoCheckout>() || not_installed(&e) => return Ok(()),
+        // The harness takes a hook that stops for one with nothing to say: a merge would go on, and a
+        // session that starts would not be told what is wrong.
+        Err(_) if REFUSED.iter().any(|hook| words.starts_with(hook)) => return Ok(()),
+        Err(e) => return Err(e.context("cannot tell which ns this repository is pinned to")),
     };
     let Some(pinned) = manifest::pin_read(&top)?.version else {
         return Ok(());
@@ -114,6 +125,12 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let mut next = Process::new(binary);
     next.args(args.iter().skip(1)).env("NS_DISPATCHED", "1");
     Err(os::get().process_replace(next))
+}
+
+/// Whether `e` is of a version control this machine does not have, so no checkout can be found.
+fn not_installed(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Whether the `ns` of `version` spells its commands the way the versions before [`NOUN_VERB`] did.
