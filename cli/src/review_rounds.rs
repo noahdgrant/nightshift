@@ -265,7 +265,8 @@ impl Row {
 
 /// What the table cannot say in a header.
 const NOTE: &str = "not confirmed: share of the findings raised (their number in brackets), only \
-                    from reviews that logged their verifiers' counts\n\
+                    from reviews that logged their verifiers' counts; one still open in a later \
+                    review counts again\n\
                     escaped defects: those found so far that the units merged in the week introduced\n\
                     * a recent week looks better than it is: more of its defects may not have been \
                     found yet\n";
@@ -618,7 +619,7 @@ mod tests {
             "week      units  passed first  passed by second  median rounds  not confirmed  escaped defects\n\
              2026-W44  2      50%           50%               1.5            -              -\n\
              2026-W45  0      -             -                 -              25% (4)        -\n\
-             not confirmed: share of the findings raised (their number in brackets), only from reviews that logged their verifiers' counts\n\
+             not confirmed: share of the findings raised (their number in brackets), only from reviews that logged their verifiers' counts; one still open in a later review counts again\n\
              escaped defects: those found so far that the units merged in the week introduced\n\
              * a recent week looks better than it is: more of its defects may not have been found yet\n"
         );

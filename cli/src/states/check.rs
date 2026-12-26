@@ -29,13 +29,22 @@ pub fn run(
 ) -> Result<Outcome> {
     let dir = workspace(ctx)?;
     let id = ctx.unit.to_string();
-    let text = batch(ctx, state, place, write, vec![prompt])?.remove(0);
+    let text = batch(ctx, state, place, write, vec![prompt])?
+        .remove(0)
+        .text;
     artifact::write(&dir, &id, "evidence.md", &text)?;
     Ok(match verdict::parse(&text) {
         Some(Verdict::Pass) => Outcome::Pass,
         Some(Verdict::Inconclusive) => Outcome::Inconclusive,
         _ => Outcome::Fail,
     })
+}
+
+/// What one check of a [`batch`] said, verdict included.
+pub struct Evidence {
+    pub text: String,
+    /// The id to resume its session by. `None` when the harness gave none.
+    pub session: Option<String>,
 }
 
 /// [`run`] for several checks at once, which the harness may run side by side: the evidence of
@@ -48,7 +57,7 @@ pub fn batch(
     place: Place,
     write: bool,
     prompts: Vec<String>,
-) -> Result<Vec<String>> {
+) -> Result<Vec<Evidence>> {
     let dir = workspace(ctx)?;
     let id = ctx.unit.to_string();
     let amend = verdict::evidence_ending_in(&dir, &id, Verdict::Error).map(|error| {
@@ -84,7 +93,10 @@ pub fn batch(
         } else if verdict::parse(&reply.text).is_none() {
             "the evidence does not end with a verdict".to_string()
         } else {
-            evidence.push(reply.text);
+            evidence.push(Evidence {
+                text: reply.text,
+                session: reply.session,
+            });
             continue;
         };
         return Err(went_wrong(&dir, &id, &reply.text, &problem)?);

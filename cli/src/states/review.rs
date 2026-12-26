@@ -1,12 +1,11 @@
 use anyhow::{Context as _, Result};
 
 use super::build_summary::{self, BuildSummary, Missing};
+use super::findings::{self, Names, Said, Status};
 use super::resolution::{self, Lap};
 use super::rounds::Rounds;
 use super::verdict::{self, Verdict, FAIL_LINE, PASS_LINE};
-use super::{
-    base, check, findings, passed, review_page, standards, Context, Done, Facts, SessionVerdict,
-};
+use super::{base, check, passed, review_page, standards, Context, Done, Facts, SessionVerdict};
 use crate::artifact;
 use crate::harness::Reply;
 use crate::manifest::{self, Place};
@@ -135,6 +134,332 @@ struct Raised<'a> {
     findings: Vec<String>,
 }
 
+impl Raised<'_> {
+    /// Its findings, which [`names_give`] named.
+    fn open(&self) -> Vec<Open> {
+        self.findings
+            .iter()
+            .filter_map(|text| {
+                Some(Open {
+                    session: self.focus.name.to_string(),
+                    name: findings::name(text)?.to_string(),
+                    text: text.clone(),
+                    part: Part::Finding,
+                })
+            })
+            .collect()
+    }
+}
+
+/// A finding the last review left open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Open {
+    /// The session whose section holds it.
+    session: String,
+    name: String,
+    /// The finding as the review keeps it, its name included.
+    text: String,
+    part: Part,
+}
+
+/// What of a session's section an [`Open`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Finding,
+    /// The whole of a section, for what it leaves open and no finding of it holds.
+    Whole,
+}
+
+/// The last review, which did not pass.
+struct Previous {
+    /// Its text, with a name under each finding.
+    text: String,
+    open: Vec<Open>,
+}
+
+impl Previous {
+    /// Reads the review `text`, which `names` are for. A review by an `ns` that gave no names gets
+    /// the same ones each time it is read.
+    fn read(text: &str, mut names: Names) -> Previous {
+        let named = findings::named(text, &mut names);
+        let mut open = Vec::new();
+        // Before there were names, a status could be in any words, and a session could pass with one
+        // still open.
+        let is_later = names.round() > 1;
+        let unnamed = |said: &str| {
+            is_later && !findings::has_names(text) && said.to_lowercase().contains("still open")
+        };
+        for session in text.lines().filter_map(|line| line.strip_prefix(SECTION)) {
+            let (Some(before), Some(section)) =
+                (section_named(text, session), section_named(&named, session))
+            else {
+                continue;
+            };
+            let verdict = verdict::parse(section);
+            if verdict == Some(Verdict::Pass) && !unnamed(before) {
+                continue;
+            }
+            let failed = matches!(verdict, Some(Verdict::Fail | Verdict::Inconclusive));
+            let mut found: Vec<Open> = findings::standing(section)
+                .into_iter()
+                .filter_map(|text| {
+                    Some(Open {
+                        session: session.to_string(),
+                        name: findings::name(&text)?.to_string(),
+                        text,
+                        part: Part::Finding,
+                    })
+                })
+                // What a session that did not fail raised is not open.
+                .filter(|open| failed || !names.is_own(&open.name))
+                .collect();
+            let is_silent = found.is_empty() || findings::leaves_unnamed(section);
+            if (failed && is_silent) || unnamed(before) {
+                let name = names.next();
+                found.push(Open {
+                    session: session.to_string(),
+                    text: findings::whole(before, &name),
+                    name,
+                    part: Part::Whole,
+                });
+            }
+            open.append(&mut found);
+        }
+        Previous { text: named, open }
+    }
+
+    /// The open findings each of `focuses` is asked about. One goes to the session that has it, or,
+    /// when no session of that name runs, as after the one session of a short lap or a change to
+    /// `[review] sessions`, to the first that shares an area with it, so one session answers for each.
+    fn shared_out(&self, focuses: &[Focus]) -> Vec<Vec<&Open>> {
+        let mut asked = vec![Vec::new(); focuses.len()];
+        for open in &self.open {
+            let areas = areas_of(&open.session);
+            let to = focuses
+                .iter()
+                .position(|f| f.name == open.session)
+                .or_else(|| {
+                    let shares = |f: &Focus| f.areas.iter().any(|a| areas.contains(a));
+                    focuses.iter().position(shares)
+                })
+                .unwrap_or(0);
+            asked[to].push(open);
+        }
+        asked
+    }
+
+    /// What the session of `focus` is told of the `asked` findings: its own section without what its
+    /// verifiers did not confirm, each finding that is not in it, and how to give their statuses.
+    /// `None` when it is asked about none.
+    fn shown(&self, focus: &Focus, asked: &[&Open]) -> Option<String> {
+        if asked.is_empty() {
+            return None;
+        }
+        let own = section(&self.text, focus)
+            .filter(|own| {
+                matches!(
+                    verdict::parse(own),
+                    Some(Verdict::Fail | Verdict::Inconclusive)
+                )
+            })
+            .map(findings::unconfirmed_removed);
+        let is_in_own = |open: &Open| own.is_some() && open.session == focus.name;
+        let others = asked
+            .iter()
+            .filter(|open| !is_in_own(open))
+            .map(|open| open.text.clone());
+        let text: Vec<String> = own.iter().cloned().chain(others).collect();
+        let list: String = asked
+            .iter()
+            .map(|open| match open.part {
+                Part::Whole if is_in_own(open) => format!(
+                    "- `{}`: all that the review above leaves open and gives no name\n",
+                    open.name
+                ),
+                Part::Finding | Part::Whole => format!("- `{}`\n", open.name),
+            })
+            .collect();
+        Some(format!(
+            "{}\n\n{STATUS_RULES}\n\n{}",
+            text.join("\n\n"),
+            list.trim_end()
+        ))
+    }
+}
+
+/// The areas of the session named `name`, none when this `ns` has no such session.
+fn areas_of(name: &str) -> &'static [Area] {
+    ALL.iter()
+        .chain(&GROUPS)
+        .chain(&EACH)
+        .find(|focus| focus.name == name)
+        .map_or(&[], |focus| focus.areas)
+}
+
+/// How a session is told to give the status of each earlier finding, before the list of their names.
+/// [`findings::status_said`] reads it.
+const STATUS_RULES: &str =
+    "Give each finding named below its status on a line of its own, exactly \
+    `<name>: Fixed`, `<name>: Still open` or `<name>: Withdrawn`, with the reason under it. Only \
+    these lines are read, and a finding without one stays open. Do not write the finding again.";
+
+/// The prompt that asks for the status of the findings `names`, which a session left out of `said`
+/// after it was `told` to give them. It stands on its own: a supervised run offers a resumed turn to
+/// a new agent, which knows only what this says.
+fn status_ask(names: &[&str], told: &str, said: &str) -> String {
+    let list: String = names.iter().map(|name| format!("- `{name}`\n")).collect();
+    format!(
+        "# Give the missing statuses\n\n\
+         A review session ended with no line that gives the status, and nothing else, of each earlier \
+         finding named here:\n\n{list}\n\
+         You are that session resumed, or a new one that did none of its work. Do not review the \
+         change again and change no file. Below are what the session ended on and what it was told. \
+         Answer with only one line for each name, exactly `<name>: Fixed`, `<name>: Still open` or \
+         `<name>: Withdrawn`: what the session found or, when it does not say, what the change \
+         shows. When neither tells, the finding is still open.\n\n\
+         # What the session ended on\n\n{said}\n\n\
+         # What the session was told\n\n{told}\n"
+    )
+}
+
+/// An earlier finding with the status a session gave it.
+struct Settled {
+    open: Open,
+    status: Status,
+}
+
+impl Settled {
+    fn is_open(&self) -> bool {
+        match self.status {
+            Status::StillOpen => true,
+            Status::Fixed | Status::Withdrawn => false,
+        }
+    }
+}
+
+/// What a session of a review said, once `ns` has read the statuses in it.
+struct Answered {
+    text: String,
+    settled: Vec<Settled>,
+    /// Whether it says that something is still open, which no verifier judges.
+    leaves_open: bool,
+}
+
+/// Reads from what a session said, after it was `told` its prompt, the status of each finding it was
+/// `asked` about. The session is asked once more for those it left out, so a slip in the form costs no
+/// round. A finding still without a status, or with two that differ, is still open. A session that
+/// passes with one open fails, and so does one that says a name nobody asked about is still open.
+fn statuses_settle(
+    ctx: &mut Context,
+    told: &str,
+    evidence: check::Evidence,
+    asked: &[&Open],
+) -> Result<Answered> {
+    let text = findings::own_lines_removed(&evidence.text);
+    let missing: Vec<&str> = asked
+        .iter()
+        .map(|open| open.name.as_str())
+        .filter(|name| findings::status_said(&text, name) == Said::Missing)
+        .collect();
+    let mut answer = String::new();
+    if let (Some(session), false) = (evidence.session, missing.is_empty()) {
+        let ask = status_ask(&missing, told, &evidence.text);
+        let reply =
+            check::session_resume_look(ctx, State::Review, Place::Review, false, ask, session)?;
+        if reply.success {
+            answer = reply.text;
+        }
+    }
+    Ok(settle(text, &answer, asked))
+}
+
+/// The status of each `asked` finding from what its session said, `text`, and from its `answer` when
+/// it was asked again for those it left out, with the text the review goes on with.
+fn settle(text: String, answer: &str, asked: &[&Open]) -> Answered {
+    let settled: Vec<Settled> = asked
+        .iter()
+        .map(|open| {
+            let said = match findings::status_said(&text, &open.name) {
+                Said::Missing => findings::status_said(answer, &open.name),
+                said @ (Said::One(_) | Said::Differs) => said,
+            };
+            let status = match said {
+                Said::One(status) => status,
+                Said::Missing | Said::Differs => Status::StillOpen,
+            };
+            Settled {
+                open: (*open).clone(),
+                status,
+            }
+        })
+        .collect();
+    let names: Vec<&str> = asked.iter().map(|open| open.name.as_str()).collect();
+    let is_open = settled.iter().any(Settled::is_open)
+        || findings::open_unasked(&text, &names)
+        || findings::open_unasked(answer, &names);
+    let leaves_open = is_open || findings::open_in_bold(&text, &names);
+    let text = match verdict::parse(&text) {
+        Some(Verdict::Pass) if is_open => {
+            let why = "An earlier finding is still open, so this session fails.";
+            verdict_replace(&text, why, FAIL_LINE)
+        }
+        Some(_) | None => text,
+    };
+    Answered {
+        text,
+        settled,
+        leaves_open,
+    }
+}
+
+/// `text`, what a session said, with `why` and `line` in place of its verdict line.
+fn verdict_replace(text: &str, why: &str, line: &str) -> String {
+    let body = text
+        .trim_end()
+        .rsplit_once('\n')
+        .map_or("", |(body, _)| body.trim_end());
+    format!("{body}\n\n{why}\n{line}\n")
+}
+
+/// The section to keep of a session that said `text`: the status of each earlier finding it was asked
+/// about, those still open in full, for the build and the next review, and then the text.
+fn settled_kept(text: &str, settled: &[Settled]) -> String {
+    if settled.is_empty() {
+        return text.to_string();
+    }
+    let lines: Vec<String> = settled
+        .iter()
+        .map(|s| findings::status_line(&s.open.name, s.status))
+        .collect();
+    let open = settled
+        .iter()
+        .filter(|s| s.is_open())
+        .map(|s| s.open.text.clone());
+    let parts: Vec<String> = std::iter::once(lines.join("\n"))
+        .chain(open)
+        .chain([text.to_string()])
+        .collect();
+    parts.join("\n\n")
+}
+
+/// Gives each finding of `kept`, the sections of review `round`, that has no name its own, which is not
+/// in them or in `before`, what the reviews before it said.
+fn names_give(kept: &mut [Section], round: usize, before: &str) {
+    let said: Vec<&str> = kept.iter().map(|section| section.text.as_str()).collect();
+    let mut names = Names::new(round, format!("{before}\n{}", said.join("\n")));
+    for section in kept {
+        section.text = findings::named(&section.text, &mut names);
+    }
+}
+
+/// All that the `reviews` of a unit said.
+fn said_before(reviews: &Rounds) -> String {
+    let texts: Vec<String> = (1..=reviews.so_far())
+        .filter_map(|n| reviews.nth(n))
+        .collect();
+    texts.join("\n")
+}
+
 /// The heading that starts a session's section in the kept review.
 pub(super) const SECTION: &str = "# Review session: ";
 
@@ -176,7 +501,6 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let id = ctx.unit.to_string();
     let reviews = Rounds::new(&dir, &id, "review");
     let last = reviews.last();
-    let previous = reviews.last_unmet();
     let round = reviews.so_far() + 1;
     let seen = Seen {
         head: &head,
@@ -202,9 +526,20 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         ),
     };
     let path = lap.as_ref().map(Lap::path_line).unwrap_or_default();
+    let previous = reviews
+        .last_unmet()
+        .map(|text| Previous::read(&text, Names::new(round - 1, said_before(&reviews))));
+    let asked: Vec<Vec<&Open>> = previous.as_ref().map_or_else(
+        || vec![Vec::new(); focuses.len()],
+        |p| p.shared_out(focuses),
+    );
     let plan: Vec<_> = focuses
         .iter()
-        .map(|focus| (focus, kept(last.as_deref(), since.as_deref(), focus)))
+        .zip(&asked)
+        .map(|(focus, asked)| {
+            let held = kept(last.as_deref(), since.as_deref(), focus);
+            (focus, held.filter(|_| asked.is_empty()))
+        })
         .collect();
     let names = |keeps: bool| -> Vec<&str> {
         plan.iter()
@@ -225,13 +560,11 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let shown = screenshots_section(&ui::screenshots_list(&dir, &id)?);
     // Every session of the round runs in one batch, which a supervised run offers at once.
     let mut prompts = Vec::new();
-    for (focus, held) in &plan {
+    for ((focus, held), asked) in plan.iter().zip(&asked) {
         if held.is_some() {
             continue;
         }
-        let earlier = previous
-            .as_deref()
-            .and_then(|text| earlier_findings(text, focus));
+        let earlier = previous.as_ref().and_then(|p| p.shown(focus, asked));
         prompts.push(
             prompt(
                 &skill,
@@ -253,27 +586,42 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     }
     let held: Vec<bool> = plan.iter().map(|(_, held)| held.is_some()).collect();
     passed::as_built_check(ctx, &dir, &id, &head)?;
-    let mut said = check::batch(ctx, State::Review, Place::Review, false, prompts)?.into_iter();
-    let mut kept: Vec<Section> = plan
+    let mut said = check::batch(ctx, State::Review, Place::Review, false, prompts.clone())?
         .into_iter()
-        .map(|(focus, held)| Section {
-            focus,
-            text: match held {
-                Some(section) => section.to_string(),
-                None => said.next().unwrap_or_default(),
+        .zip(&prompts);
+    let mut kept: Vec<Section> = Vec::new();
+    let mut settled: Vec<Vec<Settled>> = Vec::new();
+    let mut leaves_open = Vec::new();
+    for ((focus, held), asked) in plan.into_iter().zip(&asked) {
+        let answered = match held {
+            Some(section) => Answered {
+                text: section.to_string(),
+                settled: Vec::new(),
+                leaves_open: false,
             },
-        })
-        .collect();
+            None => {
+                let (evidence, told) = said.next().context("a review session gave no evidence")?;
+                statuses_settle(ctx, told, evidence, asked)?
+            }
+        };
+        kept.push(Section {
+            focus,
+            text: answered.text,
+        });
+        settled.push(answered.settled);
+        leaves_open.push(answered.leaves_open);
+    }
     let ran: Vec<usize> = (0..kept.len()).filter(|&i| !held[i]).collect();
     // Only a FAIL is checked: an ERROR or any other verdict stays as it is.
     if verifiers > 0 {
-        let checked_with = |focus| Checked {
-            focus,
+        let checked_with = |i: usize| Checked {
+            focus: kept[i].focus,
             title: &unit.title,
             body: &unit.body,
             build: &build,
             diff: change,
             standards: &standards,
+            leaves_open: leaves_open[i],
         };
         let failed: Vec<usize> = ran
             .iter()
@@ -284,7 +632,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             verifiers,
             &failed
                 .iter()
-                .map(|&i| (checked_with(kept[i].focus), kept[i].text.clone()))
+                .map(|&i| (checked_with(i), kept[i].text.clone()))
                 .collect::<Vec<_>>(),
             |prompts| check::sessions_look(ctx, State::Review, Place::Review, false, prompts),
         )?;
@@ -292,6 +640,10 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             kept[i].text = text;
         }
     }
+    for (section, settled) in kept.iter_mut().zip(&settled) {
+        section.text = settled_kept(&section.text, settled);
+    }
+    names_give(&mut kept, round, &said_before(&reviews));
     // A review asks for only PASS and FAIL; any other verdict does not let the unit ship.
     let passed = kept
         .iter()
@@ -310,16 +662,20 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         "summary_fix": "rewritten",
         "rechecked": raised.iter().map(|r| r.focus.name).collect::<Vec<_>>(),
     }))?;
-    let prompts = raised
+    let prompts: Vec<String> = raised
         .iter()
         .map(|r| recheck_prompt(r, summary.as_str(), &diff))
         .collect();
-    let again = check::batch(ctx, State::Review, Place::Review, false, prompts)?;
-    for (raised, again) in raised.iter().zip(again) {
+    let again = check::batch(ctx, State::Review, Place::Review, false, prompts.clone())?;
+    for ((raised, again), told) in raised.iter().zip(again).zip(&prompts) {
+        let open = raised.open();
+        let again = statuses_settle(ctx, told, again, &open.iter().collect::<Vec<_>>())?;
+        let again = settled_kept(&again.text, &again.settled);
         if let Some(section) = kept.iter_mut().find(|s| s.focus.name == raised.focus.name) {
             section.text = again;
         }
     }
+    names_give(&mut kept, round + 1, &said_before(&reviews));
     let passed = kept
         .iter()
         .all(|s| verdict::parse(&s.text) == Some(Verdict::Pass));
@@ -511,20 +867,23 @@ fn summary_rewrite(
 const RECHECK_RULES: &str = "# Check the rewritten build summary\n\n\
     You reviewed this change and raised the findings below against its build summary. The \
     summary has been rewritten to fix them, and the change has not. Judge only whether the \
-    summary below is now true to the change, for each finding: give it **Fixed** or **Still \
-    open** and a reason. Read the code in the workspace if you need to, and change nothing. Raise \
+    summary below is now true to the change, for each finding. Read the code in the workspace if you need to, and change nothing. Raise \
     nothing new. A finding whose defect is in the code, the tests or the docs, and not only in \
-    the summary, is **Still open** however the summary now describes it: a summary that admits a \
+    the summary, is still open however the summary now describes it: a summary that admits a \
     defect does not fix it.\n\n\
-    Write each finding still open again in full, as you were given it, its `Fix level:` and \
-    `Fix in:` lines included. End with a last line that is exactly `VERDICT: FAIL` when any \
+    End with a last line that is exactly `VERDICT: FAIL` when any \
     finding is still open, and exactly `VERDICT: PASS` when none is.";
 
 /// The prompt that asks the session that `raised` findings whether the rewritten `summary` fixes
 /// them.
 fn recheck_prompt(raised: &Raised, summary: &str, diff: &str) -> String {
+    let names: String = raised
+        .open()
+        .iter()
+        .map(|open| format!("- `{}`\n", open.name))
+        .collect();
     format!(
-        "{RECHECK_RULES}\n\n# Your findings, from the {} session\n\n{}\n\n\
+        "{RECHECK_RULES}\n\n# Your findings, from the {} session\n\n{}\n\n{STATUS_RULES}\n\n{names}\n\
          # The build summary\n\n{summary}\n\n# The change\n\n{diff}\n",
         raised.focus.name,
         raised.findings.join("\n\n")
@@ -599,6 +958,8 @@ pub struct Checked<'a> {
     pub build: &'a str,
     pub diff: &'a str,
     pub standards: &'a str,
+    /// Whether the session says that something is still open, which no verifier judges.
+    pub leaves_open: bool,
 }
 
 /// Has up to `verifiers` sessions, none of them the one that raised it, check each finding of each
@@ -636,9 +997,13 @@ pub fn findings_verify(
     Ok(failed
         .iter()
         .zip(&each)
-        .map(|((_, found), findings)| {
+        .map(|((checked, found), findings)| {
             let votes: Vec<Vec<Vote>> = votes.by_ref().take(findings.len()).collect();
-            verified(found, &votes)
+            let text = verified(found, &votes);
+            match checked.leaves_open {
+                true => text,
+                false => unconfirmed_passed(text, &votes),
+            }
         })
         .collect())
 }
@@ -773,35 +1138,37 @@ fn majority_confirms(votes: &[Vote]) -> bool {
 }
 
 /// `found`, what one review session said, with a `Verification:` line under each finding that
-/// says whether a majority of its `votes` confirmed it, and how each verifier voted and why. A
-/// session that failed and none of whose findings were confirmed passes, unless it holds an earlier
-/// finding still open, which its verifiers do not judge. Any other verdict, such as ERROR, stays.
+/// says whether a majority of its `votes` confirmed it, and how each verifier voted and why.
 fn verified(found: &str, votes: &[Vec<Vote>]) -> String {
     let mut marks = Vec::new();
-    let mut any = false;
     for each in votes {
         let yes = each.iter().filter(|v| v.confirms()).count();
         let confirmed = majority_confirms(each);
-        any |= confirmed;
         let said: Vec<String> = each.iter().map(Vote::to_string).collect();
         marks.push(findings::verification_line(confirmed, yes, &said));
     }
-    let text = findings::mark(found, &marks);
-    let failed = verdict::parse(found) == Some(Verdict::Fail);
-    if votes.is_empty() || any || !failed || findings::still_open(found) {
+    findings::mark(found, &marks)
+}
+
+/// `text`, what a session said, passed when it failed and its `votes` confirmed none of its findings.
+/// Any other verdict, such as ERROR, stays, and so does a FAIL with no finding to vote on.
+fn unconfirmed_passed(text: String, votes: &[Vec<Vote>]) -> String {
+    let any = votes.iter().any(|each| majority_confirms(each));
+    if votes.is_empty() || any || verdict::parse(&text) != Some(Verdict::Fail) {
         return text;
     }
-    let body = text
-        .trim_end()
-        .rsplit_once('\n')
-        .map_or("", |(body, _)| body.trim_end());
-    format!("{body}\n\nNo finding of this session was confirmed, so it passes.\n{PASS_LINE}\n")
+    verdict_replace(
+        &text,
+        "No finding of this session was confirmed, so it passes.",
+        PASS_LINE,
+    )
 }
 
 /// The sessions of a failed review, `kept`, that raised its findings, each with the findings that
 /// stand, when every one of them is fixed only in the build summary. `None` when a session that did
-/// not pass ended in anything but FAIL, holds a finding fixed in the repository, an earlier finding
-/// still open, or no finding at all: the unit goes back to build, as for any failed review.
+/// not pass ended in anything but FAIL, holds a finding fixed in the repository, or no finding at
+/// all: the unit goes back to build, as for any failed review. An earlier finding still open counts
+/// as any other, for its section holds it in full.
 fn summary_fixable<'a>(kept: &[Section<'a>]) -> Option<Vec<Raised<'a>>> {
     let mut raised = Vec::new();
     for section in kept {
@@ -811,8 +1178,9 @@ fn summary_fixable<'a>(kept: &[Section<'a>]) -> Option<Vec<Raised<'a>>> {
             _ => return None,
         }
         let findings = findings::standing(&section.text);
+        // What it leaves open and gives no name may have its fix in the code.
         if findings.is_empty()
-            || findings::still_open(&section.text)
+            || findings::leaves_unnamed(&section.text)
             || !findings.iter().all(|f| findings::summary_only(f))
         {
             return None;
@@ -946,30 +1314,6 @@ fn merge(sessions: &[Section], passed: bool) -> String {
     text.push_str(if passed { PASS_LINE } else { FAIL_LINE });
     text.push('\n');
     text
-}
-
-/// What the session of `focus` found in the kept review `text`, when its verdict was not a pass,
-/// without the findings its verifiers did not confirm. When `text` has no section for `focus`, as
-/// after the one session of a short lap or a change to `[review] sessions`, every session of it
-/// that did not pass is this one's to check.
-fn earlier_findings(text: &str, focus: &Focus) -> Option<String> {
-    let unmet = |section: &str| {
-        matches!(
-            verdict::parse(section),
-            Some(Verdict::Fail | Verdict::Inconclusive)
-        )
-        .then(|| findings::unconfirmed_removed(section))
-    };
-    if let Some(own) = section(text, focus) {
-        return unmet(own);
-    }
-    let all: Vec<String> = text
-        .lines()
-        .filter_map(|line| line.strip_prefix(SECTION))
-        .filter_map(|name| section_named(text, name))
-        .filter_map(unmet)
-        .collect();
-    (!all.is_empty()).then(|| all.join("\n\n"))
 }
 
 /// Whether the session of `focus` judged the change in the last review `last`: its section ended
@@ -1595,77 +1939,275 @@ mod tests {
         );
     }
 
+    /// The review of `sections`, each a session's focus and what it said, as round 1 keeps it.
+    fn first_round(sections: &[(&'static Focus, &str)]) -> String {
+        let kept: Vec<Section> = sections
+            .iter()
+            .map(|&(focus, text)| Section {
+                focus,
+                text: found(text),
+            })
+            .collect();
+        merge(&kept, false)
+    }
+
+    /// The review `text`, kept as `round`.
+    fn previous_read(text: &str, round: usize) -> Previous {
+        Previous::read(text, Names::new(round, text.to_string()))
+    }
+
+    /// The names of the findings each of `focuses` is asked about after `text`, kept as `round`.
+    fn asked_of(text: &str, round: usize, focuses: &[Focus]) -> Vec<Vec<String>> {
+        previous_read(text, round)
+            .shared_out(focuses)
+            .iter()
+            .map(|asked| asked.iter().map(|open| open.name.clone()).collect())
+            .collect()
+    }
+
+    /// What the `i`th of `focuses` is shown after `text`, kept as round 1.
+    fn shown(text: &str, focuses: &[Focus], i: usize) -> Option<String> {
+        let previous = previous_read(text, 1);
+        previous.shown(&focuses[i], &previous.shared_out(focuses)[i])
+    }
+
+    const LEAK: &str = "- `a.rs:3` leak\n- Fix level: code";
+    const RACE: &str = "- `b.rs:9` race\n- Fix level: code";
+
     #[test]
-    fn a_session_is_shown_only_its_own_unmet_findings() {
-        let text = merge(
-            &[
-                Section {
-                    focus: &GROUPS[0],
-                    text: found("hole\nVERDICT: FAIL\n"),
-                },
-                Section {
-                    focus: &GROUPS[1],
-                    text: found("fine\nVERDICT: PASS\n"),
-                },
-                Section {
-                    focus: &GROUPS[2],
-                    text: found("hm\nVERDICT: INCONCLUSIVE\n"),
-                },
-            ],
-            false,
+    fn a_session_is_shown_its_own_findings_with_their_names_and_asked_for_a_status_of_each() {
+        let text = first_round(&[
+            (&GROUPS[0], &format!("{LEAK}\n\n{RACE}\n\nVERDICT: FAIL")),
+            (&GROUPS[1], "fine\nVERDICT: PASS"),
+            (&GROUPS[2], &format!("{RACE}\n\nVERDICT: INCONCLUSIVE")),
+        ]);
+        assert_eq!(
+            asked_of(&text, 1, &GROUPS),
+            [vec!["F1-shs", "F1-mgt"], vec![], vec!["F1-tdd"]]
         );
         assert_eq!(
-            earlier_findings(&text, &GROUPS[0]).as_deref(),
-            Some("hole\nVERDICT: FAIL")
+            shown(&text, &GROUPS, 0).unwrap(),
+            format!(
+                "{LEAK}\n- Finding name: F1-shs\n\n{RACE}\n- Finding name: F1-mgt\n\nVERDICT: FAIL\n\n\
+                 {STATUS_RULES}\n\n- `F1-shs`\n- `F1-mgt`"
+            )
         );
-        assert_eq!(earlier_findings(&text, &GROUPS[1]), None);
+        assert_eq!(shown(&text, &GROUPS, 1), None);
+    }
+
+    #[test]
+    fn a_failed_session_with_no_finding_that_can_be_read_is_asked_about_all_it_said() {
+        let text = first_round(&[(&GROUPS[0], "hole\nVERDICT: FAIL")]);
         assert_eq!(
-            earlier_findings(&text, &GROUPS[2]).as_deref(),
-            Some("hm\nVERDICT: INCONCLUSIVE")
+            shown(&text, &GROUPS, 0).unwrap(),
+            format!(
+                "hole\nVERDICT: FAIL\n\n{STATUS_RULES}\n\n\
+                 - `F1-shs`: all that the review above leaves open and gives no name"
+            )
         );
-        // A focus the review had no session for checks every session's findings that were not met.
+        assert!(previous_read("no sections\nVERDICT: FAIL\n", 1)
+            .open
+            .is_empty());
+    }
+
+    #[test]
+    fn one_session_answers_for_a_finding_of_a_session_that_does_not_run() {
+        let text = first_round(&[
+            (&GROUPS[0], &format!("{LEAK}\n\nVERDICT: FAIL")),
+            (&GROUPS[2], "hm\nVERDICT: FAIL"),
+        ]);
         assert_eq!(
-            earlier_findings(&text, &EACH[0]).as_deref(),
-            Some("hole\nVERDICT: FAIL\n\nhm\nVERDICT: INCONCLUSIVE")
+            asked_of(&text, 1, &EACH),
+            [
+                vec!["F1-shs"],
+                vec![],
+                vec![],
+                vec![],
+                vec!["F1-mgt"],
+                vec![]
+            ]
         );
+        assert!(shown(&text, &EACH, 0)
+            .unwrap()
+            .starts_with(&format!("{LEAK}\n- Finding name: F1-shs\n\nGive each")));
+        assert!(shown(&text, &EACH, 4).unwrap().contains("\n> hm\n"));
+        let whole = first_round(&[(&ALL[0], &format!("{LEAK}\n\nVERDICT: FAIL"))]);
         assert_eq!(
-            earlier_findings("no sections\nVERDICT: FAIL\n", &GROUPS[0]),
-            None
+            asked_of(&whole, 1, &GROUPS),
+            [vec!["F1-shs"], vec![], vec![]]
         );
     }
 
     #[test]
-    fn a_finding_with_a_fix_level_is_passed_on_whole() {
-        let finding = "src/a.rs:3 a path built from a string\nFix level: code\nDurable fix: a `RepoPath` type\nVERDICT: FAIL\n";
-        let text = merge(
-            &[Section {
-                focus: &GROUPS[0],
-                text: found(finding),
-            }],
-            false,
-        );
+    fn a_review_kept_before_there_were_names_is_asked_about_what_it_left_open_in_words() {
+        let text = first_round(&[(
+            &GROUPS[0],
+            &format!("**Finding 1: Still open.** Half.\n\n{RACE}\n\nVERDICT: FAIL"),
+        )]);
+        assert_eq!(asked_of(&text, 2, &GROUPS)[0], ["F2-xpc", "F2-kbx"]);
+        // One such an `ns` passed all the same.
+        let passed = first_round(&[
+            (
+                &GROUPS[0],
+                &format!("**Finding 1: Still open.**\n\n{RACE}\n\nVERDICT: PASS"),
+            ),
+            (&GROUPS[1], "hole\nVERDICT: FAIL"),
+        ]);
         assert_eq!(
-            earlier_findings(&text, &GROUPS[0]).as_deref(),
-            Some(finding.trim_end())
+            asked_of(&passed, 2, &GROUPS),
+            [vec!["F2-kbx"], vec!["F2-kwj"], vec![]]
         );
+        // No earlier finding can be open in a first review.
+        assert_eq!(asked_of(&passed, 1, &GROUPS)[0], Vec::<String>::new());
+        // The same names when the review goes wrong and is run again.
+        assert_eq!(asked_of(&text, 2, &GROUPS), asked_of(&text, 2, &GROUPS));
+    }
+
+    /// What the only session of the next round, `round`, keeps when it says `reply`, and `told` when
+    /// asked again.
+    fn next(text: &str, round: usize, reply: &str, told: &str) -> String {
+        let previous = previous_read(text, round - 1);
+        let asked = &previous.shared_out(&ALL)[0];
+        let answered = settle(findings::own_lines_removed(reply), told, asked);
+        let mut kept = [Section {
+            focus: &ALL[0],
+            text: settled_kept(&answered.text, &answered.settled),
+        }];
+        names_give(&mut kept, round, text);
+        merge(&kept, false)
     }
 
     #[test]
-    fn the_last_section_does_not_take_the_reviews_own_verdict() {
-        let text = merge(
-            &[
-                Section {
-                    focus: &GROUPS[0],
-                    text: found("hole\nVERDICT: FAIL\n"),
-                },
-                Section {
-                    focus: &GROUPS[1],
-                    text: found("fine\nVERDICT: PASS\n"),
-                },
-            ],
-            false,
+    fn a_finding_keeps_its_name_over_every_round_until_it_is_settled() {
+        let first = first_round(&[(&ALL[0], &format!("{LEAK}\n\n{RACE}\n\nVERDICT: FAIL"))]);
+        // The order of the lines and a list of the session's own say nothing.
+        let second = next(
+            &first,
+            2,
+            &format!("1. The race\nF1-mgt: Still open\nHalf.\n\n2. The leak\nF1-shs: Fixed\n\n{LEAK}\n\nVERDICT: FAIL"),
+            "",
         );
-        assert_eq!(earlier_findings(&text, &GROUPS[1]), None);
+        assert_eq!(asked_of(&second, 2, &ALL), [["F1-mgt", "F2-xpc"]]);
+        let open = previous_read(&second, 2).open;
+        assert_eq!(open[0].text, format!("{RACE}\n- Finding name: F1-mgt"));
+        let third = next(
+            &second,
+            3,
+            "F1-mgt: Still open\nF2-xpc: Withdrawn\nVERDICT: FAIL",
+            "",
+        );
+        assert_eq!(asked_of(&third, 3, &ALL), [["F1-mgt"]]);
+        assert_eq!(previous_read(&third, 3).open[0].text, open[0].text);
+        let fourth = next(&third, 4, "F1-mgt: Fixed\nVERDICT: PASS", "");
+        assert!(fourth.contains("- Finding status: F1-mgt Fixed\n"));
+        assert!(previous_read(&fourth, 4).open.is_empty());
+    }
+
+    #[test]
+    fn what_a_failed_session_said_stays_one_finding_while_it_is_open() {
+        let first = first_round(&[(
+            &ALL[0],
+            "## Mine\n\n1. **Still open**: a hole\n\nVERDICT: FAIL",
+        )]);
+        let second = next(
+            &first,
+            2,
+            "Nothing new.\nVERDICT: PASS",
+            "F1-shs: Still open",
+        );
+        let open = previous_read(&second, 2).open;
+        assert_eq!(open.len(), 1);
+        assert_eq!(
+            (open[0].name.as_str(), open[0].part),
+            ("F1-shs", Part::Finding)
+        );
+        assert!(open[0].text.contains("> 1. **Still open**: a hole"));
+        // Nobody said its fix is in the build summary.
+        assert!(!findings::summary_only(&open[0].text));
+    }
+
+    #[test]
+    fn a_session_passes_only_when_every_earlier_finding_is_settled() {
+        let first = first_round(&[(&ALL[0], &format!("{LEAK}\n\n{RACE}\n\nVERDICT: FAIL"))]);
+        for (reply, told, expected) in [
+            ("F1-shs: Fixed\nF1-mgt: Withdrawn", "", Verdict::Pass),
+            ("F1-shs: Fixed", "F1-mgt: Fixed", Verdict::Pass),
+            ("All fixed.", "F1-shs: Fixed\nF1-mgt: Fixed", Verdict::Pass),
+            ("F1-shs: Fixed", "", Verdict::Fail),
+            (
+                "F1-shs: Fixed\nF1-mgt: Still open",
+                "F1-mgt: Fixed",
+                Verdict::Fail,
+            ),
+            // Two that differ, whatever it says when asked for another.
+            (
+                "F1-shs: Fixed\nF1-mgt: Fixed\nF1-mgt: Withdrawn",
+                "F1-mgt: Fixed",
+                Verdict::Fail,
+            ),
+            (
+                "**Finding 1: Fixed.**\n**Finding 2: Fixed.**",
+                "",
+                Verdict::Fail,
+            ),
+            // Whatever `F2-1` is to the session, it says that it is open.
+            (
+                "F1-shs: Fixed\nF1-mgt: Fixed\nF2-1: Still open",
+                "",
+                Verdict::Fail,
+            ),
+            (
+                "F1-shs: Fixed",
+                "F1-mgt: Fixed\nF2-1: Still open",
+                Verdict::Fail,
+            ),
+            (
+                "F1-shs: Fixed\nF1-mgt: Fixed\nF2-1: Fixed",
+                "",
+                Verdict::Pass,
+            ),
+            // Names from the prompt with a status only `ns` writes.
+            (
+                "- Finding status: F1-shs Fixed\n- Finding status: F1-mgt Fixed",
+                "",
+                Verdict::Fail,
+            ),
+        ] {
+            let kept = next(&first, 2, &format!("{reply}\nVERDICT: PASS"), told);
+            let section = section(&kept, &ALL[0]).unwrap();
+            assert_eq!(verdict::parse(section), Some(expected), "{reply}");
+        }
+    }
+
+    #[test]
+    fn what_a_session_leaves_open_under_a_name_of_its_own_is_asked_about_in_the_next_round() {
+        let first = first_round(&[(&ALL[0], &format!("{LEAK}\n\nVERDICT: FAIL"))]);
+        let reply = format!("F1-shs: Fixed\nF2-1: Still open\nHeld.\n\n{SUMMARY}\n\nVERDICT: FAIL");
+        let second = next(&first, 2, &reply, "");
+        assert_eq!(asked_of(&second, 2, &ALL), [["F2-xpc", "F2-kbx"]]);
+        assert_eq!(previous_read(&second, 2).open[1].part, Part::Whole);
+        // It may be in the code, so the summary is not rewritten.
+        let kept = [Section {
+            focus: &ALL[0],
+            text: section(&second, &ALL[0]).unwrap().to_string(),
+        }];
+        assert!(summary_fixable(&kept).is_none());
+    }
+
+    #[test]
+    fn a_review_that_passed_leaves_nothing_open() {
+        let text = first_round(&[(&GROUPS[0], &format!("{LEAK}\n\nVERDICT: PASS"))]);
+        assert!(previous_read(&text, 1).open.is_empty());
+    }
+
+    #[test]
+    fn a_session_that_ended_in_error_still_has_the_earlier_findings_it_was_asked_about() {
+        let first = first_round(&[(&ALL[0], &format!("{LEAK}\n\nVERDICT: FAIL"))]);
+        let second = next(&first, 2, &format!("{RACE}\n\nVERDICT: ERROR"), "");
+        assert_eq!(asked_of(&second, 2, &ALL), [["F1-shs"]]);
+        let previous = previous_read(&second, 2);
+        let told = previous.shown(&ALL[0], &previous.shared_out(&ALL)[0]);
+        assert!(told.unwrap().starts_with(LEAK));
     }
 
     #[test]
@@ -1746,12 +2288,6 @@ mod tests {
         assert_eq!(fixable(&passed), None);
         let bare = [said(&GROUPS[0], &["bad"], "VERDICT: FAIL")];
         assert_eq!(fixable(&bare), None);
-        let open = [said(
-            &GROUPS[2],
-            &["1. **Still open**: the leak.", SUMMARY],
-            "VERDICT: FAIL",
-        )];
-        assert_eq!(fixable(&open), None);
         let inconclusive = [said(&GROUPS[2], &[SUMMARY], "VERDICT: INCONCLUSIVE")];
         assert_eq!(fixable(&inconclusive), None);
     }
@@ -1864,6 +2400,11 @@ mod tests {
         );
     }
 
+    /// `found` as [`findings_verify`] leaves it after `votes`, for a session with no earlier finding.
+    fn judged_by(found: &str, votes: &[Vec<Vote>]) -> String {
+        unconfirmed_passed(verified(found, votes), votes)
+    }
+
     const TWO: &str = "Looked hard.\n\n- `a.rs:3` wrong\n- Fix level: code\n\n\
                        - `b.rs:9` a guess\n- Fix level: none\n\nVERDICT: FAIL\n";
 
@@ -1890,7 +2431,7 @@ mod tests {
 
     #[test]
     fn a_session_none_of_whose_findings_is_confirmed_passes_and_keeps_them_marked() {
-        let got = verified(
+        let got = judged_by(
             TWO,
             &[vec![vote(false, "no")], vec![vote(false, "nor this")]],
         );
@@ -1912,7 +2453,7 @@ mod tests {
     #[test]
     fn a_tie_does_not_confirm() {
         let one = "- `a.rs:3` wrong\n- Fix level: code\nVERDICT: FAIL\n";
-        let got = verified(one, &[vec![vote(true, "y"), vote(false, "n")]]);
+        let got = judged_by(one, &[vec![vote(true, "y"), vote(false, "n")]]);
         assert!(got.contains("not confirmed (1 of 2 verifiers confirmed it)"));
         assert!(got.ends_with(PASS_LINE_END));
     }
@@ -1921,13 +2462,33 @@ mod tests {
 
     #[test]
     fn a_session_with_an_earlier_finding_still_open_or_no_finding_keeps_its_fail() {
-        let open = "## Earlier findings\n\n1. **Still open**: the leak.\n\n\
-                    - `a.rs:3` wrong\n- Fix level: code\n\nVERDICT: FAIL\n";
-        let got = verified(open, &[vec![vote(false, "no")]]);
+        let open = "F1-shs: Still open\n\n- `a.rs:3` wrong\n- Fix level: code\n\nVERDICT: FAIL\n";
+        let checked = Checked {
+            focus: &GROUPS[0],
+            title: "",
+            body: "",
+            build: "",
+            diff: "",
+            standards: "",
+            leaves_open: true,
+        };
+        let got = findings_verify(1, &[(checked, open.to_string())], |prompts| {
+            let reply = |_| Reply {
+                text: "REASON: no\nNOT CONFIRMED".into(),
+                success: true,
+                session: None,
+                transcript: Vec::new(),
+                earlier: Vec::new(),
+                model: crate::harness::KeptModel::Asked,
+            };
+            Ok(prompts.iter().map(reply).collect())
+        })
+        .unwrap()
+        .remove(0);
         assert!(got.contains("- Verification: not confirmed"), "{got}");
         assert!(got.ends_with("VERDICT: FAIL\n"), "{got}");
         assert_eq!(
-            verified("bad\nVERDICT: FAIL\n", &[]),
+            judged_by("bad\nVERDICT: FAIL\n", &[]),
             "bad\nVERDICT: FAIL\n"
         );
     }
@@ -1935,7 +2496,7 @@ mod tests {
     #[test]
     fn a_session_that_ends_in_error_is_not_turned_into_a_pass() {
         let broke = "- `a.rs:3` wrong\n- Fix level: code\n\nbroke\nVERDICT: ERROR\n";
-        let got = verified(broke, &[vec![vote(false, "no")]]);
+        let got = judged_by(broke, &[vec![vote(false, "no")]]);
         assert_eq!(
             got,
             "- `a.rs:3` wrong\n- Fix level: code\n\
@@ -1948,7 +2509,7 @@ mod tests {
     fn a_finding_that_says_still_open_in_plain_text_can_be_passed() {
         let plain =
             "- Still open: the handle is never closed\n- Fix level: code\n\nVERDICT: FAIL\n";
-        let got = verified(plain, &[vec![vote(false, "no")]]);
+        let got = judged_by(plain, &[vec![vote(false, "no")]]);
         assert!(got.ends_with(PASS_LINE_END), "{got}");
     }
 
@@ -1957,7 +2518,7 @@ mod tests {
         let twins =
             "### 1. one\n\n**Fix level:** `code`\n\n### 1. one\n\n**Fix level:** `code`\n\n\
                      VERDICT: FAIL\n";
-        let got = verified(twins, &[vec![vote(false, "a")], vec![vote(false, "b")]]);
+        let got = judged_by(twins, &[vec![vote(false, "a")], vec![vote(false, "b")]]);
         assert_eq!(
             got,
             "### 1. one\n\n**Fix level:** `code`\n\
@@ -2077,7 +2638,7 @@ mod tests {
             }],
             false,
         );
-        let earlier = earlier_findings(&text, &GROUPS[0]).unwrap();
+        let earlier = shown(&text, &GROUPS, 0).unwrap();
         assert!(earlier.contains("`a.rs:3` wrong"), "{earlier}");
         assert!(!earlier.contains("`b.rs:9`"), "{earlier}");
     }
@@ -2091,6 +2652,7 @@ mod tests {
             build: "built",
             diff: "DIFF",
             standards: "STD",
+            leaves_open: false,
         };
         let got = verifier_prompt(&checked, "- `a.rs:3` wrong\n- Fix level: code");
         assert!(got.starts_with("# Check one review finding\n\n"), "{got}");
