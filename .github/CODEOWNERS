@@ -32,6 +32,7 @@ CODEOWNERS @noahdgrant
 /cli/src/states/passed.rs @noahdgrant
 /cli/src/states/ship.rs @noahdgrant
 /cli/src/supervise.rs @noahdgrant
+/cli/src/two_approvals.rs @noahdgrant
 /cli/src/vcs/git.rs @noahdgrant
 
 # The findings of the scanners that are accepted.

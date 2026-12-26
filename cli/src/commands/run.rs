@@ -27,7 +27,9 @@ use crate::states::{
     self, after_merge, retrospective, review, ship, Context, Done, BUILT_SNAPSHOT,
 };
 use crate::transcripts::Transcripts;
-use crate::{auto, config, forge, harness, manifest, os, record, status, vcs, workspace};
+use crate::{
+    auto, config, forge, harness, manifest, os, record, status, two_approvals, vcs, workspace,
+};
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -305,7 +307,7 @@ pub fn run(mut args: Args) -> Result<()> {
         Resume::Finished => return finished(ctx, &log, args.from_auto, Finish::Done),
         // The person's merge, once it is there, is graded and cleaned up like `ns`'s own.
         Resume::WaitingForMerge => {
-            let branch = workspace::locate(&root, &unit)?.branch;
+            let workspace::Workspace { path, branch, .. } = workspace::locate(&root, &unit)?;
             match ctx.forge.change_request_get(&root, &branch)? {
                 Some(cr) => match cr.state {
                     ChangeState::Merged => {
@@ -313,15 +315,34 @@ pub fn run(mut args: Args) -> Result<()> {
                         retrospective::merged_note(&log, &approvals, &unit, &cr)?;
                         State::Retrospective
                     }
-                    // A person's approval since the run left it waiting lets `--merge` finish it.
-                    ChangeState::Open
-                        if ctx.ship.merge && ship::approval_find(&ctx, &root)?.is_some() =>
-                    {
-                        State::Ship
-                    }
                     ChangeState::Open => {
-                        let finish = Finish::WaitingForMerge(cr.url);
-                        return finished(ctx, &log, args.from_auto, finish);
+                        // A person's approval since the run left it waiting lets `--merge` finish it.
+                        let approved =
+                            ctx.ship.merge && ship::approval_find(&ctx, &root)?.is_some();
+                        // Not while it lacks one of two people's: `ship` could only rebase it, and an
+                        // approval already given would not count for the new commit.
+                        let two = |hold: &String| two_approvals::is_hold(hold);
+                        let needs_two = approved
+                            && path.exists()
+                            && log.holds_last(&unit)?.iter().flatten().any(two);
+                        let short = match log.judged(&unit)?.reviewed {
+                            Some(commit) if needs_two => {
+                                let tip = ctx.vcs.base_fetch(&root)?;
+                                let tip = tip.as_deref();
+                                ship::approvals_look(&ctx, &root, &path, &cr, &commit, tip)?
+                            }
+                            Some(_) | None => None,
+                        };
+                        if approved && short.is_none() {
+                            State::Ship
+                        } else {
+                            let refreshes = !args.from_auto && short.is_none();
+                            let finish = Finish::WaitingForMerge {
+                                url: cr.url,
+                                approvals: short.map(|s| s.waits_say()),
+                            };
+                            return finished(ctx, &log, !refreshes, finish);
+                        }
                     }
                     ChangeState::Closed => State::CleanUp,
                 },
@@ -1022,8 +1043,12 @@ fn comments_since_note(
 enum Finish {
     /// It reached `done`.
     Done,
-    /// Its change request, at this address, is open and waits for a person to merge it.
-    WaitingForMerge(String),
+    /// Its change request, at `url`, is open and waits for a person to merge it, and for `approvals`
+    /// when two people must approve it.
+    WaitingForMerge {
+        url: String,
+        approvals: Option<String>,
+    },
 }
 
 impl Finish {
@@ -1031,7 +1056,7 @@ impl Finish {
     fn state(&self) -> State {
         match self {
             Finish::Done => State::Done,
-            Finish::WaitingForMerge(_) => State::CleanUp,
+            Finish::WaitingForMerge { .. } => State::CleanUp,
         }
     }
 
@@ -1039,8 +1064,13 @@ impl Finish {
     fn line(&self, unit: &str) -> Value {
         match self {
             Finish::Done => json!({ "unit": unit, "state": State::Done.to_string() }),
-            Finish::WaitingForMerge(url) => {
-                json!({ "unit": unit, "waiting": WAITING_MERGE, "change_request": url })
+            Finish::WaitingForMerge { url, approvals } => {
+                let mut line =
+                    json!({ "unit": unit, "waiting": WAITING_MERGE, "change_request": url });
+                if let Some(approvals) = approvals {
+                    line["approvals"] = approvals.as_str().into();
+                }
+                line
             }
         }
     }
@@ -1048,15 +1078,15 @@ impl Finish {
 
 /// Looks again at a unit whose run has ended, `finish` says where, and prints it as one JSON line.
 /// A change request that is still open and behind its base branch is refreshed first, unless
-/// `ns runner start` asked: the line then says whether it was current, refreshed, or sent back to
-/// `build`. For a unit that is done, one that has merged since is graded, unless it has grades,
+/// it is left `as_it_is`, as when `ns runner start` asked or it lacks one of two people's approvals:
+/// the line then says whether it was current, refreshed, or sent back to `build`. For a unit that is done, one that has merged since is graded, unless it has grades,
 /// then cleaned up, and the unit's status goes with it. A change request still open changes
 /// nothing else.
-fn finished(mut ctx: Context, log: &RunLog, from_auto: bool, finish: Finish) -> Result<()> {
+fn finished(mut ctx: Context, log: &RunLog, as_it_is: bool, finish: Finish) -> Result<()> {
     let root = ctx.vcs.root_find(&ctx.from)?;
     let unit = ctx.unit.to_string();
     let mut line = finish.line(&unit);
-    if ctx.ship.queue && !from_auto {
+    if ctx.ship.queue && !as_it_is {
         if let Some(refresh) = open_refresh(&mut ctx, log, &root, &unit)? {
             match refresh {
                 Refresh::Current => line["refresh"] = "current".into(),
@@ -1088,7 +1118,7 @@ fn finished(mut ctx: Context, log: &RunLog, from_auto: bool, finish: Finish) -> 
     println!("{}", runlog::event_printed(&line));
     log.append(&line)?;
     match finish {
-        Finish::WaitingForMerge(_) => return Ok(()),
+        Finish::WaitingForMerge { .. } => return Ok(()),
         Finish::Done => {}
     }
     // A change request a person merged after `ship` left it is graded before its workspace goes.
@@ -1109,8 +1139,8 @@ fn open_refresh(
     unit: &str,
 ) -> Result<Option<Refresh>> {
     let wanted = workspace::locate(root, unit)?;
-    let number = match ctx.forge.change_request_get(root, &wanted.branch)? {
-        Some(cr) if cr.state == ChangeState::Open => cr.number,
+    let cr = match ctx.forge.change_request_get(root, &wanted.branch)? {
+        Some(cr) if cr.state == ChangeState::Open => cr,
         _ => return Ok(None),
     };
     if !wanted.path.exists() {
@@ -1123,7 +1153,7 @@ fn open_refresh(
     ctx.workspace = Some(wanted);
     let refresh = match ship::base_behind(ctx.vcs.as_ref(), log, root, &dir, unit)? {
         // A refresh that did not see the checks pass left the branch current.
-        None => ship::open_recheck(ctx, number)?,
+        None => ship::open_recheck(ctx, cr.number)?,
         Some(tip) => {
             let refresh = ship::open_refresh(ctx, &tip)?;
             if refresh == Refresh::Refreshed {
@@ -1142,7 +1172,9 @@ fn open_refresh(
             Some(commit) => commit,
             None => ctx.vcs.workspace_head_find(&dir)?,
         };
-        ship::holds_note(ctx, root, &dir, &commit, None)?;
+        let tip = ctx.vcs.base_fetch(root)?;
+        ship::approvals_look(ctx, root, &dir, &cr, &commit, tip.as_deref())?;
+        ship::holds_note(ctx, root, &dir, &commit, None, tip)?;
     }
     Ok(Some(refresh))
 }

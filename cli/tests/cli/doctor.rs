@@ -1652,3 +1652,59 @@ fn a_policy_page_fails_until_it_is_filled_in_and_names_only_stages_that_exist() 
     std::fs::remove_dir_all(&elsewhere).unwrap();
     only_fails(&setup, "policies", "docs/policies is a link or a file");
 }
+
+#[test]
+fn two_approvals_are_checked_only_when_set_and_against_the_people_who_can_give_them() {
+    let setup = Setup::new();
+    let (_, report) = setup.doctor();
+    let checks = report["checks"].as_array().unwrap();
+    assert!(
+        checks.iter().all(|c| c["name"] != "two_approvals"),
+        "{report}"
+    );
+    setup.manifest_edit("[merge]\n", "[merge]\ntwo_approvals = [\"/billing/\"]\n");
+    // The forge lists the account `ns` works as, one other person and a bot.
+    let writer = |login: &str, kind: &str| serde_json::json!({"login": login, "type": kind, "permissions": {"push": true}});
+    let people = |others: &[&str]| {
+        let mut all = vec![writer("octo", "User"), writer("robot[bot]", "Bot")];
+        all.extend(others.iter().map(|o| writer(o, "User")));
+        let gh = setup.bin().join("gh");
+        let plain = setup.bin().join("gh.plain");
+        if !plain.exists() {
+            std::fs::rename(&gh, &plain).unwrap();
+        }
+        let list = serde_json::Value::from(all);
+        script(
+            &setup.bin(),
+            "gh",
+            &format!(
+                "case \"$*\" in *collaborators*) echo '[{list}]'; exit 0;; esac\nexec \"{}\" \"$@\"",
+                plain.display()
+            ),
+        );
+    };
+    people(&["ann"]);
+    only_fails(
+        &setup,
+        "two_approvals",
+        "asks for the approval of 2 people, and only 1 person in this repository can give one",
+    );
+    people(&["ann", "bob"]);
+    let (ok, report) = setup.doctor();
+    assert!(ok, "{report}");
+    // No file is there yet, which may be meant or be a mistake.
+    assert_eq!(
+        check(&report, "two_approvals")["detail"],
+        "2 people can approve; `/billing/` in `merge.two_approvals` matches no file, so it holds no change of one that is there; correct it if it is misspelled"
+    );
+    std::fs::create_dir(setup.repo.path.join("billing")).unwrap();
+    std::fs::write(setup.repo.path.join("billing/a.rs"), "").unwrap();
+    crate::common::git(&setup.repo.path, &["add", "billing/a.rs"]);
+    let (_, report) = setup.doctor();
+    assert_eq!(
+        check(&report, "two_approvals")["detail"],
+        "2 people can approve"
+    );
+    setup.manifest_edit("[\"/billing/\"]", "true");
+    only_fails(&setup, "two_approvals", "is not a list, so every change");
+}

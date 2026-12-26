@@ -110,6 +110,7 @@ Printed when the run stops before a state because gates ask it to (the default),
 | `waiting` | `string` | The state the unit waits to run, or `merge` when it waits for a person to merge its change request. |
 | `change_request` | `string` | Only with `merge`: the address of the change request. |
 | `refresh` | `string` | Only with `merge`, when the run is not from `ns runner start`: `current` when the change request was up to date with the base branch, `refreshed` when `ns` rebased it and the checks passed (the change request's and, unless `[ship] recheck_locally` is `false`, a local run first), `rechecked` when it was up to date but CI itself had failed its checks (or, with `recheck_locally` `false`, they had failed or not finished), and they then passed. A unit an older `ns` logged as `done` with its change request open gets it on its `state` line. |
+| `approvals` | `string` | Only with `merge`: as on `not_merged` below, when `--merge` and `ns unit approve` allow the merge and two people have not both approved the change. |
 | `verdict` | `string` | Repeated from the move just before, when it had it. |
 | `findings` | `number` | Repeated from the move just before, when it had it. |
 | `not_confirmed` | `number` | Repeated from the move just before, when it had it. |
@@ -203,13 +204,14 @@ Printed, and nothing else runs, when other units have taken an area of a unit th
 
 ### `ns unit run: not_merged`
 
-Printed when `ship` does not merge the change request, so a person does: the change touches a path that has an owner in `CODEOWNERS`, the risk classifier held it, the unit's recorded base was refused or could not be checked (`base_refused`, below), or the base branch kept moving. Also written to the run log, except when the base branch kept moving.
+Printed when `ship` does not merge the change request, so a person does: the change touches a path that has an owner in `CODEOWNERS` or that `[merge] two_approvals` names, the risk classifier held it, the unit's recorded base was refused or could not be checked (`base_refused`, below), or the base branch kept moving. Also written to the run log, except when the base branch kept moving.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `unit` | `number` | The unit's number. |
 | `state` | `string` | Always `ship`. |
 | `not_merged` | `string` | Why, in a sentence. |
+| `approvals` | `string` | How many approvals of two people the change still waits for, on which commit, and whether enough people can give one. Only when `[merge] two_approvals` asks for them and they are not all there. |
 
 ### `ns unit run: unreviewed`
 

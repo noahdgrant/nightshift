@@ -32,6 +32,7 @@ use crate::run::{
 use crate::session::offered;
 use crate::signal::every_result;
 use crate::stop::{runner_stopped_now, stopped_in_build};
+use crate::two_approvals;
 use crate::wait::{stuck, wait};
 
 /// A line `ns` printed, and the command that printed it.
@@ -568,6 +569,7 @@ fn everything_printed() -> Vec<Seen> {
         all.extend(supervised_scenario());
         all.extend(waits_to_start_scenario());
         all.extend(areas_scenario());
+        all.extend(tagged("run", &two_approvals::waited()));
         all
     })
 }

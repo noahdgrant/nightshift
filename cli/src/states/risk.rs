@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use super::{review_page, session_run, Context};
 use crate::harness::{unclaimed_of, unfit_of, usage_limit_of, Needs, Sessions, Task};
 use crate::manifest::{self, Place};
+use crate::marker::{APPROVALS_END, APPROVALS_START};
 use crate::os;
 use crate::runlog::RunLog;
 use crate::state::State;
@@ -277,10 +278,10 @@ pub fn held_before(events: &[Value], unit: &str) -> bool {
 
 pub use crate::marker::{RISK_END as SECTION_END, RISK_START as SECTION_START};
 
-/// `text`, which a session wrote, with nothing in it that reads as one of those lines, so that the only
-/// section a description has is the one `ship` put there.
+/// `text`, which a session wrote, with nothing in it that reads as one of those lines, or as one around
+/// the section on approvals, so that the only such sections a description has are those `ship` put there.
 pub fn markers_off(text: &str) -> String {
-    [SECTION_START, SECTION_END]
+    [SECTION_START, SECTION_END, APPROVALS_START, APPROVALS_END]
         .iter()
         .fold(text.to_string(), |text, line| {
             text.replace(line, &line.replace('<', "&lt;"))

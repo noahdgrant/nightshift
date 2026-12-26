@@ -18,9 +18,10 @@ use crate::harness::Start;
 use crate::layer::{self, Layer, Recorded};
 use crate::os::{self, Os, Runner, RunnerState};
 use crate::states::review_page;
+use crate::two_approvals::Paths;
 use crate::{
     checks, config, conventions, deploy_page, enforcement, forge, harness, instructions, labels,
-    manifest, policies, settings, status, supervise, vcs,
+    manifest, policies, settings, status, supervise, two_approvals, vcs,
 };
 
 #[derive(ClapArgs)]
@@ -99,6 +100,7 @@ pub fn run(_args: Args) -> Result<()> {
                 notify(),
                 unit_env(&root),
             ]);
+            results.extend(two_people(&root, forge.as_ref()));
         }
     }
     let ok = results.iter().all(|c| c.ok);
@@ -573,6 +575,54 @@ fn owners(root: &Path) -> Check {
         ),
         Err(e) => fail("codeowners", format!("{e:#}")),
     }
+}
+
+/// `[merge] two_approvals` must be readable, and at least two people able to give an approval that
+/// counts, or a change it names never merges. A path that matches no file is a warning. A repository that does not set it gets no check.
+fn two_people(root: &Path, forge: &dyn Forge) -> Option<Check> {
+    const NAME: &str = "two_approvals";
+    let text = match manifest::document_read(root) {
+        Ok(document) => document.to_string(),
+        // The settings check says why.
+        Err(_) => return None,
+    };
+    let paths = two_approvals::parse(&text);
+    match &paths {
+        Paths::Unset => return None,
+        Paths::Unreadable { why } => {
+            return Some(fail(
+                NAME,
+                format!(
+                "{why}, so every change needs the approval of two people; fix it, then commit it"
+            ),
+            ))
+        }
+        Paths::Named(_) => {}
+    }
+    Some(match forge.approvers_list(root) {
+        Ok(able) if able.len() < two_approvals::NEEDED => fail(
+            NAME,
+            format!(
+                "`merge.two_approvals` asks for the approval of {}, and only {} in this repository can give one that counts: somebody with write access who is neither a bot nor the account ns works as; give more people write access, or take the setting out",
+                two_approvals::people(two_approvals::NEEDED),
+                two_approvals::people(able.len()),
+            ),
+        ),
+        Ok(able) => match vcs::get().workspace_files_list(root) {
+            Ok(files) => {
+                let mut said = format!("{} can approve", two_approvals::people(able.len()));
+                // No failure, for a team may name a path before it is there.
+                for pattern in paths.unmatched(&files) {
+                    let warning = format!("`{pattern}` in `merge.two_approvals` matches no file, so it holds no change of one that is there; correct it if it is misspelled");
+                    eprintln!("ns: {warning}");
+                    said.push_str(&format!("; {warning}"));
+                }
+                pass(NAME, said)
+            }
+            Err(e) => fail(NAME, format!("{e:#}")),
+        },
+        Err(e) => fail(NAME, format!("who can approve cannot be told: {e:#}")),
+    })
 }
 
 /// The settings of each harness must hold exactly the hooks of this version that the repository

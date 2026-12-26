@@ -95,6 +95,7 @@ pub const SETTINGS: &[Setting] = &[
     set("review", "sessions", "3", "Review sessions that share the six review areas: 1, 3 or 6."),
     set("review", "verifiers", "3", "The most verifier sessions that check each finding of a review: a whole number; 0 turns the check off."),
     set("review", "max_rounds", "5", "Rounds a unit's review gets before its open findings go to a person: a whole number of at least 1."),
+    unset("merge", "two_approvals", "[\"/billing/\"]", "no change needs two people", "Paths whose changes `ns` merges only once two people have approved them on the forge: a list of patterns as `CODEOWNERS` writes them, read on the base branch."),
     set("merge", "queue", "true", "Whether ship serializes merges, one unit at a time under a lock; a conflicting change request is rebased either way: true or false."),
     set("merge", "reserve_after_conflict", "true", "Whether a unit that a rebase conflict in ship sent back to build merges next, while the others wait for it in ship: true or false; false lets units merge in the order they are ready. Needs `queue = true`."),
     set("merge", "max_base_moves", "3", "Times the base branch may move while one change request is merged before the unit is stuck: a whole number of at least 1."),
@@ -542,7 +543,7 @@ mod tests {
             "\n\n[run]\n# Variables each unit's sessions and checks get in its workspace, read from the main checkout: a table of strings that may name {unit}, {workspace} and {env:NAME}, NAME's value in ns's own environment.\n# env = { SCCACHE_BASEDIRS = \"{workspace}\" }  # unset: they get only ns's own environment\n# Free space the filesystem of the workspaces must have before a unit starts: a size such as \"20G\", a whole number and K, M, G or T; a unit below it waits.\n# min_free_disk = \"20G\"  # unset: the disk is not looked at\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 3\n# Units that run at once in the repository, however they are started: a whole number of at least 1. A unit past it waits for one to end.\nmax_running = 1\n# Whether a unit waits to start while another unit that shares one of its `area:` labels has started and not merged: true or false.\none_unit_per_area = true\n# Whether a unit is rebased onto a base branch that moved when it resumes in build, verify or review and before each verify and review: true or false; false leaves the new base to ship.\nrebase_on_resume = true\n# Days a session's transcript is kept: a whole number; 0 keeps them for ever.\ntranscript_days = 7\n\n[review]\n"
         ), "{text}");
         assert!(
-            text.contains("\n[merge]\n# Whether ship serializes merges, one unit at a time under a lock; a conflicting change request is rebased either way: true or false.\nqueue = true\n"),
+            text.contains("\n[merge]\n# Paths whose changes `ns` merges only once two people have approved them on the forge: a list of patterns as `CODEOWNERS` writes them, read on the base branch.\n# two_approvals = [\"/billing/\"]  # unset: no change needs two people\n# Whether ship serializes merges, one unit at a time under a lock; a conflicting change request is rebased either way: true or false.\nqueue = true\n"),
             "{text}"
         );
         assert!(

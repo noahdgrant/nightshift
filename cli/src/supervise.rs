@@ -18,7 +18,7 @@ use crate::record::Record;
 use crate::record_approval::{by_hand, MARKERS};
 use crate::runlog::RunLog;
 use crate::vcs::Vcs;
-use crate::{deploy_page, finish, labels, workspace};
+use crate::{deploy_page, finish, labels, two_approvals, workspace};
 
 /// What every command of these hooks and those of `finish` contains, and no other hook's does: how `ns` tells its own
 /// apart from the rest of the settings when it replaces them.
@@ -204,6 +204,10 @@ fn approves(forge: &dyn Forge, script: &str, commands: &[Vec<String>]) -> bool {
 
 const MERGE: &str = "This change request is labeled needs-human-merge: merge it only when the person has said to, in this conversation.";
 
+/// What is asked when an approval covers the merge of a change that two people must approve: only
+/// `ns` looks whether they have, so the person says so here.
+const MERGE_TWO: &str = "Two people must approve this change on the forge before it merges ([merge] two_approvals), and this command does not look whether they have. `ns unit run <unit> --merge` does, and merges it once they have.";
+
 /// What the rules say about a session running `script` in `dir`: a push to a unit's branch and
 /// closing a unit's change request are refused, and merging a change request held for a person
 /// is asked first, as is an approval of a unit's spec or plan, unless an approval covers its unit at the time `os` gives: then, when the
@@ -249,6 +253,9 @@ pub fn shell_command_decide(
                 if found.labels.iter().any(|l| l == labels::NEEDS_HUMAN_MERGE) =>
             {
                 match approval_find(approvals, log, os.time_now(), &found.branch) {
+                    Some((unit, _)) if needs_two(log, unit) => {
+                        ask = Some(Decision::Ask(MERGE_TWO.to_string()));
+                    }
                     Some((unit, approval)) => {
                         let change_request = match &action.name {
                             ChangeRequestName::Given(name) => name.clone(),
@@ -288,6 +295,18 @@ pub fn shell_command_decide(
     Some(Decision::Allow(
         "A person approved this merge ahead of time with `ns unit approve`.".to_string(),
     ))
+}
+
+/// Whether two people must approve the change of `unit`, as `ship` found when it last left it. A run
+/// log that cannot be read says so too, for then nobody knows.
+fn needs_two(log: Option<&RunLog>, unit: u64) -> bool {
+    log.is_some_and(|log| match log.holds_last(&unit.to_string()) {
+        Ok(holds) => holds
+            .iter()
+            .flatten()
+            .any(|hold| two_approvals::is_hold(hold)),
+        Err(_) => true,
+    })
 }
 
 /// Whether `script` has no command substitution, redirection or variable assignment: text that
@@ -852,6 +871,17 @@ mod tests {
         fn release_download(&self, _: &str, _: &str, _: &[&str], _: &Path) -> Result<()> {
             unreachable!()
         }
+        fn approvers_list(&self, _: &Path) -> Result<Vec<String>> {
+            unreachable!()
+        }
+        fn change_request_approvals_get(
+            &self,
+            _: &Path,
+            _: u64,
+            _: &str,
+        ) -> Result<crate::forge::ApprovalsGiven> {
+            unreachable!()
+        }
         fn change_request_merge(&self, _: &Path, _: u64, _: &str) -> Result<crate::forge::Merge> {
             unreachable!()
         }
@@ -958,6 +988,21 @@ mod tests {
             Some("ask")
         );
         assert_eq!(lines(&dir).len(), 1);
+    }
+
+    #[test]
+    fn an_approved_merge_of_a_change_that_needs_two_people_is_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = log_in(&dir);
+        let paths = two_approvals::parse("[merge]\ntwo_approvals = [\"/a/\"]\n");
+        log.holds_append("12", &paths.holds(&["a/x".to_string()]))
+            .unwrap();
+        let decided = || decide(at(10, 9), &unit_12(), Some(&log), "merge 12");
+        assert_eq!(decided().as_deref(), Some("ask"));
+        assert_eq!(lines(&dir).len(), 1, "nothing says that it was approved");
+        log.holds_append("12", &["x has an owner".to_string()])
+            .unwrap();
+        assert_eq!(decided().as_deref(), Some("allow"));
     }
 
     #[test]

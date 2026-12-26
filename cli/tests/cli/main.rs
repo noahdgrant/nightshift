@@ -38,6 +38,7 @@ pub mod stop;
 mod sync;
 mod triage;
 mod troubleshoot;
+mod two_approvals;
 mod upgrade;
 mod version;
 mod versions;

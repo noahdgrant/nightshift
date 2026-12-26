@@ -205,6 +205,19 @@ pub trait Forge {
         dir: &Path,
     ) -> Result<()>;
 
+    /// The accounts whose approval of a change request of `ns` can count in the repository at `repo`:
+    /// the people who may write to it. No bot is one, and nor is the account `ns` acts as.
+    fn approvers_list(&self, repo: &Path) -> Result<Vec<String>>;
+
+    /// Who has approved change request `number` as it is at the commit `head`, by a review on the
+    /// forge that still stands. One of an earlier commit does not count.
+    fn change_request_approvals_get(
+        &self,
+        repo: &Path,
+        number: u64,
+        head: &str,
+    ) -> Result<ApprovalsGiven>;
+
     /// Merges change request `number` into its base as one commit, only when its head is the
     /// commit `head`. A change request that has moved on since is refused.
     fn change_request_merge(&self, repo: &Path, number: u64, head: &str) -> Result<Merge>;
@@ -456,6 +469,16 @@ pub enum Rerun {
     Started,
     /// No failed check is one the forge can run again, so none runs.
     Nothing,
+}
+
+/// The approvals of a change request that count.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ApprovalsGiven {
+    /// Each person who gave one: one of `approvers_list` who neither opened the change request nor
+    /// wrote a commit of it.
+    pub by: Vec<String>,
+    /// How many people could give one.
+    pub able: usize,
 }
 
 /// What the forge did when asked to merge a change request. Any other refusal is an error.
@@ -764,6 +787,17 @@ mod tests {
         fn release_download(&self, _: &str, _: &str, _: &[&str], _: &Path) -> Result<()> {
             unreachable!()
         }
+        fn approvers_list(&self, _: &Path) -> Result<Vec<String>> {
+            unreachable!()
+        }
+        fn change_request_approvals_get(
+            &self,
+            _: &Path,
+            _: u64,
+            _: &str,
+        ) -> Result<ApprovalsGiven> {
+            unreachable!()
+        }
         fn change_request_merge(&self, _: &Path, _: u64, _: &str) -> Result<Merge> {
             unreachable!()
         }
@@ -925,6 +959,17 @@ mod tests {
             unreachable!()
         }
         fn release_download(&self, _: &str, _: &str, _: &[&str], _: &Path) -> Result<()> {
+            unreachable!()
+        }
+        fn approvers_list(&self, _: &Path) -> Result<Vec<String>> {
+            unreachable!()
+        }
+        fn change_request_approvals_get(
+            &self,
+            _: &Path,
+            _: u64,
+            _: &str,
+        ) -> Result<ApprovalsGiven> {
             unreachable!()
         }
         fn change_request_merge(&self, _: &Path, _: u64, _: &str) -> Result<Merge> {
