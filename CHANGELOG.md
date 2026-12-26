@@ -1,5 +1,60 @@
 # Changelog
 
+## [0.20.0](https://github.com/noahdgrant/nightshift/compare/v0.19.1...v0.20.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* **skills:** six skills have new names, and the old ones are gone: `ns-idea-to-units` is `ns-sdlc-intent`, `ns-requirements` is `ns-sdlc-spec`, `ns-design-doc` is `ns-sdlc-plan`, `ns-build` is `ns-sdlc-build`, `ns-verify` is `ns-sdlc-verify` and `ns-review` is `ns-sdlc-review`. Change the names in a repository's own pages by hand.
+
+### Features
+
+* **cli:** a change request says how it was tested, its risk and how to revert it ([#1408](https://github.com/noahdgrant/nightshift/issues/1408)) ([17515ce](https://github.com/noahdgrant/nightshift/commit/17515cee8ca7618223bfb66cd202ea149bd1017f)), refs [#1390](https://github.com/noahdgrant/nightshift/issues/1390)
+* **cli:** a defect that got past review becomes an eval case ([#1415](https://github.com/noahdgrant/nightshift/issues/1415)) ([40721c3](https://github.com/noahdgrant/nightshift/commit/40721c3c11766b1458c39f60d1fb5a6298c91ad7)), refs [#1392](https://github.com/noahdgrant/nightshift/issues/1392)
+* **cli:** a person approves every spec, and the plan of a risky change ([#1377](https://github.com/noahdgrant/nightshift/issues/1377)) ([c39c658](https://github.com/noahdgrant/nightshift/commit/c39c658d7cba87e29a0280fffef00f5076428976)), refs [#1349](https://github.com/noahdgrant/nightshift/issues/1349)
+* **cli:** a repository can ask for two people on its riskiest changes ([#1417](https://github.com/noahdgrant/nightshift/issues/1417)) ([ae95399](https://github.com/noahdgrant/nightshift/commit/ae95399b801d42066aaa9c7b5a04cbeda05ad597)), refs [#1393](https://github.com/noahdgrant/nightshift/issues/1393)
+* **cli:** a scheduled scan of the code files what it finds ([#1378](https://github.com/noahdgrant/nightshift/issues/1378)) ([48b1ab2](https://github.com/noahdgrant/nightshift/commit/48b1ab2cd4b669385b96909bb2ea380f7ae0c24b)), refs [#1355](https://github.com/noahdgrant/nightshift/issues/1355)
+* **cli:** a signal from a running project files an intent ([#1371](https://github.com/noahdgrant/nightshift/issues/1371)) ([0943b69](https://github.com/noahdgrant/nightshift/commit/0943b69236408270c354c565ef4296e5cb7f7585)), refs [#1354](https://github.com/noahdgrant/nightshift/issues/1354)
+* **cli:** each review finding is kept with what came of it ([#1406](https://github.com/noahdgrant/nightshift/issues/1406)) ([56d39f6](https://github.com/noahdgrant/nightshift/commit/56d39f61912885c5cdc6d6cda4acfd2cff3f0124)), refs [#1391](https://github.com/noahdgrant/nightshift/issues/1391)
+* **cli:** one number for each stage says where the work is weak ([#1396](https://github.com/noahdgrant/nightshift/issues/1396)) ([a88af3b](https://github.com/noahdgrant/nightshift/commit/a88af3b8c8674328f0f4c998f522fd6d0b83f793)), refs [#1351](https://github.com/noahdgrant/nightshift/issues/1351)
+* **cli:** the framework holds a session to the checks, not only asks ([#1360](https://github.com/noahdgrant/nightshift/issues/1360)) ([d06f790](https://github.com/noahdgrant/nightshift/commit/d06f790d47cd63afd228daf858f99b0b2c77558b)), refs [#1341](https://github.com/noahdgrant/nightshift/issues/1341)
+* **cli:** the spec and the plan are comments on the issue ([#1369](https://github.com/noahdgrant/nightshift/issues/1369)) ([fc2b562](https://github.com/noahdgrant/nightshift/commit/fc2b56283c0a23cb84bf45a13914cd6923c67d3e)), refs [#1348](https://github.com/noahdgrant/nightshift/issues/1348)
+* **skills:** an intent has a template for a feature and one for a bug ([#1366](https://github.com/noahdgrant/nightshift/issues/1366)) ([7db9e59](https://github.com/noahdgrant/nightshift/commit/7db9e5971a052c6f0f77718ca81cccf4670dea95)), refs [#1347](https://github.com/noahdgrant/nightshift/issues/1347)
+* **skills:** each stage has one skill, named ns-sdlc-* ([#1356](https://github.com/noahdgrant/nightshift/issues/1356)) ([9cd3cc0](https://github.com/noahdgrant/nightshift/commit/9cd3cc04758fb756c7a8afb49784ea038675098d)), refs [#1346](https://github.com/noahdgrant/nightshift/issues/1346)
+* **skills:** ns-sdlc-release prepares a release and stops for a person ([#1365](https://github.com/noahdgrant/nightshift/issues/1365)) ([3a8a111](https://github.com/noahdgrant/nightshift/commit/3a8a111327e2c850cb65cab5bb85f0561e1b0f69)), refs [#1353](https://github.com/noahdgrant/nightshift/issues/1353)
+* **skills:** setup asks for a project's policies, and the stages read them ([#1364](https://github.com/noahdgrant/nightshift/issues/1364)) ([8999325](https://github.com/noahdgrant/nightshift/commit/8999325df3ec5fa9683bc8266f8e2327df41889d)), refs [#1350](https://github.com/noahdgrant/nightshift/issues/1350)
+
+
+### Bug Fixes
+
+* **cli:** a change request from a fork with a unit's branch name hides the unit's own ([#1421](https://github.com/noahdgrant/nightshift/issues/1421)) ([2d81527](https://github.com/noahdgrant/nightshift/commit/2d81527d00f0e3641362e5d643a977f9a87e9fbb)), refs [#1418](https://github.com/noahdgrant/nightshift/issues/1418)
+* **cli:** a merge in a loop or with grouped flags gets past the hook ([#1428](https://github.com/noahdgrant/nightshift/issues/1428)) ([601b1fa](https://github.com/noahdgrant/nightshift/commit/601b1fa9fd4236281cb12e02bf314a661f9c1614)), refs [#1426](https://github.com/noahdgrant/nightshift/issues/1426)
+* **cli:** a pin is skipped without a word when git refuses the checkout ([#1403](https://github.com/noahdgrant/nightshift/issues/1403)) ([e107048](https://github.com/noahdgrant/nightshift/commit/e10704820abd7e93e7b8d3e3be24238936c5e61c)), refs [#1342](https://github.com/noahdgrant/nightshift/issues/1342)
+* **cli:** a plan can name an owned file in a form that is not seen ([#1405](https://github.com/noahdgrant/nightshift/issues/1405)) ([d75eefb](https://github.com/noahdgrant/nightshift/commit/d75eefbec495692a022c57fd0b4c65decb1a838c)), refs [#1387](https://github.com/noahdgrant/nightshift/issues/1387)
+* **cli:** a quote in a here-document can hide a guarded command from the hook ([#1401](https://github.com/noahdgrant/nightshift/issues/1401)) ([84aafa3](https://github.com/noahdgrant/nightshift/commit/84aafa3bca96889e3258f44e6dfa1a51b0468f95)), refs [#1368](https://github.com/noahdgrant/nightshift/issues/1368)
+* **cli:** a repository's own check for a convention counts, whatever its name ([#1395](https://github.com/noahdgrant/nightshift/issues/1395)) ([9673910](https://github.com/noahdgrant/nightshift/commit/9673910dae2bd8b708bc4b15ae96d28200fb3306)), refs [#1357](https://github.com/noahdgrant/nightshift/issues/1357)
+* **cli:** a review can pass with a new finding that has no Fix level line ([#1420](https://github.com/noahdgrant/nightshift/issues/1420)) ([b264650](https://github.com/noahdgrant/nightshift/commit/b2646508e7d6ebc15ec0548e98efaec734d6fdb8)), refs [#1416](https://github.com/noahdgrant/nightshift/issues/1416)
+* **cli:** a review can pass with an earlier finding still open ([#1414](https://github.com/noahdgrant/nightshift/issues/1414)) ([e4961de](https://github.com/noahdgrant/nightshift/commit/e4961de6de9d1d5b02d9a3ca38048c079fc04c4b)), refs [#1407](https://github.com/noahdgrant/nightshift/issues/1407)
+* **cli:** a session of an eval case can read outside its case ([#1388](https://github.com/noahdgrant/nightshift/issues/1388)) ([8320f8b](https://github.com/noahdgrant/nightshift/commit/8320f8b7f79f4764fd29f99dc5d9af26cb3d40b7)), refs [#1380](https://github.com/noahdgrant/nightshift/issues/1380)
+* **cli:** a sync in a worktree's git hook takes a committed skill for an uncommitted one ([#1400](https://github.com/noahdgrant/nightshift/issues/1400)) ([c11caab](https://github.com/noahdgrant/nightshift/commit/c11caabb09f54cbff3b9ee0dd2c2fdea97baf77a)), refs [#1361](https://github.com/noahdgrant/nightshift/issues/1361)
+* **cli:** a taken-over unit stuck in verify after a rebase can be resumed ([#1410](https://github.com/noahdgrant/nightshift/issues/1410)) ([e3b6978](https://github.com/noahdgrant/nightshift/commit/e3b69787a74a5383fa1ee67b1088541e80282ac5)), refs [#1319](https://github.com/noahdgrant/nightshift/issues/1319)
+* **cli:** a unit's merge approval covers a fork's change request of the same branch name ([#1423](https://github.com/noahdgrant/nightshift/issues/1423)) ([3092213](https://github.com/noahdgrant/nightshift/commit/3092213bc0e00d575d7e777df333b44c78fd0867)), refs [#1422](https://github.com/noahdgrant/nightshift/issues/1422)
+* **cli:** a unit's merge approval covers commands that merge something else ([#1425](https://github.com/noahdgrant/nightshift/issues/1425)) ([0a31039](https://github.com/noahdgrant/nightshift/commit/0a3103939f6f2993e9dbd1798fba1edc0547697c)), refs [#1424](https://github.com/noahdgrant/nightshift/issues/1424)
+* **cli:** a withheld security finding is shown to sessions whose text may be filed ([#1384](https://github.com/noahdgrant/nightshift/issues/1384)) ([4614108](https://github.com/noahdgrant/nightshift/commit/4614108f37a3641b90d98d0f1acffe2627fffea8)), refs [#1383](https://github.com/noahdgrant/nightshift/issues/1383)
+* **cli:** AGENTS.md says to wait for the owner's approval of an owned file ([#1372](https://github.com/noahdgrant/nightshift/issues/1372)) ([bcb2bbb](https://github.com/noahdgrant/nightshift/commit/bcb2bbb9e5bc296271a32b2d45fc71aa46dddc91)), refs [#1363](https://github.com/noahdgrant/nightshift/issues/1363)
+* **cli:** ns check in a linked worktree reads the main checkout's rubric files ([#1399](https://github.com/noahdgrant/nightshift/issues/1399)) ([6c7e641](https://github.com/noahdgrant/nightshift/commit/6c7e64155723c1a28561bd91e178ba80f751553f)), refs [#1343](https://github.com/noahdgrant/nightshift/issues/1343)
+* **cli:** ns grade improve files a session's text without cleaning it ([#1386](https://github.com/noahdgrant/nightshift/issues/1386)) ([ec1c824](https://github.com/noahdgrant/nightshift/commit/ec1c82476b8c5e00a4233611f5b30ac7136fc9c6)), refs [#1382](https://github.com/noahdgrant/nightshift/issues/1382)
+* **cli:** ship can overwrite a commit a person pushed while a unit ran ([#1413](https://github.com/noahdgrant/nightshift/issues/1413)) ([e15ccc3](https://github.com/noahdgrant/nightshift/commit/e15ccc3316f98f8e02f8f436c9d36fcf04893b7d)), refs [#1411](https://github.com/noahdgrant/nightshift/issues/1411)
+* **cli:** the hook holds a session in a few cases where it changed nothing ([#1370](https://github.com/noahdgrant/nightshift/issues/1370)) ([4914302](https://github.com/noahdgrant/nightshift/commit/49143029ea3a459e97ca4e555a6d716f22cd8856)), refs [#1367](https://github.com/noahdgrant/nightshift/issues/1367)
+* **cli:** the hook misses work in a new nested repository ([#1402](https://github.com/noahdgrant/nightshift/issues/1402)) ([b069bdb](https://github.com/noahdgrant/nightshift/commit/b069bdb4126339bc6a09629fc2f0c6548c17a565)), refs [#1373](https://github.com/noahdgrant/nightshift/issues/1373)
+* **cli:** two tests of two_approvals pass with a stale section ([#1427](https://github.com/noahdgrant/nightshift/issues/1427)) ([cd55fb6](https://github.com/noahdgrant/nightshift/commit/cd55fb6c17e405b438bab2df17183089c8c58ff3)), refs [#1419](https://github.com/noahdgrant/nightshift/issues/1419)
+* **skills:** a spec stops at contradicting policies, and an intent asks what went wrong ([#1398](https://github.com/noahdgrant/nightshift/issues/1398)) ([8ebb71e](https://github.com/noahdgrant/nightshift/commit/8ebb71e1d6e2c7154a7e86c1abe3c58fe6745903)), refs [#1381](https://github.com/noahdgrant/nightshift/issues/1381)
+
+
+### Documentation
+
+* **skills:** ns-setup covers hardware in use and rules already there ([#1397](https://github.com/noahdgrant/nightshift/issues/1397)) ([7273ad8](https://github.com/noahdgrant/nightshift/commit/7273ad818e436c9312556df62b3b98a0c7f9e563)), refs [#1358](https://github.com/noahdgrant/nightshift/issues/1358) [#1359](https://github.com/noahdgrant/nightshift/issues/1359)
+
 ## [0.19.1](https://github.com/noahdgrant/nightshift/compare/v0.19.0...v0.19.1) (2026-12-25)
 
 
