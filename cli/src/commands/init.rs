@@ -233,6 +233,8 @@ pub fn run(args: Args) -> Result<()> {
         Hosting::Elsewhere | Hosting::Served => conventions::Remote::Present,
     };
     let answers = conventions::settle(&root, layer, remote, &args.conventions, &mut line_ask)?;
+    // Before anything is written: a setting that cannot be read leaves the repository as it is.
+    let workflows = enforcement::workflows(&root, &answers.chosen())?;
     let deploy_page = deploy_page::settle(&root, answers.first, args.deploys, &mut line_ask)?;
     let (before_finish, before_finish_source) =
         finish::settle(&root, args.check_before_finish, &mut line_ask)?;
@@ -273,14 +275,10 @@ pub fn run(args: Args) -> Result<()> {
         // No forge would run them.
         (Layer::Framework, Hosting::NoRemote | Hosting::Elsewhere) => 0,
         (Layer::Framework, Hosting::Served) | (Layer::Factory, _) => {
-            let chosen = answers.chosen();
-            for other in chosen
-                .iter()
-                .filter_map(|c| enforcement::workflow_other(&root, *c))
-            {
+            for other in workflows.iter().filter_map(|w| w.other(&root)) {
                 eprintln!("ns: {other}");
             }
-            files_write(&root, &enforcement::files(&chosen))?
+            files_write(&root, &enforcement::files(&root, &workflows))?
         }
     };
     let issue_forms_written = match hosting {
@@ -300,7 +298,7 @@ pub fn run(args: Args) -> Result<()> {
         forge::get().as_ref(),
         &root,
         hosting,
-        &answers.chosen(),
+        &workflows,
         args.require_checks,
         ask,
     );

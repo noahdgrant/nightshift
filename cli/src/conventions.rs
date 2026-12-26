@@ -2,7 +2,7 @@
 //! each, keeps the answer in `[conventions]` of `.nightshift/nightshift.toml` and writes the ones
 //! chosen into `AGENTS.md`, where every session reads them. `enforcement` checks them on the forge.
 //!
-//! A new one is a variant of [`Convention`], a flag in [`Flags`], a workflow and a line in
+//! A new one is a variant of [`Convention`], a flag in [`Flags`], a workflow and two lines in
 //! `settings::SETTINGS`; the compiler and the tests name what is missing.
 
 use std::path::Path;
@@ -38,6 +38,15 @@ impl Convention {
             Convention::ConventionalTitles => "conventional_titles",
             Convention::ClosesIssue => "closes_issue",
             Convention::OneCommit => "one_commit",
+        }
+    }
+
+    /// The key in [`TABLE`] of the check the repository has of its own for it.
+    pub fn check_key(self) -> &'static str {
+        match self {
+            Convention::ConventionalTitles => "conventional_titles_check",
+            Convention::ClosesIssue => "closes_issue_check",
+            Convention::OneCommit => "one_commit_check",
         }
     }
 
@@ -193,6 +202,41 @@ fn saved(document: &DocumentMut, convention: Convention) -> Result<Option<Choice
             convention.key()
         ),
     }
+}
+
+/// A check of a convention that the repository has of its own, in place of the one `ns` writes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct OwnCheck {
+    /// The path of its workflow from the repository root.
+    pub workflow: String,
+    /// The name it reports to the forge.
+    pub name: String,
+}
+
+/// The check of its own that the settings at `root` name for `convention`, if any.
+pub fn own_check(root: &Path, convention: Convention) -> Result<Option<OwnCheck>> {
+    let document = manifest::document_read(root)?;
+    let key = convention.check_key();
+    let Some(item) = document.get(TABLE).and_then(|t| t.get(key)) else {
+        return Ok(None);
+    };
+    let shape = || {
+        format!("`{TABLE}.{key}` in nightshift.toml is not like `{{ workflow = \".github/workflows/<file>.yml\", name = \"<the name of its check>\" }}`")
+    };
+    let table = item.as_table_like().with_context(shape)?;
+    let text = |key: &str| table.get(key).and_then(|v| v.as_str()).with_context(shape);
+    let (workflow, name) = (text("workflow")?, text("name")?);
+    // The forge runs a workflow only from this directory itself.
+    let runs = workflow
+        .strip_prefix(".github/workflows/")
+        .is_some_and(|f| !f.contains('/') && (f.ends_with(".yml") || f.ends_with(".yaml")));
+    if !runs || name.trim().is_empty() || table.len() != 2 {
+        bail!(shape());
+    }
+    Ok(Some(OwnCheck {
+        workflow: workflow.to_string(),
+        name: name.to_string(),
+    }))
 }
 
 /// Settles each answer for the repository at `root`, asking only for what no flag, no layer and no
@@ -435,11 +479,53 @@ mod tests {
     #[test]
     fn every_convention_has_a_setting() {
         for convention in Convention::ALL {
+            for key in [convention.key(), convention.check_key()] {
+                assert!(
+                    settings::SETTINGS
+                        .iter()
+                        .any(|s| s.table == TABLE && s.key == key),
+                    "{key}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_check_of_the_repositorys_own_is_read_and_any_other_shape_is_an_error_that_names_it() {
+        let d = dir();
+        let read = |value: &str| {
+            let text = format!("[conventions]\nclose = 1\n{value}\n");
+            std::fs::write(manifest::file_find(d.path()), text).unwrap();
+            own_check(d.path(), Convention::ClosesIssue)
+        };
+        assert_eq!(read("").unwrap(), None);
+        let own = OwnCheck {
+            workflow: ".github/workflows/a.yaml".into(),
+            name: "Closes an issue".into(),
+        };
+        for value in [
+            "closes_issue_check = { workflow = \".github/workflows/a.yaml\", name = \"Closes an issue\" }",
+            "[conventions.closes_issue_check]\nworkflow = \".github/workflows/a.yaml\"\nname = \"Closes an issue\"",
+        ] {
+            assert_eq!(read(value).unwrap().as_ref(), Some(&own), "{value}");
+        }
+        for value in [
+            "\"Closes an issue\"",
+            "{ name = \"One\" }",
+            "{ workflow = \".github/workflows/a.yml\" }",
+            "{ workflow = \".github/workflows/a.yml\", name = \" \" }",
+            "{ workflow = \".github/workflows/a.yml\", name = 1 }",
+            "{ workflow = \".github/workflows/a.yml\", name = \"One\", job = \"a\" }",
+            "{ workflow = \"a.yml\", name = \"One\" }",
+            "{ workflow = \".github/workflows/../a.yml\", name = \"One\" }",
+            "{ workflow = \".github/workflows/a.sh\", name = \"One\" }",
+        ] {
+            let error = read(&format!("closes_issue_check = {value}")).unwrap_err();
             assert!(
-                settings::SETTINGS
-                    .iter()
-                    .any(|s| s.table == TABLE && s.key == convention.key()),
-                "{convention:?}"
+                error
+                    .to_string()
+                    .contains("`conventions.closes_issue_check`"),
+                "{value}: {error}"
             );
         }
     }

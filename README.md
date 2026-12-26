@@ -63,7 +63,7 @@ To do it by hand, run `ns init` in the project, fill in the pages and commit wha
 - `REVIEW.md`, what a review must know about the repository: what the product is, where its risks are, what is costly to fix, what failure means there, what to skip and how many nits to allow. `ns-sdlc-review` and [Claude Code's `/code-review`](https://code.claude.com/docs/en/code-review) both read it, each as it is before the change under review. Fill in the first four, each in place of the comment that asks for it.
 - `.claude/settings.json`, whose hooks keep the skills current in a Claude Code session and hold it to the checks (see "What holds a session to the checks"). In a session, ask for what you want ("review this branch", "verify it") or type the name of a skill. Typing `/ns-sdlc-` lists the stages a change goes through: intent, spec, plan, build, verify and review, release in a project that has the deploy page, and maintain in one that names a signal (see "Watch what is running"). The skills work from the conversation and the diff, with no unit.
 - `.nightshift/nightshift.toml`, which pins the repository to this version of `ns` and names the layer: `layer = "framework"`.
-- With a remote on GitHub, a workflow in `.github/workflows/` for each convention you choose (below), and `.github/scripts/check-conventions.sh`, which they call.
+- With a remote on GitHub, a workflow in `.github/workflows/` for each convention you choose that the repository has no check of its own for (below), and `.github/scripts/check-conventions.sh`, which they call.
 - With a remote on GitHub, two issue forms in `.github/ISSUE_TEMPLATE/`, one for a feature and one for a bug, which ask for the same sections as `ns-sdlc-intent`. They set only labels and types the repository has. A repository with an issue template of its own, in any place GitHub reads, gets none. Templates that an organization shares from its `.github` repository are not looked for, and GitHub stops showing those once the repository has its own. To go without the forms, commit them and then delete them: once they are in the history, `ns init` in a full clone does not write them again.
 
 `ns init` asks how the repository works, and each answer has a flag, `yes` or `no`:
@@ -84,6 +84,16 @@ Each convention you choose is also checked on every change request, by a workflo
 | `closes-unit.yml` | `Closes a unit` | the commit's body has a line such as `Closes #12`, and that issue exists |
 | `one-commit.yml` | `One commit` | the change request holds exactly one commit; a merge from the "Update branch" button is a second one |
 
+When the repository has a check of its own for one of them, name its workflow and the name the check reports in `.nightshift/nightshift.toml`:
+
+```toml
+[conventions]
+closes_issue = true
+closes_issue_check = { workflow = ".github/workflows/closes-issue.yml", name = "Closes an issue" }
+```
+
+`conventional_titles_check` and `one_commit_check` do the same for the other two. `ns init` then writes no workflow for that convention, and `ns init` and `ns doctor` look at yours and have the branch rules require its name. To set it before the first `ns init`, make the file with these lines and `layer = "framework"` above them. Set later, delete the workflow `ns init` wrote, and take its check out of the branch rules when they require it. What your check passes is up to you; the rest of this section is about those `ns` writes.
+
 - A **release's own changes**, from release-please or an update of the `ns` pin, are exempt. They are known by their branch in the repository itself, `release-please--…` or `ns-pin--v…`, so a fork cannot claim it.
 - A **revert** is a change like any other: titled `revert: …`, and closing an issue.
 - In a **merge queue** each check passes, and says that it was proven on the change request, which cannot enter the queue before a required check has passed on it.
@@ -91,7 +101,7 @@ Each convention you choose is also checked on every change request, by a workflo
 
 A check blocks a merge only when the branch rules require it. On a terminal `ns init` offers to have the forge do that, and `--require-checks yes` or `no` answers without asking; with neither, it leaves the forge alone. The question and what it says it did name the repository whose rules change: in a fork that also has the original as a remote, `gh` may take the original. With `--require-checks yes` nobody is asked, so `ns` then changes no rule unless `gh` means the repository `origin` points at (a renamed one still counts). It names both, and `gh repo set-default <owner>/<repo>` says which one you mean, or `GH_HOST=<host>` when they are on different hosts. It adds the checks to the ruleset or classic protection that already requires checks on the default branch and keeps every other setting there; when there is none, it makes a ruleset named `Required checks`. A ruleset it cannot read whole, or one that covers other branches or belongs to the organization, it leaves as it is and says what to add by hand. It requires a check only when it is sure that a job in your workflow reports it on every change request, and in the merge queue when the branch has one: a check that nobody reports would block every merge. For a job with another name, a matrix, a call of another workflow, or a `paths` or `branches` filter it says so instead. Changing the rules takes an administrator of the repository. From then on, a commit reaches the default branch only through a change request, unless a rule lets someone past.
 
-The closing line has to reach the base branch with the commit. Under Settings, General, Pull Requests, allow only squash merging, with a default message that takes in the commit's own, such as "Default message" or "Pull request title and commit details". The workflows are yours: `ns` never writes over one that exists. `ns init` and `ns doctor` name one that does not call the script, such as a `closes-unit.yml` or `pr-title.yml` from an earlier `ns`, which never read the commit. To get this version's, delete yours and run `ns init`. An old `closes-unit.yml` that has `labeled` in its types or a `concurrency` block with `cancel-in-progress` blocks merges, because GitHub counts each cancelled run as a failure.
+The closing line has to reach the base branch with the commit. Under Settings, General, Pull Requests, allow only squash merging, with a default message that takes in the commit's own, such as "Default message" or "Pull request title and commit details". The workflows are yours: `ns` never writes over one that exists. `ns init` and `ns doctor` name one that does not call the script, such as a `closes-unit.yml` or `pr-title.yml` from an earlier `ns`, which never read the commit. To get this version's, delete yours and run `ns init`; to keep yours, name it in the settings as above. An old `closes-unit.yml` that has `labeled` in its types or a `concurrency` block with `cancel-in-progress` blocks merges, because GitHub counts each cancelled run as a failure.
 
 GitHub is the only forge the workflows run on. With no remote there, `ns init` writes none, and it and `ns doctor` say that nothing enforces the conventions. `ns` tells by the address of each remote: a host of GitHub's own, one that `gh` has a login for or `GH_HOST` names (an Enterprise server), or an alias in your SSH settings for one of these. For a repository on a host of GitHub's own, on a machine without `gh` or without a login, `ns init` still writes the workflows and says what to set up; `ns doctor` says that it could not check the branch rules, which fails only a repository with the factory. An Enterprise server on a host of its own is known only by its login or `GH_HOST`, so log in there first (`gh auth login --hostname <host>`): until then `ns init` writes no workflow, and `ns doctor` passes and says that no remote is on GitHub.
 
@@ -268,10 +278,16 @@ recheck_locally = true
 [conventions]
 # Whether the title of each commit and change request is a Conventional Commit: true or false. `AGENTS.md` says what each convention asks, and the factory needs all of them.
 # conventional_titles = true  # unset: nobody has answered, and `ns init` asks
+# A workflow of the repository's own that checks the titles, in place of the one `ns init` writes: its path and the name its check reports.
+# conventional_titles_check = { workflow = ".github/workflows/titles.yml", name = "Titles" }  # unset: the workflow `ns init` writes checks it
 # Whether each change closes an issue: true or false.
 # closes_issue = true  # unset: nobody has answered, and `ns init` asks
+# A workflow of the repository's own that checks that each change closes an issue, in place of the one `ns init` writes: its path and the name its check reports.
+# closes_issue_check = { workflow = ".github/workflows/closes-issue.yml", name = "Closes an issue" }  # unset: the workflow `ns init` writes checks it
 # Whether a change request holds exactly one commit: true or false.
 # one_commit = true  # unset: nobody has answered, and `ns init` asks
+# A workflow of the repository's own that checks that a change request holds one commit, in place of the one `ns init` writes: its path and the name its check reports.
+# one_commit_check = { workflow = ".github/workflows/commits.yml", name = "Commits" }  # unset: the workflow `ns init` writes checks it
 
 [check]
 # Commands the checks need, which `ns doctor` runs with `--version`: a list of command names.

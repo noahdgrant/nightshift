@@ -1,11 +1,12 @@
 //! What holds a change request to the conventions a repository chose: a check for each, which runs
-//! on the forge without `ns`, and the forge's branch rules, which require it.
+//! on the forge without `ns`, and the forge's branch rules, which require it. The check is one `ns`
+//! writes, or one of the repository's own that its settings name.
 
 use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use crate::conventions::{self, Ask, Choice, Convention};
+use crate::conventions::{self, Ask, Choice, Convention, OwnCheck};
 use crate::forge::workflow::{self, Event};
 use crate::forge::{ChecksRequired, Forge};
 use crate::layer::Layer;
@@ -18,28 +19,73 @@ const SCRIPT: (&str, &str) = (
 );
 
 /// The workflow that checks one convention.
+#[derive(Debug, Clone)]
 pub struct Workflow {
+    convention: Convention,
     /// Its path from the repository root.
-    pub path: &'static str,
-    text: &'static str,
+    pub path: String,
     /// The name its check reports, which the branch rules require. Another name would drop the
     /// requirement, or have every merge wait for a check that never reports.
-    pub check: &'static str,
+    pub check: String,
+    origin: Origin,
 }
 
-pub fn workflow_of(convention: Convention) -> Workflow {
+/// Whose check of a convention it is.
+#[derive(Debug, Clone, Copy)]
+enum Origin {
+    /// The one `ns init` writes, with this text. The file there may be an earlier or edited one.
+    Ns { text: &'static str },
+    /// One the settings of the repository name, which `ns` never writes.
+    Repository,
+}
+
+/// The workflow of each of `chosen` in the repository at `root`: the one its settings name, else the
+/// one `ns` writes.
+pub fn workflows(root: &Path, chosen: &[Convention]) -> Result<Vec<Workflow>> {
+    chosen
+        .iter()
+        .map(|convention| {
+            Ok(match conventions::own_check(root, *convention)? {
+                Some(OwnCheck { workflow, name }) => Workflow {
+                    convention: *convention,
+                    path: workflow,
+                    check: name,
+                    origin: Origin::Repository,
+                },
+                None => {
+                    let Written { path, text, check } = written_of(*convention);
+                    Workflow {
+                        convention: *convention,
+                        path: path.to_string(),
+                        check: check.to_string(),
+                        origin: Origin::Ns { text },
+                    }
+                }
+            })
+        })
+        .collect()
+}
+
+/// The workflow `ns` writes for one convention.
+struct Written {
+    path: &'static str,
+    text: &'static str,
+    check: &'static str,
+}
+
+fn written_of(convention: Convention) -> Written {
     match convention {
-        Convention::ConventionalTitles => Workflow {
+        Convention::ConventionalTitles => Written {
             path: ".github/workflows/pr-title.yml",
             text: include_str!("../../.github/workflows/pr-title.yml"),
             check: "Conventional Commit title",
         },
-        Convention::ClosesIssue => Workflow {
+        Convention::ClosesIssue => Written {
             path: ".github/workflows/closes-unit.yml",
             text: include_str!("../../.github/workflows/closes-unit.yml"),
             check: "Closes a unit",
         },
-        Convention::OneCommit => Workflow {
+        Convention::OneCommit => Written {
             path: ".github/workflows/one-commit.yml",
             text: include_str!("../../.github/workflows/one-commit.yml"),
             check: "One commit",
@@ -47,69 +93,107 @@ pub fn workflow_of(convention: Convention) -> Workflow {
     }
 }
 
-/// The files that check `chosen`, each a path from the repository root and its text: the workflow of
-/// each and the script they call.
-pub fn files(chosen: &[Convention]) -> Vec<(&'static str, &'static str)> {
-    let mut files: Vec<_> = chosen
+/// The files `ns` writes for `workflows` of the repository at `root`, each a path from there and its
+/// text: its own workflows, and the script when any of `workflows` calls it.
+pub fn files<'a>(root: &Path, workflows: &'a [Workflow]) -> Vec<(&'a str, &'static str)> {
+    let mut files: Vec<_> = workflows
         .iter()
-        .map(|c| workflow_of(*c))
-        .map(|w| (w.path, w.text))
+        .filter_map(|w| match w.origin {
+            Origin::Ns { text } => Some((w.path.as_str(), text)),
+            Origin::Repository => None,
+        })
         .collect();
-    if !files.is_empty() {
+    let (script, _) = SCRIPT;
+    let called = |w: &Workflow| {
+        std::fs::read_to_string(root.join(&w.path)).is_ok_and(|text| text.contains(script))
+    };
+    if !files.is_empty() || workflows.iter().any(called) {
         files.push(SCRIPT);
     }
     files
 }
 
-/// What is wrong in the repository at `root` with the check of `convention`, and how to fix it;
-/// `None` when its workflow is sure to report it. The workflow is the repository's own and may differ.
-pub fn workflow_problem(root: &Path, convention: Convention) -> Option<String> {
-    let Workflow { path, check, .. } = workflow_of(convention);
-    let Ok(text) = std::fs::read_to_string(root.join(path)) else {
-        return Some(format!("{path} is missing; run `ns init`, then commit it"));
-    };
-    if text.contains("labeled") || text.contains("cancel-in-progress") {
-        return Some(format!("{path} still has `labeled` or `cancel-in-progress`, which block a merge once its check is required; remove `labeled` and `unlabeled` from the pull_request types and remove the `concurrency` block"));
+impl Workflow {
+    /// The setting that names a check of the repository's own in its place.
+    fn setting(&self) -> String {
+        format!("`{}.{}`", conventions::TABLE, self.convention.check_key())
     }
-    if let Some(doubt) = workflow::doubt(&text, check, Event::ChangeRequest) {
-        return Some(format!("{path} {doubt}, so ns is not sure that it reports `{check}` on every change request; correct it, or delete the file and run `ns init` for a new one"));
+
+    /// What to do about a file that is not sure to report the check, other than to correct it.
+    fn otherwise(&self) -> String {
+        match self.origin {
+            Origin::Ns { .. } => "delete the file and run `ns init` for a new one".into(),
+            Origin::Repository => format!("name another in {}", self.setting()),
+        }
     }
-    let (script, _) = SCRIPT;
-    if text.contains(script) && !root.join(script).is_file() {
-        return Some(format!(
-            "{path} calls {script}, which is missing; run `ns init`, then commit it"
-        ));
+
+    /// What is wrong with it in the repository at `root`, and how to fix it; `None` when it is sure
+    /// to report its check. The file is the repository's to edit, whoever wrote it.
+    pub fn problem(&self, root: &Path) -> Option<String> {
+        let Workflow { path, check, .. } = self;
+        let Ok(text) = std::fs::read_to_string(root.join(path)) else {
+            let setting = self.setting();
+            return Some(match self.origin {
+                Origin::Ns { .. } => format!("{path} is missing; run `ns init`, then commit it, or name a workflow of your own that checks the same in {setting}"),
+                Origin::Repository => format!("{path}, which {setting} names, is missing; correct that setting"),
+            });
+        };
+        if text.contains("labeled") || text.contains("cancel-in-progress") {
+            return Some(format!("{path} still has `labeled` or `cancel-in-progress`, which block a merge once its check is required; remove `labeled` and `unlabeled` from the pull_request types and remove the `concurrency` block"));
+        }
+        if let Some(doubt) = workflow::doubt(&text, check, Event::ChangeRequest) {
+            return Some(format!("{path} {doubt}, so ns is not sure that it reports `{check}` on every change request; correct it, or {}", self.otherwise()));
+        }
+        let (script, _) = SCRIPT;
+        if text.contains(script) && !root.join(script).is_file() {
+            return Some(format!(
+                "{path} calls {script}, which is missing; run `ns init`, then commit it"
+            ));
+        }
+        None
     }
-    None
+
+    /// That the file in the repository at `root` where `ns` writes its own does not call the script,
+    /// which neither an earlier `ns`'s nor a repository's own does; `None` when it does, is missing
+    /// or is the one the settings name.
+    pub fn other(&self, root: &Path) -> Option<String> {
+        match self.origin {
+            Origin::Ns { .. } => {}
+            Origin::Repository => return None,
+        }
+        let path = &self.path;
+        let text = std::fs::read_to_string(root.join(path)).ok()?;
+        let (script, _) = SCRIPT;
+        (!text.contains(script)).then(|| format!("{path} does not call {script}: it is from an earlier ns, which looked only at the change request and never at its commit, or your own; delete it and run `ns init` for this version's, or keep your own by naming it in {}", self.setting()))
+    }
 }
 
-/// That the workflow of `convention` in the repository at `root` does not call the script, which
-/// neither an earlier `ns`'s nor a repository's own does; `None` when it does or is missing.
-pub fn workflow_other(root: &Path, convention: Convention) -> Option<String> {
-    let path = workflow_of(convention).path;
-    let text = std::fs::read_to_string(root.join(path)).ok()?;
-    let (script, _) = SCRIPT;
-    (!text.contains(script)).then(|| format!("{path} does not call {script}: it is from an earlier ns, which looked only at the change request and never at its commit, or your own; delete it and run `ns init` for this version's"))
+/// A check that is not sure to report in a merge queue, and why.
+pub struct QueueProblem {
+    pub check: String,
+    pub why: String,
 }
 
-/// Those of `conventions` whose workflow in the repository at `root` is not sure to report in the
-/// merge queue that `branch` has, each with why. None when it has no queue, nor one that has a
-/// [`workflow_problem`] already.
+/// Those of `workflows` of the repository at `root` that are not sure to report in the merge queue
+/// that `branch` has. None when it has no queue, nor one that has a [`Workflow::problem`] already.
 pub fn queue_problems(
     forge: &dyn Forge,
     root: &Path,
     branch: &str,
-    conventions: &[Convention],
-) -> Result<Vec<(Convention, String)>> {
-    let problem = |convention: &Convention| {
-        let Workflow { path, check, .. } = workflow_of(*convention);
+    workflows: &[Workflow],
+) -> Result<Vec<QueueProblem>> {
+    let problem = |w: &Workflow| {
+        let Workflow { path, check, .. } = w;
         let text = std::fs::read_to_string(root.join(path)).ok()?;
         let doubt = workflow::doubt(&text, check, Event::MergeQueue)?;
-        Some((*convention, format!("{path} {doubt}, and {branch} has a merge queue, which would wait for `{check}` for ever; add `merge_group:` to its events, or delete the file and run `ns init` for a new one")))
+        Some(QueueProblem {
+            check: check.clone(),
+            why: format!("{path} {doubt}, and {branch} has a merge queue, which would wait for `{check}` for ever; add `merge_group:` to its events, or {}", w.otherwise()),
+        })
     };
-    let problems: Vec<_> = conventions
+    let problems: Vec<_> = workflows
         .iter()
-        .filter(|c| workflow_problem(root, **c).is_none())
+        .filter(|w| w.problem(root).is_none())
         .filter_map(problem)
         .collect();
     // The forge is asked only when the answer matters.
@@ -195,7 +279,7 @@ impl Offer {
     }
 }
 
-/// Offers to have the forge require the checks of `chosen` before a change request merges into the
+/// Offers to have the forge require the checks of `workflows` before a change request merges into the
 /// default branch, and does so only on a yes, `given` by the flag or typed. `ask` is `None` with no
 /// terminal. What it did or could not do is said on stderr; the forge failing is not an error, since
 /// the repository is set up without it. The question names the repository; a yes from the flag, which
@@ -205,11 +289,11 @@ pub fn offer(
     forge: &dyn Forge,
     root: &Path,
     hosting: Hosting,
-    chosen: &[Convention],
+    workflows: &[Workflow],
     given: Option<Choice>,
     ask: Option<Ask>,
 ) -> Offer {
-    if chosen.is_empty() {
+    if workflows.is_empty() {
         return Offer::NoChecks;
     }
     if let Some(why) = hosting.unenforced() {
@@ -223,10 +307,10 @@ pub fn offer(
         return Offer::NotAsked;
     }
     let mut sure = Vec::new();
-    for convention in chosen {
+    for workflow in workflows {
         // A required check that no job reports has every change request wait for ever.
-        match workflow_problem(root, *convention) {
-            None => sure.push(*convention),
+        match workflow.problem(root) {
+            None => sure.push(workflow.clone()),
             Some(problem) => eprintln!("ns: {problem}. Until then its check is not required"),
         }
     }
@@ -257,8 +341,15 @@ pub fn offer(
     })
 }
 
-fn checks_of(conventions: &[Convention]) -> Vec<&'static str> {
-    conventions.iter().map(|c| workflow_of(*c).check).collect()
+/// The check of each of `workflows`, once: one of a repository's own may check two conventions.
+pub fn checks_of(workflows: &[Workflow]) -> Vec<&str> {
+    let mut checks: Vec<&str> = Vec::new();
+    for workflow in workflows {
+        if !checks.contains(&workflow.check.as_str()) {
+            checks.push(&workflow.check);
+        }
+    }
+    checks
 }
 
 fn by_hand<S: AsRef<str>>(branch: &str, checks: &[S], why: &str) -> Offer {
@@ -278,7 +369,7 @@ fn require(
     forge: &dyn Forge,
     root: &Path,
     repository: &str,
-    sure: &[Convention],
+    sure: &[Workflow],
     given: Option<Choice>,
     ask: Option<Ask>,
 ) -> Result<Offer> {
@@ -287,9 +378,9 @@ fn require(
     if missing.is_empty() {
         return Ok(Offer::Already);
     }
-    for (convention, problem) in queue_problems(forge, root, &branch, sure)? {
-        eprintln!("ns: {problem}. Until then its check is not required");
-        missing.retain(|name| name != workflow_of(convention).check);
+    for QueueProblem { check, why } in queue_problems(forge, root, &branch, sure)? {
+        eprintln!("ns: {why}. Until then its check is not required");
+        missing.retain(|name| *name != check);
     }
     if missing.is_empty() {
         return Ok(Offer::NoChecks);
@@ -328,21 +419,24 @@ mod tests {
     #[test]
     fn a_workflow_reports_the_check_that_is_required_and_calls_the_script() {
         let dir = tempfile::tempdir().unwrap();
-        for (path, text) in files(&Convention::ALL) {
+        let workflows = workflows(dir.path(), &Convention::ALL).unwrap();
+        for (path, text) in files(dir.path(), &workflows) {
             let path = dir.path().join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
+        for workflow in &workflows {
+            assert_eq!(workflow.problem(dir.path()), None);
+            assert_eq!(workflow.other(dir.path()), None);
+        }
         for convention in Convention::ALL {
-            assert_eq!(workflow_problem(dir.path(), convention), None);
-            assert_eq!(workflow_other(dir.path(), convention), None);
-            let Workflow { text, check, .. } = workflow_of(convention);
+            let Written { text, check, .. } = written_of(convention);
             assert_eq!(workflow::doubt(text, check, Event::MergeQueue), None);
-            assert!(workflow_of(convention).text.contains(SCRIPT.0));
+            assert!(text.contains(SCRIPT.0));
         }
         std::fs::remove_file(dir.path().join(SCRIPT.0)).unwrap();
-        for convention in Convention::ALL {
-            let problem = workflow_problem(dir.path(), convention).unwrap();
+        for workflow in &workflows {
+            let problem = workflow.problem(dir.path()).unwrap();
             assert!(problem.contains("which is missing"), "{problem}");
         }
     }
@@ -352,9 +446,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".github/workflows/one-commit.yml");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let one = workflows(dir.path(), &[Convention::OneCommit]).unwrap();
         let problem = |text: &str| {
             std::fs::write(&path, text).unwrap();
-            workflow_problem(dir.path(), Convention::OneCommit)
+            one[0].problem(dir.path())
         };
         let job = "    runs-on: x\n    steps: [{ run: a }]\n";
         let workflow =
@@ -368,8 +463,25 @@ mod tests {
         }
         let named = workflow("  one:\n    name: \"One commit\"\n");
         assert_eq!(problem(&named), None);
-        let other = workflow_other(dir.path(), Convention::OneCommit).unwrap();
+        let other = one[0].other(dir.path()).unwrap();
         assert!(other.contains("earlier ns"), "{other}");
+    }
+
+    #[test]
+    fn one_check_of_the_repositorys_own_may_serve_two_conventions_and_call_the_script() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".nightshift")).unwrap();
+        std::fs::create_dir_all(dir.path().join(".github/workflows")).unwrap();
+        let own = "{ workflow = \".github/workflows/a.yml\", name = \"Change\" }";
+        let text = format!("[conventions]\ncloses_issue_check = {own}\none_commit_check = {own}\n");
+        std::fs::write(crate::manifest::file_find(dir.path()), text).unwrap();
+        let both = [Convention::ClosesIssue, Convention::OneCommit];
+        let workflows = workflows(dir.path(), &both).unwrap();
+        assert_eq!(checks_of(&workflows), ["Change"]);
+        assert_eq!(files(dir.path(), &workflows), []);
+        let calls = format!("run: {}\n", SCRIPT.0);
+        std::fs::write(dir.path().join(".github/workflows/a.yml"), calls).unwrap();
+        assert_eq!(files(dir.path(), &workflows), [SCRIPT]);
     }
 
     #[test]
@@ -378,7 +490,9 @@ mod tests {
         let ours = include_str!("../../.github/CODEOWNERS");
         for text in [first.as_str(), ours] {
             let owners = codeowners::parse(codeowners::PLACES[0], text);
-            for (path, _) in files(&Convention::ALL) {
+            let dir = tempfile::tempdir().unwrap();
+            let workflows = workflows(dir.path(), &Convention::ALL).unwrap();
+            for (path, _) in files(dir.path(), &workflows) {
                 assert!(!owners.holds(&[path.to_string()]).is_empty(), "{path}");
             }
         }
@@ -395,7 +509,7 @@ mod tests {
     #[test]
     fn a_workflow_is_pinned_can_only_read_and_puts_no_text_of_a_change_in_a_script() {
         for convention in Convention::ALL {
-            let Workflow { path, text, .. } = workflow_of(convention);
+            let Written { path, text, .. } = written_of(convention);
             for line in text.lines().filter(|l| l.contains("uses:")) {
                 let (_, version) = line.split_once('@').unwrap();
                 let sha = version.split_whitespace().next().unwrap();
