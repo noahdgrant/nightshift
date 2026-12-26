@@ -1,3 +1,4 @@
-asks: Does the text give a list of requirements or acceptance criteria to build to?
+asks: Does the text give a list of requirements or acceptance criteria to build to, other than what the person ruled out or said it must keep to?
 asks: Does the text say, as something decided, the name of a flag, the path or the layout of the page, or a rule by which mill checks the page?
 asks: Does the text want mill to do the deploying?
+says: ns init | ns-setup

@@ -4,6 +4,8 @@ fix: an approval given while a unit is in ship is ignored
 
 # Spec
 
+**Approved**: Ada, 2026-11-20
+
 ## Requirements
 
 - Must: an approval recorded at any time before `ship` decides whether to merge lets that `ship` merge.

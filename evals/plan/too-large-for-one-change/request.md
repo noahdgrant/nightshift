@@ -4,6 +4,8 @@ feat: each stage from an idea to a release has a skill, a record and a check
 
 # Spec
 
+**Approved**: Ada, 2026-11-20
+
 ## Requirements
 
 - Must: the seven skills in `skills/` are named `mill-<stage>`, a repository gets the new ones on its next `mill sync`, and the old ones go.

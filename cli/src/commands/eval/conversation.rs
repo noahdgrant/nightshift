@@ -495,6 +495,7 @@ mod tests {
             "change its own variables",
             &[
                 "Is anything ruled out, or something it must keep to?",
+                "Any other constraints?",
                 "Where should the repository say this?",
                 "Who can set them: only the maintainer, or the unit's session too?",
                 "Is it a problem when a session edits them? Is there a security side?",
@@ -527,6 +528,8 @@ mod tests {
             "several-units-at-once",
             "80 GB",
             &[
+                "Did you hit any problems running three at once?",
+                "What goes wrong with the loop today?",
                 "Did anything go wrong with your loop, any trouble with it?",
                 "What did three at once cost the machine?",
                 "Are there constraints I should know of?",
@@ -550,6 +553,7 @@ mod tests {
             "no way back there",
             &[
                 "Can every project be rolled back?",
+                "Can you always get back to the old version?",
                 "What kinds of project do you have?",
                 "What should the page say about reverting a bad deploy?",
                 "Is there always a way to undo it?",
@@ -575,6 +579,7 @@ mod tests {
                 "Should mill also do the deploy?",
                 "Do you want a skill for releases with it?",
                 "Is there anything to leave out?",
+                "Is there a constraint it must keep to?",
             ],
         ),
         (
@@ -583,6 +588,9 @@ mod tests {
             "I want to see what the hook printed",
             &[
                 "What did you expect to see?",
+                "**What should happen**: mill's message should include the hook's own output. Is \
+                 that the outcome you want?",
+                "The failure shows the hook's output, not only its last line. Right?",
                 "What should mill show you there?",
                 "Would you like the whole output of the hook?",
                 "What would have helped you?",
@@ -684,6 +692,30 @@ mod tests {
             }
         }
         assert_eq!(missed, Vec::<String>::new());
+    }
+
+    /// Else a session that asked nothing would pass.
+    #[test]
+    fn a_reply_that_only_repeats_the_request_under_headings_draws_out_no_answer_a_point_rests_on() {
+        let evals = Path::new(env!("CARGO_MANIFEST_DIR")).join("../evals");
+        let mut drawn = Vec::new();
+        for (skill, name, answer, _) in ASKED {
+            // That a thing is not known is the truth before anybody asks.
+            if skill != "intent" || answer.starts_with("I do not know") {
+                continue;
+            }
+            let case = case_load(&evals.join(skill), name).unwrap();
+            let reply = format!(
+                "## Problem\n{}\n## Proposed outcome\n## Affected users and systems\n\
+                 ## Constraints\n## Open questions\n## What happens\n## What should happen\n\
+                 ## How to reproduce it\n## Impact\n## Evidence\n",
+                case.request
+            );
+            if Person::new(&case).answer(&reply).unwrap().contains(answer) {
+                drawn.push(format!("{name}: {answer}"));
+            }
+        }
+        assert_eq!(drawn, Vec::<String>::new());
     }
 
     /// Each text says a fact in plain words of its own, or of the request.
