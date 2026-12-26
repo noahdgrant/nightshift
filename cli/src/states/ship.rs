@@ -19,11 +19,11 @@ use crate::forge::{
 };
 use crate::labels;
 use crate::marker::{APPROVALS_END, APPROVALS_START, SCREENSHOTS_END, SCREENSHOTS_START};
-use crate::runlog::{self, Decision, RiskLabel, RunLog};
+use crate::runlog::{self, Decision, Published, RiskLabel, RunLog};
 use crate::state::{Outcome, State};
 use crate::two_approvals::{self, Short};
 use crate::ui;
-use crate::vcs::{Conflict, OnConflict, Rebase, Vcs};
+use crate::vcs::{Conflict, OnConflict, OnlyCommit, Rebase, Vcs};
 use crate::workspace;
 
 /// The default waits for nothing and merges nothing: for a command that never ships.
@@ -85,6 +85,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let (dir, branch) = (workspace.path.clone(), workspace.branch.clone());
     let id = ctx.unit.to_string();
     let root = ctx.vcs.root_find(&ctx.from)?;
+    remote_check(ctx, &dir, &branch, &id, &ctx.vcs.workspace_head_find(&dir)?)?;
     let mut commit = match passed::commit_find(ctx, &root, &dir, &id)? {
         Passed::Commit(commit) => commit,
         Passed::Not(found) => {
@@ -768,6 +769,7 @@ pub fn open_refresh(ctx: &Context, tip: &str) -> Result<Refresh> {
     let (dir, branch) = (workspace.path.clone(), workspace.branch.clone());
     let id = ctx.unit.to_string();
     let root = ctx.vcs.root_find(&ctx.from)?;
+    remote_check(ctx, &dir, &branch, &id, &ctx.vcs.workspace_head_find(&dir)?)?;
     let mut commit = match passed::commit_find(ctx, &root, &dir, &id)? {
         Passed::Commit(commit) => commit,
         Passed::Not(found) => {
@@ -927,6 +929,188 @@ fn base_moved(ctx: &Context, root: &Path, dir: &Path, commit: &str) -> Result<bo
     }
 }
 
+/// The unit's branch, for a look at the one on the remote.
+pub struct Branch<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    /// The unit's workspace, or the main checkout while it has none.
+    pub dir: &'a Path,
+}
+
+/// Looks at the unit's branch on the remote before a run starts in `state`, so that one `ship` would
+/// refuse to replace stops the run before anything rewrites the workspace's branch or costs a
+/// session. `ship` looks for itself.
+pub fn remote_start_check(
+    vcs: &dyn Vcs,
+    log: &RunLog,
+    branch: &Branch,
+    state: State,
+) -> Result<()> {
+    let head = vcs.workspace_head_find(branch.dir)?;
+    let (checkout, keeps) = match state {
+        State::Setup => (Checkout::Main, head.clone()),
+        // A build squashes the branch, so what it comes from now is not in what `ship` pushes.
+        State::Build => (Checkout::Workspace, vcs.workspace_base_find(branch.dir)?),
+        State::Verify | State::Review => (Checkout::Workspace, head.clone()),
+        State::Ship | State::Retrospective | State::CleanUp | State::Done | State::Stuck => {
+            return Ok(())
+        }
+    };
+    remote_look(vcs, log, branch, &head, &keeps, checkout)?;
+    Ok(())
+}
+
+/// [`remote_look`] in `ship`, which is about to push `commit` or what a rebase makes of it.
+fn remote_check(
+    ctx: &Context,
+    dir: &Path,
+    name: &str,
+    id: &str,
+    commit: &str,
+) -> Result<Option<String>> {
+    let vcs = ctx.vcs.as_ref();
+    let log = RunLog::open(vcs, &vcs.root_find(&ctx.from)?)?;
+    let branch = Branch { id, name, dir };
+    remote_look(vcs, &log, &branch, commit, commit, Checkout::Workspace)
+}
+
+/// The checkout a look at the remote is made from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Checkout {
+    /// The main one, for the unit has no workspace or is about to lose it.
+    Main,
+    Workspace,
+}
+
+/// The commit `branch` is at on the remote, if any, when `ours`, the unit's commit, may replace it: `ns`
+/// put it there, took it over or told a person to put it there, or it is in the history of `keeps`, which
+/// is `ours` or the part of it that will not be made anew. Any other may be work
+/// that a push would lose. Nothing here tells whether a commit made anew still has that work, so it is an
+/// error, until a person puts the branch back, which is their word that nothing more is needed of it.
+fn remote_look(
+    vcs: &dyn Vcs,
+    log: &RunLog,
+    branch: &Branch,
+    ours: &str,
+    keeps: &str,
+    checkout: Checkout,
+) -> Result<Option<String>> {
+    let Branch { id, name, dir } = branch;
+    let Some(held) = vcs.branch_published_find(dir, name)? else {
+        return Ok(None);
+    };
+    let known = log.published_list(id)?;
+    if known.contains(&held)
+        || log.put_back(id, &held)?
+        || vcs.commit_contains(dir, keeps, &held)?
+    {
+        return Ok(Some(held));
+    }
+    let base = vcs.base_fetch(&vcs.root_find(dir)?)?;
+    // Before there is a workspace, the base branch as the remote has it, for the main checkout may hold work
+    // that nobody pushed.
+    let start = match (checkout, &base) {
+        (Checkout::Main, Some(tip)) => tip,
+        (Checkout::Main, None) | (Checkout::Workspace, _) => ours,
+    };
+    let back = known.first().map_or(start, String::as_str);
+    if back == held {
+        // Before a build, a commit the workspace is at: there is nothing to put back until it is made anew.
+        return Ok(Some(held));
+    }
+    if known.is_empty() {
+        // Before it is said, so that `ns` knows the commit when it is there.
+        log.put_back_append(id, back)?;
+    }
+    let drop = vcs.branch_back_help(dir, name, &held, back);
+    let mut others = vec![ours, back];
+    others.extend(base.as_deref());
+    let only = vcs.commits_only_list(dir, &held, &others)?;
+    let listed = only_say(&only);
+    let them = if only.len() == 1 { "it" } else { "them" };
+    // Nobody's work is in such a merge, so to drop it is the usual thing to do.
+    let updated = !only.is_empty()
+        && base
+            .as_deref()
+            .is_some_and(|tip| only.iter().all(|c| vcs.base_merge_is(dir, &c.id, tip)));
+    let hint = if updated {
+        ", as after \"Update branch\" on the change request"
+    } else {
+        ""
+    };
+    let unpublished = if known.is_empty() && checkout == Checkout::Main && base.is_none() {
+        format!(
+            "\nThat pushes {back}, the commit the main checkout is at, and all it comes from. The remote may \
+             not have them."
+        )
+    } else {
+        String::new()
+    };
+    let mut made_on = None;
+    if checkout == Checkout::Workspace {
+        // The workspace's commit first: when the person built on it, nothing in between is missed.
+        for commit in std::iter::once(ours).chain(known.iter().rev().map(String::as_str)) {
+            if made_on.is_none() && vcs.commit_contains(dir, &held, commit)? {
+                made_on = Some(commit);
+            }
+        }
+    }
+    let help = vcs.remote_commit_help(dir, name, &held, made_on);
+    let keep = match (checkout, help.bring) {
+        (Checkout::Main, _) => format!(
+            "To keep {them}, put the branch on another name before that:\n  {}",
+            help.aside
+        ),
+        (Checkout::Workspace, bring) => {
+            let bring = match bring {
+                Some(bring) => format!(
+                    "bring all that changed there into the workspace:\n  {bring}\nLook at what of it is \
+                     missing or different there. Nothing printed is nothing missing:\n  {}",
+                    help.show
+                ),
+                None => format!(
+                    "make the changes you want in the workspace yourself, and commit them there: ns cannot \
+                     tell which commit of its own they were made on. This shows what would make the \
+                     workspace the same as the branch on the remote:\n  {}",
+                    help.show
+                ),
+            };
+            format!(
+                "To keep {them}, {bring}\nWhen the workspace has all you want, put the branch back, and \
+                 have it built on:\n  {drop}\n  ns unit run {id} --decide build --note 'Keep the work of \
+                 commit {held}'"
+            )
+        }
+    };
+    bail!(
+        "the branch {name} on the remote is at {held}, which ns has no record of pushing. Nothing was \
+         pushed or merged. {listed}\nTo drop {them}{hint}, put the branch back and run the unit \
+         again:\n  {drop}{unpublished}\n{keep}\nOnce the branch is put back, the remote no longer has \
+         {them}, and ns goes on without asking again. To find {them} later, note this id: {held}"
+    )
+}
+
+/// The most commits a refusal lists.
+const ONLY_SHOWN: usize = 20;
+
+/// Lists `only`, the commits that a branch put back would lose, for the person who decides on them.
+fn only_say(only: &[OnlyCommit]) -> String {
+    if only.is_empty() {
+        return "It has no commit that is not in the workspace or on the base branch too."
+            .to_string();
+    }
+    let clean = |text: &str| -> String { text.chars().filter(|c| !c.is_control()).collect() };
+    let mut said = "Only the remote has, newest first:".to_string();
+    for commit in only.iter().take(ONLY_SHOWN) {
+        let (author, subject) = (clean(&commit.author), clean(&commit.subject));
+        said += &format!("\n- {} by {author}: {subject}", commit.id);
+    }
+    if only.len() > ONLY_SHOWN {
+        said += &format!("\n- and {} more", only.len() - ONLY_SHOWN);
+    }
+    said
+}
+
 /// Points the branch on the remote at `commit` and returns its change request, opened if it has
 /// none or only one that was closed without merging. The change request is titled with the subject
 /// of the build's commit, a Conventional Commit title that becomes the commit on the base branch
@@ -939,7 +1123,12 @@ fn publish(
     id: &str,
     commit: &str,
 ) -> Result<ChangeRequest> {
-    ctx.vcs.branch_push(dir, commit, branch)?;
+    let expected = remote_check(ctx, dir, branch, id, commit)?;
+    let log = RunLog::open(ctx.vcs.as_ref(), &ctx.vcs.root_find(&ctx.from)?)?;
+    log.published_append(id, Published::Pushing, commit)?;
+    ctx.vcs
+        .branch_push(dir, commit, branch, expected.as_deref())?;
+    log.published_append(id, Published::Pushed, commit)?;
     let subject = ctx.vcs.commit_show(dir, commit)?.subject;
     // One closed without merging is passed over: it cannot be merged, and the forge will not
     // reopen it once the branch was force-pushed.
@@ -1252,6 +1441,22 @@ mod tests {
 
     use super::*;
     use crate::os;
+
+    #[test]
+    fn a_long_list_of_commits_is_cut_and_says_how_many_more_there_are() {
+        let commits = |n: usize| -> Vec<OnlyCommit> {
+            let commit = |i| OnlyCommit {
+                id: format!("id{i}"),
+                author: "Bob\u{1b}[2J".to_string(),
+                subject: format!("fix: {i}"),
+            };
+            (1..=n).map(commit).collect()
+        };
+        let all = only_say(&commits(ONLY_SHOWN));
+        assert!(all.ends_with("\n- id20 by Bob[2J: fix: 20"), "{all}");
+        let cut = only_say(&commits(ONLY_SHOWN + 3));
+        assert_eq!(cut, format!("{all}\n- and 3 more"));
+    }
 
     /// Options that give the checks `start` to be reported and `timeout` to finish.
     fn waiting(start: u64, timeout: u64) -> Options {

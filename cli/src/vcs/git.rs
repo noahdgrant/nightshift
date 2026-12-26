@@ -11,8 +11,8 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 
 use super::{
-    Added, Before, CommitChange, Compared, Conflict, FileKind, NoCheckout, OnConflict, Rebase,
-    Rework, Unfinished, Vcs, Written,
+    Added, Before, CommitChange, Compared, Conflict, FileKind, NoCheckout, OnConflict, OnlyCommit,
+    Rebase, RemoteCommitHelp, Rework, Unfinished, Vcs, Written,
 };
 use crate::containment::Guarded;
 use crate::{lock, os, retry};
@@ -650,16 +650,20 @@ impl Vcs for Git {
             });
         }
         let commit = self.commit_make(path, None, &added, message)?;
-        // The branch holds only what `ns` last published there, so it is replaced, not merged.
-        self.push_run(
-            path,
-            &[
-                "push",
-                "--force",
-                "origin",
-                &format!("{commit}:refs/heads/{branch}"),
-            ],
-        )?;
+        // The branch holds only what `ns` last published there, so it is replaced, not merged. A
+        // commit made on top of that is somebody else's.
+        let held = self.branch_published_find(path, branch)?;
+        if let Some(held) = &held {
+            self.commit_fetch(path, held)?;
+            if succeeds(path, &["rev-parse", "-q", "--verify", &format!("{held}^1")]) {
+                bail!(
+                    "the branch {branch} on the remote is at {held}, which ns did not publish, so it \
+                     was not replaced: move that commit elsewhere, delete the branch on the remote \
+                     and run the unit again"
+                );
+            }
+        }
+        self.branch_publish(path, &commit, branch, held.as_deref())?;
         Ok(commit)
     }
 
@@ -694,7 +698,8 @@ impl Vcs for Git {
             path,
             &[
                 "push",
-                // With nothing after the colon, the remote must not have the branch.
+                // Named, for a lease that is not takes what was last fetched, which any fetch moves to what
+                // it is to protect. With nothing after the colon, the remote must not have the branch.
                 &format!("--force-with-lease={name}:{}", over.unwrap_or_default()),
                 "origin",
                 &format!("{commit}:{name}"),
@@ -725,18 +730,94 @@ impl Vcs for Git {
         Ok(Some(branches))
     }
 
-    fn branch_push(&self, path: &Path, commit: &str, branch: &str) -> Result<()> {
-        // The branch may have been rewritten since it was last pushed: `build` squashes, and
-        // `--fresh` starts over. The lease keeps a push from overwriting work it has not seen.
-        self.push_run(
-            path,
-            &[
-                "push",
-                "--force-with-lease",
-                "origin",
-                &format!("{commit}:refs/heads/{branch}"),
-            ],
-        )?;
+    fn commits_only_list(
+        &self,
+        path: &Path,
+        head: &str,
+        others: &[&str],
+    ) -> Result<Vec<OnlyCommit>> {
+        self.commit_fetch(path, head)?;
+        let mut args = vec!["log", "--no-show-signature", "--topo-order"];
+        args.extend(["--format=%H%x00%an%x00%s", head, "--not"]);
+        args.extend(others);
+        args.push("--");
+        let list = run(path, &args)?;
+        Ok(list
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split('\0').map(String::from);
+                Some(OnlyCommit {
+                    id: fields.next()?,
+                    author: fields.next()?,
+                    subject: fields.next()?,
+                })
+            })
+            .collect())
+    }
+
+    fn base_merge_is(&self, path: &Path, commit: &str, base: &str) -> bool {
+        let read = |what: &str| ask(path, &["rev-parse", "-q", "--verify", what]).ok();
+        let parent = |n: u8| read(&format!("{commit}^{n}"));
+        let (Some(into), Some(merged), None) = (parent(1), parent(2), parent(3)) else {
+            return false;
+        };
+        // It ends with an error at a conflict, and in a git that cannot tell.
+        let made = ask(path, &["merge-tree", "--write-tree", &into, &merged]).ok();
+        made.is_some()
+            && made == read(&format!("{commit}^{{tree}}"))
+            && succeeds(path, &["merge-base", "--is-ancestor", &merged, base])
+    }
+
+    fn remote_commit_help(
+        &self,
+        path: &Path,
+        branch: &str,
+        held: &str,
+        made_on: Option<&str>,
+    ) -> RemoteCommitHelp {
+        let git = format!("git -C {}", shell_word(&path.to_string_lossy()));
+        let fetch = format!("{git} fetch -q origin refs/heads/{branch}");
+        let aside = format!("{}-kept-{}", branch.replace('/', "-"), short(held));
+        // One plain commit with the parent it was made on. A merge would start at an older commit the two
+        // share, from where a file the unit added and the person removed was never there, and a rebase
+        // drops merges.
+        let bring = made_on.map(|made_on| {
+            format!(
+                "{fetch} && {git} cherry-pick --allow-empty --keep-redundant-commits \
+                 \"$({git} commit-tree -p {made_on} -m 'fix: keep the work of {}' '{held}^{{tree}}')\"",
+                short(held)
+            )
+        });
+        let show = match made_on {
+            Some(made_on) => format!(
+                "{git} diff --no-renames --name-only -z {made_on} {held} | \
+                 xargs -0 -r {git} --no-pager --literal-pathspecs diff HEAD {held} --"
+            ),
+            None => format!("{fetch} && {git} --no-pager diff HEAD {held}"),
+        };
+        RemoteCommitHelp {
+            bring,
+            show,
+            aside: format!("{fetch} && {git} push origin {held}:refs/heads/{aside}"),
+        }
+    }
+
+    fn branch_back_help(&self, path: &Path, branch: &str, held: &str, to: &str) -> String {
+        let name = format!("refs/heads/{branch}");
+        format!(
+            "git -C {} push --force-with-lease={name}:{held} origin {to}:{name}",
+            shell_word(&path.to_string_lossy())
+        )
+    }
+
+    fn branch_push(
+        &self,
+        path: &Path,
+        commit: &str,
+        branch: &str,
+        expected: Option<&str>,
+    ) -> Result<()> {
+        self.branch_publish(path, commit, branch, expected)?;
         // A push that names a commit sets no upstream. A person in the workspace goes by it, and
         // nothing of `ns` does, so a failure is only said.
         for (key, value) in [
@@ -1281,6 +1362,20 @@ fn ask(dir: &Path, args: &[&str]) -> Result<String> {
     let out = command(dir, args).output().context("cannot run git")?;
     let printed = said(args[0], out)?;
     Ok(String::from_utf8_lossy(&printed).trim().to_string())
+}
+
+/// `text` as one word of a shell command, quoted only when it must be.
+fn shell_word(text: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+:@%".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        return text.to_string();
+    }
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// The start of a commit's id, as a name for people.
+fn short(commit: &str) -> &str {
+    commit.get(..12).unwrap_or(commit)
 }
 
 /// The ids of the trees and files that differ between the commits `from` and `to`, of both.
@@ -2146,7 +2241,8 @@ mod tests {
         }
         assert_eq!(vcs.base_fetch(&root).unwrap(), tip);
         assert_eq!(vcs.workspace_base_find(&ws).unwrap(), base);
-        vcs.branch_push(&ws, "refs/heads/ns/1", "ns/1").unwrap();
+        vcs.branch_push(&ws, "refs/heads/ns/1", "ns/1", None)
+            .unwrap();
         assert_eq!(
             run(&root, &["ls-remote", "origin", "refs/heads/ns/1"]).unwrap(),
             format!("{mine}\trefs/heads/ns/1")
@@ -2880,10 +2976,59 @@ mod tests {
         let remote = root.with_file_name("origin.git");
         let commit = commit_file(&ws, "b.txt", "b\n");
         commit_file(&ws, "c.txt", "c\n");
-        vcs.branch_push(&ws, &commit, "ns/1").unwrap();
+        vcs.branch_push(&ws, &commit, "ns/1", None).unwrap();
         assert_eq!(run(&remote, &["rev-parse", "ns/1"]).unwrap(), commit);
         let upstream = run(&ws, &["rev-parse", "--abbrev-ref", "@{upstream}"]).unwrap();
         assert_eq!(upstream, "origin/ns/1");
+    }
+
+    #[test]
+    fn a_push_is_refused_when_the_remote_is_not_at_the_commit_expected_though_it_was_fetched() {
+        let (_tmp, root, ws) = repo_with_workspace();
+        let vcs = Git::new();
+        let ours = commit_file(&ws, "b.txt", "b\n");
+        let theirs = commit_file(&root, "c.txt", "c\n");
+        git(&root, &["push", "-q", "origin", "main:ns/1"]);
+        git(&root, &["fetch", "-q", "origin"]);
+        for expected in [None, Some(ours.as_str())] {
+            let said = vcs.branch_push(&ws, &ours, "ns/1", expected).unwrap_err();
+            assert!(format!("{said:#}").contains("stale info"), "{said:#}");
+            let held = vcs.branch_published_find(&ws, "ns/1").unwrap();
+            assert_eq!(held.as_deref(), Some(theirs.as_str()));
+        }
+        vcs.branch_push(&ws, &ours, "ns/1", Some(&theirs)).unwrap();
+        let held = vcs.branch_published_find(&ws, "ns/1").unwrap();
+        assert_eq!(held.as_deref(), Some(ours.as_str()));
+        assert_eq!(vcs.branch_published_find(&ws, "1").unwrap(), None);
+    }
+
+    #[test]
+    fn a_word_is_quoted_for_a_shell_only_when_it_must_be() {
+        assert_eq!(shell_word("/a/b-c.d_1"), "/a/b-c.d_1");
+        assert_eq!(shell_word("/a b/it's"), r"'/a b/it'\''s'");
+        assert_eq!(shell_word(""), "''");
+    }
+
+    #[test]
+    fn published_files_do_not_replace_a_commit_somebody_made_on_top_of_them() {
+        let (tmp, _root, ws) = repo_with_workspace();
+        let vcs = Git::new();
+        std::fs::write(ws.join("home.png"), "png\n").unwrap();
+        let files = [Path::new("home.png")];
+        let first = vcs.files_publish(&ws, "shots", &files, "one").unwrap();
+        let origin = tmp.path().join("origin.git");
+        let tree = format!("{first}^{{tree}}");
+        let mut args = vec!["-c", "user.name=p", "-c", "user.email=p@p"];
+        args.extend(["commit-tree", &tree, "-p", &first, "-m", "mine"]);
+        let theirs = run(&origin, &args).unwrap();
+        git(&origin, &["update-ref", "refs/heads/shots", &theirs]);
+        let said = vcs.files_publish(&ws, "shots", &files, "two").unwrap_err();
+        assert!(
+            said.to_string().contains("which ns did not publish"),
+            "{said:#}"
+        );
+        let held = vcs.branch_published_find(&ws, "shots").unwrap();
+        assert_eq!(held, Some(theirs));
     }
 
     /// Has every push from `root` and its workspaces run `script`, which starts by noting in the
@@ -2909,11 +3054,14 @@ mod tests {
             retry_delay: Duration::ZERO,
             ..Git::new()
         };
-        let said = format!("{:#}", vcs.branch_push(&ws, "HEAD", "ns/1").unwrap_err());
-        let (stderr, stdout) = said.split_once("\nIt printed:\n").expect(&said);
-        assert!(
-            stderr.starts_with("git push --force-with-lease origin HEAD:refs/heads/ns/1 failed: ")
+        let said = format!(
+            "{:#}",
+            vcs.branch_push(&ws, "HEAD", "ns/1", None).unwrap_err()
         );
+        let (stderr, stdout) = said.split_once("\nIt printed:\n").expect(&said);
+        assert!(stderr.starts_with(
+            "git push --force-with-lease=refs/heads/ns/1: origin HEAD:refs/heads/ns/1 failed: "
+        ));
         assert!(stderr.contains("on stderr"), "{said}");
         assert!(stderr.contains("failed to push some refs"), "{said}");
         let (cut, kept) = stdout.split_once('\n').unwrap();
@@ -2943,7 +3091,7 @@ mod tests {
             retry_delay: Duration::ZERO,
             ..Git::new()
         };
-        vcs.branch_push(&ws, "HEAD", "ns/1").unwrap();
+        vcs.branch_push(&ws, "HEAD", "ns/1", None).unwrap();
         let remote = root.with_file_name("origin.git");
         assert_eq!(
             run(&remote, &["rev-parse", "ns/1"]).unwrap(),

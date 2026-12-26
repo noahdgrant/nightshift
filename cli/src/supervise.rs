@@ -631,7 +631,30 @@ mod tests {
         fn workspace_changes_list(&self, _: &Path) -> Result<Vec<String>> {
             unreachable!()
         }
-        fn branch_push(&self, _: &Path, _: &str, _: &str) -> Result<()> {
+        fn commits_only_list(
+            &self,
+            _: &Path,
+            _: &str,
+            _: &[&str],
+        ) -> Result<Vec<crate::vcs::OnlyCommit>> {
+            unreachable!()
+        }
+        fn base_merge_is(&self, _: &Path, _: &str, _: &str) -> bool {
+            unreachable!()
+        }
+        fn remote_commit_help(
+            &self,
+            _: &Path,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> crate::vcs::RemoteCommitHelp {
+            unreachable!()
+        }
+        fn branch_back_help(&self, _: &Path, _: &str, _: &str, _: &str) -> String {
+            unreachable!()
+        }
+        fn branch_push(&self, _: &Path, _: &str, _: &str, _: Option<&str>) -> Result<()> {
             unreachable!()
         }
         fn workspace_head_find(&self, _: &Path) -> Result<String> {
