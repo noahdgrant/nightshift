@@ -8,7 +8,7 @@ use anyhow::{anyhow, bail, Context, Result};
 
 use crate::forge::{self, Forge, Unit};
 use crate::harness::{self, Harness, Sessions, Task};
-use crate::record::{self, Record};
+use crate::record::{self, Record, Records};
 use crate::triage::Route;
 use crate::vcs::Vcs;
 use crate::{brief, skill, status, workspace};
@@ -89,12 +89,14 @@ pub fn run(
     }
     let diagnosis = parse(&reply.text)?;
     // Read after the session, so a spec someone wrote meanwhile keeps its text.
-    let spec = record::records_get(forge, root, number)?.spec;
+    let comments = forge.unit_comments_list(root, number)?;
+    let spec = Records::of(&comments).spec;
     let spec = brief::spec_diagnosed(&spec.unwrap_or_default(), &diagnosis.brief);
     record::record_set(
         forge,
         root,
         number,
+        &comments,
         Record::Spec,
         skill::TROUBLESHOOT,
         &spec,

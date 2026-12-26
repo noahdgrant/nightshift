@@ -1,3 +1,4 @@
+mod approval;
 pub mod areas;
 pub mod auto;
 mod check;

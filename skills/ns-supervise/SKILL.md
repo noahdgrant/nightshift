@@ -11,6 +11,10 @@ Reference only. You drive `ns`; the units' own sessions do the work. The hooks t
 
 Run `ns` from the repository's main checkout, so the pinned version runs. A development build differs from an installed one: set `NS_DEV=1`, which skips the pin, and put the directory of the build first on `PATH`. `NS_DEV` alone is not enough, because the `ns repository sync` hook runs the `ns` on `PATH`.
 
+## Never approve for the user
+
+A person approves every spec, and the plan of a risky change, before `ns` plans or builds from it. `ns unit list --attention` lists what waits, and a run prints `{"waits_for_approval":…,"next":…}` for it. Take the text from `ns unit show <unit>`, show the user all of it, and wait. Only when they say, in this conversation, that they approve it, run `ns unit approve <unit> --spec <fingerprint> --note "<their words>"`, or `ns unit approve <unit> --plan <fingerprint>` for a plan, with the fingerprint shown with the text they read. An approval of the merge, below, is another thing: neither stands for the other. Never write `/approve` in a comment yourself, and never edit a spec or a plan that waits to get past it: a changed text is asked for again. A unit that waits because nothing says that it may skip the spec, such as one that was ready before, goes to `ns unit triage <unit>`, which judges it.
+
 ## Never close a change request by hand
 
 `ns` finds a unit's change request by its head branch `ns/<unit>`. A closed one sends the unit to `clean_up` and leaves it stuck. To redo a unit, resume it with `ns unit run <unit>`, or start over with `ns unit run <unit> --fresh`.

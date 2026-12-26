@@ -14,6 +14,8 @@ use crate::harness::{self, Decision, Hook, HookEvent, Kind};
 use crate::layer::{self, Layer, Recorded};
 use crate::manifest::{self, CheckBeforeFinish, SuperviseHooks};
 use crate::os::Os;
+use crate::record::Record;
+use crate::record_approval::{by_hand, MARKERS};
 use crate::runlog::RunLog;
 use crate::vcs::Vcs;
 use crate::{deploy_page, finish, labels, workspace};
@@ -165,11 +167,46 @@ const PUSH: &str = "This pushes to an ns/<unit> branch by hand. ns then finds th
 /// The run log's `attention` for a merge an approval allowed.
 pub const MERGE_APPROVED: &str = "merge_approved";
 
+/// What an approval of a spec or a plan is asked with, for the hook cannot hear what the person said.
+const APPROVE: &str = "This records that a person approved the spec or the plan of a unit. Only the person approves, after they have read that text: go on only when they said so, in this conversation.";
+
+/// Whether `script`, whose commands are `commands`, approves a spec or a plan: with `ns`, or with a
+/// comment through the forge's own command-line tool. The words of a comment kept in a file are not
+/// seen, nor is a call of the forge's API by another tool.
+fn approves(forge: &dyn Forge, script: &str, commands: &[Vec<String>]) -> bool {
+    let by_ns = commands.iter().any(|words| {
+        let after = words.windows(2).position(|w| w == ["unit", "approve"]);
+        after.is_some_and(|at| {
+            let mut rest = words[at..].iter();
+            rest.any(|w| w.starts_with("--spec") || w.starts_with("--plan"))
+        })
+    });
+    let marked = MARKERS.iter().any(|m| script.contains(m))
+        || [Record::Spec, Record::Plan]
+            .iter()
+            .any(|r| script.contains(&by_hand(*r)));
+    by_ns
+        || (marked && {
+            let guarded = forge.guarded_get();
+            let tools: Vec<&str> = guarded
+                .commands
+                .iter()
+                .filter_map(|c| c.split(' ').next())
+                .collect();
+            let is_tool = |word: &String| {
+                Path::new(word)
+                    .file_name()
+                    .is_some_and(|name| tools.iter().any(|t| name == *t))
+            };
+            commands.iter().flatten().any(is_tool)
+        })
+}
+
 const MERGE: &str = "This change request is labeled needs-human-merge: merge it only when the person has said to, in this conversation.";
 
 /// What the rules say about a session running `script` in `dir`: a push to a unit's branch and
 /// closing a unit's change request are refused, and merging a change request held for a person
-/// is asked first, unless an approval covers its unit at the time `os` gives: then, when the
+/// is asked first, as is an approval of a unit's spec or plan, unless an approval covers its unit at the time `os` gives: then, when the
 /// script is only such merges, it is allowed and written to `log` when there is one. Only a command's own words are read, so text that mentions a unit's
 /// branch is not refused. A refusal wins over a question, and a question over an allowance. What
 /// the VCS or forge cannot say is let through.
@@ -186,6 +223,9 @@ pub fn shell_command_decide(
     let mut ask = None;
     let mut allowed = Vec::new();
     let commands = os.script_commands(script);
+    if approves(forge, script, &commands) {
+        ask = Some(Decision::Ask(APPROVE.to_string()));
+    }
     for words in &commands {
         if let Ok(Some(branches)) = vcs.push_branches_find(dir, words) {
             if branches.iter().any(|b| unit_branch(b)) {

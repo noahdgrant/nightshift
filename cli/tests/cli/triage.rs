@@ -13,6 +13,9 @@ fn unit(number: u64, labels: &[&str], association: &str) -> String {
     )
 }
 
+/// How the fake `claude` starts: it passes the risk of every change, and goes on for a triage.
+const RISK: &str = r#"case "$(cat)" in *"The risk of one change"*) echo 'RISK: PASS it is only text'; exit;; esac"#;
+
 /// Runs `ns unit triage 4` with `extra` arguments. The fake `gh` knows unit 4, which
 /// needs triage, and the fake `claude` answers `reply`.
 fn triage(repo: &Repo, reply: &str, extra: &[&str]) -> assert_cmd::assert::Assert {
@@ -26,6 +29,7 @@ fn triage_by(
     association: &str,
     extra: &[&str],
 ) -> assert_cmd::assert::Assert {
+    crate::run::codeowners_set(repo, "/owned/ @ann\n");
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let read = unit(4, &["status:needs-triage"], association);
@@ -48,7 +52,7 @@ esac"#,
         &bin,
         "claude",
         &format!(
-            "cat >/dev/null\necho \"$*\" >> \"{bin}/claude.args\"\ncat <<'EOF'\n{reply}\nEOF",
+            "{RISK}\necho \"$*\" >> \"{bin}/claude.args\"\ncat <<'EOF'\n{reply}\nEOF",
             bin = bin.display()
         ),
     );
@@ -80,7 +84,7 @@ fn gh_log(repo: &Repo) -> String {
 #[test]
 fn a_unit_triaged_to_build_is_made_ready_and_gets_a_comment_with_the_reason() {
     let repo = Repo::new();
-    let reply = "Clear and small.\n\nLABELS: type:feat, priority:high\nROUTE: build";
+    let reply = "Clear and small.\n\nLABELS: type:feat, priority:high\nTOUCHES: thing.txt (new)\nROUTE: build";
     let out = triage(&repo, reply, &[]).success();
     let event: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
     assert_eq!(event["unit"], 4);
@@ -106,7 +110,12 @@ fn a_unit_triaged_to_build_is_made_ready_and_gets_a_comment_with_the_reason() {
 #[test]
 fn without_native_types_the_type_is_a_label_and_no_type_is_set() {
     let repo = Repo::new();
-    triage(&repo, "Ok.\nLABELS: type:feat\nROUTE: build", &[]).success();
+    triage(
+        &repo,
+        "Ok.\nLABELS: type:feat\nTOUCHES: thing.txt (new)\nROUTE: build",
+        &[],
+    )
+    .success();
     let log = gh_log(&repo);
     assert!(log.contains("--add-label type:feat,"), "{log}");
     assert!(!log.contains("PATCH"), "{log}");
@@ -115,7 +124,12 @@ fn without_native_types_the_type_is_a_label_and_no_type_is_set() {
 #[test]
 fn a_failed_lookup_of_native_types_means_labels() {
     let repo = Repo::new();
-    triage(&repo, "Ok.\nLABELS: type:fix\nROUTE: build", &[]).success();
+    triage(
+        &repo,
+        "Ok.\nLABELS: type:fix\nTOUCHES: thing.txt (new)\nROUTE: build",
+        &[],
+    )
+    .success();
     let log = gh_log(&repo);
     assert!(log.contains("orgs/{owner}/issue-types"), "{log}");
     assert!(log.contains("--add-label type:fix,"), "{log}");
@@ -127,7 +141,7 @@ fn with_native_types_feat_is_a_feature_without_a_label() {
     native_types(&repo, ALL_NATIVE);
     triage(
         &repo,
-        "Ok.\nLABELS: type:feat, priority:high\nROUTE: build",
+        "Ok.\nLABELS: type:feat, priority:high\nTOUCHES: thing.txt (new)\nROUTE: build",
         &[],
     )
     .success();
@@ -147,7 +161,12 @@ fn with_native_types_feat_is_a_feature_without_a_label() {
 fn with_native_types_fix_is_a_bug_without_a_label() {
     let repo = Repo::new();
     native_types(&repo, ALL_NATIVE);
-    triage(&repo, "Ok.\nLABELS: type:fix\nROUTE: build", &[]).success();
+    triage(
+        &repo,
+        "Ok.\nLABELS: type:fix\nTOUCHES: thing.txt (new)\nROUTE: build",
+        &[],
+    )
+    .success();
     let log = gh_log(&repo);
     assert!(!log.contains("type:fix"), "{log}");
     assert!(log.contains("-f type=Bug"), "{log}");
@@ -157,7 +176,12 @@ fn with_native_types_fix_is_a_bug_without_a_label() {
 fn with_native_types_another_type_is_a_task_and_keeps_its_label() {
     let repo = Repo::new();
     native_types(&repo, ALL_NATIVE);
-    triage(&repo, "Ok.\nLABELS: type:refactor\nROUTE: build", &[]).success();
+    triage(
+        &repo,
+        "Ok.\nLABELS: type:refactor\nTOUCHES: thing.txt (new)\nROUTE: build",
+        &[],
+    )
+    .success();
     let log = gh_log(&repo);
     assert!(log.contains("--add-label type:refactor,"), "{log}");
     assert!(log.contains("-f type=Task"), "{log}");
@@ -179,7 +203,12 @@ fn a_failed_native_type_set_leaves_the_unit_untouched() {
 fn a_native_type_the_organization_removed_falls_back_to_the_label() {
     let repo = Repo::new();
     native_types(&repo, r#"[{"name":"Task"},{"name":"Bug"}]"#);
-    triage(&repo, "Ok.\nLABELS: type:feat\nROUTE: build", &[]).success();
+    triage(
+        &repo,
+        "Ok.\nLABELS: type:feat\nTOUCHES: thing.txt (new)\nROUTE: build",
+        &[],
+    )
+    .success();
     let log = gh_log(&repo);
     assert!(log.contains("--add-label type:feat,"), "{log}");
     assert!(!log.contains("PATCH"), "{log}");
@@ -207,7 +236,7 @@ fn an_answer_ns_cannot_use_leaves_the_unit_as_it_was() {
     let repo = Repo::new();
     for reply in [
         "No route line.",
-        "Text.\nLABELS: status:ready-for-agent\nROUTE: build",
+        "Text.\nLABELS: status:ready-for-agent\nTOUCHES: thing.txt (new)\nROUTE: build",
     ] {
         triage(&repo, reply, &[]).failure();
         let log = gh_log(&repo);
@@ -218,7 +247,13 @@ fn an_answer_ns_cannot_use_leaves_the_unit_as_it_was() {
 #[test]
 fn a_unit_whose_author_turns_out_not_to_be_on_the_team_is_not_triaged() {
     let repo = Repo::new();
-    triage_by(&repo, "Text.\nROUTE: build", "NONE", &[]).failure();
+    triage_by(
+        &repo,
+        "Text.\nTOUCHES: thing.txt (new)\nROUTE: build",
+        "NONE",
+        &[],
+    )
+    .failure();
     let log = gh_log(&repo);
     assert!(
         !log.contains("issue comment") && !log.contains("issue edit"),
@@ -230,6 +265,7 @@ fn a_unit_whose_author_turns_out_not_to_be_on_the_team_is_not_triaged() {
 /// untriaged, 9 as ready and 6 as the one a stranger filed, and a fake `claude` that answers
 /// `reply` to every unit.
 fn triage_many(repo: &Repo, reply: &str, extra: &[&str]) -> assert_cmd::assert::Assert {
+    crate::run::codeowners_set(repo, "/owned/ @ann\n");
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let list = [
@@ -258,7 +294,7 @@ esac"#,
     script(
         &bin,
         "claude",
-        &format!("cat >/dev/null\ncat <<'EOF'\n{reply}\nEOF"),
+        &format!("{RISK}\ncat <<'EOF'\n{reply}\nEOF"),
     );
     Command::cargo_bin("ns")
         .unwrap()
@@ -287,14 +323,19 @@ fn triaged(out: &assert_cmd::assert::Assert) -> Vec<u64> {
 #[test]
 fn without_a_unit_the_first_untriaged_unit_is_triaged() {
     let repo = Repo::new();
-    let out = triage_many(&repo, "Text.\nROUTE: build", &[]).success();
+    let out = triage_many(&repo, "Text.\nTOUCHES: thing.txt (new)\nROUTE: build", &[]).success();
     assert_eq!(triaged(&out), [7]);
 }
 
 #[test]
 fn max_units_triages_that_many_untriaged_units_in_order() {
     let repo = Repo::new();
-    let out = triage_many(&repo, "Text.\nROUTE: build", &["--max-units", "2"]).success();
+    let out = triage_many(
+        &repo,
+        "Text.\nTOUCHES: thing.txt (new)\nROUTE: build",
+        &["--max-units", "2"],
+    )
+    .success();
     assert_eq!(triaged(&out), [7, 8]);
     let log = gh_log(&repo);
     assert!(
@@ -306,7 +347,12 @@ fn max_units_triages_that_many_untriaged_units_in_order() {
 #[test]
 fn all_triages_every_untriaged_unit() {
     let repo = Repo::new();
-    let out = triage_many(&repo, "Text.\nROUTE: build", &["--all"]).success();
+    let out = triage_many(
+        &repo,
+        "Text.\nTOUCHES: thing.txt (new)\nROUTE: build",
+        &["--all"],
+    )
+    .success();
     assert_eq!(triaged(&out), [7, 8]);
 }
 
@@ -326,20 +372,36 @@ fn a_unit_that_cannot_be_triaged_does_not_stop_the_others() {
 #[test]
 fn a_unit_number_cannot_be_combined_with_a_count() {
     let repo = Repo::new();
-    triage_many(&repo, "Text.\nROUTE: build", &["7", "--all"]).failure();
-    triage_many(&repo, "Text.\nROUTE: build", &["7", "--max-units", "2"]).failure();
+    triage_many(
+        &repo,
+        "Text.\nTOUCHES: thing.txt (new)\nROUTE: build",
+        &["7", "--all"],
+    )
+    .failure();
+    triage_many(
+        &repo,
+        "Text.\nTOUCHES: thing.txt (new)\nROUTE: build",
+        &["7", "--max-units", "2"],
+    )
+    .failure();
 }
 
 #[test]
 fn all_and_a_count_exclude_each_other() {
     let repo = Repo::new();
-    triage_many(&repo, "Text.\nROUTE: build", &["--all", "--max-units", "2"]).failure();
+    triage_many(
+        &repo,
+        "Text.\nTOUCHES: thing.txt (new)\nROUTE: build",
+        &["--all", "--max-units", "2"],
+    )
+    .failure();
 }
 
 /// Runs `ns unit triage 4` against a fake `gh` where units 4, 3 and 5 are open and issue 6 is closed,
 /// and a fake `claude` that answers `reply`. `list` and `post` are shell commands that stand for
 /// the forge's answer to listing the open units and to recording a blocker.
 fn triage_blocked(repo: &Repo, reply: &str, list: &str, post: &str) -> assert_cmd::assert::Assert {
+    crate::run::codeowners_set(repo, "/owned/ @ann\n");
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     script(
@@ -362,7 +424,7 @@ esac"#,
     script(
         &bin,
         "claude",
-        &format!("cat >/dev/null\ncat <<'EOF'\n{reply}\nEOF"),
+        &format!("{RISK}\ncat <<'EOF'\n{reply}\nEOF"),
     );
     Command::cargo_bin("ns")
         .unwrap()
@@ -401,7 +463,7 @@ fn each_listed_blocker_is_recorded_and_printed() {
     let repo = Repo::new();
     let out = triage_blocked(
         &repo,
-        "Needs two others.\nBLOCKED_BY: 3, 5\nROUTE: build",
+        "Needs two others.\nBLOCKED_BY: 3, 5\nTOUCHES: thing.txt (new)\nROUTE: build",
         &open_units(),
         "true",
     )
@@ -419,7 +481,13 @@ fn each_listed_blocker_is_recorded_and_printed() {
 #[test]
 fn a_reply_without_blockers_records_none() {
     let repo = Repo::new();
-    let out = triage_blocked(&repo, "Alone.\nROUTE: build", &open_units(), "true").success();
+    let out = triage_blocked(
+        &repo,
+        "Alone.\nTOUCHES: thing.txt (new)\nROUTE: build",
+        &open_units(),
+        "true",
+    )
+    .success();
     assert_eq!(blocked_by(&out), serde_json::json!([]));
     assert!(!gh_log(&repo).contains("dependencies"), "{}", gh_log(&repo));
 }
@@ -429,7 +497,7 @@ fn the_unit_itself_a_closed_issue_and_an_unknown_number_are_ignored_with_a_note(
     let repo = Repo::new();
     let out = triage_blocked(
         &repo,
-        "Text.\nBLOCKED_BY: 4, 6, 99, 3\nROUTE: build",
+        "Text.\nBLOCKED_BY: 4, 6, 99, 3\nTOUCHES: thing.txt (new)\nROUTE: build",
         &open_units(),
         "true",
     )
@@ -447,7 +515,7 @@ fn a_blocker_that_is_already_recorded_is_not_an_error() {
     let repo = Repo::new();
     let out = triage_blocked(
         &repo,
-        "Text.\nBLOCKED_BY: 3\nROUTE: build",
+        "Text.\nBLOCKED_BY: 3\nTOUCHES: thing.txt (new)\nROUTE: build",
         &open_units(),
         "echo 'Dependency already exists (HTTP 422)' >&2; exit 1",
     )
@@ -460,7 +528,7 @@ fn a_blocker_the_forge_refuses_is_noted_and_the_triage_still_succeeds() {
     let repo = Repo::new();
     let out = triage_blocked(
         &repo,
-        "Text.\nBLOCKED_BY: 3, 5\nROUTE: build",
+        "Text.\nBLOCKED_BY: 3, 5\nTOUCHES: thing.txt (new)\nROUTE: build",
         &open_units(),
         "case \"$*\" in *issue_id=333*) echo 'HTTP 500' >&2; exit 1;; esac",
     )
@@ -478,7 +546,7 @@ fn when_the_open_units_cannot_be_listed_nothing_is_recorded_and_the_triage_still
     let repo = Repo::new();
     let out = triage_blocked(
         &repo,
-        "Text.\nBLOCKED_BY: 3\nROUTE: build",
+        "Text.\nBLOCKED_BY: 3\nTOUCHES: thing.txt (new)\nROUTE: build",
         "echo 'HTTP 500' >&2; exit 1",
         "true",
     )
@@ -496,7 +564,7 @@ fn claude_args(repo: &Repo) -> String {
     std::fs::read_to_string(repo.path.parent().unwrap().join("bin/claude.args")).unwrap()
 }
 
-const BUILD_REPLY: &str = "Small.\n\nLABELS: type:feat\nROUTE: build";
+const BUILD_REPLY: &str = "Small.\n\nLABELS: type:feat\nTOUCHES: thing.txt (new)\nROUTE: build";
 
 #[test]
 fn triage_uses_no_model_without_a_model_table() {
@@ -656,7 +724,7 @@ fn a_unit_triaged_again_to_build_gets_a_comment_with_the_new_route() {
     .success();
     triage(
         &repo,
-        "Now it says what done looks like.\nROUTE: build",
+        "Now it says what done looks like.\nTOUCHES: thing.txt (new)\nROUTE: build",
         &[],
     )
     .success();
@@ -666,4 +734,52 @@ fn a_unit_triaged_again_to_build_gets_a_comment_with_the_new_route() {
     assert!(last.contains("`status:ready-for-agent`"), "{log}");
     assert!(last.contains("Now it says what done looks like."), "{log}");
     assert!(!last.contains("does not say"), "{log}");
+}
+
+#[test]
+fn a_unit_that_skips_the_spec_says_so_and_why_and_that_is_for_its_text_alone() {
+    let repo = Repo::new();
+    triage(&repo, "Small.\nTOUCHES: `a.rs` (new)\nROUTE: build", &[]).success();
+    let body = comment(&repo);
+    let line = crate::common::approval_line("cleared", "intent", &["unit 4", ""]);
+    assert!(
+        body.starts_with(&format!(
+            "🤖 *Posted by nightshift, an AI agent.*\n\n{line}\n"
+        )),
+        "{body}"
+    );
+    assert!(
+        body.contains("The spec is skipped") && body.contains("it is only text"),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_risky_unit_or_one_whose_files_are_not_named_cannot_skip_the_spec() {
+    for (touches, why) in [
+        (
+            "TOUCHES: owned/a.rs (new), a.rs (new)\n",
+            "owned/a.rs has an owner",
+        ),
+        (
+            "TOUCHES: owned/a.rs (new)\nTOUCHES: a.rs (new)\n",
+            "owned/a.rs has an owner",
+        ),
+        ("TOUCHES: a.rs\n", "no file a.rs"),
+        ("TOUCHES: the parser\n", "is not the path of a file"),
+        ("", "is not the path of a file"),
+    ] {
+        let repo = Repo::new();
+        let reply = format!("Small.\n{touches}ROUTE: build");
+        let out = triage(&repo, &reply, &[]).success();
+        let event: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        assert_eq!(event["route"], "define");
+        let body = comment(&repo);
+        assert!(
+            body.contains("cannot skip the spec") && body.contains(why),
+            "{body}"
+        );
+        assert!(!body.contains("ns:cleared"), "{body}");
+        assert!(gh_log(&repo).contains("--add-label status:needs-define"));
+    }
 }

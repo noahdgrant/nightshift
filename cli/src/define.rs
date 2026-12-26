@@ -11,7 +11,7 @@ use crate::harness::Harness;
 use crate::plan::Planned;
 use crate::record::{self, Record, Records};
 use crate::vcs::Vcs;
-use crate::{auto, brief, plan, skill, status};
+use crate::{auto, brief, plan, record_approval, skill, status};
 
 /// The statuses a new spec takes a unit on from. A bug nobody has reproduced is among them, for the
 /// session asked the person first whether to go on without a diagnosis.
@@ -25,6 +25,10 @@ const MOVES_ON: [&str; 4] = [
 /// Defines unit `number` of the repository at `root` and plans it, and returns the plan. A
 /// session that writes no spec leaves the unit as it was. When only the plan fails, the unit keeps
 /// its spec and `ns unit plan` can be run on it.
+///
+/// `approved` shows the spec it is given to the person and asks whether they approve it: the session
+/// asked them too, and only its word says that they did. Without their yes the unit waits with its
+/// spec, and there is no plan.
 pub fn run(
     forge: &dyn Forge,
     harness: &dyn Harness,
@@ -32,7 +36,8 @@ pub fn run(
     root: &Path,
     number: u64,
     plan_timeout: Duration,
-) -> Result<Planned> {
+    approved: &mut dyn FnMut(&str) -> Result<bool>,
+) -> Result<Option<Planned>> {
     let unit = forge.unit_get(root, number)?;
     plan::unit_check(&unit)?;
     let records = record::records_get(forge, root, number)?;
@@ -49,25 +54,38 @@ pub fn run(
         let how = if ended { "ended" } else { "ended badly" };
         bail!("the session {how} without writing a spec, so unit {number} is unchanged");
     }
-    let unit = plan::unit_reread(forge, root, number)
+    let (unit, comments) = plan::unit_reread(forge, root, &unit, &records)
         .with_context(|| format!("the spec is in {}", file.display()))?;
-    let mut records = record::records_get(forge, root, number)?;
     // The new spec takes the place of the one with the diagnosis, which the build and the
     // retrospective still need.
     let diagnosis = records.spec.as_deref().and_then(brief::diagnosis);
     if let Some(diagnosis) = diagnosis.filter(|_| brief::diagnosis(&spec).is_none()) {
         spec = brief::spec_diagnosed(&spec, &diagnosis);
     }
-    record::record_set(forge, root, number, Record::Spec, skill::SPEC, &spec)?;
-    records.spec = Some(spec.trim().to_string());
+    record::record_set(
+        forge,
+        root,
+        number,
+        &comments,
+        Record::Spec,
+        skill::SPEC,
+        &spec,
+    )?;
     // Until it is planned, so a plan that fails leaves no ready unit behind.
     if plan::status_kept(&unit, &MOVES_ON).is_none() {
         status::unit_status_set(forge, root, number, status::NEEDS_DEFINE)?;
     }
     let _ = std::fs::remove_file(&file);
-    plan::unit_plan(forge, harness, root, &unit, &records, plan_timeout).with_context(|| {
-        format!("unit {number} has its spec but is not planned; run `ns unit plan {number}`")
-    })
+    if !approved(spec.trim())? {
+        return Ok(None);
+    }
+    record_approval::spec_approve(forge, root, number, spec.trim())?;
+    let comments = forge.unit_comments_list(root, number)?;
+    plan::unit_plan(forge, harness, vcs, root, &unit, &comments, plan_timeout)
+        .map(Some)
+        .with_context(|| {
+            format!("the spec of unit {number} is on the unit and approved, and the plan failed; `ns unit plan {number}` tries it again")
+        })
 }
 
 fn prompt(unit: &Unit, records: &Records, file: &Path) -> Result<String> {

@@ -736,3 +736,28 @@ fn with_the_factory_the_deploy_page_and_the_rules_hold_together() {
     assert_eq!(verdict(&repo, "git push origin ns/12"), None);
     assert_eq!(verdict(&repo, "cargo publish").as_deref(), Some("ask"));
 }
+
+#[test]
+fn an_approval_of_a_spec_or_a_plan_is_asked_first_however_a_session_gives_it() {
+    let repo = Repo::new();
+    for command in [
+        "ns unit approve 4 --spec 0123456789abcdef",
+        "cd /tmp && NS_DEV=1 /opt/ns unit approve 4 --note 'yes' --plan=0123456789abcdef",
+        "gh issue comment 4 --body '/approve spec'",
+        "gh api repos/o/r/issues/4/comments -f body='/approve plan'",
+        "printf '<!-- ns:approved spec 0123456789abcdef -->\\nYes.' | /usr/bin/gh issue comment 4 --body-file -",
+        "gh issue comment 4 --body '<!-- ns:cleared plan 0123456789abcdef -->'",
+    ] {
+        let (decision, reason) = decide(&repo, command).unwrap_or_else(|| panic!("{command}"));
+        assert_eq!(decision, "ask", "{command}");
+        assert!(reason.contains("Only the person approves"), "{reason}");
+    }
+    for command in [
+        "ns unit approve 4",
+        "ns unit show 4",
+        "gh issue comment 4 --body 'Please approve the spec.'",
+        "grep -rn '/approve spec' docs",
+    ] {
+        assert_eq!(decide(&repo, command), None, "{command}");
+    }
+}

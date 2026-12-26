@@ -5,7 +5,7 @@ description: Write an idea or a bug down as an intent, which says what is wanted
 
 # Intent
 
-**Stage**: intent, the first. **Reads**: the idea in the conversation and the code it touches. **Leaves**: the intent, as the description of a unit or in a file. **Next**: `ns-sdlc-spec`, or `ns-troubleshoot` for a bug whose cause is not known. An intent that already says what passes or fails skips the spec: `ns-sdlc-plan` when it takes several steps, else `ns-sdlc-build`.
+**Stage**: intent, the first. **Reads**: the idea in the conversation and the code it touches. **Leaves**: the intent, as the description of a unit or in a file. **Next**: `ns-sdlc-spec`, or `ns-troubleshoot` for a bug whose cause is not known. An intent that already says what passes or fails skips the spec, unless the change is risky (it touches a path with an owner in `CODEOWNERS`, or does what `REVIEW.md` calls a risk): `ns-sdlc-plan` when it takes several steps, else `ns-sdlc-build`.
 
 **Policies**: when the repository has `docs/policies/`, read each page there whose **Stages** line names `intent` before you start, and work to its rules. End each description it bears on with a line that starts **Policies**: the pages you applied, and each rule the unit cannot meet and why.
 

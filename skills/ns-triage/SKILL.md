@@ -36,10 +36,13 @@ Finish with these as the last lines of your answer:
 
 ```
 LABELS: type:<type>, priority:<critical|high|medium|low>, area:<area>, area:<area>
+TOUCHES: <file>, <file> (new)
 ROUTE: <route>
 ```
 
 Use only `type:`, `priority:` and `area:` labels that the repository has. Never name a `status:` label: the route sets it.
+
+`TOUCHES:` is for the route **build**; leave it out for any other. Name every file the change has to touch, tests and docs too, by its path from the top of the repository, with `(new)` after one it adds. `ns` reads the line to decide whether a unit with no spec may go without: one that touches a file with an owner in `CODEOWNERS`, or whose files it cannot read, goes to **define** instead. So name files and never a directory or a pattern, and do not leave one out to spare the unit that.
 
 `area:` labels decide which units run at once: `ns` does not start a unit while another that shares one of its areas has started and not merged. Name every area the unit is about, and no more. A missing area lets two units make clashing choices about the same thing; one the unit only touches in passing, such as a list it adds a line to, holds up units that would not clash. Name none when no area the repository has fits.
 

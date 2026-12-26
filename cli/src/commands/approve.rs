@@ -4,21 +4,31 @@ use clap::Args as ClapArgs;
 use serde_json::json;
 
 use crate::approvals::{Approvals, FileApprovals};
-use crate::{os, until, vcs};
+use crate::record::Record;
+use crate::{forge, os, record_approval, until, vcs};
 
 #[derive(ClapArgs)]
 pub struct Args {
-    /// The units whose change requests may be merged: their numbers on the forge.
+    /// The units whose change requests may be merged, or with `--spec` or `--plan` the one unit it is
+    /// of: their numbers on the forge.
     #[arg(conflicts_with = "all")]
     units: Vec<u64>,
+    /// Approve the unit's spec and no merge: the spec with this fingerprint, which `ns unit show`
+    /// gives with its text. `ns` plans nothing before.
+    #[arg(long, value_name = "FINGERPRINT", conflicts_with_all = ["all", "until", "revoke", "plan"])]
+    spec: Option<String>,
+    /// Approve the unit's plan and no merge: the plan with this fingerprint, which `ns unit show`
+    /// gives with its text. Only the plan of a risky change needs it.
+    #[arg(long, value_name = "FINGERPRINT", conflicts_with_all = ["all", "until", "revoke"])]
+    plan: Option<String>,
     /// Every unit's change request, until `--until`. With `--revoke`, every approval.
     #[arg(long)]
     all: bool,
     /// When `--all` ends, a time of day like 06:30; one already past today means tomorrow.
     #[arg(long, value_parser = until::time_parse, conflicts_with = "revoke")]
     until: Option<NaiveTime>,
-    /// The person's words, kept with the approval and written to the run log with each merge it
-    /// allows.
+    /// The person's words. They are kept with the approval of a merge and written to the run log with
+    /// each merge it allows; those on a spec or a plan are in the comment on the unit.
     #[arg(long, conflicts_with = "revoke")]
     note: Option<String>,
     /// Remove the approvals of the units, or of every unit with `--all`, instead of adding.
@@ -28,10 +38,26 @@ pub struct Args {
 
 /// Approves, or with `--revoke` stops approving, the merge of change requests that wait for a
 /// person, and prints one JSON line for each approval changed. The supervisor hook allows a merge
-/// an approval covers.
+/// an approval covers. With `--spec` or `--plan` it approves that text of one unit instead, as a
+/// comment on the unit.
 pub fn run(args: Args) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&std::env::current_dir()?)?;
+    let text = match (&args.spec, &args.plan) {
+        (Some(of), _) => Some((Record::Spec, of)),
+        (None, Some(of)) => Some((Record::Plan, of)),
+        (None, None) => None,
+    };
+    if let Some((record, of)) = text {
+        let [unit] = args.units[..] else {
+            bail!("name the one unit whose {} you approve", record.name());
+        };
+        let forge = forge::get();
+        let note = args.note.as_deref();
+        let event = record_approval::approve(forge.as_ref(), &root, unit, record, of, note)?;
+        println!("{event}");
+        return Ok(());
+    }
     let approvals = FileApprovals::open(vcs.as_ref(), &root)?;
     approve(&approvals, &args, os::get().time_now())
 }

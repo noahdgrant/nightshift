@@ -91,6 +91,7 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
         "retro" if has("retrospective") => "retrospective",
         "run" | "auto" | "retro" => match () {
             _ if has("blocked_by") => "blocked_by",
+            _ if has("waits_for_approval") => "waits_for_approval",
             _ if has("waits_for_areas") => "waits_for_areas",
             _ if has("took_over") => "took_over",
             _ if has("merged") => "merged",
@@ -342,6 +343,14 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
         "run",
         run_with(&repo, &tools(&repo, &blocked), &[]),
     ));
+    // A unit that nothing says may skip its spec, run by hand and passed over by a night.
+    let uncleared = Fakes {
+        cleared: false,
+        ..Fakes::passing()
+    };
+    let repo = Repo::new();
+    all.push(run_out("run", run(&repo, &tools(&repo, &uncleared))));
+    all.push(auto_seen(&auto(&Repo::new(), &uncleared, &[])));
     // A usage limit stops the run.
     let repo = Repo::new();
     let limited = Fakes {

@@ -23,10 +23,17 @@ impl Record {
             Record::Plan => marker::PLAN,
         }
     }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Record::Spec => "spec",
+            Record::Plan => "plan",
+        }
+    }
 }
 
 /// The records of one unit, as they are now.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Records {
     pub spec: Option<String>,
     pub plan: Option<String>,
@@ -69,7 +76,7 @@ pub fn is_record(comment: &Comment) -> bool {
 
 /// The comment that holds `record` now, and the record's text: the newest one from the team that
 /// opens with the marker. Of two posted in the same second, the later in the list.
-fn current(comments: &[Comment], record: Record) -> Option<(&Comment, String)> {
+pub fn current(comments: &[Comment], record: Record) -> Option<(&Comment, String)> {
     comments
         .iter()
         .filter_map(|c| Some((c, text_in(c, record)?)))
@@ -83,15 +90,39 @@ fn text_in(comment: &Comment, record: Record) -> Option<String> {
     if !comment.from_team {
         return None;
     }
+    unmarked(&opened(&comment.body), record).filter(|text| !text.is_empty())
+}
+
+/// The text of the comment `body` after the line with which an agent says it posted it, if there is
+/// one. Its first line is the one a marker may be on.
+pub fn opened(body: &str) -> String {
     // A comment edited in a browser has the line ends of a form.
-    let body = comment.body.replace("\r\n", "\n");
-    let body = body.trim_start();
-    let body = if body.starts_with('🤖') {
-        body.split_once('\n')?.1
+    let body = body.replace("\r\n", "\n");
+    let body = if body.trim_start().starts_with('🤖') {
+        body.trim_start()
+            .split_once('\n')
+            .map_or("", |(_, rest)| rest)
     } else {
-        body
+        &body
     };
-    unmarked(body, record).filter(|text| !text.is_empty())
+    unindented(body).to_string()
+}
+
+/// `text` from its first line that is not blank. The forge shows a line indented by a tab or by four
+/// spaces as code, which quotes something, so that one keeps its indent.
+fn unindented(text: &str) -> &str {
+    let mut from = text;
+    while let Some((first, rest)) = from.split_once('\n') {
+        if !first.trim().is_empty() {
+            break;
+        }
+        from = rest;
+    }
+    let line = from.trim_start_matches(' ');
+    if line.starts_with('\t') || from.len() - line.len() >= 4 {
+        return from;
+    }
+    line.trim_start()
 }
 
 /// What follows the marker of `record`, when `text` opens with it.
@@ -106,12 +137,13 @@ pub fn records_get(forge: &dyn Forge, repo: &Path, number: u64) -> Result<Record
     Ok(Records::of(&forge.unit_comments_list(repo, number)?))
 }
 
-/// Makes `text`, written with skill `skill`, the `record` of unit `number`: in the comment that
-/// holds it now, or in a new one when there is none.
+/// Makes `text`, written with skill `skill`, the `record` of unit `number`: in the comment of
+/// `comments`, the unit's as just read, that holds it, or in a new one when none does.
 pub fn record_set(
     forge: &dyn Forge,
     repo: &Path,
     number: u64,
+    comments: &[Comment],
     record: Record,
     skill: &str,
     text: &str,
@@ -122,9 +154,7 @@ pub fn record_set(
         env!("CARGO_PKG_VERSION"),
         record.marker(),
     );
-    // Read again, since a session of many minutes ran after the last time.
-    let comments = forge.unit_comments_list(repo, number)?;
-    match current(&comments, record) {
+    match current(comments, record) {
         Some((comment, _)) => forge.unit_comment_set(repo, comment.id, &body),
         None => forge.unit_comment_add(repo, number, &body),
     }

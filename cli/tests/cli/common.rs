@@ -61,6 +61,44 @@ pub const LABEL_DESCRIPTIONS: [(&str, &str); 28] = [
     ),
 ];
 
+/// The line that opens a comment with which a person approved (`word` is `approved`) or `ns` cleared
+/// (`cleared`) the `subject` of a unit, whose text is `texts`: the spec, the spec or else the title
+/// and the description and then the plan, or the title and the description.
+#[allow(dead_code)]
+pub fn approval_line(word: &str, subject: &str, texts: &[&str]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for text in texts {
+        hash.update((text.trim().len() as u64).to_be_bytes());
+        hash.update(text.trim().as_bytes());
+    }
+    let of: String = hash.finalize()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("<!-- ns:{word} {subject} {of} -->")
+}
+
+/// The arms of a `case` over the arguments of a fake `gh` that give each of `issues`, units as the
+/// forge lists them, the comment that lets it skip its spec.
+#[allow(dead_code)]
+pub fn cleared_arms(issues: &str) -> String {
+    let issues: Vec<serde_json::Value> = serde_json::from_str(&format!("[{issues}]")).unwrap();
+    issues
+        .iter()
+        .map(|issue| {
+            let texts = [&issue["title"], &issue["body"]].map(|t| t.as_str().unwrap_or_default());
+            let comment = serde_json::json!([[{
+                "id": 1, "user": { "login": "ann" }, "author_association": "OWNER",
+                "created_at": "2026-11-05T10:00:00Z",
+                "body": approval_line("cleared", "intent", &texts),
+            }]]);
+            let number = &issue["number"];
+            format!("*/issues/{number}/comments*) cat <<'EOF'\n{comment}\nEOF\n;;\n")
+        })
+        .collect()
+}
+
 /// The JSON `gh label list` prints for `labels`, each with this version's description.
 #[allow(dead_code)]
 pub fn labels_json(labels: &[&str]) -> String {

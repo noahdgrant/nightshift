@@ -16,6 +16,7 @@ use crate::manifest::Place;
 use crate::notify::{self, Facts, Move as Notice, Settings};
 use crate::offers::Offers;
 use crate::places::{self, Places};
+use crate::record_approval::{self, waits_of, Begun, Waits};
 use crate::runlog::{self, Decision, Move, Reason, Resume, RunLog};
 use crate::state::{Outcome, State};
 use crate::states::clean_up::{self, CleanUp};
@@ -214,11 +215,13 @@ pub fn run(mut args: Args) -> Result<()> {
     };
     Transcripts::open(vcs.as_ref(), &root)?.prune(keep, SystemTime::now());
     // A unit that has begun is not stopped, so that resuming it never hits a blocker.
-    let begun = !args.fresh
-        && (!matches!(log.resume(&unit)?, Resume::Fresh)
-            || workspace::locate(&root, &unit)?.path.exists());
-    if !begun && !args.ignore_blockers {
+    let begun = !args.fresh && unit_begun(&log, args.unit)? == Begun::Yes;
+    let has_workspace = !args.fresh && workspace::locate(&root, &unit)?.path.exists();
+    if !begun && !has_workspace && !args.ignore_blockers {
         blockers_check(forge::get().as_ref(), &log, &root, args.unit)?;
+    }
+    if !begun {
+        approval_check(forge::get().as_ref(), &log, &root, args.unit)?;
     }
     // A decision is only for a unit that has begun, and is refused below for any other.
     let starts =
@@ -442,7 +445,12 @@ pub fn run(mut args: Args) -> Result<()> {
             Ok(done) => done,
             // No session could run, which is not the state going wrong: the run stops and the state
             // is not counted.
-            Err(e) if harness::halt_of(&e).is_some() || harness::unclaimed_of(&e).is_some() => {
+            // Nor is a spec or a plan that changed and waits for a person.
+            Err(e)
+                if harness::halt_of(&e).is_some()
+                    || harness::unclaimed_of(&e).is_some()
+                    || waits_of(&e).is_some() =>
+            {
                 *halted.borrow_mut() = Some(e);
                 Outcome::Halt.into()
             }
@@ -530,6 +538,20 @@ pub fn run(mut args: Args) -> Result<()> {
             .context(format!("stopped: unit {unit} was stopped {how}")));
     }
     if let Some(e) = halted.into_inner() {
+        let left = running.get().map_or_else(String::new, |s| s.to_string());
+        if let Some(waits) = waits_of(&e) {
+            let forge = ctx.forge.as_ref();
+            if let Err(s) =
+                status::unit_status_set(forge, &root, args.unit, status::WAITING_FOR_HUMAN)
+            {
+                eprintln!("ns: cannot set the status of unit {unit}: {s:#}");
+            }
+            waits_say(&log, args.unit, waits)?;
+            told.tell(Notice::WaitingForHuman, &left, "approval");
+            return Err(e.context(format!(
+                "unit {unit} stopped in {left}, and `ns unit run {unit}` resumes it there once it is approved"
+            )));
+        }
         // Nothing was logged for the state that was halted, so a run resumes where this began.
         let restored = match &label_before {
             Some(label) => status::unit_status_set(ctx.forge.as_ref(), &root, args.unit, label),
@@ -556,7 +578,6 @@ pub fn run(mut args: Args) -> Result<()> {
             eprintln!("ns: cannot log an event: {l:#}");
         }
         let why = event["stopped"].as_str().unwrap_or_default();
-        let left = running.get().map_or_else(String::new, |s| s.to_string());
         told.tell(Notice::Stopped, &left, why);
         return Err(e.context(format!("stopped: unit {unit} is left as it was; {again}")));
     }
@@ -661,6 +682,38 @@ fn blockers_check(forge: &dyn forge::Forge, log: &RunLog, root: &Path, unit: u64
     println!("{}", runlog::event_printed(&event));
     log.append(&event)?;
     bail!("unit {unit} is blocked; run it anyway with --ignore-blockers")
+}
+
+/// Whether a run of `unit` has started. Only the run log says so: `ns workspace new` makes a
+/// workspace too.
+pub(super) fn unit_begun(log: &RunLog, unit: u64) -> Result<Begun> {
+    Ok(match log.last_move(&unit.to_string())? {
+        Some(_) => Begun::Yes,
+        None => Begun::No,
+    })
+}
+
+/// Stops a unit that waits for a person to approve its spec or its plan before anything of it
+/// changes, after printing that as one JSON line and logging it.
+fn approval_check(forge: &dyn forge::Forge, log: &RunLog, root: &Path, unit: u64) -> Result<()> {
+    let described = forge.unit_get(root, unit)?;
+    let comments = forge.unit_comments_list(root, unit)?;
+    match record_approval::waits_find(&described, &comments, Begun::No) {
+        None => Ok(()),
+        Some(waits) => {
+            waits_say(log, unit, &waits)?;
+            Err(waits.into())
+        }
+    }
+}
+
+/// Prints and logs that `unit` waits for an approval.
+fn waits_say(log: &RunLog, unit: u64, waits: &Waits) -> Result<()> {
+    let event = json!({
+        "unit": unit.to_string(), "waits_for_approval": waits.why, "next": waits.next,
+    });
+    println!("{}", runlog::event_printed(&event));
+    log.append(&event)
 }
 
 /// Takes the areas of a unit that is about to start, or stops it when other units have taken them,

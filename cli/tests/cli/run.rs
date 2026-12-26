@@ -80,6 +80,8 @@ pub struct Fakes {
     pub blocked_by: Option<&'static str>,
     /// What the forge answers when asked for the unit's comments, as the pages of its list.
     pub comments: &'static str,
+    /// Whether the unit has a comment with which `ns` let it skip the spec.
+    pub cleared: bool,
     /// How the retrospective session ends: `""` grades well, `"fail"` exits non-zero, `"bad"`
     /// answers with no grade line, `"limit"` ends on a usage limit with no reset, `"hang"` never finishes and writes its pid to `retro.pid`, `"line:<text>"` answers `<text>`.
     pub retro: &'static str,
@@ -224,6 +226,7 @@ impl Fakes {
             sessions: "",
             blocked_by: Some("[[]]"),
             comments: "[[]]",
+            cleared: true,
             retro: "",
             told: "",
             after_merge: "",
@@ -231,6 +234,20 @@ impl Fakes {
             summary: Summary::Final,
             resume_marks: false,
         }
+    }
+}
+
+/// `comments`, a list of pages, with the comment before them that lets the unit [`tools`] serves skip
+/// its spec.
+fn with_clearance(comments: &str) -> String {
+    let line = common::approval_line("cleared", "intent", &["Add a thing", "Make the thing."]);
+    let clearance = format!(
+        r#"{{"id":1,"user":{{"login":"ann"}},"created_at":"1999-01-01T00:00:00Z","body":"🤖 *Posted by nightshift, an AI agent.*\\n\\n{line}\\nSkipped.","author_association":"OWNER"}}"#
+    );
+    match comments.strip_prefix("[[") {
+        Some(rest) if rest.starts_with(']') => format!("[[{clearance}{rest}"),
+        Some(rest) => format!("[[{clearance},{rest}"),
+        None => comments.to_string(),
     }
 }
 
@@ -339,7 +356,11 @@ esac"#,
                 Some(pages) => format!("echo '{pages}'; exit 0"),
                 None => "echo 'HTTP 404: Not Found' >&2; exit 1".to_string(),
             },
-            comments = fakes.comments,
+            comments = if fakes.cleared {
+                with_clearance(fakes.comments)
+            } else {
+                fakes.comments.to_string()
+            },
             initial = fakes.labels,
             initial_of = fakes
                 .labels_of
@@ -465,7 +486,7 @@ case "$p" in
   n=$(ls "{bin}"/verifier.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/verifier.prompt.$((n+1))"
   case "$(printf %s '{verifiers}' | cut -c$((n+1)))" in n) printf 'REASON: the code is right\nNOT CONFIRMED\n';; x) echo 'Ran out of ideas.';; e) exit 3;; w) touch stray.txt; printf 'REASON: it is wrong\nCONFIRMED\n';; *) printf 'REASON: it is wrong\nCONFIRMED\n';; esac;;
 *"You diagnose one bug"*) {session}*) printf '### Repro\nrun it\n\nROUTE: build\n';; esac;;
-*"decide what happens to one unit"*) {session}*) printf 'Small.\nLABELS: type:feat\nROUTE: build\n';; esac;;
+*"decide what happens to one unit"*) {session}*) printf 'Small.\nLABELS: type:feat\nTOUCHES: thing.txt (new)\nROUTE: build\n';; esac;;
 *"Find what must be fixed before this change merges"*)
   n=$(ls "{bin}"/review.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/review.prompt.$((n+1))"
   if [ -n "{review_dies_in}" ] && [ ! -e "{bin}/review.died" ] && printf %s "$p" | grep -q "^{review_dies_in}: review only"; then touch "{bin}/review.died"; exit 9; fi
@@ -1600,6 +1621,8 @@ fn build_verify_and_review_are_shown_the_teams_comments_after_the_body() {
 /// A thread whose spec and plan are older than an answer that alone fills what a session is shown
 /// of comments, with a plan an outsider wrote after them.
 fn long_thread() -> &'static str {
+    let spec = common::approval_line("approved", "spec", &["The goal."]);
+    let plan = common::approval_line("cleared", "plan", &["The goal.", "The order."]);
     let page = serde_json::json!([[
         { "id": 31, "body": "<!-- ns:spec -->\nThe goal.", "author_association": "OWNER",
           "user": { "login": "ann" }, "created_at": "2026-11-05T10:00:00Z" },
@@ -1609,6 +1632,10 @@ fn long_thread() -> &'static str {
           "user": { "login": "zed" }, "created_at": "2026-11-05T10:02:00Z" },
         { "id": 34, "body": "x".repeat(20_000), "author_association": "OWNER",
           "user": { "login": "ann" }, "created_at": "2026-11-05T10:03:00Z" },
+        { "id": 35, "body": spec, "author_association": "OWNER",
+          "user": { "login": "ann" }, "created_at": "2026-11-05T10:04:00Z" },
+        { "id": 36, "body": plan, "author_association": "OWNER",
+          "user": { "login": "ann" }, "created_at": "2026-11-05T10:05:00Z" },
     ]]);
     // The fake prints it with `echo`, which reads one level of escapes.
     Box::leak(page.to_string().replace("\\n", "\\\\n").into_boxed_str())
@@ -1630,7 +1657,7 @@ fn build_verify_and_review_are_given_the_intent_the_spec_and_the_plan_however_lo
                 "Make the thing.\n\n\
                  # The spec\n\n_Where it differs from the description above, the spec holds._\n\nThe goal.\n\n\
                  # The plan\n\n_It replaces any slices in the description above._\n\nThe order.\n\n\
-                 # Comments from the team\n\n### ann"
+                 # Comments from the team\n"
             ),
             "{name}"
         );
@@ -5365,7 +5392,8 @@ pub fn stuck_unproven_then_answered(repo: &Repo) -> String {
 {"id":34,"user":{"login":"ann"},"created_at":"2100-01-01T00:00:00Z","body":"Both runs passed.","author_association":"OWNER"},
 {"id":35,"user":{"login":"zed"},"created_at":"2100-01-01T00:00:00Z","body":"Outsider.","author_association":"NONE"},
 {"id":36,"user":{"login":"bot"},"created_at":"2100-01-01T00:00:00Z","body":"🤖 *Posted by nightshift, an AI agent.*","author_association":"OWNER"},
-{"id":37,"user":{"login":"bot"},"created_at":"2000-01-01T00:00:00Z","updated_at":"2100-01-01T00:00:00Z","body":"🤖 *Posted by nightshift, an AI agent.*\\n\\n<!-- ns:spec -->\\nThe goal.","author_association":"OWNER"}]]"#,
+{"id":37,"user":{"login":"bot"},"created_at":"2000-01-01T00:00:00Z","updated_at":"2100-01-01T00:00:00Z","body":"🤖 *Posted by nightshift, an AI agent.*\\n\\n<!-- ns:spec -->\\nThe goal.","author_association":"OWNER"},
+{"id":38,"user":{"login":"ann"},"created_at":"2100-01-01T00:00:01Z","body":"/approve spec","author_association":"OWNER"}]]"#,
         ..Fakes::passing()
     };
     tools(repo, &fakes)
@@ -5378,9 +5406,9 @@ fn a_unit_stuck_unproven_notes_in_the_run_log_an_answer_in_a_new_comment_or_in_t
     let out = run(&repo, &path).success().get_output().stdout.clone();
     assert_eq!(
         lines(&out)[0],
-        serde_json::json!({ "unit": 5, "comments_since_stuck": 2 })
+        serde_json::json!({ "unit": 5, "comments_since_stuck": 3 })
     );
-    let noted = serde_json::json!({ "unit": "5", "comments_since_stuck": 2 });
+    let noted = serde_json::json!({ "unit": "5", "comments_since_stuck": 3 });
     let logged: Vec<_> = run_log(&repo)
         .into_iter()
         .filter(|e| e.get("comments_since_stuck").is_some())
@@ -8617,6 +8645,10 @@ fn the_line_of_the_diagnosis_counts_when_the_build_repeats_none() {
         ),
     );
     assert_ne!(gh, diagnosed);
+    let cleared = |body: &str| common::approval_line("cleared", "intent", &["Add a thing", body]);
+    let body =
+        format!("It broke.\n\n## Diagnosis\n\n### Introduced by\nINTRODUCED BY: {commit} bisected");
+    let diagnosed = diagnosed.replace(&cleared("Make the thing."), &cleared(&body));
     script(&bin, "gh", diagnosed.trim_start_matches("#!/bin/sh\n"));
     run_with(&repo, &path, &["--merge"]).success();
     let kept: Vec<_> = grades(&repo)

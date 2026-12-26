@@ -18,12 +18,14 @@ pub struct Args {
 }
 
 /// Plans the unit, records the plan on it and makes it ready for the agent. A unit that
-/// is held, stuck or waits for something else keeps its status.
+/// is held, stuck or waits for something else keeps its status. A spec that no person approved is
+/// not planned, and a risky plan waits for a person: `ns unit approve` approves either.
 pub fn run(args: Args) -> Result<()> {
     let root = vcs::get().root_find(&std::env::current_dir()?)?;
     let plan = plan::run(
         forge::get().as_ref(),
         harness::get().as_ref(),
+        vcs::get().as_ref(),
         &root,
         args.unit,
         Duration::from_secs(args.harness_timeout_seconds),
@@ -35,32 +37,28 @@ pub fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
-/// `event`, which names unit `number`, with what its plan came to, and with the status it kept and how
-/// to move on from there when planning did not change it.
+/// `event`, which names unit `number`, with what its plan came to, with the approval it waits for, and
+/// with the status it kept and how to move on from there when planning did not change it.
 pub fn planned(mut event: Value, number: u64, planned: &Planned) -> Value {
-    let cut = match &planned.plan {
-        Plan::Slices(text) => {
-            event["slices"] = json!(text);
-            false
-        }
-        Plan::ChildUnits(text) => {
-            event["child_units"] = json!(text);
-            true
-        }
-    };
+    match &planned.plan {
+        Plan::Slices(text) => event["slices"] = json!(text),
+        Plan::ChildUnits(text) => event["child_units"] = json!(text),
+    }
     if let Some(kept) = &planned.kept {
         event["status_kept"] = json!(kept);
         event["next"] = json!(match kept.as_str() {
-            _ if cut =>
-                "approve the cut in a session with `ns-sdlc-plan`, which files the child units"
-                    .to_string(),
             status::WAIT => format!("`ns unit release {number}` makes it ready"),
             status::NEEDS_REPRO => format!("`ns unit troubleshoot {number}` finds the cause"),
             status::STUCK | status::WAITING_FOR_HUMAN | status::LEGACY_READY_FOR_HUMAN => format!(
-                "`ns unit run {number}` goes on from where the unit is, and with `--fresh` builds it from the start by the new plan"
+                "`ns unit run {number}` goes on from where the unit is, with `--decide` when its review ran out of rounds; `--fresh` builds it from the start by the new plan, and deletes its workspace and branch with whatever they hold"
             ),
             _ => format!("`ns unit triage {number}` decides what happens to it next"),
         });
+    }
+    // Before anything the status leads to.
+    if let Some(waits) = &planned.waits {
+        event["waits_for_approval"] = json!(waits.why);
+        event["next"] = json!(waits.next);
     }
     event
 }

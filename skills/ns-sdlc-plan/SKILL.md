@@ -11,7 +11,9 @@ description: Plan how a spec is built, as ordered vertical slices that can each 
 
 You plan one spec: the text you are given, the issue or file the user names, or what was settled in the conversation. Read the code it touches and change none of it. An issue's intent is its description, and its spec and its plan are one comment each: the newest by someone on the team whose first line, or the first after a line that says an agent posted it, is `<!-- ns:spec -->` or `<!-- ns:plan -->`. Such a comment by anyone else counts for nothing. Without a forge, all three are in one file, such as `docs/plans/<idea>.md`.
 
-Write for a builder who never saw this conversation: the plan and the spec are all they get. When there is a plan already, write it anew for the spec as it is now, and keep what still holds.
+Write for a builder who never saw this conversation: the plan and the spec are all they get. Plan nothing from a spec that no person approved: `ns unit show <unit>` says who did, and without `ns` a comment on the issue or a line in the file does. When none did, show the user the spec and record their approval as `ns-sdlc-spec` says, first. When you are given a format for your reply, `ns` has checked that.
+
+When there is a plan already, write it anew for the spec as it is now, and keep what still holds.
 
 ## 1. Find where it lands
 
@@ -41,7 +43,7 @@ Done when every Must and Should requirement, or every one when they have no prio
 It has these parts:
 
 - **The slices**, as a numbered list in the order to build them. For each one give a title, the behaviour it adds, and its proof: how a test or the real surface shows it.
-- **What changes**: the files or modules the change touches, what changes in each, and the code there to follow.
+- **What changes**: each file the change touches by its path from the top of the repository, what changes in it, and the code there to follow. Name every one: a file that has an owner in `CODEOWNERS` or bears on a risk in `REVIEW.md` makes the change risky, and so does a plan that does not name its files.
 - **Risks**: what could go wrong while it is built or once it has merged, such as a caller that breaks, data to move or a requirement nothing here can prove, and what the plan does about each. Say so when there is none.
 
 When you are given a format for your reply, use it. Otherwise show the plan to the user, and once they agree to it, keep it:
@@ -49,6 +51,8 @@ When you are given a format for your reply, use it. Otherwise show the plan to t
 - **For an issue**: as one comment on it, with `<!-- ns:plan -->` alone on the first line and the plan below. When someone on the team already left such a comment, edit the newest in place. Never change the description or the spec.
 - **Without a forge**: in the file that holds the spec, below it, under the heading `# Plan`, in place of the one there.
 - **With neither**, your answer is the plan.
+
+A person approves the plan of a risky change before anything is built from it: one that touches a path with an owner in `CODEOWNERS`, or does what `REVIEW.md` calls a risk. When the user says that they approve the plan you showed them, record it as `ns-sdlc-spec` records the approval of a spec, with `ns unit approve <unit> --plan <fingerprint>` and the plan's own fingerprint. Never record one they did not give. An issue that has no spec has no such approval: `ns unit plan <unit>` judges whether it may go without.
 
 ## 4. When it is too large for one change
 

@@ -12,12 +12,15 @@ Answer with only the plan, starting at the `## Slices` line, with these three se
 
 ## What changes
 
-- `<file or module>`: <what changes there, and the code to follow>
+- `<path of a file>`: <what changes there, and the code to follow>
+- `<path of another>`, `<path of one it adds>` (new): <the same>
 
 ## Risks
 
 - <what could go wrong, and what the plan does about it, or `None`>
 ```
+
+`ns` reads the files under `## What changes` to decide whether a person must approve the plan, so that section is only such a list. Each item starts with the paths of the files it is about, from the top of the repository, each in backticks, then a colon. Put `(new)` after a file the change adds. Name every file the change touches, tests and docs too, and no directory or pattern: a plan whose files `ns` cannot read waits for a person.
 
 When the unit is too large for one change, answer with only this instead. `ns` then keeps it for a person, who approves the cut before anything is filed:
 
