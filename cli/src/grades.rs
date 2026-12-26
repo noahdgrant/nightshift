@@ -1480,6 +1480,9 @@ mod tests {
         ) -> anyhow::Result<bool> {
             unimplemented!()
         }
+        fn repository_files(&self) -> Vec<&'static str> {
+            unreachable!()
+        }
         fn hooks_set(
             &self,
             _: &std::path::Path,

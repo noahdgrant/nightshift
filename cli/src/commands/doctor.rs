@@ -27,10 +27,19 @@ use crate::{
 #[derive(ClapArgs)]
 pub struct Args {}
 
-struct Check {
-    name: &'static str,
+pub struct Check {
+    pub name: &'static str,
     ok: bool,
-    detail: String,
+    pub detail: String,
+}
+
+/// What the checks may look at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// The files of the repository alone.
+    Repository,
+    /// Also this machine, its programs and the forge.
+    Everything,
 }
 
 fn pass(name: &'static str, detail: impl Into<String>) -> Check {
@@ -53,56 +62,8 @@ fn fail(name: &'static str, detail: impl Into<String>) -> Check {
 /// what it found: the framework, and the factory only when the checkout has it. It changes nothing,
 /// and fails when any check does.
 pub fn run(_args: Args) -> Result<()> {
-    let here = std::env::current_dir()?;
-    let root = vcs::get().workspace_find(&here)?;
-    let recorded = layer::read(&root);
-    // A layer that cannot be read fails its own check; the framework is what every repository has.
-    let layer = recorded.as_ref().map_or(Layer::Framework, |r| r.layer());
-    let mut results = vec![
-        pin(&root),
-        layer_named(recorded),
-        harness(&root),
-        checks_command(&root),
-        instructions_reach(&root),
-        standards(&root),
-        review(&root),
-        pages(&root, layer),
-        tools(&root),
-        settings_complete(&root, layer),
-        hooks(&root),
-    ];
-    results.extend(policies(&root));
-    results.extend(signals(&root));
-    results.extend(scan(&root));
-    let forge = forge::get();
-    // An answer that is not true or false fails the instructions check.
-    let chosen = conventions::chosen(&root, layer).unwrap_or_default();
-    match layer {
-        Layer::Framework if chosen.is_empty() => {}
-        Layer::Framework => {
-            let hosting = enforcement::hosting(vcs::get().as_ref(), forge.as_ref(), &root, layer)?;
-            match hosting.unenforced() {
-                Some(why) => results.push(pass("protection", why)),
-                None => results.extend(enforced(&root, forge.as_ref(), &chosen, layer)),
-            }
-        }
-        Layer::Factory => {
-            results.extend([
-                containment(&root),
-                sessions(&root),
-                forge_login(&root, forge.as_ref()),
-                labels_present(&root, forge.as_ref()),
-            ]);
-            results.extend(enforced(&root, forge.as_ref(), &chosen, layer));
-            results.extend([
-                owners(&root),
-                runner(&root, &vcs::get().root_find(&here)?),
-                notify(),
-                unit_env(&root),
-            ]);
-            results.extend(two_people(&root, forge.as_ref()));
-        }
-    }
+    let root = vcs::get().workspace_find(&std::env::current_dir()?)?;
+    let results = checks_run(&root, Reach::Everything)?;
     let ok = results.iter().all(|c| c.ok);
     let list: Vec<_> = results
         .iter()
@@ -113,6 +74,71 @@ pub fn run(_args: Args) -> Result<()> {
         bail!("the setup has problems; each failed check says how to fix it");
     }
     Ok(())
+}
+
+/// The checks that fail in the repository at `root`, of those that read only its files.
+pub fn repository_failures(root: &Path) -> Result<Vec<Check>> {
+    let mut results = checks_run(root, Reach::Repository)?;
+    results.retain(|c| !c.ok);
+    Ok(results)
+}
+
+fn checks_run(root: &Path, reach: Reach) -> Result<Vec<Check>> {
+    let everything = reach == Reach::Everything;
+    let recorded = layer::read(root);
+    // A layer that cannot be read fails its own check; the framework is what every repository has.
+    let layer = recorded.as_ref().map_or(Layer::Framework, |r| r.layer());
+    let mut results = vec![pin(root), layer_named(recorded)];
+    if everything {
+        results.push(harness(root));
+    }
+    results.extend([
+        checks_command(root),
+        instructions_reach(root),
+        standards(root),
+        review(root),
+        pages(root, layer),
+    ]);
+    if everything {
+        results.push(tools(root));
+    }
+    results.extend([settings_complete(root, layer), hooks(root)]);
+    results.extend(policies(root));
+    results.extend(signals(root));
+    results.extend(scan(root));
+    let forge = forge::get();
+    // An answer that is not true or false fails the instructions check.
+    let chosen = conventions::chosen(root, layer).unwrap_or_default();
+    match layer {
+        Layer::Framework if chosen.is_empty() => {}
+        Layer::Framework => {
+            let hosting = enforcement::hosting(vcs::get().as_ref(), forge.as_ref(), root, layer)?;
+            match hosting.unenforced() {
+                Some(why) => results.push(pass("protection", why)),
+                None => results.extend(enforced(root, forge.as_ref(), &chosen, layer, reach)),
+            }
+        }
+        Layer::Factory => {
+            if everything {
+                results.extend([
+                    containment(root),
+                    sessions(root),
+                    forge_login(root, forge.as_ref()),
+                    labels_present(root, forge.as_ref()),
+                ]);
+            }
+            results.extend(enforced(root, forge.as_ref(), &chosen, layer, reach));
+            results.push(owners(root));
+            if everything {
+                results.extend([runner(root, &vcs::get().root_find(root)?), notify()]);
+            }
+            results.push(unit_env(root));
+            if everything {
+                results.extend(two_people(root, forge.as_ref()));
+            }
+        }
+    }
+    Ok(results)
 }
 
 /// `.nightshift/nightshift.toml` must name the layer the repository has.
@@ -484,21 +510,29 @@ fn labels_present(root: &Path, forge: &dyn Forge) -> Check {
     }
 }
 
-/// The forge must hold a change request to each convention in `chosen`.
-fn enforced(root: &Path, forge: &dyn Forge, chosen: &[Convention], layer: Layer) -> [Check; 2] {
-    match enforcement::workflows(root, chosen) {
-        Ok(workflows) => [
-            protection(root, forge, &workflows, layer),
-            workflow(root, &workflows),
-        ],
-        Err(e) => [
-            pass(
-                "protection",
-                "not checked: the settings of the workflows cannot be read",
-            ),
-            fail("workflow", format!("{e:#}")),
-        ],
-    }
+/// The forge must hold a change request to each convention in `chosen`. Its branch rules are looked at
+/// only when `reach` has the forge.
+fn enforced(
+    root: &Path,
+    forge: &dyn Forge,
+    chosen: &[Convention],
+    layer: Layer,
+    reach: Reach,
+) -> Vec<Check> {
+    let workflows = enforcement::workflows(root, chosen);
+    let protected = match (reach, &workflows) {
+        (Reach::Repository, _) => None,
+        (Reach::Everything, Ok(workflows)) => Some(protection(root, forge, workflows, layer)),
+        (Reach::Everything, Err(_)) => Some(pass(
+            "protection",
+            "not checked: the settings of the workflows cannot be read",
+        )),
+    };
+    let there = match workflows {
+        Ok(workflows) => workflow(root, &workflows),
+        Err(e) => fail("workflow", format!("{e:#}")),
+    };
+    protected.into_iter().chain([there]).collect()
 }
 
 /// The forge must require the check of each of `workflows` of a change request before it merges into

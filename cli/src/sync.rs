@@ -21,11 +21,12 @@ use crate::{deploy_page, harness, layer, manifest, retired_skill, skill, vcs, wo
 pub struct Synced {
     pub harness: Kind,
     pub dir: String,
-    /// Skills written because they were missing or differed.
-    pub written: usize,
-    /// Copies `ns` once wrote of skills this version no longer has, or that are not for this
-    /// repository.
-    pub removed: usize,
+    /// The path, from the top of the repository, of each skill written because it was missing or
+    /// differed.
+    pub written: Vec<String>,
+    /// The path of each copy `ns` once wrote of a skill this version no longer has, or that is not
+    /// for this repository, which it removed.
+    pub removed: Vec<String>,
 }
 
 pub fn run(root: &Path, kinds: &[Kind]) -> Result<Vec<Synced>> {
@@ -89,7 +90,7 @@ fn one(root: &Path, kind: Kind) -> Result<Synced> {
         skill::embedded_for(layer::read(root)?.layer(), deploys, watched).collect();
     let source = root.join("skills");
     let linked = std::env::var_os("NS_DEV").is_some() && source.is_dir();
-    let mut written = 0;
+    let mut written = Vec::new();
     for (name, text) in &skills {
         let at = base.join(name);
         let is_link = at.symlink_metadata().is_ok_and(|m| m.is_symlink());
@@ -103,7 +104,7 @@ fn one(root: &Path, kind: Kind) -> Result<Synced> {
             remove(&at)?;
             std::os::unix::fs::symlink(source_link(name), &at)
                 .with_context(|| format!("cannot link {}", at.display()))?;
-            written += 1;
+            written.push(format!("{dir}/{name}"));
             continue;
         }
         // A link left by a development run must not be written through into the source.
@@ -118,7 +119,7 @@ fn one(root: &Path, kind: Kind) -> Result<Synced> {
         std::fs::create_dir_all(file.parent().context("a skill has no directory")?)?;
         std::fs::write(&file, wanted)
             .with_context(|| format!("cannot write {}", file.display()))?;
-        written += 1;
+        written.push(format!("{dir}/{name}/SKILL.md"));
     }
     let mut stale = Vec::new();
     for entry in std::fs::read_dir(&base)? {
@@ -148,7 +149,10 @@ fn one(root: &Path, kind: Kind) -> Result<Synced> {
         harness: kind,
         dir: dir.to_string(),
         written,
-        removed: stale.len(),
+        removed: stale
+            .iter()
+            .map(|(name, _)| format!("{dir}/{name}"))
+            .collect(),
     })
 }
 

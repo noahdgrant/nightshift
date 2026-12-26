@@ -238,3 +238,170 @@ fn upgrade_to_another_version_adds_no_hook_the_settings_lacked() {
     upgrade(&repo, &["0.10.0"]);
     assert_eq!(hook_commands(&repo), Vec::<String>::new());
 }
+
+/// `ns pin set` in `repo`, which must succeed: what it printed, and what it said beside that.
+fn said(repo: &Repo, extra: &[&str]) -> (serde_json::Value, String) {
+    let out = Command::cargo_bin("ns")
+        .unwrap()
+        .args(["pin", "set"])
+        .args(extra)
+        .current_dir(&repo.path)
+        .assert()
+        .success();
+    let out = out.get_output();
+    let report = serde_json::from_slice(&out.stdout).unwrap();
+    (report, String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+#[test]
+fn a_move_keeps_the_order_of_the_keys_in_the_settings() {
+    let repo = Repo::bare();
+    std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
+    std::fs::write(
+        repo.path.join(".nightshift/nightshift.toml"),
+        "version = \"0.19.1\"\nlayer = \"factory\"\n",
+    )
+    .unwrap();
+    let before = r#"{
+  "permissions": {
+    "deny": [],
+    "allow": [
+      "Bash(ls)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v ns >/dev/null 2>&1 && ns repository sync >/dev/null || true"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "command": "command -v ns >/dev/null 2>&1 && ns hook run session-start || true",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  },
+  "env": {
+    "B": "1",
+    "A": "2"
+  }
+}
+"#;
+    settings_write(&repo, before);
+    upgrade(&repo, &[]);
+    let added = r#",
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "command -v ns >/dev/null 2>&1 && ns hook run finish || true",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "command": "command -v ns >/dev/null 2>&1 && ns hook run prompt || true",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  },
+  "env""#;
+    let after = std::fs::read_to_string(repo.path.join(".claude/settings.json")).unwrap();
+    assert_eq!(after, before.replace("\n  },\n  \"env\"", added));
+}
+
+#[test]
+fn a_move_names_the_files_it_changed() {
+    let repo = Repo::bare();
+    settings_write(&repo, SETTINGS_OLD);
+    let (report, _) = said(&repo, &[]);
+    assert_eq!(
+        report["files_written"],
+        serde_json::json!([".claude/settings.json", ".nightshift/nightshift.toml"])
+    );
+    let skills = report["skill_files_written"].as_array().unwrap();
+    assert!(skills.contains(&".claude/skills/ns-tdd/SKILL.md".into()));
+    let (again, _) = said(&repo, &[]);
+    for field in ["files_written", "skill_files_written", "skills_removed"] {
+        assert_eq!(again[field], serde_json::json!([]), "{field}");
+    }
+
+    let (other, err) = said(&repo, &["9.9.9"]);
+    assert_eq!(
+        other["files_written"],
+        serde_json::json!([".nightshift/nightshift.toml"])
+    );
+    assert_eq!(other["skill_files_written"], serde_json::json!([]));
+    assert_eq!(other["doctor_failed"], serde_json::Value::Null);
+    assert!(err.contains("run `ns doctor` with that version"), "{err}");
+}
+
+#[test]
+fn a_move_says_what_the_new_version_asks_of_the_repository() {
+    let repo = Repo::bare();
+    let write = |path: &str, text: &str| {
+        let path = repo.path.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        ".nightshift/nightshift.toml",
+        "version = \"0.19.1\"\nlayer = \"framework\"\n",
+    );
+    write(".nightshift/check", "./check.sh\n");
+    write("AGENTS.md", "Run `./check.sh`.\n");
+    write("docs/CODING_STANDARDS.md", "# Standards\n");
+    write("docs/agents/deploy.md", "# Deploy\n\nRun `make ship`.\n");
+    let (report, err) = said(&repo, &[]);
+    let failed = report["doctor_failed"].as_array().unwrap();
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0]["name"], "pages");
+    let detail = failed[0]["detail"].as_str().unwrap();
+    assert!(detail.contains("add a block that starts with a line ```guarded"));
+    assert!(
+        err.contains(&format!(
+            "`ns doctor` now fails its `pages` check: {detail}"
+        )),
+        "{err}"
+    );
+    const NOTE: &str = "only a run of `ns check` counts";
+    assert!(err.contains(NOTE), "{err}");
+
+    // The fault is said until it is mended, the news only on the move.
+    write("docs/agents/deploy.md", "# Deploy\n\n```guarded\n```\n");
+    let (report, err) = said(&repo, &[]);
+    assert_eq!(report["doctor_failed"], serde_json::json!([]));
+    assert!(!err.contains(NOTE), "{err}");
+    assert!(!err.contains("now fails"), "{err}");
+
+    write(
+        ".nightshift/nightshift.toml",
+        "version = \"0.19.1\"\nlayer = \"framework\"\n[check]\nbefore_finish = false\n",
+    );
+    assert!(!said(&repo, &[]).1.contains(NOTE));
+}

@@ -4,8 +4,11 @@ use anyhow::Result;
 use clap::Args as ClapArgs;
 use serde_json::json;
 
+use crate::commands::doctor;
+use crate::file_changes::Before;
 use crate::layer::{self, Layer};
-use crate::{manifest, settings, supervise, sync, vcs};
+use crate::manifest::CheckBeforeFinish;
+use crate::{finish, harness, manifest, settings, supervise, sync, vcs};
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -19,7 +22,8 @@ pub struct Args {
 /// and the hooks already there are respelled the way that version runs them, so they still reach
 /// it, the sync hook among them. For this
 /// `ns`'s own version it also adds the settings the file lacks, removes those `ns` no longer reads,
-/// and lists each default that changed since the old pin with the file's value, which it leaves.
+/// and lists each default that changed since the old pin with the file's value, which it leaves, and
+/// then says what `ns doctor` now fails in the repository. It names each file it changed.
 pub fn run(args: Args) -> Result<()> {
     let root = vcs::get().workspace_find(&std::env::current_dir()?)?;
     let own = env!("CARGO_PKG_VERSION");
@@ -29,14 +33,21 @@ pub fn run(args: Args) -> Result<()> {
     if version == own && layer::read(&root)?.layer() == Layer::Factory {
         manifest::human_review_refuse(&root)?;
     }
+    let files = pin
+        .harness
+        .iter()
+        .flat_map(|k| harness::of(*k).repository_files());
+    let before = Before::read(&root, files.chain([manifest::PATH]));
     let old = pin.version.replace(version.clone());
     manifest::pin_write(&root, &pin)?;
     let synced = version == own;
     let mut completed = settings::Completed::default();
     let mut changed: Vec<settings::Changed> = Vec::new();
+    let mut skills = Vec::new();
+    let mut failed = None;
     sync::hook_respell(&root, &pin.harness, &version)?;
     if synced {
-        sync::run(&root, &pin.harness)?;
+        skills = sync::run(&root, &pin.harness)?;
         supervise::install(&root, &pin.harness)?;
         (completed, changed) = report(
             &root,
@@ -45,8 +56,14 @@ pub fn run(args: Args) -> Result<()> {
             own,
             settings::DEFAULT_CHANGES,
         )?;
+        failed = failures(&root);
+        let moved = old.as_deref() != Some(own);
+        if moved && manifest::check_before_finish_read(&root).ok() == Some(CheckBeforeFinish::On) {
+            eprintln!("ns: with ns {own}, {}", finish::NOTE);
+        }
     } else {
         supervise::respell(&root, &pin.harness, &version)?;
+        eprintln!("ns: ns {version} may ask more of the repository; run `ns doctor` with that version to see what");
     }
     println!(
         "{}",
@@ -54,6 +71,10 @@ pub fn run(args: Args) -> Result<()> {
             "version": version,
             "synced": synced,
             "checkout": root,
+            "files_written": before.changed(),
+            "skill_files_written": skills.iter().flat_map(|s| &s.written).collect::<Vec<_>>(),
+            "skills_removed": skills.iter().flat_map(|s| &s.removed).collect::<Vec<_>>(),
+            "doctor_failed": failed,
             "settings": { "added": completed.added, "removed": completed.removed },
             "defaults_changed": changed
                 .iter()
@@ -62,6 +83,31 @@ pub fn run(args: Args) -> Result<()> {
         })
     );
     Ok(())
+}
+
+/// What `ns doctor` fails in the repository at `root` as it now is, said on stderr too; `None` when
+/// that cannot be told, which is no reason for the move to fail.
+fn failures(root: &Path) -> Option<Vec<serde_json::Value>> {
+    match doctor::repository_failures(root) {
+        Ok(failed) => {
+            for check in &failed {
+                eprintln!(
+                    "ns: `ns doctor` now fails its `{}` check: {}",
+                    check.name, check.detail
+                );
+            }
+            eprintln!("ns: run `ns doctor` for the checks of this machine and of the forge, which were not made");
+            let list = failed.iter();
+            Some(
+                list.map(|c| json!({ "name": c.name, "detail": c.detail }))
+                    .collect(),
+            )
+        }
+        Err(e) => {
+            eprintln!("ns: what `ns doctor` now fails cannot be told: {e:#}; run it to see");
+            None
+        }
+    }
 }
 
 /// Lists each default in `changes` that changed after the old pin `old` up to `own`, with the

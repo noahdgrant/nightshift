@@ -42,6 +42,9 @@ const KEY: &str = "before_finish";
 
 const QUESTION: &str = "Is a session that changed files told to run the checks before it finishes?";
 
+/// What a person must know once these hooks are new to the repository.
+pub const NOTE: &str = "a session that changed files is told to run `ns check` before it finishes, and only a run of `ns check` counts: when AGENTS.md names another command for the checks, have it name `ns check`, or set `before_finish = false` in `[check]` of .nightshift/nightshift.toml and run `ns repository sync`";
+
 /// How often a session is held after one prompt, so one whose checks keep failing ends.
 const MAX_HOLDS: u64 = 3;
 
@@ -70,11 +73,7 @@ pub fn settle(root: &Path, given: Option<Choice>, ask: Ask) -> Result<(Choice, S
 
 /// Keeps the answer in the settings of the repository at `root`.
 pub fn write(root: &Path, choice: Choice) -> Result<()> {
-    let mut document = manifest::document_read(root)?;
-    settings::flag_set(&mut document, TABLE, KEY, choice == Choice::Yes)?;
-    let file = manifest::file_find(root);
-    std::fs::write(&file, document.to_string())
-        .with_context(|| format!("cannot write {}", file.display()))
+    settings::flag_write(root, TABLE, KEY, choice == Choice::Yes)
 }
 
 /// What is kept of a session from one prompt to the next. Times are in nanoseconds since the epoch.

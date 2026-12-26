@@ -5,12 +5,14 @@ use clap::Args as ClapArgs;
 use serde_json::json;
 
 use crate::checks::{self, COMMAND_FILE};
-use crate::conventions::Ask;
+use crate::conventions::{Ask, Choice, Source};
 use crate::deploy_page::Page;
 use crate::enforcement::Hosting;
+use crate::file_changes::Before;
 use crate::forge::{change_request_template, codeowners, issue_forms};
 use crate::harness::Link;
 use crate::layer::{self, Layer, Recorded};
+use crate::manifest::InitTemplates;
 use crate::{
     conventions, deploy_page, enforcement, finish, forge, harness, instructions, labels, manifest,
     settings, status, supervise, sync, vcs,
@@ -115,16 +117,21 @@ pub struct Args {
     /// by hooks in the harness's settings. Without it a terminal is asked, and the answer is yes
     /// when nobody gives one.
     #[arg(long, value_name = "ANSWER")]
-    check_before_finish: Option<conventions::Choice>,
+    check_before_finish: Option<Choice>,
+    /// Whether `ns init` writes a change request template and issue forms in a repository that has
+    /// none. The answer is kept in the settings, so one `no` leaves them out for good, also in a
+    /// repository that deleted them. It deletes none that are there. Without it they are written.
+    #[arg(long, value_name = "ANSWER")]
+    templates: Option<Choice>,
     /// Whether the project deploys or publishes anything. `yes` writes `docs/agents/deploy.md`, a
     /// page to fill in, and links it from `AGENTS.md`; a page that is there is left alone.
     #[arg(long, value_name = "ANSWER")]
-    deploys: Option<conventions::Choice>,
+    deploys: Option<Choice>,
     /// Whether the forge requires the checks of those conventions before a change merges into the
     /// default branch. `yes` adds them to the branch's rule, or makes one; without it a terminal is
     /// asked. `yes` changes nothing when the forge takes the repository for another than `origin`.
     #[arg(long, value_name = "ANSWER")]
-    require_checks: Option<conventions::Choice>,
+    require_checks: Option<Choice>,
 }
 
 /// The layer to set the repository up with. `--factory` adds the factory; without it the
@@ -191,6 +198,47 @@ fn deploy_page_write(root: &std::path::Path, page: Page) -> Result<()> {
     }
 }
 
+/// Whether the repository at `root` gets the templates for change requests and issues: what the flag
+/// says, else its settings.
+fn templates_settle(root: &std::path::Path, given: Option<Choice>) -> Result<(Choice, Source)> {
+    let saved = match manifest::init_templates_read(root)? {
+        InitTemplates::On => Choice::Yes,
+        InitTemplates::Off => Choice::No,
+    };
+    let kept = manifest::document_read(root)?
+        .get("init")
+        .is_some_and(|table| table.get("templates").is_some());
+    Ok(match given {
+        Some(choice) => (choice, Source::Flag),
+        None if kept => (saved, Source::Saved),
+        None => (saved, Source::Default),
+    })
+}
+
+/// Every file of the repository that `ns init` may write, but for the skills, which are no part of
+/// its changes: paths from its root.
+fn files_possible(kinds: &[harness::Kind]) -> Vec<&'static str> {
+    let mut files = vec![
+        COMMAND_FILE,
+        manifest::PATH,
+        "AGENTS.md",
+        "CLAUDE.md",
+        deploy_page::PATH,
+        codeowners::PLACES[0],
+        change_request_template::GITHUB,
+        change_request_template::GITLAB,
+    ];
+    files.extend(FRAMEWORK_PAGES.iter().chain(&FACTORY_PAGES).map(|(p, _)| p));
+    files.extend(enforcement::paths());
+    files.extend(issue_forms::paths());
+    files.extend(
+        kinds
+            .iter()
+            .flat_map(|k| harness::of(*k).repository_files()),
+    );
+    files
+}
+
 /// What a failure to create the labels means for the repository `recorded` describes.
 fn labels_failed(recorded: Recorded) -> &'static str {
     match recorded {
@@ -214,7 +262,8 @@ fn labels_failed(recorded: Recorded) -> &'static str {
 /// `enforcement`), and writes the issue forms when the repository has no templates (see
 /// `issue_forms`). It asks the forge for nothing else and goes on when it fails, so the framework
 /// needs none. There and on GitLab it writes a template for change requests when the repository has
-/// none (see `change_request_template`).
+/// none (see `change_request_template`). `[init] templates = false` leaves out the forms and the
+/// template. It names each file it wrote or changed.
 ///
 /// The factory adds its page, a first `.github/CODEOWNERS`, which says what a person
 /// must merge, when the repository has none, the hooks that hold a session that supervises `ns` to
@@ -227,6 +276,8 @@ pub fn run(args: Args) -> Result<()> {
     if layer == Layer::Factory {
         manifest::human_review_refuse(&root)?;
     }
+    let before = Before::read(&root, files_possible(&manifest::harness_read(&root)?));
+    let (templates, templates_source) = templates_settle(&root, args.templates)?;
     check_write(&root, args.check, &mut check_ask)?;
     let hosting = enforcement::hosting(vcs::get().as_ref(), forge::get().as_ref(), &root, layer)?;
     let remote = match hosting {
@@ -257,6 +308,7 @@ pub fn run(args: Args) -> Result<()> {
     layer::write(&root, layer)?;
     settings::file_complete(&root, layer)?;
     finish::write(&root, before_finish)?;
+    settings::flag_write(&root, "init", "templates", templates == Choice::Yes)?;
     let instruction_files = instructions::files_write(&root)?;
     answers.write(&root, !instruction_files.is_empty())?;
     // Before the skills and the hooks, which a repository with the page gets one more of.
@@ -282,11 +334,24 @@ pub fn run(args: Args) -> Result<()> {
             files_write(&root, &enforcement::files(&root, &workflows))?
         }
     };
-    let issue_forms_written = match hosting {
-        Hosting::NoRemote | Hosting::Elsewhere => 0,
-        Hosting::Served => issue_forms_write(forge::get().as_ref(), &root, &ensured.created)?,
+    let issue_forms_written = match (templates, hosting) {
+        (Choice::No, _) | (_, Hosting::NoRemote | Hosting::Elsewhere) => 0,
+        (Choice::Yes, Hosting::Served) => {
+            issue_forms_write(forge::get().as_ref(), &root, &ensured.created)?
+        }
     };
-    let template_written = change_request_template_write(&root, hosting)?;
+    let template_written = match templates {
+        Choice::No => false,
+        Choice::Yes => change_request_template_write(&root, hosting)?,
+    };
+    if issue_forms_written > 0 || template_written {
+        eprintln!("ns: wrote templates for change requests or issues, which `files_written` names; to go without them, delete them and run `ns init --templates no`");
+    }
+    // The `AGENTS.md` that `ns` writes names `ns check`.
+    let rules_theirs = instruction_files.is_empty();
+    if rules_theirs && before_finish == Choice::Yes && before_finish_source != Source::Saved {
+        eprintln!("ns: from now on {}", finish::NOTE);
+    }
     match layer {
         Layer::Framework => {}
         Layer::Factory => {
@@ -308,7 +373,7 @@ pub fn run(args: Args) -> Result<()> {
         .conventions
         .iter()
         .map(|a| {
-            let chosen = a.choice == conventions::Choice::Yes;
+            let chosen = a.choice == Choice::Yes;
             (
                 a.convention.key().to_string(),
                 json!({ "chosen": chosen, "source": a.source.name() }),
@@ -326,10 +391,13 @@ pub fn run(args: Args) -> Result<()> {
         "{}",
         json!({
             "checkout": root,
+            "files_written": before.changed(),
+            "skill_files_written": synced.iter().flat_map(|s| &s.written).collect::<Vec<_>>(),
+            "skills_removed": synced.iter().flat_map(|s| &s.removed).collect::<Vec<_>>(),
             "version": pin.version,
             "layer": layer.name(),
             "harness": pin.harness.iter().map(|k| k.name()).collect::<Vec<_>>(),
-            "skills_written": synced.iter().map(|s| s.written).sum::<usize>(),
+            "skills_written": synced.iter().map(|s| s.written.len()).sum::<usize>(),
             "hooks": hooks,
             "workflows_written": workflows_written,
             "issue_forms_written": issue_forms_written,
@@ -338,8 +406,12 @@ pub fn run(args: Args) -> Result<()> {
             "instructions_linked": instructions_linked,
             "conventions": conventions,
             "check_before_finish": {
-                "chosen": before_finish == conventions::Choice::Yes,
+                "chosen": before_finish == Choice::Yes,
                 "source": before_finish_source.name(),
+            },
+            "templates": {
+                "chosen": templates == Choice::Yes,
+                "source": templates_source.name(),
             },
             "deploy_page": deploy_page.name(),
             "checks_required": offer.name(),

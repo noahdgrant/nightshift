@@ -305,6 +305,10 @@ impl Harness for Supervised {
         self.inner.instructions_link(root, file)
     }
 
+    fn repository_files(&self) -> Vec<&'static str> {
+        self.inner.repository_files()
+    }
+
     fn session_start_hook_install(&self, root: &Path, command: &str) -> Result<bool> {
         self.inner.session_start_hook_install(root, command)
     }

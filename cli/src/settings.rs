@@ -111,6 +111,7 @@ pub const SETTINGS: &[Setting] = &[
     unset("check", "tools", "[\"cargo\"]", "no tool is checked", "Commands the checks need, which `ns doctor` runs with `--version`: a list of command names."),
     set("check", "before_finish", "true", "Whether a session a person drives that changed files is told to run the checks before it finishes, by hooks `ns init` and `ns repository sync` install: true or false."),
     set("check", "tools_timeout_seconds", "30", "Seconds `ns doctor` waits for each tool's `--version`: a whole number above 0."),
+    set("init", "templates", "true", "Whether `ns init` writes a change request template and issue forms in a repository that has none: true or false; false leaves them out for good."),
     unset("ui", "paths", "[\"web/**\"]", "no file is UI, and verify takes no screenshots", "Globs of the files of the repository's web UI, whose change verify shows in screenshots: a list of globs."),
     unset("ui", "start", "\"npm start\"", "the browser tests start the app", "The command that starts the app for verify to look at: a command line, set with `url`."),
     unset("ui", "url", "\"http://localhost:3000\"", "the browser tests reach the app", "The address of the started app: a URL, set with `start`."),
@@ -152,7 +153,7 @@ pub struct Retired {
 pub const RETIRED: &[Retired] = &[];
 
 /// The tables the framework reads. Every other one is the factory's.
-const FRAMEWORK_TABLES: [&str; 3] = ["", crate::conventions::TABLE, "check"];
+const FRAMEWORK_TABLES: [&str; 4] = ["", crate::conventions::TABLE, "check", "init"];
 
 /// The tables of `SETTINGS` that `layer` reads, in order, each once.
 fn tables(layer: Layer) -> Vec<&'static str> {
@@ -436,6 +437,15 @@ pub fn flag_set(document: &mut DocumentMut, table: &str, key: &str, on: bool) ->
     Ok(())
 }
 
+/// [`flag_set`] in the settings file of the repository at `root`.
+pub fn flag_write(root: &Path, table: &str, key: &str, on: bool) -> Result<()> {
+    let mut document = crate::manifest::document_read(root)?;
+    flag_set(&mut document, table, key, on)?;
+    let file = crate::manifest::file_find(root);
+    std::fs::write(&file, document.to_string())
+        .with_context(|| format!("cannot write {}", file.display()))
+}
+
 /// A default that changed in a version of `ns`.
 pub struct DefaultChange {
     /// The first version with the new default.
@@ -573,7 +583,7 @@ mod tests {
         complete(&mut document, Layer::Framework);
         let text = document.to_string();
         let tables: Vec<&str> = text.lines().filter(|l| l.starts_with('[')).collect();
-        assert_eq!(tables, ["[conventions]", "[check]"], "{text}");
+        assert_eq!(tables, ["[conventions]", "[check]", "[init]"], "{text}");
         assert!(text.contains("\nharness = [\"claude\"]\n"), "{text}");
         assert_eq!(audit(&document, Layer::Framework), Completed::default());
         assert!(audit(&document, Layer::Factory)
@@ -889,6 +899,10 @@ mod tests {
         assert_eq!(
             manifest::risk_mode_read(e).unwrap(),
             manifest::risk_mode_read(f).unwrap()
+        );
+        assert_eq!(
+            manifest::init_templates_read(e).unwrap(),
+            manifest::init_templates_read(f).unwrap()
         );
         assert_eq!(
             manifest::supervise_hooks_read(e).unwrap(),

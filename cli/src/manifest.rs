@@ -12,8 +12,11 @@ use crate::harness::{Harness, Kind};
 use crate::states::risk;
 use crate::ui::{App, Ui};
 
+/// Where the file is, from the repository root.
+pub const PATH: &str = ".nightshift/nightshift.toml";
+
 pub(crate) fn file_find(root: &Path) -> PathBuf {
-    root.join(".nightshift").join("nightshift.toml")
+    root.join(PATH)
 }
 
 pub(crate) fn document_read(root: &Path) -> Result<DocumentMut> {
@@ -472,6 +475,32 @@ pub fn check_before_finish_read(root: &Path) -> Result<CheckBeforeFinish> {
         CheckBeforeFinish::On
     } else {
         CheckBeforeFinish::Off
+    })
+}
+
+/// Whether `ns init` writes the templates for change requests and issues.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InitTemplates {
+    On,
+    Off,
+}
+
+/// `[init] templates`, or on when the key is missing. A value that is not a boolean is an error.
+pub fn init_templates_read(root: &Path) -> Result<InitTemplates> {
+    let document = document_read(root)?;
+    let Some(item) = document.get("init").and_then(|i| i.get("templates")) else {
+        return Ok(InitTemplates::On);
+    };
+    let on = item.as_bool().with_context(|| {
+        format!(
+            "`init.templates` in {} is not true or false",
+            file_find(root).display()
+        )
+    })?;
+    Ok(if on {
+        InitTemplates::On
+    } else {
+        InitTemplates::Off
     })
 }
 

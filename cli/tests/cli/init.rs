@@ -480,7 +480,11 @@ fn a_layout_that_leads_to_the_rules_is_left_as_it_is() {
         let repo = Repo::bare();
         std::fs::write(repo.path.join(other), "ours\n").unwrap();
         std::os::unix::fs::symlink(other, repo.path.join(link)).unwrap();
-        let (report, err) = said(framework_cmd(&repo).args(["--deploys", "no"]));
+        let mut cmd = framework_cmd(&repo);
+        for quiet in ["--deploys", "--templates", "--check-before-finish"] {
+            cmd.args([quiet, "no"]);
+        }
+        let (report, err) = said(&mut cmd);
         assert_eq!(report["instructions_linked"], serde_json::json!([]));
         assert_eq!(err, "");
         assert!(repo.path.join(link).is_symlink());
@@ -867,6 +871,132 @@ fn init_adds_no_change_request_template_beside_one_the_repository_has() {
     assert_eq!(report["change_request_template_written"], false);
     assert_eq!(std::fs::read_to_string(own).unwrap(), "mine\n");
     assert!(!repo.path.join(".github/pull_request_template.md").exists());
+}
+
+const TEMPLATES: [&str; 3] = [
+    ".github/ISSUE_TEMPLATE/bug.yml",
+    ".github/ISSUE_TEMPLATE/feature.yml",
+    ".github/pull_request_template.md",
+];
+
+fn templates(repo: &Repo) -> Vec<&'static str> {
+    let there = |path: &&str| repo.path.join(path).exists();
+    TEMPLATES.into_iter().filter(there).collect()
+}
+
+#[test]
+fn a_repository_that_wants_no_templates_says_so_once() {
+    let told = Repo::bare();
+    let (report, err) = said(framework_cmd(&told).args(["--templates", "no"]));
+    assert_eq!(report["issue_forms_written"], 0);
+    assert_eq!(report["change_request_template_written"], false);
+    assert_eq!(
+        report["templates"],
+        serde_json::json!({ "chosen": false, "source": "flag" })
+    );
+    assert!(!err.contains("--templates no"), "{err}");
+    assert_eq!(templates(&told), [""; 0]);
+    assert!(manifest(&told).contains("\n[init]\n# Whether `ns init` writes a change request template and issue forms in a repository that has none: true or false; false leaves them out for good.\ntemplates = false\n"));
+    let again = framework_in(&told);
+    assert_eq!(
+        again["templates"],
+        serde_json::json!({ "chosen": false, "source": "saved" })
+    );
+    assert_eq!(templates(&told), [""; 0]);
+
+    // One that got them, and deleted them before a commit, says so in the settings.
+    let later = Repo::bare();
+    let (report, err) = said(&mut framework_cmd(&later));
+    assert_eq!(report["templates"]["source"], "default");
+    assert!(err.contains("run `ns init --templates no`"), "{err}");
+    assert_eq!(templates(&later), TEMPLATES);
+    for path in TEMPLATES {
+        std::fs::remove_file(later.path.join(path)).unwrap();
+    }
+    std::fs::remove_dir(later.path.join(".github/ISSUE_TEMPLATE")).unwrap();
+    let off = manifest(&later).replace("\ntemplates = true\n", "\ntemplates = false\n");
+    std::fs::write(later.path.join(".nightshift/nightshift.toml"), off).unwrap();
+    framework_in(&later);
+    assert_eq!(templates(&later), [""; 0]);
+    framework_cmd(&later)
+        .args(["--templates", "yes"])
+        .assert()
+        .success();
+    assert_eq!(templates(&later), TEMPLATES);
+}
+
+#[test]
+fn an_answer_about_the_templates_that_cannot_be_read_stops_init_before_it_writes() {
+    let repo = Repo::bare();
+    std::fs::create_dir(repo.path.join(".nightshift")).unwrap();
+    let text = "layer = \"framework\"\n[init]\ntemplates = \"no\"\n";
+    std::fs::write(repo.path.join(".nightshift/nightshift.toml"), text).unwrap();
+    let out = framework_cmd(&repo).assert().failure();
+    let err = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+    assert!(err.contains("`init.templates`"), "{err}");
+    assert!(err.contains("is not true or false"), "{err}");
+    assert_eq!(changes(&repo), [".nightshift/nightshift.toml"]);
+}
+
+#[test]
+fn init_names_each_file_it_wrote_or_changed() {
+    let sorted = |mut files: Vec<String>| {
+        files.sort();
+        files
+    };
+    let named = |report: &serde_json::Value, field: &str| -> Vec<String> {
+        serde_json::from_value(report[field].clone()).unwrap()
+    };
+    let framework = Repo::bare();
+    let (report, _) = said(framework_cmd(&framework).args(["--deploys", "yes"]));
+    let files = named(&report, "files_written");
+    assert_eq!(files, sorted(changes(&framework)));
+    for path in TEMPLATES.iter().chain(&["docs/agents/deploy.md"]) {
+        assert!(files.iter().any(|f| f == path), "{path}: {files:?}");
+    }
+    let skills = named(&report, "skill_files_written");
+    assert!(skills.contains(&".claude/skills/ns-tdd/SKILL.md".to_string()));
+    assert_eq!(report["skills_written"], skills.len());
+
+    let factory = Repo::bare();
+    let files = named(&init_in(&factory), "files_written");
+    assert_eq!(files, sorted(changes(&factory)));
+    assert!(files.contains(&".github/CODEOWNERS".to_string()));
+
+    // Only what differs, whoever the file belongs to.
+    let again = Repo::bare();
+    std::fs::write(again.path.join("AGENTS.md"), "# Mine\n").unwrap();
+    std::fs::write(again.path.join("CLAUDE.md"), "# Mine too\n").unwrap();
+    crate::common::git(&again.path, &["add", "."]);
+    crate::common::git(&again.path, &["commit", "-q", "-m", "docs: add mine"]);
+    let files = named(&framework_in(&again), "files_written");
+    assert_eq!(files, sorted(changes(&again)));
+    assert!(files.contains(&"CLAUDE.md".to_string()), "{files:?}");
+    let report = framework_in(&again);
+    for field in ["files_written", "skill_files_written", "skills_removed"] {
+        assert_eq!(named(&report, field), Vec::<String>::new(), "{field}");
+    }
+}
+
+#[test]
+fn init_tells_a_repository_with_rules_of_its_own_once_that_only_ns_check_counts() {
+    const NOTE: &str = "only a run of `ns check` counts";
+    // The AGENTS.md that `ns` writes names `ns check`.
+    let (_, err) = said(&mut framework_cmd(&Repo::bare()));
+    assert!(!err.contains(NOTE), "{err}");
+    let own = || {
+        let repo = Repo::bare();
+        std::fs::write(repo.path.join("AGENTS.md"), "Run `./check.sh`.\n").unwrap();
+        repo
+    };
+    let repo = own();
+    let (_, err) = said(&mut framework_cmd(&repo));
+    assert!(err.contains(NOTE), "{err}");
+    let (_, err) = said(&mut framework_cmd(&repo));
+    assert!(!err.contains(NOTE), "{err}");
+    let off = own();
+    let (_, err) = said(framework_cmd(&off).args(["--check-before-finish", "no"]));
+    assert!(!err.contains(NOTE), "{err}");
 }
 
 /// What `ns init` asks the forge for before it writes the issue forms.
@@ -1521,7 +1651,7 @@ fn init_sets_up_only_the_framework_and_never_asks_the_forge() {
     let text = manifest(&repo);
     assert!(text.contains("\nlayer = \"framework\"\n"), "{text}");
     let tables: Vec<&str> = text.lines().filter(|l| l.starts_with('[')).collect();
-    assert_eq!(tables, ["[conventions]", "[check]"], "{text}");
+    assert_eq!(tables, ["[conventions]", "[check]", "[init]"], "{text}");
     let hooks = settings(&repo)["hooks"].to_string();
     assert!(hooks.contains("ns repository sync"), "{hooks}");
     assert!(hooks.contains("ns hook run finish"), "{hooks}");

@@ -374,7 +374,7 @@ fn a_repository_with_only_the_framework_is_checked_for_nothing_of_the_factory() 
     std::fs::write(
         &file,
         format!(
-            "version = \"{}\"\nlayer = \"framework\"\nharness = [\"claude\"]\n[check]\nbefore_finish = true\ntools_timeout_seconds = 30\n",
+            "version = \"{}\"\nlayer = \"framework\"\nharness = [\"claude\"]\n[check]\nbefore_finish = true\ntools_timeout_seconds = 30\n[init]\ntemplates = true\n",
             env!("CARGO_PKG_VERSION")
         ),
     )
@@ -1036,7 +1036,7 @@ fn the_framework_alone_is_checked_for_the_conventions_it_chose() {
     let setup = Setup::new();
     let manifest = |conventions: &str| {
         let text = format!(
-            "version = \"{}\"\nlayer = \"framework\"\nharness = [\"claude\"]\n[conventions]\n{conventions}[check]\nbefore_finish = true\ntools_timeout_seconds = 30\n",
+            "version = \"{}\"\nlayer = \"framework\"\nharness = [\"claude\"]\n[conventions]\n{conventions}[check]\nbefore_finish = true\ntools_timeout_seconds = 30\n[init]\ntemplates = true\n",
             env!("CARGO_PKG_VERSION")
         );
         std::fs::write(setup.repo.path.join(".nightshift/nightshift.toml"), text).unwrap();

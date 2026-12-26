@@ -39,7 +39,7 @@ Send one message: what you found, then your questions, each with the answer you 
 
 ## 3. Draft it
 
-Run `ns init` at the top of the repository. Nobody can type an answer there, so give each one with its flag, which `ns init --help` lists. Pass `--require-checks no`: a yes changes the branch rules. Pass `--deploys yes` when the project deploys or publishes: only a yes writes `docs/agents/deploy.md`, or links one that is there from `AGENTS.md`. With that page the repository also gets the skill `ns-sdlc-release`, and a hook that asks a person before a command the page guards: offer both to a project that deploys, and do not mention them to another. Leave out `--factory` unless the user asked for it.
+Run `ns init` at the top of the repository. Nobody can type an answer there, so give each one with its flag, which `ns init --help` lists. Pass `--require-checks no`: a yes changes the branch rules. On GitHub or GitLab it also writes a change request template, and on GitHub issue forms, when the repository has none: ask whether the user wants them, and pass `--templates no` when not. Pass `--deploys yes` when the project deploys or publishes: only a yes writes `docs/agents/deploy.md`, or links one that is there from `AGENTS.md`. With that page the repository also gets the skill `ns-sdlc-release`, and a hook that asks a person before a command the page guards: offer both to a project that deploys, and do not mention them to another. Leave out `--factory` unless the user asked for it.
 
 Then fill in the files from what you found and were told, never from a guess:
 
