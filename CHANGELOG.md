@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.1](https://github.com/noahdgrant/nightshift/compare/v0.20.0...v0.20.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **cli:** a move to a new version writes files nobody asked for and hides what it needs ([#1432](https://github.com/noahdgrant/nightshift/issues/1432)) ([c83f468](https://github.com/noahdgrant/nightshift/commit/c83f4687e2acd88704a9a8b7314d1e0d74deb91f)), refs [#1431](https://github.com/noahdgrant/nightshift/issues/1431)
+
 ## [0.20.0](https://github.com/noahdgrant/nightshift/compare/v0.19.1...v0.20.0) (2026-12-26)
 
 
