@@ -991,7 +991,7 @@ impl Forge for GitHub {
         })
     }
 
-    fn change_request_get(&self, repo: &Path, branch: &str) -> Result<Option<ChangeRequest>> {
+    fn change_request_own_list(&self, repo: &Path, branch: &str) -> Result<Vec<ChangeRequest>> {
         let json = self.gh(
             repo,
             &[
@@ -1001,77 +1001,40 @@ impl Forge for GitHub {
                 branch,
                 "--state",
                 "all",
+                // `--head` goes by the name of the branch alone, so forks can put theirs before the
+                // repository's own. `gh` asks for a hundred at a time, and stops at the last one.
                 "--limit",
-                "1",
+                "1000",
                 "--json",
-                "number,url,title,body,state,headRefOid,mergedAt,mergeCommit",
+                "number,url,title,body,state,headRefOid,mergedAt,mergeCommit,isCrossRepository",
             ],
         )?;
         let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        let Some(pr) = v.as_array().and_then(|a| a.first()) else {
-            return Ok(None);
-        };
-        let state = match pr["state"].as_str() {
-            Some("OPEN") => ChangeState::Open,
-            Some("MERGED") => ChangeState::Merged,
-            Some("CLOSED") => ChangeState::Closed,
-            other => bail!("unknown change request state {other:?}"),
-        };
-        Ok(Some(ChangeRequest {
-            number: pr["number"]
-                .as_u64()
-                .context("change request has no number")?,
-            url: text(&pr["url"]),
-            title: text(&pr["title"]),
-            body: text(&pr["body"]),
-            state,
-            head: text(&pr["headRefOid"]),
-            merged_at: pr["mergedAt"]
-                .as_str()
-                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-                .map(|t| t.timestamp()),
-            merged_as: pr["mergeCommit"]["oid"].as_str().map(String::from),
-        }))
-    }
-
-    fn change_request_own_list(&self, repo: &Path, branch: &str) -> Result<Vec<ChangeRequest>> {
-        // `gh pr list --head` goes by the name of the branch alone, whoever's it is.
-        let path = format!(
-            "repos/{{owner}}/{{repo}}/pulls?head={{owner}}:{branch}&state=all&per_page=100"
-        );
-        let json = self.gh(repo, &["api", &path])?;
-        let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        let time = |v: &Value| {
-            let at = chrono::DateTime::parse_from_rfc3339(v.as_str()?).ok()?;
-            Some(at.timestamp())
-        };
         v.as_array()
             .context("gh did not print a list of change requests")?
             .iter()
-            // An owner can have a fork of their own repository.
-            .filter(|pr| pr["head"]["repo"]["full_name"] == pr["base"]["repo"]["full_name"])
+            // Also true of one whose fork was deleted.
+            .filter(|pr| pr["isCrossRepository"] == false)
             .map(|pr| {
-                let merged = pr["merged_at"].is_string();
                 Ok(ChangeRequest {
                     number: pr["number"]
                         .as_u64()
                         .context("change request has no number")?,
-                    url: text(&pr["html_url"]),
+                    url: text(&pr["url"]),
                     title: text(&pr["title"]),
                     body: text(&pr["body"]),
                     state: match pr["state"].as_str() {
-                        Some("open") => ChangeState::Open,
-                        Some("closed") if merged => ChangeState::Merged,
-                        Some("closed") => ChangeState::Closed,
+                        Some("OPEN") => ChangeState::Open,
+                        Some("MERGED") => ChangeState::Merged,
+                        Some("CLOSED") => ChangeState::Closed,
                         other => bail!("unknown change request state {other:?}"),
                     },
-                    head: text(&pr["head"]["sha"]),
-                    merged_at: time(&pr["merged_at"]),
-                    // Of one not merged it is a trial merge.
-                    merged_as: pr["merge_commit_sha"]
+                    head: text(&pr["headRefOid"]),
+                    merged_at: pr["mergedAt"]
                         .as_str()
-                        .filter(|_| merged)
-                        .map(String::from),
+                        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                        .map(|t| t.timestamp()),
+                    merged_as: pr["mergeCommit"]["oid"].as_str().map(String::from),
                 })
             })
             .collect()
@@ -1092,7 +1055,9 @@ impl Forge for GitHub {
             .iter()
             .find(|pr| pr["merged_at"].is_string())
             .map(|pr| CameFrom {
-                branch: text(&pr["head"]["ref"]),
+                // The name of a fork's branch is whatever its owner chose. A deleted fork is `null`.
+                branch: (pr["head"]["repo"]["full_name"] == pr["base"]["repo"]["full_name"])
+                    .then(|| text(&pr["head"]["ref"])),
                 body: text(&pr["body"]),
             }))
     }
@@ -2624,7 +2589,10 @@ esac
     #[test]
     fn a_merged_change_request_is_read() {
         let tmp = tempfile::tempdir().unwrap();
-        let gh = fake(tmp.path(), r#"[{"number":9,"url":"u","state":"MERGED"}]"#);
+        let gh = fake(
+            tmp.path(),
+            r#"[{"number":9,"url":"u","state":"MERGED","isCrossRepository":false}]"#,
+        );
         let pr = gh.change_request_get(tmp.path(), "ns/u1").unwrap().unwrap();
         assert_eq!(pr.number, 9);
         assert_eq!(pr.state, ChangeState::Merged);
@@ -2635,39 +2603,26 @@ esac
     #[test]
     fn the_change_requests_of_a_fork_are_not_the_repositorys_own() {
         let tmp = tempfile::tempdir().unwrap();
-        let pr = |number: u64, more: &str, from: &str| {
+        let pr = |number: u64, state: &str, from_fork: bool| {
             format!(
-                r#"{{"number":{number},"html_url":"u","title":"t","body":null,{more},"merge_commit_sha":"m","head":{{"sha":"h","repo":{from}}},"base":{{"repo":{{"full_name":"o/r"}}}}}}"#
+                r#"{{"number":{number},"url":"u","state":"{state}","isCrossRepository":{from_fork}}}"#
             )
         };
-        let (own, open) = (
-            r#"{"full_name":"o/r"}"#,
-            r#""state":"open","merged_at":null"#,
-        );
-        let merged = r#""state":"closed","merged_at":"2026-11-06T12:00:00Z""#;
         let list = [
-            pr(5, open, r#"{"full_name":"o/fork"}"#),
-            // The fork is deleted.
-            pr(4, open, "null"),
-            pr(3, open, own),
-            pr(2, r#""state":"closed","merged_at":null"#, own),
-            pr(1, merged, own),
+            pr(5, "OPEN", true),
+            pr(4, "MERGED", true),
+            pr(3, "CLOSED", false),
+            pr(2, "MERGED", false),
         ];
         let gh = fake(tmp.path(), &format!("[{}]", list.join(",")));
-        let found = gh.change_request_own_list(tmp.path(), "b").unwrap();
-        let of: Vec<_> = found
-            .iter()
-            .map(|cr| (cr.number, &cr.state, cr.merged_as.as_deref()))
-            .collect();
-        assert_eq!(
-            of,
-            [
-                (3, &ChangeState::Open, None),
-                (2, &ChangeState::Closed, None),
-                (1, &ChangeState::Merged, Some("m")),
-            ]
-        );
-        assert_eq!(found[2].merged_at, Some(1_793_966_400));
+        let own = gh.change_request_own_list(tmp.path(), "ns/1").unwrap();
+        let of: Vec<_> = own.iter().map(|cr| (cr.number, &cr.state)).collect();
+        assert_eq!(of, [(3, &ChangeState::Closed), (2, &ChangeState::Merged)]);
+        let newest = gh.change_request_get(tmp.path(), "ns/1").unwrap();
+        assert_eq!(newest.unwrap().number, 3);
+
+        let gh = fake(tmp.path(), &format!("[{}]", list[..2].join(",")));
+        assert_eq!(gh.change_request_get(tmp.path(), "ns/1").unwrap(), None);
     }
 
     #[test]
@@ -2675,7 +2630,7 @@ esac
         let tmp = tempfile::tempdir().unwrap();
         let gh = fake(
             tmp.path(),
-            r#"[{"number":9,"url":"u","state":"MERGED","mergedAt":"2026-11-06T12:00:00Z","mergeCommit":{"oid":"abc"}}]"#,
+            r#"[{"number":9,"url":"u","state":"MERGED","mergedAt":"2026-11-06T12:00:00Z","mergeCommit":{"oid":"abc"},"isCrossRepository":false}]"#,
         );
         let pr = gh.change_request_get(tmp.path(), "ns/u1").unwrap().unwrap();
         assert_eq!(pr.merged_at, Some(1_793_966_400));

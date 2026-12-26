@@ -609,6 +609,14 @@ fn propose(ctx: &Context, root: &Path, log: &RunLog, kept: &Path) -> Result<()> 
             let answers = ctx.vcs.branch_published_find(root, BRANCH);
             if os::stop_requested().is_none() && answers.is_ok_and(|at| at == over) {
                 note("refused")?;
+                for case in cases.iter().filter(|case| refused(case) + 1 >= TRIES_MAX) {
+                    eprintln!(
+                        "ns: the push of the review case {} was refused {TRIES_MAX} times, so ns does \
+                         not propose it again; its files are in {}",
+                        name_of(case),
+                        case.display()
+                    );
+                }
             }
             return Err(e);
         }

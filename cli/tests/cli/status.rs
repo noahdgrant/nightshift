@@ -50,7 +50,7 @@ fn run_ns(
         .iter()
         .map(|(unit, state)| {
             format!(
-                r#"*"--head ns/{unit} "*) echo '[{{"number":9,"url":"https://forge.example/{unit}","state":"{state}"}}]';;"#
+                r#"*"--head ns/{unit} "*) echo '[{{"number":9,"url":"https://forge.example/{unit}","state":"{state}","isCrossRepository":false}}]';;"#
             )
         })
         .collect();

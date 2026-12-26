@@ -134,8 +134,12 @@ pub trait Forge {
     /// error.
     fn unit_parent_set(&self, repo: &Path, number: u64, parent: u64) -> Result<()>;
 
-    /// The newest change request opened from `branch`, if there is one.
-    fn change_request_get(&self, repo: &Path, branch: &str) -> Result<Option<ChangeRequest>>;
+    /// The newest change request opened from `branch` of the repository itself, if there is one: for a
+    /// unit's branch, the unit's change request.
+    fn change_request_get(&self, repo: &Path, branch: &str) -> Result<Option<ChangeRequest>> {
+        let own = self.change_request_own_list(repo, branch)?;
+        Ok(own.into_iter().next())
+    }
 
     /// The change requests opened from `branch` of the repository itself, the newest first. One from a
     /// branch of that name in a fork, which anyone can open, is not among them.
@@ -430,8 +434,8 @@ pub struct ChangeRequest {
 /// The change request a commit came from.
 #[derive(Debug, PartialEq, Eq)]
 pub struct CameFrom {
-    /// Its head branch.
-    pub branch: String,
+    /// Its head branch, or `None` when that is in a fork.
+    pub branch: Option<String>,
     /// Its description.
     pub body: String,
 }
@@ -743,9 +747,6 @@ mod tests {
         fn change_request_own_list(&self, _: &Path, _: &str) -> Result<Vec<ChangeRequest>> {
             unreachable!()
         }
-        fn change_request_get(&self, _: &Path, _: &str) -> Result<Option<ChangeRequest>> {
-            unreachable!()
-        }
         fn change_request_by_commit(
             &self,
             _: &Path,
@@ -918,9 +919,6 @@ mod tests {
             unreachable!()
         }
         fn change_request_own_list(&self, _: &Path, _: &str) -> Result<Vec<ChangeRequest>> {
-            unreachable!()
-        }
-        fn change_request_get(&self, _: &Path, _: &str) -> Result<Option<ChangeRequest>> {
             unreachable!()
         }
         fn change_request_by_commit(
