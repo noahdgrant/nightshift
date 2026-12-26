@@ -15,25 +15,10 @@ use crate::containment::Place;
 use crate::deploy_page;
 use crate::forge::{ChangeRequestName, ChangeRequestVerb, Forge};
 use crate::harness::{Decision, Prompts, ShellCommand};
-use crate::os::Os;
+use crate::os::{shell_named, Os, COMPOUND_WORDS, RUNNERS};
 
 /// How a line of the page starts that guards the merge of a change request, not a command.
 const MERGE: &str = "merge:";
-
-/// Programs and words of the shell that run the command after them.
-const RUNNERS: [&str; 24] = [
-    "!", "{", "bash", "command", "dash", "do", "elif", "else", "env", "eval", "exec", "if", "nice",
-    "nohup", "sh", "sudo", "then", "time", "timeout", "until", "while", "xargs", "zsh", "stdbuf",
-];
-
-/// Whether `word` of a command names a shell, or what runs its input or its words as one does.
-fn shell_named(word: &str) -> bool {
-    const SHELLS: [&str; 11] = [
-        "sh", "bash", "dash", "zsh", "ksh", "ash", "fish", "eval", "source", "ssh", "su",
-    ];
-    let name = word.rsplit('/').next().unwrap_or(word);
-    SHELLS.contains(&name) || matches!(name, "$SHELL" | "${SHELL}")
-}
 
 /// What one line of the page guards.
 #[derive(Debug, PartialEq, Eq)]
@@ -142,10 +127,9 @@ pub fn decide(
 fn commands_find(os: &dyn Os, script: &str) -> Vec<Vec<String>> {
     let mut found = Vec::new();
     for words in os.script_commands(script) {
-        if words
-            .first()
-            .is_some_and(|w| RUNNERS.contains(&file_name(w)))
-        {
+        if words.first().is_some_and(|w| {
+            RUNNERS.contains(&file_name(w)) || COMPOUND_WORDS.contains(&w.as_str())
+        }) {
             for (at, word) in words.iter().enumerate().skip(1) {
                 found.push(words[at..].to_vec());
                 // Shorter than `script`, so this ends.
@@ -221,18 +205,21 @@ fn guard_find(
             branch
         }
     };
-    match branch {
-        Some(branch) => {
-            let guard = branches.iter().find(|guard| like(guard, &branch))?;
-            Some(format!(
+    if let Some(branch) = &branch {
+        if let Some(guard) = branches.iter().find(|guard| like(guard, branch)) {
+            return Some(format!(
                 "{page} guards `{MERGE} {guard}`, and this merges the change request of `{branch}`."
-            ))
+            ));
         }
-        None => Some(format!(
-            "{page} guards `{MERGE} {}`, and it is not known which branch this merges.",
-            branches.join("`, `")
-        )),
+        // One that is not read whole may merge another than the one that was looked up.
+        if forge.change_request_action_sure(dir, words) {
+            return None;
+        }
     }
+    Some(format!(
+        "{page} guards `{MERGE} {}`, and it is not known which branch this merges. Written as `gh pr merge <number>`, with no option but `--squash`, `--merge`, `--rebase`, `--delete-branch` or `--match-head-commit <commit>`, it can be looked up.",
+        branches.join("`, `")
+    ))
 }
 
 /// Whether `words` start with the words of `guard`: the same program, wherever it is, then each word

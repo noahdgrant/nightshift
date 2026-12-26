@@ -3,8 +3,8 @@ use crate::common::{git, script, Repo};
 use assert_cmd::Command;
 use serde_json::{json, Value};
 
-/// A `gh` whose `pr view` prints `view.json` beside it, or fails when there is none, and that logs
-/// every call.
+/// A `gh` whose `pr view` prints `view.json` beside it, or `view-<name>.json` for a change request that
+/// has one, or fails when there is neither, and that logs every call.
 fn gh(repo: &Repo) -> std::path::PathBuf {
     let tmp = repo.path.parent().unwrap();
     let bin = tmp.join("bin");
@@ -13,9 +13,10 @@ fn gh(repo: &Repo) -> std::path::PathBuf {
         &bin,
         "gh",
         &format!(
-            "echo \"$@\" >> \"{log}\"\ncase \"$1 $2\" in\n  \"pr view\") if [ -f \"{view}\" ]; then cat \"{view}\"; else echo 'no pull requests found' >&2; exit 1; fi;;\n  \"api --paginate\") cat \"{units}\";;\n  \"pr list\") echo '[]';;\n  \"api repos/{{owner}}/{{repo}}\") echo '{{\"html_url\":\"https://github.com/o/r\"}}';;\nesac",
+            "echo \"$@\" >> \"{log}\"\ncase \"$1 $2\" in\n  \"pr view\") if [ -f \"{named}-$3.json\" ]; then cat \"{named}-$3.json\"; elif [ -f \"{view}\" ]; then cat \"{view}\"; else echo 'no pull requests found' >&2; exit 1; fi;;\n  \"api --paginate\") cat \"{units}\";;\n  \"pr list\") echo '[]';;\n  \"api repos/{{owner}}/{{repo}}\") echo '{{\"html_url\":\"https://github.com/o/r\"}}';;\nesac",
             log = tmp.join("gh.log").display(),
             view = tmp.join("view.json").display(),
+            named = tmp.join("view").display(),
             units = tmp.join("units.json").display(),
         ),
     );
@@ -34,6 +35,19 @@ fn change_request(repo: &Repo, branch: &str, labels: &[&str]) {
 fn view(repo: &Repo, says: &Value) {
     let file = repo.path.parent().unwrap().join("view.json");
     std::fs::write(file, says.to_string()).unwrap();
+}
+
+/// The change request `name` alone.
+fn change_request_named(repo: &Repo, name: &str, branch: &str, labels: &[&str]) {
+    let labels: Vec<_> = labels.iter().map(|l| json!({ "name": l })).collect();
+    std::fs::write(
+        repo.path
+            .parent()
+            .unwrap()
+            .join(format!("view-{name}.json")),
+        json!({ "headRefName": branch, "labels": labels, "isCrossRepository": false }).to_string(),
+    )
+    .unwrap();
 }
 
 fn gh_log(repo: &Repo) -> String {
@@ -105,6 +119,33 @@ fn a_push_naming_a_unit_branch_is_refused_with_what_to_run_instead() {
         assert_eq!(
             verdict(&repo, command).as_deref(),
             Some("deny"),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn a_push_to_a_unit_branch_in_a_loop_a_condition_or_a_group_is_refused() {
+    let repo = Repo::new();
+    for script in inside("git push origin ns/12") {
+        assert_eq!(verdict(&repo, &script).as_deref(), Some("deny"), "{script}");
+    }
+    for script in inside("git push origin fix-typo") {
+        assert_eq!(verdict(&repo, &script), None, "{script}");
+    }
+}
+
+#[test]
+fn an_option_that_may_take_help_as_its_value_leaves_a_merge_or_a_close() {
+    let repo = Repo::new();
+    change_request(&repo, "ns/12", &["needs-human-merge"]);
+    for (command, expected) in [
+        ("gh pr close 34 --comment --help", "deny"),
+        ("gh pr merge 34 -sb --help", "ask"),
+    ] {
+        assert_eq!(
+            verdict(&repo, command).as_deref(),
+            Some(expected),
             "{command}"
         );
     }
@@ -376,6 +417,144 @@ fn an_approved_merge_in_a_script_with_anything_else_asks() {
     );
 }
 
+/// `command` in each place of a script where a word of the shell stands before it.
+fn inside(command: &str) -> Vec<String> {
+    vec![
+        format!("for n in 34; do {command}; done"),
+        format!("for n in 34\ndo {command}\ndone"),
+        format!("while ! {command}; do sleep 5; done"),
+        format!("until {command}; do sleep 5; done"),
+        format!("if {command}; then echo ok; fi"),
+        format!("if true; then {command}; fi"),
+        format!("if a; then b; elif {command}; then c; fi"),
+        format!("if a; then b; else {command}; fi"),
+        format!("! {command}"),
+        format!("{{ {command}; }}"),
+        format!("time {command}"),
+        format!("time -p {command}"),
+        format!("function f {{ {command}; }}; f"),
+        format!("f() {{ {command}; }}; f"),
+        format!("for n in 34; do X=1 {command}; done"),
+        format!("case x in x) {command};; esac"),
+    ]
+}
+
+#[test]
+fn a_merge_or_a_close_in_a_loop_a_condition_or_a_group_is_held_to_the_rules() {
+    let repo = Repo::new();
+    change_request_named(&repo, "34", "ns/12", &["needs-human-merge"]);
+    change_request_named(&repo, "35", "fix-typo", &[]);
+    for approved in [false, true] {
+        if approved {
+            approve(&repo, &["12"]).success();
+        }
+        for script in inside("gh pr merge 34 --squash") {
+            let (decision, reason) = decide(&repo, &script).expect(&script);
+            assert_eq!(decision, "ask", "{script}");
+            assert!(reason.contains("needs-human-merge"), "{reason}");
+        }
+    }
+    assert_eq!(merges_logged(&repo), Vec::<Value>::new());
+    for script in inside("gh pr merge 35 --squash") {
+        assert_eq!(verdict(&repo, &script), None, "{script}");
+    }
+    for (command, expected) in [
+        ("gh pr close 34", "deny"),
+        ("gh pr close 35", "ask"),
+        ("gh pr close $n", "ask"),
+        ("gh pr merge $n", "ask"),
+        ("gh pr merge --squash \"$n\"", "ask"),
+    ] {
+        for script in inside(command) {
+            assert_eq!(
+                verdict(&repo, &script).as_deref(),
+                Some(expected),
+                "{script}"
+            );
+        }
+    }
+    let (_, reason) = decide(&repo, "for n in 34 35; do gh pr merge $n; done").unwrap();
+    assert!(
+        reason.contains("cannot be told which change request this merges"),
+        "{reason}"
+    );
+    // The forge says nothing of a merge that is read whole.
+    assert_eq!(verdict(&repo, "if gh pr merge 36; then echo; fi"), None);
+}
+
+#[test]
+fn a_script_that_only_mentions_a_merge_or_a_close_gets_no_question() {
+    let repo = Repo::new();
+    change_request(&repo, "ns/12", &["needs-human-merge"]);
+    let scripts = [
+        "for f in *.rs; do rustfmt \"$f\"; done",
+        "if ! cargo test; then echo failed; else git status; fi",
+        "while read -r n; do gh pr view \"$n\"; done < list",
+        "until gh pr checks 34; do sleep 30; done",
+        "{ date; gh pr list; } > out",
+        "time cargo build && ! grep -q x f",
+        "for n in 34 35; do gh pr comment $n --body 'gh pr merge 34'; done",
+        "if grep -q 'gh pr merge' f; then echo 'then gh pr merge 34'; fi",
+        "for n in 34; do echo \"gh pr merge $n\"; done",
+        "for n in 34; do echo gh pr close $n; done",
+        "if true; then git commit -m 'do: gh pr close 34; gh pr merge 34'; fi",
+        "for n in 34; do # gh pr merge $n\n  gh pr view $n\ndone",
+        "cat > merge.sh <<'EOF'\nfor n in 34; do gh pr merge $n; done\nEOF\ngit add merge.sh",
+        "gh pr merge --help",
+        "gh pr merge -h",
+        "gh pr merge 34 --squash --help",
+        "gh pr merge --help 2>&1 | head -40",
+        "gh pr close --help | cat",
+        "gh pr close -h",
+        "gh pr --help merge",
+        "git checkout -b x && cat > n.md <<'EOF'\ngh pr merge in a loop gets past.\nEOF\ngit add n.md",
+        "cargo fmt && cat > n.md <<'EOF'\ngh pr merge and gh pr view differ\nEOF",
+        "git checkout -b x && cat > n.md <<'EOF'\nif gh pr close fails, say so\nEOF",
+        "cat > n.md <<'EOF'\nif git push origin ns/12 fails\nEOF\nbash scripts/check.sh; ls | grep sh",
+        "python3 - <<'EOF'\nx = 1\ngh pr merge 34\nEOF",
+        "cat > /tmp/n.md <<'EOF'\ngh pr merge 34\nEOF\ntimeout 60 gh pr create --body-file /tmp/n.md",
+        "cat > n.md <<'EOF'\ngh pr merge 34\nEOF\ncat > x.sh <<'EOF'\nls\nEOF\nbash x.sh",
+        "gh pr create --body-file - <<EOF\n$(date)\ngh pr merge 34 on \\`main\\`\nEOF",
+        "git commit -F - <<'EOF'\nfix: a loop\n\nif gh pr merge 34; then gh pr close 35; fi\nEOF",
+        "git commit -m \"$(cat <<'EOF'\nfix: a loop\n\ndo gh pr merge $n; done\nEOF\n)\"",
+    ];
+    for script in scripts {
+        assert_eq!(verdict(&repo, script), None, "{script}");
+    }
+    guard(&repo, "merge: release-please--*");
+    for script in scripts {
+        assert_eq!(verdict(&repo, script), None, "guarded: {script}");
+    }
+}
+
+#[test]
+fn a_variable_added_to_before_a_merge_does_not_hide_it() {
+    let repo = Repo::new();
+    change_request(&repo, "ns/12", &["needs-human-merge"]);
+    let script = "GH_REPO+=x/y gh pr merge 34";
+    assert_eq!(verdict(&repo, script).as_deref(), Some("ask"));
+    approve(&repo, &["12"]).success();
+    for script in [script, "GH_REPO+=x/y; gh pr merge 34"] {
+        assert_eq!(verdict(&repo, script).as_deref(), Some("ask"), "{script}");
+    }
+    assert_eq!(merges_logged(&repo), Vec::<Value>::new());
+}
+
+#[test]
+fn the_question_of_a_close_says_what_its_comment_may_not_hold() {
+    let repo = Repo::new();
+    change_request(&repo, "fix-typo", &[]);
+    for text in ["costs $5", "a > b", "a < b", "see `x`"] {
+        let (decision, reason) =
+            decide(&repo, &format!("gh pr close 34 --comment '{text}'")).unwrap();
+        assert_eq!(decision, "ask", "{text}");
+        assert!(
+            reason.contains("holds no `$`, `>`, `<` or backtick"),
+            "{reason}"
+        );
+    }
+}
+
 #[test]
 fn a_script_with_no_command_is_left_to_the_harness() {
     let repo = Repo::new();
@@ -607,6 +786,45 @@ fn guard(repo: &Repo, lines: &str) {
     .unwrap();
 }
 
+#[test]
+fn two_parentheses_before_a_here_document_hide_nothing_after_it() {
+    let repo = Repo::new();
+    let manifest = repo.path.join(".nightshift/nightshift.toml");
+    let factory = std::fs::read_to_string(&manifest).unwrap();
+    guard(&repo, "cargo publish");
+    std::fs::write(&manifest, factory).unwrap();
+    change_request(&repo, "ns/12", &["needs-human-merge"]);
+    let commit = "git commit -F - <<'EOF'\nfix: it can't be\nEOF";
+    let python = "python3 - <<'EOF'\nprint((1, 2), 3)\nEOF";
+    for (script, expected) in [
+        (format!("{python}\n{commit}\ngh pr merge 34"), Some("ask")),
+        (
+            format!("{python}\n{commit}\ngit push origin ns/12"),
+            Some("deny"),
+        ),
+        (format!("{python}\n{commit}\ncargo publish"), Some("ask")),
+        (
+            format!("grep -E '((a|b)c)' f\n{commit}\ngh pr merge 34"),
+            Some("ask"),
+        ),
+        (
+            "grep -E '((a|b)c)' f; cat > n.md <<'EOF'\ngh pr close 34 is refused\nEOF".into(),
+            None,
+        ),
+        // Not closed on its line, so no arithmetic.
+        (
+            "((cat <<'EOF'\nit can't be\nEOF\n) | wc)\ngh pr merge 34".into(),
+            Some("ask"),
+        ),
+        // A shift, with a line below that would end a here-document.
+        ("x=$(( 1 << 2 ))\ngh pr merge 34\n2".into(), Some("ask")),
+        ("(( x << 2 ))\ngh pr merge 34\n2".into(), Some("ask")),
+        ("x=$(((1+1)<<n))\ngh pr merge 34\nn".into(), Some("ask")),
+    ] {
+        assert_eq!(verdict(&repo, &script).as_deref(), expected, "{script}");
+    }
+}
+
 /// Each held before the text of here-documents was left out.
 #[test]
 fn a_here_document_a_shell_may_run_is_held_to_the_rules() {
@@ -626,6 +844,15 @@ fn a_here_document_a_shell_may_run_is_held_to_the_rules() {
         ("sudo -iu deploy <<'EOF'", "gh pr merge 34", "ask"),
         ("${SHELL:-bash} <<'EOF'", "gh pr merge 34", "ask"),
         ("$BASH <<'EOF'", "gh pr merge 34", "ask"),
+        ("bash <<EOF", "for n in 34; do gh pr merge $n; done", "ask"),
+        ("cat <<'EOF' | tee x | sudo sh", "gh pr merge 34", "ask"),
+        ("cat <<EOF", "`gh pr merge 34`", "ask"),
+        ("bash <(cat <<'EOF'", "gh pr merge 34\nEOF\n)", "ask"),
+        (
+            "while read -r l; do eval \"$l\"; done <<'EOF'",
+            "gh pr merge 34",
+            "ask",
+        ),
     ] {
         let script = format!("{opening}\n{command}\nEOF");
         assert_eq!(
@@ -638,6 +865,16 @@ fn a_here_document_a_shell_may_run_is_held_to_the_rules() {
         ("/tmp/merge", "chmod +x /tmp/merge && /tmp/merge"),
         ("script.bash", "chmod +x script.bash && ./script.bash"),
         ("run", "chmod +x run && ./run"),
+        ("run", "bash run"),
+        ("run", "bash < run"),
+        ("run", "cat run | sh"),
+        ("run", "timeout 60 ./run"),
+        ("run", "sudo -n -u me ./run"),
+        ("run", "mv run go && bash go"),
+        ("run", "echo \"$(./run)\""),
+        ("run", "for n in 34; do ./run; done"),
+        ("run", "GIT_EDITOR=./run git commit"),
+        (".git/hooks/pre-commit", "git commit"),
     ] {
         let script =
             format!("cat > {file} <<'EOF'\n#!/usr/bin/env bash\ngh pr merge 34\nEOF\n{run}");
@@ -828,6 +1065,39 @@ fn merging_the_release_change_request_asks_and_merging_another_does_not() {
         verdict(&repo, "git checkout main && gh pr merge 34 && git switch x"),
         None
     );
+}
+
+#[test]
+fn a_merge_that_is_not_read_whole_asks_when_a_merge_is_guarded() {
+    let repo = Repo::new();
+    guard(&repo, "merge: release-please--*");
+    change_request_named(&repo, "37", "release-please--branches--main", &[]);
+    change_request_named(&repo, "40", "fix-typo", &[]);
+    for command in [
+        "gh pr merge -sb 40 37",
+        "gh pr merge -dt 40 37",
+        "gh pr merge 40 37",
+        "gh pr merge 40 --new-flag",
+        "for n in 40 37; do gh pr merge $n; done",
+        "if gh pr merge -sb 40 37; then echo ok; fi",
+    ] {
+        let (decision, reason) = decide(&repo, command).expect(command);
+        assert_eq!(decision, "ask", "{command}");
+        assert!(
+            reason.contains("not known which branch this merges"),
+            "{command}: {reason}"
+        );
+    }
+    for script in inside("gh pr merge 37 --squash") {
+        let (_, reason) = decide(&repo, &script).expect(&script);
+        assert!(
+            reason.contains("the change request of `release-please--branches--main`"),
+            "{script}: {reason}"
+        );
+    }
+    for script in inside("gh pr merge 40 -s -d") {
+        assert_eq!(verdict(&repo, &script), None, "{script}");
+    }
 }
 
 #[test]

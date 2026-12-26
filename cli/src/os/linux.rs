@@ -197,76 +197,219 @@ impl Os for Linux {
 
 /// Splits a POSIX shell script into its simple commands: a new command starts after an unquoted
 /// `;`, `&`, `|`, newline, `(` or `)`. Within one, words part at unquoted blanks, and single
-/// quotes, double quotes and backslashes are read as `sh` reads them. A leading `VAR=value` is an
-/// assignment, not a word, and a redirection (`>`, `>>`, `>|`, `<`, `<>`, `<<`, `>&`, `<&`, `&>`
-/// or `&>>`, with an optional descriptor number before it) and its target are not words either.
+/// quotes, double quotes and backslashes are read as `sh` reads them. A leading `VAR=value` or
+/// `VAR+=value` is an assignment, not a word, and a redirection (`>`, `>>`, `>|`, `<`, `<>`, `<<`,
+/// `>&`, `<&`, `&>` or `&>>`, with an optional descriptor number before it) and its target are not words either.
 ///
-/// The text of a here-document is input, not commands, but a shell or a file written from it may run
-/// it. So it is left out only when [`texts_unused`] says that nothing does. Otherwise the commands
-/// of the script read with the texts in it follow, as `<<` can also be a shift in arithmetic, and
-/// then those of each text on its own, for a quote in one can hide the next.
+/// The text of a here-document is input, not commands, unless it goes to a shell ([`text_run`]): then
+/// its own commands follow. The shell runs the substitutions in a text whose end is not quoted, so
+/// those are read wherever the text goes.
 fn commands_split(script: &str) -> Vec<Vec<String>> {
-    let mut texts = Vec::new();
-    let mut commands = commands_split_with(script, Texts::Apart(&mut texts));
-    if !texts.is_empty() && !texts_unused(script, &texts, &commands) {
-        commands.extend(commands_split_with(script, Texts::InPlace));
-        // A text can hold here-documents too.
-        let mut next = 0;
-        while let Some((_, text)) = texts.get(next).cloned() {
-            commands.extend(commands_split_with(&text, Texts::Apart(&mut texts)));
-            next += 1;
+    let (mut commands, mut texts) = simples_split(script);
+    let mut read = Vec::new();
+    for text in texts.iter().filter(|text| !text.quoted) {
+        for inner in substitutions_find(&text.body) {
+            read.extend(commands_split(&inner));
         }
     }
-    commands
+    // A text that is run can run the file another was written to, or hold here-documents too.
+    while let Some(at) = texts.iter().position(|text| text_run(text, &commands)) {
+        let (more, inner) = simples_split(&texts.swap_remove(at).body);
+        let base = commands.len();
+        texts.extend(inner.into_iter().map(|text| Text {
+            of: text.of + base,
+            until: text.until + base,
+            ..text
+        }));
+        commands.extend(more);
+    }
+    let words = commands.into_iter().map(|command| command.words);
+    words
+        .filter(|words| !words.is_empty())
+        .chain(read)
+        .collect()
 }
 
-/// Whether nothing in `script` is seen to run one of `texts`, its here-documents, each with whether
-/// its end was quoted. `commands` are those outside them. Only programs known to run neither their
-/// input nor a file count, so that one nobody thought of errs towards reading the text.
-fn texts_unused(script: &str, texts: &[(bool, String)], commands: &[Vec<String>]) -> bool {
-    const PROGRAMS: [&str; 29] = [
-        "[", "cat", "cd", "chmod", "cp", "cut", "date", "diff", "echo", "false", "grep", "head",
-        "jq", "ls", "mkdir", "mv", "printf", "pwd", "rg", "rm", "set", "sleep", "sort", "tail",
-        "tee", "test", "touch", "true", "wc",
-    ];
-    const GIT: [&str; 9] = [
-        "add", "commit", "diff", "log", "notes", "push", "show", "status", "tag",
-    ];
-    const GH: [&str; 4] = ["api", "issue", "pr", "release"];
-    let known = |words: &Vec<String>| {
-        let second = words.get(1).map_or("", String::as_str);
-        match words[0].as_str() {
-            "git" => GIT.contains(&second),
-            "gh" => GH.contains(&second),
-            program => PROGRAMS.contains(&program),
-        }
+/// A simple command as [`simples_split`] reads it.
+#[derive(Default)]
+struct Simple {
+    /// Empty when it only redirects, as after a `)`.
+    words: Vec<String>,
+    /// What is written before its words, such as `VAR=value`.
+    assignments: Vec<String>,
+    /// The targets of its redirections.
+    targets: Vec<String>,
+    /// Whether it reads what another command prints: after a `|`, or by `<(…)` or `>(…)`.
+    fed: bool,
+    /// Whether the next command reads what it prints.
+    piped: bool,
+}
+
+/// The text of a here-document.
+struct Text {
+    body: String,
+    /// Whether its end was quoted, so that nothing in it is replaced.
+    quoted: bool,
+    /// The command that reads it, as a place in the list of them.
+    of: usize,
+    /// Where the commands of the script it stands in end in that list.
+    until: usize,
+}
+
+/// Whether a shell runs `text`, as far as `commands`, those around it, say: a shell reads it, or
+/// reads what is printed, or runs the file it is written to. A program that runs its input in
+/// another way is not known, so a text it is given is no command.
+fn text_run(text: &Text, commands: &[Simple]) -> bool {
+    const CLOSERS: [&str; 4] = ["}", "done", "fi", "esac"];
+    let closes = |command: &Simple| {
+        let first = command.words.first();
+        first.is_none_or(|word| CLOSERS.contains(&word.as_str()))
     };
-    let substitutes = |text: &str| text.contains("$(") || text.contains('`');
-    let mut outside = script.to_string();
-    for (_, text) in texts {
-        outside = outside.replacen(text.as_str(), "", 1);
+    let Some(own) = commands.get(text.of) else {
+        return true;
+    };
+    if shell_runs(&own.words)
+        || commands
+            .iter()
+            .any(|command| (command.fed || closes(own)) && shell_runs(&command.words))
+    {
+        return true;
     }
-    // A variable such as `GIT_EDITOR` names a program to run.
-    let assigns = outside.split_whitespace().any(|word| {
-        word.split_once('=').is_some_and(|(name, _)| {
-            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    // Where the text is written: by its own command and those it is piped to, or by the loop or the
+    // group they stand in.
+    let mut files = Vec::new();
+    let mut piped = true;
+    for command in &commands[text.of..text.until] {
+        if piped || closes(command) {
+            files.extend(&command.targets);
+            if command.words.iter().any(|word| word == "tee") {
+                files.extend(&command.words);
+            }
+        }
+        piped = piped && command.piped;
+    }
+    files.retain(|file| !file.is_empty());
+    let is = |word: &str, file: &str| file_name(word) == file_name(file);
+    for command in commands {
+        let moves = command
+            .words
+            .first()
+            .is_some_and(|word| ["cp", "mv", "ln", "install"].contains(&file_name(word)));
+        if moves && command.words.iter().any(|w| files.iter().any(|f| is(w, f))) {
+            files.extend(&command.words);
+        }
+    }
+    // `git` runs these files.
+    let hook = |file: &&String| file.contains(".git/hooks/") || file.contains(".githooks/");
+    files.iter().any(hook)
+        || commands.iter().any(|command| {
+            files
+                .iter()
+                .any(|file| file_run(command, &|word| is(word, file)))
         })
-    });
-    commands.iter().all(known)
-        && !assigns
-        && !substitutes(&outside)
-        // `git` runs these files.
-        && !outside.contains("hooks")
-        && !texts.iter().any(|(quoted, text)| !quoted && substitutes(text))
 }
 
-/// How the text of a here-document is read.
-enum Texts<'a> {
-    /// As any other line of the script.
-    InPlace,
-    /// Not with the script: it is added here, with whether its end was quoted. One in a substitution
-    /// between double quotes is a part of its word instead, as the rest of the substitution is.
-    Apart(&'a mut Vec<(bool, String)>),
+/// Whether `command` runs the file that `is` tells the name of, itself or in a substitution.
+fn file_run(command: &Simple, is: &dyn Fn(&str) -> bool) -> bool {
+    // Variables that name a program to run.
+    const PROGRAMS: [&str; 5] = ["EDITOR", "PAGER", "ASKPASS", "COMMAND", "BASH_ENV"];
+    let named = |word: &String| {
+        word.split_once('=')
+            .is_some_and(|(name, value)| PROGRAMS.iter().any(|p| name.ends_with(p)) && is(value))
+    };
+    let words = super::compound_strip(&command.words);
+    words.first().is_some_and(|word| is(word))
+        || shell_runs(words) && words.iter().chain(&command.targets).any(|word| is(word))
+        || wrapped(words).iter().any(|word| is(word))
+        || command.assignments.iter().chain(words).any(named)
+        || words.iter().chain(&command.assignments).any(|word| {
+            substitutions_find(word).iter().any(|inner| {
+                let (commands, _) = simples_split(inner);
+                commands.iter().any(|command| file_run(command, is))
+            })
+        })
+}
+
+/// Whether `word`, the first of a command, runs another command that is in its words.
+fn wraps(word: &str) -> bool {
+    const OTHERS: [&str; 7] = [
+        "chroot", "doas", "docker", "kubectl", "nix", "podman", "setsid",
+    ];
+    let name = file_name(word);
+    super::RUNNERS.contains(&name) || OTHERS.contains(&name) || word.starts_with('$')
+}
+
+/// The words of a command that a first word that [`wraps`] may take for the program it runs: up to
+/// the first that is no option, value of one, number or variable.
+fn wrapped(words: &[String]) -> &[String] {
+    if !words.first().is_some_and(|word| wraps(word)) {
+        return &[];
+    }
+    let taken = |at: usize| {
+        let word = &words[at];
+        word.starts_with(|c: char| c == '-' || c.is_ascii_digit())
+            || words[at - 1].starts_with('-')
+            || super::assigns(word)
+            || wraps(word)
+    };
+    let last = (1..words.len()).find(|at| !taken(*at));
+    &words[1..last.map_or(words.len(), |at| at + 1)]
+}
+
+/// Whether a command of `words` is a shell that runs its input, or the file it is given.
+fn shell_runs(words: &[String]) -> bool {
+    let words = super::compound_strip(words);
+    let Some((first, rest)) = words.split_first() else {
+        return false;
+    };
+    let name = file_name(first);
+    let variable = first.starts_with('$') && {
+        let first = first.to_lowercase();
+        first.contains("bash") || first.contains("shell")
+    };
+    // `sudo -i` and `sudo -s` start one.
+    let login = |word: &String| {
+        word.starts_with('-') && !word.starts_with("--") && word.contains(['i', 's'])
+    };
+    super::shell_named(first)
+        || variable
+        || matches!(name, "." | "nix-shell")
+        || wraps(first) && rest.iter().any(|word| super::shell_named(word))
+        || matches!(name, "sudo" | "doas") && rest.iter().any(login)
+        || name == "nix" && rest.iter().any(|word| word == "develop" || word == "shell")
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The scripts that the shell runs in `text` to replace them by what they print: `$(…)` and those
+/// between backticks. One in another is a part of it.
+fn substitutions_find(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '`' => found.push(chars.by_ref().take_while(|c| *c != '`').collect()),
+            '$' if chars.next_if_eq(&'(').is_some() => {
+                let mut depth = 1;
+                let inner = chars.by_ref().take_while(|c| {
+                    match c {
+                        '(' => depth += 1,
+                        ')' => depth -= 1,
+                        _ => {}
+                    }
+                    depth > 0
+                });
+                found.push(inner.collect());
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 /// Whether a here-document can open after `inside`: what was read of a `$(…)` between double quotes
@@ -276,39 +419,39 @@ fn substitution_open(inside: &str) -> bool {
     inside.matches('\'').count().is_multiple_of(2) && !inside.contains([')', '(', '#', '\\'])
 }
 
-/// [`commands_split`], with the text of each here-document read as `texts` says.
-fn commands_split_with(script: &str, mut texts: Texts) -> Vec<Vec<String>> {
-    let mut commands = Vec::new();
-    let mut words: Vec<String> = Vec::new();
+/// The simple commands of `script` without the texts of its here-documents, and those texts. One in a
+/// substitution between double quotes is a part of its word instead, as the rest of the
+/// substitution is.
+fn simples_split(script: &str) -> (Vec<Simple>, Vec<Text>) {
+    let mut commands: Vec<Simple> = Vec::new();
+    let mut texts: Vec<Text> = Vec::new();
+    let mut command = Simple::default();
     let mut word: Option<String> = None;
     // The next word is a redirection's target.
     let mut target = false;
-    // The here-documents whose text starts on the next line.
-    let mut documents: Vec<Document> = Vec::new();
+    // That target is the end of a here-document, or the text after `<<<`, and no file.
+    let mut ends = false;
+    // A `((` is open on this line.
+    let mut arithmetic = false;
+    // The here-documents whose text starts on the next line, each with the place of its command.
+    let mut documents: Vec<(usize, Document)> = Vec::new();
     // The same of a `$(…)` between the double quotes of the word, and where in the word it is read
     // from.
     let mut inner: Vec<Document> = Vec::new();
     let mut substitution: Option<usize> = None;
     let mut chars = script.chars().peekable();
-    let end_word = |word: &mut Option<String>, words: &mut Vec<String>, target: &mut bool| {
-        if let Some(w) = word.take() {
-            let assignment = words.is_empty()
-                && w.split_once('=').is_some_and(|(name, _)| {
-                    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                });
-            if std::mem::take(target) {
-                return;
-            }
-            if !assignment {
-                words.push(w);
-            }
-        }
-    };
-    let end_command =
-        |words: &mut Vec<String>, commands: &mut Vec<Vec<String>>, target: &mut bool| {
-            *target = false;
-            if !words.is_empty() {
-                commands.push(std::mem::take(words));
+    let end_word =
+        |word: &mut Option<String>, command: &mut Simple, target: &mut bool, ends: bool| {
+            if let Some(w) = word.take() {
+                if std::mem::take(target) {
+                    if !ends {
+                        command.targets.push(w);
+                    }
+                } else if command.words.is_empty() && super::assigns(&w) {
+                    command.assignments.push(w);
+                } else {
+                    command.words.push(w);
+                }
             }
         };
     while let Some(c) = chars.next() {
@@ -317,7 +460,7 @@ fn commands_split_with(script: &str, mut texts: Texts) -> Vec<Vec<String>> {
             inner.clear();
         }
         match c {
-            ' ' | '\t' => end_word(&mut word, &mut words, &mut target),
+            ' ' | '\t' => end_word(&mut word, &mut command, &mut target, ends),
             '>' | '<' => {
                 // Digits right before the operator name the descriptor, not a word.
                 if word
@@ -326,37 +469,69 @@ fn commands_split_with(script: &str, mut texts: Texts) -> Vec<Vec<String>> {
                 {
                     word = None;
                 }
-                end_word(&mut word, &mut words, &mut target);
+                end_word(&mut word, &mut command, &mut target, ends);
                 let follows: &[char] = if c == '>' {
                     &['>', '&', '|']
                 } else {
                     &['<', '&', '>']
                 };
-                if chars.next_if(|n| follows.contains(n)) == Some('<') && c == '<' {
-                    documents.extend(document_read(&mut chars.clone()));
+                let doubled = chars.next_if(|n| follows.contains(n)) == Some('<');
+                if doubled {
+                    let line: String = chars.clone().take_while(|c| *c != '\n').collect();
+                    // In arithmetic it is a shift.
+                    if !(arithmetic && line.contains("))")) {
+                        let document = document_read(&mut chars.clone());
+                        documents.extend(document.map(|document| (commands.len(), document)));
+                        // So that its command is kept also when it has no words.
+                        command.targets.push(String::new());
+                    }
                     chars.next_if_eq(&'-');
                 }
+                ends = c == '<' && doubled;
                 target = true;
             }
             '&' if chars.peek() == Some(&'>') => {
-                end_word(&mut word, &mut words, &mut target);
+                end_word(&mut word, &mut command, &mut target, ends);
                 chars.next();
                 chars.next_if_eq(&'>');
+                ends = false;
                 target = true;
             }
             ';' | '&' | '|' | '\n' | '(' | ')' => {
-                end_word(&mut word, &mut words, &mut target);
-                end_command(&mut words, &mut commands, &mut target);
+                end_word(&mut word, &mut command, &mut target, ends);
+                match c {
+                    '(' if chars.peek() == Some(&'(') => arithmetic = true,
+                    ')' if chars.peek() == Some(&')') => arithmetic = false,
+                    '\n' => arithmetic = false,
+                    _ => {}
+                }
+                let or = c == '|' && chars.next_if_eq(&'|').is_some();
+                let pipe = c == '|' && !or;
+                // `<(…)` or `>(…)`.
+                let process = c == '(' && std::mem::take(&mut target);
+                target = false;
+                command.fed |= process;
+                command.piped = pipe;
+                if !command.words.is_empty()
+                    || !command.targets.is_empty()
+                    || !command.assignments.is_empty()
+                {
+                    commands.push(std::mem::take(&mut command));
+                }
+                command.fed |= pipe || process;
                 if c == '\n' {
-                    for document in documents.drain(..) {
-                        let Texts::Apart(texts) = &mut texts else {
-                            continue;
-                        };
+                    for (of, document) in documents.drain(..) {
                         let rest: String = chars.clone().collect();
                         let length = document.length(&rest);
-                        let text: String = chars.by_ref().take(length).collect();
-                        if !text.is_empty() {
-                            texts.push((document.quoted, text));
+                        let body: String = chars.by_ref().take(length).collect();
+                        if !body.is_empty() {
+                            let quoted = document.quoted;
+                            texts.push(Text {
+                                body,
+                                quoted,
+                                of,
+                                until: 0,
+                            });
                         }
                     }
                 }
@@ -390,8 +565,8 @@ fn commands_split_with(script: &str, mut texts: Texts) -> Vec<Vec<String>> {
                                     after.clone().skip_while(|c| *c != '\n').collect();
                                 document.length(below.get(1..).unwrap_or_default()) > 0
                             });
-                            let open = matches!(texts, Texts::Apart(_))
-                                && substitution.is_some_and(|from| substitution_open(&w[from..]));
+                            let open =
+                                substitution.is_some_and(|from| substitution_open(&w[from..]));
                             w.push_str("<<");
                             if let Some(document) = document.filter(|_| open) {
                                 // Its quotes are none of the word's.
@@ -434,9 +609,12 @@ fn commands_split_with(script: &str, mut texts: Texts) -> Vec<Vec<String>> {
             c => word.get_or_insert_with(String::new).push(c),
         }
     }
-    end_word(&mut word, &mut words, &mut target);
-    end_command(&mut words, &mut commands, &mut target);
-    commands
+    end_word(&mut word, &mut command, &mut target, ends);
+    commands.push(command);
+    for text in &mut texts {
+        text.until = commands.len();
+    }
+    (commands, texts)
 }
 
 /// A here-document of a script.
@@ -731,6 +909,7 @@ mod tests {
             vec![vec!["git", "push"], vec!["ls"]]
         );
         assert_eq!(split("a=''"), Vec::<Vec<String>>::new());
+        assert_eq!(split("a+=x ls"), vec![vec!["ls"]]);
         assert_eq!(split("echo a=b"), vec![vec!["echo", "a=b"]]);
     }
 
