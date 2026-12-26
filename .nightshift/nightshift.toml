@@ -1,4 +1,4 @@
-version = "0.19.1"
+version = "0.20.0"
 # What ns set up here: "framework" for the checks, standards, pages and skills alone, or "factory" to also take units to a merged change; `ns init --factory` adds the factory.
 layer = "factory"
 # The harnesses that run the sessions: a list of harness names; only "claude" is supported.
@@ -29,6 +29,8 @@ verifiers = 3
 max_rounds = 5
 
 [merge]
+# Paths whose changes `ns` merges only once two people have approved them on the forge: a list of patterns as `CODEOWNERS` writes them, read on the base branch.
+# two_approvals = ["/billing/"]  # unset: no change needs two people
 # Whether ship serializes merges, one unit at a time under a lock; a conflicting change request is rebased either way: true or false.
 queue = true
 # Times the base branch may move while one change request is merged before the unit is stuck: a whole number of at least 1.
@@ -49,6 +51,8 @@ recheck_locally = true
 # tools = ["cargo"]  # unset: no tool is checked
 # Seconds `ns doctor` waits for each tool's `--version`: a whole number above 0.
 tools_timeout_seconds = 30
+# Whether a session a person drives that changed files is told to run the checks before it finishes, by hooks `ns init` and `ns repository sync` install: true or false.
+before_finish = true
 
 [ui]
 # Globs of the files of the repository's web UI, whose change verify shows in screenshots: a list of globs.
@@ -99,6 +103,12 @@ start = "22:00"
 until = "06:00"
 
 [conventions]
+# A workflow of the repository's own that checks the titles, in place of the one `ns init` writes: its path and the name its check reports.
+# conventional_titles_check = { workflow = ".github/workflows/titles.yml", name = "Titles" }  # unset: the workflow `ns init` writes checks it
+# A workflow of the repository's own that checks that each change closes an issue, in place of the one `ns init` writes: its path and the name its check reports.
+# closes_issue_check = { workflow = ".github/workflows/closes-issue.yml", name = "Closes an issue" }  # unset: the workflow `ns init` writes checks it
+# A workflow of the repository's own that checks that a change request holds one commit, in place of the one `ns init` writes: its path and the name its check reports.
+# one_commit_check = { workflow = ".github/workflows/commits.yml", name = "Commits" }  # unset: the workflow `ns init` writes checks it
 # Whether the title of each commit and change request is a Conventional Commit: true or false. `AGENTS.md` says what each convention asks, and the factory needs all of them.
 conventional_titles = true
 # Whether each change closes an issue: true or false.
