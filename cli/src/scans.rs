@@ -166,6 +166,8 @@ enum Outcome {
 struct Judged {
     /// Empty when its session gave none that can be read.
     title: String,
+    /// Where it is, as [`withheld::place_of`] gives it.
+    place: Option<String>,
     outcome: Outcome,
 }
 
@@ -173,11 +175,30 @@ impl Judged {
     fn left_out(title: impl Into<String>, why: impl Into<String>) -> Judged {
         Judged {
             title: title.into(),
+            place: None,
             outcome: Outcome::LeftOut(why.into()),
         }
     }
 
-    /// The finding in the event that is kept. One that is withheld is told by its file alone.
+    /// What the first session left out as `name`, which `kept` is, with the words `saw` beside it.
+    /// Beside the name of a withheld finding only a place in one of `files` is kept.
+    fn known(name: &str, saw: String, files: &[String], kept: Option<Kept>) -> Judged {
+        let private = withheld::is_named_in(name) || withheld::is_named_in(&saw);
+        Judged {
+            place: files
+                .iter()
+                .filter(|file| saw.contains(file.as_str()))
+                .find_map(|file| withheld::place_of(&saw, file)),
+            title: if private { String::new() } else { saw },
+            outcome: match kept {
+                Some(kept) => Outcome::Known(kept),
+                None => Outcome::LeftOut(taken_for_none(name)),
+            },
+        }
+    }
+
+    /// The finding in the event that is kept. One that is withheld is told by its file, and one that
+    /// was taken for that by its own place too, for it may be another.
     fn json(&self) -> Value {
         let (result, more) = match &self.outcome {
             Outcome::New(Kept::Unit(unit)) => ("filed", json!({ "unit": unit })),
@@ -186,7 +207,7 @@ impl Judged {
                 return json!({ "result": "withheld", "withheld": path })
             }
             Outcome::Known(Kept::Withheld(path)) => {
-                return json!({ "result": "known", "withheld": path })
+                return json!({ "result": "known", "withheld": path, "place": self.place })
             }
             Outcome::Rejected(why) => ("rejected", json!({ "reason": why })),
             Outcome::LeftOut(why) => ("left_out", json!({ "reason": why })),
@@ -415,23 +436,19 @@ impl Scanner<'_> {
         }
         let secrets = finding::secrets();
         let read = parse(&reply.text, &secrets)?;
-        for (name, title) in read.known {
-            scan.findings.push(match known.find(&name) {
-                Some(kept) => Judged {
-                    title,
-                    outcome: Outcome::Known(kept),
-                },
-                None => {
-                    Judged::left_out(title, format!("it was taken for {name:?}, which is none"))
-                }
-            });
+        for (name, saw) in read.known {
+            let kept = known.find(&name);
+            scan.findings
+                .push(Judged::known(&name, saw, &scan.part.files, kept));
         }
         let nothing_read = read.findings.is_empty();
         let first_fault = read.faults.first().map(|f| f.to_string());
         let start = scan.findings.len();
         for found in &read.findings {
-            let early = Judged::left_out(&found.intent.title, "the scan ended before its turn");
-            scan.findings.push(early);
+            scan.findings.push(Judged {
+                place: withheld::place_of(&found.intent.text, &found.file),
+                ..Judged::left_out(&found.intent.title, "the scan ended before its turn")
+            });
         }
         // One that cannot be read is no reason to lose the others.
         for fault in read.faults {
@@ -487,7 +504,7 @@ impl Scanner<'_> {
                 return Ok(match known.find(&name) {
                     Some(kept) => Outcome::Known(kept),
                     // Nothing that can have it, so the answer is worth nothing.
-                    None => Outcome::LeftOut(format!("it was taken for {name:?}, which is none")),
+                    None => Outcome::LeftOut(taken_for_none(&name)),
                 });
             }
             Answer::None => {
@@ -502,6 +519,14 @@ impl Scanner<'_> {
         };
         // Either session's word is enough to keep it from everyone who reads the repository.
         let kind = found.kind.max(kind_of(&reply.text));
+        // Nor is what says something of a withheld finding published.
+        let kind = match [&found.intent.title, &found.intent.text, &reply.text]
+            .iter()
+            .any(|text| withheld::is_named_in(text))
+        {
+            true => Kind::Security,
+            false => kind,
+        };
         let title = &found.intent.title;
         Ok(Outcome::New(
             if kind == Kind::Security && !self.is_private() {
@@ -587,7 +612,8 @@ struct Known {
 impl Known {
     /// What a session calls `name`: `#12`, or a withheld finding's own.
     fn find(&self, name: &str) -> Option<Kept> {
-        if let Some(found) = self.withheld.iter().find(|w| w.name() == name) {
+        let called = |w: &&Withheld| w.name().eq_ignore_ascii_case(name);
+        if let Some(found) = self.withheld.iter().find(called) {
             return Some(Kept::Withheld(found.path.clone()));
         }
         let unit = finding::unit_parse(name).ok()?;
@@ -608,9 +634,16 @@ impl Known {
 
 /// The file the finding of `unit` belongs to, when a scan filed it: its first marker names it.
 fn file_of(unit: &Unit) -> Option<&str> {
-    marker::find(&unit.body, marker::SCAN_OPEN)?
-        .strip_prefix(marker::SCAN_OPEN)?
-        .strip_suffix(" -->")
+    marker::scanned_file(&unit.body)
+}
+
+/// Why a finding that a session took for `name`, which nothing has, is left out. What stands where the
+/// name of a withheld finding should be may be words about it, and is not kept.
+fn taken_for_none(name: &str) -> String {
+    match withheld::is_named_in(name) {
+        true => "it was taken for a withheld finding that is not there".to_string(),
+        false => format!("it was taken for {name:?}, which is none"),
+    }
 }
 
 /// What the code is held to, for either session: the security part of a review, the review page, the
@@ -643,17 +676,28 @@ enum Kind {
     Security,
 }
 
-/// The kind the `KIND:` lines of `text` give. Whatever does not clearly say drift is security.
+/// The kind that the lines of `text` give. Whatever does not clearly say drift, as two that differ,
+/// is security.
 fn kind_of(text: &str) -> Kind {
-    let mut said = text
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("KIND:"))
-        .map(|kind| kind.trim().eq_ignore_ascii_case("drift"))
-        .peekable();
+    let mut said = text.lines().filter_map(is_drift).peekable();
     match said.peek().is_some() && said.all(|drift| drift) {
         true => Kind::Drift,
         false => Kind::Security,
     }
+}
+
+/// Whether `line` says that a finding is drift. `None` when it gives no kind: it holds no `KIND:`, and
+/// is no such line in other letters or bold either. Code that is quoted can have a field `kind`.
+fn is_drift(line: &str) -> Option<bool> {
+    let bare = |c: char| c.is_whitespace() || matches!(c, '*' | '_' | '`' | '-' | '>');
+    let is = |kind: &str| kind.trim_matches(bare).to_ascii_lowercase();
+    if let Some((_, kind)) = line.split_once("KIND:") {
+        return Some(is(kind) == "drift");
+    }
+    let (label, kind) = line.split_once(':')?;
+    let kind = is(kind);
+    let gives = is(label) == "kind" && (kind == "drift" || kind.starts_with("security"));
+    gives.then_some(kind == "drift")
 }
 
 /// One finding of the session that read the part, as it can be filed.
@@ -690,20 +734,24 @@ struct Reading {
     faults: Vec<String>,
 }
 
+/// What a session says after `KNOWN:`: the name of what has the finding, and what else it says.
+fn known_parse(said: &str) -> (&str, &str) {
+    let (name, more) = said.trim().split_once(' ').unwrap_or((said.trim(), ""));
+    (name.trim_matches(['`', ':', ',', '.']), more.trim())
+}
+
 /// Reads the reply: `KNOWN:` lines, then `NOTHING` or `FINDING` blocks.
 fn parse(reply: &str, secrets: &[String]) -> Result<Reading> {
-    let lines: Vec<&str> = reply.lines().collect();
+    // Wherever they stand, for one after a finding would be filed with it.
+    let known = |l: &&str| l.trim().starts_with("KNOWN:");
+    let (known, lines): (Vec<&str>, Vec<&str>) = reply.lines().partition(known);
     let mut blocks = lines.split(|l| l.trim() == "FINDING");
     let before = blocks.next().unwrap_or_default();
     let mut read = Reading::default();
-    for said in before
-        .iter()
-        .filter_map(|l| l.trim().strip_prefix("KNOWN:"))
-    {
-        let (name, saw) = said.trim().split_once(' ').unwrap_or((said.trim(), ""));
-        let saw = finding::text_clean(saw.trim(), secrets);
+    for said in known.iter().filter_map(|l| l.trim().strip_prefix("KNOWN:")) {
+        let (name, saw) = known_parse(said);
         read.known
-            .push((name.trim_matches(['`', ':', ',']).to_string(), saw));
+            .push((name.to_string(), finding::text_clean(saw, secrets)));
     }
     for block in blocks {
         match finding_parse(block, secrets) {
@@ -754,7 +802,8 @@ fn finding_parse(lines: &[&str], secrets: &[String]) -> Result<Finding> {
         _ => bail!("a finding has a severity that is neither critical nor important"),
     };
     Ok(Finding {
-        kind: kind_of(&head.join("\n")),
+        // The lines below the head can only make it security.
+        kind: kind_of(&head.join("\n")).max(kind_of(&lines.join("\n"))),
         severity,
         file: path_parse(&field("FILE:")?).to_string(),
         intent,
@@ -778,7 +827,7 @@ fn answer(reply: &Reply) -> Answer {
     }
     let last = reply.text.lines().rfind(|l| !l.trim().is_empty());
     if let Some(name) = last.and_then(|l| l.trim().strip_prefix("KNOWN:")) {
-        return Answer::Known(name.trim().trim_matches('`').to_string());
+        return Answer::Known(known_parse(name).0.to_string());
     }
     match review::vote_parse(&reply.text) {
         review::Vote::Confirmed(reason) => Answer::Confirmed(reason),
@@ -904,7 +953,14 @@ mod tests {
 
     #[test]
     fn only_a_clear_word_makes_a_finding_drift() {
-        assert_eq!(kind_of("x\nKIND: Drift\ny"), Kind::Drift);
+        for clear in [
+            "x\nKIND: Drift\ny",
+            "**KIND: drift**",
+            "**KIND:** `drift`",
+            "**Kind**: drift\nkind: Kind::Other,",
+        ] {
+            assert_eq!(kind_of(clear), Kind::Drift, "{clear}");
+        }
         for unclear in [
             "",
             "drift",
@@ -913,6 +969,12 @@ mod tests {
             "KIND: drift, perhaps",
             "KIND: <security|drift>",
             "KIND: drift\nKIND: security",
+            "**KIND: security**\nKIND: drift",
+            "- **KIND:** security\nKIND: drift",
+            "KIND: drift KIND: security",
+            "**KIND**: security\nKIND: drift",
+            "**Kind:** security\nKIND: drift",
+            "kind: security\nKIND: drift",
         ] {
             assert_eq!(kind_of(unclear), Kind::Security, "{unclear}");
         }
@@ -921,6 +983,57 @@ mod tests {
         assert_eq!(
             parse(&quoted, &[]).unwrap().findings[0].kind,
             Kind::Security
+        );
+        // But one can say that it is security after all.
+        let head =
+            block("critical", "src/a.rs", "fix: one").replace("SEVERITY", "KIND: drift\nSEVERITY");
+        for (text, kind) in [
+            (head.clone(), Kind::Drift),
+            (head + "**KIND: security**\n", Kind::Security),
+        ] {
+            assert_eq!(parse(&text, &[]).unwrap().findings[0].kind, kind, "{text}");
+        }
+    }
+
+    #[test]
+    fn no_word_beside_the_name_of_a_withheld_finding_is_kept() {
+        for said in [
+            "withheld-2026-03-10-1 a hole",
+            "withheld-2026-03-10-1:a-hole",
+            "#5 a hole as in withheld-2026-03-10-1",
+            "(withheld-1) a hole",
+            "Withheld-2026-03-10-1 a hole",
+        ] {
+            let said = format!("{said} at src/a.rs:200");
+            let read = parse(&format!("KNOWN: {said}\nNOTHING"), &[]).unwrap();
+            let [(name, saw)] = &read.known[..] else {
+                panic!("{said}");
+            };
+            let files = ["src/a.rs".to_string()];
+            let left_out = Judged::known(name, saw.clone(), &files, None);
+            assert!(!left_out.json().to_string().contains("hole"), "{said}");
+            let path = PathBuf::from("w.md");
+            let known = Judged::known(name, saw.clone(), &files, Some(Kept::Withheld(path)));
+            assert_eq!(
+                known.json(),
+                json!({ "result": "known", "withheld": "w.md", "place": "src/a.rs:200" })
+            );
+        }
+        let unit = Judged::known("#5", "a hole".into(), &[], Some(Kept::Unit(5)));
+        assert_eq!(
+            unit.json(),
+            json!({ "result": "known", "unit": 5, "title": "a hole" })
+        );
+    }
+
+    #[test]
+    fn a_line_that_names_a_known_finding_is_no_part_of_the_finding_above_it() {
+        let reply = block("critical", "src/a.rs", "fix: one") + "KNOWN: withheld-1 a hole\n";
+        let read = parse(&reply, &[]).unwrap();
+        assert!(!read.findings[0].intent.text.contains("hole"));
+        assert_eq!(
+            read.known,
+            [("withheld-1".to_string(), "a hole".to_string())]
         );
     }
 
@@ -946,6 +1059,10 @@ mod tests {
         assert_eq!(
             said("Seen.\nKNOWN: #12\n", true),
             Answer::Known("#12".into())
+        );
+        assert_eq!(
+            said("KNOWN: `withheld-1`, some words", true),
+            Answer::Known("withheld-1".into())
         );
         for unclear in ["", "I think so"] {
             assert_eq!(said(unclear, true), Answer::None, "{unclear}");

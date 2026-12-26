@@ -31,6 +31,13 @@ markers! {
     SCREENSHOTS_END = "<!-- /ns-screenshots -->";
 }
 
+/// The file that the first marker of a scan in `body` names.
+pub fn scanned_file(body: &str) -> Option<&str> {
+    find(body, SCAN_OPEN)?
+        .strip_prefix(SCAN_OPEN)?
+        .strip_suffix(" -->")
+}
+
 /// The first marker in `body` that starts with `open`. A marker is a whole line, as `ns` writes it.
 /// Within a line, after a `>` or indented it is text someone shows, and names nothing.
 pub fn find<'a>(body: &'a str, open: &str) -> Option<&'a str> {

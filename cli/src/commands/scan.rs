@@ -81,7 +81,10 @@ pub fn list() -> Result<()> {
         println!("{scan}");
     }
     for found in withheld::list(&vcs.state_dir_find(&root)?)? {
-        println!("{}", json!({ "withheld": found.path }));
+        println!(
+            "{}",
+            json!({ "withheld": found.path, "place": found.place() })
+        );
     }
     Ok(())
 }

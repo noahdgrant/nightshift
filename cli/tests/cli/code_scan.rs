@@ -369,7 +369,7 @@ fn a_finding_that_may_be_a_security_fault_is_filed_only_in_a_private_repository(
         }
         assert_eq!(
             events(&list).last().unwrap(),
-            &json!({ "withheld": files[0] })
+            &json!({ "withheld": files[0], "place": "src/app.rs:1" })
         );
         #[cfg(unix)]
         for file in [&files[0], ".git/ns/scans.jsonl"] {
@@ -420,9 +420,9 @@ fn a_withheld_finding_counts_within_the_three_and_is_known_until_its_file_is_del
     let known = reply(&format!("KNOWN: {name}"));
     std::fs::write(bin(&repo).join("same.json"), known).unwrap();
     let again = format!(
-        "KNOWN: {name} the second hole\nKNOWN: #77 a stranger\n{}{}",
+        "KNOWN: {name} the second hole at src/app.rs:7\nKNOWN: #77 a stranger\n{}{}",
         hole("good 1"),
-        hole("same 9")
+        hole("same 9").replace("src/app.rs:1\n", "`src/app.rs`, line 200\n")
     );
     std::fs::write(bin(&repo).join("found.json"), reply(&again)).unwrap();
     std::fs::remove_file(bin(&repo).join("checked")).unwrap();
@@ -439,17 +439,62 @@ fn a_withheld_finding_counts_within_the_three_and_is_known_until_its_file_is_del
     for prompt in ["scan.prompt", "check.prompt"] {
         let prompt = kept(&repo, prompt);
         assert!(
-            prompt.contains(&format!(
-                "## {name}: fix(app): good 2\n\n<!-- ns:scan src/app.rs -->"
-            )),
+            prompt.contains(&format!("- {name}: `src/app.rs:1`")),
             "{prompt}"
         );
+    }
+
+    // A person can see that a fault at another place was taken for the withheld one.
+    assert_eq!(
+        listed(&repo),
+        json!([
+            {"result": "known", "withheld": files[1], "place": "src/app.rs:7"},
+            {"result": "left_out", "title": "a stranger", "reason": "it was taken for \"#77\", which is none"},
+            {"result": "known", "withheld": files[0], "place": "src/app.rs:1"},
+            {"result": "known", "withheld": files[1], "place": "src/app.rs:200"},
+        ])
+    );
+    // Nothing else of it goes where an answer may be filed, or is kept beside its name.
+    for text in [
+        kept(&repo, "scan.prompt"),
+        kept(&repo, "check.prompt"),
+        listed(&repo).to_string(),
+    ] {
+        assert!(!text.contains("good 2"), "{text}");
+        assert!(!text.contains("the second hole"), "{text}");
     }
 
     std::fs::remove_file(&files[0]).unwrap();
     std::fs::write(bin(&repo).join("found.json"), reply(&hole("good 1"))).unwrap();
     let third = line(&scan(&repo, &["run"]).success());
     assert_eq!(third["withheld"], json!([files[0]]));
+}
+
+#[test]
+fn a_withheld_finding_with_no_line_does_not_stand_for_its_whole_file() {
+    let repo = scanned(&hole("good 1").replace("rs:1\n", "rs\n"), &[], &[]);
+    scan(&repo, &["run"]).success();
+    std::fs::write(bin(&repo).join("found.json"), reply(&hole("good 2"))).unwrap();
+    let second = line(&scan(&repo, &["run"]).success());
+    assert_eq!(second["withheld"], json!([withheld(&repo)[1]]));
+    for prompt in ["scan.prompt", "check.prompt"] {
+        let prompt = kept(&repo, prompt);
+        assert!(
+            prompt.contains("# The withheld findings\n\n(none)"),
+            "{prompt}"
+        );
+    }
+}
+
+#[test]
+fn a_finding_that_names_a_withheld_one_is_not_filed() {
+    let found = finding("critical", "good 1").replace("Not that.", "Not that, see Withheld-1.");
+    let repo = scanned(&found, &[], &[]);
+    let line = line(&scan(&repo, &["run"]).success());
+    assert_eq!(
+        (&line["filed"], &line["withheld"]),
+        (&json!([]), &json!(withheld(&repo)))
+    );
 }
 
 #[test]
