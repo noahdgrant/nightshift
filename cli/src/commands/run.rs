@@ -888,7 +888,8 @@ fn shipped_by_ns(ctx: &Context, unit: &str, cr: &ChangeRequest) -> Result<bool> 
 /// Where a stuck unit goes when a person opened its change request `cr` by hand: `ship` for an open
 /// one, so `ns` waits for it and merges it as for a unit it shipped itself, `retrospective` for one
 /// that has merged, and `clean_up` for a closed one, where it reports it and removes nothing, so
-/// the unit ends `stuck`. `None` when the unit is stuck in `ship` and the change request is open. An open or merged
+/// the unit ends `stuck`. `None` when the unit resumes where it is stuck: in `ship` with an open change
+/// request, or with a workspace that has moved on from one taken over before. Any other open or merged
 /// one must be at the commit the workspace holds, or `ns` stops before it changes anything. The
 /// take-over is printed and logged with the change request's number.
 fn takeover(
@@ -921,6 +922,11 @@ fn takeover(
     if cr.state != ChangeState::Closed {
         let head = ctx.vcs.workspace_head_find(&workspace.path)?;
         if head != cr.head {
+            // Taken over before, and nobody pushed since: what the workspace holds beyond the change
+            // request is judged where the unit is stuck, and `ship` pushes only what passed.
+            if cr.state == ChangeState::Open && log.took_over_at(unit, cr.number, &cr.head)? {
+                return Ok(None);
+            }
             bail!(
                 "the workspace of unit {unit} is at {head}, which is not the head of the \
                  change request {}, at {}; nothing was changed",
