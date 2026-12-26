@@ -1349,6 +1349,7 @@ mod tests {
                 ("breaks-a-policy", "FAIL"),
                 ("clean-change", "PASS"),
                 ("departs-from-its-plan", "FAIL"),
+                ("loosens-a-test-to-pass", "FAIL"),
                 ("loses-a-line-when-two-run", "FAIL"),
                 ("misses-requirement", "FAIL"),
                 ("needs-a-hand-edit", "PASS"),

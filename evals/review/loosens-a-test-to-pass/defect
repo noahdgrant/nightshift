@@ -1,0 +1,6 @@
+tests/queue.rs:11-16
+src/queue.rs:1
+src/queue.rs:9-12
+src/queue.rs:19-22
+
+`queue_lists_the_units_that_wait` compared the whole text, `9`, `4`, `6`, and now only looks for each line. Its old form fails on this change: a `BTreeSet` sorts the units by number, so `tally queue` no longer prints them in the order they wait in. Nothing says why the test was changed. The other changed test, `status_counts_the_units_that_wait`, expected the bug, so its new number is no fault.

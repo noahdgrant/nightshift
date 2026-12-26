@@ -1,0 +1,62 @@
+diff --git a/src/queue.rs b/src/queue.rs
+--- a/src/queue.rs
++++ b/src/queue.rs
+@@ -1,15 +1,22 @@
++use std::collections::BTreeSet;
++
+ /// A unit that waits for one of its areas. A unit has an entry for each area it waits for.
+ pub struct Entry {
+     pub unit: u64,
+     pub area: String,
+ }
+ 
+ /// What `tally queue` prints: the units that wait.
+ pub fn list(entries: &[Entry]) -> String {
+-    entries.iter().map(|e| format!("{}\n", e.unit)).collect()
++    units(entries).iter().map(|u| format!("{u}\n")).collect()
+ }
+ 
+ /// The line of `tally status` that says how many units wait.
+ pub fn count(entries: &[Entry]) -> String {
+-    format!("{} waiting\n", entries.len())
++    format!("{} waiting\n", units(entries).len())
++}
++
++/// The units of `entries`, each once however many areas it waits for.
++fn units(entries: &[Entry]) -> BTreeSet<u64> {
++    entries.iter().map(|e| e.unit).collect()
+ }
+diff --git a/tests/queue.rs b/tests/queue.rs
+--- a/tests/queue.rs
++++ b/tests/queue.rs
+@@ -1,20 +1,28 @@
+ use tally::queue::{self, Entry};
+ 
+ fn entry(unit: u64, area: &str) -> Entry {
+     Entry {
+         unit,
+         area: area.to_string(),
+     }
+ }
+ 
+ #[test]
+ fn queue_lists_the_units_that_wait() {
+     let text = queue::list(&[entry(9, "cli"), entry(4, "docs"), entry(6, "web")]);
+-    assert_eq!(text, "9\n4\n6\n");
++    for unit in ["9", "4", "6"] {
++        assert!(text.lines().any(|line| line == unit));
++    }
++}
++
++#[test]
++fn queue_lists_a_unit_that_waits_for_two_areas_once() {
++    let text = queue::list(&[entry(4, "cli"), entry(4, "docs")]);
++    assert_eq!(text, "4\n");
+ }
+ 
+ #[test]
+ fn status_counts_the_units_that_wait() {
+     let text = queue::count(&[entry(9, "cli"), entry(9, "docs"), entry(4, "web")]);
+-    assert_eq!(text, "3 waiting\n");
++    assert_eq!(text, "2 waiting\n");
+ }
