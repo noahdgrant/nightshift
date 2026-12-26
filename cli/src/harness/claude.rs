@@ -21,6 +21,7 @@ use crate::os::{Os, Streamed};
 use crate::retry;
 
 mod instructions;
+mod key_order;
 mod outside;
 mod transcript;
 
@@ -775,6 +776,12 @@ impl Harness for Claude {
         instructions::link(root, file)
     }
 
+    fn repository_files(&self) -> Vec<&'static str> {
+        let mut files = vec![SETTINGS];
+        files.extend(instructions::SHARED.map(|(name, _)| name));
+        files
+    }
+
     fn session_start_hook_install(&self, root: &Path, command: &str) -> Result<bool> {
         let file = settings_file(root);
         let mut settings = settings_read(&file)?;
@@ -1044,8 +1051,11 @@ fn saved_sessions(dir: &Path, since: SystemTime) -> Vec<(PathBuf, SystemTime)> {
     found
 }
 
+/// The settings a repository shares, from its top.
+const SETTINGS: &str = ".claude/settings.json";
+
 fn settings_file(root: &Path) -> std::path::PathBuf {
-    root.join(".claude").join("settings.json")
+    root.join(SETTINGS)
 }
 
 /// The settings in `file`, or none when it does not exist.
@@ -1058,10 +1068,17 @@ fn settings_read(file: &Path) -> Result<serde_json::Value> {
     }
 }
 
+/// Writes `settings` with the keys that `file` has in the order it has them.
 fn settings_write(file: &Path, settings: &serde_json::Value) -> Result<()> {
     std::fs::create_dir_all(file.parent().context("settings.json has no directory")?)?;
-    std::fs::write(file, serde_json::to_string_pretty(settings)? + "\n")
-        .with_context(|| format!("cannot write {}", file.display()))
+    let text = match std::fs::read_to_string(file) {
+        Ok(had) => key_order::write(settings, &had)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            serde_json::to_string_pretty(settings)? + "\n"
+        }
+        Err(e) => return Err(e).with_context(|| format!("cannot read {}", file.display())),
+    };
+    std::fs::write(file, text).with_context(|| format!("cannot write {}", file.display()))
 }
 
 /// The event of the settings a hook goes under, and the matcher of its group.

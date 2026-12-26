@@ -17,6 +17,7 @@ mod deploy_page;
 mod dispatch;
 mod enforcement;
 mod escapes;
+mod file_changes;
 mod filing;
 mod filter;
 mod finding;

@@ -187,6 +187,10 @@ pub trait Harness {
     /// in a file meant to be committed. The rest of that file is kept.
     fn instructions_link(&self, root: &Path, file: &Path) -> Result<Link>;
 
+    /// The files meant to be committed that this harness may write in a repository, from its top: its
+    /// settings, and those [`Harness::instructions_link`] adds a line to.
+    fn repository_files(&self) -> Vec<&'static str>;
+
     /// Makes the harness run `command` whenever a session starts in the repository at `root`, by
     /// a file meant to be committed. Does nothing when it already does. Returns whether it wrote.
     fn session_start_hook_install(&self, root: &Path, command: &str) -> Result<bool>;
@@ -900,6 +904,9 @@ mod tests {
             _: &std::path::Path,
             _: &std::path::Path,
         ) -> Result<crate::harness::Link> {
+            unreachable!()
+        }
+        fn repository_files(&self) -> Vec<&'static str> {
             unreachable!()
         }
         fn session_start_hook_install(&self, _: &std::path::Path, _: &str) -> Result<bool> {

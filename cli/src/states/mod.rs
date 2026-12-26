@@ -533,6 +533,9 @@ mod tests {
     struct Limited(Rc<Cell<u32>>, Rc<RefCell<Vec<usize>>>, Seen);
 
     impl Harness for Limited {
+        fn repository_files(&self) -> Vec<&'static str> {
+            unreachable!()
+        }
         fn effort_check(&self, _: &str, _: Option<&str>) -> Result<()> {
             unreachable!()
         }

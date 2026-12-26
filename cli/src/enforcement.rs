@@ -93,6 +93,14 @@ fn written_of(convention: Convention) -> Written {
     }
 }
 
+/// Every file `ns` may write to check the conventions, from the repository root.
+pub fn paths() -> impl Iterator<Item = &'static str> {
+    Convention::ALL
+        .into_iter()
+        .map(|convention| written_of(convention).path)
+        .chain([SCRIPT.0])
+}
+
 /// The files `ns` writes for `workflows` of the repository at `root`, each a path from there and its
 /// text: its own workflows, and the script when any of `workflows` calls it.
 pub fn files<'a>(root: &Path, workflows: &'a [Workflow]) -> Vec<(&'a str, &'static str)> {

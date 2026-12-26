@@ -10,7 +10,7 @@ use crate::harness::Link;
 
 /// The files a repository shares that Claude Code reads in place of `AGENTS.md`, with the import
 /// that leads from each to a file at the top of the repository.
-const SHARED: [(&str, &str); 2] = [("CLAUDE.md", "@"), (".claude/CLAUDE.md", "@../")];
+pub(super) const SHARED: [(&str, &str); 2] = [("CLAUDE.md", "@"), (".claude/CLAUDE.md", "@../")];
 /// The file a person keeps to themselves, which also stops Claude Code from reading `AGENTS.md`.
 const OWN: &str = "CLAUDE.local.md";
 /// How many imports Claude Code follows from one file to the next.

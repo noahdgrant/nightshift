@@ -24,7 +24,7 @@ pub fn run(_args: Args) -> Result<()> {
     let report: Vec<_> = synced
         .iter()
         .map(|s| {
-            json!({ "harness": s.harness.name(), "dir": s.dir, "written": s.written, "removed": s.removed })
+            json!({ "harness": s.harness.name(), "dir": s.dir, "written": s.written.len(), "removed": s.removed.len() })
         })
         .collect();
     let in_session = place_find() == Place::Session;
