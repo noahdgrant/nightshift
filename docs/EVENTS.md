@@ -110,7 +110,7 @@ Printed when the run stops before a state because gates ask it to (the default),
 | `waiting` | `string` | The state the unit waits to run, or `merge` when it waits for a person to merge its change request. |
 | `change_request` | `string` | Only with `merge`: the address of the change request. |
 | `refresh` | `string` | Only with `merge`, when the run is not from `ns runner start`: `current` when the change request was up to date with the base branch, `refreshed` when `ns` rebased it and the checks passed (the change request's and, unless `[ship] recheck_locally` is `false`, a local run first), `rechecked` when it was up to date but CI itself had failed its checks (or, with `recheck_locally` `false`, they had failed or not finished), and they then passed. A unit an older `ns` logged as `done` with its change request open gets it on its `state` line. |
-| `approvals` | `string` | Only with `merge`: as on `not_merged` below, when `--merge` and `ns unit approve` allow the merge and two people have not both approved the change. |
+| `approvals` | `string` | Only with `merge`: as on `not_merged` below, when two people have not both approved the change, and `--merge` and `ns unit approve` allow the merge or `[merge] queue` is `false`. |
 | `verdict` | `string` | Repeated from the move just before, when it had it. |
 | `findings` | `number` | Repeated from the move just before, when it had it. |
 | `not_confirmed` | `number` | Repeated from the move just before, when it had it. |

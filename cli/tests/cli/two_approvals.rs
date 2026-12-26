@@ -91,10 +91,12 @@ fn merges(repo: &Repo) -> usize {
     gh_log(repo).matches("pr merge 9 --squash").count()
 }
 
-/// Asserts that the description says `said` of the approvals, and nothing else of them.
+/// Asserts that the description says `said` of the approvals, and nothing before or after it.
 fn shows(repo: &Repo, said: &str) {
     let body = body(repo);
-    assert!(body.contains(&format!("looked, {said}.")), "{said}: {body}");
+    // The body is kept as JSON, and the paragraph ends there: an older one may go on.
+    let whole = format!("looked, {said}.\\u000a");
+    assert!(body.contains(&whole), "{said}: {body}");
     assert_eq!(body.matches("it waits for").count(), 1, "{body}");
 }
 
@@ -222,6 +224,75 @@ fn a_repository_with_one_person_is_told_that_nobody_else_can_approve() {
     let said = waits(&repo, &path).unwrap();
     assert!(said.ends_with("0 counted so far"), "{said}");
     shows(&repo, &said);
+    assert!(!body(&repo).contains("Only 0 people"), "{}", body(&repo));
+}
+
+#[test]
+fn a_push_whose_checks_then_fail_leaves_a_description_that_names_the_new_commit() {
+    let (repo, path) = repository(NAMED, &["ann", "bob"]);
+    run_with(&repo, &path, &[]).success();
+    let first = head(&repo);
+    base_advanced(&repo, "other", "x");
+    // The unit goes back to `build`, so nothing counts the approvals after the push.
+    script(
+        &bin(&repo),
+        "checks-answer",
+        r#"echo '[{"name":"lint","bucket":"fail","state":"FAILURE","link":"https://github.com/o/r/actions/runs/7/job/1"}]'"#,
+    );
+    let out = run_with(&repo, &path, &[]).success();
+    let printed = lines(&out.get_output().stdout);
+    assert_eq!(printed.last().unwrap()["to"], "build", "{printed:?}");
+    let second = head(&repo);
+    assert_ne!(second, first);
+    shows(
+        &repo,
+        &format!("it waits for 2 more of 2 approvals of commit {second}: 0 counted so far"),
+    );
+}
+
+#[test]
+fn a_section_the_forge_does_not_let_go_of_holds_up_only_a_merge_that_lacks_an_approval() {
+    let (repo, path) = repository(NAMED, &["ann", "bob"]);
+    approve(&repo, &["5"]);
+    waits(&repo, &path).unwrap();
+    let at = head(&repo);
+    let gh = std::fs::read_to_string(bin(&repo).join("gh")).unwrap();
+    let refusing = gh.replacen(
+        "case \"$last\" in",
+        "case \"$*\" in \"pr edit\"*--body*) echo 'no edits' >&2; exit 1;; esac\ncase \"$last\" in",
+        1,
+    );
+    assert_ne!(gh, refusing);
+    script(&bin(&repo), "gh", &refusing);
+
+    reviewed(&repo, &[("ann", &at)]);
+    run_with(&repo, &path, &["--merge"]).failure();
+    assert_eq!(merges(&repo), 0);
+
+    reviewed(&repo, &[("ann", &at), ("bob", &at)]);
+    let out = run_with(&repo, &path, &["--merge"]).success();
+    let said = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(said.contains("take that section out by hand"), "{said}");
+    assert_eq!(merges(&repo), 1);
+}
+
+#[test]
+fn without_the_queue_an_approval_is_counted_before_the_merge_is_approved() {
+    let (repo, path) = repository(&format!("{NAMED}queue = false\n"), &["ann", "bob"]);
+    waits(&repo, &path).unwrap();
+    let at = head(&repo);
+    reviewed(&repo, &[("ann", &at)]);
+    let said = waits(&repo, &path).unwrap();
+    assert!(said.ends_with("1 counted so far (ann)"), "{said}");
+    shows(&repo, &said);
+
+    reviewed(&repo, &[("ann", &at), ("bob", &at)]);
+    assert_eq!(waits(&repo, &path), None);
+    assert!(!body(&repo).contains("ns-approvals"));
+    assert_eq!(merges(&repo), 0, "nobody approved the merge");
+    approve(&repo, &["5"]);
+    assert_eq!(waits(&repo, &path), None);
+    assert_eq!(merges(&repo), 1);
 }
 
 #[test]

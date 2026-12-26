@@ -368,7 +368,9 @@ pub fn run(mut args: Args) -> Result<()> {
                         // Not while it lacks one of two people's: `ship` could only rebase it, and an
                         // approval already given would not count for the new commit.
                         let two = |hold: &String| two_approvals::is_hold(hold);
-                        let needs_two = approved
+                        // Without the queue nothing below refreshes the change request, so it is
+                        // counted here also for a merge that nobody has approved yet.
+                        let needs_two = (approved || !ctx.ship.queue)
                             && path.exists()
                             && log.holds_last(&unit)?.iter().flatten().any(two);
                         let short = match log.judged(&unit)?.reviewed {

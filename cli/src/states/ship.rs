@@ -454,7 +454,8 @@ pub fn approvals_look(
     Ok(short)
 }
 
-/// Has the description of `cr` say what is missing in `short`, or nothing of it.
+/// Has the description of `cr` say what is missing in `short`, or nothing of it. A section that cannot
+/// be taken out is said on stderr and not raised: nothing is missing, so it holds up no merge.
 fn approvals_show(
     ctx: &Context,
     dir: &Path,
@@ -467,7 +468,17 @@ fn approvals_show(
     let shown = short.map(|s| s.section(ctx.unit));
     let lines = (APPROVALS_START, APPROVALS_END);
     let branch = format!("{}{}", workspace::BRANCH_PREFIX, ctx.unit);
-    section_set(ctx, dir, &branch, lines, shown.as_deref())
+    match section_set(ctx, dir, &branch, lines, shown.as_deref()) {
+        Err(e) if short.is_none() => {
+            eprintln!(
+                "ns: the description of change request {} still says that it waits for approvals, \
+                 which it does not; take that section out by hand: {e:#}",
+                cr.number
+            );
+            Ok(())
+        }
+        set => set,
+    }
 }
 
 /// What is missing of the two approvals that `commit`, which change request `number` is at, needs by
