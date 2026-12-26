@@ -13,7 +13,7 @@ fn gh(repo: &Repo) -> std::path::PathBuf {
         &bin,
         "gh",
         &format!(
-            "echo \"$@\" >> \"{log}\"\ncase \"$1 $2\" in\n  \"pr view\") if [ -f \"{view}\" ]; then cat \"{view}\"; else echo 'no pull requests found' >&2; exit 1; fi;;\n  \"api --paginate\") cat \"{units}\";;\n  \"pr list\") echo '[]';;\nesac",
+            "echo \"$@\" >> \"{log}\"\ncase \"$1 $2\" in\n  \"pr view\") if [ -f \"{view}\" ]; then cat \"{view}\"; else echo 'no pull requests found' >&2; exit 1; fi;;\n  \"api --paginate\") cat \"{units}\";;\n  \"pr list\") echo '[]';;\n  \"api repos/{{owner}}/{{repo}}\") echo '{{\"html_url\":\"https://github.com/o/r\"}}';;\nesac",
             log = tmp.join("gh.log").display(),
             view = tmp.join("view.json").display(),
             units = tmp.join("units.json").display(),
@@ -50,6 +50,7 @@ fn hook(repo: &Repo, event: &str, input: &str) -> Command {
         )
         .env_remove("NS_SESSION")
         .env_remove("GH_TOKEN")
+        .env_remove("GH_REPO")
         .env("NS_CONFIG", repo.path.parent().unwrap().join("config.toml"))
         .current_dir(&repo.path)
         .write_stdin(input.to_string());
@@ -241,38 +242,146 @@ fn a_change_request_of_a_fork_is_not_the_units_whose_branch_name_it_has() {
 }
 
 #[test]
-fn an_approved_merge_is_allowed_however_the_units_own_change_request_is_named() {
+fn an_approval_covers_a_merge_only_in_a_form_that_is_read_whole() {
     let repo = Repo::new();
     change_request(&repo, "ns/12", &["needs-human-merge"]);
     approve(&repo, &["12"]).success();
-    for name in ["34", "https://github.com/o/r/pull/34", ""] {
-        let merge = format!("gh pr merge {name}");
-        assert_eq!(verdict(&repo, &merge).as_deref(), Some("allow"), "{name}");
+    for command in [
+        "gh pr merge",
+        "gh pr merge 34",
+        "gh pr merge --squash 34 --delete-branch",
+        "gh pr merge 34 -s -d --match-head-commit 0123abc",
+        "gh pr merge https://github.com/o/r/pull/34 --squash",
+        "gh pr merge https://github.com/O/R/pull/34",
+    ] {
+        assert_eq!(
+            verdict(&repo, command).as_deref(),
+            Some("allow"),
+            "{command}"
+        );
+    }
+    let allowed = merges_logged(&repo).len();
+    for command in [
+        // Another repository.
+        "gh pr merge 34 -R other/repo",
+        "gh pr merge 34 --repo=other/repo",
+        "gh -R other/repo pr merge 34",
+        "gh pr merge https://github.com/other/repo/pull/34",
+        "gh pr merge https://example.com/o/r/pull/34",
+        "gh api -X PUT repos/other/repo/pulls/34/merge",
+        // Another change request than the one looked up.
+        "gh pr merge -sb 34 35",
+        "gh pr merge 34 35",
+        "gh pr merge 34 \"$(echo x)\"",
+        "gh pr merge 34 `echo x`",
+        "gh pr merge --match-head-commit * 34",
+        // What is not known.
+        "gh pr merge 34 --squash --new-flag",
+        "gh pr merge ns/12",
+        "gh pr merge https://github.com/o/r/pull/34/files",
+        "gh api -X PUT repos/o/r/pulls/34/merge",
+        "./gh pr merge 34",
+    ] {
+        assert_eq!(verdict(&repo, command).as_deref(), Some("ask"), "{command}");
+    }
+    assert_eq!(merges_logged(&repo).len(), allowed);
+}
+
+#[test]
+fn an_approval_covers_no_merge_when_the_environment_names_a_repository() {
+    let repo = Repo::new();
+    change_request(&repo, "ns/12", &["needs-human-merge"]);
+    approve(&repo, &["12"]).success();
+    let input = json!({
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": { "command": "gh pr merge 34" },
+        "cwd": repo.path,
+    });
+    let out = hook(&repo, "pre-tool", &input.to_string())
+        .env("GH_REPO", "other/repo")
+        .assert()
+        .success();
+    let out = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert!(out.contains(r#""permissionDecision":"ask""#), "{out}");
+    assert!(merges_logged(&repo).is_empty());
+}
+
+#[test]
+fn a_close_that_is_not_read_whole_is_asked() {
+    let repo = Repo::new();
+    change_request(&repo, "fix-typo", &[]);
+    for command in [
+        "gh pr close 34 --comment 'not now' -d",
+        "gh pr close fix-typo",
+        "gh pr close 34 && gh pr close 35",
+        "gh pr close https://github.com/other/repo/pull/34",
+    ] {
+        assert_eq!(verdict(&repo, command), None, "{command}");
+    }
+    let unread = [
+        "gh pr close -dc 35 34",
+        "gh pr close 35 34",
+        "gh pr close 34 -R other/repo",
+        "N=34; gh pr close $N",
+        "GH_REPO=o/r gh pr close 37",
+        "cd ../x && gh pr close 37",
+    ];
+    for command in unread {
+        let (decision, reason) = decide(&repo, command).unwrap();
+        assert_eq!(decision, "ask", "{command}");
+        assert!(reason.contains("ns/<unit>"), "{reason}");
+    }
+    // Also when the forge finds none for what was read.
+    std::fs::remove_file(repo.path.parent().unwrap().join("view.json")).unwrap();
+    for command in unread {
+        assert_eq!(verdict(&repo, command).as_deref(), Some("ask"), "{command}");
+    }
+    change_request(&repo, "ns/12", &[]);
+    for command in unread {
+        assert_eq!(
+            verdict(&repo, command).as_deref(),
+            Some("deny"),
+            "{command}"
+        );
     }
 }
 
 #[test]
-fn an_approved_merge_chained_with_another_command_is_left_to_the_harness() {
-    let repo = Repo::new();
-    change_request(&repo, "ns/12", &["needs-human-merge"]);
-    approve(&repo, &["12"]).success();
-    assert_eq!(verdict(&repo, "gh pr merge 34 && echo done"), None);
-    assert_eq!(merges_logged(&repo), Vec::<Value>::new());
-}
-
-#[test]
-fn an_approved_merge_with_hidden_code_or_no_command_is_left_to_the_harness() {
+fn an_approved_merge_in_a_script_with_anything_else_asks() {
     let repo = Repo::new();
     change_request(&repo, "ns/12", &["needs-human-merge"]);
     approve(&repo, &["12"]).success();
     for script in [
-        "gh pr merge 34 \"$(echo x)\"",
-        "gh pr merge 34 `echo x`",
+        // What comes first can name another repository, or another branch.
+        "GH_REPO=other/repo gh pr merge 34 --squash",
+        "export GH_REPO=other/repo; gh pr merge 34 --squash",
+        "cd ../x && gh pr merge 34 --squash",
+        "gh repo set-default o/x && gh pr merge 34",
+        "gh pr checkout 35 && gh pr merge",
+        // The first can switch the branch the second one goes by.
+        "gh pr merge -d; gh pr merge",
+        "gh pr merge 34 -d; gh pr merge",
+        "gh pr merge 34 && echo done",
+        "gh pr merge 34 --squash && git pull",
         "gh pr merge 34 > f",
         "X=1 gh pr merge 34",
-        "> f",
-        "FOO=1",
     ] {
+        assert_eq!(verdict(&repo, script).as_deref(), Some("ask"), "{script}");
+    }
+    assert_eq!(merges_logged(&repo), Vec::<Value>::new());
+    assert_eq!(
+        verdict(&repo, "gh pr merge 34 --squash && gh pr merge 34").as_deref(),
+        Some("allow")
+    );
+}
+
+#[test]
+fn a_script_with_no_command_is_left_to_the_harness() {
+    let repo = Repo::new();
+    change_request(&repo, "ns/12", &["needs-human-merge"]);
+    approve(&repo, &["12"]).success();
+    for script in ["> f", "FOO=1"] {
         assert_eq!(verdict(&repo, script), None, "{script}");
     }
     assert_eq!(merges_logged(&repo), Vec::<Value>::new());
@@ -367,14 +476,13 @@ fn revoking_all_clears_unit_and_all_approvals() {
 }
 
 #[test]
-fn a_merge_through_the_api_asks_unapproved_and_is_allowed_approved() {
+fn a_merge_through_the_api_asks_approved_or_not() {
     let repo = Repo::new();
     change_request(&repo, "ns/12", &["needs-human-merge"]);
     let api = "gh api -X PUT repos/o/r/pulls/34/merge -f merge_method=squash";
     assert_eq!(verdict(&repo, api).as_deref(), Some("ask"));
     approve(&repo, &["12"]).success();
-    assert_eq!(verdict(&repo, api).as_deref(), Some("allow"));
-    assert_eq!(merges_logged(&repo)[0]["change_request"], "34");
+    assert_eq!(verdict(&repo, api).as_deref(), Some("ask"));
 }
 
 #[test]

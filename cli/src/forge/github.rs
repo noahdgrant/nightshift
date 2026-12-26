@@ -972,6 +972,19 @@ impl Forge for GitHub {
         action_read(words)
     }
 
+    fn change_request_action_sure(&self, dir: &Path, words: &[String]) -> bool {
+        match sure_read(words) {
+            None => false,
+            Some(Named::Close) => true,
+            // `gh` takes the repository of this variable before the one of `dir`.
+            Some(_) if std::env::var_os("GH_REPO").is_some_and(|v| !v.is_empty()) => false,
+            Some(Named::MergeHere) => true,
+            Some(Named::MergeIn(repository)) => self
+                .repository_name_get(dir)
+                .is_ok_and(|here| here.eq_ignore_ascii_case(repository)),
+        }
+    }
+
     fn change_request_find(&self, dir: &Path, name: &ChangeRequestName) -> Result<HeadAndLabels> {
         let mut args = vec!["pr", "view"];
         if let ChangeRequestName::Given(name) = name {
@@ -1552,6 +1565,61 @@ fn action_read(words: &[String]) -> Option<ChangeRequestAction> {
         "pr" => pr_action_read(rest),
         "api" => api_merge_read(rest),
         _ => None,
+    }
+}
+
+/// A command [`sure_read`] knows the form of, and where its change request is.
+enum Named<'a> {
+    Close,
+    /// Merges the change request of a number, or the one of the current branch.
+    MergeHere,
+    /// Merges the one at an address in this repository, with its host.
+    MergeIn(&'a str),
+}
+
+/// Reads `gh pr merge` and `gh pr close` in the forms an approval covers and a refusal can rely on:
+/// only the options here, each a word of its own, and at most one change request. `None` is any other
+/// form, for `gh` has more ways to write a command than are worth following.
+fn sure_read(words: &[String]) -> Option<Named<'_>> {
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let (merges, rest) = match words.as_slice() {
+        ["gh", "pr", "merge", rest @ ..] => (true, rest),
+        ["gh", "pr", "close", rest @ ..] => (false, rest),
+        _ => return None,
+    };
+    let digits = |word: &str| !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit());
+    let mut name = None;
+    let mut rest = rest.iter();
+    while let Some(word) = rest.next() {
+        match *word {
+            "-d" | "--delete-branch" => {}
+            "-s" | "--squash" | "-m" | "--merge" | "-r" | "--rebase" if merges => {}
+            "--match-head-commit" if merges => {
+                rest.next()
+                    .filter(|commit| commit.bytes().all(|b| b.is_ascii_hexdigit()))?;
+            }
+            "-c" | "--comment" if !merges => {
+                rest.next()?;
+            }
+            // The shell may make something else of these.
+            word if word.starts_with('-') || word.contains(['$', '`', '*', '?', '[', '{']) => {
+                return None
+            }
+            word => {
+                if name.replace(word).is_some() {
+                    return None;
+                }
+            }
+        }
+    }
+    match name {
+        _ if !merges => Some(Named::Close),
+        None => Some(Named::MergeHere),
+        Some(number) if digits(number) => Some(Named::MergeHere),
+        Some(address) => {
+            let (repository, number) = address.strip_prefix("https://")?.rsplit_once("/pull/")?;
+            digits(number).then_some(Named::MergeIn(repository))
+        }
     }
 }
 
