@@ -191,6 +191,16 @@ fn rule_parse(line: usize, content: &str) -> Result<Option<Rule>, String> {
     }))
 }
 
+/// The pattern `text`, written as a line of the file would and with no owner after it, for a setting
+/// that names paths in the same way. The error says why it cannot be read.
+pub fn pattern_read(text: &str) -> Result<Pattern, String> {
+    match rule_parse(1, text)? {
+        None => Err("it names no path".into()),
+        Some(rule) if rule.has_owner => Err("a path here holds no owner".into()),
+        Some(rule) => Ok(rule.pattern),
+    }
+}
+
 /// Whether `c` is one of the characters Unicode says to show nothing for, such as a zero width space.
 fn is_invisible(c: char) -> bool {
     matches!(c,
@@ -226,7 +236,7 @@ fn is_owner(word: &str) -> bool {
 
 /// A pattern of the file, which is a gitignore pattern with less allowed in it.
 #[derive(Debug, PartialEq, Eq)]
-struct Pattern {
+pub struct Pattern {
     parts: Vec<Part>,
     end: End,
 }
@@ -287,7 +297,7 @@ impl Pattern {
         Ok(Pattern { parts, end })
     }
 
-    fn matches(&self, file: &str) -> bool {
+    pub fn matches(&self, file: &str) -> bool {
         let names: Vec<&str> = file.split('/').collect();
         parts_match(&self.parts, &self.end, &names)
     }

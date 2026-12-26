@@ -18,11 +18,13 @@ use crate::forge::{
     ChangeRequest, ChangeRequestName, ChangeState, Checks, Merge, Rerun, DISCLOSURE,
 };
 use crate::labels;
-use crate::marker::{SCREENSHOTS_END, SCREENSHOTS_START};
+use crate::marker::{APPROVALS_END, APPROVALS_START, SCREENSHOTS_END, SCREENSHOTS_START};
 use crate::runlog::{self, Decision, RiskLabel, RunLog};
 use crate::state::{Outcome, State};
+use crate::two_approvals::{self, Short};
 use crate::ui;
 use crate::vcs::{Conflict, OnConflict, Rebase, Vcs};
+use crate::workspace;
 
 /// The default waits for nothing and merges nothing: for a command that never ships.
 #[derive(Default)]
@@ -153,7 +155,8 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
                 }
             }
         }
-        let ChangeRequest { number, url, .. } = publish(ctx, &dir, &branch, &id, &commit)?;
+        let cr = publish(ctx, &dir, &branch, &id, &commit)?;
+        let (number, url) = (cr.number, cr.url.clone());
         if ctx.ship.merge && human.is_none() {
             risk_undescribe(ctx, &root, &dir, &branch)?;
         }
@@ -172,7 +175,9 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             }
         }
         if !ctx.ship.merge {
-            holds_note(ctx, &root, &dir, &commit, None)?;
+            let tip = ctx.vcs.base_fetch(&root)?;
+            approvals_look(ctx, &root, &dir, &cr, &commit, tip.as_deref())?;
+            holds_note(ctx, &root, &dir, &commit, None, tip)?;
             return Ok(unmerged(url));
         }
         // The base branch may have moved and given a path the change touches an owner: decide again
@@ -180,7 +185,26 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         if human.is_none() {
             human = hold_find(ctx, &root, &dir, &id, &commit)?.held();
         }
-        let approval = approval_for(ctx, &root, &human);
+        // Nothing else has a change need two people, so without a hold nobody is counted.
+        let mut tip = None;
+        let mut short = None;
+        if human.is_some() {
+            tip = ctx.vcs.base_fetch(&root)?;
+            short = approvals_look(ctx, &root, &dir, &cr, &commit, tip.as_deref())?;
+        } else {
+            approvals_show(ctx, &dir, &cr, None)?;
+        }
+        // One person's approval does not stand in for the two the change needs.
+        let mut approval = approval_for(ctx, &root, &human).filter(|_| short.is_none());
+        // An approval given while the checks ran: the merge goes in line, and the base branch is
+        // looked at below under the lock.
+        if ctx.ship.queue && lock.is_none() && approval.is_some() {
+            lock = Some(merge_queue::lock_take(ctx, &root)?);
+            // Another unit's whole `ship` may have passed, and an approval been withdrawn in it.
+            tip = ctx.vcs.base_fetch(&root)?;
+            short = approvals_look(ctx, &root, &dir, &cr, &commit, tip.as_deref())?;
+            approval = approval_for(ctx, &root, &human).filter(|_| short.is_none());
+        }
         if let (Some(why), None) = (&human, &approval) {
             let mut label_is_new = false;
             if let Some(reason) = &risk {
@@ -193,20 +217,18 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             if label_is_new {
                 log.risk_label_append(&id, number, RiskLabel::Added)?;
             }
-            let event = json!({
+            let mut event = json!({
                 "unit": id,
                 "state": "ship",
                 "not_merged": why,
             });
+            if let Some(short) = &short {
+                event["approvals"] = short.waits_say().into();
+            }
             println!("{}", runlog::event_printed(&event));
             log.append(&event)?;
-            holds_note(ctx, &root, &dir, &commit, Some(why))?;
+            holds_note(ctx, &root, &dir, &commit, Some(why), tip)?;
             return Ok(unmerged(url));
-        }
-        // An approval given while the checks ran: the merge goes in line, and the base branch is
-        // looked at below under the lock.
-        if ctx.ship.queue && lock.is_none() {
-            lock = Some(merge_queue::lock_take(ctx, &root)?);
         }
         // With the queue, a base branch that has moved is not merged onto: the unit goes round.
         if !(ctx.ship.queue && base_moved(ctx, &root, &dir, &commit)?) {
@@ -284,12 +306,24 @@ fn risk_describe(
     commit: &str,
     reason: &str,
 ) -> Result<()> {
+    let shown = risk::section(ctx.unit, commit, reason);
+    let lines = (risk::SECTION_START, risk::SECTION_END);
+    section_set(ctx, dir, branch, lines, Some(&shown))
+}
+
+/// Puts `shown` in the description of the unit's change request between `lines`, the first and the last
+/// of its section, or takes the section out when there is none.
+fn section_set(
+    ctx: &Context,
+    dir: &Path,
+    branch: &str,
+    (start, end): (&str, &str),
+    shown: Option<&str>,
+) -> Result<()> {
     let Some(cr) = ctx.forge.change_request_get(dir, branch)? else {
         return Ok(());
     };
-    let shown = risk::section(ctx.unit, commit, reason);
-    let (start, end) = (risk::SECTION_START, risk::SECTION_END);
-    let body = section_splice(&cr.body, start, end, Some(&shown));
+    let body = section_splice(&cr.body, start, end, shown);
     if body != cr.body {
         ctx.forge.change_request_body_set(dir, cr.number, &body)?;
     }
@@ -387,15 +421,89 @@ fn hold_find(ctx: &Context, root: &Path, dir: &Path, id: &str, commit: &str) -> 
         return Ok(Judged::Held(why));
     }
     let files = vcs.files_changed(dir, &base, commit)?;
-    let holds = codeowners::read(vcs, dir, &tip)?.holds(&files);
+    let holds = path_holds(vcs, dir, &tip, &files)?;
     Ok(match holds.into_iter().next() {
         Some(why) => Judged::Held(why),
         None => Judged::Free { base, tip },
     })
 }
 
+/// Why a person must merge a change to `files`, as `commit` of the base branch says of their paths:
+/// first those that need two people's approval, then those that have an owner.
+fn path_holds(vcs: &dyn Vcs, dir: &Path, commit: &str, files: &[String]) -> Result<Vec<String>> {
+    let mut holds = two_approvals::read(vcs, dir, commit)?.holds(files);
+    holds.extend(codeowners::read(vcs, dir, commit)?.holds(files));
+    Ok(holds)
+}
+
+/// Counts the approvals of two people that `commit`, which the change request `cr` is at, needs, and
+/// has the description say what is missing. `tip` is the base branch's newest commit, as the remote
+/// just said, or none when there is no such branch. `None` when it needs none or has them. Whoever
+/// counts them, or pushes another commit, does it here, so that the description stays true.
+pub fn approvals_look(
+    ctx: &Context,
+    root: &Path,
+    dir: &Path,
+    cr: &ChangeRequest,
+    commit: &str,
+    tip: Option<&str>,
+) -> Result<Option<Short>> {
+    let short = approvals_short(ctx, root, dir, cr.number, commit, tip)?;
+    approvals_show(ctx, dir, cr, short.as_ref())?;
+    Ok(short)
+}
+
+/// Has the description of `cr` say what is missing in `short`, or nothing of it.
+fn approvals_show(
+    ctx: &Context,
+    dir: &Path,
+    cr: &ChangeRequest,
+    short: Option<&Short>,
+) -> Result<()> {
+    if short.is_none() && !cr.body.contains(APPROVALS_START) {
+        return Ok(());
+    }
+    let shown = short.map(|s| s.section(ctx.unit));
+    let lines = (APPROVALS_START, APPROVALS_END);
+    let branch = format!("{}{}", workspace::BRANCH_PREFIX, ctx.unit);
+    section_set(ctx, dir, &branch, lines, shown.as_deref())
+}
+
+/// What is missing of the two approvals that `commit`, which change request `number` is at, needs by
+/// `tip`. `None` when it needs none or has them.
+fn approvals_short(
+    ctx: &Context,
+    root: &Path,
+    dir: &Path,
+    number: u64,
+    commit: &str,
+    tip: Option<&str>,
+) -> Result<Option<Short>> {
+    let vcs = ctx.vcs.as_ref();
+    let hold = match tip {
+        Some(tip) => {
+            let paths = two_approvals::read(vcs, dir, tip)?;
+            if paths == two_approvals::Paths::Unset {
+                return Ok(None);
+            }
+            let fork = vcs.fork_find(dir, commit, tip)?;
+            let files = vcs.files_changed(dir, &fork, commit)?;
+            paths.holds(&files).into_iter().next()
+        }
+        // The recorded base is no answer, for a session can move it, so the main checkout is asked.
+        None => two_approvals::read(vcs, root, "HEAD")?.hold_unchecked(),
+    };
+    let Some(hold) = hold else {
+        return Ok(None);
+    };
+    let given = ctx
+        .forge
+        .change_request_approvals_get(dir, number, commit)?;
+    Ok(Short::find(hold, commit, given))
+}
+
 /// Writes to the run log every reason a person must merge `commit`, the unit's change, which
-/// `hold_find` gives the first of, as the base branch is on the remote now: [`holds_list`] then
+/// `hold_find` gives the first of, by `tip`, the base branch as the remote just said: [`holds_list`] then
 /// shows them whatever a session does to the recorded base. `given` is the reason `ship` gave, if
 /// any.
 pub fn holds_note(
@@ -404,15 +512,16 @@ pub fn holds_note(
     dir: &Path,
     commit: &str,
     given: Option<&str>,
+    tip: Option<String>,
 ) -> Result<()> {
     let vcs = ctx.vcs.as_ref();
     let id = &ctx.unit.to_string();
-    let (mut holds, given) = match vcs.base_fetch(root)? {
+    let (mut holds, given) = match tip {
         Some(tip) => {
             let fork = vcs.fork_find(dir, commit, &tip)?;
             let files = vcs.files_changed(dir, &fork, commit)?;
             let mut holds = base::refusals_list(vcs, root, dir, id, &fork)?;
-            holds.extend(codeowners::read(vcs, dir, &tip)?.holds(&files));
+            holds.extend(path_holds(vcs, dir, &tip, &files)?);
             holds.extend(risk::hold_recorded(vcs, root, dir, id, &fork, commit)?);
             (holds, given)
         }
@@ -454,7 +563,7 @@ fn holds_recorded(
     let base = vcs.workspace_base_find(dir)?;
     let files = vcs.files_changed(dir, &base, commit)?;
     let mut holds = base::refusals_logged(vcs, root, dir, id, &base)?;
-    holds.extend(codeowners::read(vcs, dir, &base)?.holds(&files));
+    holds.extend(path_holds(vcs, dir, &base, &files)?);
     holds.extend(risk::hold_recorded(vcs, root, dir, id, &base, commit)?);
     Ok(holds)
 }
@@ -858,6 +967,12 @@ fn publish(
                 if body != existing.body {
                     ctx.forge
                         .change_request_body_set(dir, existing.number, &body)?;
+                }
+                // It names the commit that was pushed before, and its count.
+                if existing.body.contains(APPROVALS_START) {
+                    let root = ctx.vcs.root_find(&ctx.from)?;
+                    let tip = ctx.vcs.base_fetch(&root)?;
+                    approvals_look(ctx, &root, dir, &existing, commit, tip.as_deref())?;
                 }
             }
             existing

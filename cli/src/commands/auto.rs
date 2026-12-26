@@ -1763,6 +1763,17 @@ mod tests {
         fn change_request_checks_output(&self, _: &Path, _: u64) -> Result<String> {
             unreachable!()
         }
+        fn approvers_list(&self, _: &Path) -> Result<Vec<String>> {
+            unreachable!()
+        }
+        fn change_request_approvals_get(
+            &self,
+            _: &Path,
+            _: u64,
+            _: &str,
+        ) -> Result<forge::ApprovalsGiven> {
+            unreachable!()
+        }
         fn change_request_merge(&self, _: &Path, _: u64, _: &str) -> Result<crate::forge::Merge> {
             unreachable!()
         }

@@ -10,9 +10,9 @@ use serde_json::{json, Value};
 use yaml_rust2::{Yaml, YamlLoader};
 
 use super::{
-    CameFrom, ChangeRequest, ChangeRequestAction, ChangeRequestName, ChangeRequestVerb,
-    ChangeState, Checks, ChecksRequired, Closed, Comment, Filed, Forge, HeadAndLabels, Label,
-    Merge, NotSetUp, Rerun, Unit,
+    ApprovalsGiven, CameFrom, ChangeRequest, ChangeRequestAction, ChangeRequestName,
+    ChangeRequestVerb, ChangeState, Checks, ChecksRequired, Closed, Comment, Filed, Forge,
+    HeadAndLabels, Label, Merge, NotSetUp, Rerun, Unit,
 };
 use crate::containment::Guarded;
 use crate::{config, retry};
@@ -290,6 +290,48 @@ impl GitHub {
             .filter(|v| v.get("pull_request").is_none())
             .cloned()
             .collect())
+    }
+
+    /// Every entry of the list at `endpoint`, across its pages.
+    fn pages_get(&self, repo: &Path, endpoint: &str) -> Result<Vec<Value>> {
+        let endpoint = format!("{endpoint}?per_page=100");
+        let json = self.gh(repo, &["api", "--paginate", "--slurp", &endpoint])?;
+        let pages: Vec<Vec<Value>> = serde_json::from_str(&json)
+            .context("gh printed something that is not a list of pages")?;
+        Ok(pages.into_iter().flatten().collect())
+    }
+
+    /// The accounts that made change request `number`, in lower case: the one that opened it, and the
+    /// author, each co-author and the committer of every commit of it. One whose address belongs to no
+    /// account is left out.
+    fn change_request_authors_list(&self, repo: &Path, number: u64) -> Result<Vec<String>> {
+        // The other API names no co-author.
+        const QUERY: &str = "query=query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){author{login} commits(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{commit{authors(first:100){nodes{user{login}}} committer{user{login}}}}}}}}";
+        let number = format!("number={number}");
+        let mut args = vec!["api", "graphql", "--paginate", "--slurp"];
+        args.extend(["-F", "owner={owner}", "-F", "name={repo}", "-F", &number]);
+        args.extend(["-f", QUERY]);
+        let pages: Vec<Value> = serde_json::from_str(&self.gh(repo, &args)?)
+            .context("gh printed something that is not a list of pages")?;
+        let mut logins = Vec::new();
+        for page in &pages {
+            let found = &page["data"]["repository"]["pullRequest"];
+            let opener = found["author"]["login"].as_str();
+            logins.push(opener.context("the forge did not say who opened the change request")?);
+            let commits = found["commits"]["nodes"].as_array();
+            for commit in commits.context("the forge did not list the change request's commits")? {
+                let commit = &commit["commit"];
+                let authors = commit["authors"]["nodes"].as_array();
+                let authors = authors.context("the forge did not say who wrote a commit")?;
+                logins.extend(authors.iter().filter_map(|a| a["user"]["login"].as_str()));
+                logins.extend(commit["committer"]["user"]["login"].as_str());
+            }
+        }
+        anyhow::ensure!(
+            !logins.is_empty(),
+            "the forge did not say who made the change request"
+        );
+        Ok(logins.iter().map(|l| l.to_lowercase()).collect())
     }
 
     /// Runs `gh args` in `repo` once and returns its stdout.
@@ -1143,6 +1185,36 @@ impl Forge for GitHub {
         Ok(output)
     }
 
+    fn approvers_list(&self, repo: &Path) -> Result<Vec<String>> {
+        let own = self.login_get(repo)?;
+        // Those a team or the organization gives access are listed too.
+        let found = self.pages_get(repo, "repos/{owner}/{repo}/collaborators")?;
+        Ok(found
+            .iter()
+            .filter(|who| who["type"] == "User" && who["permissions"]["push"] == true)
+            .map(|who| text(&who["login"]))
+            .filter(|login| !login.is_empty() && !login.eq_ignore_ascii_case(&own))
+            .collect())
+    }
+
+    fn change_request_approvals_get(
+        &self,
+        repo: &Path,
+        number: u64,
+        head: &str,
+    ) -> Result<ApprovalsGiven> {
+        let authors = self.change_request_authors_list(repo, number)?;
+        let mut able = self.approvers_list(repo)?;
+        able.retain(|login| !authors.contains(&login.to_lowercase()));
+        let reviews = format!("repos/{{owner}}/{{repo}}/pulls/{number}/reviews");
+        let reviews = self.pages_get(repo, &reviews)?;
+        let by = able.iter().filter(|l| approves(&reviews, l, head));
+        Ok(ApprovalsGiven {
+            by: by.cloned().collect(),
+            able: able.len(),
+        })
+    }
+
     fn change_request_merge(&self, repo: &Path, number: u64, head: &str) -> Result<Merge> {
         // Not repeated: a second merge of a merged change request is an error.
         let merged = self.gh_once(
@@ -1564,6 +1636,20 @@ fn filed_from(v: &Value) -> Result<Filed> {
             Some(_) | None => Closed::Done,
         }),
     })
+}
+
+/// Whether the last word of `login` among `reviews`, oldest first, is an approval of the commit
+/// `head`. A review that only comments changes nothing, and one that was dismissed is none.
+fn approves(reviews: &[Value], login: &str, head: &str) -> bool {
+    reviews
+        .iter()
+        .rev()
+        .filter(|r| {
+            let by = r["user"]["login"].as_str().unwrap_or_default();
+            by.eq_ignore_ascii_case(login)
+        })
+        .find(|r| !matches!(r["state"].as_str(), Some("COMMENTED" | "PENDING")))
+        .is_some_and(|r| r["state"] == "APPROVED" && r["commit_id"] == head)
 }
 
 /// Whether an author's association with the repository puts them on its team.
@@ -2705,6 +2791,116 @@ esac
                 .trim(),
             "pr merge 9 --squash --match-head-commit abc123"
         );
+    }
+
+    /// The approvals of change request 9 as it is at `head`. The account `opener` opened it, `authors`
+    /// wrote its second commit and `ns` acts as `me`. Each of `reviews` is a login, a state and a commit.
+    fn approvals_of(authors: Value, reviews: &[(&str, &str, &str)]) -> ApprovalsGiven {
+        let tmp = tempfile::tempdir().unwrap();
+        let person = |login: &str, kind: &str, push: bool| json!({"login": login, "type": kind, "permissions": {"push": push}});
+        let writers = [
+            person("me", "User", true),
+            person("opener", "User", true),
+            person("ann", "User", true),
+            person("Bob", "User", true),
+            person("reader", "User", false),
+            person("robot[bot]", "Bot", true),
+        ];
+        let reviews: Vec<Value> = reviews
+            .iter()
+            .map(|(by, state, at)| json!({"user": {"login": by}, "state": state, "commit_id": at}))
+            .collect();
+        // Each list comes in two pages, the first with one entry.
+        let paged = |list: &[Value]| {
+            let (first, rest) = list.split_at(list.len().min(1));
+            json!([first, rest]).to_string()
+        };
+        let made = |commits: Value| json!({"data": {"repository": {"pullRequest": {"author": {"login": "Opener"}, "commits": {"nodes": commits}}}}});
+        let answers = [
+            ("user", json!({"login": "Me"}).to_string()),
+            (
+                "made",
+                json!([
+                    made(json!([])),
+                    made(json!([{"commit": {"authors": {"nodes": authors}, "committer": null}}]))
+                ])
+                .to_string(),
+            ),
+            ("reviews", paged(&reviews)),
+            ("collaborators", paged(&writers)),
+        ];
+        for (name, answer) in answers {
+            std::fs::write(tmp.path().join(name), answer).unwrap();
+        }
+        let path = tmp.path().join("gh");
+        let script = r#"#!/bin/sh
+for a in "$@"; do last=$a; done
+case "$last" in
+  user) cat DIR/user;;
+  *pullRequest*) cat DIR/made;;
+  */pulls/9/reviews[?]*) cat DIR/reviews;;
+  */collaborators[?]*) cat DIR/collaborators;;
+  *) exit 1;;
+esac
+"#;
+        crate::testutil::program_write(&path, script.replace("DIR", &tmp.path().to_string_lossy()));
+        GitHub::with_program(&path)
+            .change_request_approvals_get(tmp.path(), 9, "head")
+            .unwrap()
+    }
+
+    fn approvals(by: &[&str], able: usize) -> ApprovalsGiven {
+        let by = by.iter().map(|b| b.to_string()).collect();
+        ApprovalsGiven { by, able }
+    }
+
+    #[test]
+    fn only_people_who_may_write_and_did_not_make_the_change_approve_it() {
+        let everyone = ["me", "opener", "ann", "bob", "reader", "robot[bot]", "zed"];
+        let all: Vec<_> = everyone.map(|by| (by, "APPROVED", "head")).into();
+        assert_eq!(approvals_of(json!([]), &all), approvals(&["ann", "Bob"], 2));
+        // Who wrote a commit of it, alone or with others, is an author too, whoever opened it.
+        assert_eq!(
+            approvals_of(json!([{"user": null}, {"user": {"login": "Ann"}}]), &all),
+            approvals(&["Bob"], 1)
+        );
+    }
+
+    #[test]
+    fn an_approval_counts_once_for_the_commit_it_was_given_on_while_it_stands() {
+        for (reviews, by) in [
+            (
+                &[("ann", "APPROVED", "head"), ("ann", "APPROVED", "head")][..],
+                &["ann"][..],
+            ),
+            (
+                &[("ann", "APPROVED", "before"), ("bob", "APPROVED", "head")],
+                &["Bob"],
+            ),
+            (
+                &[("ann", "APPROVED", "before"), ("ann", "APPROVED", "head")],
+                &["ann"],
+            ),
+            (
+                &[("ann", "APPROVED", "head"), ("ann", "COMMENTED", "head")],
+                &["ann"],
+            ),
+            (
+                &[
+                    ("ann", "APPROVED", "head"),
+                    ("ann", "CHANGES_REQUESTED", "head"),
+                ],
+                &[],
+            ),
+            (&[("ann", "DISMISSED", "head")], &[]),
+            (&[], &[]),
+        ] {
+            assert_eq!(
+                approvals_of(json!([]), reviews),
+                approvals(by, 2),
+                "{reviews:?}"
+            );
+        }
     }
 
     #[test]

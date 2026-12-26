@@ -57,6 +57,7 @@ A person's word that something of a unit may go on. Say which one it is:
 
 - The **approval of a spec** or **of a plan** lets `ns` plan the unit from that spec or build it from that plan. It is a comment on the unit, for exactly the text it was given for. A person approves every spec, and the plan of a risky change.
 - The **approval of a merge** is recorded ahead of time and lets `ns` merge a unit's change request that waits for a person. `ns unit approve` records it for named units or, until a time, for every unit; the supervisor hook then lets the merge run. It is not a review on the forge.
+- The **approvals of two people** are reviews on the forge, which `[merge] two_approvals` asks for on the changes to some paths. They come on top of the approval of a merge, and count only for the commit they were given on.
 
 _Avoid_: Grant, allow
 

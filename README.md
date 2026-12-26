@@ -262,6 +262,8 @@ verifiers = 3
 max_rounds = 5
 
 [merge]
+# Paths whose changes `ns` merges only once two people have approved them on the forge: a list of patterns as `CODEOWNERS` writes them, read on the base branch.
+# two_approvals = ["/billing/"]  # unset: no change needs two people
 # Whether ship serializes merges, one unit at a time under a lock; a conflicting change request is rebased either way: true or false.
 queue = true
 # Whether a unit that a rebase conflict in ship sent back to build merges next, while the others wait for it in ship: true or false; false lets units merge in the order they are ready. Needs `queue = true`.
@@ -554,6 +556,22 @@ The file `ns init --factory` writes holds what decides that a change passes: `.g
 | `src/*.rs` | `/src/**/*.rs @you` |
 | `*.{js,ts}` | `*.js @you` and `*.ts @you`, a line each |
 | `[]`, which held nothing | `*`, with no owner |
+
+### Changes that need two people
+
+A team can ask for two people on its riskiest paths, in `.nightshift/nightshift.toml`. It is off unless you set it, and then nothing below applies:
+
+```toml
+[merge]
+two_approvals = ["/billing/", "*.sql"]
+```
+
+The patterns are those of `CODEOWNERS`, without an owner, and `ns` reads them on the base branch as the remote has it, so a change cannot free itself. A change to one of these paths waits for a person as one to an owned path does, and `ns unit approve` still lets `ns` merge it, but only once two people have approved the change request with a review on GitHub. The change request says why it needs them and how many it waits for.
+
+- **What counts.** An approval of exactly the commit `ns` merges, from a person who may write to the repository, that no later review of theirs took back. One from a bot, from the account `ns` works as, or from an account that opened the change request or wrote a commit of it, also as a co-author, does not. An author whose email address belongs to no GitHub account cannot be told, so their approval counts. GitHub knows a bot by its kind of account, so a machine user with write access counts as a person.
+- **A push asks for both again**, and so does the rebase `ns` makes before it merges when the base branch has moved. While one is missing, a night does not rebase the change, nor does `ns unit run --merge` once `ns unit approve` allows the merge, so the first approval is not lost to them. Any other `ns unit run` does. Where the base branch moves faster than two people review, set `queue = false` (below): `ns` then rebases only on a conflict.
+- **Enough people.** `ns doctor` fails when fewer than two people could approve, and warns about a pattern that matches no file. In a repository with one maintainer nobody can, and the change request says so. A person can always merge by hand on GitHub, for `ns` only holds its own merges; add a rule of GitHub's to hold a person's too.
+- **When in doubt, two.** A setting `ns` cannot read asks for two people on every change. While it names a path, a change to `.nightshift/nightshift.toml` needs two as well, or one person could take it out.
 
 ### The risk classifier
 

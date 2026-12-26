@@ -26,6 +26,9 @@ markers! {
     /// The lines around the section of a description that says why the classifier held the change.
     RISK_START = "<!-- ns-risk -->";
     RISK_END = "<!-- /ns-risk -->";
+    /// The lines around the section of a description that says how many approvals the change waits for.
+    APPROVALS_START = "<!-- ns-approvals -->";
+    APPROVALS_END = "<!-- /ns-approvals -->";
     /// The lines around the section of a description that shows the screenshots.
     SCREENSHOTS_START = "<!-- ns-screenshots -->";
     SCREENSHOTS_END = "<!-- /ns-screenshots -->";

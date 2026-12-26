@@ -27,7 +27,7 @@ What the repository's labels mean. Read by `ns-triage` and `ns-sdlc-intent`.
   - `status:stuck`: a state failed every attempt, the verification could not prove the change, or the review still failed after its last round; a person looks first and resumes it with `ns unit run <unit>`.
   - `status:split`: split into child units; close it when they are done. `ns unit new --parent <unit>` sets it on that unit.
   - `status:wontfix`: closed as not planned.
-- **`needs-human-merge`**: on a change request `ns` left for a person to merge, because it touches a path that has an owner in `CODEOWNERS` or the risk classifier held it.
+- **`needs-human-merge`**: on a change request `ns` left for a person to merge, because it touches a path that has an owner in `CODEOWNERS` or that `[merge] two_approvals` names, or the risk classifier held it.
 - **`accepted-with-findings`**: on a change request a person let ship with `ns unit run <unit> --decide accept`, though its last review left findings open.
 - **`breaking change`**: the change alters behavior users or skills depend on.
 - **`autorelease:`**: release-please's own labels; leave them alone.
