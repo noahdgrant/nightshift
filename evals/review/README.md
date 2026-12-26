@@ -15,6 +15,8 @@ Each line of `defect` before the blank one is a location: `<file>`, `<file>:<lin
 
 A session reads the case beside a copy of this repository, not of the one the case is about. So a case is a small made-up change that its diff shows whole, and what the reader needs of the code around it is in the unit or the build summary. A real unit is cut down to that: keep the mistake, change the names, and leave out whatever else is wrong with it: a review that raises something else at the same lines is counted as a catch, and anywhere else as a false finding. Read the case as a strict reviewer would, with the review skill and `REVIEW.md`. Call the new code from somewhere, or say in the unit that nothing calls it yet, test what the unit asks for, and end the build summary with a true `## Defend this`, since the skill asks for one. Apply the change to a small real project and run its tests before you keep it.
 
+A case named `escaped-<commit>` is one `ns` proposed: a change of this repository whose review passed it and whose defect a later unit fixed. It is the real change, not cut down, so before you merge one do to it what this page asks of a real unit.
+
 A change to a case, its `defect` included, makes its earlier results not comparable with the new ones.
 
 These come from past units:

@@ -6,6 +6,7 @@ pub mod build;
 pub(crate) mod build_summary;
 mod check;
 pub mod clean_up;
+mod escaped_case;
 pub mod findings;
 pub mod merge_queue;
 mod passed;

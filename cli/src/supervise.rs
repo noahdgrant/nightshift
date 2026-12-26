@@ -524,6 +524,21 @@ mod tests {
         fn files_publish(&self, _: &Path, _: &str, _: &[&Path], _: &str) -> Result<String> {
             unreachable!()
         }
+        fn files_commit(
+            &self,
+            _: &Path,
+            _: &str,
+            _: &[crate::vcs::Added],
+            _: &str,
+        ) -> Result<String> {
+            unreachable!()
+        }
+        fn branch_published_find(&self, _: &Path, _: &str) -> Result<Option<String>> {
+            unreachable!()
+        }
+        fn branch_publish(&self, _: &Path, _: &str, _: &str, _: Option<&str>) -> Result<()> {
+            unreachable!()
+        }
         fn workspace_uncommitted_list(&self, _: &Path) -> Result<Vec<PathBuf>> {
             unreachable!()
         }
@@ -799,6 +814,9 @@ mod tests {
             unreachable!()
         }
         fn unit_parent_set(&self, _: &Path, _: u64, _: u64) -> Result<()> {
+            unreachable!()
+        }
+        fn change_request_own_list(&self, _: &Path, _: &str) -> Result<Vec<ChangeRequest>> {
             unreachable!()
         }
         fn change_request_get(&self, _: &Path, _: &str) -> Result<Option<ChangeRequest>> {

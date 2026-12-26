@@ -1,5 +1,4 @@
 mod conversation;
-mod defect;
 mod replay;
 
 use std::path::{Path, PathBuf};
@@ -12,6 +11,7 @@ use serde_json::{json, Value};
 use crate::harness::{halt_of, Harness, Reply, Sessions, Shell, Task};
 use crate::manifest::Place;
 use crate::policies;
+use crate::review_case::{self, Defect};
 use crate::runlog::{self, RunLog};
 use crate::skill;
 use crate::states::findings;
@@ -24,7 +24,6 @@ use crate::vcs::Vcs;
 use crate::{harness, manifest, supervise, sync, vcs};
 
 use conversation::Checked;
-use defect::Defect;
 pub use replay::{AddReplayArgs, ReplayArgs};
 
 /// The skill `ns eval run` measures.
@@ -105,8 +104,8 @@ pub struct AddArgs {
     expect: Verdict,
     /// Where the defect is, `<file>`, `<file>:<line>` or `<file>:<first>-<last>` by the lines after
     /// the change. Give it once for each place a finding of the defect may name.
-    #[arg(long, value_name = "LOCATION", value_parser = defect::location_parse)]
-    defect: Vec<defect::Location>,
+    #[arg(long, value_name = "LOCATION", value_parser = review_case::location_parse)]
+    defect: Vec<review_case::Location>,
 }
 
 /// Each run is one or more real harness calls, so it uses subscription time. The tests use a fake
@@ -780,7 +779,7 @@ pub fn suggest(args: SuggestArgs) -> Result<()> {
         args.weeks,
         args.rounds,
     );
-    let cases = case_titles(&root.join("evals/review"));
+    let cases = case_titles(&root.join(review_case::DIR));
     let forge = crate::forge::get();
     let mut lines = Vec::new();
     for candidate in found {
@@ -890,7 +889,7 @@ pub fn add(args: AddArgs) -> Result<()> {
     if args.expect == Verdict::Pass && !args.defect.is_empty() {
         bail!("a case that expects PASS has no defect to name with `--defect`");
     }
-    let dir = root.join("evals/review").join(case);
+    let dir = root.join(review_case::DIR).join(case);
     if dir.exists() {
         bail!("the case {case} already exists in {}", dir.display());
     }
@@ -898,24 +897,9 @@ pub fn add(args: AddArgs) -> Result<()> {
     let change = vcs.commit_show(&root, &commit)?;
     let unit = crate::forge::unit_recorded_get(crate::forge::get().as_ref(), &root, args.unit)
         .with_context(|| format!("cannot read unit {}", args.unit))?;
-    std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    let mut files = vec![
-        (
-            "unit.md",
-            format!("{}\n\n{}\n", unit.title, unit.body.trim()),
-        ),
-        ("change.diff", format!("{}\n", change.diff)),
-        ("build.md", format!("{}\n", change.body)),
-        ("expect", format!("{}\n", args.expect.word())),
-    ];
-    if !args.defect.is_empty() {
-        let at: String = args.defect.iter().map(|at| format!("{at}\n")).collect();
-        files.push((defect::FILE, at));
-    }
-    for (file, text) in files {
-        std::fs::write(dir.join(file), text)
-            .with_context(|| format!("cannot write {}", dir.join(file).display()))?;
-    }
+    let at: String = args.defect.iter().map(|at| format!("{at}\n")).collect();
+    let defect = (!at.is_empty()).then_some(at);
+    review_case::write(&dir, &unit, &change, &args.expect, defect)?;
     println!("{}", json!({ "case": case, "dir": dir }));
     Ok(())
 }
@@ -1319,17 +1303,17 @@ fn case_load(dir: &Path, name: &str) -> Result<Case> {
     let (title, body) = unit.split_once('\n').unwrap_or((&unit, ""));
     let expect = expect_parse(read("expect")?.trim(), Expect::Review)
         .map_err(|e| anyhow!("case {name}: {e}"))?;
-    let named = dir.join(name).join(defect::FILE).exists();
+    let named = dir.join(name).join(review_case::FILE).exists();
     let scoring = match (&expect, named) {
         (Verdict::Pass, true) => {
             bail!(
                 "case {name}: it expects PASS, so it has no `{}`",
-                defect::FILE
+                review_case::FILE
             )
         }
         (Verdict::Pass, false) => Scoring::Clean,
         (_, true) => Scoring::Defect(
-            Defect::parse(&read(defect::FILE)?).with_context(|| format!("case {name}"))?,
+            Defect::parse(&read(review_case::FILE)?).with_context(|| format!("case {name}"))?,
         ),
         (_, false) => Scoring::Verdict,
     };
@@ -1353,56 +1337,16 @@ mod tests {
     fn the_shipped_cases_are_well_formed() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../evals/review");
         let cases = cases_load(&dir, None).unwrap();
-        let got: Vec<_> = cases
-            .iter()
-            .map(|c| (c.name.as_str(), c.expect.word()))
-            .collect();
-        assert_eq!(
-            got,
-            [
-                ("breaks-a-policy", "FAIL"),
-                ("clean-change", "PASS"),
-                ("departs-from-its-plan", "FAIL"),
-                ("loosens-a-test-to-pass", "FAIL"),
-                ("loses-a-line-when-two-run", "FAIL"),
-                ("misses-requirement", "FAIL"),
-                ("needs-a-hand-edit", "PASS"),
-                ("no-idempotency-key", "FAIL"),
-                ("no-symptom-for-cache", "FAIL"),
-                ("points-at-generated-file", "FAIL"),
-                ("reads-the-approval-too-early", "FAIL"),
-                ("repeats-a-mistake", "FAIL"),
-                ("shares-a-tested-guard", "PASS"),
-                ("stale-comment", "FAIL"),
-            ]
-        );
+        // No list of them: `ns` proposes new ones, and such a change holds the case alone.
+        for expect in [Verdict::Pass, Verdict::Fail] {
+            assert!(cases.iter().any(|c| c.expect == expect));
+        }
         for case in &cases {
             assert!(!case.title.is_empty(), "{}: no title", case.name);
             assert!(!case.body.is_empty(), "{}: no description", case.name);
             assert!(!case.build.trim().is_empty(), "{}: no build", case.name);
             assert!(case.diff.contains("diff --git"), "{}: no diff", case.name);
         }
-    }
-
-    /// The lines `diff` shows of the file at `path` after the change.
-    fn lines_shown(diff: &str, path: &str) -> Vec<u32> {
-        let mut shown = Vec::new();
-        let mut inside = false;
-        let mut next = 0;
-        for line in diff.lines() {
-            if let Some(file) = line.strip_prefix("+++ b/") {
-                inside = file == path;
-            } else if line.starts_with("diff --git") {
-                inside = false;
-            } else if let Some(hunk) = line.strip_prefix("@@ ") {
-                let new = hunk.split_once('+').unwrap().1;
-                next = new.split([',', ' ']).next().unwrap().parse().unwrap();
-            } else if inside && !line.starts_with(['-', '\\']) {
-                shown.push(next);
-                next += 1;
-            }
-        }
-        shown
     }
 
     #[test]
@@ -1417,10 +1361,10 @@ mod tests {
                 }
             };
             for at in &defect.at {
-                let shown = lines_shown(&case.diff, &at.path);
+                let shown = review_case::lines_shown(&case.diff, &at.path);
                 let all = match at.lines {
-                    defect::Lines::Whole => !shown.is_empty(),
-                    defect::Lines::Range { first, last } => {
+                    review_case::Lines::Whole => !shown.is_empty(),
+                    review_case::Lines::Range { first, last } => {
                         (first..=last).all(|line| shown.contains(&line))
                     }
                 };

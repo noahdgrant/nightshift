@@ -1733,6 +1733,9 @@ mod tests {
         fn change_request_label_remove(&self, _: &Path, _: u64, _: &str) -> Result<()> {
             unreachable!()
         }
+        fn change_request_own_list(&self, _: &Path, _: &str) -> Result<Vec<ChangeRequest>> {
+            unreachable!()
+        }
         fn change_request_get(&self, _: &Path, _: &str) -> Result<Option<ChangeRequest>> {
             Ok(None)
         }

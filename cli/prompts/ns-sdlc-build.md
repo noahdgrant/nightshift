@@ -19,7 +19,7 @@ End with the build summary. Start that message with a line that is exactly `<!--
 
 ### Introduced by
 
-When the unit fixes a defect, also in a unit that is no `fix`, write **Introduced by** as one line, alone and exactly in one of these forms, for ns reads it. Otherwise leave it out. A defect you made and fixed in this unit does not count.
+When the unit fixes a defect, also in a unit that is no `fix`, such as one that reverts a change for its defect, write **Introduced by** as one line, alone and exactly in one of these forms, for ns reads it. Otherwise leave it out. A defect you made and fixed in this unit does not count.
 
 - `INTRODUCED BY: <commit> <why>`, with the commit's id, not the name of a branch or a tag. ns checks that the commit is on the base branch before the fix, and finds its unit itself.
 - `INTRODUCED BY: NONE <why>` when no merged change broke it: something outside the repository changed, nobody had asked for it to work, or what is asked for has changed.

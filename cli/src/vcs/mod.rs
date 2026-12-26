@@ -27,6 +27,15 @@ pub struct Written {
     pub committed: bool,
 }
 
+/// A file for a new commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Added {
+    /// Where its text is on this machine.
+    pub from: PathBuf,
+    /// Its path in the commit, from the top of the repository.
+    pub to: String,
+}
+
 /// The error of a directory that no checkout is around, which is not one the version control refuses
 /// to read.
 #[derive(Debug)]
@@ -187,6 +196,30 @@ pub trait Vcs {
         files: &[&Path],
         message: &str,
     ) -> Result<String>;
+
+    /// Makes a commit on top of `base` that adds `files`, and returns it. No branch is at it, and the
+    /// checkout at `path` is left as it is.
+    fn files_commit(
+        &self,
+        path: &Path,
+        base: &str,
+        files: &[Added],
+        message: &str,
+    ) -> Result<String>;
+
+    /// The commit the remote says its `branch` is at, not what a local ref says. `None` when it has
+    /// no such branch.
+    fn branch_published_find(&self, root: &Path, branch: &str) -> Result<Option<String>>;
+
+    /// Points `branch` on the remote at `commit`, which the repository at `path` has, and fails when
+    /// the remote's is not at `over` by then. `None` is for a branch the remote does not have.
+    fn branch_publish(
+        &self,
+        path: &Path,
+        commit: &str,
+        branch: &str,
+        over: Option<&str>,
+    ) -> Result<()>;
 
     /// The branches of the remote that `words`, one command of a shell script run in `dir`, would
     /// write to when it is a push with the VCS's own command-line tool; `None` when it is not one.

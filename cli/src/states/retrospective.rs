@@ -4,7 +4,7 @@ use anyhow::{anyhow, bail, Context as _, Result};
 use serde_json::json;
 
 use super::build_summary::BuildSummary;
-use super::{after_merge, session_run, Context, BUILT_SNAPSHOT};
+use super::{after_merge, escaped_case, session_run, Context, BUILT_SNAPSHOT};
 use crate::approvals::{Approvals, FileApprovals};
 use crate::artifact::{self, DIR};
 use crate::escapes;
@@ -44,7 +44,7 @@ from 0 to 1, and `<reason>` one line.";
 /// Before that, whether or not it grades, it keeps the commit the change merged as, checks what only
 /// the merge could show (see [`after_merge`]) and keeps which change introduced the defect the unit
 /// fixed (see [`escapes`]). What the forge does not say here, `clean_up` or a later retrospective
-/// asks it again.
+/// asks it again. Last, it turns escaped defects into review cases (see [`escaped_case`]).
 pub fn run(ctx: &mut Context) -> Result<Outcome> {
     let root = ctx.vcs.root_find(&ctx.from)?;
     let id = ctx.unit.to_string();
@@ -74,15 +74,25 @@ pub fn run(ctx: &mut Context) -> Result<Outcome> {
     if let Err(e) = origin {
         eprintln!("ns: cannot keep which change introduced the defect unit {id} fixed: {e:#}");
     }
-    if graded(ctx, &root, &id)? {
-        return Ok(Outcome::Pass);
+    if !graded(ctx, &root, &id)? {
+        grade_or_skip(ctx, &root, &id)?;
     }
-    let setting = manifest::retrospective_read(&root)?;
-    let log = RunLog::open(ctx.vcs.as_ref(), &root)?;
+    if os::stop_requested().is_none() {
+        if let Err(e) = escaped_case::run(ctx, &root) {
+            eprintln!("ns: cannot turn escaped defects into review cases: {e:#}");
+        }
+    }
+    Ok(Outcome::Pass)
+}
+
+/// Grades unit `id`, or logs why it has no grade. The error is a halt or an offer no one claimed.
+fn grade_or_skip(ctx: &mut Context, root: &Path, id: &str) -> Result<()> {
+    let setting = manifest::retrospective_read(root)?;
+    let log = RunLog::open(ctx.vcs.as_ref(), root)?;
     let mut skips = Vec::new();
     if !setting.enabled {
         skips.push("disabled".to_string());
-    } else if let Err(e) = grade(ctx, &root, &setting, &mut skips) {
+    } else if let Err(e) = grade(ctx, root, &setting, &mut skips) {
         // A halt is not the retrospective's failure: the run stops and the grading runs again once
         // sessions can, for the grades cannot be had later. An offer no one
         // claimed is the same: the night ended, and the grading runs again the next one.
@@ -96,7 +106,7 @@ pub fn run(ctx: &mut Context) -> Result<Outcome> {
         let event = json!({ "unit": id, "retrospective": "skipped", "reason": reason });
         log.append(&event)?;
     }
-    Ok(Outcome::Pass)
+    Ok(())
 }
 
 /// Whether `grades.jsonl` holds a grade of `unit`.
@@ -334,7 +344,7 @@ fn notes_read(dir: &Path, unit: &str) -> Vec<(String, String)> {
 }
 
 /// `text` as it is when it passes `limit` bytes: its start and its end, with the cut marked.
-fn cut_middle(text: &str, limit: usize) -> String {
+pub(super) fn cut_middle(text: &str, limit: usize) -> String {
     if text.len() <= limit {
         return text.to_string();
     }

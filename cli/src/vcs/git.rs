@@ -11,8 +11,8 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 
 use super::{
-    Before, CommitChange, Compared, Conflict, FileKind, NoCheckout, OnConflict, Rebase, Rework,
-    Unfinished, Vcs, Written,
+    Added, Before, CommitChange, Compared, Conflict, FileKind, NoCheckout, OnConflict, Rebase,
+    Rework, Unfinished, Vcs, Written,
 };
 use crate::containment::Guarded;
 use crate::{lock, os, retry};
@@ -96,6 +96,56 @@ impl Git {
             bail!("{}", failure(&out));
         }
         bail!("{}\nIt printed:\n{printed}", failure(&out))
+    }
+
+    /// Makes a commit with `files`, which no branch is at: on top of `base` and its files, or with no
+    /// parent and no other file.
+    fn commit_make(
+        &self,
+        path: &Path,
+        base: Option<&str>,
+        files: &[Added],
+        message: &str,
+    ) -> Result<String> {
+        // A scratch index, so the workspace's own index is left alone.
+        let git_dir = run(path, &["rev-parse", "--absolute-git-dir"])?;
+        let index = Path::new(&git_dir).join("ns-publish-index");
+        let _ = std::fs::remove_file(&index);
+        let commit = (|| {
+            if let Some(base) = base {
+                run_with(path, &["read-tree", base], &index)?;
+            }
+            for file in files {
+                // The bytes as they are: a filter, such as large file storage, would publish a
+                // pointer where an image is wanted.
+                let blob = run(
+                    path,
+                    &[
+                        "hash-object",
+                        "-w",
+                        "--no-filters",
+                        "--",
+                        &file.from.to_string_lossy(),
+                    ],
+                )?;
+                run_with(
+                    path,
+                    &[
+                        "update-index",
+                        "--add",
+                        "--cacheinfo",
+                        &format!("100644,{blob},{}", file.to),
+                    ],
+                    &index,
+                )?;
+            }
+            let tree = run_with(path, &["write-tree"], &index)?;
+            let mut args = vec!["commit-tree", &tree, "-m", message];
+            args.extend(base.iter().flat_map(|base| ["-p", *base]));
+            run(path, &args)
+        })();
+        let _ = std::fs::remove_file(&index);
+        commit
     }
 
     /// Fetches `commit` from the remote when the repository at `path` does not have it. Not what its
@@ -384,10 +434,15 @@ impl Vcs for Git {
     }
 
     fn commit_show(&self, path: &Path, commit: &str) -> Result<CommitChange> {
+        // A plain patch, as `change_diff` gives.
         let diff = run(
             path,
             &[
                 "show",
+                "--no-color",
+                "--no-ext-diff",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
                 "--format=",
                 "--no-renames",
                 "--end-of-options",
@@ -584,45 +639,17 @@ impl Vcs for Git {
         files: &[&Path],
         message: &str,
     ) -> Result<String> {
-        // A scratch index, so the workspace's own index is left alone.
-        let git_dir = run(path, &["rev-parse", "--absolute-git-dir"])?;
-        let index = Path::new(&git_dir).join("ns-publish-index");
-        let _ = std::fs::remove_file(&index);
-        let commit = (|| {
-            for file in files {
-                let name = file
-                    .file_name()
-                    .with_context(|| format!("{} names no file", file.display()))?
-                    .to_string_lossy()
-                    .to_string();
-                // The bytes as they are: a filter, such as large file storage, would publish a
-                // pointer where an image is wanted.
-                let blob = run(
-                    path,
-                    &[
-                        "hash-object",
-                        "-w",
-                        "--no-filters",
-                        "--",
-                        &file.to_string_lossy(),
-                    ],
-                )?;
-                run_with(
-                    path,
-                    &[
-                        "update-index",
-                        "--add",
-                        "--cacheinfo",
-                        &format!("100644,{blob},{name}"),
-                    ],
-                    &index,
-                )?;
-            }
-            let tree = run_with(path, &["write-tree"], &index)?;
-            run(path, &["commit-tree", &tree, "-m", message])
-        })();
-        let _ = std::fs::remove_file(&index);
-        let commit = commit?;
+        let mut added = Vec::new();
+        for file in files {
+            let name = file
+                .file_name()
+                .with_context(|| format!("{} names no file", file.display()))?;
+            added.push(Added {
+                from: file.to_path_buf(),
+                to: name.to_string_lossy().to_string(),
+            });
+        }
+        let commit = self.commit_make(path, None, &added, message)?;
         // The branch holds only what `ns` last published there, so it is replaced, not merged.
         self.push_run(
             path,
@@ -634,6 +661,45 @@ impl Vcs for Git {
             ],
         )?;
         Ok(commit)
+    }
+
+    fn files_commit(
+        &self,
+        path: &Path,
+        base: &str,
+        files: &[Added],
+        message: &str,
+    ) -> Result<String> {
+        self.commit_make(path, Some(base), files, message)
+    }
+
+    fn branch_published_find(&self, root: &Path, branch: &str) -> Result<Option<String>> {
+        let name = format!("refs/heads/{branch}");
+        let heads = self.remote_run(root, &["ls-remote", "origin", &name])?;
+        Ok(heads
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .find_map(|(tip, head)| (head == name).then(|| tip.to_string())))
+    }
+
+    fn branch_publish(
+        &self,
+        path: &Path,
+        commit: &str,
+        branch: &str,
+        over: Option<&str>,
+    ) -> Result<()> {
+        let name = format!("refs/heads/{branch}");
+        self.push_run(
+            path,
+            &[
+                "push",
+                // With nothing after the colon, the remote must not have the branch.
+                &format!("--force-with-lease={name}:{}", over.unwrap_or_default()),
+                "origin",
+                &format!("{commit}:{name}"),
+            ],
+        )
     }
 
     fn push_branches_find(&self, dir: &Path, words: &[String]) -> Result<Option<Vec<String>>> {
@@ -755,15 +821,10 @@ impl Vcs for Git {
         let Some(branch) = head_branch_find(root)? else {
             return Ok(None);
         };
-        let name = format!("refs/heads/{branch}");
-        let heads = self.remote_run(root, &["ls-remote", "origin", &name])?;
-        let Some(tip) = heads
-            .lines()
-            .filter_map(|line| line.split_once('\t'))
-            .find_map(|(tip, head)| (head == name).then(|| tip.to_string()))
-        else {
+        let Some(tip) = self.branch_published_find(root, &branch)? else {
             return Ok(None);
         };
+        let name = format!("refs/heads/{branch}");
         let tracking = format!("refs/remotes/origin/{branch}");
         self.remote_run(root, &["fetch", "origin", &format!("+{name}:{tracking}")])?;
         // Not what the tracking ref says: a session in any workspace can move it.
@@ -1875,6 +1936,59 @@ mod tests {
     }
 
     #[test]
+    fn files_are_published_on_top_of_a_base_and_nothing_of_the_checkout_changes() {
+        let (tmp, root, ws) = repo_with_workspace();
+        let base = commit_file(&root, "b.txt", "b\n");
+        let files = tmp.path().join("files");
+        std::fs::create_dir(&files).unwrap();
+        std::fs::write(files.join("new"), "# as it is\n").unwrap();
+        let added = [Added {
+            from: files.join("new"),
+            to: "deep/in/new.txt".into(),
+        }];
+        let before = Git::new().workspace_snapshot(&ws).unwrap();
+        let commit = Git::new()
+            .files_commit(&ws, &base, &added, "test: add\n\nWhy.")
+            .unwrap();
+        Git::new()
+            .branch_publish(&ws, &commit, "cases", None)
+            .unwrap();
+        assert_eq!(Git::new().workspace_snapshot(&ws).unwrap(), before);
+        let origin = root.parent().unwrap().join("origin.git");
+        let said = |args: &[&str]| run(&origin, args).unwrap();
+        assert_eq!(said(&["rev-parse", "cases"]), commit);
+        assert_eq!(said(&["rev-parse", "cases~1"]), base);
+        assert_eq!(
+            said(&["diff", "--name-status", "cases~1", "cases"]),
+            "A\tdeep/in/new.txt"
+        );
+        assert_eq!(said(&["show", "cases:deep/in/new.txt"]), "# as it is");
+        assert_eq!(
+            said(&["show", "-s", "--format=%B", "cases"]),
+            "test: add\n\nWhy."
+        );
+    }
+
+    #[test]
+    fn a_branch_is_published_only_over_the_commit_it_is_expected_at() {
+        let (_tmp, root, ws) = repo_with_workspace();
+        let git_ = Git::new();
+        let commit = |message: &str| git_.files_commit(&ws, "HEAD", &[], message).unwrap();
+        let (ours, theirs, next) = (commit("ours"), commit("theirs"), commit("next"));
+        let at = || git_.branch_published_find(&root, "cases").unwrap();
+        assert_eq!(at(), None);
+        let over = |over: Option<&str>| git_.branch_publish(&ws, &next, "cases", over);
+        assert!(over(Some(&ours)).is_err());
+        git_.branch_publish(&ws, &theirs, "cases", None).unwrap();
+        for expected in [None, Some(ours.as_str())] {
+            assert!(over(expected).is_err());
+            assert_eq!(at().as_deref(), Some(theirs.as_str()));
+        }
+        over(Some(&theirs)).unwrap();
+        assert_eq!(at(), Some(next));
+    }
+
+    #[test]
     fn a_restore_puts_back_files_commits_and_untracked_files_and_leaves_ignored_ones() {
         let (_tmp, _root, ws) = repo_with_workspace();
         let git_ = Git::new();
@@ -1955,9 +2069,12 @@ mod tests {
         ] {
             git(dir, &["config", key, value]);
         }
-        let diff = Git::new().change_diff(dir, &base, "HEAD").unwrap();
-        assert!(diff.starts_with("diff --git a/a.rs b/a.rs\n"), "{diff}");
-        assert!(diff.ends_with("\n-a\n+b"), "{diff}");
+        let between = Git::new().change_diff(dir, &base, "HEAD").unwrap();
+        let shown = Git::new().commit_show(dir, "HEAD").unwrap().diff;
+        for diff in [between, shown] {
+            assert!(diff.starts_with("diff --git a/a.rs b/a.rs\n"), "{diff}");
+            assert!(diff.ends_with("\n-a\n+b"), "{diff}");
+        }
     }
 
     /// Writes the commit graph file of the repository at `root` with `parent` as the parent of

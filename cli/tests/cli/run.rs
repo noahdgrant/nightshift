@@ -307,6 +307,7 @@ pub fn tools(repo: &Repo, fakes: &Fakes) -> String {
         "gh",
         &format!(
             r#"echo "$@" >> "{bin}/gh.log"
+[ -x "{bin}/gh-first" ] && "{bin}/gh-first" "$@" && exit 0
 labels() {{
   case "$1" in {initial_of} *) l='{initial}';; esac
   [ "{follow}" = yes ] && case "$(grep "issue edit $1 " "{bin}/gh.log" | grep -v assignee | tail -1)" in
@@ -470,6 +471,7 @@ statuses() {{ word=Fixed; case "$1" in *"VERDICT: PASS"*) ;; *) word='Still open
 args="$*"
 case "$p" in
 *"Give the missing statuses"*) printf %s "$p" > "{bin}/status.prompt"; cat "{bin}/status-says";;
+*"Judge whether an escaped defect makes a fair review case"*) n=$(ls "{bin}"/escaped.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/escaped.prompt.$((n+1))"; cat "{bin}/escaped-says";;
 *"The risk of one change"*)
   n=$(ls "{bin}"/risk.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/risk.prompt.$((n+1))"; pwd > "{bin}/risk.dir"; ls -A > "{bin}/risk.files"
   case '{risk}' in exit) exit 1;; too-long) echo 'Prompt is too long'; exit 1;; limit) echo 'Claude AI usage limit reached|4102444800'; exit 1;; hang) exec sleep 600;; *) printf '%b\n' '{risk}';; esac;;
@@ -8409,19 +8411,19 @@ fn the_change_that_introduced_the_defect_is_kept_with_the_unit_its_commit_closes
 
 /// Who merges the change request of the unit that introduces the defect.
 #[derive(Clone, Copy, PartialEq)]
-enum MergedBy {
+pub enum MergedBy {
     Ns,
     APerson,
 }
 
 /// Two units on the fake forge: unit 5 merges with a defect, and unit 6 fixes it later.
-struct DefectAndFix {
-    repo: Repo,
+pub struct DefectAndFix {
+    pub repo: Repo,
 }
 
 impl DefectAndFix {
     /// Runs unit 5 until it merged and is cleaned up.
-    fn introduced(fakes: &Fakes, manifest: &str, by: MergedBy) -> DefectAndFix {
+    pub fn introduced(fakes: &Fakes, manifest: &str, by: MergedBy) -> DefectAndFix {
         let repo = Repo::new();
         codeowners_set(&repo, SOURCE_FREE);
         main_commit(&repo, "feat: start");
@@ -8475,7 +8477,7 @@ git rev-parse HEAD > "{bin}/merged-as""#,
     }
 
     /// The commit unit 5 merged as.
-    fn commit(&self) -> String {
+    pub fn commit(&self) -> String {
         bin_file(&self.repo, "merged-as").trim().to_string()
     }
 
@@ -8522,7 +8524,7 @@ git rev-parse HEAD > "{bin}/merged-as""#,
     }
 
     /// Runs `unit`, whose build writes the file `builds` and says `line`, until it merged.
-    fn merged_next(&self, unit: &str, builds: &'static str, line: &str, fakes: Fakes) {
+    pub fn merged_next(&self, unit: &str, builds: &'static str, line: &str, fakes: Fakes) {
         let bin = self.repo.path.parent().unwrap().join("bin");
         for left in ["opened", "pr-head", "merged-as"] {
             std::fs::remove_file(bin.join(left)).unwrap();

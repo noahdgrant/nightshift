@@ -43,6 +43,7 @@ mod record_approval;
 mod redact;
 mod retired_skill;
 mod retry;
+mod review_case;
 mod review_rounds;
 mod rubric;
 mod runlog;
