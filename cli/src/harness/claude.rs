@@ -13,14 +13,15 @@ use chrono::{Local, TimeZone};
 
 use super::{
     Background, Decision, Ending, Finish, Found, Harness, Hook, HookEvent, KeptModel, Link,
-    Message, Prompt, Prompts, Reply, ShellCommand, Start, Task, TimedOut, Unfit, Usage, UsageLimit,
-    SESSION_ENV,
+    Message, Prompt, Prompts, Reply, Shell, ShellCommand, Start, Task, TimedOut, Unfit, Usage,
+    UsageLimit, SESSION_ENV,
 };
 use crate::containment::{self, Guarded};
 use crate::os::{Os, Streamed};
 use crate::retry;
 
 mod instructions;
+mod outside;
 mod transcript;
 
 /// What a session that ended badly prints when the service behind it had a bad moment. A session
@@ -281,8 +282,69 @@ pub struct Claude {
     /// Where Claude Code saves the sessions a person or a supervisor runs, one `.jsonl` each;
     /// `None` when it cannot be told.
     projects: Option<PathBuf>,
-    /// The directories whose files a session may not read.
+    /// What holds each session to its own directory; `None` for the sessions of a unit.
+    confined: Option<Confined>,
+}
+
+/// How a session that may read only its own directory is held to it.
+struct Confined {
+    shell: Shell,
+    /// The directories that may hold what it must not see, refused by name too.
     hidden: Vec<PathBuf>,
+}
+
+/// The only tools of a confined session with no shell. With no tool that runs a program, what the
+/// harness refuses its file tools is all there is to refuse.
+const FILE_TOOLS: &str = "Read,Glob,Grep";
+
+/// What a confined session has no use for and that reads elsewhere: the user's skills, the network
+/// and the servers of the user's settings.
+const CONFINED_DENY: [&str; 4] = ["Skill", "WebFetch", "WebSearch", "mcp__*"];
+
+/// What the block on reads outside the working directory leaves open in the configuration directory
+/// of `claude`, since it loads them itself.
+const CONFIG_OPEN: [&str; 5] = ["agents/", "commands/", "plugins/", "rules/", "skills/"];
+
+/// Where compilers live in a user's home, which the sandbox hides otherwise.
+const TOOLCHAINS: [&str; 2] = [".cargo", ".rustup"];
+
+/// Where a confined session gets its temporary directory. `claude` gives commands another one when
+/// the path is long, as that of the user's temporary directory is on macOS.
+const SCRATCH_IN: &str = "/tmp";
+
+/// What the sandbox hides besides the user's home: other sessions' files, and the sockets of the
+/// services that would read a file for a command, such as Docker's.
+const EMPTIED: [&str; 3] = [SCRATCH_IN, "/var/tmp", "/run"];
+
+/// Adds to `settings` what holds a session to its directory `dir` and to `scratch`, its temporary
+/// one. `claude` refuses its file tools the rest of the machine, and its sandbox hides the user's
+/// files from the shell: their home, and here what [`EMPTIED`] names. It does not start without the
+/// sandbox, and no command may leave it.
+///
+/// The sandbox's filter of Unix sockets is off, since it cannot start under the AppArmor profile
+/// Ubuntu ships for the sandbox's program, and then no command runs at all.
+fn confine(settings: &mut serde_json::Value, shell: Shell, dir: &Path, scratch: &Path) {
+    settings["permissions"]["blockReadsOutsideWorkingDirectories"] = true.into();
+    match shell {
+        Shell::Without => {}
+        Shell::Sandboxed => {
+            let open = TOOLCHAINS.map(|dir| PathBuf::from(format!("~/{dir}")));
+            let open = open.iter().map(PathBuf::as_path);
+            let open: Vec<_> = open.chain([dir, scratch]).collect();
+            let mut denied = EMPTIED.map(PathBuf::from).to_vec();
+            denied.push(std::env::temp_dir());
+            settings["sandbox"] = serde_json::json!({
+                "enabled": true,
+                "failIfUnavailable": true,
+                "allowUnsandboxedCommands": false,
+                "network": { "strictAllowlist": true, "allowAllUnixSockets": true },
+                "filesystem": {
+                    "denyRead": denied,
+                    "allowRead": open,
+                },
+            });
+        }
+    }
 }
 
 /// Where Claude Code keeps its files, from the values of `CLAUDE_CONFIG_DIR` and `HOME`. An empty
@@ -309,13 +371,14 @@ impl Claude {
             dev: std::env::var_os("NS_DEV").is_some(),
             projects: config.as_ref().map(|config| config.join("projects")),
             config,
-            hidden: Vec::new(),
+            confined: None,
         }
     }
 
-    /// The same harness, whose sessions may not read the files under `hidden`.
-    pub fn hiding(mut self, hidden: Vec<PathBuf>) -> Claude {
-        self.hidden = hidden;
+    /// The same harness, whose sessions may read only the directory they start in, and nothing under
+    /// `hidden` by any name.
+    pub fn confined(mut self, shell: Shell, hidden: Vec<PathBuf>) -> Claude {
+        self.confined = Some(Confined { shell, hidden });
         self
     }
 
@@ -348,12 +411,49 @@ impl Claude {
         Ok(cmd)
     }
 
-    /// The rules for every session: what [`containment`] lists, and the hidden directories.
+    /// The rules for every session: what [`containment`] lists, and what a confined one is refused.
     fn deny_get(&self) -> Vec<String> {
         let mut deny = deny_rules(&containment::guarded_list(), self.config.as_deref());
-        let hidden = self.hidden.iter();
-        deny.extend(hidden.map(|dir| path_rule("Read", &format!("{}/", dir.display()))));
+        if let Some(confined) = &self.confined {
+            let hidden = confined.hidden.iter().map(|dir| dir.join(""));
+            let config = self.config.iter();
+            let open = config.flat_map(|config| CONFIG_OPEN.map(|dir| config.join(dir)));
+            let dirs = hidden.chain(open);
+            deny.extend(dirs.map(|dir| path_rule("Read", &dir.to_string_lossy())));
+            deny.extend(CONFINED_DENY.map(String::from));
+        }
         deny
+    }
+
+    /// An error naming what the session in the stream `raw` read outside `dir` and its own temporary
+    /// directory `scratch`, when it did.
+    fn outside_check(&self, raw: &str, dir: &Path, scratch: &Path) -> Result<()> {
+        let mut given = vec![scratch.to_path_buf()];
+        // `claude` keeps a long result, and the plan of a session, in files it reads again.
+        if let Some(config) = &self.config {
+            given.push(config.join("plans"));
+            if let Some(session) = transcript::session_find(raw) {
+                let projects = std::fs::read_dir(config.join("projects"));
+                let kept = projects.into_iter().flatten().flatten();
+                given.extend(kept.map(|p| p.path().join(&session).join("tool-results")));
+            }
+        }
+        let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
+        let read = outside::reads(
+            raw,
+            &outside::Bounds {
+                dir,
+                given,
+                home: home.map(PathBuf::from),
+            },
+        );
+        if !read.is_empty() {
+            bail!(
+                "the session read outside its directory, so what it said does not count: {}",
+                read.join(", ")
+            );
+        }
+        Ok(())
     }
 
     /// The command of a headless session, which reads its prompt from stdin.
@@ -436,9 +536,29 @@ impl Claude {
     /// and when it ends, however it ends.
     fn session_run(&self, task: &Task, n: usize) -> Result<Reply> {
         let mode = mode_of(task.write);
-        let settings = session_settings(task.write, &self.deny_get());
+        let mut settings = session_settings(task.write, &self.deny_get());
+        // Its own, so that a file in it can be told from another session's.
+        let confined = match &self.confined {
+            Some(confined) => {
+                let scratch = tempfile::tempdir_in(SCRATCH_IN)
+                    .context("cannot create a temporary directory")?;
+                confine(&mut settings, confined.shell, &task.dir, scratch.path());
+                Some((confined, scratch))
+            }
+            None => None,
+        };
         let mut cmd = self.headless(task.write, &settings)?;
         cmd.envs(&task.env);
+        if let Some((confined, scratch)) = &confined {
+            cmd.args(["--strict-mcp-config", "--disable-slash-commands"]);
+            cmd.env("CLAUDE_CODE_TMPDIR", scratch.path());
+            match confined.shell {
+                Shell::Without => {
+                    cmd.args(["--tools", FILE_TOOLS]);
+                }
+                Shell::Sandboxed => {}
+            }
+        }
         if let Some(session) = &task.resume {
             cmd.arg("--resume").arg(session);
         }
@@ -528,6 +648,19 @@ impl Claude {
             return Err(Unfit { why }.into());
         }
         let raw = String::from_utf8_lossy(&done.stdout).into_owned();
+        if let Some((_, scratch)) = &confined {
+            if let Some(said) = transcript::sandbox_failed(&raw) {
+                return Err(Unfit {
+                    why: format!(
+                        "the sandbox of claude cannot run a command on this machine, so what the \
+                         session said does not count; https://code.claude.com/docs/en/\
+                         sandbox-troubleshooting says what to do. It said: {said}"
+                    ),
+                }
+                .into());
+            }
+            self.outside_check(&raw, &task.dir, scratch.path())?;
+        }
         let session = transcript::session_find(&raw);
         let success = done.success == Some(true) && !transcript::result_errored(&raw);
         Ok(Reply {
@@ -1478,31 +1611,90 @@ mod tests {
         assert_eq!(reply.text, "Prompt is too long");
     }
 
+    /// The arguments and the settings of a session of `claude`, which prints its arguments.
+    fn started(claude: Claude, dir: &Path, write: bool) -> (Vec<String>, serde_json::Value) {
+        let args = claude.task_run(&task(dir, write)).unwrap().text;
+        let args: Vec<String> = args.lines().map(String::from).collect();
+        // A second `--settings` could replace the first, so there is only one.
+        assert_eq!(args.iter().filter(|a| *a == "--settings").count(), 1);
+        let at = args.iter().position(|a| a == "--settings").unwrap();
+        let settings = serde_json::from_str(&args[at + 1]).unwrap();
+        (args, settings)
+    }
+
     #[test]
-    fn a_hidden_directory_is_denied_to_the_sessions_tools_and_nothing_is_by_default() {
+    fn a_confined_session_is_refused_what_is_outside_its_directory_and_no_other_session_is() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("claude");
-        crate::testutil::program_write(&path, "#!/bin/sh\ncat >/dev/null\nprintf '%s ' \"$@\"\n");
-        let args = |hidden: Vec<PathBuf>, write: bool| {
-            Claude::with_program(&path, crate::os::get())
-                .hiding(hidden)
-                .task_run(&task(tmp.path(), write))
-                .unwrap()
-                .text
+        crate::testutil::program_write(&path, "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$@\"\n");
+        let claude = || {
+            let mut claude = Claude::with_program(&path, crate::os::get());
+            claude.config = Some("/c".into());
+            claude
         };
         for write in [false, true] {
-            let hiding = args(vec!["/r/evals".into(), "/m/evals".into()], write);
-            // A second `--settings` could replace the first, so there is only one.
-            assert_eq!(hiding.matches("--settings").count(), 1, "{hiding}");
-            for rule in [
-                "Read(//r/evals/**)",
-                "Read(//m/evals/**)",
-                "Bash(git push *)",
-            ] {
-                assert!(hiding.contains(rule), "{rule}: {hiding}");
+            for shell in [Shell::Without, Shell::Sandboxed] {
+                let confined = claude().confined(shell, vec!["/r".into()]);
+                let (args, settings) = started(confined, tmp.path(), write);
+                let has = |arg: &str| args.iter().any(|a| a == arg);
+                assert!(has("--strict-mcp-config") && has("--disable-slash-commands"));
+                assert_eq!(has("Read,Glob,Grep"), shell == Shell::Without);
+                let permissions = &settings["permissions"];
+                assert_eq!(permissions["blockReadsOutsideWorkingDirectories"], true);
+                for rule in [
+                    "Read(//r/**)",
+                    "Read(//c/skills/**)",
+                    "Skill",
+                    "WebFetch",
+                    "mcp__*",
+                    "Bash(git push *)",
+                ] {
+                    let deny = permissions["deny"].as_array().unwrap();
+                    assert!(deny.iter().any(|r| r == rule), "{rule}: {deny:?}");
+                }
+                let sandbox = &settings["sandbox"];
+                match shell {
+                    Shell::Without => assert!(sandbox.is_null()),
+                    Shell::Sandboxed => {
+                        assert_eq!(sandbox["enabled"], true);
+                        assert_eq!(sandbox["failIfUnavailable"], true);
+                        assert_eq!(sandbox["allowUnsandboxedCommands"], false);
+                        let hidden = sandbox["filesystem"]["denyRead"].as_array().unwrap();
+                        assert!(hidden.iter().any(|dir| dir == "/run"), "{hidden:?}");
+                    }
+                }
             }
-            assert!(!args(Vec::new(), write).contains("evals"));
+            let (args, settings) = started(claude(), tmp.path(), write);
+            assert!(!args
+                .iter()
+                .any(|a| a == "--tools" || a == "--strict-mcp-config"));
+            assert!(settings["sandbox"].is_null());
+            let permissions = settings["permissions"].as_object().unwrap();
+            assert_eq!(permissions.keys().collect::<Vec<_>>(), ["deny"]);
+            assert!(!settings.to_string().contains("Skill"));
         }
+    }
+
+    #[test]
+    fn a_confined_session_that_read_outside_its_directory_is_an_error_and_another_is_a_reply() {
+        let tmp = tempfile::tempdir().unwrap();
+        let read = |path: &str| {
+            let call = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Read","input":{"file_path":"PATH"}}]}}"#;
+            format!("{}\n{STREAM}", call.replace("PATH", path))
+        };
+        let run = |stream: &str, confined: bool| {
+            let claude = streaming(tmp.path(), stream, "");
+            let claude = match confined {
+                true => claude.confined(Shell::Without, Vec::new()),
+                false => claude,
+            };
+            claude.task_run(&task(tmp.path(), false))
+        };
+        let err = run(&read("/etc/hosts"), true).unwrap_err().to_string();
+        assert!(err.contains("outside its directory"), "{err}");
+        assert!(err.contains("Read: /etc/hosts"), "{err}");
+        assert_eq!(run(&read("claude"), true).unwrap().text, "All done.");
+        assert_eq!(run(&read("/etc/hosts"), false).unwrap().text, "All done.");
     }
 
     #[test]

@@ -9,7 +9,7 @@ use anyhow::{anyhow, bail, Context as _, Result};
 use clap::{Args as ClapArgs, ValueEnum};
 use serde_json::{json, Value};
 
-use crate::harness::{halt_of, Harness, Reply, Sessions, Task};
+use crate::harness::{halt_of, Harness, Reply, Sessions, Shell, Task};
 use crate::manifest::Place;
 use crate::policies;
 use crate::runlog::{self, RunLog};
@@ -188,8 +188,21 @@ pub fn run(args: RunArgs) -> Result<()> {
         Skill::Verify => Place::Verify,
     };
     let model = manifest::model_read(&root, place, args.model.as_deref())?;
-    // A session could read a case's expected verdict in the repository `ns` runs from.
-    let harness = harness::hiding(vec![root.join(EVALS), vcs.root_find(&root)?.join(EVALS)]);
+    let shell = match args.skill {
+        // They read a repository and talk about it.
+        Skill::Intent | Skill::Spec | Skill::Plan => Shell::Without,
+        Skill::Review | Skill::Verify => Shell::Sandboxed,
+    };
+    // The repository `ns` runs from has the cases' answers. The sessions' own directories may be in
+    // it, when it holds the temporary directory; then only the cases are closed by name.
+    let temp = std::fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+    let hidden = [root.clone(), vcs.root_find(&root)?]
+        .into_iter()
+        .map(|top| match temp.starts_with(&top) {
+            true => top.join(EVALS),
+            false => top,
+        });
+    let harness = harness::confined(shell, hidden.collect());
     let effort = manifest::effort_read(
         &root,
         place,

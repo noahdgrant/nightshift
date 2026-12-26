@@ -1533,7 +1533,8 @@ echo 'VERDICT: PASS'"#;
     );
     let env = read("env");
     assert!(env.contains(&format!("\nPWD={cwd}")), "{env}");
-    let denied = format!("Read(/{}/evals/**)", repo.path.display());
+    // The temporary directory may hold the repository, but never the other way round.
+    let denied = format!("Read(/{}/**)", repo.path.display());
     assert!(read("args").contains(&denied), "{}", read("args"));
 }
 
@@ -2086,6 +2087,54 @@ fn a_conversation_that_goes_wrong_is_an_error_and_no_wrong_text() {
         assert_eq!(case["errors"], 1, "{case}");
         assert_eq!(case["wrong"], 0, "{case}");
         assert_eq!(case["points"], serde_json::json!([null]));
+    }
+}
+
+/// The event of a session that read `path`, as a fake `claude` prints it.
+fn read_event(path: &str) -> String {
+    let call = serde_json::json!({ "type": "assistant", "message": { "content": [
+        { "type": "tool_use", "id": "t", "name": "Read", "input": { "file_path": path } } ] } });
+    format!("echo '{call}'\n")
+}
+
+#[test]
+fn a_session_that_read_outside_its_case_makes_the_run_an_error_and_no_result() {
+    let repo = Repo::new();
+    talk_case(&repo, "intent", "tea", &[]);
+    let answer = repo.path.join("evals/intent/tea/holds");
+    let answer = answer.display().to_string();
+    let body = read_event(&answer) + "say 'tea'";
+    let out = talk(&repo, "intent", &body, &["--runs", "1"]).code(1);
+    let case = report(&out)["cases"][0].clone();
+    assert_eq!(case["errors"], 1, "{case}");
+    assert_eq!(case["verdicts"], serde_json::json!([null]), "{case}");
+    let err = stderr_of(&out);
+    assert!(err.contains("read outside its directory"), "{err}");
+    assert!(err.contains(&answer), "{err}");
+
+    let repo = Repo::new();
+    talk_case(&repo, "intent", "tea", &[]);
+    let body = read_event("x.txt") + "say 'tea'";
+    talk(&repo, "intent", &body, &["--runs", "1"]).success();
+}
+
+#[test]
+fn a_session_that_talks_has_no_shell_and_one_that_reviews_or_verifies_has_a_sandbox() {
+    let args = |skill: &str| {
+        let repo = Repo::new();
+        case(&repo, "good", Some("PASS"));
+        vcase(&repo, "good", "PASS\n");
+        talk_case(&repo, "plan", "tea", &[]);
+        let body = "echo \"$*\" > \"$b/args\"\necho 'VERDICT: PASS'";
+        eval_with(&repo, skill, body, &["--runs", "1"]);
+        bin_read(&repo, "args")
+    };
+    let talks = args("plan");
+    assert!(talks.contains("--tools Read,Glob,Grep"), "{talks}");
+    for skill in ["review", "verify"] {
+        let args = args(skill);
+        assert!(!args.contains("--tools"), "{args}");
+        assert!(args.contains(r#""failIfUnavailable":true"#), "{args}");
     }
 }
 

@@ -8,7 +8,7 @@ A case is a directory `evals/<skill>/<case>/`:
 - `answers`, when the person knows more than they said: a line `<phrase> | <phrase>: <answer>` for each thing. The answer is given once, when a reply of the session holds one of the phrases.
 - `holds`: what a right text holds, one point on each line.
 - `lacks`: what a right text does not hold, such as a requirement nobody asked for, in the same form.
-- `repo/`: a small repository, which each run copies into a new temporary directory. The session can read it and change nothing.
+- `repo/`: a small repository, which each run copies into a new temporary directory. The session's tools can read it and no other directory, and change nothing. The root `README.md` says what else reaches a session.
 
 A point is one of two:
 

@@ -718,10 +718,20 @@ pub fn get() -> Box<dyn Harness> {
     of(Kind::Claude)
 }
 
-/// The harness [`get`] gives, whose sessions are refused the files under each directory of `hidden`.
-/// The harness holds its own tools to that; a program a session runs is not held.
-pub fn hiding(hidden: Vec<PathBuf>) -> Box<dyn Harness> {
-    Box::new(claude::Claude::new(crate::os::get()).hiding(hidden))
+/// Whether a session that may read only its own directory can run commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shell {
+    /// It has no tool that runs one.
+    Without,
+    /// Each runs in a sandbox that hides the user's files and the network.
+    Sandboxed,
+}
+
+/// The harness [`get`] gives, whose sessions may read only the directory they start in, and nothing
+/// under `hidden` by any name. A read outside it is refused, and a session whose transcript shows one
+/// all the same is an error and no reply.
+pub fn confined(shell: Shell, hidden: Vec<PathBuf>) -> Box<dyn Harness> {
+    Box::new(claude::Claude::new(crate::os::get()).confined(shell, hidden))
 }
 
 /// The harness of a supervised run: each session is an offer in `offers` that a supervisor runs.
