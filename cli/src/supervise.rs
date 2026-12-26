@@ -637,6 +637,9 @@ mod tests {
     struct Named;
 
     impl Forge for Named {
+        fn repository_is_private(&self, _: &Path) -> Result<bool> {
+            unreachable!()
+        }
         fn guarded_get(&self) -> crate::containment::Guarded {
             unreachable!()
         }

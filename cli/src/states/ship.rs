@@ -18,6 +18,7 @@ use crate::forge::{
     ChangeRequest, ChangeRequestName, ChangeState, Checks, Merge, Rerun, DISCLOSURE,
 };
 use crate::labels;
+use crate::marker::{SCREENSHOTS_END, SCREENSHOTS_START};
 use crate::runlog::{self, Decision, RiskLabel, RunLog};
 use crate::state::{Outcome, State};
 use crate::ui;
@@ -701,11 +702,6 @@ pub fn open_recheck(ctx: &Context, number: u64) -> Result<Refresh> {
 fn screenshots_branch(id: &str) -> String {
     format!("ns-screenshots/{id}")
 }
-
-/// The lines around the section of a description that shows the screenshots, by which `ship` finds
-/// it again and leaves the rest of the description as it is.
-const SCREENSHOTS_START: &str = "<!-- ns-screenshots -->";
-const SCREENSHOTS_END: &str = "<!-- /ns-screenshots -->";
 
 /// `body`, the description of a change request already open, with its screenshots' section
 /// replaced by `shown`, or removed when there is none. A description with no such section is

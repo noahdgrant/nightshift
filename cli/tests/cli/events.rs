@@ -13,6 +13,7 @@ use crate::auto::{
     auto, auto_by, auto_env, dry_run, events as auto_events, three_units_on_a_broken_harness, unit,
     units_then_idle,
 };
+use crate::code_scan;
 use crate::common::Repo;
 use crate::log::{kept, log};
 use crate::night::{two_units, unclaimed_night};
@@ -81,6 +82,8 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
         "auto" if has("queue") => "plan",
         "auto" if has("ok") => "unit",
         "auto" if has("signal") => "signal",
+        "auto" | "scan" if has("scan") => "scan",
+        "scan" if has("withheld") => "withheld",
         "auto" if has("idle") => "idle",
         "auto" if has("stopped") && !has("unit") => "stopped",
         "auto" if has("waits_for_place") && !has("unit") => "waits_for_place",
@@ -125,6 +128,8 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
     let owner = match (command, name) {
         ("log", _) => "ns unit log --json",
         (_, "signal") => "ns signal run",
+        (_, "scan") => "ns scan run",
+        (_, "withheld") => "ns scan list",
         ("auto", "plan" | "unit" | "stopped" | "idle") => "ns runner start",
         ("auto", "waits_for_place" | "waits_for_disk") if !has("unit") => "ns runner start",
         ("retro", "retrospective") => "ns unit grade",
@@ -415,6 +420,11 @@ fn auto_scenarios() -> Vec<Vec<Seen>> {
     set_manifest(&repo, "[signals]\nok = \"true\"\n");
     all.push(auto_seen(&auto(&repo, &Fakes::passing(), &[]).success()));
     all.extend(every_result().into_iter().map(|out| run_out("signal", out)));
+    all.extend(
+        code_scan::every_result()
+            .into_iter()
+            .map(|out| run_out("scan", out)),
+    );
     let repo = Repo::new();
     all.push(auto_seen(&units_then_idle(&repo).success()));
     // A supervised night whose first offer no one claims before its time to stop.

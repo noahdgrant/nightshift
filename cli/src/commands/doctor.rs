@@ -71,6 +71,7 @@ pub fn run(_args: Args) -> Result<()> {
     ];
     results.extend(policies(&root));
     results.extend(signals(&root));
+    results.extend(scan(&root));
     let forge = forge::get();
     // An answer that is not true or false fails the instructions check.
     let chosen = conventions::chosen(&root, layer).unwrap_or_default();
@@ -781,6 +782,19 @@ fn signals(root: &Path) -> Option<Check> {
         Ok(signals) => {
             let names: Vec<&str> = signals.iter().map(|s| s.name.as_str()).collect();
             Some(pass(NAME, names.join(", ")))
+        }
+        Err(e) => Some(fail(NAME, format!("{e:#}"))),
+    }
+}
+
+/// The nights of the scan must be days of the week. A project that asks for no scan gets no check.
+fn scan(root: &Path) -> Option<Check> {
+    const NAME: &str = "scan";
+    match manifest::scan_nights_read(root) {
+        Ok(nights) if nights.is_empty() => None,
+        Ok(nights) => {
+            let nights: Vec<String> = nights.iter().map(|n| n.to_string()).collect();
+            Some(pass(NAME, nights.join(", ")))
         }
         Err(e) => Some(fail(NAME, format!("{e:#}"))),
     }

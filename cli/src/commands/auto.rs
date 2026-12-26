@@ -26,6 +26,7 @@ use crate::offers::Offers;
 use crate::os::Os;
 use crate::places::{self, Asked, Places, Wait};
 use crate::runlog::{Move, Reason, Resume, RunLog};
+use crate::scans::{self, Scan, Scanner};
 use crate::signals::{Checked, Looker};
 use crate::state::State;
 use crate::states::{after_merge, Context as UnitContext};
@@ -80,7 +81,7 @@ pub struct Args {
     max_failures_in_a_row: usize,
     /// Start no harness session for the units: offer each for a supervisor to run with `ns
     /// session start` and `ns session end`, as `ns unit run --supervised` does. The night's
-    /// triage and troubleshoot sessions, and those that look into a signal, stay headless.
+    /// triage and troubleshoot sessions, and those of a signal or a scan, stay headless.
     #[arg(long)]
     supervised: bool,
     #[command(flatten)]
@@ -97,9 +98,9 @@ impl Args {
     }
 }
 
-/// Runs the signals the repository names, triages every unit nobody has triaged, then runs the ready units, up to `[run] max_running` at
-/// once and each unattended, until none is left or `--max-units` have been run. With `--until`, a night that
-/// runs out of ready units waits and looks again until that time. A unit that is stuck or goes
+/// Runs the signals the repository names and the scan it asks for tonight, triages every unit nobody
+/// has triaged, then runs the ready units, up to `[run] max_running` at once and each unattended,
+/// until none is left or `--max-units` have been run. With `--until`, a night that runs out of ready units waits and looks again until that time. A unit that is stuck or goes
 /// wrong is marked stuck by `ns unit run`, and the next unit goes on, unless too many in a row went
 /// wrong.
 pub fn run(args: Args) -> Result<()> {
@@ -139,6 +140,7 @@ pub fn run(args: Args) -> Result<()> {
     let ended = RefCell::new(Vec::new());
     let became_ready = RefCell::new(Vec::new());
     let signals = RefCell::new(Vec::new());
+    let scan = RefCell::new(None);
     let ran = night_run(
         &args,
         vcs.as_ref(),
@@ -149,6 +151,8 @@ pub fn run(args: Args) -> Result<()> {
             ended: &ended,
             became_ready: &became_ready,
             signals: &signals,
+            night,
+            scan: &scan,
         },
         &mut streak,
     );
@@ -176,7 +180,10 @@ pub fn run(args: Args) -> Result<()> {
             approved: &approved,
             became_ready: &became_ready.into_inner(),
             filter: args.filter().describe().as_deref(),
-            signals: &signals.into_inner(),
+            before: summary::Before {
+                signals: &signals.into_inner(),
+                scan: scan.into_inner().as_deref(),
+            },
         },
         &|unit| log.last_move(&unit.to_string()).ok().flatten(),
     )?;
@@ -221,7 +228,7 @@ pub fn run(args: Args) -> Result<()> {
         eprintln!("ns: stopped: {reason}");
     }
     if failed > 0 {
-        bail!("{failed} units or signals were not triaged, did not finish or could not run");
+        bail!("{failed} units, signals or scans were not triaged, did not finish or could not run");
     }
     Ok(())
 }
@@ -330,6 +337,10 @@ enum Mode<'a> {
         became_ready: &'a RefCell<Vec<u64>>,
         /// Where what came of each signal is noted.
         signals: &'a RefCell<Vec<Checked>>,
+        /// The date the night started on.
+        night: chrono::NaiveDate,
+        /// Where what came of the scan is noted, for a person.
+        scan: &'a RefCell<Option<String>>,
     },
 }
 
@@ -343,8 +354,8 @@ struct Ending<'a> {
     became_ready: &'a [u64],
     /// What the night was narrowed to, if it was.
     filter: Option<&'a str>,
-    /// What came of each signal the repository names.
-    signals: &'a [Checked],
+    /// What it did before its first unit.
+    before: summary::Before<'a>,
 }
 
 /// Writes the night's summary file into `state_dir`: each unit of `ended` with where it ended up on
@@ -385,7 +396,7 @@ fn night_write(
             ending.approved,
             ending.became_ready,
             ending.filter,
-            ending.signals,
+            ending.before,
         ),
     )
     .with_context(|| format!("cannot write {}", file.display()))
@@ -420,6 +431,7 @@ fn night_run(
     manifest::retrospective_share_read(root)?;
     manifest::model_read(root, Place::Build, None)?;
     let signals = manifest::signals_read(root)?;
+    let scan_nights = manifest::scan_nights_read(root)?;
     manifest::efforts_check(
         root,
         &Place::ALL,
@@ -443,6 +455,8 @@ fn night_run(
         ended,
         became_ready,
         signals: noted,
+        night,
+        scan: scan_noted,
     } = mode
     else {
         let list = |units: &[&forge::Unit]| -> Vec<_> {
@@ -514,6 +528,34 @@ fn night_run(
         &signals,
         &mut noted.borrow_mut(),
     );
+    let (review_model, review_effort) = runs_on(Place::Review)?;
+    let scanner = Scanner {
+        vcs,
+        forge: forge.as_ref(),
+        harness: harness.as_ref(),
+        root,
+        state_dir: &state_dir,
+        sessions: &Sessions {
+            timeout,
+            model: review_model.as_deref(),
+            effort: review_effort.as_deref(),
+        },
+    };
+    match night_scan(&scanner, &scan_nights, night) {
+        Ok(None) => {}
+        Ok(Some(scan)) => {
+            if scan.failed() {
+                eprintln!("ns: scan: {}", scan.describe());
+                failed += 1;
+            }
+            scan_noted.replace(Some(scan.describe()));
+        }
+        Err(e) => {
+            eprintln!("ns: scan: {e:#}");
+            failed += 1;
+            scan_noted.replace(Some(format!("It could not be made: {e:#}")));
+        }
+    }
     // One passed over for an area is ready, and only waits.
     let passed_over = plan.passed_over.iter().map(|(u, _)| *u);
     let ready_at_start: HashSet<u64> = plan
@@ -650,6 +692,25 @@ fn signals_look(looker: &Looker, signals: &[Signal], noted: &mut Vec<Checked>) -
         }
     }
     failed
+}
+
+/// Scans the part of the code whose turn it is, when `night` is one of `nights` and has no whole
+/// scan yet, unless the runner is stopped.
+fn night_scan(
+    scanner: &Scanner,
+    nights: &[chrono::Weekday],
+    night: chrono::NaiveDate,
+) -> Result<Option<Scan>> {
+    // Looked at first, so that a night without a scan reads nothing for it.
+    if !nights.contains(&chrono::Datelike::weekday(&night)) || os::runner_stop_requested().is_some()
+    {
+        return Ok(None);
+    }
+    let kept = scans::kept_open(scanner.vcs, scanner.root)?.events()?;
+    if scans::is_done(night, &kept) {
+        return Ok(None);
+    }
+    scanner.run(night).map(Some)
 }
 
 /// Checks again what units that merged left `unchecked` after their retrospective, as
@@ -1437,6 +1498,9 @@ mod tests {
     }
 
     impl Forge for Ready {
+        fn repository_is_private(&self, _: &Path) -> Result<bool> {
+            unreachable!()
+        }
         fn guarded_get(&self) -> crate::containment::Guarded {
             unreachable!()
         }
@@ -2580,7 +2644,7 @@ mod tests {
                 approved: &[],
                 became_ready: &[],
                 filter: None,
-                signals: &[],
+                before: Default::default(),
             },
             &|_| None,
         )

@@ -974,6 +974,39 @@ pub fn signals_read(root: &Path) -> Result<Vec<Signal>> {
         .collect()
 }
 
+/// The nights on which `ns runner start` scans a part of the code of the repository at `root`:
+/// `[scan] nights`, a list of days of the week. None when the table is missing, for the scan is off
+/// until a repository asks for it. Another key, or a value that is not such a list, is an error.
+pub fn scan_nights_read(root: &Path) -> Result<Vec<chrono::Weekday>> {
+    let document = document_read(root)?;
+    let Some(item) = document.get("scan") else {
+        return Ok(Vec::new());
+    };
+    let file = file_find(root);
+    let table = item
+        .as_table_like()
+        .with_context(|| format!("`scan` in {} is not a table", file.display()))?;
+    if let Some((key, _)) = table.iter().find(|(key, _)| *key != "nights") {
+        anyhow::bail!(
+            "`scan.{key}` in {} is not a key ns knows: nights",
+            file.display()
+        );
+    }
+    table
+        .get("nights")
+        .and_then(|nights| nights.as_array())
+        .and_then(|nights| {
+            let days = nights.iter().map(|night| night.as_str()?.parse().ok());
+            days.collect::<Option<Vec<_>>>()
+        })
+        .with_context(|| {
+            format!(
+                "`scan.nights` in {} is not a list of days of the week, like [\"sun\", \"wed\"]",
+                file.display()
+            )
+        })
+}
+
 /// Records the version of `ns` the repository uses, and its harnesses. A `[skills]` table from an
 /// `ns` that copied skills into the repository is dropped.
 pub fn pin_write(root: &Path, pin: &Pin) -> Result<()> {

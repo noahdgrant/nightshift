@@ -27,7 +27,7 @@ pub struct Guarded {
 
 /// The commands of `ns` a session it started may run: they read, or change only the workspace.
 /// `eval run` starts sessions, each in a temporary directory and with the rules this one has.
-const NS_ALLOWED: [&str; 18] = [
+const NS_ALLOWED: [&str; 19] = [
     "check",
     "doctor",
     "eval add",
@@ -38,6 +38,7 @@ const NS_ALLOWED: [&str; 18] = [
     "hook run",
     "replay add",
     "repository sync",
+    "scan list",
     "session list",
     "session show",
     "unit list",
@@ -79,6 +80,7 @@ const NS_REFUSED: &[&str] = &[
     "ns replay run",
     "ns runner remove",
     "ns runner stop",
+    "ns scan run",
     "ns session stop",
     "ns signal run",
     "ns unit define",

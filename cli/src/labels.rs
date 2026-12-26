@@ -113,6 +113,11 @@ pub fn title_type(title: &str) -> Option<TitleType<'_>> {
     (is_type && !subject.trim().is_empty()).then_some(TitleType { name, breaking })
 }
 
+/// [`title_type`] of a title a unit can be filed with: its type is one of [`type_names`].
+pub fn title_type_known(title: &str) -> Option<TitleType<'_>> {
+    title_type(title).filter(|kind| type_names().any(|name| name == kind.name))
+}
+
 /// The Conventional Commit types `unit` is already marked as: those of its `type:` labels, and the
 /// one its native type stands for, when that native type stands for one alone.
 pub fn types_of(unit: &Unit) -> Vec<&'static str> {

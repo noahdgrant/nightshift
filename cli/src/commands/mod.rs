@@ -19,6 +19,7 @@ mod plan;
 mod retro;
 mod run;
 mod runner;
+mod scan;
 mod self_;
 mod session;
 mod signal;
@@ -70,6 +71,9 @@ pub enum Command {
     /// Watch what the project runs, and file a unit for what goes wrong there.
     #[command(subcommand, arg_required_else_help = true)]
     Signal(Signal),
+    /// Read a part of the code again for security faults and drift from the coding standards.
+    #[command(subcommand, arg_required_else_help = true)]
+    Scan(Scan),
     /// Measure a skill on cases whose right answer is known. Makes real harness calls.
     #[command(subcommand, arg_required_else_help = true)]
     Eval(Eval),
@@ -189,6 +193,14 @@ pub enum Signal {
 }
 
 #[derive(Subcommand)]
+pub enum Scan {
+    /// Scan today's part of the code, and file a unit for each of its worst findings.
+    Run(scan::RunArgs),
+    /// Print what each scan so far read, found and cost, and the withheld findings that wait.
+    List,
+}
+
+#[derive(Subcommand)]
 pub enum Eval {
     /// Run the intent, spec, plan, review (verifiers included) or verify skill on its cases and
     /// report how often it is right. Every run is one or more real harness calls and costs
@@ -253,7 +265,7 @@ fn factory_needed(command: &Command) -> bool {
             Workspace::New(_) => true,
             Workspace::Remove(_) | Workspace::Prune(_) => false,
         },
-        Command::Session(_) | Command::Signal(_) => true,
+        Command::Session(_) | Command::Signal(_) | Command::Scan(_) => true,
         Command::Grade(_) | Command::Replay(_) | Command::Event(_) => true,
         Command::Runner(verb) => match verb {
             Runner::Start(_) | Runner::Install => true,
@@ -320,6 +332,10 @@ pub fn run(command: Command) -> Result<()> {
             Grade::Improve(args) => improve::run(args),
         },
         Command::Signal(Signal::Run(args)) => signal::run(args),
+        Command::Scan(verb) => match verb {
+            Scan::Run(args) => scan::run(args),
+            Scan::List => scan::list(),
+        },
         Command::Eval(verb) => match verb {
             Eval::Run(args) => eval::run(args),
             Eval::Add(args) => eval::add(args),

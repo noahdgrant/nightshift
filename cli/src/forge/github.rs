@@ -430,6 +430,15 @@ impl Forge for GitHub {
         repository_address(&self.repository_get(repo)?)
     }
 
+    /// An internal repository is private to GitHub, and all of the enterprise reads it.
+    fn repository_is_private(&self, repo: &Path) -> Result<bool> {
+        let info = self.repository_get(repo)?;
+        let private = info["private"]
+            .as_bool()
+            .context("the forge did not say whether the repository is private")?;
+        Ok(private && info["visibility"].as_str().is_none_or(|v| v == "private"))
+    }
+
     fn origin_problem(&self, repo: &Path, origin: Option<&str>) -> Option<String> {
         let changed = self.repository_name_get(repo);
         let origin = self.origin_get(repo, origin);
@@ -2064,6 +2073,25 @@ esac
         assert_eq!(name, "code.example.com/o/r");
         let forge = fake(tmp.path(), r#"{"message":"moved"}"#);
         assert!(forge.repository_name_get(tmp.path()).is_err());
+    }
+
+    #[test]
+    fn a_repository_is_private_only_when_the_forge_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (said, private) in [
+            (r#"{"private": true, "visibility": "private"}"#, Some(true)),
+            (r#"{"private": true}"#, Some(true)),
+            (
+                r#"{"private": true, "visibility": "internal"}"#,
+                Some(false),
+            ),
+            (r#"{"private": false, "visibility": "public"}"#, Some(false)),
+            (r#"{"visibility": "private"}"#, None),
+            ("", None),
+        ] {
+            let read = fake(tmp.path(), said).repository_is_private(tmp.path());
+            assert_eq!(read.ok(), private, "{said}");
+        }
     }
 
     #[test]

@@ -215,7 +215,7 @@ pub fn blockers_undocumented(unit: &Unit, open: &[Unit]) -> Vec<u64> {
 /// The numbers a line names after `blocked by`, when it starts with those words once the
 /// markdown around them (a bullet, bold) is stripped. A quoted line names none: it is a report, and
 /// may be an outsider's words. Reading stops at the first word that is not `#n`, `and` or `&`.
-fn blocked_by_line(line: &str) -> Vec<u64> {
+pub fn blocked_by_line(line: &str) -> Vec<u64> {
     const WORDS: &str = "blocked by";
     let decoration = |c: char| matches!(c, '-' | '*' | '_') || c.is_whitespace();
     let line = line.trim_start_matches(decoration);

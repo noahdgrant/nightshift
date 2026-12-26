@@ -65,9 +65,40 @@ pub fn secrets_of(variables: impl Iterator<Item = (String, String)>) -> Vec<Stri
 }
 
 /// The ways a log that escapes its text writes the character a terminal sequence starts with.
-const ESCAPES_WRITTEN: [&str; 9] = [
-    "\\u001b", "\\u001B", "\\x1b", "\\x1B", "\\033", "#033", "\\e", "\\u{1b}", "^[",
-];
+const ESCAPES_WRITTEN: [&str; 5] = ["\\u001b", "\\u001B", "\\x1b", "\\x1B", "\\033"];
+
+/// More of them, which other text holds too, as `^[[:alpha:]]` does. Each counts only where a whole
+/// colour code follows, or it would take the first letter off a token.
+const ESCAPES_AMBIGUOUS: [&str; 4] = ["#033", "\\e", "\\u{1b}", "^["];
+
+/// Whether `text` starts with the rest of a colour code after its `[`: numbers with semicolons, or
+/// a `?` as the code that hides the cursor has, then a letter. Without a number only the two that
+/// `grep` and `git` write count, `m` and `K`.
+fn colour_follows(text: &str) -> bool {
+    let end = text
+        .find(|c: char| !c.is_ascii_digit() && c != ';' && c != '?')
+        .unwrap_or(text.len());
+    let (numbers, rest) = text.split_at(end);
+    rest.starts_with(['m', 'K'])
+        || (numbers.contains(|c: char| c.is_ascii_digit())
+            && rest.starts_with(|c: char| c.is_ascii_alphabetic()))
+}
+
+/// `text` with the character itself wherever `written` stands for it before a colour code.
+fn ambiguous_replace(text: &str, written: &str) -> String {
+    let start = format!("{written}[");
+    let mut parts = text.split(start.as_str());
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        out.push_str(if colour_follows(part) {
+            "\u{1b}["
+        } else {
+            &start
+        });
+        out.push_str(part);
+    }
+    out
+}
 
 /// `text` as a person reads it in a terminal: without colours and the other sequences for it, and
 /// without control characters. Either can stand within a secret or right before it, and hide it.
@@ -75,6 +106,9 @@ fn plain(text: &str) -> String {
     let mut text = text.replace("\r\n", "\n").replace('\r', "\n");
     for written in ESCAPES_WRITTEN {
         text = text.replace(&format!("{written}["), "\u{1b}[");
+    }
+    for written in ESCAPES_AMBIGUOUS {
+        text = ambiguous_replace(&text, written);
     }
     let mut out = String::new();
     for line in text.split_inclusive('\n') {
@@ -342,9 +376,23 @@ mod tests {
     #[test]
     fn each_way_a_log_writes_a_terminal_sequence_hides_no_secret() {
         let token = format!("ghp{}", "_0123456789abcdefghij");
-        for written in ESCAPES_WRITTEN {
-            let text = format!("a {written}[31m{token}{written}[0m b");
-            assert_eq!(redact(&text, &[]), "a [removed] b", "{written}");
+        for written in ESCAPES_WRITTEN.iter().chain(&ESCAPES_AMBIGUOUS) {
+            for (before, after) in [("31m", "0m"), ("01;31m", "m"), ("K", "K"), ("?25l", "?25h")] {
+                let text = format!("a {written}[{before}{token}{written}[{after} b");
+                assert_eq!(redact(&text, &[]), "a [removed] b", "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn text_that_only_looks_like_a_terminal_sequence_stays_and_hides_no_secret() {
+        let token = format!("ghp{}", "_0123456789abcdefghij");
+        for written in ESCAPES_AMBIGUOUS {
+            let text = format!("{written}[{token}]");
+            assert_eq!(redact(&text, &[]), format!("{written}[[removed]]"));
+        }
+        for text in ["^[[:alpha:]]", r"C:\e[0]", "^[[0-9]", "^[[?a]", "^[["] {
+            assert_eq!(redact(text, &[]), text);
         }
     }
 

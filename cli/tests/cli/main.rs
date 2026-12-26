@@ -1,6 +1,7 @@
 pub mod areas;
 pub mod auto;
 mod check;
+mod code_scan;
 mod common;
 mod config;
 mod conventions;

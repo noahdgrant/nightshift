@@ -6,6 +6,7 @@ use std::path::Path;
 use anyhow::Result;
 
 use crate::forge::{Comment, Forge, DISCLOSURE};
+use crate::marker;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Record {
@@ -18,8 +19,8 @@ impl Record {
     /// that keeps a record without `ns`.
     pub fn marker(self) -> &'static str {
         match self {
-            Record::Spec => "<!-- ns:spec -->",
-            Record::Plan => "<!-- ns:plan -->",
+            Record::Spec => marker::SPEC,
+            Record::Plan => marker::PLAN,
         }
     }
 }

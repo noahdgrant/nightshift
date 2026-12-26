@@ -660,13 +660,16 @@ const VERIFIER_RULES: &str = "# Check one review finding\n\n\
     change breaks, loses data or opens a hole) or Important (it misses a requirement of the unit or \
     a test the change needs). Do not confirm a finding that is only style or preference, a guess \
     about what a run would do that the code does not bear out, or a disagreement with a choice the \
-    build summary defends with a sound reason.\n\n\
-    End with two lines: `REASON: <one sentence>`, then exactly `CONFIRMED` or `NOT CONFIRMED`.";
+    build summary defends with a sound reason.";
+
+/// How a verifier is told to answer, which [`vote_parse`] reads.
+pub const VERIFIER_ANSWER: &str =
+    "End with two lines: `REASON: <one sentence>`, then exactly `CONFIRMED` or `NOT CONFIRMED`.";
 
 /// The prompt that has a verifier check one finding.
 fn verifier_prompt(checked: &Checked, finding: &str) -> String {
     format!(
-        "{VERIFIER_RULES}\n\n# The finding, from the {} session\n\n{finding}\n\n\
+        "{VERIFIER_RULES}\n\n{VERIFIER_ANSWER}\n\n# The finding, from the {} session\n\n{finding}\n\n\
          # The unit\n\n## {}\n\n{}\n\n# The build summary\n\n{}\n\n# The change\n\n{}\n\n\
          # The coding standards\n\n{}",
         checked.focus.name,
@@ -680,7 +683,7 @@ fn verifier_prompt(checked: &Checked, finding: &str) -> String {
 
 /// How one verifier answered, with its reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Vote {
+pub enum Vote {
     Confirmed(String),
     NotConfirmed(String),
     /// It gave no answer, so it counts as confirming: the finding stands, as it would with no
@@ -709,7 +712,7 @@ impl std::fmt::Display for Vote {
 
 /// The vote in a verifier's `reply`: its last line `CONFIRMED` or `NOT CONFIRMED`, and its reason
 /// on one line. A reply that ends in neither is [`Vote::Unanswered`].
-fn vote_parse(reply: &str) -> Vote {
+pub fn vote_parse(reply: &str) -> Vote {
     let vote = match reply
         .lines()
         .rev()
@@ -962,6 +965,14 @@ fn kept<'a>(last: Option<&'a str>, since: Option<&str>, focus: &Focus) -> Option
 /// build file (`CMakeLists.txt`), a dependency list (`requirements.txt`) or test data.
 const DOCS: [&str; 4] = ["md", "markdown", "rst", "adoc"];
 
+/// Whether the file at `path` is a doc, by its extension.
+pub fn is_doc(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| DOCS.contains(&e))
+}
+
 /// Whether `diff`, a unified diff as `git diff` makes it, changes anything `area` judges. Every
 /// area judges a change to code, any file that is not a doc under its old or new name, and spec
 /// and docs and comments a change to a doc as well. A diff with text but no file header it can read (coloured, say)
@@ -979,13 +990,7 @@ fn reaches(diff: &str, area: Area) -> bool {
     if files.peek().is_none() {
         return !diff.trim().is_empty();
     }
-    files.any(|file| {
-        let doc = std::path::Path::new(file)
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| DOCS.contains(&e));
-        !doc || area.judges_docs()
-    })
+    files.any(|file| !is_doc(file) || area.judges_docs())
 }
 
 /// The section the session of `focus` wrote in the kept review `text`, without its heading.

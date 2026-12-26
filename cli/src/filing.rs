@@ -154,9 +154,7 @@ struct Wanted {
 }
 
 fn labels_wanted(draft: &Draft) -> Result<Wanted> {
-    let kind = labels::title_type(&draft.title)
-        .filter(|kind| labels::type_names().any(|name| name == kind.name));
-    let Some(kind) = kind else {
+    let Some(kind) = labels::title_type_known(&draft.title) else {
         let types: Vec<&str> = labels::type_names().collect();
         bail!(
             "the title {:?} is not a Conventional Commit title, `type(scope): subject`, with one of the types {}",

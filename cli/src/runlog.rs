@@ -238,6 +238,22 @@ impl RunLog {
         })
     }
 
+    /// Makes the file, when it is not there yet, one that only this user can read.
+    pub fn private_ensure(&self) -> Result<()> {
+        if self.path.exists() {
+            return Ok(());
+        }
+        let dir = self.path.parent().context("the run log has no directory")?;
+        std::fs::create_dir_all(dir)?;
+        // A temporary file is this user's alone, and keeps that when it gets its name.
+        match tempfile::NamedTempFile::new_in(dir)?.persist_noclobber(&self.path) {
+            Err(e) if e.error.kind() != std::io::ErrorKind::AlreadyExists => {
+                Err(e.error).with_context(|| format!("cannot create {}", self.path.display()))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Adds `event`, with the time it was added.
     pub fn append(&self, event: &Value) -> Result<()> {
         let mut event = event.clone();
