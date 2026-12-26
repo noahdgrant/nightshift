@@ -467,6 +467,9 @@ pub struct ChangeRequestAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeadAndLabels {
     pub branch: String,
+    /// Whether the forge says that the branch is in the repository itself. In a fork, the branch can
+    /// have the name of a unit's and is not the unit's.
+    pub own: bool,
     pub labels: Vec<String>,
 }
 

@@ -9,7 +9,7 @@ use chrono::{DateTime, Local};
 use serde_json::{json, Value};
 
 use crate::approvals::{approval_in_force, Approval, Approvals};
-use crate::forge::{ChangeRequestName, ChangeRequestVerb, Forge};
+use crate::forge::{ChangeRequestName, ChangeRequestVerb, Forge, HeadAndLabels};
 use crate::harness::{self, Decision, Hook, HookEvent, Kind};
 use crate::layer::{self, Layer, Recorded};
 use crate::manifest::{self, CheckBeforeFinish, SuperviseHooks};
@@ -224,6 +224,7 @@ pub fn shell_command_decide(
     dir: &Path,
 ) -> Option<Decision> {
     let unit_branch = |branch: &str| branch.starts_with(workspace::BRANCH_PREFIX);
+    let of_unit = |found: &HeadAndLabels| found.own && unit_branch(&found.branch);
     let mut ask = None;
     let mut allowed = Vec::new();
     let commands = os.script_commands(script);
@@ -243,7 +244,7 @@ pub fn shell_command_decide(
             continue;
         };
         match action.verb {
-            ChangeRequestVerb::Close if unit_branch(&found.branch) => {
+            ChangeRequestVerb::Close if of_unit(&found) => {
                 return Some(Decision::Refuse(format!(
                     "This closes the change request of an ns unit ({}). Closing one by hand leaves the unit stuck. Resume the unit with `ns unit run <unit>`, or start it over with `ns unit run <unit> --fresh`.",
                     found.branch
@@ -252,7 +253,9 @@ pub fn shell_command_decide(
             ChangeRequestVerb::Merge
                 if found.labels.iter().any(|l| l == labels::NEEDS_HUMAN_MERGE) =>
             {
-                match approval_find(approvals, log, os.time_now(), &found.branch) {
+                let approval = of_unit(&found)
+                    .then(|| approval_find(approvals, log, os.time_now(), &found.branch));
+                match approval.flatten() {
                     Some((unit, _)) if needs_two(log, unit) => {
                         ask = Some(Decision::Ask(MERGE_TWO.to_string()));
                     }
@@ -740,6 +743,7 @@ mod tests {
             };
             Ok(HeadAndLabels {
                 branch,
+                own: true,
                 labels: labels
                     .then(|| labels::NEEDS_HUMAN_MERGE.to_string())
                     .into_iter()
