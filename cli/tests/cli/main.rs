@@ -8,6 +8,7 @@ mod config;
 mod conventions;
 mod define;
 mod doctor;
+mod escaped_case;
 mod eval;
 mod eval_replay;
 mod event;

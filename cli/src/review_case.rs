@@ -1,15 +1,72 @@
-//! The defect a review case names, and whether a finding is of it. Both name files and lines, so a
-//! person can check the answer by looking, and it costs no session. It goes wrong in two ways: a
-//! finding of something else at those lines counts as the defect, and a finding of the defect that
-//! gives another place does not.
+//! The files of a review case, the defect it names, and whether a finding is of it. Both name files
+//! and lines, so a person can check the answer by looking, and it costs no session. It goes wrong in
+//! two ways: a finding of something else at those lines counts as the defect, and a finding of the
+//! defect that gives another place does not.
 
 use std::path::Path;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
+
+use crate::forge::Unit;
+use crate::states::verdict::Verdict;
+use crate::vcs::CommitChange;
+
+/// Where a repository keeps its review cases, from its root.
+pub const DIR: &str = "evals/review";
 
 /// The file of a case that names its defect: a location on each line up to the first blank one,
 /// then what is wrong there, for a person.
 pub const FILE: &str = "defect";
+
+/// Writes a case into the new directory `dir`: the `change` that a commit made for `unit`, and the
+/// verdict a review of it should reach. `defect` is the text of its [`FILE`], when it names one.
+pub fn write(
+    dir: &Path,
+    unit: &Unit,
+    change: &CommitChange,
+    expect: &Verdict,
+    defect: Option<String>,
+) -> Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    let mut files = vec![
+        (
+            "unit.md",
+            format!("{}\n\n{}\n", unit.title, unit.body.trim()),
+        ),
+        ("change.diff", format!("{}\n", change.diff)),
+        ("build.md", format!("{}\n", change.body)),
+        ("expect", format!("{}\n", expect.word())),
+    ];
+    files.extend(defect.map(|text| (FILE, text)));
+    for (file, text) in files {
+        std::fs::write(dir.join(file), text)
+            .with_context(|| format!("cannot write {}", dir.join(file).display()))?;
+    }
+    Ok(())
+}
+
+/// The lines `diff` shows of the file at `path`, by their numbers after the change.
+pub fn lines_shown(diff: &str, path: &str) -> Vec<u32> {
+    let mut shown = Vec::new();
+    let mut inside = false;
+    let mut next = 0;
+    for line in diff.lines() {
+        if let Some(file) = line.strip_prefix("+++ b/") {
+            // Git ends a name that has a space in it with a tab.
+            inside = file.trim_end_matches('\t') == path;
+        } else if line.starts_with("diff --git") {
+            inside = false;
+        } else if let Some(hunk) = line.strip_prefix("@@ ") {
+            let new = hunk.split_once('+').map_or("", |(_, new)| new);
+            let first = new.split([',', ' ']).next().unwrap_or_default();
+            next = first.parse().unwrap_or(0);
+        } else if inside && next > 0 && !line.starts_with(['-', '\\']) {
+            shown.push(next);
+            next += 1;
+        }
+    }
+    shown
+}
 
 /// Where a review case's defect is. A finding at any one of the locations is of the defect.
 #[derive(Debug, Clone, PartialEq, Eq)]
