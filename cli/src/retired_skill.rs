@@ -191,8 +191,10 @@ mod tests {
         for (name, _) in skill::embedded() {
             assert!(!name_is(name), "{name}");
             let text = skill::load_for_unit(name).unwrap();
-            for (old, _) in RETIRED {
-                assert!(!text.contains(old), "{name}: {old}");
+            // Whole names, for one that is in use can start with a retired one.
+            let named = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+            for word in named {
+                assert!(!name_is(word), "{name}: {word}");
             }
         }
     }

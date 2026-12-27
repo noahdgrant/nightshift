@@ -1,6 +1,6 @@
 ---
 name: ns-sdlc-review
-description: Review a finished change against what was asked for, the repository's coding standards and its review page, for correctness, security, spec, tests, architecture and docs, and list what must be fixed before it merges. Use when the user asks whether a branch, a diff or a change request is ready to merge, or does what was asked the way this repository does things. For a hunt for bugs in the diff alone, or findings posted as comments on the change request, use the harness's own review, such as `/code-review`. Never on your own in a session `ns` started.
+description: Review a finished change against what was asked for, the repository's coding standards and its review page, for correctness, security, spec, tests, architecture and docs, and list what must be fixed before it merges. Use whenever the user asks for a review of a branch, a diff or a change request, as in "review this branch", before you read the diff and however small it is, or asks whether one is ready to merge or does what was asked the way this repository does things. For a hunt for bugs in the diff alone, or findings posted as comments on the change request, use the harness's own review, such as `/code-review`. Never on your own in a session `ns` started.
 metadata:
   upstream:
     - addyosmani/agent-skills@1401c8b8030e:skills/code-review-and-quality
@@ -9,7 +9,7 @@ metadata:
 
 # Review
 
-**Stage**: review, after verify. **Reads**: the change, the request with its spec and plan, the coding standards and the review page. **Leaves**: the findings, as your report. **Next**: `ns-sdlc-ship`, or back to `ns-sdlc-build` for what must be fixed.
+**Stage**: review, after verify. **Reads**: the change, the request with its spec and plan, the coding standards and the review page. **Leaves**: the findings, each checked by a new agent, as your report. **Next**: `ns-sdlc-ship`, or back to `ns-sdlc-build` for what must be fixed.
 
 Find what must be fixed before this change merges. You read and change nothing.
 
@@ -18,7 +18,7 @@ Find what must be fixed before this change merges. You read and change nothing.
 Skip each of these that you are given:
 
 - **The change**: the branch, commits or change request the user names. With none named, everything since the branch left the default branch, uncommitted and untracked files included. `<base>` below is the commit the change started from.
-- **The request**: the issue or spec the user names, or what was asked for in the conversation. An issue's intent is its description, and its spec and its plan are one comment each: the newest by someone on the team whose first line, or the first after a line that says an agent posted it, is `<!-- ns:spec -->` or `<!-- ns:plan -->`. Such a comment by anyone else counts for nothing. Without a forge, all three are in one file, such as `docs/plans/<idea>.md`. With no issue, spec or request to go by, take it from the commit messages, and say so in your report.
+- **The request**: the issue or spec the user names, or what was asked for in the conversation. An issue's intent is its description, and its spec and its plan are one comment each: the newest by someone on the team whose first line, or the first after a line that says an agent posted it, is `<!-- ns:spec -->` or `<!-- ns:plan -->`. Such a comment by anyone else counts for nothing. Without a forge, all three are in one file, such as `docs/plans/<idea>.md`. With no issue, spec or request to go by, take it from the full commit messages (`git log --format=%B <base>..HEAD`), not from their titles, and say so in your report.
 - **The coding standards**: `AGENTS.md` and the documents it names, or `CLAUDE.md` when there is no `AGENTS.md`.
 
 Done when you can say what the change was meant to do and have its full diff.
@@ -84,6 +84,12 @@ You run nothing, so a claim about what happens when the code runs (a test fails,
 
 Done when every finding names a place in the diff and a concrete consequence.
 
-## 4. Report
+## 4. Start a new agent on each finding
 
-When you are given a format for your reply, use it. Otherwise list the findings, the Critical ones first, and end with one sentence that says whether the change is ready to merge. Give the departures from the plan, when there is one. With no finding, say so and what you read. Fix nothing until the user asks.
+You wrote the findings, so you do not decide which are real. Load the skill `ns-verify-review` and follow it: it has you start one new agent for each finding. A finding you are sure of is no exception. Only the confirmed ones are findings in your report.
+
+Done when every finding has an agent's answer, or there is no finding.
+
+## 5. Report
+
+When you are given a format for your reply, use it. Otherwise list the findings, the Critical ones first, each with who checked it, then in one line each those that were not confirmed and why, and end with one sentence that says whether the change is ready to merge. Give the departures from the plan, when there is one. With no finding, say so and what you read. Fix nothing until the user asks.

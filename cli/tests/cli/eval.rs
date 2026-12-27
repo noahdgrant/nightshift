@@ -1415,6 +1415,55 @@ else echo '{FAILS}'; fi"##
 }
 
 #[test]
+fn against_gives_each_sides_verifiers_the_text_of_their_version() {
+    let repo = repo_with_defect();
+    skill_write(&repo, "ns-verify-review", "OLDTEXT");
+    let commit = skill_commit(&repo, "ns-sdlc-review", "TEXT");
+    skill_write(&repo, "ns-verify-review", "NEWTEXT");
+    // A verifier with the old text rejects the finding, and none can read the skill in its copy.
+    let votes = format!(
+        r#"[ -e skills ] && exit 1
+if grep -q NEWTEXT "$b/prompt"; then {CONFIRMS}; else {REJECTS}; fi"#
+    );
+    let args = ["--runs", "2", "--against", commit.as_str()];
+    let out = eval_with(&repo, "review", &raises(&["x:4"], &votes), &args).success();
+    let case = report(&out)["cases"][0].clone();
+    assert_eq!(counts(&case["against"]), [0, 0, 2, 0], "{case}");
+    assert_eq!(counts(&case["now"]), [2, 0, 0, 0], "{case}");
+    assert_eq!(case["change"], "better");
+}
+
+#[test]
+fn against_a_version_with_no_text_for_verifiers_gives_both_sides_the_one_there_is_now() {
+    let repo = repo_with_defect();
+    let commit = skill_commit(&repo, "ns-sdlc-review", "OLDTEXT");
+    skill_write(&repo, "ns-sdlc-review", "NEWTEXT");
+    skill_write(&repo, "ns-verify-review", "CHECKTEXT");
+    let votes = format!(r#"grep -q CHECKTEXT "$b/prompt" || exit 1; {REJECTS}"#);
+    let args = ["--runs", "1", "--against", commit.as_str()];
+    let out = eval_with(&repo, "review", &raises(&["x:4"], &votes), &args).success();
+    let case = report(&out)["cases"][0].clone();
+    assert_eq!(counts(&case["against"]), [0, 0, 1, 0], "{case}");
+    assert_eq!(counts(&case["now"]), [0, 0, 1, 0], "{case}");
+    let err = stderr_of(&out);
+    let says = format!("the commit {commit} has no ns-verify-review");
+    assert!(err.contains(&says), "{err}");
+}
+
+#[test]
+fn against_says_when_the_workspace_has_no_text_for_verifiers() {
+    let repo = repo_with_defect();
+    let commit = skill_commit(&repo, "ns-sdlc-review", "OLDTEXT");
+    skill_write(&repo, "ns-sdlc-review", "NEWTEXT");
+    let votes = format!(r#"grep -q '^# Verify a review' "$b/prompt" || exit 1; {REJECTS}"#);
+    let args = ["--runs", "1", "--against", commit.as_str()];
+    let out = eval_with(&repo, "review", &raises(&["x:4"], &votes), &args).success();
+    let err = stderr_of(&out);
+    let says = "cannot read ns-verify-review in the workspace";
+    assert!(err.contains(says), "{err}");
+}
+
+#[test]
 fn against_what_cannot_be_compared_is_an_error_before_any_call() {
     let repo = Repo::new();
     let empty = git(&repo.path, &["rev-parse", "HEAD"]).trim().to_string();
@@ -1592,7 +1641,7 @@ fn raises(at: &[&str], votes: &str) -> String {
         })
         .collect();
     format!(
-        r#"if grep -q '^# Check one review finding' "$b/prompt"; then
+        r#"if grep -q '^# The finding, from the ' "$b/prompt"; then
 echo x >> "$b/verifiers"
 cp "$b/prompt" "$b/verifier-prompt"
 echo "$*" > "$b/verifier-args"
@@ -1743,6 +1792,8 @@ fn a_verifier_is_given_what_ns_unit_run_gives_it_in_the_copy_of_the_repository()
     let read = |f: &str| std::fs::read_to_string(bin.join(f)).unwrap();
     let prompt = read("verifier-prompt");
     for part in [
+        "# Verify a review",
+        "exactly `CONFIRMED` or `NOT CONFIRMED`",
         "# The finding, from the All areas session\n\n### 1. Important: a title",
         "# The unit\n\n## feat: a title\n\nA description.",
         "# The build summary\n\nbuilt it",

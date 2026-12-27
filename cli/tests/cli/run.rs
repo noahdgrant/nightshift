@@ -470,7 +470,7 @@ esac"#,
 reviewed="{bin}/reviewed"
 p="$(cat)"
 kind=build
-case "$p" in *"Give the missing statuses"*) kind=status;; *"Write the findings that miss the form"*) kind=raising;; *"The risk of one change"*) kind=risk;; *"You check what only a merge could show"*) kind=after_merge;; *"ended with no build summary"*) kind=ask;; *"Rewrite the build summary"*) kind=summary;; *"Check the rewritten build summary"*) kind=recheck;; *"Check one review finding"*) kind=verifier;; *"You diagnose one bug"*) kind=troubleshoot;; *"decide what happens to one unit"*) kind=triage;; *"Find what must be fixed before this change merges"*) kind=review;; *"Run the real thing and record what you saw"*) kind=verify;; *"You grade how one unit went"*) kind=retrospective;; esac
+case "$p" in *"Give the missing statuses"*) kind=status;; *"Write the findings that miss the form"*) kind=raising;; *"The risk of one change"*) kind=risk;; *"You check what only a merge could show"*) kind=after_merge;; *"ended with no build summary"*) kind=ask;; *"Rewrite the build summary"*) kind=summary;; *"Check the rewritten build summary"*) kind=recheck;; *"The finding, from the "*) kind=verifier;; *"You diagnose one bug"*) kind=troubleshoot;; *"decide what happens to one unit"*) kind=triage;; *"Find what must be fixed before this change merges"*) kind=review;; *"Run the real thing and record what you saw"*) kind=verify;; *"You grade how one unit went"*) kind=retrospective;; esac
 echo "$kind $*" >> "{bin}/claude.calls"
 # Marks what follows as the build summary, in a session that was not resumed unless it should.
 mark() {{ case "$args" in *--resume*) [ '{resume_marks}' = true ] || return 0;; esac; echo '<!-- ns:summary -->'; }}
@@ -498,7 +498,7 @@ case "$p" in
   [ -e "{bin}/status-says" ] || statuses '{recheck}'; echo 'The summary now says what the diff does.'; echo '{recheck}';;
 *"Scan one part of the code"*) if [ -f "{bin}/scan-says" ]; then cat "{bin}/scan-says"; else echo NOTHING; fi;;
 *"Check one finding of a scan"*) . "{bin}/scan-check";;
-*"Check one review finding"*)
+*"The finding, from the "*)
   n=$(ls "{bin}"/verifier.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/verifier.prompt.$((n+1))"
   case "$(printf %s '{verifiers}' | cut -c$((n+1)))" in n) printf 'REASON: the code is right\nNOT CONFIRMED\n';; x) echo 'Ran out of ideas.';; e) exit 3;; w) touch stray.txt; printf 'REASON: it is wrong\nCONFIRMED\n';; *) printf 'REASON: it is wrong\nCONFIRMED\n';; esac;;
 *"You diagnose one bug"*) {session}*) printf '### Repro\nrun it\n\nROUTE: build\n';; esac;;

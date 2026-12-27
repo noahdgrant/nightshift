@@ -28,7 +28,7 @@ fn sync_writes_every_skill_where_claude_finds_it() {
     let report = sync_in(&repo.path);
     assert_eq!(report["synced"][0]["harness"], "claude");
     assert_eq!(report["synced"][0]["dir"], ".claude/skills");
-    assert_eq!(report["synced"][0]["written"], 19);
+    assert_eq!(report["synced"][0]["written"], 20);
     // `ns self install` puts it with the user's own, and a session would find it twice.
     assert!(!skill_file(&repo, "ns-setup").exists());
     assert_eq!(
@@ -75,7 +75,7 @@ fn unit_workspace(repo: &Repo) -> std::path::PathBuf {
     workspace
 }
 
-const STATE_SKILLS: [&str; 8] = [
+const STATE_SKILLS: [&str; 9] = [
     "ns-sdlc-build",
     "ns-sdlc-plan",
     "ns-sdlc-review",
@@ -84,6 +84,7 @@ const STATE_SKILLS: [&str; 8] = [
     "ns-sdlc-verify",
     "ns-triage",
     "ns-troubleshoot",
+    "ns-verify-review",
 ];
 
 #[test]
@@ -810,7 +811,7 @@ fn sync_in_a_repository_with_only_the_framework_writes_nothing_of_the_factory() 
     let repo = Repo::bare();
     manifest_write(&repo, "layer = \"framework\"\n");
     let report = sync_in(&repo.path);
-    assert_eq!(report["synced"][0]["written"], 17);
+    assert_eq!(report["synced"][0]["written"], 18);
     let hooks = settings(&repo)["hooks"].to_string();
     assert!(!hooks.contains("session-start"), "{hooks}");
     let text = manifest(&repo);

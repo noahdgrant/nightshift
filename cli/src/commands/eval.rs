@@ -64,13 +64,21 @@ impl Skill {
         }
     }
 
-    /// The skill's `text` as its cases' sessions are given it: with the `rules` that hold only for a
-    /// unit where the sessions `ns` starts are what is measured, and alone where a conversation is.
-    fn told(self, text: &str, rules: Option<&str>) -> String {
+    /// The names of the skills its cases' sessions are given: its own, and for a review also that of
+    /// the verifiers.
+    fn names(self) -> Vec<&'static str> {
+        match self {
+            Skill::Review => vec![self.name(), skill::VERIFY_REVIEW],
+            Skill::Intent | Skill::Spec | Skill::Plan | Skill::Verify => vec![self.name()],
+        }
+    }
+
+    /// The `text` of the skill `name` as its cases' sessions are given it: with the `rules` that hold
+    /// only for a unit where the sessions `ns` starts are what is measured, and alone where a
+    /// conversation is.
+    fn told(self, name: &str, text: &str, rules: Option<&str>) -> String {
         match (self, rules) {
-            (Skill::Review | Skill::Verify, Some(rules)) => {
-                skill::for_unit(self.name(), text, rules)
-            }
+            (Skill::Review | Skill::Verify, Some(rules)) => skill::for_unit(name, text, rules),
             // A version with no such file is from before the skill was split, and says it all itself.
             (Skill::Review | Skill::Verify, None)
             | (Skill::Intent | Skill::Spec | Skill::Plan, _) => text.to_string(),
@@ -223,8 +231,13 @@ pub fn run(args: RunArgs) -> Result<()> {
                 Skill::Intent | Skill::Spec => skill::load(skill::GRILLING)? + "\n\n",
                 Skill::Plan | Skill::Review | Skill::Verify => String::new(),
             };
-            let run = |skill: &str, case: &conversation::Case| {
-                conversation::run(&*harness, &format!("{beside}{skill}"), case, &limits)
+            let run = |texts: &Texts, case: &conversation::Case| {
+                conversation::run(
+                    &*harness,
+                    &format!("{beside}{}", texts.skill),
+                    case,
+                    &limits,
+                )
             };
             measure(args.skill, &versions, &cases, args.runs, &run)
         }
@@ -238,7 +251,7 @@ pub fn run(args: RunArgs) -> Result<()> {
             let page = review_page::section(page.as_deref());
             let versions = Versions::read(&*vcs, &root, args.skill, args.against.as_deref())?;
             let copy = repository_copy(&*vcs, &*harness, &root, args.skill)?;
-            let run = |skill: &str, case: &Case| {
+            let run = |texts: &Texts, case: &Case| {
                 let policies = match case.policies.is_empty() {
                     true => &policies,
                     false => &case.policies,
@@ -250,7 +263,11 @@ pub fn run(args: RunArgs) -> Result<()> {
                 );
                 let review = Review {
                     dir: copy.path(),
-                    skill: &standards::instructions(&format!("{skill}\n\n{page}"), &standards),
+                    skill: &standards::instructions(
+                        &format!("{}\n\n{page}", texts.skill),
+                        &standards,
+                    ),
+                    verifier: &texts.verifier,
                     standards: &standards,
                     focuses,
                     verifiers,
@@ -262,7 +279,9 @@ pub fn run(args: RunArgs) -> Result<()> {
         Skill::Verify => {
             let cases = verify_cases_load(&dir, only)?;
             let versions = Versions::read(&*vcs, &root, args.skill, args.against.as_deref())?;
-            let run = |skill: &str, case: &VerifyCase| verify_run(&*harness, skill, case, &limits);
+            let run = |texts: &Texts, case: &VerifyCase| {
+                verify_run(&*harness, &texts.skill, case, &limits)
+            };
             measure(args.skill, &versions, &cases, args.runs, &run)
         }
     };
@@ -288,41 +307,82 @@ pub fn run(args: RunArgs) -> Result<()> {
 /// Where a repository keeps its cases, each with the verdict it should reach.
 const EVALS: &str = "evals";
 
+/// What the sessions of one version of a skill are told.
+#[derive(PartialEq, Eq)]
+struct Texts {
+    skill: String,
+    /// What the verifiers of a review are told. Empty for the other skills, which have none.
+    verifier: String,
+}
+
 /// The texts of the skill the cases run with.
 enum Versions {
-    /// The one this `ns` carries, as its states use it.
-    Now(String),
-    /// The one at `commit`, and the file in the workspace.
+    /// The ones this `ns` carries, as its states use them.
+    Now(Texts),
+    /// The ones at `commit`, and the files in the workspace.
     Against {
         commit: String,
-        before: String,
-        now: String,
+        before: Texts,
+        now: Texts,
     },
 }
 
 impl Versions {
-    /// An error when `against` names no commit, when either text is missing, and when they are the
-    /// same, since the runs would then cost subscription time and show nothing.
+    /// An error when `against` names no commit, when either text of the skill is missing, and when
+    /// both versions are the same, since the runs would then cost subscription time and show nothing.
     fn read(vcs: &dyn Vcs, root: &Path, skill: Skill, against: Option<&str>) -> Result<Versions> {
+        let carried = |name: &str| match skill {
+            Skill::Intent | Skill::Spec | Skill::Plan => skill::load(name),
+            Skill::Review | Skill::Verify => skill::load_for_unit(name),
+        };
+        let verifier = match skill {
+            Skill::Review => carried(skill::VERIFY_REVIEW)?,
+            Skill::Intent | Skill::Spec | Skill::Plan | Skill::Verify => String::new(),
+        };
         let Some(rev) = against else {
-            return Ok(Versions::Now(match skill {
-                Skill::Intent | Skill::Spec | Skill::Plan => skill::load(skill.name())?,
-                Skill::Review | Skill::Verify => skill::load_for_unit(skill.name())?,
+            return Ok(Versions::Now(Texts {
+                skill: carried(skill.name())?,
+                verifier,
             }));
         };
         let commit = vcs.commit_find(root, rev)?;
         let file = format!("skills/{}/SKILL.md", skill.name());
-        let before = vcs
-            .workspace_file_read(root, &commit, &file)?
+        let before = told_at(vcs, root, &commit, skill, skill.name())?
             .with_context(|| format!("the commit {rev} has no {file}"))?;
-        let now = std::fs::read_to_string(root.join(&file))
+        let now = told_now(root, skill, skill.name())
             .with_context(|| format!("cannot read {}", root.join(&file).display()))?;
-        let rules = skill::unit_rules_path(skill.name());
-        let rules_before = vcs.workspace_file_read(root, &commit, &rules)?;
-        let rules_now = std::fs::read_to_string(root.join(&rules)).ok();
-        let told =
-            |text: &str, rules: Option<String>| skill.told(skill::body(text), rules.as_deref());
-        let (before, now) = (told(&before, rules_before), told(&now, rules_now));
+        let (verifier_before, verifier_now) = match skill {
+            Skill::Review => {
+                let now = told_now(root, skill, skill::VERIFY_REVIEW).unwrap_or_else(|e| {
+                    eprintln!(
+                        "ns: cannot read {} in the workspace ({e}), so the newer version is told \
+                         what this ns carries",
+                        skill::VERIFY_REVIEW
+                    );
+                    verifier
+                });
+                let before = told_at(vcs, root, &commit, skill, skill::VERIFY_REVIEW)?;
+                if before.is_none() {
+                    eprintln!(
+                        "ns: the commit {rev} has no {}, so the verifiers of both versions are told \
+                         what it says now",
+                        skill::VERIFY_REVIEW
+                    );
+                }
+                (before.unwrap_or_else(|| now.clone()), now)
+            }
+            Skill::Intent | Skill::Spec | Skill::Plan | Skill::Verify => {
+                (verifier.clone(), verifier)
+            }
+        };
+        let before = Texts {
+            skill: before,
+            verifier: verifier_before,
+        };
+        let now = Texts {
+            skill: now,
+            verifier: verifier_now,
+        };
         if before == now {
             bail!("{file} says the same now as at {rev}, so there is nothing to compare");
         }
@@ -332,6 +392,30 @@ impl Versions {
             now,
         })
     }
+}
+
+/// What the skill `name` told the sessions of `skill`'s cases at `commit`. `None` when it was not
+/// there.
+fn told_at(
+    vcs: &dyn Vcs,
+    root: &Path,
+    commit: &str,
+    skill: Skill,
+    name: &str,
+) -> Result<Option<String>> {
+    let read = |file: &str| vcs.workspace_file_read(root, commit, file);
+    let Some(text) = read(&format!("skills/{name}/SKILL.md"))? else {
+        return Ok(None);
+    };
+    let rules = read(&skill::unit_rules_path(name))?;
+    Ok(Some(skill.told(name, skill::body(&text), rules.as_deref())))
+}
+
+/// [`told_at`] for the files as they are in the workspace at `root`.
+fn told_now(root: &Path, skill: Skill, name: &str) -> std::io::Result<String> {
+    let text = std::fs::read_to_string(root.join(format!("skills/{name}/SKILL.md")))?;
+    let rules = std::fs::read_to_string(root.join(skill::unit_rules_path(name))).ok();
+    Ok(skill.told(name, skill::body(&text), rules.as_deref()))
 }
 
 /// A case of either skill, as far as scoring it goes.
@@ -599,13 +683,13 @@ impl Change {
 }
 
 /// Runs every case `runs` times with each version of the skill, and reports the counts. `run` makes
-/// one run with the skill's text it is given; its error is a halt, which ends the runs.
+/// one run with the texts it is given; its error is a halt, which ends the runs.
 fn measure<C: Expected>(
     skill: Skill,
     versions: &Versions,
     cases: &[C],
     runs: u32,
-    run: &dyn Fn(&str, &C) -> Result<CaseRun>,
+    run: &dyn Fn(&Texts, &C) -> Result<CaseRun>,
 ) -> Value {
     let mut ok = true;
     let mut stopped: Option<anyhow::Error> = None;
@@ -614,13 +698,13 @@ fn measure<C: Expected>(
         if stopped.is_some() {
             break;
         }
-        let mut score = |text: &str| {
+        let mut score = |texts: &Texts| {
             let mut score = Score::default();
             for _ in 0..runs {
                 if stopped.is_some() {
                     break;
                 }
-                match run(text, case) {
+                match run(texts, case) {
                     Ok(done) => score.add(case, done),
                     Err(e) => stopped = Some(e),
                 }
@@ -629,8 +713,8 @@ fn measure<C: Expected>(
         };
         let mut report = json!({ "case": case.name(), "expected": case.expect().word() });
         match versions {
-            Versions::Now(text) => {
-                let now = score(text);
+            Versions::Now(texts) => {
+                let now = score(texts);
                 ok &= now.matches == runs as usize;
                 for (key, value) in now.report(case.scoring()).as_object().into_iter().flatten() {
                     report[key] = value.clone();
@@ -711,8 +795,9 @@ fn measure<C: Expected>(
 
 /// Copies the files git tracks in the workspace at `root`, as they are now, into a new temporary
 /// repository with one commit, without the cases: neither its files nor its history hold an answer.
-/// The files of `skill` are left out too, so a session has only the version in its prompt, and so are
-/// the hooks of `ns`, one of which would write the installed version back when a session starts.
+/// The files of the skills it is given are left out too, so a session has only the version in its
+/// prompt, and so are the hooks of `ns`, one of which would write the installed version back when a
+/// session starts.
 fn repository_copy(
     vcs: &dyn Vcs,
     harness: &dyn Harness,
@@ -723,9 +808,13 @@ fn repository_copy(
     let evals = root.join(EVALS);
     let hidden = std::fs::canonicalize(&evals).unwrap_or(evals);
     let inside = std::fs::canonicalize(root)?;
-    let skill_file = Path::new(skill.name()).join("SKILL.md");
-    let rules = root.join(skill::unit_rules_path(skill.name()));
-    let rules = std::fs::canonicalize(&rules).unwrap_or(rules);
+    let given_in_prompt = |file: &Path| {
+        skill.names().into_iter().any(|name| {
+            let rules = root.join(skill::unit_rules_path(name));
+            file.ends_with(Path::new(name).join("SKILL.md"))
+                || file == std::fs::canonicalize(&rules).unwrap_or(rules)
+        })
+    };
     for file in vcs.workspace_files_list(root)? {
         // A tracked file may be deleted, and a link may lead to a directory, to a case or out of
         // the repository.
@@ -733,7 +822,7 @@ fn repository_copy(
             continue;
         };
         let given = from.starts_with(&inside) && !from.starts_with(&hidden);
-        if !from.is_file() || !given || from.ends_with(&skill_file) || from == rules {
+        if !from.is_file() || !given || given_in_prompt(&from) {
             continue;
         }
         let to = tmp.path().join(&file);
@@ -1186,6 +1275,8 @@ struct Review<'a> {
     dir: &'a Path,
     /// The skill's text with the review page and the coding standards.
     skill: &'a str,
+    /// What its verifiers are told.
+    verifier: &'a str,
     standards: &'a str,
     focuses: &'a [Focus],
     /// The most verifiers that check each finding; none do when it is 0.
@@ -1248,6 +1339,7 @@ fn review_run(
         }
         failed.push(i);
         let checked = review::Checked {
+            told: review.verifier,
             focus,
             title: &case.title,
             body: &case.body,
