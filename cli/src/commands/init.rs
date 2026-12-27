@@ -120,7 +120,8 @@ pub struct Args {
     check_before_finish: Option<Choice>,
     /// Whether `ns init` writes a change request template and issue forms in a repository that has
     /// none. The answer is kept in the settings, so one `no` leaves them out for good, also in a
-    /// repository that deleted them. It deletes none that are there. Without it they are written.
+    /// repository that deleted them. It deletes none that are there. Without it they are written,
+    /// also where an organization shares its own, which GitHub then stops showing.
     #[arg(long, value_name = "ANSWER")]
     templates: Option<Choice>,
     /// Whether the project deploys or publishes anything. `yes` writes `docs/agents/deploy.md`, a

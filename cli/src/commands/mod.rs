@@ -1,7 +1,7 @@
 //! One file per command. A command's file holds its arguments and its `run`.
 
 mod approve;
-mod auto;
+pub mod auto;
 mod check;
 mod config;
 mod define;
@@ -159,6 +159,10 @@ pub enum Runner {
     Start(Box<auto::Args>),
     /// Start `ns runner start` for this repository each night, from its `[runner]` times, and
     /// keep a summary of each night.
+    #[command(after_help = "\
+Needs Linux with systemd, whose user service and timer it writes. The night runs without --merge,
+so a person merges each change request, and ns grade improve runs after it. Run it again after a
+change to `[runner]` in .nightshift/nightshift.toml or a move to another ns.")]
     Install,
     /// Stop starting `ns runner start` for this repository and delete what `install` wrote.
     Remove,

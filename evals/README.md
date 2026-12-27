@@ -8,7 +8,7 @@ A case is a directory `evals/<skill>/<case>/`:
 - `answers`, when the person knows more than they said: a line `<phrase> | <phrase>: <answer>` for each thing. The answer is given once, when a reply of the session holds one of the phrases.
 - `holds`: what a right text holds, one point on each line.
 - `lacks`: what a right text does not hold, such as a requirement nobody asked for, in the same form.
-- `repo/`: a small repository, which each run copies into a new temporary directory. The session's tools can read it and no other directory, and change nothing. The root `README.md` says what else reaches a session.
+- `repo/`: a small repository, which each run copies into a new temporary directory. The session's tools can read it and no other directory, and change nothing.
 
 A point is one of two:
 
@@ -22,3 +22,7 @@ The person answers what the script has an answer for. To anything else they say 
 A case never depends on how the skill is worded, on the headings it asks for or on where it keeps its text, since those change. Take it from a unit that is done, so that it is known what was right, cut it down and change the names. Before you keep it, think of a wrong text a session could well write and see that a point catches it. Ask for what a text may not hold, such as a design, by what it is and not by the heading it would stand under. For a plan, give each Must of the spec a point. A point on something only an answer tells needs phrases that any plain question about it would have: a test in `cli/src/commands/eval/conversation.rs` asks for each such answer in a few ways, so add yours there. Leave out a phrase that a reply has when it only repeats the request under headings, and do not start an answer with yes or no, for it may meet another question than the one you thought of. What the session is to see for itself, such as that a large piece of work has to be cut up, is in no answer. A case for a policy has the page in `repo/docs/policies/`.
 
 A change to a case makes its earlier results not comparable with the new ones.
+
+## What reaches a session of an eval
+
+A session is not told the expected verdict. A review session works in a temporary copy of the repository's tracked files with no `evals/`, no history and none of the skills' files. The harness refuses a session's file tools every other directory, and gives it no skills, no MCP servers and no web tools. The sandbox a review or a verify session runs its commands in hides your home, but for `~/.cargo` and `~/.rustup`, and refuses the network. Your own `CLAUDE.md`, hooks and settings of Claude Code still load. It keeps an honest session from seeing the answer, and is no wall: a command can still read what is elsewhere on the machine.

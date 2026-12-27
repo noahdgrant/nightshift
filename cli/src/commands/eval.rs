@@ -100,6 +100,10 @@ pub struct SuggestArgs {
 }
 
 #[derive(ClapArgs)]
+#[command(after_help = "\
+Once evals/review exists, ns also proposes cases itself, in a change request that a person reads
+and merges: one for each defect that a review passed and a later unit fixed. `enabled = false` under
+`[retrospective]` in .nightshift/nightshift.toml turns that off.")]
 pub struct AddArgs {
     /// The commit that carried the defect.
     commit: String,
@@ -119,6 +123,9 @@ pub struct AddArgs {
 /// Each run is one or more real harness calls, so it uses subscription time. The tests use a fake
 /// `claude`.
 #[derive(ClapArgs)]
+#[command(after_help = "\
+On Linux, a review or verify case needs `bubblewrap` and `socat`: its commands run in Claude Code's
+sandbox.")]
 pub struct RunArgs {
     /// The skill to measure.
     skill: Skill,
@@ -144,7 +151,8 @@ pub struct RunArgs {
     effort: Option<String>,
     /// Run each case also with the skill as it was at this commit, and print the counts of both.
     /// Both texts are read from the repository's `skills/`, so the other one is the file as it is
-    /// now, committed or not. Both run with the same model and effort.
+    /// now, committed or not. Both run with the same model and effort. A case is `better` or `worse`
+    /// only when its right runs are at least two apart.
     #[arg(long, value_name = "COMMIT", value_parser = clap::builder::NonEmptyStringValueParser::new())]
     against: Option<String>,
 }
