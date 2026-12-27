@@ -1,0 +1,138 @@
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -1,11 +1,25 @@
+ # Tally
+ 
+ Tally counts the lines you pipe into it.
+ 
+ ## Install
+ 
+ `cargo install --path .`
+ 
+ ## Use
+ 
+ `tally count < notes.txt` prints how many lines the file has. `tally --help` lists the rest.
++
++### Counting lines
++
++`tally count` prints the number of lines on stdin. It exits 0, or 1 when stdin is not UTF-8.
++
++| Flag | What it does |
++| --- | --- |
++| `--skip-blank` | Leave out the lines that are empty or only white space. |
++
++### How the count is made
++
++`main` turns `--skip-blank` into a value of the enum `Lines`, `All` or `NotBlank`, and hands it to
++`count::run`. That function reads all of stdin into one string, goes through its lines, trims each
++one when `NotBlank` is given to see whether anything is left, and prints how many it kept.
+diff --git a/src/count.rs b/src/count.rs
+--- a/src/count.rs
++++ b/src/count.rs
+@@ -1,12 +1,23 @@
+-/// Prints the number of lines on stdin and returns the exit code.
+-pub fn run() -> i32 {
++/// Which lines are counted.
++#[derive(Clone, Copy)]
++pub enum Lines {
++    All,
++    NotBlank,
++}
++
++/// Prints the number of `lines` on stdin and returns the exit code.
++pub fn run(lines: Lines) -> i32 {
+     let text = match std::io::read_to_string(std::io::stdin()) {
+         Ok(text) => text,
+         Err(e) => {
+             eprintln!("stdin: {e}");
+             return 1;
+         }
+     };
+-    println!("{}", text.lines().count());
++    let counted = match lines {
++        Lines::All => text.lines().count(),
++        Lines::NotBlank => text.lines().filter(|l| !l.trim().is_empty()).count(),
++    };
++    println!("{counted}");
+     0
+ }
+diff --git a/src/main.rs b/src/main.rs
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,21 +1,33 @@
+ use clap::{Parser, Subcommand};
++use tally::count::Lines;
+ 
+ #[derive(Parser)]
+ struct Cli {
+     #[command(subcommand)]
+     command: Command,
+ }
+ 
+ #[derive(Subcommand)]
+ enum Command {
+     /// Print the number of lines on stdin, as in `tally count < notes.txt`. Exits 0, or 1 when stdin
+     /// is not UTF-8.
+-    Count,
++    Count {
++        /// Leave out the lines that are empty or only white space.
++        #[arg(long)]
++        skip_blank: bool,
++    },
+ }
+ 
+ fn main() {
+     let code = match Cli::parse().command {
+-        Command::Count => tally::count::run(),
++        Command::Count { skip_blank } => {
++            let lines = if skip_blank {
++                Lines::NotBlank
++            } else {
++                Lines::All
++            };
++            tally::count::run(lines)
++        }
+     };
+     std::process::exit(code);
+ }
+diff --git a/tests/count.rs b/tests/count.rs
+--- a/tests/count.rs
++++ b/tests/count.rs
+@@ -1,25 +1,36 @@
+ use assert_cmd::Command;
+ use predicates::str::contains;
+ 
+ #[test]
+ fn count_prints_the_lines() {
+     Command::cargo_bin("tally")
+         .unwrap()
+         .arg("count")
+         .write_stdin("one\n\ntwo\n")
+         .assert()
+         .success()
+         .stdout("3\n");
+ }
+ 
++#[test]
++fn count_leaves_out_blank_lines_with_the_flag() {
++    Command::cargo_bin("tally")
++        .unwrap()
++        .args(["count", "--skip-blank"])
++        .write_stdin("one\n\n \t\ntwo\n")
++        .assert()
++        .success()
++        .stdout("2\n");
++}
++
+ #[test]
+ fn count_of_text_that_is_not_utf_8_exits_1() {
+     Command::cargo_bin("tally")
+         .unwrap()
+         .arg("count")
+         .write_stdin(vec![0xff])
+         .assert()
+         .code(1)
+         .stdout("")
+         .stderr(contains("stdin: "));
+ }

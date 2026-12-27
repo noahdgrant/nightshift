@@ -42,7 +42,7 @@ A slice ends with its tests green and every existing test green. The mistakes to
 
 Keep the diff to what was asked: touch only what the request names, and put anything else you find under **Noticed** in your summary instead of fixing it. Fix what your change breaks. Subtract before you add: prefer deleting or reusing to a new abstraction, layer or option, and make the smallest change that meets the request.
 
-When the change adds or changes one of these, apply its skill, whose description says when it holds: a network service (`ns-design-service`), an interface other code calls (`ns-design-api`), a CI pipeline (`ns-design-ci`), a module, dependency, boundary or thing a person can do (`ns-design-architecture`), a command line (`ns-design-cli`), or who may do what (`ns-design-permission`).
+When the change adds or changes one of these, apply its skill, whose description says when it holds: a network service (`ns-design-service`), an interface other code calls (`ns-design-api`), a CI pipeline (`ns-design-ci`), a module, dependency, boundary or thing a person can do (`ns-design-architecture`), a command line (`ns-design-cli`), who may do what (`ns-design-permission`), or a README, a docs page or a comment (`ns-design-documentation`).
 
 Done when every requirement has a passing test.
 

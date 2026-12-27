@@ -55,7 +55,17 @@ The change follows the repository's existing way to do each job, adds no second 
 
 ### Docs and comments
 
-The comments and docs the change adds or touches are true and say why, not what; the docs the change makes stale are updated, and they keep to the coding standards.
+Text nobody needs is as much a defect as text that is wrong. Each of these that the change adds to a committed file is an Important finding, and its fix is to delete it or to make the code say it, as `ns-design-documentation` says:
+
+- a comment that restates or narrates the code, or says what a better name, a type or a test could, a reason included;
+- a doc that says again what the code, `--help` or another page says;
+- a paragraph on something no reader of that page asked about, such as how the code works inside.
+
+Deleting it is always enough: ask for no redesign in its place.
+
+These stay, and are no finding: a licence header, a comment a tool reads, the contract of a public API (a doc comment that says what a public item does, returns or fails with), a constraint from outside the code with its source, and a reason without which a reader would undo the code. When you cannot say which name, type or test would carry a reason, its comment stays.
+
+The comments and docs the change adds or touches are true, and those it makes false are corrected or deleted. A missing doc is a finding only when a reader cannot do their job without it, and a doc added for such a reader is none.
 
 Every path, command or file a committed file names exists in a fresh checkout, or is created by a step the file says to run. A pointer to a file that is generated or git-ignored is a finding: someone who has only cloned the repository does not have it.
 
@@ -78,7 +88,7 @@ When a defect is one of a class, the same mistake in several places or one rule 
 
 Choose the highest level that removes the whole category of mistake: `code`, then `check`, and `prose` only when neither fits. Use `none` when the mistake is a one-off.
 
-A finding is **Critical** when the change breaks, loses data, or opens a hole, and **Important** when it misses a requirement or a test the change needs. Write nothing below those two. A failure that needs a file edited by hand, or a state the program never writes, is neither.
+A finding is **Critical** when the change breaks, loses data, or opens a hole, and **Important** when it misses a requirement or a test the change needs, or adds text nobody needs. Write nothing below those two. A failure that needs a file edited by hand, or a state the program never writes, is neither.
 
 You run nothing, so a claim about what happens when the code runs (a test fails, a command errors, output differs) is a guess unless you quote where you were given it, such as the output of a check. Otherwise word it as a risk read from the code ("this test would fail because ..."), never as a fact. A finding that is only a guess about a run is not Critical or Important.
 

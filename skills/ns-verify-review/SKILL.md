@@ -28,7 +28,7 @@ Done when every finding has an agent's answer.
 
 You did not raise it: judge it on its merits. Read the change, what its author says of it and the code in the workspace, and change nothing.
 
-Confirm it only when the defect is in the change as the finding says, and it is Critical (the change breaks, loses data or opens a hole) or Important (it misses a requirement of the request or a test the change needs). Do not confirm a finding that is only style or preference, a guess about what a run would do that the code does not bear out, or a disagreement with a choice the author defends with a sound reason.
+Confirm it only when the defect is in the change as the finding says, and it is Critical (the change breaks, loses data or opens a hole) or Important (it misses a requirement of the request or a test the change needs). A comment or a doc the change adds that nobody needs, by the coding standards, is Important too. Do not confirm a finding that is only style or preference, a guess about what a run would do that the code does not bear out, or a disagreement with a choice the author defends with a sound reason.
 
 Settle it with evidence when you can:
 

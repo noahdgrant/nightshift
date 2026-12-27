@@ -41,7 +41,7 @@ Use the change the way a user would, with the real command, request or page, and
 
 ## Design has skills of its own
 
-The rules for an API, a command line, a network service, a CI pipeline, permissions and the structure of code are in the skills `ns-design-api`, `ns-design-cli`, `ns-design-service`, `ns-design-ci`, `ns-design-permission` and `ns-design-architecture`. A change of that kind is held to them.
+The rules for an API, a command line, a network service, a CI pipeline, permissions, documentation and the structure of code are in the skills `ns-design-api`, `ns-design-cli`, `ns-design-service`, `ns-design-ci`, `ns-design-permission`, `ns-design-documentation` and `ns-design-architecture`. A change of that kind is held to them.
 
 ## No issue numbers in committed files
 
@@ -109,11 +109,13 @@ Good: `vcs::current()` is the one place that picks a tool, and the method is `ch
 
 ## The best documentation is code
 
-Code cannot lie; docs can. Write down only the bare minimum, or what is absolutely required. If the code, a type, a test or `--help` already says it, a doc that repeats it is a second copy to keep true.
+Code cannot lie; docs can. A name, a type, a test or `--help` says it first. Write down only what they cannot, such as why a choice was made, a constraint from outside, or how the parts connect. Delete a doc that says again what the code or another page says, correct or delete one that a change makes false, and add one when its reader needs it and nothing else can say it.
 
 Bad: a page that lists each command's flags, which `--help` prints.
 
-Good: no page. A doc that stays is one nothing else can say, such as why a choice was made, or a picture of how the parts connect.
+Good: no page.
+
+Every path, command or file a committed file names exists in a fresh checkout, or is made by a step the file says to run.
 
 ## Take the well-trodden path
 
@@ -152,11 +154,9 @@ Bad: "the review skill is clearer now", with no run.
 
 Good: a new case that names its defect and goes from 0 of 3 right to 3 of 3, and every other case `same` or `better`.
 
-## Comments say why, not what
+## The default is no comment
 
-A change updates the docs and comments it makes stale. Every path, command or file a committed file names exists in a fresh checkout, or is made by a step the file says to run.
-
-A comment earns its place by saying what the code can't: a constraint, a reason, a trap. Delete a comment that restates the line below it, the file name, or the test's data.
+A licence header, a comment a tool reads and the contract of a public API stay. Any other comment earns its place by saying what no name, type or test can carry: a constraint from outside, or a reason without which a reader would undo the code. Delete a comment that restates the line below it, the file name, or the test's data.
 
 Bad:
 
