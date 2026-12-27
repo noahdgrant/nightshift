@@ -51,7 +51,7 @@ Every behavior and every branch the change adds has a test; a bug fix has a test
 
 ### Architecture
 
-The change follows the repository's existing way to do each job, adds no second way, and removes the old path it replaces, and it keeps to the coding standards: a breach of them is a finding. Check the change against the skill for each of these it adds or changes: a network service (`ns-service-design`, each always item at each boundary the change adds), an interface other code calls (`ns-api-design`), a CI pipeline (`ns-ci-design`), a module, dependency, boundary or thing a person can do (`ns-architecture-design`), a command line (`ns-cli-design`), or who may do what (`ns-permission-design`). A breach is a finding. Hold what a caller can observe, such as output, JSON fields, flags and file formats, to the contract rule of the coding standards, whatever the docs say: a break nobody asked for is a finding.
+The change follows the repository's existing way to do each job, adds no second way, and removes the old path it replaces, and it keeps to the coding standards: a breach of them is a finding. Check the change against the skill for each of these it adds or changes: a network service (`ns-design-service`, each always item at each boundary the change adds), an interface other code calls (`ns-design-api`), a CI pipeline (`ns-design-ci`), a module, dependency, boundary or thing a person can do (`ns-design-architecture`), a command line (`ns-design-cli`), or who may do what (`ns-design-permission`). A breach is a finding. Hold what a caller can observe, such as output, JSON fields, flags and file formats, to the contract rule of the coding standards, whatever the docs say: a break nobody asked for is a finding.
 
 ### Docs and comments
 

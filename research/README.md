@@ -28,7 +28,7 @@ Saved 2026-11-09.
 
 ## api-first
 
-Saved 2026-12-07. Led to the "Driven by an API" rules of `ns-architecture-design`.
+Saved 2026-12-07. Led to the "Driven by an API" rules of `ns-design-architecture`.
 
 - `hashimoto-standup-rex-transcript.md`: Mitchell Hashimoto on [The Standup #80](https://www.youtube.com/watch?v=PEuGhjZnScI), speech-to-text. At about 37:36: every UI element and interaction has to be defined by an API, so that agents and a person's own programs can drive it; today a GUI is made programmable by hooking its accessibility features, which is bolted on. A button cannot ship without an API, nor a table view without its data source being queryable. Their own channel's [CLI demo](https://www.youtube.com/watch?v=9fcfDF8SBnc) says the same of the multiplexer: anything the graphical client does, the command line can do.
 

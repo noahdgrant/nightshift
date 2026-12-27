@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 ///   git cat-file -e "$file" 2>/dev/null && git show "$file" | sha256sum
 /// done | sort -u
 /// ```
-const RETIRED: [(&str, &[&str]); 6] = [
+const RETIRED: [(&str, &[&str]); 12] = [
     (
         "ns-build",
         &[
@@ -86,6 +86,50 @@ const RETIRED: [(&str, &[&str]); 6] = [
             "ca134e9ea628bd2a673a4699e6a5dd023d20934a7a941953de3975038f32b9be",
             "cbc08bc9ad79be1715f953c14b9e986ec3543e081df3f39b3aff69700d4b6e07",
             "cdfb7d99a2a082f844fe28a21765603d497c1f2daa82beb8dabda2b51f411ac2",
+        ],
+    ),
+    (
+        "ns-api-design",
+        &[
+            "2eda9dca8814988b21a9fe91670d0ab50b36484673c0d5b779cfd1d487365994",
+            "8702604da2e3064f9101393f3f1305f45277fb5ec6b3d70cfcfaa80d176bce61",
+        ],
+    ),
+    (
+        "ns-architecture-design",
+        &[
+            "4a2cb0160e7ea5e1077be63c5485b253eeb32337265171078c1a4760a8974a85",
+            "4b8c181d11dc2d99931900db96192668603c803285a832deafe1c95d4135b74f",
+            "a039e7f2687ac5d37e04dc3aadcb789f97fdc4f99783adb426db4f079d2b22c4",
+        ],
+    ),
+    (
+        "ns-ci-design",
+        &[
+            "33ad0bad65ed987dddf51044a36c312aff8dec48fb8104dababa05beed32897e",
+            "9eeca7b2780d84c28a6f104bbdaebec4b02f67abbc67c763ff900c22a8f0e5c9",
+            "c1aa306cb15722e6aab871a2eb1f40ed7fef57ebdc1663fdbeceb0f49ea4d5f6",
+        ],
+    ),
+    (
+        "ns-cli-design",
+        &[
+            "2aa1cafa2e0bb8b5354621aa439526cc62ab4b6498f84f2220a9a0958eb9188b",
+            "4c6cdfdfd8d63f8663bca70a5192ddb738330c516d9b4c8dbf0d83e00d80efb0",
+            "5db55506852d2e75a0079a14bee002e28034e5234530693ff88f06b5d9cf0db3",
+            "8114dcc57ed13dd5bec497f1d3abdd9a0d0fd605325d5f03cb3fb05d1de8178a",
+        ],
+    ),
+    (
+        "ns-permission-design",
+        &["a4cec2d8321bbe4532249d567c66dee385e93652fe78d207377977386ea3a1de"],
+    ),
+    (
+        "ns-service-design",
+        &[
+            "4563c0b3df818411d19427bb7b79da36d08ec4b541f911242e0431fa25fdd49d",
+            "75f09992d276f885fc6b23b88fbc91f5f59a46c8eb20c84f8c21ef388859cfc8",
+            "abfd828e789b582544a98d8cbb86025834c22490766df5eb44c5cb0f86f48cc9",
         ],
     ),
 ];

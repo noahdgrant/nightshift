@@ -1,5 +1,5 @@
 ---
-name: ns-api-design
+name: ns-design-api
 description: "How an interface that other code calls is shaped so it is hard to misuse and can change without breaking its callers: the contract first, one error shape, validation at the edge, addition over change, safe retries. Use when a unit adds or changes an HTTP, RPC or GraphQL endpoint, a library's public function or type, or a payload or schema that other code reads."
 metadata:
   upstream:
@@ -8,7 +8,7 @@ metadata:
 
 # API design
 
-Reference only. Everything a caller can observe becomes something a caller depends on (Hyrum's law): field order, error text and timing, not only what the docs promise. Expose what you mean to keep. A command line is `ns-cli-design`'s.
+Reference only. Everything a caller can observe becomes something a caller depends on (Hyrum's law): field order, error text and timing, not only what the docs promise. Expose what you mean to keep. A command line is `ns-design-cli`'s.
 
 ## Contract first
 

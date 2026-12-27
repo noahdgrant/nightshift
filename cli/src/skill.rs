@@ -609,11 +609,11 @@ mod tests {
     fn the_service_design_skill_is_short_and_reference_only() {
         let text = embedded()
             .iter()
-            .find(|(n, _)| *n == "ns-service-design")
+            .find(|(n, _)| *n == "ns-design-service")
             .unwrap()
             .1;
         assert!(text.lines().count() <= 60);
-        assert!(!file_for_session("ns-service-design", text, Checkout::Own)
+        assert!(!file_for_session("ns-design-service", text, Checkout::Own)
             .contains("disable-model-invocation"));
         assert!(text.contains("`AGENTS.md` and the documents it names"));
     }
@@ -661,11 +661,11 @@ mod tests {
     fn the_ci_design_skill_is_short_may_start_on_its_own_and_states_each_rule() {
         let text = embedded()
             .iter()
-            .find(|(n, _)| *n == "ns-ci-design")
+            .find(|(n, _)| *n == "ns-design-ci")
             .unwrap()
             .1;
         assert!(text.lines().count() <= 60);
-        assert!(!file_for_session("ns-ci-design", text, Checkout::Own)
+        assert!(!file_for_session("ns-design-ci", text, Checkout::Own)
             .contains("disable-model-invocation"));
         for needed in [
             "`.nightshift/check`",
@@ -697,7 +697,7 @@ mod tests {
     fn build_and_review_name_the_ci_design_skill() {
         for name in [BUILD, REVIEW] {
             let skill = load_for_unit(name).unwrap();
-            assert!(skill.contains("`ns-ci-design`"), "{name}");
+            assert!(skill.contains("`ns-design-ci`"), "{name}");
         }
     }
 
@@ -705,12 +705,12 @@ mod tests {
     fn the_architecture_design_skill_is_short_may_start_on_its_own_and_states_each_rule() {
         let text = embedded()
             .iter()
-            .find(|(n, _)| *n == "ns-architecture-design")
+            .find(|(n, _)| *n == "ns-design-architecture")
             .unwrap()
             .1;
         assert!(text.lines().count() <= 60);
         assert!(
-            !file_for_session("ns-architecture-design", text, Checkout::Own)
+            !file_for_session("ns-design-architecture", text, Checkout::Own)
                 .contains("disable-model-invocation")
         );
         for needed in [
@@ -738,7 +738,7 @@ mod tests {
     fn design_build_and_review_name_the_architecture_design_skill() {
         for name in [PLAN, BUILD, REVIEW] {
             let skill = load_for_unit(name).unwrap();
-            assert!(skill.contains("`ns-architecture-design`"), "{name}");
+            assert!(skill.contains("`ns-design-architecture`"), "{name}");
         }
     }
 
@@ -746,11 +746,11 @@ mod tests {
     fn the_api_design_skill_is_short_may_start_on_its_own_and_states_each_rule() {
         let text = embedded()
             .iter()
-            .find(|(n, _)| *n == "ns-api-design")
+            .find(|(n, _)| *n == "ns-design-api")
             .unwrap()
             .1;
         assert!(text.lines().count() <= 60);
-        assert!(!file_for_session("ns-api-design", text, Checkout::Own)
+        assert!(!file_for_session("ns-design-api", text, Checkout::Own)
             .contains("disable-model-invocation"));
         for needed in [
             "## Contract first",
@@ -763,7 +763,7 @@ mod tests {
             "**One error shape**",
             "**Add, do not change.**",
             "idempotency key",
-            "`ns-cli-design`",
+            "`ns-design-cli`",
         ] {
             assert!(text.contains(needed), "{needed}");
         }
@@ -773,13 +773,13 @@ mod tests {
     fn design_build_and_review_name_the_api_design_skill() {
         for name in [PLAN, BUILD, REVIEW] {
             let skill = load_for_unit(name).unwrap();
-            assert!(skill.contains("`ns-api-design`"), "{name}");
+            assert!(skill.contains("`ns-design-api`"), "{name}");
         }
     }
 
     #[test]
     fn whether_a_list_is_bounded_is_settled_at_triage_and_define() {
-        for name in [TRIAGE, SPEC, "ns-api-design"] {
+        for name in [TRIAGE, SPEC, "ns-design-api"] {
             let skill = load_for_unit(name).unwrap();
             assert!(skill.contains("can grow without bound"), "{name}");
         }
@@ -789,11 +789,11 @@ mod tests {
     fn the_cli_design_skill_is_short_may_start_on_its_own_and_states_each_rule() {
         let text = embedded()
             .iter()
-            .find(|(n, _)| *n == "ns-cli-design")
+            .find(|(n, _)| *n == "ns-design-cli")
             .unwrap()
             .1;
         assert!(text.lines().count() <= 60);
-        assert!(!file_for_session("ns-cli-design", text, Checkout::Own)
+        assert!(!file_for_session("ns-design-cli", text, Checkout::Own)
             .contains("disable-model-invocation"));
         for needed in [
             "## Architecture",
@@ -817,7 +817,7 @@ mod tests {
     fn build_and_review_name_the_cli_design_skill() {
         for name in [BUILD, REVIEW] {
             let skill = load_for_unit(name).unwrap();
-            assert!(skill.contains("`ns-cli-design`"), "{name}");
+            assert!(skill.contains("`ns-design-cli`"), "{name}");
         }
     }
 
@@ -877,7 +877,7 @@ mod tests {
     fn design_build_and_review_name_the_service_design_skill() {
         for name in [PLAN, BUILD, REVIEW] {
             let skill = load_for_unit(name).unwrap();
-            assert!(skill.contains("`ns-service-design`"), "{name}");
+            assert!(skill.contains("`ns-design-service`"), "{name}");
         }
     }
 
@@ -885,7 +885,7 @@ mod tests {
     fn design_build_and_review_name_the_permission_design_skill() {
         for name in [PLAN, BUILD, REVIEW] {
             let skill = load_for_unit(name).unwrap();
-            assert!(skill.contains("`ns-permission-design`"), "{name}");
+            assert!(skill.contains("`ns-design-permission`"), "{name}");
         }
     }
 
