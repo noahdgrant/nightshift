@@ -602,6 +602,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let base = base::judged(ctx, State::Review, &head)?.commit();
     let diff = ctx.vcs.change_diff(&dir, &base, &head)?;
     let skill = skill::load_for_unit(skill::REVIEW)?;
+    let verifier = skill::load_for_unit(skill::VERIFY_REVIEW)?;
     // From the base, not the workspace, whose copy the unit may have changed.
     let page = ctx
         .vcs
@@ -729,6 +730,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let ran: Vec<usize> = (0..answers.len()).filter(|&i| !held[i]).collect();
     // Only a FAIL is checked: an ERROR or any other verdict stays as it is.
     let checked_with = |(focus, answered): &(&'static Focus, Answered)| Checked {
+        told: &verifier,
         focus,
         title: &unit.title,
         body: &unit.body,
@@ -1100,10 +1102,12 @@ pub fn open_findings_note(dir: &std::path::Path, unit: &str) -> Result<String> {
     ))
 }
 
-/// What a verifier is shown besides the finding: the session that raised it, the unit, the build
-/// summary, the change and the coding standards.
+/// What a verifier is given besides the finding: what it is told to do, the session that raised the
+/// finding, the unit, the build summary, the change and the coding standards.
 #[derive(Clone, Copy)]
 pub struct Checked<'a> {
+    /// The text of the skill that checks findings, with what holds only for a unit.
+    pub told: &'a str,
     pub focus: &'a Focus,
     pub title: &'a str,
     pub body: &'a str,
@@ -1202,28 +1206,18 @@ fn verifiers_next(votes: &[Vote], verifiers: u32) -> usize {
         .min(all.saturating_sub(votes.len()))
 }
 
-/// What a verifier is told: what to judge and how to answer, then the finding and what it needs to
-/// judge it.
-const VERIFIER_RULES: &str = "# Check one review finding\n\n\
-    A review session raised the finding below against this change. You did not raise it: judge it \
-    on its merits. Read the change, the build summary and the code in the workspace, and change \
-    nothing.\n\n\
-    Confirm it only when the defect is in the change as the finding says, and it is Critical (the \
-    change breaks, loses data or opens a hole) or Important (it misses a requirement of the unit or \
-    a test the change needs). Do not confirm a finding that is only style or preference, a guess \
-    about what a run would do that the code does not bear out, or a disagreement with a choice the \
-    build summary defends with a sound reason.";
-
 /// How a verifier is told to answer, which [`vote_parse`] reads.
 pub const VERIFIER_ANSWER: &str =
     "End with two lines: `REASON: <one sentence>`, then exactly `CONFIRMED` or `NOT CONFIRMED`.";
 
-/// The prompt that has a verifier check one finding.
+/// The prompt that has a verifier check one finding: what it is told, then the finding and what it
+/// needs to judge it.
 fn verifier_prompt(checked: &Checked, finding: &str) -> String {
     format!(
-        "{VERIFIER_RULES}\n\n{VERIFIER_ANSWER}\n\n# The finding, from the {} session\n\n{finding}\n\n\
+        "{}\n\n# The finding, from the {} session\n\n{finding}\n\n\
          # The unit\n\n## {}\n\n{}\n\n# The build summary\n\n{}\n\n# The change\n\n{}\n\n\
          # The coding standards\n\n{}",
+        checked.told.trim_end(),
         checked.focus.name,
         checked.title,
         checked.body,
@@ -2379,6 +2373,7 @@ mod tests {
     }
 
     const CHECKED: Checked = Checked {
+        told: "Check it.",
         focus: &GROUPS[0],
         title: "",
         body: "",
@@ -2906,6 +2901,7 @@ mod tests {
     #[test]
     fn a_verifier_is_shown_the_rules_the_finding_the_unit_the_build_the_change_and_the_standards() {
         let checked = Checked {
+            told: "Check it.",
             focus: &GROUPS[1],
             title: "T",
             body: "B",
@@ -2915,9 +2911,10 @@ mod tests {
             leaves_open: false,
         };
         let got = verifier_prompt(&checked, "- `a.rs:3` wrong\n- Fix level: code");
-        assert!(got.starts_with("# Check one review finding\n\n"), "{got}");
-        assert!(got.contains("You did not raise it"));
-        assert!(got.contains("exactly `CONFIRMED` or `NOT CONFIRMED`"));
+        assert!(
+            got.starts_with("Check it.\n\n# The finding, from the"),
+            "{got}"
+        );
         assert!(got.ends_with(
             "# The finding, from the Requirements and tests session\n\n\
              - `a.rs:3` wrong\n- Fix level: code\n\n# The unit\n\n## T\n\nB\n\n\

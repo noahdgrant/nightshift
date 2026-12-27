@@ -18,6 +18,7 @@ pub const TRIAGE: &str = "ns-triage";
 pub const BUILD: &str = "ns-sdlc-build";
 pub const VERIFY: &str = "ns-sdlc-verify";
 pub const REVIEW: &str = "ns-sdlc-review";
+pub const VERIFY_REVIEW: &str = "ns-verify-review";
 pub const GRILLING: &str = "ns-grilling";
 pub const SPEC: &str = "ns-sdlc-spec";
 pub const PLAN: &str = "ns-sdlc-plan";
@@ -28,13 +29,15 @@ pub const TROUBLESHOOT: &str = "ns-troubleshoot";
 pub const SUPERVISE: &str = "ns-supervise";
 pub const SETUP: &str = "ns-setup";
 
-/// The skills of the steps `ns` takes a unit through. One that started by itself in the session of
-/// another would do that one's work twice, or answer in its place.
-const STATES: [&str; 8] = [
+/// The skills of the steps `ns` takes a unit through, and of the check of a review's findings. One
+/// that started by itself in the session of another would do that one's work twice, or answer in its
+/// place.
+const STATES: [&str; 9] = [
     TRIAGE,
     BUILD,
     VERIFY,
     REVIEW,
+    VERIFY_REVIEW,
     SHIP,
     SPEC,
     PLAN,
@@ -63,10 +66,14 @@ pub fn stages() -> impl Iterator<Item = &'static str> {
 
 /// What each skill's session is told on top of the skill when it is for a unit. `ns-triage` is only
 /// about units, so its skill says all of it.
-const FOR_UNIT: [(&str, &str); 6] = [
+const FOR_UNIT: [(&str, &str); 7] = [
     (BUILD, include_str!("../prompts/ns-sdlc-build.md")),
     (VERIFY, include_str!("../prompts/ns-sdlc-verify.md")),
     (REVIEW, include_str!("../prompts/ns-sdlc-review.md")),
+    (
+        VERIFY_REVIEW,
+        include_str!("../prompts/ns-verify-review.md"),
+    ),
     (SPEC, include_str!("../prompts/ns-sdlc-spec.md")),
     (PLAN, include_str!("../prompts/ns-sdlc-plan.md")),
     (TROUBLESHOOT, include_str!("../prompts/ns-troubleshoot.md")),
@@ -413,7 +420,8 @@ mod tests {
                 "ns-sdlc-spec",
                 "ns-sdlc-verify",
                 "ns-triage",
-                "ns-troubleshoot"
+                "ns-troubleshoot",
+                "ns-verify-review"
             ]
         );
         let text = "---\nname: x\ndescription: y\n---\n# X\n";
@@ -451,8 +459,10 @@ mod tests {
     }
 
     /// What only a unit's session can do or be given, in the words the prompts of `ns` use.
-    const UNIT_WORDS: [&str; 17] = [
+    const UNIT_WORDS: [&str; 19] = [
         "VERDICT:",
+        "REASON:",
+        "NOT CONFIRMED",
         "ROUTE:",
         "## Slices",
         "ns:summary",
@@ -531,6 +541,45 @@ mod tests {
             assert!(description.contains(needed), "{name}");
             assert!(description.contains("in a session `ns` started"), "{name}");
         }
+    }
+
+    #[test]
+    fn a_session_has_its_findings_checked_and_a_units_review_leaves_that_to_ns() {
+        let step = "Load the skill `ns-verify-review` and follow it";
+        let review = load(REVIEW).unwrap();
+        assert!(review.find(step).unwrap() < review.find("\n## 5. Report\n").unwrap());
+        let told = load_for_unit(REVIEW).unwrap();
+        assert!(told.contains("Leave out step 4 and write every finding"));
+    }
+
+    #[test]
+    fn findings_are_checked_by_evidence_first_and_by_agents_that_did_not_raise_them() {
+        let skill = load(VERIFY_REVIEW).unwrap();
+        for needed in [
+            "How many reviewers raised it is not evidence",
+            "start one new agent for each finding",
+            "the whole request, word for word",
+            "Do this before you try any finding yourself",
+            "it misses a requirement of the request or a test the change needs",
+            "Run code only in a temporary copy of the repository",
+            "Say for each who checked it",
+            "say in your report that you checked your own findings",
+            "in a temporary copy of the repository",
+            "with the build's output inside the copy",
+            "A failed try to reproduce it is no evidence against it",
+            "the majority of the three decides",
+            "whatever the others think",
+        ] {
+            assert!(skill.contains(needed), "{needed}");
+        }
+    }
+
+    #[test]
+    fn a_verifier_of_a_unit_only_traces_and_ends_with_the_lines_the_cli_reads() {
+        let told = load_for_unit(VERIFY_REVIEW).unwrap();
+        assert!(told.contains("do step 3 alone and start no agent"));
+        assert!(told.contains("run nothing that writes a file, not in a copy either"));
+        assert!(told.contains(crate::states::review::VERIFIER_ANSWER));
     }
 
     #[test]
