@@ -37,13 +37,15 @@ Use the change the way a user would, with the real command, request or page, and
 - Untrusted input is validated where it enters, and never reaches a shell, a query, a path or a template unescaped.
 - No secret or personal data goes into code, logs, fixtures, issues or change requests.
 
-## Comments and docs are true
+## The best documentation is code
 
-A comment says why, not what. A change updates the docs it makes stale. Every path, command or file a committed file names exists in a fresh checkout, or is made by a step the file says to run.
+A name, a type, a test or `--help` says it first. Write down only what they cannot, such as why a choice was made, a constraint from outside, or how the parts connect. The default is no comment: a reason gets one only when no name, type or test can carry it. A licence header, a comment a tool reads and the contract of a public API stay. Delete a comment or a doc that says again what the code or another page says, correct or delete one that a change makes false, and add a doc when its reader needs it and nothing else can say it.
+
+Every path, command or file a committed file names exists in a fresh checkout, or is made by a step the file says to run.
 
 ## Design has skills of its own
 
-The rules for an API, a command line, a network service, a CI pipeline, permissions and the structure of code are in the skills `ns-design-api`, `ns-design-cli`, `ns-design-service`, `ns-design-ci`, `ns-design-permission` and `ns-design-architecture`. A change of that kind is held to them.
+The rules for an API, a command line, a network service, a CI pipeline, permissions, documentation and the structure of code are in the skills `ns-design-api`, `ns-design-cli`, `ns-design-service`, `ns-design-ci`, `ns-design-permission`, `ns-design-documentation` and `ns-design-architecture`. A change of that kind is held to them.
 
 ## No issue numbers in committed files
 

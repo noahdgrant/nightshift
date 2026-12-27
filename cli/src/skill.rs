@@ -918,6 +918,32 @@ mod tests {
     }
 
     #[test]
+    fn what_writes_and_what_judges_a_change_hold_the_rules_on_documentation() {
+        let review = load_for_unit(REVIEW).unwrap();
+        for skill in [&load_for_unit(BUILD).unwrap(), &review] {
+            assert!(skill.contains("`ns-design-documentation`"));
+        }
+        for needed in [
+            "a comment that restates or narrates the code",
+            "a licence header",
+            "the contract of a public API",
+            "A missing doc is a finding only when",
+        ] {
+            assert!(review.contains(needed), "{needed}");
+        }
+        let verify = load_for_unit(VERIFY_REVIEW).unwrap();
+        assert!(verify.contains("A comment or a doc the change adds that nobody needs"));
+        for standards in [
+            crate::instructions::STANDARDS,
+            include_str!("../../docs/CODING_STANDARDS.md"),
+        ] {
+            assert!(standards.contains("## The best documentation is code"));
+            assert!(standards.contains("Delete a comment"));
+            assert!(!standards.contains("updates the docs"));
+        }
+    }
+
+    #[test]
     fn the_whiteboard_defence_skill_is_short_may_start_on_its_own_and_answers_from_the_record() {
         let text = embedded()
             .iter()

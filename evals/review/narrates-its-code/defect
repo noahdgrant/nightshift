@@ -1,0 +1,3 @@
+src/count.rs:17-25
+
+Each comment says again what the line below it does, tells what the code used to do, or stands in for a better name than `n`.
