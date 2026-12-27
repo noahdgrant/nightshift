@@ -1830,20 +1830,31 @@ fn only_reads(words: &[String]) -> bool {
         | ["gh", "auth", "status", ..] => true,
         // A field makes it a POST.
         ["gh", "api", rest @ ..] => !rest.iter().any(|word| {
-            [
-                "-X",
-                "-f",
-                "-F",
-                "--method",
-                "--field",
-                "--raw-field",
-                "--input",
-            ]
-            .iter()
-            .any(|option| word.starts_with(option))
+            api_short_read(word).is_some_and(|short| matches!(short.letter, 'X' | 'f' | 'F'))
+                || ["--method", "--field", "--raw-field", "--input"]
+                    .iter()
+                    .any(|option| word.starts_with(option))
         }),
         _ => false,
     }
+}
+
+/// A short option of `gh api` that takes a value.
+struct ApiShort<'a> {
+    letter: char,
+    /// The value in the same word, empty when it is the next word.
+    joined: &'a str,
+}
+
+/// The short option with a value in `word`. `-i`, the one without, may stand before it.
+fn api_short_read(word: &str) -> Option<ApiShort<'_>> {
+    let mut rest = word.strip_prefix('-')?.trim_start_matches('i').chars();
+    let letter = rest.next().filter(|letter| *letter != '-')?;
+    let joined = rest.as_str();
+    Some(ApiShort {
+        letter,
+        joined: joined.strip_prefix('=').unwrap_or(joined),
+    })
 }
 
 /// The words of `gh pr <command>` about the change request at `place`.
@@ -1874,10 +1885,11 @@ fn merge_read(words: &[String]) -> Option<MergeAsked> {
         read.word_read(word, &mut rest);
     }
     let name = match read.names.as_slice() {
+        // Its options are others than those `read` knows.
+        ["api", ..] => return api_merge_asked(words),
         _ if read.help || read.disables => return None,
         ["pr", "merge"] => ChangeRequestName::CurrentBranch,
         ["pr", "merge", name, ..] => ChangeRequestName::Given(name.to_string()),
-        ["api", ..] => return api_merge_asked(words),
         _ => return None,
     };
     let unsure = read.unknown
@@ -2016,16 +2028,17 @@ fn after_options<'a>(words: &mut impl Iterator<Item = &'a String>) -> Option<&'a
 /// The change request an API call names when it is a PUT of its `pulls/<n>/merge`.
 fn api_merge_read<'a>(words: impl Iterator<Item = &'a String>) -> Option<ChangeRequestAction> {
     let words: Vec<&str> = words.map(String::as_str).collect();
-    let put = words.iter().enumerate().any(|(i, word)| match *word {
-        "-X" | "--method" => words
-            .get(i + 1)
-            .is_some_and(|m| m.eq_ignore_ascii_case("PUT")),
-        _ => {
-            let method = word
-                .strip_prefix("--method=")
-                .or_else(|| word.strip_prefix("-X"));
-            method.is_some_and(|m| m.eq_ignore_ascii_case("PUT"))
-        }
+    let put = words.iter().enumerate().any(|(i, word)| {
+        let long = word.strip_prefix("--method");
+        let joined = api_short_read(word)
+            .filter(|short| short.letter == 'X')
+            .map(|short| short.joined)
+            .or(long.map(|value| value.strip_prefix('=').unwrap_or(value)));
+        let method = match joined {
+            Some("") => words.get(i + 1).copied(),
+            method => method,
+        };
+        method.is_some_and(|m| m.eq_ignore_ascii_case("PUT"))
     });
     if !put {
         return None;

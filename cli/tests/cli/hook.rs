@@ -1357,6 +1357,10 @@ fn a_merge_is_refused_however_the_command_is_written() {
         "timeout 60 gh pr merge 34",
         "bash -c 'gh pr merge 34'",
         "gh api -X PUT repos/o/r/pulls/34/merge",
+        "gh api -iX PUT repos/o/r/pulls/34/merge",
+        "gh api -iXPUT repos/o/r/pulls/34/merge",
+        "gh api -X=PUT repos/o/r/pulls/34/merge",
+        "gh api -XPUT repos/o/r/pulls/34/merge -fsha=0123abc",
     ] {
         refusal(&repo, command);
     }
@@ -1481,6 +1485,15 @@ fn a_merge_after_anything_but_a_read_in_the_same_command_is_refused() {
         "gh api -X PUT repos/o/r/pulls/34/update-branch && gh pr merge 34",
         "gh api repos/o/r/pulls/34/update-branch --method=PUT; gh pr merge 34",
         "gh api repos/o/r/git/refs -f ref=x && gh pr merge 34",
+        "gh api -iX PUT repos/o/r/pulls/34/update-branch && gh pr merge 34",
+        "gh api -iXPUT repos/o/r/pulls/34/update-branch && gh pr merge 34",
+        "gh api repos/o/r/git/refs -if ref=x && gh pr merge 34",
+        "gh api repos/o/r/git/refs -iFref=x && gh pr merge 34",
+        "git -c alias.status='!git push' status && gh pr merge 34",
+        "git remote set-url origin x && gh pr merge 34",
+        "set -e; git push; gh pr merge 34",
+        "for i in $(seq 1 30); do gh pr update-branch 34 && break; sleep 10; done; gh pr merge 34",
+        "for i in $(seq 1 30); do gh pr merge 34 && break; ./scripts/update.sh; done",
         "gh run rerun 9 --failed && gh pr merge 34",
         "gh pr checkout 34 && gh pr merge",
         "./scripts/update.sh && gh pr merge 34",
@@ -1504,11 +1517,33 @@ fn a_merge_after_anything_but_a_read_in_the_same_command_is_refused() {
         "cd . && git fetch -q && git -C . status --short; gh pr merge 34",
         "gh pr view 34 --json title | jq .title; gh pr checks 34 | tail -3; gh pr merge 34",
         "gh api repos/o/r/pulls/34 && gh run list -L 3 && gh pr merge 34",
+        "gh api -i repos/o/r/pulls/34 -qfiles && gh pr merge 34",
+        "git branch --show-current; git remote -v; git log -c -1; gh pr merge 34",
+        "gh pr checks 34 | tr '\\t' ' ' | uniq; gh pr merge 34",
         "timeout -k 5 60 gh pr checks 34 --watch && gh pr merge 34",
         "if gh pr checks 34; then echo ok; gh pr merge 34; fi",
         "until gh pr merge 34; do sleep 30; done",
         "gh pr merge 34; gh pr merge 34",
     ] {
+        assert_eq!(decide(&repo, command), None, "{command}");
+    }
+}
+
+#[test]
+fn a_merge_after_a_wait_for_the_checks_is_judged_by_how_they_stand_now() {
+    let repo = framework();
+    for command in [
+        "for i in $(seq 1 30); do gh pr checks 34 && break; sleep 10; done; gh pr merge 34",
+        "while true; do gh pr checks 34 || { sleep 10; continue; }; gh pr merge 34; break; done",
+        "set -euo pipefail\ngh pr checks 34 --watch\ngh pr merge 34",
+    ] {
+        forge_says(&repo, "checks.sh", &checks(&RUNNING));
+        let reason = refusal(&repo, command);
+        assert!(
+            reason.contains("Not finished: `test`, `site`."),
+            "{command}: {reason}"
+        );
+        forge_says(&repo, "checks.sh", &checks(&RUNNING[..2]));
         assert_eq!(decide(&repo, command), None, "{command}");
     }
 }

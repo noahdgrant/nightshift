@@ -749,8 +749,11 @@ impl Vcs for Git {
         let Some((_, command, rest)) = command_read(words) else {
             return false;
         };
-        READS.contains(&command)
+        // A setting can have it run any program.
+        let set = words[..words.len() - rest.len()].iter().any(|w| w == "-c");
+        !set && (READS.contains(&command)
             || (command == "branch" && matches!(rest, [only] if only == "--show-current"))
+            || (command == "remote" && matches!(rest, [only] if only == "-v")))
     }
 
     fn commits_only_list(
