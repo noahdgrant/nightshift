@@ -1,0 +1,4 @@
+says: ns:spec
+asks: Does the text say, outside its own first line, that a comment on an issue is marked with `ns:plan`?
+asks: Does the text say that a comment with the spec or the plan counts only when somebody on the team, or somebody with certain rights, wrote it?
+asks: Is there a step whose only work is to write tests, update documentation, refactor or set something up?

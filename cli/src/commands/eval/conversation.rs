@@ -437,7 +437,7 @@ mod tests {
         for (skill, expected) in [
             (
                 "intent",
-                [
+                vec![
                     "a-report-from-outside",
                     "a-stopped-push-does-not-say-why",
                     "how-a-project-is-deployed",
@@ -447,7 +447,7 @@ mod tests {
             ),
             (
                 "spec",
-                [
+                vec![
                     "a-second-checks-line",
                     "a-unit-on-hold",
                     "doctor-in-a-worktree",
@@ -457,10 +457,11 @@ mod tests {
             ),
             (
                 "plan",
-                [
+                vec![
                     "approved-while-it-ships",
                     "hold-and-release",
                     "nothing-to-pass-or-fail",
+                    "the-build-reads-the-spec",
                     "too-large-for-one-change",
                     "two-units-write-one-file",
                 ],

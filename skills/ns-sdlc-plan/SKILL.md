@@ -13,36 +13,43 @@ You plan one spec: the text you are given, the issue or file the user names, or 
 
 Write for a builder who never saw this conversation: the plan and the spec are all they get. Plan nothing from a spec that no person approved: `ns unit show <unit>` says who did, and without `ns` a comment on the issue or a line in the file does. When none did, show the user the spec and record their approval as `ns-sdlc-spec` says, first. When you are given a format for your reply, `ns` has checked that.
 
-When there is a plan already, write it anew for the spec as it is now, and keep what still holds.
+Write an existing plan anew for the spec as it is now, and keep what still holds.
 
 ## 1. Find where it lands
 
-Read the code the spec touches. Find how the repository already does each job the spec needs, and plan to follow that. Read `docs/agents/` when the repository has it.
+Find how the repository already does each job the spec needs, and plan to follow that. Read `docs/agents/` when the repository has it.
 
 When an intent says nothing that can pass or fail, give no slices: say that it needs `ns-sdlc-spec` first, and stop.
 
 Done when you can name the files or modules each requirement lands in.
 
-## 2. Cut vertical slices
+## 2. Decide whether it is one change
+
+Before any slice, number the outcomes the spec asks for, with the requirements of each. An outcome is something a person would still want if the rest never merged. Requirements that serve one purpose are one outcome.
+
+- **One**, small enough to review as one change: go to step 3.
+- **Several**, or one too large to review: go to step 5, however small the code is.
+
+## 3. Cut vertical slices
 
 A slice is one thin change through every layer it needs that delivers one behaviour a test or the real surface can show.
 
 - The first slice is the thinnest path that works from start to end.
 - Each later slice builds on the ones before it and can be built alone.
 - A slice is never "set up", "refactor" or "write tests" by itself: that work belongs inside the slice that needs it.
-- A requirement that is too large for one sitting is cut again. When the whole is too large for one change to be reviewed, go to step 4 instead.
-- For a spec that builds or changes a network service, the slices include the always items at each boundary it adds. Use `ns-service-design` for them.
-- For a spec that adds or changes an interface other code calls, the first slice that touches it writes its contract, and each change to it is an addition. Use `ns-api-design` for it.
-- For a spec that adds a module, a dependency or a boundary to a tool or service, the first slice that touches the boundary also creates its seam, so every later slice has a test that can reach it. Use `ns-architecture-design` for it.
-- For a spec that adds or changes who may do what, each slice that adds an action also adds its permission and the check of it. Use `ns-permission-design` for them.
+- Cut a requirement too large for one sitting again.
+- When the spec builds or changes a network service, the slices include the always items at each boundary it adds. Use `ns-service-design`.
+- When the spec adds or changes an interface other code calls, the first slice that touches it writes its contract, and each change to it is an addition. Use `ns-api-design`.
+- When the spec adds a module, a dependency or a boundary to a tool or service, the first slice that touches the boundary also creates its seam. Use `ns-architecture-design`.
+- When the spec adds or changes who may do what, each slice that adds an action also adds its permission and the check of it. Use `ns-permission-design`.
 
 Done when every Must and Should requirement, or every one when they have no priority, is covered by a slice and no slice covers nothing in the spec.
 
-## 3. Write the plan
+## 4. Write the plan
 
 It has these parts:
 
-- **The slices**, as a numbered list in the order to build them. For each one give a title, the behaviour it adds, and its proof: how a test or the real surface shows it.
+- **The slices**, numbered in build order. For each one give a title, the behaviour it adds, and its proof: how a test or the real surface shows it.
 - **What changes**: each file the change touches by its path from the top of the repository, what changes in it, and the code there to follow. Name every one: a file that has an owner in `CODEOWNERS` or bears on a risk in `REVIEW.md` makes the change risky, and so does a plan that does not name its files.
 - **Risks**: what could go wrong while it is built or once it has merged, such as a caller that breaks, data to move or a requirement nothing here can prove, and what the plan does about each. Say so when there is none.
 
@@ -52,15 +59,15 @@ When you are given a format for your reply, use it. Otherwise show the plan to t
 - **Without a forge**: in the file that holds the spec, below it, under the heading `# Plan`, in place of the one there.
 - **With neither**, your answer is the plan.
 
-A person approves the plan of a risky change before anything is built from it: one that touches a path with an owner in `CODEOWNERS`, or does what `REVIEW.md` calls a risk. When the user says that they approve the plan you showed them, record it as `ns-sdlc-spec` records the approval of a spec, with `ns unit approve <unit> --plan <fingerprint>` and the plan's own fingerprint. Never record one they did not give. An issue that has no spec has no such approval: `ns unit plan <unit>` judges whether it may go without.
+A person approves the plan of a risky change before anything is built from it. When the user approves the plan you showed them, record it as `ns-sdlc-spec` records the approval of a spec, with `ns unit approve <unit> --plan <fingerprint>` and the plan's own fingerprint. Never record one they did not give. An issue that has no spec has no such approval: `ns unit plan <unit>` judges whether it may go without.
 
-## 4. When it is too large for one change
+## 5. When it is more than one change
 
-Cut it into child units, each an issue of its own, instead of slices:
+Make each outcome a child unit, an issue of its own, with no slices. Cut an outcome too large to review into several:
 
 - A child is one change that is useful, and can be proven, alone. Never cut by layer, or into "set up", "build" and "test". One child blocks another only when the other cannot start without it.
 - Each child has an intent of its own, from the templates of `ns-sdlc-intent`: its part of the outcome, what passes or fails for it, and the constraints and design it must keep to, for whoever builds it is not shown the parent.
 
-Show a numbered list in the order to build them, with each title, one line on what it covers, its priority and areas, and what blocks it, and offer the full descriptions. File nothing until a person has approved the titles, the cut and the order. When you are given a format for your reply, the list is your answer, and you file nothing.
+Show a numbered list in build order, with each title, one line on what it covers, its priority and areas, and what blocks it, and offer the full descriptions. File nothing until a person has approved the titles, the cut and the order. When you are given a format for your reply, the list is your answer, and you file nothing.
 
-Once they approve, keep the list as the plan, as in step 3, and file each child in that order, as `ns-sdlc-intent` files an intent, with its parent: `ns unit new <title> <file> --parent <unit>`. Or, without a forge, write them below the plan in its file. Tell the user to close the parent once its children are done, for `ns` does not.
+Once they approve, keep the list as the plan, as in step 4, and file each child in that order, as `ns-sdlc-intent` files an intent, with its parent: `ns unit new <title> <file> --parent <unit>`. Or, without a forge, write them below the plan in its file. Tell the user to close the parent once its children are done: `ns` does not.
