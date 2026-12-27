@@ -1,5 +1,5 @@
 ---
-name: ns-architecture-design
+name: ns-design-architecture
 description: "How code is structured so a harness can build in it safely: the trodden path first, industry-standard tools, a testable seam at every boundary, an API behind every action, a layout a harness can read, and features that register themselves so parallel units do not conflict. Use when a unit adds a module, a dependency, a boundary to a tool or service, something a person can do or see through an interface, a feature, platform, example or check part that other code must find, or a second way to do something the repository already does."
 ---
 
@@ -19,7 +19,7 @@ Reference only. A harness learns a codebase by reading and copying the code near
 Look for the standard before writing code for a need: the standard library, then the ecosystem's default (in Rust `serde`, `clap`, `tokio`, `anyhow`), then a maintained library. Parsing, retry, configuration, authentication, cryptography, argument handling, migrations and test running each come from one of these.
 
 - **Standard formats and protocols**: JSON, SQL, HTTP, OpenTelemetry, semver, Conventional Commits, not an invented one.
-- **A new dependency** states the need it meets, why the standard library and the existing dependencies do not meet it, and that it is maintained and licensed for the use. It enters through the lockfile, and `ns-ci-design` says how versions are pinned.
+- **A new dependency** states the need it meets, why the standard library and the existing dependencies do not meet it, and that it is maintained and licensed for the use. It enters through the lockfile, and `ns-design-ci` says how versions are pinned.
 - **A tool the repository does not own** is called from one place, its seam.
 
 ## Testable seams

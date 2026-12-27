@@ -231,7 +231,7 @@ _Avoid_: Walkthrough
 
 ## Commands
 
-Every command has the shape `ns <noun> <verb> [object] [flags]`, and the nouns are terms of this glossary, with the exceptions in `ns-cli-design`'s "Shape: noun verb": the bare `ns init`, `ns check` and `ns doctor`, and the `self` noun of `ns self install`. The verbs are `new`, `list`, `show`, `remove`, `check`, `start`, `stop`, `install`, `set`, `init`, `sync`, `add`, `run`, `log`, `wait`, `end`, `approve`, `hold`, `release`, `grade`, `triage`, `define`, `plan`, `troubleshoot`, `improve`, `suggest` and `prune`, and each has one meaning under every noun.
+Every command has the shape `ns <noun> <verb> [object] [flags]`, and the nouns are terms of this glossary, with the exceptions in `ns-design-cli`'s "Shape: noun verb": the bare `ns init`, `ns check` and `ns doctor`, and the `self` noun of `ns self install`. The verbs are `new`, `list`, `show`, `remove`, `check`, `start`, `stop`, `install`, `set`, `init`, `sync`, `add`, `run`, `log`, `wait`, `end`, `approve`, `hold`, `release`, `grade`, `triage`, `define`, `plan`, `troubleshoot`, `improve`, `suggest` and `prune`, and each has one meaning under every noun.
 
 ## Tools behind a seam
 

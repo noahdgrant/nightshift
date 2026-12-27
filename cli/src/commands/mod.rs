@@ -38,7 +38,7 @@ use clap::Subcommand;
 use crate::{layer, vcs};
 
 // The nouns. Each command is `ns <noun> <verb>`; a noun alone lists its verbs. `init`,
-// `check` and `doctor` are the bare verbs at the top, as `ns-cli-design` allows.
+// `check` and `doctor` are the bare verbs at the top, as `ns-design-cli` allows.
 #[derive(Subcommand)]
 pub enum Command {
     /// Set the repository up: the framework, and with --factory the factory too.

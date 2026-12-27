@@ -1,5 +1,5 @@
 ---
-name: ns-permission-design
+name: ns-design-permission
 description: How permissions and roles are shaped, with one permission for each action on each thing and a role as a named set of them. Use when a unit adds or changes who may do what.
 ---
 

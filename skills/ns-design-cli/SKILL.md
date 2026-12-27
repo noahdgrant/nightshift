@@ -1,5 +1,5 @@
 ---
-name: ns-cli-design
+name: ns-design-cli
 description: "How a command-line tool is built and how its commands, flags, output, errors and exit codes behave: noun verb, a thin edge over a tested library, output as a contract. Use when a unit adds or changes a command, a flag, an output format, an exit code or help text of a command-line tool."
 ---
 
@@ -9,7 +9,7 @@ Reference only. People and harnesses both script a command line, so what it prin
 
 ## Architecture
 
-- **Thin edge, library core.** A command parses its arguments, calls a library function, prints the result and returns an exit code. Logic and I/O sit behind the function, so a test calls it. `ns-architecture-design` says where the seams go.
+- **Thin edge, library core.** A command parses its arguments, calls a library function, prints the result and returns an exit code. Logic and I/O sit behind the function, so a test calls it. `ns-design-architecture` says where the seams go.
 - **One declared tree.** The ecosystem's standard parser holds every command, flag and help text as data, and help, completion and usage errors come from it. Hand-parsed arguments have none of these.
 - **The edge takes its world as arguments**: stdout, stderr, the environment, the clock and the working directory, so a test captures them.
 - **The binary is tested through its contract.** One test per command runs the built binary with fakes for the tools it calls and asserts stdout, stderr and the exit code as literal values.

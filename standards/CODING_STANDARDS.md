@@ -43,7 +43,7 @@ A comment says why, not what. A change updates the docs it makes stale. Every pa
 
 ## Design has skills of its own
 
-The rules for an API, a command line, a network service, a CI pipeline, permissions and the structure of code are in the skills `ns-api-design`, `ns-cli-design`, `ns-service-design`, `ns-ci-design`, `ns-permission-design` and `ns-architecture-design`. A change of that kind is held to them.
+The rules for an API, a command line, a network service, a CI pipeline, permissions and the structure of code are in the skills `ns-design-api`, `ns-design-cli`, `ns-design-service`, `ns-design-ci`, `ns-design-permission` and `ns-design-architecture`. A change of that kind is held to them.
 
 ## No issue numbers in committed files
 
