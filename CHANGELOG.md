@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.20.1](https://github.com/noahdgrant/nightshift/compare/v0.20.0...v0.20.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **cli:** a build with nothing to defend can leave a section empty ([#1434](https://github.com/noahdgrant/nightshift/issues/1434)) ([c40a711](https://github.com/noahdgrant/nightshift/commit/c40a71108f18c3a2d3513c48137ecb19ed5de1c4)), refs [#1429](https://github.com/noahdgrant/nightshift/issues/1429)
+* **cli:** a move to a new version writes files nobody asked for and hides what it needs ([#1432](https://github.com/noahdgrant/nightshift/issues/1432)) ([c83f468](https://github.com/noahdgrant/nightshift/commit/c83f4687e2acd88704a9a8b7314d1e0d74deb91f)), refs [#1431](https://github.com/noahdgrant/nightshift/issues/1431)
+* **skills:** a plan cuts slices of work that is too large for one change ([#1436](https://github.com/noahdgrant/nightshift/issues/1436)) ([ce858f8](https://github.com/noahdgrant/nightshift/commit/ce858f820711509db7c625ac5256e7b5cba47a32)), refs [#1412](https://github.com/noahdgrant/nightshift/issues/1412)
+
 ## [0.20.0](https://github.com/noahdgrant/nightshift/compare/v0.19.1...v0.20.0) (2026-12-26)
 
 
