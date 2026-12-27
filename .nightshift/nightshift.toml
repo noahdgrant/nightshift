@@ -1,4 +1,4 @@
-version = "0.20.0"
+version = "0.20.1"
 # What ns set up here: "framework" for the checks, standards, pages and skills alone, or "factory" to also take units to a merged change; `ns init --factory` adds the factory.
 layer = "factory"
 # The harnesses that run the sessions: a list of harness names; only "claude" is supported.
@@ -131,3 +131,7 @@ one_commit = true
 # review = "<effort>"  # unset: `default`, else the harness's default effort
 # The effort of the risk classifier: a level the harness has, for Claude Code low, medium, high, xhigh or max.
 # risk = "<effort>"  # unset: `default`, else the harness's default effort
+
+[init]
+# Whether `ns init` writes a change request template and issue forms in a repository that has none: true or false; false leaves them out for good.
+templates = true
