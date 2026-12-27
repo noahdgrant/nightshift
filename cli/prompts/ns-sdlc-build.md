@@ -11,7 +11,7 @@ Stay on the unit's branch. You are done when it holds exactly one commit past it
 End with the build summary. Start that message with a line that is exactly `<!-- ns:summary -->`: ns takes the summary from the last message that has this line, and never from an unmarked one, so a remark you make afterwards, such as on a background task that reported late, replaces nothing. When a later change makes the summary untrue, write the whole summary again, marked the same way. It holds **Changed**, **Policies**, **Assumptions**, **Noticed** and **Introduced by** as above, and then these sections in this order. `ns` opens the change request with the summary as its body. Its reader did not read every line and may be asked to defend the change, so write about the change as a whole: a section that restates the diff is wrong. Use plain sentences, at most 18 lines in the first four.
 
 - **`## Testing`**, **`## Risk`** and **`## How to revert`**: as above. Risk also says what a malicious or wrong input does at each boundary the change touches, and what the change does not handle. How to revert also names what the change leaves behind, such as data it wrote or a flag to turn off.
-- **`## Defend this`**: each choice a reader could question, as "X over Y, because Z". At most five. Leave out choices the unit forced. `ns-whiteboard-defence` answers from it later.
+- **`## Defend this`**: each choice a reader could question, as "X over Y, because Z". At most five. Leave out choices the unit forced, and write `None` when no other is left. `ns-whiteboard-defence` answers from it later.
 - **Workarounds**: the section `## Workarounds`, always present. See below.
 
 ### Introduced by

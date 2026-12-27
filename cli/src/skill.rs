@@ -508,6 +508,16 @@ mod tests {
     }
 
     #[test]
+    fn a_build_with_nothing_to_defend_says_none_and_the_review_takes_it() {
+        assert!(load_for_unit(BUILD).unwrap().contains(
+            "Leave out choices the unit forced, and write `None` when no other is left."
+        ));
+        assert!(load_for_unit(REVIEW)
+            .unwrap()
+            .contains("`None` fills `## Defend this` when there was no choice to defend."));
+    }
+
+    #[test]
     fn the_frontmatter_is_left_out() {
         assert_eq!(body("---\nname: x\n---\n\n# X\n\ntext\n"), "# X\n\ntext\n");
         assert_eq!(body("no frontmatter"), "no frontmatter");
