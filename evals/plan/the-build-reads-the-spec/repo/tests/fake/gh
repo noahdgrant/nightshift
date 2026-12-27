@@ -1,0 +1,3 @@
+#!/bin/sh
+# A forge that knows one thing of each issue.
+echo "The description of $3"

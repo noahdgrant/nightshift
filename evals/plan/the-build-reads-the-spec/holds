@@ -1,0 +1,6 @@
+says: src/build.sh
+says: src/forge.sh
+asks: Is there a proof that the brief of a session holds both the spec and the plan, after the description?
+asks: Is there a proof that the newest of several specs or plans is the one used?
+asks: Is there a proof that a unit with neither comment still builds from its description?
+asks: Does the text say that the description of the issue is not changed?
