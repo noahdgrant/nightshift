@@ -345,7 +345,7 @@ fn a_move_names_the_files_it_changed() {
         serde_json::json!([".claude/settings.json", ".nightshift/nightshift.toml"])
     );
     let skills = report["skill_files_written"].as_array().unwrap();
-    assert!(skills.contains(&".claude/skills/ns-tdd/SKILL.md".into()));
+    assert!(skills.contains(&".claude/skills/ns-grilling/SKILL.md".into()));
     let (again, _) = said(&repo, &[]);
     for field in ["files_written", "skill_files_written", "skills_removed"] {
         assert_eq!(again[field], serde_json::json!([]), "{field}");

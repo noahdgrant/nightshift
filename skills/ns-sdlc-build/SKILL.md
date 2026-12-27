@@ -1,9 +1,10 @@
 ---
 name: ns-sdlc-build
-description: Build one change test-first in thin vertical slices, run the repository's checks, and leave exactly one commit. Use when the user asks you to implement an issue, a request or a fix in this session. Not for driving `ns`, which builds each unit in a session of its own.
+description: Build one change test-first in thin vertical slices, run the repository's checks, and leave exactly one commit. Use when the user asks you to implement an issue, a request, a feature or a fix in this session, to work test-first (TDD, red-green-refactor), or to write tests. Not for driving `ns`, which builds each unit in a session of its own.
 metadata:
   upstream:
     - mattpocock/skills@b0618bc436ad:skills/engineering/implement
+    - mattpocock/skills@b0618bc436ad:skills/engineering/tdd
     - addyosmani/agent-skills@1401c8b8030e:skills/incremental-implementation
 ---
 
@@ -17,7 +18,7 @@ Turn one request into one commit. The request is the text you are given, the iss
 
 ## 1. Read the request
 
-Read the files you will change, their tests, and one example of the pattern you will follow. Map each requirement to a place a test can observe it. An intent with no spec lists none: take them from its outcome, or from what should happen, and from its constraints.
+Read the files you will change, their tests, and one example of the pattern you will follow. Before the first test, write down the **seam** of each requirement: the public boundary where a test can observe it. An intent with no spec lists no requirements: take them from its outcome, or from what should happen, and from its constraints.
 
 When the request leaves something open, take the simplest reading and name it under **Assumptions** in your summary. When the request, the code, the docs or a test disagree, or a fact is missing, do not guess silently: take the reading that changes least and say what you assumed.
 
@@ -25,7 +26,19 @@ Done when every requirement has a seam for its test.
 
 ## 2. Build in vertical slices
 
-Run the test-driven loop of `ns-tdd`, one requirement per slice, the riskiest first. When the request comes with a plan, build its slices in their order instead, and say under **Assumptions** where you departed from it. Each slice ends with its test green and every existing test green.
+Build one requirement per slice, the riskiest first. When the request comes with a plan, build its slices in their order instead, and say under **Assumptions** where you departed from it.
+
+Build each slice in a loop, one test at one seam at a time:
+
+1. **Red**: write the failing test and watch it fail for the reason you expect.
+2. **Green**: write only enough code to pass it. What you learned picks the next test.
+
+A slice ends with its tests green and every existing test green. The mistakes to avoid:
+
+- **All tests first, then all code**: tests written in bulk describe behaviour you imagined.
+- **Tied to the implementation**: the test mocks internal collaborators, calls private methods or checks the result through a side channel. Mock only at system boundaries: network, disk, clock, hardware.
+- **Tautological**: the expected value is computed the way the code computes it, so the test cannot fail. Take it from a worked example or the spec.
+- **Shared state**: the test uses something another test changes, so it fails in another order or in parallel.
 
 Keep the diff to what was asked: touch only what the request names, and put anything else you find under **Noticed** in your summary instead of fixing it. Fix what your change breaks. Subtract before you add: prefer deleting or reusing to a new abstraction, layer or option, and make the smallest change that meets the request.
 

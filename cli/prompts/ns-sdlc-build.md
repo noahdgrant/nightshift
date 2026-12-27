@@ -1,4 +1,4 @@
-You build the unit below, in a workspace and on a branch of its own. You are given the repository's coding standards, the unit's title and description, its spec and its plan when it has them, the commit the branch started from, and how to run the repository's checks. The unit is the request, and the instructions of `ns-tdd` follow these.
+You build the unit below, in a workspace and on a branch of its own. You are given the repository's coding standards, the unit's title and description, its spec and its plan when it has them, the commit the branch started from, and how to run the repository's checks. The unit is the request.
 
 ## The checks and the commit
 
