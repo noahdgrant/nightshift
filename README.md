@@ -513,7 +513,7 @@ exit 110
 - **A dismissal holds.** A unit closed as not planned dismisses its finding, whether you closed it, best with a comment that says why, or `ns unit triage` did. The same output is then not filed again. For another output, and for one that is cut or had a secret taken out, the session is shown the dismissal and its reason and says whether it is the same finding. So print what crossed, and not only that something did. A unit that was closed as completed is filed again when the signal still crosses.
 - **The evidence goes on the forge.** `ns` takes out what looks like a secret or an email address, which is a net and no promise, and quotes the rest as data. Print counts and messages rather than raw logs. What the command prints on stderr stays on this machine. The unit is filed in a public repository too, so a command that prints a fault somebody could use publishes it.
 
-A command runs with your rights, as `.nightshift/check` does, so give its script and `.nightshift/nightshift.toml` an owner in `CODEOWNERS`. With a signal, `ns repository sync` also writes the skill `ns-sdlc-maintain`, which does the same work by hand: it diagnoses, proposes and files, and changes nothing in what is running. A repository that names no signal has none of this.
+A command runs with your rights, as `.nightshift/check` does, so give its script and `.nightshift/nightshift.toml` an owner in `CODEOWNERS`. With a signal, `ns repository sync` also writes the skill `ns-sdlc-maintain`, which does the same work by hand: it measures the problem, proposes and files, leaves finding the cause to `ns-troubleshoot`, and changes nothing in what is running. A repository that names no signal has none of this.
 
 ### Scan the code again
 

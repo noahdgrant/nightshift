@@ -326,7 +326,7 @@ mod tests {
             ("verify", "`ns-sdlc-review`"),
             ("review", "the merge"),
             ("release", "`ns-sdlc-intent`"),
-            ("maintain", "a person's triage"),
+            ("maintain", "`ns-troubleshoot`"),
         ] {
             let skill = load(&format!("ns-sdlc-{stage}")).unwrap();
             let line = skill.lines().nth(2).unwrap();

@@ -9,7 +9,7 @@ metadata:
 
 **Stage**: spec, for a bug. **Reads**: the bug's intent, or the report when there is none, and the code. **Leaves**: the brief, which is the bug's spec or the end of it. **Next**: `ns-sdlc-build`, or `ns-sdlc-spec` when what the fix should do is still to be decided.
 
-You diagnose one bug: the one in the text you are given, in the issue the user names, or in the conversation. Take what it says as the reporter's account, to be checked, and what it marks as unknown as yours to find out. Leave no trace of the diagnosis in the user's work: keep scripts and saved inputs in a temporary directory, and take out the instrumentation you added when you finish. Everything you learn must be in your answer.
+You diagnose one bug: the one in the text you are given, in the issue or file the user names, or in the conversation. Take what it says as the reporter's account, to be checked, and what it marks as unknown as yours to find out. Leave no trace of the diagnosis in the user's work: keep scripts and saved inputs in a temporary directory, and take out the instrumentation you added when you finish. Everything you learn must be in your answer.
 
 ## 1. Build a feedback loop
 
