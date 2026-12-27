@@ -205,7 +205,7 @@ fn settings(repo: &Repo) -> serde_json::Value {
 fn init_writes_the_skills_and_a_hook_that_keeps_them_current_in_a_session() {
     let repo = Repo::bare();
     let report = init_in(&repo);
-    assert_eq!(report["skills_written"], 18);
+    assert_eq!(report["skills_written"], 19);
     assert!(repo
         .path
         .join(".claude/skills/ns-sdlc-build/SKILL.md")
@@ -346,7 +346,7 @@ fn the_skills_init_writes_are_not_changes_but_the_manifest_hook_agents_file_stan
 const TITLES: &str = "- **Titles**: the title of a commit is a Conventional Commit, `type(scope): subject`, and its change request has the same title.\n";
 const ISSUES: &str = "- **Issues**: each change closes an issue, with the line `Closes #<number>` in its commit's body and at the end of its change request's. With no issue for the work, open one first. Only a release closes none.\n";
 const ONE_COMMIT: &str = "- **One commit**: a change request holds exactly one commit. Amend it for a later change, and rebase onto the base branch instead of merging it in.\n";
-const POINTERS: &str = "- **Checks**: `ns check` runs the repository's checks, the command in `.nightshift/check`. They pass before a change is done.\n- **Coding standards**: `docs/CODING_STANDARDS.md`.\n- **Project pages**: `docs/agents/` says what the repository is built with and how to run it.\n- **Stages**: a change goes from intent to spec, plan, build, verify and review. Each stage has a skill, `ns-sdlc-<stage>`, and a small change can start at build.\n";
+const POINTERS: &str = "- **Checks**: `ns check` runs the repository's checks, the command in `.nightshift/check`. They pass before a change is done.\n- **Coding standards**: `docs/CODING_STANDARDS.md`.\n- **Project pages**: `docs/agents/` says what the repository is built with and how to run it.\n- **Stages**: a change goes from intent to spec, plan, build, verify, review and ship. Each stage has a skill, `ns-sdlc-<stage>`, and a small change can start at build. Load `ns-sdlc-ship` before you open or merge a change request (a pull request).\n";
 const OWNED: &str = "- **Owned files**: a change to a file with an owner in `CODEOWNERS` is not merged until that owner has approved it. An agent's review or comment under the owner's account is not that approval.\n";
 const HEAD: &str = "# Instructions\n\nWhat every session follows in this repository.\n";
 

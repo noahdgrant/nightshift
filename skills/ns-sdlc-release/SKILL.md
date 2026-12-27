@@ -5,7 +5,7 @@ description: Take a project from merged changes to a healthy release by its depl
 
 # Release
 
-**Stage**: release, after the merge. **Reads**: `docs/agents/deploy.md` and the merged changes. **Leaves**: a record on the forge of what was released, who authorized it and what the health check showed. **Next**: `ns-sdlc-intent` for what the release showed to be missing or wrong.
+**Stage**: release, after ship. **Reads**: `docs/agents/deploy.md` and the merged changes. **Leaves**: a record on the forge of what was released, who authorized it and what the health check showed. **Next**: `ns-sdlc-intent` for what the release showed to be missing or wrong.
 
 **Policies**: when the repository has `docs/policies/`, read each page there whose **Stages** line names `release` before you start, and work to its rules. In the message of step 3 and in the record, name the pages you applied under **Policies**, and each rule this release does not meet and why.
 

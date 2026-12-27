@@ -21,15 +21,25 @@ pub const REVIEW: &str = "ns-sdlc-review";
 pub const GRILLING: &str = "ns-grilling";
 pub const SPEC: &str = "ns-sdlc-spec";
 pub const PLAN: &str = "ns-sdlc-plan";
+pub const SHIP: &str = "ns-sdlc-ship";
 pub const RELEASE: &str = "ns-sdlc-release";
 pub const MAINTAIN: &str = "ns-sdlc-maintain";
 pub const TROUBLESHOOT: &str = "ns-troubleshoot";
 pub const SUPERVISE: &str = "ns-supervise";
 pub const SETUP: &str = "ns-setup";
 
-/// The skills `ns` runs as sessions of its own for a unit. One that started by itself in the
-/// session of another would do that one's work twice, or answer in its place.
-const STATES: [&str; 7] = [TRIAGE, BUILD, VERIFY, REVIEW, SPEC, PLAN, TROUBLESHOOT];
+/// The skills of the steps `ns` takes a unit through. One that started by itself in the session of
+/// another would do that one's work twice, or answer in its place.
+const STATES: [&str; 8] = [
+    TRIAGE,
+    BUILD,
+    VERIFY,
+    REVIEW,
+    SHIP,
+    SPEC,
+    PLAN,
+    TROUBLESHOOT,
+];
 
 /// The skills that are only about the factory.
 const FACTORY_ONLY: [&str; 2] = [TRIAGE, SUPERVISE];
@@ -159,8 +169,8 @@ pub fn for_unit(name: &str, text: &str, rules: &str) -> String {
     format!(
         "{}\n\n# For a unit\n\n`ns` started this session, for one unit. The repository is the checkout this session runs in. Look for files \
          and tools in the repository and on `PATH`, not the whole disk: that search outlasts the \
-         tool call. Where this section and the text above differ, follow this section. Do only what this prompt asks: `ns` runs the \
-         unit's other steps in sessions of their own, so never start their skills here ({}).\n\n{}",
+         tool call. Where this section and the text above differ, follow this section. Do only what this prompt asks: `ns` does the \
+         unit's other steps apart from this session, so never start their skills here ({}).\n\n{}",
         text.trim_end(),
         others.join(", "),
         rules.trim_end()
@@ -334,7 +344,8 @@ mod tests {
             ("plan", "`ns-sdlc-build`"),
             ("build", "`ns-sdlc-verify`"),
             ("verify", "`ns-sdlc-review`"),
-            ("review", "the merge"),
+            ("review", "`ns-sdlc-ship`"),
+            ("ship", "`ns-sdlc-release`"),
             ("release", "`ns-sdlc-intent`"),
             ("maintain", "`ns-troubleshoot`"),
         ] {
@@ -346,6 +357,31 @@ mod tests {
             let (_, after) = rest.split_once("**Next**: ").unwrap();
             assert!(after.starts_with(next), "{stage}: {after}");
         }
+    }
+
+    #[test]
+    fn the_ship_skill_merges_only_what_every_check_and_a_review_passed_and_a_person_allowed() {
+        let skill = load(SHIP).unwrap();
+        for needed in [
+            "The merge is the user's to allow",
+            "Never push the base branch",
+            "Never delete, reset or move a branch or a worktree that this session did not create",
+            "An approval by anyone else is none",
+            "counts for the commit it was given on and no later one",
+            "whether or not the forge requires it",
+            "Never loosen what judges the change",
+            "no request for changes by the team stands",
+            "in a command that does not merge",
+            "gives no changed file an owner",
+            "--match-head-commit",
+            "Never use auto-merge",
+        ] {
+            assert!(skill.contains(needed), "{needed}");
+        }
+        let text = embedded().iter().find(|(n, _)| *n == SHIP).unwrap().1;
+        let front = frontmatter(SHIP, text).unwrap();
+        let description = front["description"].as_str().unwrap();
+        assert!(description.contains("Never on your own in a session `ns` started"));
     }
 
     #[test]
@@ -373,6 +409,7 @@ mod tests {
                 "ns-sdlc-plan",
                 "ns-sdlc-release",
                 "ns-sdlc-review",
+                "ns-sdlc-ship",
                 "ns-sdlc-spec",
                 "ns-sdlc-verify",
                 "ns-triage",
