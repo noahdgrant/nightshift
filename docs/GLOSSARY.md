@@ -17,7 +17,7 @@ A step of a unit's lifecycle: `setup`, `build`, `verify`, `review`, `ship`, `ret
 _Avoid_: Phase, stage
 
 **Stage**:
-A part of the way from an idea to a released change that has a skill of its own, `ns-sdlc-<stage>`: intent, spec, plan, build, verify and review, release in a project that deploys or publishes, and maintain in one that has what it runs watched. Each leaves a record that the next one reads. Any session can work through a stage, with a unit or without, while a state is where `ns unit run` has a unit. `build`, `verify` and `review` are both, and the session of such a state works by the stage's skill. Intent, spec and plan come before the first state, release and maintain come after the last, and the other states are no stages.
+A part of the way from an idea to a released change that has a skill of its own, `ns-sdlc-<stage>`: intent, spec, plan, build, verify, review and ship, release in a project that deploys or publishes, and maintain in one that has what it runs watched. Each leaves a record that the next one reads. Any session can work through a stage, with a unit or without, while a state is where `ns unit run` has a unit. `build`, `verify` and `review` are both, and the session of such a state works by the stage's skill. `ship` is both too, but `ns` does that state's work itself, without the skill. Intent, spec and plan come before the first state, release and maintain come after the last, and the other states are no stages.
 _Avoid_: Phase, state
 
 **Intent**:

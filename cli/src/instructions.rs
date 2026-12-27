@@ -39,7 +39,7 @@ const POINTERS: [(&str, &str, &str); 4] = [
     (
         "- **Stages**",
         "`ns-sdlc-<stage>`",
-        "- **Stages**: a change goes from intent to spec, plan, build, verify and review. Each stage has a skill, `ns-sdlc-<stage>`, and a small change can start at build.",
+        "- **Stages**: a change goes from intent to spec, plan, build, verify, review and ship. Each stage has a skill, `ns-sdlc-<stage>`, and a small change can start at build. Load `ns-sdlc-ship` before you open or merge a change request (a pull request).",
     ),
 ];
 
@@ -246,7 +246,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_to_string(dir.path().join("AGENTS.md")).unwrap(),
-            format!("{mine}- **Project pages**: `docs/agents/` says what the repository is built with and how to run it.\n- **Stages**: a change goes from intent to spec, plan, build, verify and review. Each stage has a skill, `ns-sdlc-<stage>`, and a small change can start at build.\n")
+            format!("{mine}- **Project pages**: `docs/agents/` says what the repository is built with and how to run it.\n- **Stages**: a change goes from intent to spec, plan, build, verify, review and ship. Each stage has a skill, `ns-sdlc-<stage>`, and a small change can start at build. Load `ns-sdlc-ship` before you open or merge a change request (a pull request).\n")
         );
     }
 

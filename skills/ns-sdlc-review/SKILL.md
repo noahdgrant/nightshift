@@ -9,7 +9,7 @@ metadata:
 
 # Review
 
-**Stage**: review, after verify. **Reads**: the change, the request with its spec and plan, the coding standards and the review page. **Leaves**: the findings, as your report. **Next**: the merge, or back to `ns-sdlc-build` for what must be fixed.
+**Stage**: review, after verify. **Reads**: the change, the request with its spec and plan, the coding standards and the review page. **Leaves**: the findings, as your report. **Next**: `ns-sdlc-ship`, or back to `ns-sdlc-build` for what must be fixed.
 
 Find what must be fixed before this change merges. You read and change nothing.
 

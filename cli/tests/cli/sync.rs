@@ -28,7 +28,7 @@ fn sync_writes_every_skill_where_claude_finds_it() {
     let report = sync_in(&repo.path);
     assert_eq!(report["synced"][0]["harness"], "claude");
     assert_eq!(report["synced"][0]["dir"], ".claude/skills");
-    assert_eq!(report["synced"][0]["written"], 18);
+    assert_eq!(report["synced"][0]["written"], 19);
     // `ns self install` puts it with the user's own, and a session would find it twice.
     assert!(!skill_file(&repo, "ns-setup").exists());
     assert_eq!(
@@ -75,10 +75,11 @@ fn unit_workspace(repo: &Repo) -> std::path::PathBuf {
     workspace
 }
 
-const STATE_SKILLS: [&str; 7] = [
+const STATE_SKILLS: [&str; 8] = [
     "ns-sdlc-build",
     "ns-sdlc-plan",
     "ns-sdlc-review",
+    "ns-sdlc-ship",
     "ns-sdlc-spec",
     "ns-sdlc-verify",
     "ns-triage",
@@ -801,7 +802,7 @@ fn sync_in_a_repository_with_only_the_framework_writes_nothing_of_the_factory() 
     let repo = Repo::bare();
     manifest_write(&repo, "layer = \"framework\"\n");
     let report = sync_in(&repo.path);
-    assert_eq!(report["synced"][0]["written"], 16);
+    assert_eq!(report["synced"][0]["written"], 17);
     let hooks = settings(&repo)["hooks"].to_string();
     assert!(!hooks.contains("session-start"), "{hooks}");
     assert!(!hooks.contains("pre-tool"), "{hooks}");
@@ -851,7 +852,7 @@ fn a_repository_has_the_factorys_skills_only_while_it_has_the_factory() {
     let has = |name| skill_file(&repo, name).is_file();
     manifest_write(&repo, "layer = \"framework\"\n");
     sync_in(&repo.path);
-    assert!(has("ns-sdlc-verify") && !has("ns-supervise") && !has("ns-triage"));
+    assert!(has("ns-sdlc-ship") && !has("ns-supervise") && !has("ns-triage"));
     manifest_write(&repo, "layer = \"factory\"\n");
     assert_eq!(sync_in(&repo.path)["synced"][0]["written"], 2);
     assert!(has("ns-supervise") && has("ns-triage"));
