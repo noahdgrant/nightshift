@@ -409,13 +409,10 @@ pub(crate) fn replay_prompt(dir: &Path, title: &str, body: &str, base: &str) -> 
 /// `replay_prompt` alike, so a replay sends what `ns unit run` sends. The skill ends in the coding
 /// standards `root` holds, the text the review judges by.
 fn prompt_inputs(dir: &Path, root: &Path) -> Result<(String, Option<String>)> {
-    // The build tells the harness to follow the test-driven loop, so the loop goes with it.
-    let skill = format!(
-        "{}\n\n{}",
-        skill::load_for_unit(skill::BUILD)?,
-        skill::load(skill::TDD)?
+    let skill = standards::instructions(
+        &skill::load_for_unit(skill::BUILD)?,
+        standards::read(root).trim_end(),
     );
-    let skill = standards::instructions(&skill, standards::read(root).trim_end());
     let note = checks::command_find(dir)?
         .is_some()
         .then(checks_note)

@@ -205,7 +205,7 @@ fn settings(repo: &Repo) -> serde_json::Value {
 fn init_writes_the_skills_and_a_hook_that_keeps_them_current_in_a_session() {
     let repo = Repo::bare();
     let report = init_in(&repo);
-    assert_eq!(report["skills_written"], 19);
+    assert_eq!(report["skills_written"], 18);
     assert!(repo
         .path
         .join(".claude/skills/ns-sdlc-build/SKILL.md")
@@ -955,7 +955,7 @@ fn init_names_each_file_it_wrote_or_changed() {
         assert!(files.iter().any(|f| f == path), "{path}: {files:?}");
     }
     let skills = named(&report, "skill_files_written");
-    assert!(skills.contains(&".claude/skills/ns-tdd/SKILL.md".to_string()));
+    assert!(skills.contains(&".claude/skills/ns-grilling/SKILL.md".to_string()));
     assert_eq!(report["skills_written"], skills.len());
 
     let factory = Repo::bare();

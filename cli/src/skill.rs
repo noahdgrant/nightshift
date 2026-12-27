@@ -16,7 +16,6 @@ include!(concat!(env!("OUT_DIR"), "/skills.rs"));
 pub const INTENT: &str = "ns-sdlc-intent";
 pub const TRIAGE: &str = "ns-triage";
 pub const BUILD: &str = "ns-sdlc-build";
-pub const TDD: &str = "ns-tdd";
 pub const VERIFY: &str = "ns-sdlc-verify";
 pub const REVIEW: &str = "ns-sdlc-review";
 pub const GRILLING: &str = "ns-grilling";
@@ -314,6 +313,17 @@ mod tests {
     #[test]
     fn a_skill_is_the_embedded_one() {
         assert!(load(BUILD).unwrap().starts_with("# Build"));
+    }
+
+    #[test]
+    fn the_build_skill_starts_for_a_change_made_test_first_and_for_tests_alone() {
+        let text = embedded().iter().find(|(n, _)| *n == BUILD).unwrap().1;
+        let front = frontmatter(BUILD, text).unwrap();
+        let description = front["description"].as_str().unwrap();
+        let (_, when) = description.split_once("Use when the user asks").unwrap();
+        for asked in ["a feature", "a fix", "test-first", "write tests"] {
+            assert!(when.contains(asked), "{asked}: {when}");
+        }
     }
 
     #[test]

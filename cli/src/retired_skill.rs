@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 ///   git cat-file -e "$file" 2>/dev/null && git show "$file" | sha256sum
 /// done | sort -u
 /// ```
-const RETIRED: [(&str, &[&str]); 12] = [
+const RETIRED: [(&str, &[&str]); 13] = [
     (
         "ns-build",
         &[
@@ -130,6 +130,13 @@ const RETIRED: [(&str, &[&str]); 12] = [
             "4563c0b3df818411d19427bb7b79da36d08ec4b541f911242e0431fa25fdd49d",
             "75f09992d276f885fc6b23b88fbc91f5f59a46c8eb20c84f8c21ef388859cfc8",
             "abfd828e789b582544a98d8cbb86025834c22490766df5eb44c5cb0f86f48cc9",
+        ],
+    ),
+    (
+        "ns-tdd",
+        &[
+            "4e6bcd4411bbf73d2fc3a710e2ba0a1956926b931f31497126e2fb8ae71d39fe",
+            "5d4957eb6252614318727ba432ca37d4f82e4abb19d6f88aa4da89b858c824ee",
         ],
     ),
 ];

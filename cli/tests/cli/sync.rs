@@ -28,7 +28,7 @@ fn sync_writes_every_skill_where_claude_finds_it() {
     let report = sync_in(&repo.path);
     assert_eq!(report["synced"][0]["harness"], "claude");
     assert_eq!(report["synced"][0]["dir"], ".claude/skills");
-    assert_eq!(report["synced"][0]["written"], 19);
+    assert_eq!(report["synced"][0]["written"], 18);
     // `ns self install` puts it with the user's own, and a session would find it twice.
     assert!(!skill_file(&repo, "ns-setup").exists());
     assert_eq!(
@@ -97,13 +97,13 @@ fn in_a_units_workspace_no_states_skill_starts_by_itself() {
 fn in_development_a_units_workspace_holds_the_states_skills_too() {
     let repo = Repo::new();
     source_skill(&repo, "ns-sdlc-review", "SOURCE\n");
-    source_skill(&repo, "ns-tdd", "SOURCE\n");
+    source_skill(&repo, "ns-grilling", "SOURCE\n");
     git(&repo.path, &["add", "skills"]);
     git(&repo.path, &["commit", "-q", "-m", "skills"]);
     let workspace = unit_workspace(&repo);
     sync_dev_in(&workspace);
     assert_eq!(held_in(&workspace), STATE_SKILLS);
-    let linked = workspace.join(".claude/skills/ns-tdd");
+    let linked = workspace.join(".claude/skills/ns-grilling");
     assert!(linked.symlink_metadata().unwrap().is_symlink());
 }
 
@@ -112,11 +112,11 @@ fn sync_run_again_writes_nothing_and_repairs_an_edited_skill() {
     let repo = Repo::new();
     sync_in(&repo.path);
     assert_eq!(sync_in(&repo.path)["synced"][0]["written"], 0);
-    std::fs::write(skill_file(&repo, "ns-tdd"), "EDITED\n").unwrap();
+    std::fs::write(skill_file(&repo, "ns-grilling"), "EDITED\n").unwrap();
     assert_eq!(sync_in(&repo.path)["synced"][0]["written"], 1);
     assert_eq!(
-        std::fs::read_to_string(skill_file(&repo, "ns-tdd")).unwrap(),
-        shipped("ns-tdd")
+        std::fs::read_to_string(skill_file(&repo, "ns-grilling")).unwrap(),
+        shipped("ns-grilling")
     );
 }
 
@@ -569,11 +569,11 @@ fn a_skill_the_repository_has_no_source_for_is_still_written_in_development() {
     let repo = Repo::new();
     source_skill(&repo, "ns-sdlc-build", "FIRST\n");
     sync_dev(&repo);
-    let tdd = repo.path.join(".claude/skills/ns-tdd");
-    assert!(!tdd.symlink_metadata().unwrap().is_symlink());
+    let grilling = repo.path.join(".claude/skills/ns-grilling");
+    assert!(!grilling.symlink_metadata().unwrap().is_symlink());
     assert_eq!(
-        std::fs::read_to_string(tdd.join("SKILL.md")).unwrap(),
-        shipped("ns-tdd")
+        std::fs::read_to_string(grilling.join("SKILL.md")).unwrap(),
+        shipped("ns-grilling")
     );
 }
 
@@ -647,8 +647,8 @@ fn skills_written_through_a_symlinked_skills_folder_are_not_changes_to_the_repos
 
     sync_in(&repo.path);
     assert_eq!(
-        std::fs::read_to_string(repo.path.join(".agents/skills/ns-tdd/SKILL.md")).unwrap(),
-        shipped("ns-tdd")
+        std::fs::read_to_string(repo.path.join(".agents/skills/ns-grilling/SKILL.md")).unwrap(),
+        shipped("ns-grilling")
     );
     assert_eq!(git(&repo.path, &["status", "--porcelain"]), "");
     assert_eq!(
@@ -710,7 +710,10 @@ fn an_absolute_skills_link_into_the_repository_is_excluded_like_a_relative_one()
         "{}",
         exclude(&repo)
     );
-    assert!(repo.path.join(".agents/skills/ns-tdd/SKILL.md").exists());
+    assert!(repo
+        .path
+        .join(".agents/skills/ns-grilling/SKILL.md")
+        .exists());
 }
 
 #[test]
@@ -724,7 +727,7 @@ fn a_skills_link_to_a_sibling_folder_is_excluded_from_the_top() {
         "{}",
         exclude(&repo)
     );
-    assert!(repo.path.join(".claude/real/ns-tdd/SKILL.md").exists());
+    assert!(repo.path.join(".claude/real/ns-grilling/SKILL.md").exists());
 }
 
 fn manifest_write(repo: &Repo, text: &str) {
@@ -798,7 +801,7 @@ fn sync_in_a_repository_with_only_the_framework_writes_nothing_of_the_factory() 
     let repo = Repo::bare();
     manifest_write(&repo, "layer = \"framework\"\n");
     let report = sync_in(&repo.path);
-    assert_eq!(report["synced"][0]["written"], 17);
+    assert_eq!(report["synced"][0]["written"], 16);
     let hooks = settings(&repo)["hooks"].to_string();
     assert!(!hooks.contains("session-start"), "{hooks}");
     assert!(!hooks.contains("pre-tool"), "{hooks}");
