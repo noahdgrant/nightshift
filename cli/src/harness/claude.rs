@@ -13,8 +13,8 @@ use chrono::{Local, TimeZone};
 
 use super::{
     Background, Decision, Ending, Finish, Found, Harness, Hook, HookEvent, KeptModel, Link,
-    Message, Prompt, Prompts, Reply, Shell, ShellCommand, Start, Task, TimedOut, Unfit, Usage,
-    UsageLimit, SESSION_ENV,
+    Message, Prompt, Prompts, Reply, SavedSession, Shell, ShellCommand, Start, Task, TimedOut,
+    ToolMerge, Unfit, Usage, UsageLimit, SESSION_ENV,
 };
 use crate::containment::{self, Guarded};
 use crate::os::{Os, Streamed};
@@ -23,6 +23,7 @@ use crate::retry;
 mod instructions;
 mod key_order;
 mod outside;
+mod tool_merge;
 mod transcript;
 
 /// What a session that ended badly prints when the service behind it had a bad moment. A session
@@ -855,13 +856,37 @@ impl Harness for Claude {
         Some(ShellCommand {
             script: v["tool_input"]["command"].as_str()?.to_string(),
             dir: v["cwd"].as_str().map(std::path::PathBuf::from),
-            // The documentation does not list a hook's question among what this mode still asks.
-            prompts: if v["permission_mode"] == "bypassPermissions" {
-                Prompts::Skipped
-            } else {
-                Prompts::Shown
-            },
+            prompts: prompts_read(&v),
         })
+    }
+
+    fn hook_merge_read(&self, input: &str) -> Option<ToolMerge> {
+        let v: serde_json::Value = serde_json::from_str(input).ok()?;
+        Some(ToolMerge {
+            asked: tool_merge::read(v["tool_name"].as_str()?, &v["tool_input"])?,
+            dir: v["cwd"].as_str().map(std::path::PathBuf::from),
+            prompts: prompts_read(&v),
+        })
+    }
+
+    fn hook_session_read(&self, input: &str) -> Option<SavedSession> {
+        let v: serde_json::Value = serde_json::from_str(input).ok()?;
+        let main = PathBuf::from(v["transcript_path"].as_str()?);
+        let subagent = v["agent_id"].as_str().map(|agent| {
+            main.with_extension("")
+                .join("subagents")
+                .join(format!("agent-{agent}.jsonl"))
+        });
+        // An in-process teammate has an id too, and no such file.
+        let subagent = subagent.filter(|file| file.is_file());
+        Some(SavedSession {
+            id: v["session_id"].as_str()?.to_string(),
+            transcripts: std::iter::once(main).chain(subagent).collect(),
+        })
+    }
+
+    fn transcript_skill_loaded(&self, raw: &str, skill: &str) -> Option<bool> {
+        transcript::skill_loaded(raw, skill)
     }
 
     fn hook_decision_write(&self, decision: &Decision) -> String {
@@ -1051,6 +1076,16 @@ fn saved_sessions(dir: &Path, since: SystemTime) -> Vec<(PathBuf, SystemTime)> {
     found
 }
 
+/// The documentation does not list a hook's question among what the mode `bypassPermissions` still
+/// asks.
+fn prompts_read(input: &serde_json::Value) -> Prompts {
+    if input["permission_mode"] == "bypassPermissions" {
+        Prompts::Skipped
+    } else {
+        Prompts::Shown
+    }
+}
+
 /// The settings a repository shares, from its top.
 const SETTINGS: &str = ".claude/settings.json";
 
@@ -1086,6 +1121,7 @@ fn hook_place(event: HookEvent) -> (&'static str, Option<&'static str>) {
     match event {
         HookEvent::SessionStart => ("SessionStart", None),
         HookEvent::ShellCommand => ("PreToolUse", Some("Bash")),
+        HookEvent::ToolMerge => ("PreToolUse", Some("mcp__.*[Mm]erge.*")),
         HookEvent::Prompt => ("UserPromptSubmit", None),
         HookEvent::Finish => ("Stop", None),
     }

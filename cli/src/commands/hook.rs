@@ -1,15 +1,15 @@
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use clap::{Args as ClapArgs, ValueEnum};
 
 use crate::approvals::{Approvals, FileApprovals, NoApprovals};
 use crate::containment::{place_find, Place};
-use crate::harness::Decision;
+use crate::harness::{Decision, ShellCommand, ToolMerge};
 use crate::manifest::SuperviseHooks;
 use crate::runlog::RunLog;
-use crate::{deploy_guard, finish, forge, harness, os, supervise, vcs};
+use crate::{deploy_guard, finish, forge, harness, merge_guard, os, supervise, vcs};
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -30,10 +30,10 @@ enum Event {
     Finish,
 }
 
-/// What the hooks `ns init` and `ns repository sync` install run, in a session a person drives. None
-/// changes anything in the workspace. In a session `ns` started for a unit, they only refuse what
-/// the deploy page guards: the other rules are for the session that supervises `ns`, and the checks
-/// run after a unit's session.
+/// What the hooks `ns init` and `ns repository sync` install run, in a session a person drives.
+/// None changes anything in the workspace. In a session `ns` started for a unit, they only refuse a
+/// merge whose checks have not passed and what the deploy page guards: the other rules are for the
+/// session that supervises `ns`, and the checks run after a unit's session.
 pub fn run(args: Args) -> Result<()> {
     let place = place_find();
     match (args.event, place) {
@@ -45,57 +45,8 @@ pub fn run(args: Args) -> Result<()> {
             print!("{}", supervise::orientation(units));
         }
         (Event::PreTool, _) => {
-            let harness = harness::get();
-            let Some(call) = harness.hook_shell_command_read(&input_read()?) else {
-                return Ok(());
-            };
-            let dir = dir_or_here(call.dir.clone())?;
-            let vcs = vcs::get();
-            let os = os::get();
-            let forge = forge::get();
-            // Outside a repository there is no page and no setting.
-            let checkout = vcs.workspace_find(&dir).ok();
-            let guarded = checkout.as_ref().and_then(|root| {
-                deploy_guard::decide(os.as_ref(), forge.as_ref(), &call, &dir, root, place)
-            });
-            let rules = match (place, &checkout) {
-                (Place::Session, _) => SuperviseHooks::Off,
-                (Place::Outside, Some(root)) => supervise::rules_wanted(root),
-                (Place::Outside, None) => SuperviseHooks::On,
-            };
-            if rules == SuperviseHooks::Off || matches!(guarded, Some(Decision::Refuse(_))) {
-                if let Some(decision) = guarded {
-                    println!("{}", harness.hook_decision_write(&decision));
-                }
-                return Ok(());
-            }
-            // Outside a repository there is nothing to approve or log: no merge is allowed.
-            let state = vcs.root_find(&dir).and_then(|root| {
-                Ok((
-                    FileApprovals::open(vcs.as_ref(), &root)?,
-                    RunLog::open(vcs.as_ref(), &root)?,
-                ))
-            });
-            // An approval is for a unit's merge, not for what the deploy page guards.
-            let (approvals, log): (&dyn Approvals, Option<&RunLog>) = match (&state, &guarded) {
-                (Ok((approvals, log)), None) => (approvals, Some(log)),
-                (Ok(_), Some(_)) | (Err(_), _) => (&NoApprovals, None),
-            };
-            let ruled = supervise::shell_command_decide(
-                os.as_ref(),
-                vcs.as_ref(),
-                forge.as_ref(),
-                approvals,
-                log,
-                &call.script,
-                &dir,
-            );
-            let decision = match ruled {
-                Some(Decision::Refuse(why)) => Some(Decision::Refuse(why)),
-                Some(Decision::Ask(_) | Decision::Allow(_)) | None => guarded.or(ruled),
-            };
-            if let Some(decision) = decision {
-                println!("{}", harness.hook_decision_write(&decision));
+            if let Some(decision) = pre_tool(input_read()?, place)? {
+                println!("{}", harness::get().hook_decision_write(&decision));
             }
         }
         (Event::Prompt, Place::Outside) => {
@@ -126,6 +77,137 @@ pub fn run(args: Args) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// A tool call the hook looks at.
+enum Call {
+    Shell(ShellCommand),
+    Merge(ToolMerge),
+}
+
+/// What is said of the tool call in `input`. A merge gets an answer even when the forge gives none.
+fn pre_tool(input: String, place: Place) -> Result<Option<Decision>> {
+    let harness = harness::get();
+    let shell = harness.hook_shell_command_read(&input).map(Call::Shell);
+    let Some(call) = shell.or_else(|| harness.hook_merge_read(&input).map(Call::Merge)) else {
+        return Ok(None);
+    };
+    let (said, prompts) = match &call {
+        Call::Shell(call) => (call.dir.clone(), call.prompts),
+        Call::Merge(call) => (call.dir.clone(), call.prompts),
+    };
+    let dir = dir_or_here(said)?;
+    // Outside a repository there is no page and no setting.
+    let checkout = vcs::get().workspace_find(&dir).ok();
+    let held = checkout.clone().filter(|root| {
+        merge_guard::wanted(root)
+            && match &call {
+                Call::Shell(call) => {
+                    merge_guard::merges(os::get().as_ref(), forge::get().as_ref(), &call.script)
+                }
+                Call::Merge(_) => true,
+            }
+    });
+    let Some(root) = held else {
+        return Ok(match &call {
+            Call::Shell(call) => shell_decide(call, &dir, checkout.as_deref(), place, None),
+            Call::Merge(_) => None,
+        });
+    };
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (os, vcs, forge, harness) = (os::get(), vcs::get(), forge::get(), harness::get());
+        let session = harness.hook_session_read(&input);
+        let merging = merge_guard::Merging {
+            os: os.as_ref(),
+            vcs: vcs.as_ref(),
+            forge: forge.as_ref(),
+            session: session.as_ref(),
+            harness: harness.as_ref(),
+            prompts,
+            place,
+            root: &root,
+            dir: &dir,
+        };
+        let decision = match &call {
+            Call::Merge(call) => merging.tool_decide(&call.asked),
+            Call::Shell(call) => {
+                let held = merging.script_decide(&call.script);
+                shell_decide(call, &dir, Some(&root), place, held)
+            }
+        };
+        // Nobody listens after the time is up.
+        let _ = tell.send(decision);
+    });
+    // The thread may also have ended badly.
+    Ok(told
+        .recv_timeout(merge_guard::limit())
+        .unwrap_or_else(|_| Some(merge_guard::unanswered(place, prompts))))
+}
+
+/// What the deploy page of `checkout` and the rules of `ns-supervise` say of `call`, with what was
+/// said of the merges in it.
+fn shell_decide(
+    call: &ShellCommand,
+    dir: &Path,
+    checkout: Option<&Path>,
+    place: Place,
+    held: Option<Decision>,
+) -> Option<Decision> {
+    if matches!(held, Some(Decision::Refuse(_))) {
+        return held;
+    }
+    let vcs = vcs::get();
+    let os = os::get();
+    let forge = forge::get();
+    let guarded = checkout
+        .and_then(|root| deploy_guard::decide(os.as_ref(), forge.as_ref(), call, dir, root, place));
+    let guarded = stronger(guarded, held);
+    let rules = match (place, checkout) {
+        (Place::Session, _) => SuperviseHooks::Off,
+        (Place::Outside, Some(root)) => supervise::rules_wanted(root),
+        (Place::Outside, None) => SuperviseHooks::On,
+    };
+    if rules == SuperviseHooks::Off || matches!(guarded, Some(Decision::Refuse(_))) {
+        return guarded;
+    }
+    // Outside a repository there is nothing to approve or log: no merge is allowed.
+    let state = vcs.root_find(dir).and_then(|root| {
+        Ok((
+            FileApprovals::open(vcs.as_ref(), &root)?,
+            RunLog::open(vcs.as_ref(), &root)?,
+        ))
+    });
+    // An approval is for a unit's merge, not for what is asked about here.
+    let (approvals, log): (&dyn Approvals, Option<&RunLog>) = match (&state, &guarded) {
+        (Ok((approvals, log)), None) => (approvals, Some(log)),
+        (Ok(_), Some(_)) | (Err(_), _) => (&NoApprovals, None),
+    };
+    let ruled = supervise::shell_command_decide(
+        os.as_ref(),
+        vcs.as_ref(),
+        forge.as_ref(),
+        approvals,
+        log,
+        &call.script,
+        dir,
+    );
+    stronger(guarded, ruled)
+}
+
+/// The decision that holds when both are given: a refusal wins over a question, and a question over
+/// an allowance.
+fn stronger(first: Option<Decision>, second: Option<Decision>) -> Option<Decision> {
+    match (first, second) {
+        (Some(Decision::Refuse(why)), _) | (_, Some(Decision::Refuse(why))) => {
+            Some(Decision::Refuse(why))
+        }
+        (Some(Decision::Ask(first)), Some(Decision::Ask(second))) => {
+            Some(Decision::Ask(format!("{first}\n\n{second}")))
+        }
+        (Some(Decision::Ask(why)), _) | (_, Some(Decision::Ask(why))) => Some(Decision::Ask(why)),
+        (first, second) => first.or(second),
+    }
 }
 
 /// What the harness gives the hook on stdin.

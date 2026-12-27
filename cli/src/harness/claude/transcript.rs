@@ -44,6 +44,46 @@ pub fn interrupted(raw: &str) -> bool {
         })
 }
 
+/// Whether the saved session in `raw` called the skill `skill`, read its file or was given it by a
+/// person who typed its name. `None` when `raw` holds no event, for then nothing is known.
+pub fn skill_loaded(raw: &str, skill: &str) -> Option<bool> {
+    let is_event = |line: &str| {
+        serde_json::from_str::<Value>(line).is_ok_and(|event| event["type"].is_string())
+    };
+    if !raw.lines().any(is_event) {
+        return None;
+    }
+    let typed = format!("<command-name>/{skill}</command-name>");
+    let file = format!("/{skill}/SKILL.md");
+    let called = |block: &Value| {
+        let input = &block["input"];
+        block["type"] == "tool_use"
+            && match block["name"].as_str() {
+                Some("Skill") => input["skill"] == skill,
+                Some("Read") => input["file_path"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with(&file)),
+                Some(_) | None => false,
+            }
+    };
+    let events = raw
+        .lines()
+        .filter(|line| line.contains(skill))
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok());
+    Some(events.into_iter().any(|event| {
+        let content = &event["message"]["content"];
+        match event["type"].as_str() {
+            Some("assistant") => content.as_array().is_some_and(|b| b.iter().any(called)),
+            Some("user") => {
+                let text = content.as_str().or_else(|| content[0]["text"].as_str());
+                // The harness writes these marks at the start of the message.
+                text.is_some_and(|text| text.starts_with("<command-") && text.contains(&typed))
+            }
+            Some(_) | None => false,
+        }
+    }))
+}
+
 /// What the event that opens a session says of it.
 pub struct Opening {
     /// The permission mode it started in, `None` when the event does not say.

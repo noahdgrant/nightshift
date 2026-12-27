@@ -661,7 +661,8 @@ fn two_people(root: &Path, forge: &dyn Forge) -> Option<Check> {
 
 /// The settings of each harness must hold exactly the hooks of this version that the repository
 /// wants: those that hold a session to the checks, and with the factory those for a session that
-/// supervises `ns`, each unless a setting turns them off, and the one for the deploy page.
+/// supervises `ns`, each unless a setting turns them off, and the one for merges and the deploy
+/// page.
 fn hooks(root: &Path) -> Check {
     const FIX: &str = "run `ns repository sync`, then commit the settings it changes";
     // The harness check already fails on harnesses it cannot read.

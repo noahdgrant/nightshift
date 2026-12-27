@@ -3,24 +3,68 @@ use crate::common::{git, script, Repo};
 use assert_cmd::Command;
 use serde_json::{json, Value};
 
-/// A `gh` whose `pr view` prints `view.json` beside it, or `view-<name>.json` for a change request that
-/// has one, or fails when there is neither, and that logs every call.
+/// A `gh` whose `pr view` prints `view.json` beside it, or `view-<name>.json` for a change request
+/// that has one, or fails when there is neither, and that logs every call. The change request's
+/// checks are those of `checks.json`, or one that passed, and the runs of its commit those of
+/// `runs.json`, or none.
 fn gh(repo: &Repo) -> std::path::PathBuf {
     let tmp = repo.path.parent().unwrap();
     let bin = tmp.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
+    for (file, default) in [
+        ("head.json", changed("2026-01-01T00:00:00Z")),
+        ("checks.sh", checks(&[("ci", "pass", "SUCCESS")])),
+        ("runs.json", "[]".to_string()),
+        ("recent.json", "[]".to_string()),
+    ] {
+        if !tmp.join(file).exists() {
+            std::fs::write(tmp.join(file), default).unwrap();
+        }
+    }
     script(
         &bin,
         "gh",
         &format!(
-            "echo \"$@\" >> \"{log}\"\ncase \"$1 $2\" in\n  \"pr view\") if [ -f \"{named}-$3.json\" ]; then cat \"{named}-$3.json\"; elif [ -f \"{view}\" ]; then cat \"{view}\"; else echo 'no pull requests found' >&2; exit 1; fi;;\n  \"api --paginate\") cat \"{units}\";;\n  \"pr list\") echo '[]';;\n  \"api repos/{{owner}}/{{repo}}\") echo '{{\"html_url\":\"https://github.com/o/r\"}}';;\nesac",
+            "echo \"$@\" >> \"{log}\"\ncase \"$1 $2\" in\n  \"pr view\" | \"pr checks\") if [ ! -f \"{view}\" ] && [ ! -f \"{named}-$3.json\" ]; then echo 'no pull requests found' >&2; exit 1; fi;;\nesac\ncase \"$*\" in\n  \"pr view\"*headRefOid*) cat \"{head}\"; exit;;\nesac\ncase \"$1 $2\" in\n  \"pr checks\") eval \"$(cat \"{checks}\")\";;\n  \"run list\") cat \"{runs}\";;\n  \"workflow list\") echo '[]';;\n  \"pr view\") if [ -f \"{named}-$3.json\" ]; then cat \"{named}-$3.json\"; elif [ -f \"{view}\" ]; then cat \"{view}\"; else echo 'no pull requests found' >&2; exit 1; fi;;\n  \"api --paginate\") cat \"{units}\";;\n  \"pr list\") case \"$*\" in *\"--limit 10 \"*) cat \"{recent}\";; *) echo '[]';; esac;;\n  \"api repos/{{owner}}/{{repo}}\") echo '{{\"html_url\":\"https://github.com/o/r\"}}';;\nesac",
             log = tmp.join("gh.log").display(),
             view = tmp.join("view.json").display(),
+            head = tmp.join("head.json").display(),
+            checks = tmp.join("checks.sh").display(),
+            runs = tmp.join("runs.json").display(),
+            recent = tmp.join("recent.json").display(),
             named = tmp.join("view").display(),
             units = tmp.join("units.json").display(),
         ),
     );
     bin
+}
+
+/// What `gh` says of a change request that changed last at `at`.
+fn changed(at: &str) -> String {
+    json!({
+        "headRefOid": "0123abc",
+        "updatedAt": at,
+        "url": "https://github.com/o/r/pull/34",
+        "files": [{ "path": "src/a.rs" }],
+    })
+    .to_string()
+}
+
+/// A script that prints `checks`, each a name, a bucket and a state, as `gh pr checks` does.
+fn checks(checks: &[(&str, &str, &str)]) -> String {
+    let checks: Vec<_> = checks
+        .iter()
+        .map(|(name, bucket, state)| {
+            json!({ "name": name, "bucket": bucket, "state": state,
+                "link": format!("https://github.com/o/r/actions/runs/{}/job/1", name.len()) })
+        })
+        .collect();
+    format!("echo '{}'", json!(checks))
+}
+
+/// Has the fake forge hold `text` in `file`.
+fn forge_says(repo: &Repo, file: &str, text: &str) {
+    std::fs::write(repo.path.parent().unwrap().join(file), text).unwrap();
 }
 
 /// The change request `gh pr view` finds: its head branch and labels.
@@ -48,6 +92,14 @@ fn change_request_named(repo: &Repo, name: &str, branch: &str, labels: &[&str]) 
         json!({ "headRefName": branch, "labels": labels, "isCrossRepository": false }).to_string(),
     )
     .unwrap();
+}
+
+/// The setting for a test of what else is held in a merge.
+const CHECKS_ASIDE: &str = "[check]\nbefore_merge = false\n";
+
+fn checks_aside(repo: &Repo) {
+    let file = repo.path.join(".nightshift/nightshift.toml");
+    std::fs::write(file, format!("layer = \"factory\"\n{CHECKS_ASIDE}")).unwrap();
 }
 
 fn gh_log(repo: &Repo) -> String {
@@ -209,10 +261,9 @@ fn closing_another_change_request_runs() {
 }
 
 #[test]
-fn a_change_request_the_forge_cannot_find_is_left_to_the_forge() {
+fn a_close_of_a_change_request_the_forge_cannot_find_is_left_to_the_forge() {
     let repo = Repo::new();
     assert_eq!(verdict(&repo, "gh pr close 34"), None);
-    assert_eq!(verdict(&repo, "gh pr merge 34"), None);
 }
 
 #[test]
@@ -391,6 +442,7 @@ fn a_close_that_is_not_read_whole_is_asked() {
 #[test]
 fn an_approved_merge_in_a_script_with_anything_else_asks() {
     let repo = Repo::new();
+    checks_aside(&repo);
     change_request(&repo, "ns/12", &["needs-human-merge"]);
     approve(&repo, &["12"]).success();
     for script in [
@@ -442,6 +494,7 @@ fn inside(command: &str) -> Vec<String> {
 #[test]
 fn a_merge_or_a_close_in_a_loop_a_condition_or_a_group_is_held_to_the_rules() {
     let repo = Repo::new();
+    checks_aside(&repo);
     change_request_named(&repo, "34", "ns/12", &["needs-human-merge"]);
     change_request_named(&repo, "35", "fix-typo", &[]);
     for approved in [false, true] {
@@ -773,11 +826,7 @@ fn ns_supervise_tells_a_session_to_record_an_approval_and_not_to_work_round_the_
 
 /// Gives `repo` only the framework, and a deploy page that guards `lines`.
 fn guard(repo: &Repo, lines: &str) {
-    std::fs::write(
-        repo.path.join(".nightshift/nightshift.toml"),
-        "layer = \"framework\"\n",
-    )
-    .unwrap();
+    framework_settings(repo, CHECKS_ASIDE);
     std::fs::create_dir_all(repo.path.join("docs/agents")).unwrap();
     std::fs::write(
         repo.path.join("docs/agents/deploy.md"),
@@ -789,6 +838,7 @@ fn guard(repo: &Repo, lines: &str) {
 #[test]
 fn two_parentheses_before_a_here_document_hide_nothing_after_it() {
     let repo = Repo::new();
+    checks_aside(&repo);
     let manifest = repo.path.join(".nightshift/nightshift.toml");
     let factory = std::fs::read_to_string(&manifest).unwrap();
     guard(&repo, "cargo publish");
@@ -829,6 +879,7 @@ fn two_parentheses_before_a_here_document_hide_nothing_after_it() {
 #[test]
 fn a_here_document_a_shell_may_run_is_held_to_the_rules() {
     let repo = Repo::new();
+    checks_aside(&repo);
     change_request(&repo, "ns/12", &["needs-human-merge"]);
     for (opening, command, expected) in [
         ("cat <<'EOF' | bash", "gh pr merge 34", "ask"),
@@ -1222,4 +1273,611 @@ fn an_approval_of_a_spec_or_a_plan_is_asked_first_however_a_session_gives_it() {
     ] {
         assert_eq!(decide(&repo, command), None, "{command}");
     }
+}
+
+/// A repository with only the framework, whose change request can be merged.
+fn framework() -> Repo {
+    let repo = Repo::bare();
+    std::fs::create_dir(repo.path.join(".nightshift")).unwrap();
+    framework_settings(&repo, "");
+    change_request(&repo, "fix-typo", &[]);
+    repo
+}
+
+fn framework_settings(repo: &Repo, more: &str) {
+    std::fs::write(
+        repo.path.join(".nightshift/nightshift.toml"),
+        format!("layer = \"framework\"\n{more}"),
+    )
+    .unwrap();
+}
+
+/// Why the merge in `command` is refused.
+fn refusal(repo: &Repo, command: &str) -> String {
+    let (decision, reason) = decide(repo, command).unwrap_or_else(|| panic!("{command} runs"));
+    assert_eq!(decision, "deny", "{command}: {reason}");
+    reason
+}
+
+const RUNNING: [(&str, &str, &str); 4] = [
+    ("lint", "pass", "SUCCESS"),
+    ("docs", "skipping", "SKIPPED"),
+    ("test", "pending", "IN_PROGRESS"),
+    ("site", "pending", "PENDING"),
+];
+
+#[test]
+fn a_merge_is_refused_while_a_check_is_unfinished_failed_or_cancelled() {
+    let repo = framework();
+    forge_says(&repo, "checks.sh", &checks(&RUNNING));
+    let reason = refusal(&repo, "gh pr merge 34 --squash");
+    assert!(reason.contains("Not finished: `test`, `site`."), "{reason}");
+    assert!(
+        !reason.contains("lint") && !reason.contains("docs"),
+        "{reason}"
+    );
+    assert!(gh_log(&repo).contains("pr checks 34 --json"));
+    assert!(!gh_log(&repo).contains("--required"));
+
+    forge_says(
+        &repo,
+        "checks.sh",
+        &checks(&[
+            ("test", "fail", "FAILURE"),
+            ("site", "cancel", "CANCELLED"),
+            ("lint", "pass", "SUCCESS"),
+        ]),
+    );
+    let reason = refusal(&repo, "gh pr merge 34");
+    assert!(
+        reason.contains("Failed or cancelled: `test`, `site`."),
+        "{reason}"
+    );
+
+    forge_says(&repo, "checks.sh", &checks(&RUNNING[..2]));
+    assert_eq!(decide(&repo, "gh pr merge 34"), None);
+}
+
+#[test]
+fn a_merge_is_refused_however_the_command_is_written() {
+    let repo = framework();
+    forge_says(&repo, "checks.sh", &checks(&RUNNING));
+    for command in [
+        "gh pr merge",
+        "gh pr merge --squash --delete-branch 34",
+        "gh pr merge -sd 34 -t 'fix: x' -b '--help'",
+        "gh pr merge 34 --admin --squash",
+        "gh pr merge --subject=x https://github.com/o/r/pull/34",
+        "gh pr merge fix-typo",
+        "/usr/bin/gh pr merge 34",
+        "gh pr checks 34 && gh pr merge 34 --squash",
+        "gh pr checks 34 --watch; gh pr merge 34",
+        "cd . && GH_TOKEN=x gh pr merge 34 2>&1 | tail -3",
+        "if gh pr merge 34; then echo merged; fi",
+        "timeout 60 gh pr merge 34",
+        "bash -c 'gh pr merge 34'",
+        "gh api -X PUT repos/o/r/pulls/34/merge",
+    ] {
+        refusal(&repo, command);
+    }
+}
+
+#[test]
+fn a_merge_in_another_repository_is_looked_up_there() {
+    let repo = framework();
+    forge_says(&repo, "checks.sh", &checks(&RUNNING));
+    for command in [
+        "gh pr merge 34 -R o/other",
+        "gh pr merge 34 -Ro/other",
+        "gh pr -R o/other merge 34",
+        "gh pr merge --repo=o/other 34",
+        "gh api --method PUT /repos/o/other/pulls/34/merge",
+    ] {
+        forge_says(&repo, "gh.log", "");
+        refusal(&repo, command);
+        assert!(
+            gh_log(&repo).contains("pr checks 34 -R o/other --json"),
+            "{command}: {}",
+            gh_log(&repo)
+        );
+    }
+}
+
+#[test]
+fn a_command_that_merges_nothing_asks_the_forge_nothing() {
+    let repo = framework();
+    forge_says(&repo, "checks.sh", &checks(&RUNNING));
+    for command in [
+        "ls",
+        "git commit -m 'gh pr merge 34'",
+        "git merge main",
+        "git push",
+        "gh pr view 34",
+        "gh pr merge --help",
+        "gh pr merge 34 --disable-auto",
+        "gh pr comment 34 --body merge",
+        "gh api repos/o/r/pulls/34/merge",
+        "echo \"gh pr merge 34\"",
+    ] {
+        assert_eq!(decide(&repo, command), None, "{command}");
+    }
+    assert_eq!(gh_log(&repo), "");
+}
+
+#[test]
+fn a_merge_is_refused_while_a_workflow_of_its_commit_still_has_checks_to_report() {
+    let repo = framework();
+    // Every check there is has passed, and the slow one of another workflow is not there yet.
+    forge_says(
+        &repo,
+        "runs.json",
+        r#"[{"databaseId":2,"status":"completed","workflowName":"PR title"},{"databaseId":9,"status":"in_progress","workflowName":"CI"}]"#,
+    );
+    let reason = refusal(&repo, "gh pr merge 34");
+    assert!(reason.contains("Not finished: `CI`."), "{reason}");
+    assert!(
+        gh_log(&repo).contains("run list -R https://github.com/o/r --commit 0123abc"),
+        "{}",
+        gh_log(&repo)
+    );
+    // None is there yet.
+    forge_says(&repo, "checks.sh", NO_CHECKS);
+    let reason = refusal(&repo, "gh pr merge 34");
+    assert!(reason.contains("Not finished: `CI`."), "{reason}");
+}
+
+#[test]
+fn without_a_check_a_merge_waits_only_after_a_change_in_a_repository_that_has_some() {
+    let repo = framework();
+    forge_says(&repo, "checks.sh", NO_CHECKS);
+    let recent = r#"[{"statusCheckRollup":[]},{"statusCheckRollup":[{"name":"ci"}]}]"#;
+    forge_says(&repo, "recent.json", recent);
+    assert_eq!(decide(&repo, "gh pr merge 34"), None, "changed long ago");
+    let now = chrono::Utc::now().to_rfc3339();
+    forge_says(&repo, "head.json", &changed(&now));
+    let reason = refusal(&repo, "gh pr merge 34");
+    assert!(
+        reason.contains("no check on it is reported yet"),
+        "{reason}"
+    );
+    assert!(reason.contains("five minutes after"), "{reason}");
+    forge_says(&repo, "recent.json", r#"[{"statusCheckRollup":[]}]"#);
+    assert_eq!(decide(&repo, "gh pr merge 34"), None, "it has no checks");
+    let adds_ci = changed(&now).replace("src/a.rs", ".github/workflows/ci.yml");
+    forge_says(&repo, "head.json", &adds_ci);
+    refusal(&repo, "gh pr merge 34");
+}
+
+#[test]
+fn an_automatic_merge_is_refused_unless_the_forge_waits_for_every_check_that_runs() {
+    let repo = framework();
+    let required = |required: &str| {
+        let all = checks(&RUNNING);
+        forge_says(
+            &repo,
+            "checks.sh",
+            &format!("case \"$*\" in *--required*) {required};; *) {all};; esac"),
+        );
+    };
+    required(&checks(&RUNNING[2..3]));
+    let reason = refusal(&repo, "gh pr merge 34 --auto --squash");
+    assert!(reason.contains("Not finished: `site`."), "{reason}");
+    assert!(reason.contains("does not require these"), "{reason}");
+    required("echo \"no required checks reported on the 'x' branch\" >&2; exit 1");
+    refusal(&repo, "gh pr merge --auto 34");
+    required(&checks(&RUNNING[2..]));
+    assert_eq!(decide(&repo, "gh pr merge 34 --auto"), None);
+    refusal(&repo, "gh pr merge 34 --auto=false");
+    refusal(&repo, "gh pr merge 34");
+}
+
+#[test]
+fn a_merge_after_anything_but_a_read_in_the_same_command_is_refused() {
+    let repo = framework();
+    for command in [
+        "git push && gh pr merge 34",
+        "gh pr update-branch 34 && gh pr merge 34",
+        "gh pr update-branch 34; sleep 5; gh pr checks 34 && gh pr merge 34",
+        "gh api -X PUT repos/o/r/pulls/34/update-branch && gh pr merge 34",
+        "gh api repos/o/r/pulls/34/update-branch --method=PUT; gh pr merge 34",
+        "gh api repos/o/r/git/refs -f ref=x && gh pr merge 34",
+        "gh run rerun 9 --failed && gh pr merge 34",
+        "gh pr checkout 34 && gh pr merge",
+        "./scripts/update.sh && gh pr merge 34",
+        "sudo -u bob true; gh pr merge 34",
+        "timeout 60 gh pr update-branch 34 && gh pr merge 34",
+        "if gh pr update-branch 34; then gh pr merge 34; fi",
+        "bash -c 'gh pr update-branch 34 && gh pr merge 34'",
+        "bash -c 'gh pr update-branch 34' && gh pr merge 34",
+        "bash update.sh && bash -c 'gh pr merge 34'",
+        "while ! gh pr merge 34; do gh pr update-branch 34; done",
+        "export GH_REPO=o/x; gh pr merge 34",
+    ] {
+        let reason = refusal(&repo, command);
+        assert!(reason.contains("on its own"), "{command}: {reason}");
+    }
+    assert_eq!(gh_log(&repo), "");
+    for command in [
+        "gh pr merge 34 && git push",
+        "gh pr merge 34 --squash && git checkout main && git pull",
+        "bash -c 'gh pr merge 34 && git push'",
+        "cd . && git fetch -q && git -C . status --short; gh pr merge 34",
+        "gh pr view 34 --json title | jq .title; gh pr checks 34 | tail -3; gh pr merge 34",
+        "gh api repos/o/r/pulls/34 && gh run list -L 3 && gh pr merge 34",
+        "timeout -k 5 60 gh pr checks 34 --watch && gh pr merge 34",
+        "if gh pr checks 34; then echo ok; gh pr merge 34; fi",
+        "until gh pr merge 34; do sleep 30; done",
+        "gh pr merge 34; gh pr merge 34",
+    ] {
+        assert_eq!(decide(&repo, command), None, "{command}");
+    }
+}
+
+/// A run of a workflow on the commit of the change request.
+fn run(id: u64, workflow: &str, status: &str, conclusion: &str) -> Value {
+    json!({ "databaseId": id, "workflowName": workflow, "workflowDatabaseId": workflow.len(),
+        "event": "pull_request", "status": status, "conclusion": conclusion })
+}
+
+const NO_CHECKS: &str = "echo \"no checks reported on the 'x' branch\" >&2; exit 1";
+
+#[test]
+fn a_merge_is_refused_when_a_workflow_ended_without_a_check() {
+    let repo = framework();
+    let green = checks(&[("license/cla", "pass", "SUCCESS")]);
+    for listed in [NO_CHECKS, &green] {
+        forge_says(&repo, "checks.sh", listed);
+        for (conclusion, said) in [
+            ("action_required", "A person must approve the run of: `CI`."),
+            ("startup_failure", "Failed or cancelled: `CI`."),
+            ("cancelled", "Failed or cancelled: `CI`."),
+            ("failure", "Failed or cancelled: `CI`."),
+        ] {
+            let runs = json!([run(90, "CI", "completed", conclusion)]).to_string();
+            forge_says(&repo, "runs.json", &runs);
+            for command in ["gh pr merge 34", "gh pr merge 34 --auto"] {
+                let reason = refusal(&repo, command);
+                assert!(reason.contains(said), "{conclusion}: {reason}");
+            }
+        }
+        for conclusion in ["success", "skipped", "neutral"] {
+            let runs = json!([run(90, "CI", "completed", conclusion)]).to_string();
+            forge_says(&repo, "runs.json", &runs);
+            assert_eq!(decide(&repo, "gh pr merge 34"), None, "{conclusion}");
+        }
+    }
+}
+
+#[test]
+fn a_run_that_a_newer_one_of_its_workflow_replaced_does_not_hold_a_merge() {
+    let repo = framework();
+    // `lint` is of run 4, the newer one.
+    forge_says(&repo, "checks.sh", &checks(&RUNNING[..1]));
+    let mut old = run(3, "CI", "completed", "cancelled");
+    let new = run(4, "CI", "completed", "success");
+    let runs = |old: &Value| json!([new, old]).to_string();
+    forge_says(&repo, "runs.json", &runs(&old));
+    assert_eq!(decide(&repo, "gh pr merge 34"), None);
+    forge_says(&repo, "runs.json", &json!([old, new]).to_string());
+    assert_eq!(decide(&repo, "gh pr merge 34"), None, "in any order");
+    old["event"] = "push".into();
+    forge_says(&repo, "runs.json", &runs(&old));
+    refusal(&repo, "gh pr merge 34");
+    // The older one passed, and the newer one never started.
+    let runs = json!([
+        run(5, "CI", "completed", "startup_failure"),
+        run(4, "CI", "completed", "success")
+    ]);
+    forge_says(&repo, "runs.json", &runs.to_string());
+    refusal(&repo, "gh pr merge 34");
+}
+
+#[test]
+fn a_failed_check_holds_a_merge_until_its_rerun_has_passed() {
+    let repo = framework();
+    let stands = |bucket: &str, state: &str, status: &str, conclusion: &str| {
+        forge_says(&repo, "checks.sh", &checks(&[("test", bucket, state)]));
+        // A rerun keeps the id of the run.
+        let runs = json!([run(4, "CI", status, conclusion)]).to_string();
+        forge_says(&repo, "runs.json", &runs);
+    };
+    stands("fail", "FAILURE", "completed", "failure");
+    let reason = refusal(&repo, "gh pr merge 34");
+    assert!(reason.contains("Failed or cancelled: `test`. "), "{reason}");
+    stands("fail", "FAILURE", "queued", "");
+    let reason = refusal(&repo, "gh pr merge 34");
+    assert!(reason.contains("Not finished: `CI`."), "{reason}");
+    stands("pending", "IN_PROGRESS", "in_progress", "");
+    let reason = refusal(&repo, "gh pr merge 34");
+    assert!(reason.contains("Not finished: `test`."), "{reason}");
+    stands("pass", "SUCCESS", "completed", "success");
+    assert_eq!(decide(&repo, "gh pr merge 34"), None);
+}
+
+#[test]
+fn a_merge_is_held_by_the_last_of_many_checks_and_runs() {
+    let repo = framework();
+    let names: Vec<String> = (0..250).map(|n| format!("test-{n}")).collect();
+    let mut many: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), "pass", "SUCCESS"))
+        .collect();
+    forge_says(&repo, "checks.sh", &checks(&many));
+    assert_eq!(decide(&repo, "gh pr merge 34"), None);
+    many[249] = ("test-249", "fail", "FAILURE");
+    forge_says(&repo, "checks.sh", &checks(&many));
+    let reason = refusal(&repo, "gh pr merge 34");
+    assert!(reason.contains("`test-249`"), "{reason}");
+    // `gh run list` stops at 20 when it is not told how many.
+    assert!(gh_log(&repo).contains("--limit 1000 "), "{}", gh_log(&repo));
+}
+
+#[test]
+fn a_merge_whose_change_request_or_checks_cannot_be_told_asks_a_person() {
+    let repo = framework();
+    for command in [
+        "gh pr merge $PR",
+        "for n in 34 35; do gh pr merge $n; done",
+        "gh pr merge 34 --new-flag",
+        "GH_REPO=o/x gh pr merge 34",
+        "env GH_REPO=o/x gh pr merge",
+        "gh pr merge -d; gh pr merge",
+        "echo 34 | xargs gh pr merge",
+        "cd \"$OTHER\" && gh pr merge 34",
+        "cd ~/other && gh pr merge 34",
+        "gh api -X PUT repositories/1/pulls/34/merge",
+    ] {
+        let (decision, reason) = decide(&repo, command).unwrap_or_else(|| panic!("{command}"));
+        assert_eq!(decision, "ask", "{command}");
+        assert!(
+            reason.contains("cannot be told which change request"),
+            "{reason}"
+        );
+    }
+    for fails in ["echo 'HTTP 404: Not Found' >&2; exit 1", "exit 4", "echo x"] {
+        forge_says(&repo, "checks.sh", fails);
+        let (decision, reason) = decide(&repo, "gh pr merge 34").unwrap();
+        assert_eq!(decision, "ask", "{fails}");
+        assert!(reason.contains("cannot be asked"), "{reason}");
+    }
+}
+
+/// What the harness gives the hook for `tool` with `input`, in the permission mode `mode`.
+fn tool_input(repo: &Repo, tool: &str, input: &Value, mode: &str) -> Value {
+    json!({
+        "hook_event_name": "PreToolUse",
+        "session_id": "s-1",
+        "tool_name": tool,
+        "tool_input": input,
+        "cwd": repo.path,
+        "permission_mode": mode,
+    })
+}
+
+fn decided(cmd: &mut Command) -> Option<(String, String)> {
+    let out = cmd.assert().success().get_output().stdout.clone();
+    let v: Value = serde_json::from_slice(&out).ok()?;
+    let out = &v["hookSpecificOutput"];
+    let text = |key: &str| out[key].as_str().unwrap().to_string();
+    Some((text("permissionDecision"), text("permissionDecisionReason")))
+}
+
+#[test]
+fn a_merge_is_held_in_every_mode_and_refused_where_a_question_reaches_nobody() {
+    let repo = framework();
+    let merge = json!({ "command": "gh pr merge 34" });
+    let verdict = |mode: &str, session: Option<&str>| {
+        let input = tool_input(&repo, "Bash", &merge, mode).to_string();
+        let mut cmd = hook(&repo, "pre-tool", &input);
+        cmd.envs(session.map(|s| ("NS_SESSION", s)));
+        decided(&mut cmd).unwrap().0
+    };
+    forge_says(&repo, "checks.sh", &checks(&RUNNING));
+    for mode in [
+        "default",
+        "acceptEdits",
+        "auto",
+        "dontAsk",
+        "bypassPermissions",
+    ] {
+        assert_eq!(verdict(mode, None), "deny", "{mode}");
+    }
+    assert_eq!(verdict("default", Some("1")), "deny");
+    forge_says(&repo, "checks.sh", "exit 1");
+    assert_eq!(verdict("auto", None), "ask");
+    assert_eq!(verdict("bypassPermissions", None), "deny");
+    assert_eq!(verdict("default", Some("1")), "deny");
+}
+
+#[test]
+fn a_forge_that_does_not_answer_has_a_person_asked() {
+    let repo = framework();
+    // It waits for a writer that never comes.
+    forge_says(
+        &repo,
+        "checks.sh",
+        "d=$(mktemp -d); mkfifo \"$d/f\"; exec timeout 60 cat \"$d/f\"",
+    );
+    let input = tool_input(
+        &repo,
+        "Bash",
+        &json!({ "command": "gh pr merge 34" }),
+        "default",
+    );
+    let (decision, reason) = decided(
+        hook(&repo, "pre-tool", &input.to_string()).env("NS_MERGE_GUARD_LIMIT_SECONDS", "0"),
+    )
+    .unwrap();
+    assert_eq!(decision, "ask");
+    assert!(reason.contains("did not say in time"), "{reason}");
+}
+
+#[test]
+fn a_merge_is_not_held_where_the_setting_is_off_or_ns_was_never_set_up() {
+    let repo = framework();
+    forge_says(&repo, "checks.sh", &checks(&RUNNING));
+    framework_settings(&repo, "[check]\nbefore_merge = false\n");
+    assert_eq!(decide(&repo, "gh pr merge 34"), None);
+    framework_settings(&repo, "[check]\nbefore_merge = \"no\"\n");
+    refusal(&repo, "gh pr merge 34");
+    std::fs::remove_dir_all(repo.path.join(".nightshift")).unwrap();
+    assert_eq!(decide(&repo, "gh pr merge 34"), None);
+}
+
+#[test]
+fn a_merge_by_a_tool_of_an_mcp_server_is_held_too() {
+    let repo = framework();
+    let merge = |tool: &str| {
+        let input = json!({ "owner": "o", "repo": "r", "pullNumber": 34 });
+        let input = tool_input(&repo, tool, &input, "default");
+        decided(&mut hook(&repo, "pre-tool", &input.to_string()))
+    };
+    assert_eq!(merge("mcp__github__merge_pull_request"), None);
+    assert!(gh_log(&repo).contains("pr checks 34 -R o/r --json"));
+    forge_says(&repo, "checks.sh", &checks(&RUNNING));
+    assert_eq!(merge("mcp__github__merge_pull_request").unwrap().0, "deny");
+    assert_eq!(merge("mcp__github__get_pull_request"), None);
+}
+
+#[test]
+fn a_merge_by_the_tool_of_t3_code_is_held_too() {
+    let repo = framework();
+    let merge = |input: Value| {
+        forge_says(&repo, "gh.log", "");
+        let input = tool_input(&repo, "mcp__t3-code__pull_request_merge", &input, "default");
+        decided(&mut hook(&repo, "pre-tool", &input.to_string()))
+    };
+    let named = json!({ "repository": "o/r", "number": 34, "expectedHeadSha": "0123abc" });
+    let own = json!({ "expectedHeadSha": "0123abc", "method": "squash" });
+    assert_eq!(merge(named.clone()), None);
+    assert!(gh_log(&repo).contains("pr checks 34 -R o/r --json"));
+    // The one of the branch.
+    assert_eq!(merge(own.clone()), None);
+    assert!(gh_log(&repo).contains("pr checks --json"));
+    forge_says(&repo, "checks.sh", &checks(&RUNNING));
+    for input in [named.clone(), own] {
+        let (decision, reason) = merge(input).unwrap();
+        assert_eq!(decision, "deny");
+        assert!(reason.contains("Not finished"), "{reason}");
+    }
+    let (none, all) = (
+        NO_CHECKS.replace("no checks", "no required checks"),
+        checks(&RUNNING),
+    );
+    let required = format!("case \"$*\" in *--required*) {none};; *) {all};; esac");
+    forge_says(&repo, "checks.sh", &required);
+    let mut auto = named.clone();
+    auto["auto"] = true.into();
+    let (decision, reason) = merge(auto).unwrap();
+    assert_eq!(decision, "deny");
+    assert!(reason.contains("does not require these"), "{reason}");
+    // It would merge others too, whose checks are not looked at.
+    let mut stack = named;
+    stack["stack"] = true.into();
+    assert_eq!(merge(stack).unwrap().0, "ask");
+}
+
+#[test]
+fn an_approval_of_a_merge_does_not_let_it_go_before_its_checks_have_passed() {
+    let repo = Repo::new();
+    change_request(&repo, "ns/12", &["needs-human-merge"]);
+    approve(&repo, &["12"]).success();
+    forge_says(&repo, "checks.sh", &checks(&RUNNING));
+    refusal(&repo, "gh pr merge 34");
+    assert!(merges_logged(&repo).is_empty());
+    forge_says(&repo, "checks.sh", &checks(&RUNNING[..2]));
+    assert_eq!(verdict(&repo, "gh pr merge 34").as_deref(), Some("allow"));
+}
+
+/// What the hook says of a merge by the session `id`, saved in `transcript`.
+fn merge_in_session(repo: &Repo, id: &str, transcript: &std::path::Path) -> Option<String> {
+    let mut input = tool_input(
+        repo,
+        "Bash",
+        &json!({ "command": "gh pr merge 34" }),
+        "bypassPermissions",
+    );
+    input["session_id"] = id.into();
+    input["transcript_path"] = json!(transcript);
+    decided(&mut hook(repo, "pre-tool", &input.to_string())).map(|(decision, reason)| {
+        assert_eq!(decision, "deny");
+        reason
+    })
+}
+
+fn ship_skill_install(repo: &Repo) {
+    let skill = repo.path.join(".claude/skills/ns-sdlc-ship");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---\nname: ns-sdlc-ship\n---\n").unwrap();
+}
+
+#[test]
+fn the_first_merge_of_a_session_that_did_not_load_the_ship_skill_is_refused_once() {
+    let repo = framework();
+    let transcript = repo.path.parent().unwrap().join("s.jsonl");
+    // It only read of the skill, as in the list a session is given.
+    let named = json!({ "type": "user", "message": { "content": "- ns-sdlc-ship: <command-name>/ns-sdlc-ship</command-name>" } });
+    std::fs::write(&transcript, named.to_string()).unwrap();
+    assert_eq!(
+        merge_in_session(&repo, "s-0", &transcript),
+        None,
+        "not installed"
+    );
+    ship_skill_install(&repo);
+    let reason = merge_in_session(&repo, "s-1", &transcript).unwrap();
+    assert!(reason.contains("Load `ns-sdlc-ship` now"), "{reason}");
+    assert_eq!(gh_log(&repo).matches("pr checks").count(), 1);
+    assert_eq!(merge_in_session(&repo, "s-1", &transcript), None);
+    // Another session has its own.
+    merge_in_session(&repo, "s-2", &transcript).unwrap();
+    // Its checks still hold it.
+    forge_says(&repo, "checks.sh", &checks(&RUNNING));
+    let reason = merge_in_session(&repo, "s-1", &transcript).unwrap();
+    assert!(reason.contains("Not finished"), "{reason}");
+}
+
+#[test]
+fn a_session_that_loaded_the_ship_skill_or_cannot_be_read_is_not_told_to_load_it() {
+    let repo = framework();
+    ship_skill_install(&repo);
+    let tmp = repo.path.parent().unwrap();
+    let transcript = tmp.join("s.jsonl");
+    let call = |tool: &str, input: Value| json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "name": tool, "input": input }] } });
+    for event in [
+        call("Skill", json!({ "skill": "ns-sdlc-ship" })),
+        call(
+            "Read",
+            json!({ "file_path": "/r/.claude/skills/ns-sdlc-ship/SKILL.md" }),
+        ),
+        json!({ "type": "user", "message": { "content": "<command-message>ns-sdlc-ship</command-message>\n<command-name>/ns-sdlc-ship</command-name>" } }),
+    ] {
+        std::fs::write(&transcript, format!("{{\"type\":\"mode\"}}\n{event}\n")).unwrap();
+        assert_eq!(merge_in_session(&repo, "s-1", &transcript), None, "{event}");
+    }
+    std::fs::write(&transcript, "not json\n").unwrap();
+    assert_eq!(merge_in_session(&repo, "s-1", &transcript), None);
+    assert_eq!(merge_in_session(&repo, "s-1", &tmp.join("none")), None);
+    // Without a word on where it is saved.
+    assert_eq!(decide(&repo, "gh pr merge 34"), None);
+    // A subagent's own file says that it loaded it.
+    std::fs::write(&transcript, "{\"type\":\"mode\"}\n").unwrap();
+    let own = tmp.join("s/subagents/agent-a1.jsonl");
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    std::fs::write(
+        &own,
+        call("Skill", json!({ "skill": "ns-sdlc-ship" })).to_string(),
+    )
+    .unwrap();
+    let mut input = tool_input(
+        &repo,
+        "Bash",
+        &json!({ "command": "gh pr merge 34" }),
+        "auto",
+    );
+    input["transcript_path"] = json!(transcript);
+    input["agent_id"] = "a1".into();
+    assert_eq!(
+        decided(&mut hook(&repo, "pre-tool", &input.to_string())),
+        None
+    );
 }

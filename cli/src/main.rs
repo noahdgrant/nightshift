@@ -33,6 +33,7 @@ mod layer;
 mod lock;
 mod manifest;
 mod marker;
+mod merge_guard;
 mod notify;
 mod offers;
 mod os;

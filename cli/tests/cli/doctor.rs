@@ -77,8 +77,16 @@ impl Setup {
             let command = format!("command -v ns >/dev/null 2>&1 && ns hook run {name} || true");
             serde_json::json!([{ "hooks": [{ "type": "command", "command": command }] }])
         };
-        let hooks =
-            serde_json::json!({ "UserPromptSubmit": hook("prompt"), "Stop": hook("finish") });
+        let merges = |matcher: &str| {
+            let mut group = hook("pre-tool")[0].clone();
+            group["matcher"] = matcher.into();
+            group
+        };
+        let hooks = serde_json::json!({
+            "PreToolUse": [merges("Bash"), merges("mcp__.*[Mm]erge.*")],
+            "UserPromptSubmit": hook("prompt"),
+            "Stop": hook("finish"),
+        });
         std::fs::write(
             self.repo.path.join(".claude/settings.json"),
             serde_json::json!({ "hooks": hooks }).to_string(),
@@ -374,7 +382,7 @@ fn a_repository_with_only_the_framework_is_checked_for_nothing_of_the_factory() 
     std::fs::write(
         &file,
         format!(
-            "version = \"{}\"\nlayer = \"framework\"\nharness = [\"claude\"]\n[check]\nbefore_finish = true\ntools_timeout_seconds = 30\n[init]\ntemplates = true\n",
+            "version = \"{}\"\nlayer = \"framework\"\nharness = [\"claude\"]\n[check]\nbefore_finish = true\nbefore_merge = true\ntools_timeout_seconds = 30\n[init]\ntemplates = true\n",
             env!("CARGO_PKG_VERSION")
         ),
     )
@@ -532,10 +540,28 @@ fn before_finish_off(setup: &Setup) {
     std::fs::write(file, off).unwrap();
 }
 
+fn before_merge_off(setup: &Setup) {
+    setup.manifest_edit("\nbefore_merge = true\n", "\nbefore_merge = false\n");
+}
+
+#[test]
+fn a_missing_hook_that_holds_merges_fails_and_says_so() {
+    let setup = Setup::new();
+    hooks_off(&setup);
+    before_finish_off(&setup);
+    std::fs::remove_file(setup.repo.path.join(".claude/settings.json")).unwrap();
+    only_fails(
+        &setup,
+        "hooks",
+        "the hooks of claude that hold a merge until every check has passed are missing",
+    );
+}
+
 #[test]
 fn a_missing_hook_that_holds_a_session_to_the_checks_fails_and_says_so() {
     let setup = Setup::new();
     hooks_off(&setup);
+    before_merge_off(&setup);
     std::fs::remove_file(setup.repo.path.join(".claude/settings.json")).unwrap();
     only_fails(
         &setup,
@@ -564,6 +590,7 @@ fn settings_that_are_not_json_fail_the_hooks() {
 fn hooks_turned_off_and_absent_pass() {
     let setup = Setup::new();
     hooks_off(&setup);
+    before_merge_off(&setup);
     before_finish_off(&setup);
     std::fs::remove_file(setup.repo.path.join(".claude/settings.json")).unwrap();
     let (ok, report) = setup.doctor();
@@ -1036,7 +1063,7 @@ fn the_framework_alone_is_checked_for_the_conventions_it_chose() {
     let setup = Setup::new();
     let manifest = |conventions: &str| {
         let text = format!(
-            "version = \"{}\"\nlayer = \"framework\"\nharness = [\"claude\"]\n[conventions]\n{conventions}[check]\nbefore_finish = true\ntools_timeout_seconds = 30\n[init]\ntemplates = true\n",
+            "version = \"{}\"\nlayer = \"framework\"\nharness = [\"claude\"]\n[conventions]\n{conventions}[check]\nbefore_finish = true\nbefore_merge = true\ntools_timeout_seconds = 30\n[init]\ntemplates = true\n",
             env!("CARGO_PKG_VERSION")
         );
         std::fs::write(setup.repo.path.join(".nightshift/nightshift.toml"), text).unwrap();

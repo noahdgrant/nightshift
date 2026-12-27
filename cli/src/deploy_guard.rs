@@ -108,9 +108,16 @@ pub fn decide(
         merges.branch_moved |= words.iter().skip(1).any(|w| MOVES.contains(&w.as_str()));
         found
     })?;
-    Some(match (place, call.prompts) {
+    let yes = "Say yes only if that page lets you authorize it and you know what goes out.";
+    Some(person_ask(place, call.prompts, &found, yes))
+}
+
+/// Has a person asked about what was `found` in a command, or refuses it where the question would
+/// not reach one. `yes` says when to say yes.
+pub fn person_ask(place: Place, prompts: Prompts, found: &str, yes: &str) -> Decision {
+    match (place, prompts) {
         (Place::Outside, Prompts::Shown) => Decision::Ask(format!(
-            "{found} Say yes only if that page lets you authorize it and you know what goes out. (To the session: a person answers this. If nobody can, do not look for another way to run it: stop, and leave the command to a person.)"
+            "{found} {yes} (To the session: a person answers this. If nobody can, do not look for another way to run it: stop, and leave the command to a person.)"
         )),
         (Place::Outside, Prompts::Skipped) => Decision::Refuse(format!(
             "{found} A person must be asked first, and this session's permission mode may skip the question. Do not look for another way to run it: a person runs it, or changes the mode so that they are asked."
@@ -118,31 +125,38 @@ pub fn decide(
         (Place::Session, _) => Decision::Refuse(format!(
             "{found} A person must be asked first, and nobody is there in a session ns started. Do not look for another way to run it: say in your reply that a person must."
         )),
-    })
+    }
 }
 
 /// Each command of `script` that a guard is compared with: its simple commands, and for one that
 /// runs another, such as `sudo` or `if`, each command that may start in its words, those a shell is
 /// given as one word included.
-fn commands_find(os: &dyn Os, script: &str) -> Vec<Vec<String>> {
+pub fn commands_find(os: &dyn Os, script: &str) -> Vec<Vec<String>> {
+    let commands = os.script_commands(script).into_iter();
+    commands
+        .flat_map(|words| command_find(os, words, script.len()))
+        .collect()
+}
+
+/// [`commands_find`] for `words`, one command of a script of `length` bytes.
+pub fn command_find(os: &dyn Os, words: Vec<String>, length: usize) -> Vec<Vec<String>> {
     let mut found = Vec::new();
-    for words in os.script_commands(script) {
-        if words.first().is_some_and(|w| {
-            RUNNERS.contains(&file_name(w)) || COMPOUND_WORDS.contains(&w.as_str())
-        }) {
-            for (at, word) in words.iter().enumerate().skip(1) {
-                found.push(words[at..].to_vec());
-                // Shorter than `script`, so this ends.
-                if words[..at].iter().any(|w| shell_named(w))
-                    && word.contains(char::is_whitespace)
-                    && word.len() < script.len()
-                {
-                    found.extend(commands_find(os, word));
-                }
+    if words
+        .first()
+        .is_some_and(|w| RUNNERS.contains(&file_name(w)) || COMPOUND_WORDS.contains(&w.as_str()))
+    {
+        for (at, word) in words.iter().enumerate().skip(1) {
+            found.push(words[at..].to_vec());
+            // Shorter than the script, so this ends.
+            if words[..at].iter().any(|w| shell_named(w))
+                && word.contains(char::is_whitespace)
+                && word.len() < length
+            {
+                found.extend(commands_find(os, word));
             }
         }
-        found.push(words);
     }
+    found.push(words);
     found
 }
 
@@ -250,7 +264,7 @@ fn command_meets(guard: &[String], words: &[String]) -> bool {
     })
 }
 
-fn file_name(program: &str) -> &str {
+pub fn file_name(program: &str) -> &str {
     program.rsplit('/').next().unwrap_or(program)
 }
 

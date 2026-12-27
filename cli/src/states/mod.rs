@@ -594,6 +594,15 @@ mod tests {
         fn hook_shell_command_read(&self, _: &str) -> Option<crate::harness::ShellCommand> {
             unreachable!()
         }
+        fn hook_merge_read(&self, _: &str) -> Option<crate::harness::ToolMerge> {
+            unreachable!()
+        }
+        fn hook_session_read(&self, _: &str) -> Option<crate::harness::SavedSession> {
+            unreachable!()
+        }
+        fn transcript_skill_loaded(&self, _: &str, _: &str) -> Option<bool> {
+            unreachable!()
+        }
         fn hook_decision_write(&self, _: &crate::harness::Decision) -> String {
             unreachable!()
         }

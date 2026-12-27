@@ -284,13 +284,15 @@ fn init_installs_the_hooks_that_hold_a_supervising_session_to_the_rules() {
     );
     assert_eq!(
         settings["hooks"]["PreToolUse"],
-        serde_json::json!([{
-            "matcher": "Bash",
-            "hooks": [{
-                "type": "command",
-                "command": "command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true"
-            }]
-        }])
+        serde_json::json!(
+            ["Bash", "mcp__.*[Mm]erge.*"].map(|matcher| serde_json::json!({
+                "matcher": matcher,
+                "hooks": [{
+                    "type": "command",
+                    "command": "command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true"
+                }]
+            }))
+        )
     );
 }
 
@@ -300,7 +302,7 @@ fn init_installs_no_supervise_hook_when_the_repository_turned_them_off() {
     std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
     std::fs::write(
         repo.path.join(".nightshift/nightshift.toml"),
-        "[supervise]\nhooks = false\n",
+        "[supervise]\nhooks = false\n[check]\nbefore_merge = false\n",
     )
     .unwrap();
     init_in(&repo);
@@ -1656,7 +1658,7 @@ fn init_sets_up_only_the_framework_and_never_asks_the_forge() {
     assert!(hooks.contains("ns repository sync"), "{hooks}");
     assert!(hooks.contains("ns hook run finish"), "{hooks}");
     assert!(!hooks.contains("ns hook run session-start"), "{hooks}");
-    assert!(!hooks.contains("ns hook run pre-tool"), "{hooks}");
+    assert!(hooks.contains("ns hook run pre-tool"), "{hooks}");
 }
 
 #[test]
@@ -1683,7 +1685,8 @@ fn init_told_no_leaves_out_the_hooks_that_hold_a_session_to_the_checks_and_keeps
         serde_json::json!({ "chosen": false, "source": "saved" })
     );
     let hooks = settings(&repo)["hooks"].to_string();
-    assert!(!hooks.contains("ns hook"), "{hooks}");
+    assert!(!hooks.contains("ns hook run finish"), "{hooks}");
+    assert!(!hooks.contains("ns hook run prompt"), "{hooks}");
 }
 
 #[test]

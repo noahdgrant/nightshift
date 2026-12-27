@@ -478,6 +478,33 @@ pub fn check_before_finish_read(root: &Path) -> Result<CheckBeforeFinish> {
     })
 }
 
+/// Whether a session is kept from merging a change request whose checks have not all passed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckBeforeMerge {
+    On,
+    Off,
+}
+
+/// `[check] before_merge`, or on when the key is missing. A value that is not a boolean is an
+/// error.
+pub fn check_before_merge_read(root: &Path) -> Result<CheckBeforeMerge> {
+    let document = document_read(root)?;
+    let Some(item) = document.get("check").and_then(|c| c.get("before_merge")) else {
+        return Ok(CheckBeforeMerge::On);
+    };
+    let on = item.as_bool().with_context(|| {
+        format!(
+            "`check.before_merge` in {} is not true or false",
+            file_find(root).display()
+        )
+    })?;
+    Ok(if on {
+        CheckBeforeMerge::On
+    } else {
+        CheckBeforeMerge::Off
+    })
+}
+
 /// Whether `ns init` writes the templates for change requests and issues.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InitTemplates {

@@ -312,6 +312,15 @@ impl Repo {
           }
         ],
         "matcher": "Bash"
+      },
+      {
+        "hooks": [
+          {
+            "command": "command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true",
+            "type": "command"
+          }
+        ],
+        "matcher": "mcp__.*[Mm]erge.*"
       }
     ],
     "UserPromptSubmit": [

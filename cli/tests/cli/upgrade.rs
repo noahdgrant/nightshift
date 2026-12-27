@@ -203,6 +203,16 @@ fn upgrade_to_a_version_before_noun_verb_drops_the_hooks_it_does_not_have() {
     settings_write(&framework, &finish(r#"{"hooks":{}}"#));
     upgrade(&framework, &["0.10.0"]);
     assert_eq!(hook_commands(&framework), Vec::<String>::new());
+    let merges = Repo::bare();
+    let hook = serde_json::json!([{ "type": "command", "command": "command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true" }]);
+    let groups =
+        ["Bash", "mcp__.*[Mm]erge.*"].map(|m| serde_json::json!({ "matcher": m, "hooks": hook }));
+    settings_write(
+        &merges,
+        &finish(&serde_json::json!({ "hooks": { "PreToolUse": groups } }).to_string()),
+    );
+    upgrade(&merges, &["0.10.0"]);
+    assert_eq!(hook_commands(&merges), Vec::<String>::new());
 }
 
 #[test]
@@ -259,7 +269,7 @@ fn a_move_keeps_the_order_of_the_keys_in_the_settings() {
     std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
     std::fs::write(
         repo.path.join(".nightshift/nightshift.toml"),
-        "version = \"0.19.1\"\nlayer = \"factory\"\n",
+        "version = \"0.19.1\"\nlayer = \"factory\"\n[check]\nbefore_merge = false\n",
     )
     .unwrap();
     let before = r#"{

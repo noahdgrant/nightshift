@@ -10,7 +10,8 @@ use chrono::{DateTime, Local};
 
 use super::{
     Decision, Ending, Events, Finish, Found, Harness, Hook, KeptModel, Kinds, Link, Message,
-    Prompt, Reply, ShellCommand, Start, Task, TimedOut, Tokens, Unclaimed, Usage, UsageLimit,
+    Prompt, Reply, SavedSession, ShellCommand, Start, Task, TimedOut, Tokens, ToolMerge, Unclaimed,
+    Usage, UsageLimit,
 };
 use crate::offers::{Offer, Offers, Status};
 use crate::os::Os;
@@ -327,6 +328,18 @@ impl Harness for Supervised {
 
     fn hook_shell_command_read(&self, input: &str) -> Option<ShellCommand> {
         self.inner.hook_shell_command_read(input)
+    }
+
+    fn hook_merge_read(&self, input: &str) -> Option<ToolMerge> {
+        self.inner.hook_merge_read(input)
+    }
+
+    fn hook_session_read(&self, input: &str) -> Option<SavedSession> {
+        self.inner.hook_session_read(input)
+    }
+
+    fn transcript_skill_loaded(&self, raw: &str, skill: &str) -> Option<bool> {
+        self.inner.transcript_skill_loaded(raw, skill)
     }
 
     fn hook_decision_write(&self, decision: &Decision) -> String {
