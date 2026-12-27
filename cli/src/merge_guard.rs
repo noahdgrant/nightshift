@@ -28,11 +28,11 @@ const YES: &str = "Say yes only if you have seen that its checks passed.";
 
 const UNKNOWN: &str = "It cannot be told which change request this merges, so not whether its checks have passed. Written as `gh pr merge <number>`, one command for each and with no variable, or asked of a tool with the number and the repository of one change request, it can be looked up.";
 
-/// Commands that change neither a change request nor what the shell does next, but for where it is.
-const READS: [&str; 26] = [
-    ":", "[", "[[", "cat", "cd", "cut", "date", "echo", "exit", "false", "grep", "head", "jq",
-    "ls", "popd", "printf", "pushd", "pwd", "rg", "sleep", "sort", "tail", "test", "true", "wc",
-    "yes",
+/// Commands that change neither a change request nor what a later command does, but for where it runs.
+const READS: [&str; 32] = [
+    ":", "[", "[[", "break", "cat", "cd", "continue", "cut", "date", "echo", "exit", "false",
+    "grep", "head", "jq", "ls", "popd", "printf", "pushd", "pwd", "rg", "seq", "set", "sleep",
+    "sort", "tail", "test", "tr", "true", "uniq", "wc", "yes",
 ];
 
 /// Words that start or end a part of a script and run nothing themselves.
