@@ -12,7 +12,7 @@ use crate::approvals::{approval_in_force, Approval, Approvals};
 use crate::forge::{ChangeRequestName, ChangeRequestVerb, Forge, HeadAndLabels};
 use crate::harness::{self, Decision, Hook, HookEvent, Kind};
 use crate::layer::{self, Layer, Recorded};
-use crate::manifest::{self, CheckBeforeFinish, SuperviseHooks};
+use crate::manifest::{self, CheckBeforeFinish, CheckBeforeMerge, SuperviseHooks};
 use crate::os::{self, Os};
 use crate::record::Record;
 use crate::record_approval::{by_hand, MARKERS};
@@ -24,11 +24,17 @@ use crate::{deploy_page, finish, labels, two_approvals, workspace};
 /// apart from the rest of the settings when it replaces them.
 pub const OWNED: &str = "ns hook ";
 
-/// The hook that holds a session's shell commands to these rules, and to the deploy page of a
-/// repository that has one.
+/// The hook that holds a session's shell commands to these rules, to the deploy page of a
+/// repository that has one, and a merge to its checks.
 const PRE_TOOL: Hook = Hook {
     event: HookEvent::ShellCommand,
     command: "command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true",
+};
+
+/// The same for a merge by a tool that is no shell.
+const TOOL_MERGE: Hook = Hook {
+    event: HookEvent::ToolMerge,
+    command: PRE_TOOL.command,
 };
 
 /// The hooks, each a no-op on a machine without `ns`.
@@ -52,9 +58,10 @@ const HOOKS_OLD: [Hook; 2] = [
     },
 ];
 
-/// The hooks with [`OWNED`] in their command that the repository at `root` wants: [`HOOKS`], when it
-/// has the factory and did not turn them off, those of `finish`, unless it turned those off, and
-/// [`PRE_TOOL`] when it has a deploy page. One that was never set up wants none.
+/// The hooks with [`OWNED`] in their command that the repository at `root` wants: [`HOOKS`], when
+/// it has the factory and did not turn them off, those of `finish`, unless it turned those off,
+/// [`PRE_TOOL`] when merges are held or it has a deploy page, and [`TOOL_MERGE`] when merges are
+/// held. One that was never set up wants none.
 pub fn hooks_wanted(root: &Path) -> Result<Vec<Hook>> {
     let supervised = match layer::read(root)? {
         Recorded::NotSetUp => return Ok(Vec::new()),
@@ -63,11 +70,18 @@ pub fn hooks_wanted(root: &Path) -> Result<Vec<Hook>> {
             manifest::supervise_hooks_read(root)?
         }
     };
+    let merges = manifest::check_before_merge_read(root)?;
     let mut wanted = Vec::new();
     match supervised {
         SuperviseHooks::On => wanted.extend(HOOKS),
-        SuperviseHooks::Off if deploy_page::exists(root) => wanted.push(PRE_TOOL),
+        SuperviseHooks::Off if merges == CheckBeforeMerge::On || deploy_page::exists(root) => {
+            wanted.push(PRE_TOOL);
+        }
         SuperviseHooks::Off => {}
+    }
+    match merges {
+        CheckBeforeMerge::On => wanted.push(TOOL_MERGE),
+        CheckBeforeMerge::Off => {}
     }
     match manifest::check_before_finish_read(root)? {
         CheckBeforeFinish::On => wanted.extend(finish::HOOKS),
@@ -85,7 +99,11 @@ pub fn hooks_describe(hooks: &[Hook]) -> String {
             "hold a session supervising ns to ns-supervise",
         ),
         (
-            holds(&[PRE_TOOL]) && !holds(&HOOKS),
+            holds(&[TOOL_MERGE]),
+            "hold a merge until every check has passed",
+        ),
+        (
+            holds(&[PRE_TOOL]) && !holds(&HOOKS) && !holds(&[TOOL_MERGE]),
             "ask before a command the deploy page guards",
         ),
         (
@@ -101,8 +119,8 @@ pub fn hooks_describe(hooks: &[Hook]) -> String {
 }
 
 /// Whether a session at `root` is held to the rules of `ns-supervise`. One without the factory, or
-/// that turned the hooks off, can still have [`PRE_TOOL`] for its deploy page. Settings that cannot
-/// be read turn nothing off.
+/// that turned the hooks off, can still have [`PRE_TOOL`] for its deploy page and its merges.
+/// Settings that cannot be read turn nothing off.
 pub fn rules_wanted(root: &Path) -> SuperviseHooks {
     match layer::read(root) {
         Ok(Recorded::Named(Layer::Framework)) => SuperviseHooks::Off,
@@ -135,24 +153,26 @@ pub fn install(root: &Path, kinds: &[Kind]) -> Result<Vec<Installed>> {
 
 /// Rewrites the hooks of each of `kinds` at `root`, when they are this `ns`'s or an earlier one's
 /// exactly, to the spelling the `ns` of `version` runs. Settings that hold other hooks, or none,
-/// are left as they are, so a version that has no hooks is given none. Those of `finish`, and
-/// [`PRE_TOOL`] alone, go when the version is an old one: it has none of the first, and knows no
-/// deploy page, so the second would hold the session to the rules of `ns-supervise`.
+/// are left as they are, so a version that has no hooks is given none. Those of `finish`,
+/// [`TOOL_MERGE`], and [`PRE_TOOL`] without the rest of [`HOOKS`], go when the version is an old
+/// one: it has none of the first two, and knows no deploy page, so the last would hold the session
+/// to the rules of `ns-supervise`.
 pub fn respell(root: &Path, kinds: &[Kind], version: &str) -> Result<()> {
-    let respelled: &[(Vec<Hook>, &[Hook])] = if crate::dispatch::spelled_old(version) {
-        &[
-            (HOOKS.to_vec(), &HOOKS_OLD),
-            ([HOOKS, finish::HOOKS].concat(), &HOOKS_OLD),
-            (finish::HOOKS.to_vec(), &[]),
-            (vec![PRE_TOOL], &[]),
-            ([&[PRE_TOOL], &finish::HOOKS[..]].concat(), &[]),
-        ]
+    let mut respelled: Vec<(Vec<Hook>, &[Hook])> = Vec::new();
+    if crate::dispatch::spelled_old(version) {
+        for (shared, to) in [(&HOOKS[..], &HOOKS_OLD[..]), (&[PRE_TOOL], &[]), (&[], &[])] {
+            for merges in [&[][..], &[TOOL_MERGE]] {
+                for finish in [&[][..], &finish::HOOKS] {
+                    respelled.push(([shared, merges, finish].concat(), to));
+                }
+            }
+        }
     } else {
-        &[(HOOKS_OLD.to_vec(), &HOOKS)]
-    };
+        respelled.push((HOOKS_OLD.to_vec(), &HOOKS));
+    }
     for kind in kinds {
         let harness = harness::of(*kind);
-        for (from, to) in respelled {
+        for (from, to) in &respelled {
             if harness.hooks_current(root, from, OWNED)? {
                 harness.hooks_set(root, to, OWNED)?;
                 break;
@@ -545,6 +565,9 @@ mod tests {
         fn push_branches_find(&self, _: &Path, words: &[String]) -> Result<Option<Vec<String>>> {
             Ok((words.first().map(String::as_str) == Some("push")).then(|| words[1..].to_vec()))
         }
+        fn command_only_reads(&self, _: &[String]) -> bool {
+            unreachable!()
+        }
         fn state_dir_find(&self, _: &Path) -> Result<PathBuf> {
             unreachable!()
         }
@@ -770,6 +793,30 @@ mod tests {
             unreachable!()
         }
         fn milestones_list(&self, _: &Path) -> Result<Vec<String>> {
+            unreachable!()
+        }
+        fn change_request_merge_read(&self, _: &[String]) -> Option<crate::forge::MergeAsked> {
+            unreachable!()
+        }
+        fn command_only_reads(&self, _: &[String]) -> bool {
+            unreachable!()
+        }
+        fn repository_variable(&self) -> &'static str {
+            unreachable!()
+        }
+        fn change_request_checks_list(
+            &self,
+            _: &Path,
+            _: &crate::forge::ChangeRequestPlace,
+            _: chrono::DateTime<chrono::Local>,
+        ) -> Result<crate::forge::ChecksStand> {
+            unreachable!()
+        }
+        fn change_request_checks_required(
+            &self,
+            _: &Path,
+            _: &crate::forge::ChangeRequestPlace,
+        ) -> Result<Vec<String>> {
             unreachable!()
         }
         fn change_request_action_sure(&self, _: &Path, _: &[String]) -> bool {

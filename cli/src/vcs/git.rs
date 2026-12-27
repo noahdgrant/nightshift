@@ -730,6 +730,29 @@ impl Vcs for Git {
         Ok(Some(branches))
     }
 
+    fn command_only_reads(&self, words: &[String]) -> bool {
+        const READS: [&str; 13] = [
+            "blame",
+            "cat-file",
+            "describe",
+            "diff",
+            "fetch",
+            "log",
+            "ls-files",
+            "ls-remote",
+            "merge-base",
+            "rev-list",
+            "rev-parse",
+            "show",
+            "status",
+        ];
+        let Some((_, command, rest)) = command_read(words) else {
+            return false;
+        };
+        READS.contains(&command)
+            || (command == "branch" && matches!(rest, [only] if only == "--show-current"))
+    }
+
     fn commits_only_list(
         &self,
         path: &Path,
@@ -1259,27 +1282,34 @@ struct Push {
 const GIT_VALUED: [&str; 3] = ["-C", "-c", "--git-dir"];
 const PUSH_VALUED: [&str; 5] = ["-o", "--push-option", "--repo", "--receive-pack", "--exec"];
 
-fn push_read(words: &[String]) -> Option<Push> {
-    let mut rest = words.iter();
-    if rest.next()? != "git" {
+/// The directory a `git` in `words` runs in, its command and the words after that.
+fn command_read(words: &[String]) -> Option<(std::path::PathBuf, &str, &[String])> {
+    let (program, mut rest) = words.split_first()?;
+    if program != "git" {
         return None;
     }
     let mut dir = std::path::PathBuf::new();
     loop {
-        let word = rest.next()?;
-        if word == "push" {
-            break;
-        }
+        let (word, after) = rest.split_first()?;
+        rest = after;
         if !word.starts_with('-') {
-            return None;
+            return Some((dir, word, rest));
         }
         if GIT_VALUED.contains(&word.as_str()) {
-            let value = rest.next()?;
+            let (value, after) = rest.split_first()?;
+            rest = after;
             if word == "-C" {
                 dir.push(value);
             }
         }
     }
+}
+
+fn push_read(words: &[String]) -> Option<Push> {
+    let (dir, "push", rest) = command_read(words)? else {
+        return None;
+    };
+    let mut rest = rest.iter();
     let mut positional = Vec::new();
     while let Some(word) = rest.next() {
         if word == "--" {

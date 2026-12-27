@@ -150,6 +150,21 @@ fn file_find(vcs: &dyn Vcs, dir: &Path, session: &str) -> Result<PathBuf> {
         .join(format!("{session}.json")))
 }
 
+/// Whether nobody asked this before of `session` and `what`, a file extension. Keeps that it was
+/// asked, as long as the rest that is kept of a session.
+pub fn first_time(vcs: &dyn Vcs, dir: &Path, session: &str, what: &str) -> Result<bool> {
+    let file = file_find(vcs, dir, session)?.with_extension(what);
+    std::fs::create_dir_all(file.parent().context("the state has no directory")?)?;
+    match std::fs::File::create_new(&file) {
+        Ok(_) => {
+            old_remove(&file);
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("cannot write {}", file.display())),
+    }
+}
+
 /// Whether the workspace at `top` wants its sessions held and names checks to run.
 fn wanted(top: &Path) -> Result<bool> {
     Ok(match manifest::check_before_finish_read(top)? {

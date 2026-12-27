@@ -9,6 +9,8 @@ use std::time::Duration;
 use anyhow::{bail, Result};
 use chrono::{DateTime, Local};
 
+use crate::forge::MergeAsked;
+
 /// Marks an error as the harness session itself failing (it did not start, finish or answer in
 /// time), not a model answer `ns` cannot use.
 #[derive(Debug)]
@@ -213,6 +215,18 @@ pub trait Harness {
     /// stdin before a tool runs; `None` when the tool is not the shell.
     fn hook_shell_command_read(&self, input: &str) -> Option<ShellCommand>;
 
+    /// The merge of a change request a tool that is no shell is about to make, read from the same;
+    /// `None` when its name does not say that it makes one or its input does not name which.
+    fn hook_merge_read(&self, input: &str) -> Option<ToolMerge>;
+
+    /// The session a hook runs in, read from what the harness gives it on stdin; `None` when that
+    /// does not say where the session is saved.
+    fn hook_session_read(&self, input: &str) -> Option<SavedSession>;
+
+    /// Whether the saved session in `raw` has loaded `skill`, by a call of its own or typed by a
+    /// person. `None` when it is not a session that can be read.
+    fn transcript_skill_loaded(&self, raw: &str, skill: &str) -> Option<bool>;
+
     /// What a hook prints for the harness to act on `decision`.
     fn hook_decision_write(&self, decision: &Decision) -> String;
 
@@ -319,6 +333,9 @@ pub enum HookEvent {
     SessionStart,
     /// A session is about to run a shell command; the hook may refuse it or ask the person.
     ShellCommand,
+    /// A session is about to merge a change request with a tool that is no shell; the hook may
+    /// refuse it or ask the person.
+    ToolMerge,
     /// A prompt comes in, a person's or the harness's own.
     Prompt,
     /// A session is about to finish; the hook may tell it to go on.
@@ -339,6 +356,23 @@ pub struct ShellCommand {
     pub script: String,
     pub dir: Option<PathBuf>,
     pub prompts: Prompts,
+}
+
+/// A merge a session is about to make with a tool that is no shell, as [`ShellCommand`] is a
+/// command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolMerge {
+    pub asked: MergeAsked,
+    pub dir: Option<PathBuf>,
+    pub prompts: Prompts,
+}
+
+/// A session and where the harness saves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedSession {
+    pub id: String,
+    /// The session's own file, then that of its subagent when the hook runs in one.
+    pub transcripts: Vec<PathBuf>,
 }
 
 /// Whether the harness shows a person the question of a hook, as far as it says. One with nobody
@@ -927,6 +961,15 @@ mod tests {
             unreachable!()
         }
         fn hook_shell_command_read(&self, _: &str) -> Option<ShellCommand> {
+            unreachable!()
+        }
+        fn hook_merge_read(&self, _: &str) -> Option<crate::harness::ToolMerge> {
+            unreachable!()
+        }
+        fn hook_session_read(&self, _: &str) -> Option<crate::harness::SavedSession> {
+            unreachable!()
+        }
+        fn transcript_skill_loaded(&self, _: &str, _: &str) -> Option<bool> {
             unreachable!()
         }
         fn hook_decision_write(&self, _: &Decision) -> String {

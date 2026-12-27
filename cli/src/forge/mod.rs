@@ -10,6 +10,7 @@ pub mod workflow;
 use std::path::Path;
 
 use anyhow::Result;
+use chrono::{DateTime, Local};
 
 use crate::record::{self, Records};
 use crate::record_approval;
@@ -186,6 +187,33 @@ pub trait Forge {
     /// What `words`, one command of a shell script, does to a change request when it is the
     /// forge's own command-line tool closing or merging one; `None` when it is not.
     fn change_request_action_read(&self, words: &[String]) -> Option<ChangeRequestAction>;
+
+    /// The merge `words`, one command of a shell script, asks for when it is one of the forge's own
+    /// command-line tool; `None` when it is not.
+    fn change_request_merge_read(&self, words: &[String]) -> Option<MergeAsked>;
+
+    /// Whether `words`, one command of a shell script, is one of the forge's own command-line tool that
+    /// is known to change nothing on the forge.
+    fn command_only_reads(&self, words: &[String]) -> bool;
+
+    /// The variable that has the forge's own command-line tool look in another repository.
+    fn repository_variable(&self) -> &'static str;
+
+    /// How each check on the change request at `place` stands at the time `now`, seen from `dir`.
+    /// An error when the forge cannot say.
+    fn change_request_checks_list(
+        &self,
+        dir: &Path,
+        place: &ChangeRequestPlace,
+        now: DateTime<Local>,
+    ) -> Result<ChecksStand>;
+
+    /// The names of the reported checks the forge requires of the change request at `place`.
+    fn change_request_checks_required(
+        &self,
+        dir: &Path,
+        place: &ChangeRequestPlace,
+    ) -> Result<Vec<String>>;
 
     /// Whether `words`, a command [`Forge::change_request_action_read`] reads, run in `dir`, has one of
     /// the few forms that are read whole, so that it acts on the change request that was read and on no
@@ -502,6 +530,64 @@ pub struct ChangeRequestAction {
     pub name: ChangeRequestName,
 }
 
+/// A change request, and the repository it is in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangeRequestPlace {
+    pub name: ChangeRequestName,
+    /// `None` for the repository of the directory it is looked up from.
+    pub repository: Option<String>,
+}
+
+impl ChangeRequestPlace {
+    /// Whether it is the same one from every directory.
+    pub fn anywhere(&self) -> bool {
+        match &self.name {
+            ChangeRequestName::Given(name) => self.repository.is_some() || name.contains("://"),
+            ChangeRequestName::CurrentBranch => false,
+        }
+    }
+}
+
+/// A merge a session asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeAsked {
+    pub target: MergeTarget,
+    pub when: MergeWhen,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeTarget {
+    Known(ChangeRequestPlace),
+    /// What was asked does not say for certain which one.
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeWhen {
+    Now,
+    /// By the forge itself, once what it requires is met.
+    RequirementsMet,
+}
+
+/// How the checks on a change request stand, each by itself.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ChecksStand {
+    /// None is reported and none is to be expected.
+    None,
+    /// None is reported yet, on a change request that changed a moment ago in a repository that has
+    /// checks.
+    Awaited,
+    /// Those that neither passed nor were skipped, by name, and the workflows that no check stands
+    /// for: one that still runs among the unfinished, and one that ended without success among the
+    /// failed.
+    Listed {
+        unfinished: Vec<String>,
+        failed: Vec<String>,
+        /// The workflows that run only once a person approves it.
+        unapproved: Vec<String>,
+    },
+}
+
 /// The head branch of a change request and the names of its labels.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeadAndLabels {
@@ -689,6 +775,30 @@ mod tests {
         fn milestones_list(&self, _: &Path) -> Result<Vec<String>> {
             unreachable!()
         }
+        fn change_request_merge_read(&self, _: &[String]) -> Option<crate::forge::MergeAsked> {
+            unreachable!()
+        }
+        fn command_only_reads(&self, _: &[String]) -> bool {
+            unreachable!()
+        }
+        fn repository_variable(&self) -> &'static str {
+            unreachable!()
+        }
+        fn change_request_checks_list(
+            &self,
+            _: &Path,
+            _: &crate::forge::ChangeRequestPlace,
+            _: chrono::DateTime<chrono::Local>,
+        ) -> Result<crate::forge::ChecksStand> {
+            unreachable!()
+        }
+        fn change_request_checks_required(
+            &self,
+            _: &Path,
+            _: &crate::forge::ChangeRequestPlace,
+        ) -> Result<Vec<String>> {
+            unreachable!()
+        }
         fn change_request_action_sure(&self, _: &Path, _: &[String]) -> bool {
             unreachable!()
         }
@@ -864,6 +974,30 @@ mod tests {
             unreachable!()
         }
         fn milestones_list(&self, _: &Path) -> Result<Vec<String>> {
+            unreachable!()
+        }
+        fn change_request_merge_read(&self, _: &[String]) -> Option<crate::forge::MergeAsked> {
+            unreachable!()
+        }
+        fn command_only_reads(&self, _: &[String]) -> bool {
+            unreachable!()
+        }
+        fn repository_variable(&self) -> &'static str {
+            unreachable!()
+        }
+        fn change_request_checks_list(
+            &self,
+            _: &Path,
+            _: &crate::forge::ChangeRequestPlace,
+            _: chrono::DateTime<chrono::Local>,
+        ) -> Result<crate::forge::ChecksStand> {
+            unreachable!()
+        }
+        fn change_request_checks_required(
+            &self,
+            _: &Path,
+            _: &crate::forge::ChangeRequestPlace,
+        ) -> Result<Vec<String>> {
             unreachable!()
         }
         fn change_request_action_sure(&self, _: &Path, _: &[String]) -> bool {

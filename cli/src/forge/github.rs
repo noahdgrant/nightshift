@@ -6,13 +6,15 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
+use chrono::{DateTime, Local, TimeDelta};
 use serde_json::{json, Value};
 use yaml_rust2::{Yaml, YamlLoader};
 
 use super::{
     Address, ApprovalsGiven, CameFrom, ChangeRequest, ChangeRequestAction, ChangeRequestName,
-    ChangeRequestVerb, ChangeState, Checks, ChecksRequired, Closed, Comment, Filed, Forge,
-    HeadAndLabels, Label, Merge, NotSetUp, Rerun, Unit,
+    ChangeRequestPlace, ChangeRequestVerb, ChangeState, Checks, ChecksRequired, ChecksStand,
+    Closed, Comment, Filed, Forge, HeadAndLabels, Label, Merge, MergeAsked, MergeTarget, MergeWhen,
+    NotSetUp, Rerun, Unit,
 };
 use crate::containment::Guarded;
 use crate::{config, retry};
@@ -39,6 +41,10 @@ const TRANSIENT: [&str; 11] = [
     "tls handshake",
     "unexpected eof",
 ];
+
+/// How long after a change request changed its first check may still be on its way, as long as
+/// `ship` waits for one by default.
+const CHECKS_START: TimeDelta = TimeDelta::seconds(300);
 
 /// How `gh` exits when it has no login for the host.
 const NO_LOGIN: i32 = 4;
@@ -954,6 +960,84 @@ impl Forge for GitHub {
         action_read(words)
     }
 
+    fn change_request_merge_read(&self, words: &[String]) -> Option<MergeAsked> {
+        merge_read(words)
+    }
+
+    fn command_only_reads(&self, words: &[String]) -> bool {
+        only_reads(words)
+    }
+
+    fn repository_variable(&self) -> &'static str {
+        "GH_REPO"
+    }
+
+    fn change_request_checks_list(
+        &self,
+        dir: &Path,
+        place: &ChangeRequestPlace,
+        now: DateTime<Local>,
+    ) -> Result<ChecksStand> {
+        let checks = self.checks_at(dir, place, &[])?;
+        let mut args = place_args("view", place);
+        args.extend(["--json", "headRefOid,updatedAt,url,files"]);
+        let found: Value =
+            serde_json::from_str(&self.gh(dir, &args)?).context("gh printed invalid JSON")?;
+        let url = text(&found["url"]);
+        let (repository, _) = url
+            .rsplit_once("/pull/")
+            .context("gh did not give the change request's address")?;
+        let head = found["headRefOid"]
+            .as_str()
+            .context("gh did not give the change request's commit")?;
+        let named = |kinds: &[Kind]| -> Vec<String> {
+            let these = checks.iter().filter(|c| kinds.contains(&kind(c)));
+            these.map(|c| text(&c["name"])).collect()
+        };
+        let mut unfinished = named(&[Kind::Pending]);
+        let mut failed = named(&[Kind::Failed, Kind::Infra]);
+        let mut unapproved = Vec::new();
+        let any = [Kind::Pending, Kind::Failed, Kind::Infra, Kind::Fine];
+        let (pending, listed) = (runs_of(&checks, &[Kind::Pending]), runs_of(&checks, &any));
+        let runs = self.runs_list(dir, repository, head)?;
+        for run in &runs {
+            let id = run["databaseId"].to_string();
+            let name = text(&run["workflowName"]);
+            if run["status"] != "completed" {
+                if !pending.contains(&id.as_str()) {
+                    unfinished.push(name);
+                }
+            } else if !listed.contains(&id.as_str()) && !replaced(run, &runs) {
+                match run["conclusion"].as_str() {
+                    Some("success" | "skipped" | "neutral") => {}
+                    Some("action_required") => unapproved.push(name),
+                    _ => failed.push(name),
+                }
+            }
+        }
+        if checks.is_empty()
+            && [&unfinished, &failed, &unapproved]
+                .iter()
+                .all(|c| c.is_empty())
+        {
+            return self.checks_unreported(dir, repository, &found, now);
+        }
+        Ok(ChecksStand::Listed {
+            unfinished,
+            failed,
+            unapproved,
+        })
+    }
+
+    fn change_request_checks_required(
+        &self,
+        dir: &Path,
+        place: &ChangeRequestPlace,
+    ) -> Result<Vec<String>> {
+        let checks = self.checks_at(dir, place, &["--required"])?;
+        Ok(checks.iter().map(|c| text(&c["name"])).collect())
+    }
+
     fn change_request_action_sure(&self, dir: &Path, words: &[String]) -> bool {
         match sure_read(words) {
             None => false,
@@ -1138,7 +1222,7 @@ impl Forge for GitHub {
     fn change_request_checks_get(&self, repo: &Path, number: u64) -> Result<Checks> {
         let checks = match self.checks_read(repo, number)? {
             Reported::None => return Ok(Checks::NoneReported),
-            Reported::Unreadable => return Ok(Checks::Pending),
+            Reported::Unreadable(_) => return Ok(Checks::Pending),
             Reported::Checks(checks) => checks,
         };
         let named = |kinds: &[Kind]| -> Vec<String> {
@@ -1170,10 +1254,10 @@ impl Forge for GitHub {
 
     fn change_request_checks_rerun(&self, repo: &Path, number: u64) -> Result<Rerun> {
         let checks = match self.checks_read(repo, number)? {
-            Reported::None | Reported::Unreadable => return Ok(Rerun::Nothing),
+            Reported::None | Reported::Unreadable(_) => return Ok(Rerun::Nothing),
             Reported::Checks(checks) => checks,
         };
-        let runs = runs_failed(&checks, &[Kind::Failed, Kind::Infra]);
+        let runs = runs_of(&checks, &[Kind::Failed, Kind::Infra]);
         if runs.is_empty() {
             return Ok(Rerun::Nothing);
         }
@@ -1186,11 +1270,11 @@ impl Forge for GitHub {
 
     fn change_request_checks_output(&self, repo: &Path, number: u64) -> Result<String> {
         let checks = match self.checks_read(repo, number)? {
-            Reported::None | Reported::Unreadable => return Ok(String::new()),
+            Reported::None | Reported::Unreadable(_) => return Ok(String::new()),
             Reported::Checks(checks) => checks,
         };
         let mut output = String::new();
-        for run in runs_failed(&checks, &[Kind::Failed]) {
+        for run in runs_of(&checks, &[Kind::Failed]) {
             output.push_str(&self.gh(repo, &["run", "view", run, "--log-failed"])?);
         }
         Ok(output)
@@ -1435,25 +1519,125 @@ fn contexts(rule: &Value) -> Vec<String> {
 impl GitHub {
     /// The checks on change request `number` as `gh pr checks` prints them.
     fn checks_read(&self, repo: &Path, number: u64) -> Result<Reported> {
+        self.checks_print(repo, &["pr", "checks", &number.to_string()])
+    }
+
+    /// The checks on the change request at `place`, none when none is reported. Unlike
+    /// [`GitHub::checks_read`], what cannot be read is an error.
+    fn checks_at(
+        &self,
+        dir: &Path,
+        place: &ChangeRequestPlace,
+        options: &[&str],
+    ) -> Result<Vec<Value>> {
+        let mut args = place_args("checks", place);
+        args.extend(options);
+        retry::retry(
+            self.retry_delay,
+            || match self.checks_print(dir, &args)? {
+                Reported::None => Ok(Vec::new()),
+                Reported::Unreadable(said) => bail!("gh {} failed: {said}", args.join(" ")),
+                Reported::Checks(checks) => Ok(checks),
+            },
+            |r| retry::error_says(r, &TRANSIENT),
+        )
+    }
+
+    /// The runs of workflows on the commit `head`. One is there from the push on, and the check of a
+    /// job only once the job starts: late in a run, when the jobs it needs have passed, or never when
+    /// the run waits for an approval, was cancelled before or could not start.
+    fn runs_list(&self, dir: &Path, repository: &str, head: &str) -> Result<Vec<Value>> {
+        let mut args = vec!["run", "list", "-R", repository, "--commit", head];
+        args.extend([
+            "--limit",
+            "1000",
+            "--json",
+            "databaseId,status,conclusion,event,workflowName,workflowDatabaseId",
+        ]);
+        serde_json::from_str(&self.gh(dir, &args)?).context("gh printed invalid JSON")
+    }
+
+    /// Whether the checks of the change request in `found`, which has none reported, may only not
+    /// have started.
+    fn checks_unreported(
+        &self,
+        dir: &Path,
+        repository: &str,
+        found: &Value,
+        now: DateTime<Local>,
+    ) -> Result<ChecksStand> {
+        // The forge does not say when a commit was pushed, but a push is a change.
+        let changed = found["updatedAt"].as_str().unwrap_or_default();
+        let changed = DateTime::parse_from_rfc3339(changed)
+            .context("gh did not say when the change request changed")?;
+        if now.signed_duration_since(changed) > CHECKS_START {
+            return Ok(ChecksStand::None);
+        }
+        let adds_one = found["files"].as_array().is_some_and(|files| {
+            let mut paths = files.iter().filter_map(|f| f["path"].as_str());
+            paths.any(|path| path.starts_with(".github/workflows/"))
+        });
+        Ok(if adds_one || self.checks_exist(dir, repository)? {
+            ChecksStand::Awaited
+        } else {
+            ChecksStand::None
+        })
+    }
+
+    /// Whether the repository at the address `repository` has checks: a workflow, or a recent
+    /// change request with a check from anywhere.
+    fn checks_exist(&self, dir: &Path, repository: &str) -> Result<bool> {
+        let recent = self.gh(
+            dir,
+            &[
+                "pr",
+                "list",
+                "-R",
+                repository,
+                "--state",
+                "all",
+                "--limit",
+                "10",
+                "--json",
+                "statusCheckRollup",
+            ],
+        )?;
+        let recent: Vec<Value> =
+            serde_json::from_str(&recent).context("gh printed invalid JSON")?;
+        let checked = |c: &Value| {
+            c["statusCheckRollup"]
+                .as_array()
+                .is_some_and(|checks| !checks.is_empty())
+        };
+        if recent.iter().any(checked) {
+            return Ok(true);
+        }
+        let workflows = self.gh(
+            dir,
+            &["workflow", "list", "-R", repository, "--json", "name"],
+        )?;
+        let workflows: Vec<Value> =
+            serde_json::from_str(&workflows).context("gh printed invalid JSON")?;
+        Ok(!workflows.is_empty())
+    }
+
+    /// What `gh args`, a `gh pr checks`, prints in `repo`.
+    fn checks_print(&self, repo: &Path, args: &[&str]) -> Result<Reported> {
         // `gh pr checks` exits non-zero while checks are pending or failing, and prints no
         // JSON when none are reported.
         let out = Command::new(&self.program)
-            .args([
-                "pr",
-                "checks",
-                &number.to_string(),
-                "--json",
-                "name,bucket,state,link",
-            ])
+            .args(args)
+            .args(["--json", "name,bucket,state,link"])
             .current_dir(repo)
             .output()
             .context("cannot run gh")?;
         let Ok(v) = serde_json::from_slice::<Value>(&out.stdout) else {
             let said = String::from_utf8_lossy(&out.stderr);
-            return Ok(if said.contains("no checks reported") {
+            let none = ["no checks reported", "no required checks reported"];
+            return Ok(if none.iter().any(|none| said.contains(none)) {
                 Reported::None
             } else {
-                Reported::Unreadable
+                Reported::Unreadable(said.trim().to_string())
             });
         };
         let checks = v
@@ -1471,8 +1655,9 @@ impl GitHub {
 enum Reported {
     /// No check is reported.
     None,
-    /// Something that is not a list of checks, as while they are still being set up.
-    Unreadable,
+    /// Something that is not a list of checks, as while they are still being set up, with what `gh`
+    /// said on stderr.
+    Unreadable(String),
     Checks(Vec<Value>),
 }
 
@@ -1490,7 +1675,7 @@ enum Kind {
 
 /// The GitHub Actions runs, each named once, of the `checks` of `gh pr checks` that stand as one
 /// of `kinds`. Only a check of GitHub Actions has a run that `gh` can read or run again.
-fn runs_failed<'a>(checks: &'a [Value], kinds: &[Kind]) -> Vec<&'a str> {
+fn runs_of<'a>(checks: &'a [Value], kinds: &[Kind]) -> Vec<&'a str> {
     let mut runs: Vec<&str> = Vec::new();
     for check in checks {
         if !kinds.contains(&kind(check)) {
@@ -1623,6 +1808,195 @@ fn sure_read(words: &[String]) -> Option<Named<'_>> {
             digits(number).then_some(Named::MergeIn(repository))
         }
     }
+}
+
+/// Whether another of `runs`, of the same workflow and for the same reason, started after `run`.
+fn replaced(run: &Value, runs: &[Value]) -> bool {
+    runs.iter().any(|other| {
+        other["workflowDatabaseId"] == run["workflowDatabaseId"]
+            && other["event"] == run["event"]
+            && other["databaseId"].as_u64() > run["databaseId"].as_u64()
+    })
+}
+
+/// Whether `words` are a `gh` command known to change nothing on GitHub.
+fn only_reads(words: &[String]) -> bool {
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["gh", "pr", "checks" | "diff" | "list" | "status" | "view", ..]
+        | ["gh", "run", "list" | "view" | "watch", ..]
+        | ["gh", "issue", "list" | "status" | "view", ..]
+        | ["gh", "repo", "view", ..]
+        | ["gh", "auth", "status", ..] => true,
+        // A field makes it a POST.
+        ["gh", "api", rest @ ..] => !rest.iter().any(|word| {
+            [
+                "-X",
+                "-f",
+                "-F",
+                "--method",
+                "--field",
+                "--raw-field",
+                "--input",
+            ]
+            .iter()
+            .any(|option| word.starts_with(option))
+        }),
+        _ => false,
+    }
+}
+
+/// The words of `gh pr <command>` about the change request at `place`.
+fn place_args<'a>(command: &'a str, place: &'a ChangeRequestPlace) -> Vec<&'a str> {
+    let mut args = vec!["pr", command];
+    if let ChangeRequestName::Given(name) = &place.name {
+        args.push(name);
+    }
+    if let Some(repository) = &place.repository {
+        args.extend(["-R", repository]);
+    }
+    args
+}
+
+/// Whether the shell may make something else of `word`.
+fn expands(word: &str) -> bool {
+    word.contains(['$', '`', '*', '?', '[', '{'])
+}
+
+/// The merge `gh pr merge` in `words` makes, or a PUT of the merge API.
+fn merge_read(words: &[String]) -> Option<MergeAsked> {
+    if words.first()?.rsplit('/').next() != Some("gh") {
+        return None;
+    }
+    let mut read = MergeWords::default();
+    let mut rest = words[1..].iter().map(String::as_str);
+    while let Some(word) = rest.next() {
+        read.word_read(word, &mut rest);
+    }
+    let name = match read.names.as_slice() {
+        _ if read.help || read.disables => return None,
+        ["pr", "merge"] => ChangeRequestName::CurrentBranch,
+        ["pr", "merge", name, ..] => ChangeRequestName::Given(name.to_string()),
+        ["api", ..] => return api_merge_asked(words),
+        _ => return None,
+    };
+    let unsure = read.unknown
+        || read.names.len() > 3
+        || read
+            .names
+            .iter()
+            .chain(&read.repository)
+            .any(|w| expands(w));
+    Some(MergeAsked {
+        target: if unsure {
+            MergeTarget::Unknown
+        } else {
+            MergeTarget::Known(ChangeRequestPlace {
+                name,
+                repository: read.repository.map(String::from),
+            })
+        },
+        when: if read.auto {
+            MergeWhen::RequirementsMet
+        } else {
+            MergeWhen::Now
+        },
+    })
+}
+
+/// The words of a `gh pr merge`, read by the options it has.
+#[derive(Default)]
+struct MergeWords<'a> {
+    /// Those that are no option.
+    names: Vec<&'a str>,
+    repository: Option<&'a str>,
+    auto: bool,
+    /// It takes back an earlier `--auto` and merges nothing.
+    disables: bool,
+    help: bool,
+    /// It has an option that is not known, so another word may be that one's value.
+    unknown: bool,
+}
+
+impl<'a> MergeWords<'a> {
+    fn word_read(&mut self, word: &'a str, rest: &mut impl Iterator<Item = &'a str>) {
+        if word == "--" {
+            self.names.extend(rest);
+        } else if let Some(option) = word.strip_prefix("--") {
+            let (name, value) = match option.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (option, None),
+            };
+            let on = !matches!(value, Some("false" | "False" | "FALSE" | "f" | "F" | "0"));
+            match name {
+                "repo" => self.repository = value.or_else(|| rest.next()),
+                "author-email" | "body" | "body-file" | "match-head-commit" | "subject" => {
+                    if value.is_none() {
+                        rest.next();
+                    }
+                }
+                "auto" => self.auto = on,
+                "disable-auto" => self.disables = on,
+                "help" => self.help = on,
+                "admin" | "delete-branch" | "merge" | "rebase" | "squash" => {}
+                _ => self.unknown = true,
+            }
+        } else if let Some(options) = word.strip_prefix('-').filter(|o| !o.is_empty()) {
+            self.short_read(options, rest);
+        } else {
+            self.names.push(word);
+        }
+    }
+
+    /// Reads `options`, letters after one `-`: the first that takes a value takes the rest.
+    fn short_read(&mut self, options: &'a str, rest: &mut impl Iterator<Item = &'a str>) {
+        for (at, letter) in options.char_indices() {
+            let after = &options[at + letter.len_utf8()..];
+            match letter {
+                'd' | 'm' | 'r' | 's' if after.starts_with('=') => return,
+                'd' | 'm' | 'r' | 's' => {}
+                'h' => self.help = true,
+                'A' | 'b' | 'F' | 't' | 'R' => {
+                    let value = match after.strip_prefix('=').unwrap_or(after) {
+                        "" => rest.next(),
+                        value => Some(value),
+                    };
+                    if letter == 'R' {
+                        self.repository = value;
+                    }
+                    return;
+                }
+                _ => {
+                    self.unknown = true;
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// The merge a PUT of the merge API asks for, in the repository its path names.
+fn api_merge_asked(words: &[String]) -> Option<MergeAsked> {
+    let action = action_read(words)?;
+    let path = words.iter().find(|w| w.contains("/pulls/"));
+    let repository = path
+        .and_then(|path| path.split_once("/pulls/"))
+        .and_then(|(before, _)| before.split_once("repos/"))
+        .map(|(_, repository)| repository);
+    let known = |repository| {
+        MergeTarget::Known(ChangeRequestPlace {
+            name: action.name.clone(),
+            repository,
+        })
+    };
+    Some(MergeAsked {
+        target: match repository {
+            Some("{owner}/{repo}" | ":owner/:repo") => known(None),
+            Some(repository) if !expands(repository) => known(Some(repository.to_string())),
+            Some(_) | None => MergeTarget::Unknown,
+        },
+        when: MergeWhen::Now,
+    })
 }
 
 /// The next word that is no option, nor the repository `-R` or `--repo` gives as a word of its own.

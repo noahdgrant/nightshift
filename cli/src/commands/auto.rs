@@ -1560,6 +1560,30 @@ mod tests {
         fn milestones_list(&self, _: &Path) -> Result<Vec<String>> {
             unreachable!()
         }
+        fn change_request_merge_read(&self, _: &[String]) -> Option<crate::forge::MergeAsked> {
+            unreachable!()
+        }
+        fn command_only_reads(&self, _: &[String]) -> bool {
+            unreachable!()
+        }
+        fn repository_variable(&self) -> &'static str {
+            unreachable!()
+        }
+        fn change_request_checks_list(
+            &self,
+            _: &Path,
+            _: &crate::forge::ChangeRequestPlace,
+            _: chrono::DateTime<chrono::Local>,
+        ) -> Result<crate::forge::ChecksStand> {
+            unreachable!()
+        }
+        fn change_request_checks_required(
+            &self,
+            _: &Path,
+            _: &crate::forge::ChangeRequestPlace,
+        ) -> Result<Vec<String>> {
+            unreachable!()
+        }
         fn change_request_action_sure(&self, _: &Path, _: &[String]) -> bool {
             unreachable!()
         }

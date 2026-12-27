@@ -262,6 +262,10 @@ pub trait Vcs {
     /// branch `dir` is on.
     fn push_branches_find(&self, dir: &Path, words: &[String]) -> Result<Option<Vec<String>>>;
 
+    /// Whether `words`, one command of a shell script, is one of the VCS's own command-line tool that
+    /// is known to change nothing on the remote and to leave the checkout on its branch.
+    fn command_only_reads(&self, words: &[String]) -> bool;
+
     /// The commit the workspace's branch is at. While a rebase of it is unfinished, the commit it was
     /// at before, without the commits `workspace_changes_record` made.
     fn workspace_head_find(&self, path: &Path) -> Result<String>;
