@@ -270,7 +270,7 @@ pub trait Harness {
         for (i, task) in tasks.iter().enumerate() {
             let stopped = |r: &Result<Reply>| match r {
                 Err(_) => true,
-                Ok(reply) => tasks[i - 1].needs == Needs::Verdict && !reply.success,
+                Ok(reply) => tasks[i - 1].needs.is_check() && !reply.success,
             };
             if results.last().is_some_and(stopped) {
                 results.push(Err(NotRun.into()));
@@ -529,9 +529,19 @@ pub enum Needs {
     Anything,
     /// A check's reply: it ends with a verdict line.
     Verdict,
+    /// A check's reply that proves the requirements: it also has one line that ends the evidence.
+    Evidence,
 }
 
 impl Needs {
+    /// Whether a reply without it says nothing on what was checked.
+    pub fn is_check(self) -> bool {
+        match self {
+            Needs::Anything => false,
+            Needs::Verdict | Needs::Evidence => true,
+        }
+    }
+
     /// What `reply` lacks that it needs, `None` when it has it.
     pub fn missing(self, reply: &str) -> Option<&'static str> {
         match self {
@@ -540,6 +550,12 @@ impl Needs {
                 "the reply does not end with a verdict line: `VERDICT: PASS`, `VERDICT: FAIL`, \
                  `VERDICT: INCONCLUSIVE` or `VERDICT: ERROR`",
             ),
+            Needs::Evidence => Needs::Verdict.missing(reply).or_else(|| {
+                crate::states::verdict::evidence_split(reply).is_none().then_some(
+                    "the reply does not have exactly one line `EVIDENCE: PASS`, `EVIDENCE: FAIL` or \
+                     `EVIDENCE: INCONCLUSIVE`, after the evidence and before the findings",
+                )
+            }),
         }
     }
 
@@ -548,11 +564,12 @@ impl Needs {
         match self {
             Needs::Anything => "anything",
             Needs::Verdict => "verdict",
+            Needs::Evidence => "evidence",
         }
     }
 
     pub fn parse(name: &str) -> Option<Needs> {
-        [Needs::Anything, Needs::Verdict]
+        [Needs::Anything, Needs::Verdict, Needs::Evidence]
             .into_iter()
             .find(|n| n.name() == name)
     }

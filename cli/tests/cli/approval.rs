@@ -329,7 +329,7 @@ fn a_spec_edited_while_the_unit_is_built_stops_the_run_for_a_person_and_an_appro
         .unwrap()
         .contains("spec"));
     let err = stderr(&out);
-    assert!(err.contains("stopped in verify"), "{err}");
+    assert!(err.contains("stopped in review"), "{err}");
     let edits = run_gh_log(&repo);
     let edit = edits
         .lines()
@@ -346,7 +346,7 @@ fn a_spec_edited_while_the_unit_is_built_stops_the_run_for_a_person_and_an_appro
     let path = tools(&repo, &fakes(&[edited, "/approve spec"]));
     let out = run(&repo, &path).success();
     let moved = lines(&out.get_output().stdout);
-    assert_eq!(moved[0]["state"], "verify", "{moved:?}");
+    assert_eq!(moved[0]["state"], "review", "{moved:?}");
 
     let list = run_args(&repo, &path, &["grade", "list", "--json"]).success();
     let stage = lines(&list.get_output().stdout)

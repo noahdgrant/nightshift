@@ -202,7 +202,7 @@ fn held_find(events: &[Value]) -> HashMap<u64, Held> {
             held.insert(unit, Held::Recorded(areas.collect()));
             continue;
         }
-        let state = |key: &str| event[key].as_str().and_then(State::parse);
+        let state = |key: &str| event[key].as_str().and_then(State::logged);
         let at = state("to").or_else(|| state("state"));
         if event.get("merged").is_some() || matches!(at, Some(State::Retrospective | State::Done)) {
             held.remove(&unit);
@@ -217,7 +217,7 @@ fn held_find(events: &[Value]) -> HashMap<u64, Held> {
 /// on either side, as the state it came from says.
 fn before_merge(state: State) -> bool {
     match state {
-        State::Setup | State::Build | State::Verify | State::Review | State::Ship => true,
+        State::Setup | State::Build | State::Review | State::Ship => true,
         State::Retrospective | State::CleanUp | State::Done | State::Stuck => false,
     }
 }
@@ -303,8 +303,8 @@ mod tests {
             (
                 "at a gate",
                 vec![
-                    moved("build", "verify"),
-                    json!({"unit": "1", "waiting": "verify"}),
+                    moved("build", "review"),
+                    json!({"unit": "1", "waiting": "review"}),
                 ],
             ),
             (

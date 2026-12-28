@@ -560,8 +560,8 @@ fn the_session_gets_the_whole_change_when_the_recorded_base_was_moved_past_it() 
     let repo = free("[merge]\nqueue = false\n[run]\nrebase_on_resume = false\n");
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
-    // Four gates: before build, verify, review and ship.
-    for _ in 0..4 {
+    // Three gates: before build, review and ship.
+    for _ in 0..3 {
         run_args(
             &repo,
             &path,
@@ -781,7 +781,7 @@ const RECODE: &str = "echo more > more.txt; git add -A; git commit -q --amend --
 fn a_second_build_that_leaves_the_code_as_it_was_leaves_the_reviewed_summary() {
     let (repo, got) = rebuilt("s/Closes #5/Mine. Closes #5/", "");
     let log = std::fs::read_to_string(repo.path.join(".git/ns/runs.jsonl")).unwrap();
-    assert!(log.contains(r#""skipped":["verify","review"]"#), "{log}");
+    assert!(log.contains(r#""skipped":["review"]"#), "{log}");
     assert!(
         got.contains(" -->\nbuilt the thing\n<!-- /ns-build-summary -->\n\nMine. Closes #5\n"),
         "{got}"

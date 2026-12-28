@@ -428,7 +428,7 @@ mod tests {
     #[test]
     fn a_unit_is_sorted_by_its_label_and_a_stuck_one_gives_the_runs_reason() {
         let stuck_move = Move {
-            from: Some(State::Verify),
+            from: Some(State::Review),
             to: State::Stuck,
             at: Some(1),
             reason: Some(Reason::Inconclusive),
@@ -436,7 +436,7 @@ mod tests {
         let failed = |e: &str| Run::Failed(e.to_string());
         assert_eq!(
             find(&[status::STUCK], Some(&stuck_move), &failed("x")),
-            Outcome::Stuck("verification could not prove every requirement, twice".into())
+            Outcome::Stuck("the review could not prove every requirement, twice".into())
         );
         assert_eq!(
             find(&[status::STUCK], None, &failed("the harness died")),

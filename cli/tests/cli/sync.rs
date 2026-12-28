@@ -28,7 +28,7 @@ fn sync_writes_every_skill_where_claude_finds_it() {
     let report = sync_in(&repo.path);
     assert_eq!(report["synced"][0]["harness"], "claude");
     assert_eq!(report["synced"][0]["dir"], ".claude/skills");
-    assert_eq!(report["synced"][0]["written"], 21);
+    assert_eq!(report["synced"][0]["written"], 20);
     // `ns self install` puts it with the user's own, and a session would find it twice.
     assert!(!skill_file(&repo, "ns-setup").exists());
     assert_eq!(
@@ -55,16 +55,14 @@ fn held_in(dir: &std::path::Path) -> Vec<String> {
 }
 
 #[test]
-fn in_a_persons_checkout_a_session_may_start_verify_and_review_itself() {
+fn in_a_persons_checkout_a_session_may_start_the_review_itself() {
     let repo = Repo::new();
     sync_in(&repo.path);
     assert_eq!(held_in(&repo.path), ["ns-triage"]);
-    for name in ["ns-sdlc-verify", "ns-sdlc-review"] {
-        assert_eq!(
-            std::fs::read_to_string(skill_file(&repo, name)).unwrap(),
-            shipped(name)
-        );
-    }
+    assert_eq!(
+        std::fs::read_to_string(skill_file(&repo, "ns-sdlc-review")).unwrap(),
+        shipped("ns-sdlc-review")
+    );
 }
 
 /// A workspace of unit 7, where `ns` makes them.
@@ -75,13 +73,12 @@ fn unit_workspace(repo: &Repo) -> std::path::PathBuf {
     workspace
 }
 
-const STATE_SKILLS: [&str; 9] = [
+const STATE_SKILLS: [&str; 8] = [
     "ns-sdlc-build",
     "ns-sdlc-plan",
     "ns-sdlc-review",
     "ns-sdlc-ship",
     "ns-sdlc-spec",
-    "ns-sdlc-verify",
     "ns-triage",
     "ns-troubleshoot",
     "ns-verify-review",
@@ -811,7 +808,7 @@ fn sync_in_a_repository_with_only_the_framework_writes_nothing_of_the_factory() 
     let repo = Repo::bare();
     manifest_write(&repo, "layer = \"framework\"\n");
     let report = sync_in(&repo.path);
-    assert_eq!(report["synced"][0]["written"], 19);
+    assert_eq!(report["synced"][0]["written"], 18);
     let hooks = settings(&repo)["hooks"].to_string();
     assert!(!hooks.contains("session-start"), "{hooks}");
     let text = manifest(&repo);

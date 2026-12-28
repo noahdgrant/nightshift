@@ -1,24 +1,23 @@
-//! The lap: how much of a change that was already judged `verify` and `review` judge again.
+//! The lap: how much of a change that was already judged the review judges again.
 //!
 //! After a build that resolved a rebase conflict: the rebase that conflicted, in `ship` or before a
 //! state, keeps where the unit's change was when it was last judged, and the build that resolves it
 //! compares the change before and after. When the resolution changed only the files the conflict
-//! named, the lap is short: `verify` proves again only what the resolution could affect, and
-//! `review` runs one session on the resolution alone. Any other change gets the full lap.
+//! named, the lap is short: one session proves again only what the resolution could affect and reviews
+//! the resolution alone. Any other change gets the full lap.
 //!
 //! After a build that fixed what a review found: when the fix stayed in the files the unit had
-//! already changed, `verify` proves again only what it could affect; otherwise `verify` is full.
-//! `review` reads the change as after any rework.
+//! already changed, only what it could affect is proven again; otherwise everything is. The change is
+//! read as after any rework.
 //!
 //! The lap keeps what it was decided from and not what it found: a clean rebase or a person's edit
-//! can change the commit before `verify` or `review` starts, so each reads the change again then.
-//!
-//! After a review that passed: a full `verify` when `NARROWED_MAX` narrowed ones ran since the last.
+//! can change the commit before the review starts, so it reads the change again then.
 
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
 
+use super::proof::KIND;
 use super::rounds::Rounds;
 use super::scope;
 use super::verdict::{self, Verdict};
@@ -29,13 +28,8 @@ use crate::vcs::{Before, Conflict, Vcs};
 /// kept for the build that resolves them.
 const CONFLICT: &str = "conflict.json";
 
-/// The lap the last build, or the review that passed, decided on, kept for `verify` and `review`.
+/// The lap the last build decided on, kept for the review.
 const LAP: &str = "lap.json";
-
-/// How many narrowed verifications may run since the last full one before `ship` waits for another
-/// full one. With one, a unit whose review failed once would run more than the single full
-/// verification it saves.
-const NARROWED_MAX: usize = 2;
 
 /// Which lap a unit is on.
 #[derive(Debug, PartialEq, Eq)]
@@ -51,28 +45,26 @@ pub(crate) enum Lap {
         conflict: String,
         passed: Passed,
     },
-    /// After a rebase conflict: the resolution changed more, or could not be compared: a full
-    /// verify and review.
+    /// After a rebase conflict: the resolution changed more, or could not be compared: everything
+    /// is proven and reviewed again.
     Full { why: String },
     /// After a failed review: the fix changed only files the unit had already changed. `change` is
-    /// what it changed since the verification `verified` that passed, by its round, which `verify`
-    /// carries forward.
+    /// what it changed since the proof `proven` that passed, by its round, which the next one carries
+    /// forward.
     Fix {
         why: String,
         change: FixChange,
-        verified: usize,
+        proven: usize,
     },
-    /// After a failed review: the fix went outside those files, or could not be compared: a full
-    /// verify.
+    /// After a failed review: the fix went outside those files, or could not be compared: every
+    /// requirement is proven again.
     FixFull { why: String },
-    /// After a review that passed: a full verify, and then `ship`.
-    BeforeShip { why: String },
 }
 
-/// What a fix changed since a verification passed.
+/// What a fix changed since a proof passed.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum FixChange {
-    /// The diff since the commit that verification judged.
+    /// The diff since the commit that proof judged.
     Diff(String),
     /// The base branch moved in between, and a diff would hold what it brought.
     BaseMoved {
@@ -83,11 +75,11 @@ pub(crate) enum FixChange {
     },
 }
 
-/// The verification and the review that passed before the rebase, by their round, so a later
-/// run of `verify` or `review` on the lap still shows those and not a run since that did not pass.
+/// The proof and the review that passed before the rebase, by their round, so a later review on the lap
+/// still shows those and not one since that did not pass.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub(crate) struct Passed {
-    pub verified: usize,
+    pub proven: usize,
     pub reviewed: usize,
 }
 
@@ -102,7 +94,7 @@ impl Lap {
             Lap::Full { why } => {
                 format!("Path: full, as for new work, after a rebase conflict, for {why}.\n\n")
             }
-            Lap::Fix { .. } | Lap::FixFull { .. } | Lap::BeforeShip { .. } => String::new(),
+            Lap::Fix { .. } | Lap::FixFull { .. } => String::new(),
         }
     }
 }
@@ -157,7 +149,7 @@ pub(crate) fn conflict_pending(dir: &Path, id: &str) -> bool {
 
 /// Decides the lap after a build that finished, now on the commit `base` finds, and keeps it: one of a
 /// conflict after a build that resolved one, one of a fix after a failed review, and none otherwise.
-/// It is a full one when `base` finds none, as with no network: the build is done, and `verify` asks
+/// It is a full one when `base` finds none, as with no network: the build is done, and the review asks
 /// again. Returns it.
 pub(crate) fn lap_decide(
     vcs: &dyn Vcs,
@@ -182,45 +174,17 @@ pub(crate) fn lap_decide(
     Ok(lap)
 }
 
-/// Decides, once a review passed, whether a full verification runs before `ship`, and keeps that.
-/// Returns whether it does.
-pub(crate) fn before_ship_decide(dir: &Path, id: &str) -> Result<bool> {
-    let narrowed = scope::narrowed_since_full(dir, id);
-    if narrowed < NARROWED_MAX {
-        return Ok(false);
-    }
-    let why = format!(
-        "the review passed, and {narrowed} narrowed verifications ran since the last full one"
-    );
-    lap_keep(dir, id, &Lap::BeforeShip { why })?;
-    Ok(true)
-}
-
-/// Whether the unit may go to `ship` once its review passed the code it has: the last verification
-/// passed too, and no full one is due.
-pub(crate) fn verified_for_ship(dir: &Path, id: &str) -> bool {
-    round_passed(dir, id, "verify").is_some() && scope::narrowed_since_full(dir, id) < NARROWED_MAX
-}
-
-/// Keeps that a full verification, and then `ship`, follows a build that left the code as the last
-/// review passed it, when [`verified_for_ship`] says it cannot go there yet.
-pub(crate) fn before_ship_keep(dir: &Path, id: &str) -> Result<()> {
-    let why = "the review passed this code, and no full verification has since".into();
-    lap_keep(dir, id, &Lap::BeforeShip { why })
-}
-
 fn lap_keep(dir: &Path, id: &str, lap: &Lap) -> Result<()> {
     let entry = match lap {
         Lap::Short {
             conflict, passed, ..
         } => serde_json::json!({
             "lap": "short", "conflict": conflict,
-            "verified": passed.verified, "reviewed": passed.reviewed,
+            "proven": passed.proven, "reviewed": passed.reviewed,
         }),
         Lap::Full { why } => serde_json::json!({ "lap": "full", "why": why }),
-        Lap::Fix { verified, .. } => serde_json::json!({ "lap": "fix", "verified": verified }),
+        Lap::Fix { proven, .. } => serde_json::json!({ "lap": "fix", "proven": proven }),
         Lap::FixFull { why } => serde_json::json!({ "lap": "fix_full", "why": why }),
-        Lap::BeforeShip { why } => serde_json::json!({ "lap": "before_ship", "why": why }),
     };
     artifact::write(dir, id, LAP, &entry.to_string())?;
     Ok(())
@@ -237,7 +201,7 @@ fn no_base_why(e: &anyhow::Error) -> String {
     format!("ns could not find the base of the change after the build: {e:#}")
 }
 
-/// The lap after a build that fixed what the last review found in a change whose last verification
+/// The lap after a build that fixed what the last review found in a change whose last proof
 /// passed; `None` after any other build.
 fn fix_decide(
     vcs: &dyn Vcs,
@@ -248,23 +212,23 @@ fn fix_decide(
     if Rounds::new(dir, id, "review").so_far() == 0 || round_passed(dir, id, "review").is_some() {
         return Ok(None);
     }
-    let Some(verified) = round_passed(dir, id, "verify") else {
+    let Some(proven) = round_passed(dir, id, KIND) else {
         return Ok(None);
     };
     Ok(Some(match base() {
-        Ok(base) => fix_compare(vcs, dir, id, &base, verified),
+        Ok(base) => fix_compare(vcs, dir, id, &base, proven),
         Err(e) => Lap::FixFull {
             why: no_base_why(&e),
         },
     }))
 }
 
-/// The lap after a review fix, from what the branch, now on `base`, changed since the verification
-/// `verified` passed.
-fn fix_compare(vcs: &dyn Vcs, dir: &Path, id: &str, base: &str, verified: usize) -> Lap {
+/// The lap after a review fix, from what the branch, now on `base`, changed since the proof
+/// `proven` passed.
+fn fix_compare(vcs: &dyn Vcs, dir: &Path, id: &str, base: &str, proven: usize) -> Lap {
     let full = |why: String| Lap::FixFull { why };
-    let Some(record) = scope::read(dir, id, verified) else {
-        return full("ns did not keep which commit the last verification judged".into());
+    let Some(record) = scope::read(dir, id, proven) else {
+        return full("ns did not keep which commit the last proof judged".into());
     };
     let before = record.judged;
     let compared = vcs
@@ -284,36 +248,34 @@ fn fix_compare(vcs: &dyn Vcs, dir: &Path, id: &str, base: &str, verified: usize)
         Ok(compared) => compared,
         Err(e) => {
             return full(format!(
-                "ns could not compare the change with the one the last verification judged: {e:#}"
+                "ns could not compare the change with the one the last proof judged: {e:#}"
             ))
         }
     };
     if !outside.is_empty() {
         return full(format!(
-            "since the last verification passed, the unit also changed {}, which it had not changed \
+            "since the last proof passed, the unit also changed {}, which it had not changed \
              before",
             outside.join(", ")
         ));
     }
     Lap::Fix {
-        why:
-            "since the last verification passed, the unit changed only files it had already changed"
-                .into(),
+        why: "since the last proof passed, the unit changed only files it had already changed"
+            .into(),
         change,
-        verified,
+        proven,
     }
 }
 
 fn decide(vcs: &dyn Vcs, dir: &Path, id: &str, base: &str, kept: &str) -> Lap {
-    let (Some(verified), Some(reviewed)) = (
-        round_passed(dir, id, "verify"),
-        round_passed(dir, id, "review"),
-    ) else {
+    let (Some(proven), Some(reviewed)) =
+        (round_passed(dir, id, KIND), round_passed(dir, id, "review"))
+    else {
         return Lap::Full {
-            why: "the unit has no verification and review that passed to carry forward".into(),
+            why: "the unit has no proof and review that passed to carry forward".into(),
         };
     };
-    conflict_compare(vcs, dir, base, kept, Passed { verified, reviewed })
+    conflict_compare(vcs, dir, base, kept, Passed { proven, reviewed })
 }
 
 /// The lap after a conflict, from what the branch, now on `base`, changed since the `conflict` was
@@ -386,8 +348,8 @@ fn conflict_parse(kept: &str) -> Result<(Before, Vec<String>)> {
 }
 
 /// The lap the unit is on, for the branch as it is now, on `base`: a narrowed one may have become
-/// full since the build. `None` after an ordinary build, or when it cannot be read, and `verify` and
-/// `review` then do as after any rework.
+/// full since the build. `None` after an ordinary build, or when it cannot be read, and the review
+/// then does as after any rework.
 pub(crate) fn lap_read(vcs: &dyn Vcs, dir: &Path, id: &str, base: &str) -> Option<Lap> {
     let value: serde_json::Value =
         serde_json::from_str(&artifact::read(dir, id, LAP).ok()?).ok()?;
@@ -395,34 +357,36 @@ pub(crate) fn lap_read(vcs: &dyn Vcs, dir: &Path, id: &str, base: &str) -> Optio
     let why = value["why"].as_str().unwrap_or_default().to_string();
     match value["lap"].as_str()? {
         "short" => {
-            let (verified, reviewed) = (round("verified")?, round("reviewed")?);
+            let (proven, reviewed) = (round("proven")?, round("reviewed")?);
             // An older `ns` kept only what it had found.
             let Some(conflict) = value["conflict"].as_str() else {
                 return Some(Lap::Full {
                     why: "ns did not keep where the change was before the rebase".into(),
                 });
             };
-            let passed = Passed { verified, reviewed };
+            let passed = Passed { proven, reviewed };
             Some(conflict_compare(vcs, dir, base, conflict, passed))
         }
-        "fix" => Some(fix_compare(vcs, dir, id, base, round("verified")?)),
+        "fix" => Some(fix_compare(vcs, dir, id, base, round("proven")?)),
         "fix_full" => Some(Lap::FixFull { why }),
-        "before_ship" => Some(Lap::BeforeShip { why }),
         _ => Some(Lap::Full { why }),
     }
 }
 
-/// The heading of the section `verify` and `review` are given on a short lap.
+/// The heading of the section a review is given on a short lap.
 pub(crate) const RESOLVED_HEADING: &str = "# A rebase conflict was resolved";
 
-/// The heading of the section a narrowed verification after a review fix is given.
+/// The heading of the section on what to prove again on a short lap.
+pub(crate) const RESOLVED_PROOF_HEADING: &str = "# What the conflict's resolution could break";
+
+/// The heading of the section a narrowed proof after a review fix is given.
 pub(crate) const FIXED_HEADING: &str = "# A review's findings were fixed";
 
-/// The heading of the section a full verification of a change verified before is given.
+/// The heading of the section a full proof of a change proven before is given.
 pub(crate) const WHOLE_HEADING: &str = "# Prove every requirement again";
 
-/// What a narrowed verification is told to do with the requirements of `passed`, the verification
-/// it carries forward from, when `changed` is what happened to the unit since.
+/// What a narrowed proof is told to do with the requirements of `passed`, the proof it carries forward
+/// from, when `changed` is what happened to the unit since.
 fn carry_section(changed: &str, passed: &str) -> String {
     format!(
         "Decide which requirements {changed} could affect, also one that nobody mentioned, and \
@@ -430,17 +394,11 @@ fn carry_section(changed: &str, passed: &str) -> String {
          to the lines that changed. When it reaches one that could change what the proof shows, \
          or you doubt whether it does, prove the requirement again. That the proof reads a file \
          with a change elsewhere in it is no reason by itself. Prove again every requirement that \
-         did not pass in the last verification that judged it.\n\n\
-         Carry every other requirement forward: write its line as `PASS (carried forward from the \
-         verification of <commit>): <why {changed} cannot affect it>`, where `<commit>` is the one \
-         the requirement was proven on. That is the judged commit of the verification below, or \
-         the commit the requirement's own line there names when it was already carried forward. \
-         When you cannot tell what {changed} could affect at all, prove every requirement again, \
-         carry none forward, and write the line `{all}` alone in your reply.\n\n\
-         ns reads only this verification. So when the prompt has a section `# The UI`, do what it \
-         says about screenshots though you carry its requirements forward, and write each \
-         requirement's CHECK and AFTER MERGE lines again as they were.\n\n\
-         ## The verification that passed\n\n{passed}\n",
+         did not pass in the last evidence that judged it.\n\n\
+         Carry every other requirement forward, with why {changed} cannot affect it. When you \
+         cannot tell what {changed} could affect at all, prove every requirement again, carry \
+         none forward, and write the line `{all}` alone in the evidence.\n\n\
+         ## The evidence that passed\n\n{passed}\n",
         all = verdict::PROVED_ALL_FORMAT
     )
 }
@@ -457,17 +415,23 @@ fn brought_note(brought: &[String]) -> String {
     )
 }
 
-/// What a verification after a review fix is told: what the fix changed, and `passed`, the
-/// verification that passed before it.
-pub(crate) fn fix_section(passed: &str, change: &FixChange) -> String {
+/// What a proof after a review fix is told: what the fix changed, and `passed`, the proof that passed
+/// before it. A diff the session has as `since`, the change since the last review, is not shown again.
+pub(crate) fn fix_section(passed: &str, change: &FixChange, since: Option<&str>) -> String {
     let (changed, shown) = match change {
         FixChange::Diff(text) if text.trim().is_empty() => (
             "the fix",
-            "No file has changed since the commit that verification judged.".to_string(),
+            "No file has changed since the commit that evidence is for.".to_string(),
+        ),
+        FixChange::Diff(text) if since == Some(text) => (
+            "the fix",
+            "What has changed since the commit that evidence is for is the diff above, since the \
+             last review."
+                .to_string(),
         ),
         FixChange::Diff(text) => (
             "the fix",
-            format!("Below is the diff since the commit that verification judged.\n\n{text}"),
+            format!("Below is the diff since the commit that evidence is for.\n\n{text}"),
         ),
         FixChange::BaseMoved {
             comparison,
@@ -479,39 +443,37 @@ pub(crate) fn fix_section(passed: &str, change: &FixChange) -> String {
                 "the fix or the base branch"
             },
             format!(
-                "The base branch has moved too, so below is the unit's change as that \
-                 verification judged it compared with its change now, commit by commit.{}\n\n\
-                 {comparison}",
+                "The base branch has moved too, so below is the unit's change as that evidence \
+                 judged it compared with its change now, commit by commit.{}\n\n{comparison}",
                 brought_note(brought)
             ),
         ),
     };
     format!(
-        "\n{FIXED_HEADING}\n\nThe verification at the end of this section passed the unit's \
-         change. Then a review found something wrong with it, and it was fixed. {shown}\n\n{}",
+        "\n{FIXED_HEADING}\n\nThe evidence at the end of this section passed every requirement. \
+         The review found something else wrong with the change, and it was fixed. {shown}\n\n{}",
         carry_section(changed, passed)
     )
 }
 
-/// What a full verification of a change that was verified before is told, for the reason `why`.
+/// What a full proof of a change that was proven before is told, for the reason `why`.
 pub(crate) fn whole_section(why: &str) -> String {
     format!(
-        "\n{WHOLE_HEADING}\n\nThis is a full verification: {why}. Prove every requirement on the \
-         commit you judge and carry no earlier PASS forward, whatever an earlier verification \
-         proved.\n"
+        "\n{WHOLE_HEADING}\n\nThis time, everything: {why}. Prove every requirement on the commit \
+         you judge and carry no earlier PASS forward, whatever earlier evidence shows.\n"
     )
 }
 
-/// What a verification on a short lap is told: the change before the rebase compared with the
-/// change after it, the files the base `brought`, and `passed`, the verification that passed before
-/// the rebase.
-pub(crate) fn verify_section(passed: &str, comparison: &str, brought: &[String]) -> String {
+/// What the proof on a short lap is told after [`review_section`], which says what happened: the files
+/// the base `brought`, and `passed`, the proof that passed before the rebase.
+pub(crate) fn resolved_section(passed: &str, brought: &[String]) -> String {
+    let brought = match brought_note(brought) {
+        note if note.is_empty() => note,
+        note => format!("The comparison above is of the unit's change alone.{note}\n\n"),
+    };
     format!(
-        "\n{RESOLVED_HEADING}\n\nThe verification below passed the unit's change. \
-         Since then the base branch moved, the unit's commit conflicted with it, and a build \
-         resolved the conflict, changing nothing but the files it named. Below is the change \
-         before the rebase compared with the change after it, commit by commit.{}\n\n{comparison}\n\n{}",
-        brought_note(brought),
+        "\n{RESOLVED_PROOF_HEADING}\n\nThe evidence at the end of this section passed every \
+         requirement before the rebase. {brought}{}",
         carry_section("the resolution or the base branch", passed)
     )
 }
@@ -534,13 +496,13 @@ pub(crate) fn review_section(passed: &str) -> String {
 mod tests {
     use super::*;
 
-    /// A workspace whose unit kept `conflict` as the conflict record, and a passing verification
-    /// and review when `passed`.
+    /// A workspace whose unit kept `conflict` as the conflict record, and a passing proof and
+    /// review when `passed`.
     fn kept(conflict: &str, passed: bool) -> tempfile::TempDir {
         let tmp = tempfile::tempdir().unwrap();
         artifact::write(tmp.path(), "5", CONFLICT, conflict).unwrap();
         if passed {
-            for kind in ["verify", "review"] {
+            for kind in [KIND, "review"] {
                 Rounds::new(tmp.path(), "5", kind)
                     .keep("fine\nVERDICT: PASS\n")
                     .unwrap();
@@ -569,7 +531,7 @@ mod tests {
         let tmp = kept(r#"{"base":"a","head":"b","files":["x"]}"#, false);
         let vcs = crate::vcs::get();
         let lap = lap_decide(vcs.as_ref(), tmp.path(), "5", || Ok("c".into())).unwrap();
-        let why = "the unit has no verification and review that passed to carry forward";
+        let why = "the unit has no proof and review that passed to carry forward";
         assert_eq!(lap, full(why));
         assert_eq!(lap_read(vcs.as_ref(), tmp.path(), "5", "c"), full(why));
         assert!(artifact::read(tmp.path(), "5", CONFLICT).is_err());
@@ -597,7 +559,7 @@ mod tests {
         assert_eq!(lap_read(vcs.as_ref(), tmp.path(), "5", "c"), full(why));
 
         let tmp = tempfile::tempdir().unwrap();
-        for (kind, said) in [("verify", "VERDICT: PASS\n"), ("review", "VERDICT: FAIL\n")] {
+        for (kind, said) in [(KIND, "VERDICT: PASS\n"), ("review", "VERDICT: FAIL\n")] {
             Rounds::new(tmp.path(), "5", kind).keep(said).unwrap();
         }
         let fix = Some(Lap::FixFull { why: why.into() });
@@ -629,7 +591,7 @@ mod tests {
         };
         assert_eq!(read(r#"{"lap":"short","why":"w","comparison":"c"}"#), None);
         assert_eq!(
-            read(r#"{"lap":"short","why":"w","comparison":"c","verified":2,"reviewed":1}"#),
+            read(r#"{"lap":"short","why":"w","comparison":"c","proven":2,"reviewed":1}"#),
             full("ns did not keep where the change was before the rebase")
         );
     }
@@ -643,21 +605,29 @@ mod tests {
                 brought: brought.to_vec(),
             };
             [
-                fix_section("fine", &change),
-                verify_section("fine", "compared", brought),
+                fix_section("fine", &change, None),
+                resolved_section("fine", brought),
             ]
         };
         for section in moved(&["a.txt".into(), "b.txt".into()]) {
-            let named = format!("{list}\n\n- `a.txt`\n- `b.txt`\n\ncompared");
+            let named = format!("{list}\n\n- `a.txt`\n- `b.txt`\n\n");
             assert!(section.contains(&named), "{section}");
         }
         for section in moved(&[]) {
             assert!(!section.contains(list), "{section}");
-            assert!(
-                section.contains("commit by commit.\n\ncompared"),
-                "{section}"
-            );
         }
+    }
+
+    #[test]
+    fn a_diff_the_session_has_as_the_change_since_the_last_review_is_not_shown_twice() {
+        let change = FixChange::Diff("+new line".into());
+        assert!(fix_section("fine", &change, None).contains("evidence is for.\n\n+new line\n"));
+        let shown = fix_section("fine", &change, Some("+new line"));
+        assert!(!shown.contains("+new line"), "{shown}");
+        assert!(
+            shown.contains("is the diff above, since the last review."),
+            "{shown}"
+        );
     }
 
     #[test]

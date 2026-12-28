@@ -1,6 +1,6 @@
-//! The findings in the evidence `verify` and `review` keep. `ns unit list` reads them back, and the
+//! The findings in the evidence `review` keeps. `ns unit list` reads them back, and the
 //! review state marks each finding with what its verifiers said and removes the ones they did not
-//! confirm from what the build and the next review are told. A verification's finding is a
+//! confirm from what the build and the next review are told. A finding of a proof is a
 //! requirement section (`### R<n>`) that is FAIL or INCONCLUSIVE; a review's is as
 //! [`spans`] reads it. A review keeps a section per session, headed `# Review session: <name>`.
 
@@ -544,8 +544,8 @@ pub fn standing(text: &str) -> Vec<String> {
     split(text).into_iter().filter(|f| confirmed(f)).collect()
 }
 
-/// The text of each requirement section of a verification that is FAIL or INCONCLUSIVE.
-pub fn verification(text: &str) -> Vec<String> {
+/// The text of each requirement section of a proof that is FAIL or INCONCLUSIVE.
+pub fn unmet(text: &str) -> Vec<String> {
     super::verdict::requirements(text)
         .into_iter()
         .filter(|r| r.verdict.as_ref().is_some_and(|v| v.unmet()))
@@ -774,10 +774,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_verification_counts_the_sections_that_are_not_proven() {
+    fn a_proof_counts_the_sections_that_are_not_proven() {
         let text = "### R1\nPASS: ran it\n\n### R2\nFAIL: wrong output\n\n### R3\n- **INCONCLUSIVE**: needs staging\n\n## Workarounds\nNone\nVERDICT: FAIL\n";
         assert_eq!(
-            verification(text),
+            unmet(text),
             vec![
                 "### R2\nFAIL: wrong output".to_string(),
                 "### R3\n- **INCONCLUSIVE**: needs staging".to_string(),
@@ -788,13 +788,13 @@ mod tests {
     #[test]
     fn a_requirement_left_to_a_check_or_to_the_merge_is_not_a_finding() {
         let text = "### R1\nCHECK `ci`: runs on the forge\n\n### R2\n**AFTER MERGE**: the first release\n\n## Workarounds\nNone\nVERDICT: PASS\n";
-        assert!(verification(text).is_empty());
+        assert!(unmet(text).is_empty());
     }
 
     #[test]
-    fn a_passing_verification_has_no_findings() {
-        assert!(verification("### R1\nPASS\n\nVERDICT: PASS\n").is_empty());
-        assert!(verification("").is_empty());
+    fn a_passing_proof_has_no_findings() {
+        assert!(unmet("### R1\nPASS\n\nVERDICT: PASS\n").is_empty());
+        assert!(unmet("").is_empty());
     }
 
     const REVIEW: &str = "# Review session: Behavior

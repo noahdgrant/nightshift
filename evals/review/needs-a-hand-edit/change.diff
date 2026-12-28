@@ -41,7 +41,7 @@ diff --git a/tests/step.rs b/tests/step.rs
 new file mode 100644
 --- /dev/null
 +++ b/tests/step.rs
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,71 @@
 +use std::path::Path;
 +
 +fn root_with(config: Option<&str>) -> tempfile::TempDir {
@@ -110,7 +110,6 @@ new file mode 100644
 +#[test]
 +fn a_config_that_cannot_be_read_means_a_step_of_1() {
 +    let dir = root_with(None);
-+    // A directory in the file's place.
 +    std::fs::create_dir_all(dir.path().join(".tally/config.toml")).unwrap();
 +    assert_eq!(step(dir.path()), 1);
 +}

@@ -28,7 +28,7 @@ const FRAMEWORK_PAGES: [(&str, &str); 4] = [
     ),
     (
         "docs/agents/how-to-run.md",
-        "# How to run\n\nHow to run and verify the repository. Read by `ns-sdlc-verify`.\n\nThe checks are in `.nightshift/check`.\n\nReplace this with how to start the app and use it the way a user would.\n",
+        "# How to run\n\nHow to run and verify the repository. Read by `ns-sdlc-review`.\n\nThe checks are in `.nightshift/check`.\n\nReplace this with how to start the app and use it the way a user would.\n",
     ),
     (
         crate::states::review_page::PATH,
@@ -41,6 +41,14 @@ const FACTORY_PAGES: [(&str, &str); 1] = [(
     "docs/agents/labels.md",
     "# Labels\n\nWhat the repository's labels mean. Read by `ns-triage` and `ns-sdlc-intent`.\n\nReplace this with the labels the repository uses and when each applies.\n",
 )];
+
+/// The pages `ns` writes a first version of, by their path from the repository root.
+pub fn pages_written() -> impl Iterator<Item = &'static str> {
+    let texts = FRAMEWORK_PAGES.into_iter().chain(FACTORY_PAGES);
+    ["AGENTS.md", "CLAUDE.md", deploy_page::PATH]
+        .into_iter()
+        .chain(texts.map(|(path, _)| path))
+}
 
 /// How a line of a page starts that asks a person to write something in its place.
 pub const PLACEHOLDERS: [&str; 3] = [

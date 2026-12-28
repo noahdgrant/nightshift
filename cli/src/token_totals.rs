@@ -165,7 +165,7 @@ mod tests {
         let totals = total(&[
             (State::Build, Some(t(1, 2, 3, 4))),
             (State::Build, Some(t(10, 20, 30, 40))),
-            (State::Verify, Some(t(100, 200, 300, 400))),
+            (State::Review, Some(t(100, 200, 300, 400))),
         ]);
         assert_eq!(
             totals.json(),
@@ -174,7 +174,7 @@ mod tests {
                 "input": 111, "output": 222, "cache_read": 333, "cache_write": 444,
                 "by_state": {
                     "build": {"known": 2, "unknown": 0, "input": 11, "output": 22, "cache_read": 33, "cache_write": 44},
-                    "verify": {"known": 1, "unknown": 0, "input": 100, "output": 200, "cache_read": 300, "cache_write": 400},
+                    "review": {"known": 1, "unknown": 0, "input": 100, "output": 200, "cache_read": 300, "cache_write": 400},
                 }
             })
         );

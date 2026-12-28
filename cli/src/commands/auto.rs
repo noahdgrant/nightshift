@@ -2881,8 +2881,8 @@ mod tests {
     #[test]
     fn a_unit_run_counts_only_the_sessions_kept_during_it() {
         let before = [session("7/build-1.jsonl")];
-        let after = vec![session("7/build-1.jsonl"), session("7/verify-1.jsonl")];
-        assert_eq!(new_sessions(&before, after), [session("7/verify-1.jsonl")]);
+        let after = vec![session("7/build-1.jsonl"), session("7/review-1.jsonl")];
+        assert_eq!(new_sessions(&before, after), [session("7/review-1.jsonl")]);
     }
 
     fn known(i: u64, o: u64, r: u64, w: u64) -> Sum {
@@ -2939,7 +2939,7 @@ mod tests {
         let harness = harness::get();
         let (result, tokens) = kept_during(&transcripts, harness.as_ref(), 7, || {
             transcripts
-                .keep("7", State::Verify, transcript(1, 2).as_bytes(), None)
+                .keep("7", State::Review, transcript(1, 2).as_bytes(), None)
                 .unwrap();
             transcripts
                 .keep("7", State::Review, b"not a transcript", None)
@@ -3092,7 +3092,7 @@ mod tests {
     fn only_a_new_move_into_stuck_for_a_wrong_state_counts_as_going_wrong() {
         let wrong = || moved(State::Stuck, Some(Reason::WentWrong), 2);
         assert!(went_wrong_since(None, wrong()));
-        assert!(went_wrong_since(moved(State::Verify, None, 1), wrong()));
+        assert!(went_wrong_since(moved(State::Review, None, 1), wrong()));
         assert!(!went_wrong_since(
             None,
             moved(State::Stuck, Some(Reason::Failed), 2)

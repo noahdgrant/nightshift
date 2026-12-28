@@ -8,8 +8,11 @@ mod check;
 pub mod clean_up;
 mod escaped_case;
 pub mod findings;
+mod markdown;
 pub mod merge_queue;
+mod musts;
 mod passed;
+pub mod proof;
 pub mod rebase;
 pub(crate) mod resolution;
 pub mod retrospective;
@@ -23,11 +26,10 @@ pub mod ship;
 pub mod standards;
 mod summary_section;
 pub mod verdict;
-pub mod verify;
 
-pub use verify::{unproven_list, unproven_note};
+pub use proof::{unproven_list, unproven_note};
 
-/// How many runs of the check called `kind` (`verify`, `review`) the unit has kept in `dir`.
+/// How many runs of the check called `kind` (`proof`, `review`) the unit has kept in `dir`.
 pub fn rounds_so_far(dir: &std::path::Path, unit: &str, kind: &str) -> usize {
     rounds::Rounds::new(dir, unit, kind).so_far()
 }
@@ -144,7 +146,9 @@ pub struct Facts {
     pub sessions: Option<Vec<SessionVerdict>>,
     /// How many findings of a review its verifiers did not confirm. They are not in `findings`.
     pub not_confirmed: Option<usize>,
-    /// The requirements a verification left to be checked once the change has merged.
+    /// How the proof of the requirements ended.
+    pub requirements: Option<verdict::Verdict>,
+    /// The requirements a review left to be checked once the change has merged.
     pub outstanding: Option<Vec<String>>,
     /// The address of the change request `ship` left for a person to merge.
     pub change_request: Option<String>,
@@ -182,6 +186,7 @@ impl Facts {
             artifact: Some(artifact.to_path_buf()),
             sessions: None,
             not_confirmed: None,
+            requirements: None,
             outstanding: None,
             change_request: None,
             conflicts: None,
@@ -200,6 +205,9 @@ impl Facts {
         }
         if let Some(n) = self.not_confirmed {
             event["not_confirmed"] = n.into();
+        }
+        if let Some(v) = &self.requirements {
+            event["requirements"] = v.word().into();
         }
         if let Some(ids) = &self.outstanding {
             event["outstanding"] = ids.clone().into();
@@ -262,7 +270,6 @@ pub fn run(ctx: &mut Context, state: State) -> Result<Done> {
     match state {
         State::Setup => setup::run(ctx).map(Done::from),
         State::Build => build::run(ctx),
-        State::Verify => verify::run(ctx),
         State::Review => review::run(ctx),
         State::Ship => ship::run(ctx),
         State::Retrospective => retrospective::run(ctx).map(Done::from),

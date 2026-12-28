@@ -726,20 +726,21 @@ fn add_refuses_an_expect_that_is_not_pass_or_fail() {
     }
 }
 
-/// Writes the verify case `name` into the repository's evals, with a fixture `repo/` holding
-/// one file, `x.txt`.
-fn vcase(repo: &Repo, name: &str, expect: &str) {
-    let dir = repo.path.join("evals/verify").join(name);
+/// Writes the review case `name` into the repository's evals, with a fixture `repo/` holding
+/// one file, `x.txt`, so that a run of it proves the requirements.
+fn proof_case(repo: &Repo, name: &str, expect: &str) {
+    let dir = repo.path.join("evals/review").join(name);
     std::fs::create_dir_all(dir.join("repo")).unwrap();
+    std::fs::write(dir.join("change.diff"), "+fixture\n").unwrap();
     std::fs::write(dir.join("repo/x.txt"), "fixture\n").unwrap();
     std::fs::write(dir.join("unit.md"), "feat: a title\n\nA description.\n").unwrap();
     std::fs::write(dir.join("build.md"), "built it\n").unwrap();
     std::fs::write(dir.join("expect"), expect).unwrap();
 }
 
-/// Runs `ns eval run verify` with `extra` arguments and a fake `claude` that runs `body` (it reads
+/// Runs `ns eval run review` with `extra` arguments and a fake `claude` that runs `body` (it reads
 /// stdin to the file `prompt` first, and its working directory is the case's directory).
-fn verify_with(repo: &Repo, body: &str, extra: &[&str]) -> assert_cmd::assert::Assert {
+fn prove_with(repo: &Repo, body: &str, extra: &[&str]) -> assert_cmd::assert::Assert {
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     script(
@@ -749,7 +750,7 @@ fn verify_with(repo: &Repo, body: &str, extra: &[&str]) -> assert_cmd::assert::A
     );
     Command::cargo_bin("ns")
         .unwrap()
-        .args(["eval", "run", "verify"])
+        .args(["eval", "run", "review"])
         .args(extra)
         .env(
             "PATH",
@@ -760,14 +761,14 @@ fn verify_with(repo: &Repo, body: &str, extra: &[&str]) -> assert_cmd::assert::A
 }
 
 #[test]
-fn verify_a_right_verdict_is_ok_and_the_run_sees_a_one_commit_repository() {
+fn proof_a_right_verdict_is_ok_and_the_run_sees_a_one_commit_repository() {
     let repo = Repo::new();
-    vcase(&repo, "stuck", "INCONCLUSIVE\n");
+    proof_case(&repo, "stuck", "INCONCLUSIVE\n");
     let bin = repo.path.parent().unwrap().join("bin");
-    let out = verify_with(
+    let out = prove_with(
         &repo,
         &format!(
-            "pwd > \"{b}/cwd\"\ncat x.txt > \"{b}/seen\"\ngit rev-list --count HEAD > \"{b}/commits\"\ngit status --porcelain > \"{b}/dirty\"\necho 'Needs a token.'\necho 'VERDICT: INCONCLUSIVE'",
+            "pwd > \"{b}/cwd\"\ncat x.txt > \"{b}/seen\"\ngit rev-list --count HEAD > \"{b}/commits\"\ngit status --porcelain > \"{b}/dirty\"\necho 'Needs a token.'\necho 'EVIDENCE: INCONCLUSIVE'",
             b = bin.display()
         ),
         &["--runs", "2"],
@@ -776,7 +777,7 @@ fn verify_a_right_verdict_is_ok_and_the_run_sees_a_one_commit_repository() {
     assert_eq!(
         report(&out),
         serde_json::json!({
-            "skill": "verify",
+            "skill": "review",
             "runs": 2,
             "model": null,
             "effort": null,
@@ -801,7 +802,7 @@ fn verify_a_right_verdict_is_ok_and_the_run_sees_a_one_commit_repository() {
         "{prompt}"
     );
     assert!(
-        !prompt.contains("# Findings from the previous verification"),
+        !prompt.contains("# The evidence of the last review"),
         "{prompt}"
     );
     // The fixture, not the repository `ns` was run from, was the working directory.
@@ -819,21 +820,21 @@ fn verify_a_right_verdict_is_ok_and_the_run_sees_a_one_commit_repository() {
 #[test]
 fn an_eval_in_a_session_ns_started_runs_contained_and_leaves_the_repositorys_state_alone() {
     let repo = Repo::new();
-    vcase(&repo, "good", "PASS\n");
+    proof_case(&repo, "good", "PASS\n");
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     script(
         &bin,
         "claude",
         &format!(
-            "cat > /dev/null\necho \"$NS_SESSION $@\" > \"{}/args\"\necho 'VERDICT: PASS'",
+            "cat > /dev/null\necho \"$NS_SESSION $@\" > \"{}/args\"\nprintf '### R1\\nPASS\\n\\nEVIDENCE: PASS\\n'",
             bin.display()
         ),
     );
     script(&bin, "gh", &format!("touch \"{}/gh-ran\"", bin.display()));
     Command::cargo_bin("ns")
         .unwrap()
-        .args(["eval", "run", "verify", "--runs", "1"])
+        .args(["eval", "run", "review", "--runs", "1"])
         .env(
             "PATH",
             format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
@@ -856,33 +857,31 @@ fn an_eval_in_a_session_ns_started_runs_contained_and_leaves_the_repositorys_sta
 }
 
 #[test]
-fn verify_a_case_with_a_review_fix_is_given_the_diff_and_the_verification_that_passed() {
+fn a_proof_case_with_a_review_fix_is_given_the_diff_and_the_evidence_that_passed() {
     let repo = Repo::new();
-    vcase(&repo, "fixed", "FAIL\n");
-    let case = repo.path.join("evals/verify/fixed");
+    proof_case(&repo, "fixed", "FAIL\n");
+    let case = repo.path.join("evals/review/fixed");
     std::fs::write(case.join("fix.diff"), "+the fix\n").unwrap();
-    let refused = verify_with(&repo, "echo 'VERDICT: FAIL'", &["--runs", "1"]).failure();
+    let refused = prove_with(&repo, "echo 'EVIDENCE: FAIL'", &["--runs", "1"]).failure();
     let err = String::from_utf8_lossy(&refused.get_output().stderr).to_string();
     assert!(err.contains("case fixed: cannot read"), "{err}");
     std::fs::write(case.join("passed.md"), "### R1\nPASS: ran it\n").unwrap();
-    verify_with(&repo, "echo 'VERDICT: FAIL'", &["--runs", "1"]).success();
+    prove_with(&repo, "echo 'EVIDENCE: FAIL'", &["--runs", "1"]).success();
     let bin = repo.path.parent().unwrap().join("bin");
     let prompt = std::fs::read_to_string(bin.join("prompt")).unwrap();
     let (_, section) = prompt
         .split_once("\n# A review's findings were fixed\n")
         .unwrap();
-    let (change, passed) = section
-        .split_once("## The verification that passed")
-        .unwrap();
+    let (change, passed) = section.split_once("## The evidence that passed").unwrap();
     assert!(change.contains("+the fix"), "{change}");
     assert!(passed.contains("### R1\nPASS: ran it"), "{passed}");
 }
 
 #[test]
-fn verify_a_wrong_verdict_is_not_ok_and_exits_1() {
+fn proof_a_wrong_verdict_is_not_ok_and_exits_1() {
     let repo = Repo::new();
-    vcase(&repo, "good", "PASS\n");
-    let out = verify_with(&repo, "echo 'VERDICT: FAIL'", &["--runs", "1"]).code(1);
+    proof_case(&repo, "good", "PASS\n");
+    let out = prove_with(&repo, "echo 'EVIDENCE: FAIL'", &["--runs", "1"]).code(1);
     let report = report(&out);
     assert_eq!(report["ok"], false);
     assert_eq!(report["cases"][0]["verdicts"], serde_json::json!(["FAIL"]));
@@ -890,11 +889,11 @@ fn verify_a_wrong_verdict_is_not_ok_and_exits_1() {
 }
 
 #[test]
-fn verify_a_timeout_is_a_miss_and_the_directory_is_deleted() {
+fn proof_a_timeout_is_a_miss_and_the_directory_is_deleted() {
     let repo = Repo::new();
-    vcase(&repo, "slow", "PASS\n");
+    proof_case(&repo, "slow", "PASS\n");
     let bin = repo.path.parent().unwrap().join("bin");
-    let out = verify_with(
+    let out = prove_with(
         &repo,
         &format!("pwd > \"{}/cwd\"\nexec sleep 30", bin.display()),
         &["--runs", "1", "--harness-timeout-seconds", "1"],
@@ -909,14 +908,14 @@ fn verify_a_timeout_is_a_miss_and_the_directory_is_deleted() {
 }
 
 #[test]
-fn verify_the_directory_is_deleted_after_a_failed_run() {
+fn proof_the_directory_is_deleted_after_a_failed_run() {
     let repo = Repo::new();
-    vcase(&repo, "bad", "PASS\n");
+    proof_case(&repo, "bad", "PASS\n");
     let bin = repo.path.parent().unwrap().join("bin");
-    let out = verify_with(
+    let out = prove_with(
         &repo,
         &format!(
-            "pwd > \"{}/cwd\"\necho 'VERDICT: PASS'\nexit 1",
+            "pwd > \"{}/cwd\"\nprintf '### R1\\nPASS\\n\\nEVIDENCE: PASS\\n'\nexit 1",
             bin.display()
         ),
         &["--runs", "1"],
@@ -931,21 +930,16 @@ fn verify_the_directory_is_deleted_after_a_failed_run() {
 }
 
 #[test]
-fn verify_a_case_that_cannot_be_read_is_an_error_naming_it() {
+fn proof_a_case_that_cannot_be_read_is_an_error_naming_it() {
     for (missing, what) in [
         ("expect", "expect"),
-        ("repo", "repo"),
+        ("change.diff", "change.diff"),
         ("build.md", "build.md"),
     ] {
         let repo = Repo::new();
-        vcase(&repo, "broken", "PASS\n");
-        let path = repo.path.join("evals/verify/broken").join(missing);
-        if path.is_dir() {
-            std::fs::remove_dir_all(path).unwrap();
-        } else {
-            std::fs::remove_file(path).unwrap();
-        }
-        let out = verify_with(&repo, "echo 'VERDICT: PASS'", &[]).failure();
+        proof_case(&repo, "broken", "PASS\n");
+        std::fs::remove_file(repo.path.join("evals/review/broken").join(missing)).unwrap();
+        let out = prove_with(&repo, "printf '### R1\\nPASS\\n\\nEVIDENCE: PASS\\n'", &[]).failure();
         let err = stderr_of(&out);
         assert!(err.contains("broken") && err.contains(what), "{err}");
         assert!(!repo.path.parent().unwrap().join("bin/cwd").exists());
@@ -953,10 +947,10 @@ fn verify_a_case_that_cannot_be_read_is_an_error_naming_it() {
 }
 
 #[test]
-fn verify_an_expect_that_is_not_a_verdict_is_an_error_naming_the_case() {
+fn proof_an_expect_that_is_not_a_verdict_is_an_error_naming_the_case() {
     let repo = Repo::new();
-    vcase(&repo, "odd", "MAYBE\n");
-    let out = verify_with(&repo, "echo 'VERDICT: PASS'", &[]).failure();
+    proof_case(&repo, "odd", "MAYBE\n");
+    let out = prove_with(&repo, "printf '### R1\\nPASS\\n\\nEVIDENCE: PASS\\n'", &[]).failure();
     let err = stderr_of(&out);
     assert!(
         err.contains("odd") && err.contains("expect must be PASS, FAIL or INCONCLUSIVE"),
@@ -966,51 +960,56 @@ fn verify_an_expect_that_is_not_a_verdict_is_an_error_naming_the_case() {
 }
 
 #[test]
-fn verify_a_reply_with_no_verdict_line_is_a_miss() {
+fn proof_a_reply_with_no_verdict_line_is_a_miss() {
     let repo = Repo::new();
-    vcase(&repo, "mute", "PASS\n");
-    let out = verify_with(&repo, "echo 'all fine'", &["--runs", "1"]).code(1);
+    proof_case(&repo, "mute", "PASS\n");
+    let out = prove_with(&repo, "echo 'all fine'", &["--runs", "1"]).code(1);
     let report = report(&out);
     assert_eq!(report["ok"], false);
     assert_eq!(report["cases"][0]["verdicts"], serde_json::json!([null]));
 }
 
 #[test]
-fn verify_case_runs_only_that_case_and_an_unknown_one_is_an_error() {
+fn proof_case_runs_only_that_case_and_an_unknown_one_is_an_error() {
     let repo = Repo::new();
-    vcase(&repo, "a", "PASS\n");
-    vcase(&repo, "b", "PASS\n");
-    let out = verify_with(
+    proof_case(&repo, "a", "PASS\n");
+    proof_case(&repo, "b", "PASS\n");
+    let out = prove_with(
         &repo,
-        "echo 'VERDICT: PASS'",
+        "printf '### R1\\nPASS\\n\\nEVIDENCE: PASS\\n'",
         &["--runs", "1", "--case", "b"],
     )
     .success();
     assert_eq!(report(&out)["cases"].as_array().unwrap().len(), 1);
-    let out = verify_with(&repo, "echo 'VERDICT: PASS'", &["--case", "nope"]).failure();
+    let out = prove_with(
+        &repo,
+        "printf '### R1\\nPASS\\n\\nEVIDENCE: PASS\\n'",
+        &["--case", "nope"],
+    )
+    .failure();
     assert!(stderr_of(&out).contains("nope"));
 }
 
 #[test]
-fn verify_model_beats_the_verify_key() {
+fn the_model_option_beats_the_review_key() {
     let repo = Repo::new();
-    vcase(&repo, "a", "PASS\n");
+    proof_case(&repo, "a", "PASS\n");
     std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
     std::fs::write(
         repo.path.join(".nightshift/nightshift.toml"),
-        "[model]\nverify = \"from-toml\"\n",
+        "[model]\nreview = \"from-toml\"\n",
     )
     .unwrap();
     let bin = repo.path.parent().unwrap().join("bin");
     let body = format!(
-        "echo \"$*\" > \"{}/args\"\necho 'VERDICT: PASS'",
+        "echo \"$*\" > \"{}/args\"\nprintf '### R1\\nPASS\\n\\nEVIDENCE: PASS\\n'",
         bin.display()
     );
-    verify_with(&repo, &body, &["--runs", "1"]).success();
+    prove_with(&repo, &body, &["--runs", "1"]).success();
     assert!(std::fs::read_to_string(bin.join("args"))
         .unwrap()
         .contains("from-toml"));
-    verify_with(&repo, &body, &["--runs", "1", "--model", "from-flag"]).success();
+    prove_with(&repo, &body, &["--runs", "1", "--model", "from-flag"]).success();
     let args = std::fs::read_to_string(bin.join("args")).unwrap();
     assert!(
         args.contains("from-flag") && !args.contains("from-toml"),
@@ -1063,7 +1062,7 @@ fn runs_now() -> (u64, String) {
         .unwrap()
         .as_secs();
     let log = format!(
-        r#"{{"unit":"4","from":"verify","to":"stuck","at":{now}}}
+        r#"{{"unit":"4","from":"review","to":"stuck","at":{now}}}
 {{"unit":"4","took_over":1,"merged_at":{now},"at":{now}}}
 {{"unit":"5","from":"ship","to":"done","merged_at":{now},"at":{now}}}
 "#
@@ -1076,7 +1075,7 @@ fn suggest_lists_a_unit_with_its_title_and_reason_and_changes_nothing() {
     let repo = Repo::new();
     let (_, log) = runs_now();
     let out = suggest(&repo, &log, &[]);
-    assert_eq!(out, "#4 feat: four: was stuck in verify\n");
+    assert_eq!(out, "#4 feat: four: was stuck in review\n");
     assert!(!repo.path.join("evals").exists());
     assert_eq!(calls(&repo), 0);
 }
@@ -1111,7 +1110,7 @@ fn suggest_marks_a_unit_that_is_already_a_case() {
     let out = suggest(&repo, &log, &[]);
     assert_eq!(
         out,
-        "#4 feat: four [already a case: four]: was stuck in verify\n"
+        "#4 feat: four [already a case: four]: was stuck in review\n"
     );
 }
 
@@ -1122,7 +1121,7 @@ fn suggest_json_is_one_line_for_each_unit() {
     let out = suggest(&repo, &log, &["--json"]);
     assert_eq!(
         out,
-        "{\"case\":null,\"reasons\":[\"was stuck in verify\"],\"title\":\"feat: four\",\"unit\":4}\n"
+        "{\"case\":null,\"reasons\":[\"was stuck in review\"],\"title\":\"feat: four\",\"unit\":4}\n"
     );
 }
 
@@ -1144,12 +1143,12 @@ fn suggest_says_on_stderr_when_it_cannot_read_a_units_title() {
         .unwrap()
         .as_secs();
     let log = format!(
-        r#"{{"unit":"9","from":"verify","to":"stuck","at":{now}}}
+        r#"{{"unit":"9","from":"review","to":"stuck","at":{now}}}
 {{"unit":"9","took_over":1,"merged_at":{now},"at":{now}}}
 "#
     );
     let (out, err) = suggest_both(&repo, &log, &[]);
-    assert_eq!(out, "#9 : was stuck in verify\n");
+    assert_eq!(out, "#9 : was stuck in review\n");
     assert!(err.contains("could not read the title of unit 9"), "{err}");
 }
 
@@ -1167,7 +1166,7 @@ fn the_model_flag_help_of_eval_run_names_both_model_keys() {
     let help = String::from_utf8_lossy(&out.get_output().stdout).replace('\n', " ");
     assert!(
         help.contains(
-            "its `review` key for `ns eval run review`, its `verify` key for `ns eval run verify`"
+            "its `review` key for `ns eval run review` and its `default` key for the others"
         ),
         "{help}"
     );
@@ -1223,80 +1222,72 @@ const PASSES_ON_NEW: &str = r#"if grep -q NEWTEXT "$b/prompt"; then echo 'VERDIC
 
 VERDICT: FAIL'; fi"#;
 
-/// `counts` with the verdicts of the runs, as a report of a case that expects PASS has them: only a
-/// review has the counts of its findings, one for each run that failed.
-fn counted(skill: &str, verdicts: &[&str], mut counts: serde_json::Value) -> serde_json::Value {
+/// `counts` with the verdicts of the runs, as a report of a case that expects PASS has them, with the
+/// counts of its findings, one for each run that failed.
+fn counted(verdicts: &[&str], mut counts: serde_json::Value) -> serde_json::Value {
     counts["verdicts"] = serde_json::json!(verdicts);
-    if skill == "review" {
-        for key in ["caught", "missed", "rejected", "false_confirmed"] {
-            counts[key] = 0.into();
-        }
-        let finding = serde_json::json!({
-            "defect": false,
-            "confirmed": true,
-            "text": "- `x.rs:1`: it breaks.\n- Fix level: none",
-        });
-        let findings: Vec<_> = verdicts
-            .iter()
-            .map(|v| vec![finding.clone(); usize::from(*v == "FAIL")])
-            .collect();
-        counts["false_confirmed"] = findings.concat().len().into();
-        counts["findings"] = serde_json::json!(findings);
+    for key in ["caught", "missed", "rejected", "false_confirmed"] {
+        counts[key] = 0.into();
     }
+    let finding = serde_json::json!({
+        "defect": false,
+        "confirmed": true,
+        "text": "- `x.rs:1`: it breaks.\n- Fix level: none",
+    });
+    let findings: Vec<_> = verdicts
+        .iter()
+        .map(|v| vec![finding.clone(); usize::from(*v == "FAIL")])
+        .collect();
+    counts["false_confirmed"] = findings.concat().len().into();
+    counts["findings"] = serde_json::json!(findings);
     counts
 }
 
 #[test]
 fn against_counts_each_case_with_the_old_and_the_new_text_side_by_side() {
-    for (skill, name) in [("review", "ns-sdlc-review"), ("verify", "ns-sdlc-verify")] {
-        let repo = Repo::new();
-        sessions_alone_set(&repo, 1);
-        let commit = skill_commit(&repo, name, "OLDTEXT");
-        // Not committed: the new version is the file as it is now.
-        skill_write(&repo, name, "NEWTEXT");
-        if skill == "review" {
-            case(&repo, "good", Some("PASS"));
-        } else {
-            vcase(&repo, "good", "PASS\n");
-        }
-        let out = eval_with(
-            &repo,
-            skill,
-            PASSES_ON_NEW,
-            &["--runs", "2", "--against", "HEAD"],
-        )
-        .success();
-        assert_eq!(
-            report(&out),
-            serde_json::json!({
-                "skill": skill,
-                "runs": 2,
-                "model": null,
-                "effort": null,
-                "ok": true,
-                "against": commit,
-                "cases": [{
-                    "case": "good",
-                    "expected": "PASS",
-                    "against": counted(skill, &["FAIL", "FAIL"], serde_json::json!({"matches": 0, "wrong": 2, "errors": 0})),
-                    "now": counted(skill, &["PASS", "PASS"], serde_json::json!({"matches": 2, "wrong": 0, "errors": 0})),
-                    "change": "better",
-                }],
-            })
-        );
-        let err = stderr_of(&out);
-        assert!(
-            err.contains(
-                "both versions of the skill ran with the harness's own model and its own effort"
-            ),
-            "{err}"
-        );
-        let line = format!(
-            "ns: good: 0 of 2 right at {}, 2 of 2 now: better",
-            &commit[..7]
-        );
-        assert!(err.contains(&line), "{err}");
-    }
+    let repo = Repo::new();
+    sessions_alone_set(&repo, 1);
+    let commit = skill_commit(&repo, "ns-sdlc-review", "OLDTEXT");
+    // Not committed: the new version is the file as it is now.
+    skill_write(&repo, "ns-sdlc-review", "NEWTEXT");
+    case(&repo, "good", Some("PASS"));
+    let out = eval_with(
+        &repo,
+        "review",
+        PASSES_ON_NEW,
+        &["--runs", "2", "--against", "HEAD"],
+    )
+    .success();
+    assert_eq!(
+        report(&out),
+        serde_json::json!({
+            "skill": "review",
+            "runs": 2,
+            "model": null,
+            "effort": null,
+            "ok": true,
+            "against": commit,
+            "cases": [{
+                "case": "good",
+                "expected": "PASS",
+                "against": counted(&["FAIL", "FAIL"], serde_json::json!({"matches": 0, "wrong": 2, "errors": 0})),
+                "now": counted(&["PASS", "PASS"], serde_json::json!({"matches": 2, "wrong": 0, "errors": 0})),
+                "change": "better",
+            }],
+        })
+    );
+    let err = stderr_of(&out);
+    assert!(
+        err.contains(
+            "both versions of the skill ran with the harness's own model and its own effort"
+        ),
+        "{err}"
+    );
+    let line = format!(
+        "ns: good: 0 of 2 right at {}, 2 of 2 now: better",
+        &commit[..7]
+    );
+    assert!(err.contains(&line), "{err}");
 }
 
 #[test]
@@ -1483,37 +1474,33 @@ fn against_what_cannot_be_compared_is_an_error_before_any_call() {
 
 #[test]
 fn a_usage_limit_stops_the_runs_and_is_in_no_count() {
-    for skill in ["review", "verify"] {
-        let repo = Repo::new();
-        sessions_set(&repo, 1);
-        for name in ["a", "b"] {
-            case(&repo, name, Some("PASS"));
-            vcase(&repo, name, "PASS\n");
-        }
-        let body = r#"[ "$n" = 1 ] && echo 'VERDICT: PASS' && exit 0
+    let repo = Repo::new();
+    sessions_set(&repo, 1);
+    for name in ["a", "b"] {
+        case(&repo, name, Some("PASS"));
+    }
+    let body = r#"[ "$n" = 1 ] && echo 'VERDICT: PASS' && exit 0
 echo 'Claude AI usage limit reached|4102444800'
 exit 1"#;
-        let out = eval_with(&repo, skill, body, &[]).code(1);
-        assert_eq!(calls(&repo), 2, "{skill}");
-        let report = report(&out);
-        assert_eq!(report["ok"], false);
-        assert_eq!(report["stopped"], "usage_limit");
-        assert!(report["reason"].as_str().unwrap().contains("usage limit"));
-        assert_eq!(
-            report["cases"],
-            serde_json::json!([counted(
-                skill,
-                &["PASS"],
-                serde_json::json!({
-                    "case": "a",
-                    "expected": "PASS",
-                    "matches": 1,
-                    "wrong": 0,
-                    "errors": 0,
-                })
-            )])
-        );
-    }
+    let out = eval_with(&repo, "review", body, &[]).code(1);
+    assert_eq!(calls(&repo), 2);
+    let report = report(&out);
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["stopped"], "usage_limit");
+    assert!(report["reason"].as_str().unwrap().contains("usage limit"));
+    assert_eq!(
+        report["cases"],
+        serde_json::json!([counted(
+            &["PASS"],
+            serde_json::json!({
+                "case": "a",
+                "expected": "PASS",
+                "matches": 1,
+                "wrong": 0,
+                "errors": 0,
+            })
+        )])
+    );
 }
 
 #[test]
@@ -1554,28 +1541,38 @@ fn a_file_outside_the_repository_that_a_link_leads_to_is_not_given_to_a_session(
 }
 
 #[test]
-fn verify_a_fixture_with_a_link_that_leads_out_of_it_is_an_error_and_starts_no_session() {
+fn proof_a_fixture_with_a_link_that_leads_out_of_it_is_an_error_and_starts_no_session() {
     let repo = Repo::new();
-    vcase(&repo, "good", "PASS\n");
-    let fixture = repo.path.join("evals/verify/good/repo");
+    proof_case(&repo, "good", "PASS\n");
+    let fixture = repo.path.join("evals/review/good/repo");
     std::os::unix::fs::symlink("../expect", fixture.join("answer")).unwrap();
-    let out = verify_with(&repo, "echo 'VERDICT: PASS'", &["--runs", "1"]).code(1);
+    let out = prove_with(
+        &repo,
+        "printf '### R1\\nPASS\\n\\nEVIDENCE: PASS\\n'",
+        &["--runs", "1"],
+    )
+    .code(1);
     assert_eq!(report(&out)["cases"][0]["errors"], 1);
     assert!(stderr_of(&out).contains("answer"), "{}", stderr_of(&out));
     assert!(!repo.path.parent().unwrap().join("bin/prompt").exists());
 }
 
 #[test]
-fn verify_a_fixture_that_is_itself_a_link_out_of_the_cases_is_an_error_and_starts_no_session() {
+fn proof_a_fixture_that_is_itself_a_link_out_of_the_cases_is_an_error_and_starts_no_session() {
     let repo = Repo::new();
-    vcase(&repo, "good", "PASS\n");
+    proof_case(&repo, "good", "PASS\n");
     let outside = repo.path.parent().unwrap().join("outside");
     std::fs::create_dir(&outside).unwrap();
     std::fs::write(outside.join("secret"), "hush\n").unwrap();
-    let fixture = repo.path.join("evals/verify/good/repo");
+    let fixture = repo.path.join("evals/review/good/repo");
     std::fs::remove_dir_all(&fixture).unwrap();
     std::os::unix::fs::symlink(&outside, &fixture).unwrap();
-    let out = verify_with(&repo, "echo 'VERDICT: PASS'", &["--runs", "1"]).failure();
+    let out = prove_with(
+        &repo,
+        "printf '### R1\\nPASS\\n\\nEVIDENCE: PASS\\n'",
+        &["--runs", "1"],
+    )
+    .failure();
     assert!(stderr_of(&out).contains("good"), "{}", stderr_of(&out));
     assert!(!repo.path.parent().unwrap().join("bin/prompt").exists());
 }
@@ -2203,11 +2200,10 @@ fn a_session_that_read_outside_its_case_makes_the_run_an_error_and_no_result() {
 }
 
 #[test]
-fn a_session_that_talks_has_no_shell_and_one_that_reviews_or_verifies_has_a_sandbox() {
+fn a_session_that_talks_has_no_shell_and_one_that_reviews_has_a_sandbox() {
     let args = |skill: &str| {
         let repo = Repo::new();
         case(&repo, "good", Some("PASS"));
-        vcase(&repo, "good", "PASS\n");
         talk_case(&repo, "plan", "tea", &[]);
         let body = "echo \"$*\" > \"$b/args\"\necho 'VERDICT: PASS'";
         eval_with(&repo, skill, body, &["--runs", "1"]);
@@ -2215,11 +2211,9 @@ fn a_session_that_talks_has_no_shell_and_one_that_reviews_or_verifies_has_a_sand
     };
     let talks = args("plan");
     assert!(talks.contains("--tools Read,Glob,Grep"), "{talks}");
-    for skill in ["review", "verify"] {
-        let args = args(skill);
-        assert!(!args.contains("--tools"), "{args}");
-        assert!(args.contains(r#""failIfUnavailable":true"#), "{args}");
-    }
+    let reviews = args("review");
+    assert!(!reviews.contains("--tools"), "{reviews}");
+    assert!(reviews.contains(r#""failIfUnavailable":true"#), "{reviews}");
 }
 
 #[test]
@@ -2302,7 +2296,7 @@ fn a_conversation_case_that_cannot_be_used_is_an_error_naming_it_before_any_call
 }
 
 const POLICY: &str =
-    "# Privacy\n\n**Owner**: Ada\n\n**Stages**: verify, review\n\n- No log holds a name.\n";
+    "# Privacy\n\n**Owner**: Ada\n\n**Stages**: review\n\n- No log holds a name.\n";
 
 fn policy_write(dir: std::path::PathBuf, text: &str) {
     std::fs::create_dir_all(dir.join("docs/policies")).unwrap();
@@ -2310,16 +2304,22 @@ fn policy_write(dir: std::path::PathBuf, text: &str) {
 }
 
 #[test]
-fn a_verify_case_is_held_to_the_policies_of_its_own_repository() {
+fn a_proof_case_is_held_to_the_policies_of_its_own_repository() {
     let repo = Repo::new();
     policy_write(repo.path.clone(), &POLICY.replace("a name", "an address"));
     for name in ["a", "b"] {
-        vcase(&repo, name, "PASS\n");
+        proof_case(&repo, name, "PASS\n");
     }
-    policy_write(repo.path.join("evals/verify/b/repo"), POLICY);
+    policy_write(repo.path.join("evals/review/b/repo"), POLICY);
     let given = |name: &str| {
         let args = ["--runs", "1", "--case", name];
-        eval_with(&repo, "verify", "echo 'VERDICT: PASS'", &args).success();
+        eval_with(
+            &repo,
+            "review",
+            "printf '### R1\\nPASS\\n\\nEVIDENCE: PASS\\n'",
+            &args,
+        )
+        .success();
         bin_read(&repo, "prompt")
     };
     assert!(given("a").contains("# The policies\n\nThe repository has none for this stage."));

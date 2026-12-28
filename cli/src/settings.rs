@@ -90,7 +90,7 @@ pub const SETTINGS: &[Setting] = &[
     set("run", "max_attempts", "3", "Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it."),
     set("run", "max_running", "1", "Units that run at once in the repository, however they are started: a whole number of at least 1. A unit past it waits for one to end."),
     set("run", "one_unit_per_area", "true", "Whether a unit waits to start while another unit that shares one of its `area:` labels has started and not merged: true or false."),
-    set("run", "rebase_on_resume", "true", "Whether a unit is rebased onto a base branch that moved when it resumes in build, verify or review and before each verify and review: true or false; false leaves the new base to ship."),
+    set("run", "rebase_on_resume", "true", "Whether a unit is rebased onto a base branch that moved when it resumes in build or review and before each review: true or false; false leaves the new base to ship."),
     set("run", "transcript_days", "7", "Days a session's transcript is kept: a whole number; 0 keeps them for ever."),
     set("review", "sessions", "3", "Review sessions that share the six review areas: 1, 3 or 6."),
     set("review", "verifiers", "3", "The most verifier sessions that check each finding of a review: a whole number; 0 turns the check off."),
@@ -113,24 +113,22 @@ pub const SETTINGS: &[Setting] = &[
     set("check", "before_merge", "true", "Whether a session is kept from merging a change request while a check on it, required or not, is unfinished, failed or cancelled, and told once to load `ns-sdlc-ship` first, by a hook `ns init` and `ns repository sync` install: true or false; with false a session can merge what CI has not passed, unless the forge requires the check."),
     set("check", "tools_timeout_seconds", "30", "Seconds `ns doctor` waits for each tool's `--version`: a whole number above 0."),
     set("init", "templates", "true", "Whether `ns init` writes a change request template and issue forms in a repository that has none: true or false; false leaves them out for good."),
-    unset("ui", "paths", "[\"web/**\"]", "no file is UI, and verify takes no screenshots", "Globs of the files of the repository's web UI, whose change verify shows in screenshots: a list of globs."),
-    unset("ui", "start", "\"npm start\"", "the browser tests start the app", "The command that starts the app for verify to look at: a command line, set with `url`."),
+    unset("ui", "paths", "[\"web/**\"]", "no file is UI, and the review takes no screenshots", "Globs of the files of the repository's web UI, whose change the review shows in screenshots: a list of globs."),
+    unset("ui", "start", "\"npm start\"", "the browser tests start the app", "The command that starts the app for the review to look at: a command line, set with `url`."),
     unset("ui", "url", "\"http://localhost:3000\"", "the browser tests reach the app", "The address of the started app: a URL, set with `start`."),
     unset("ui", "setup", "\"npm run seed\"", "nothing is run", "The command that makes the started app ready to look at, such as seeding an account: a command line."),
-    unset("ui", "tests", "\"npx playwright test\"", "verify drives a browser itself", "The command that runs the repository's own browser tests, which take the screenshots: a command line."),
+    unset("ui", "tests", "\"npx playwright test\"", "the review drives a browser itself", "The command that runs the repository's own browser tests, which take the screenshots: a command line."),
     set("grades", "retrospective_share", "25.0", "Share of a week's tokens spent in retrospectives above which `ns grade list` marks the week: a percentage from 0 to 100."),
     unset("model", "default", "\"<model>\"", "the harness's default model", "The model of every session without a key of its own: the harness's model name or alias."),
     unset("model", "triage", "\"<model>\"", "`default`, else the harness's default model", "The model of triage sessions: the harness's model name or alias."),
     unset("model", "troubleshoot", "\"<model>\"", "`default`, else the harness's default model", "The model of troubleshoot sessions: the harness's model name or alias."),
     unset("model", "build", "\"<model>\"", "`default`, else the harness's default model", "The model of build sessions: the harness's model name or alias."),
-    unset("model", "verify", "\"<model>\"", "`default`, else the harness's default model", "The model of verify sessions: the harness's model name or alias."),
     unset("model", "review", "\"<model>\"", "`default`, else the harness's default model", "The model of review sessions: the harness's model name or alias."),
     unset("model", "risk", "\"<model>\"", "`default`, else the harness's default model", "The model of the risk classifier, one short session for each unit that `ns` may merge: the harness's model name or alias; the cheapest one that answers well."),
     unset("effort", "default", "\"<effort>\"", "the harness's default effort", "The effort of every session without a key of its own: a level the harness has, for Claude Code low, medium, high, xhigh or max."),
     unset("effort", "triage", "\"<effort>\"", "`default`, else the harness's default effort", "The effort of triage sessions: a level the harness has, for Claude Code low, medium, high, xhigh or max."),
     unset("effort", "troubleshoot", "\"<effort>\"", "`default`, else the harness's default effort", "The effort of troubleshoot sessions: a level the harness has, for Claude Code low, medium, high, xhigh or max."),
     unset("effort", "build", "\"<effort>\"", "`default`, else the harness's default effort", "The effort of build sessions: a level the harness has, for Claude Code low, medium, high, xhigh or max."),
-    unset("effort", "verify", "\"<effort>\"", "`default`, else the harness's default effort", "The effort of verify sessions: a level the harness has, for Claude Code low, medium, high, xhigh or max."),
     unset("effort", "review", "\"<effort>\"", "`default`, else the harness's default effort", "The effort of review sessions: a level the harness has, for Claude Code low, medium, high, xhigh or max."),
     unset("effort", "risk", "\"<effort>\"", "`default`, else the harness's default effort", "The effort of the risk classifier: a level the harness has, for Claude Code low, medium, high, xhigh or max."),
     unset("retrospective", "model", "\"<model>\"", "the harness's default model", "The model of the retrospective's session: the harness's model name or alias."),
@@ -140,18 +138,14 @@ pub const SETTINGS: &[Setting] = &[
     set("runner", "until", "\"06:00\"", "Time of day `ns runner start` stops starting units: like \"06:00\"."),
 ];
 
-/// A key `ns` read once and reads no more.
-pub struct Retired {
-    pub table: &'static str,
-    pub key: &'static str,
-    /// The comment `ns` wrote above the key, which goes with it.
-    pub comment: &'static str,
-}
-
-/// Every setting `ns` no longer reads, with the comment it was written with. A setting taken out
-/// of `SETTINGS` moves here, so a sync removes its comment with it. One whose value a person must
+/// Every setting `ns` no longer reads. A setting taken out of `SETTINGS` moves here as it was, so a
+/// sync removes the lines `ns` wrote for it. One whose value a person must
 /// move elsewhere is refused instead, as `manifest::human_review_refuse` does.
-pub const RETIRED: &[Retired] = &[];
+#[rustfmt::skip]
+pub const RETIRED: &[Setting] = &[
+    unset("model", "verify", "\"<model>\"", "`default`, else the harness's default model", "The model of verify sessions: the harness's model name or alias."),
+    unset("effort", "verify", "\"<effort>\"", "`default`, else the harness's default effort", "The effort of verify sessions: a level the harness has, for Claude Code low, medium, high, xhigh or max."),
+];
 
 /// The tables the framework reads. Every other one is the factory's.
 const FRAMEWORK_TABLES: [&str; 4] = ["", crate::conventions::TABLE, "check", "init"];
@@ -247,7 +241,7 @@ fn commented(text: &str, table: &str, key: &str) -> bool {
 /// Removes each key of the table `ns` no longer reads. `toml_edit` holds the comment lines above a
 /// key as part of it, so they move to the next key kept, or under the table's header when none
 /// follows, rather than going with the key. The comment `ns` wrote for a retired key goes with it.
-fn stale_remove(name: &str, table: &mut Table, retired: &[Retired], done: &mut Completed) {
+fn stale_remove(name: &str, table: &mut Table, retired: &[Setting], done: &mut Completed) {
     let keys: Vec<String> = table.iter().map(|(key, _)| key.to_string()).collect();
     let mut carried = String::new();
     for key in &keys {
@@ -300,9 +294,24 @@ pub fn complete(document: &mut DocumentMut, layer: Layer) -> Completed {
     complete_retiring(document, layer, RETIRED)
 }
 
+/// Removes the lines [`complete`] writes for a setting that is unset, unless a person changed them.
+fn unset_lines_remove(document: &mut DocumentMut, setting: &Setting) {
+    if let Some(line) = setting.unset_line() {
+        let own = format!("# {}\n{line}\n", setting.comment);
+        *document = document
+            .to_string()
+            .replace(&own, "")
+            .parse()
+            .expect("TOML without two of its comment lines is TOML");
+    }
+}
+
 /// [`complete`], with the settings `ns` no longer reads given.
-fn complete_retiring(document: &mut DocumentMut, layer: Layer, retired: &[Retired]) -> Completed {
+fn complete_retiring(document: &mut DocumentMut, layer: Layer, retired: &[Setting]) -> Completed {
     let mut done = Completed::default();
+    for setting in retired.iter().filter(|r| tables(layer).contains(&r.table)) {
+        unset_lines_remove(document, setting);
+    }
     top_complete(document, &mut done);
     for name in tables(layer).into_iter().filter(|t| !t.is_empty()) {
         if let Some(table) = document.get_mut(name).and_then(Item::as_table_mut) {
@@ -416,10 +425,7 @@ pub fn flag_set(document: &mut DocumentMut, table: &str, key: &str, on: bool) ->
         .iter()
         .find(|s| s.table == table && s.key == key)
         .with_context(|| format!("ns has no setting `{table}.{key}`"))?;
-    if let Some(line) = setting.unset_line() {
-        let own = format!("# {}\n{line}\n", setting.comment);
-        *document = document.to_string().replace(&own, "").parse()?;
-    }
+    unset_lines_remove(document, setting);
     let table = document
         .entry(table)
         .or_insert(Item::Table(Table::new()))
@@ -551,7 +557,7 @@ mod tests {
     fn an_empty_file_gets_every_key_with_its_default_and_comment_grouped_by_table() {
         let text = reference();
         assert!(text.contains(
-            "\n\n[run]\n# Variables each unit's sessions and checks get in its workspace, read from the main checkout: a table of strings that may name {unit}, {workspace} and {env:NAME}, NAME's value in ns's own environment.\n# env = { SCCACHE_BASEDIRS = \"{workspace}\" }  # unset: they get only ns's own environment\n# Free space the filesystem of the workspaces must have before a unit starts: a size such as \"20G\", a whole number and K, M, G or T; a unit below it waits.\n# min_free_disk = \"20G\"  # unset: the disk is not looked at\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 3\n# Units that run at once in the repository, however they are started: a whole number of at least 1. A unit past it waits for one to end.\nmax_running = 1\n# Whether a unit waits to start while another unit that shares one of its `area:` labels has started and not merged: true or false.\none_unit_per_area = true\n# Whether a unit is rebased onto a base branch that moved when it resumes in build, verify or review and before each verify and review: true or false; false leaves the new base to ship.\nrebase_on_resume = true\n# Days a session's transcript is kept: a whole number; 0 keeps them for ever.\ntranscript_days = 7\n\n[review]\n"
+            "\n\n[run]\n# Variables each unit's sessions and checks get in its workspace, read from the main checkout: a table of strings that may name {unit}, {workspace} and {env:NAME}, NAME's value in ns's own environment.\n# env = { SCCACHE_BASEDIRS = \"{workspace}\" }  # unset: they get only ns's own environment\n# Free space the filesystem of the workspaces must have before a unit starts: a size such as \"20G\", a whole number and K, M, G or T; a unit below it waits.\n# min_free_disk = \"20G\"  # unset: the disk is not looked at\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 3\n# Units that run at once in the repository, however they are started: a whole number of at least 1. A unit past it waits for one to end.\nmax_running = 1\n# Whether a unit waits to start while another unit that shares one of its `area:` labels has started and not merged: true or false.\none_unit_per_area = true\n# Whether a unit is rebased onto a base branch that moved when it resumes in build or review and before each review: true or false; false leaves the new base to ship.\nrebase_on_resume = true\n# Days a session's transcript is kept: a whole number; 0 keeps them for ever.\ntranscript_days = 7\n\n[review]\n"
         ), "{text}");
         assert!(
             text.contains("\n[merge]\n# Paths whose changes `ns` merges only once two people have approved them on the forge: a list of patterns as `CODEOWNERS` writes them, read on the base branch.\n# two_approvals = [\"/billing/\"]  # unset: no change needs two people\n# Whether ship serializes merges, one unit at a time under a lock; a conflicting change request is rebased either way: true or false.\nqueue = true\n"),
@@ -638,7 +644,7 @@ mod tests {
             "version = \"1\"\n# mine\n[run]\ntranscript_days = 7 # same as the default, kept\nmax_attempts = 9 # why\n\n[queue]\nx = 1\n",
         );
         assert!(
-            text.starts_with("version = \"1\"\n# The harnesses that run the sessions: a list of harness names; only \"claude\" is supported.\nharness = [\"claude\"]\n# mine\n[run]\n# Variables each unit's sessions and checks get in its workspace, read from the main checkout: a table of strings that may name {unit}, {workspace} and {env:NAME}, NAME's value in ns's own environment.\n# env = { SCCACHE_BASEDIRS = \"{workspace}\" }  # unset: they get only ns's own environment\n# Free space the filesystem of the workspaces must have before a unit starts: a size such as \"20G\", a whole number and K, M, G or T; a unit below it waits.\n# min_free_disk = \"20G\"  # unset: the disk is not looked at\n# Days a session's transcript is kept: a whole number; 0 keeps them for ever.\ntranscript_days = 7 # same as the default, kept\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 9 # why\n# Units that run at once in the repository, however they are started: a whole number of at least 1. A unit past it waits for one to end.\nmax_running = 1\n# Whether a unit waits to start while another unit that shares one of its `area:` labels has started and not merged: true or false.\none_unit_per_area = true\n# Whether a unit is rebased onto a base branch that moved when it resumes in build, verify or review and before each verify and review: true or false; false leaves the new base to ship.\nrebase_on_resume = true\n\n[queue]\nx = 1\n\n[review]\n"),
+            text.starts_with("version = \"1\"\n# The harnesses that run the sessions: a list of harness names; only \"claude\" is supported.\nharness = [\"claude\"]\n# mine\n[run]\n# Variables each unit's sessions and checks get in its workspace, read from the main checkout: a table of strings that may name {unit}, {workspace} and {env:NAME}, NAME's value in ns's own environment.\n# env = { SCCACHE_BASEDIRS = \"{workspace}\" }  # unset: they get only ns's own environment\n# Free space the filesystem of the workspaces must have before a unit starts: a size such as \"20G\", a whole number and K, M, G or T; a unit below it waits.\n# min_free_disk = \"20G\"  # unset: the disk is not looked at\n# Days a session's transcript is kept: a whole number; 0 keeps them for ever.\ntranscript_days = 7 # same as the default, kept\n# Attempts a state may spend before its unit is stuck: a whole number of at least 1. `--max-attempts` wins over it.\nmax_attempts = 9 # why\n# Units that run at once in the repository, however they are started: a whole number of at least 1. A unit past it waits for one to end.\nmax_running = 1\n# Whether a unit waits to start while another unit that shares one of its `area:` labels has started and not merged: true or false.\none_unit_per_area = true\n# Whether a unit is rebased onto a base branch that moved when it resumes in build or review and before each review: true or false; false leaves the new base to ship.\nrebase_on_resume = true\n\n[queue]\nx = 1\n\n[review]\n"),
             "{text}"
         );
         assert!(!done.added.contains(&"run.max_attempts".to_string()));
@@ -696,11 +702,8 @@ mod tests {
 
     #[test]
     fn a_removed_setting_takes_its_own_comment_with_it() {
-        const OLD: &[Retired] = &[Retired {
-            table: "run",
-            key: "old_knob",
-            comment: "What old_knob did: a whole number.",
-        }];
+        const COMMENT: &str = "What old_knob did: a whole number.";
+        const OLD: &[Setting] = &[set("run", "old_knob", "1", COMMENT)];
         let text = reference().replace(
             "max_attempts = 3\n",
             "max_attempts = 3\n# mine\n# What old_knob did: a whole number.\nold_knob = 1\n",
@@ -711,7 +714,7 @@ mod tests {
         assert_eq!(done.removed, ["run.old_knob"]);
         assert!(!text.contains("old_knob"), "{text}");
         assert!(
-            text.contains("max_attempts = 3\n# mine\n# Units that run at once in the repository, however they are started: a whole number of at least 1. A unit past it waits for one to end.\nmax_running = 1\n# Whether a unit waits to start while another unit that shares one of its `area:` labels has started and not merged: true or false.\none_unit_per_area = true\n# Whether a unit is rebased onto a base branch that moved when it resumes in build, verify or review and before each verify and review: true or false; false leaves the new base to ship.\nrebase_on_resume = true\n# Days a session's transcript is kept: a whole number; 0 keeps them for ever.\ntranscript_days = 7\n"),
+            text.contains("max_attempts = 3\n# mine\n# Units that run at once in the repository, however they are started: a whole number of at least 1. A unit past it waits for one to end.\nmax_running = 1\n# Whether a unit waits to start while another unit that shares one of its `area:` labels has started and not merged: true or false.\none_unit_per_area = true\n# Whether a unit is rebased onto a base branch that moved when it resumes in build or review and before each review: true or false; false leaves the new base to ship.\nrebase_on_resume = true\n# Days a session's transcript is kept: a whole number; 0 keeps them for ever.\ntranscript_days = 7\n"),
             "{text}"
         );
         let text = reference().replace(
@@ -723,13 +726,23 @@ mod tests {
         complete_retiring(
             &mut document,
             Layer::Factory,
-            &[Retired {
-                table: "runner",
-                key: "old_knob",
-                comment: "What old_knob did: a whole number.",
-            }],
+            &[set("runner", "old_knob", "1", COMMENT)],
         );
         assert_eq!(document.to_string(), reference());
+    }
+
+    #[test]
+    fn the_lines_ns_wrote_for_an_unset_key_it_no_longer_reads_are_removed() {
+        let mut text = reference();
+        for retired in RETIRED {
+            let header = format!("[{}]\n", retired.table);
+            let line = retired.unset_line().unwrap();
+            let own = format!("{header}# {}\n{line}\n", retired.comment);
+            text = text.replace(&header, &own);
+        }
+        assert!(text.contains("# verify = \"<model>\""), "{text}");
+        assert!(text.contains("# verify = \"<effort>\""), "{text}");
+        assert_eq!(completed(&text), (Completed::default(), reference()));
     }
 
     #[test]
@@ -884,7 +897,6 @@ mod tests {
             Place::Triage,
             Place::Troubleshoot,
             Place::Build,
-            Place::Verify,
             Place::Review,
             Place::Risk,
         ] {

@@ -1684,7 +1684,7 @@ fn a_policy_page_fails_until_it_is_filled_in_and_names_only_stages_that_exist() 
     );
     std::fs::remove_file(&link).unwrap();
 
-    // `verify` and `review` find no page behind a link to the directory.
+    // `review` finds no page behind a link to the directory.
     let policies = page.parent().unwrap();
     let elsewhere = setup.repo.path.join("docs/rules");
     std::fs::rename(policies, &elsewhere).unwrap();
@@ -1692,6 +1692,67 @@ fn a_policy_page_fails_until_it_is_filled_in_and_names_only_stages_that_exist() 
     only_fails(&setup, "policies", "docs/policies is a link or a file");
     std::fs::remove_dir_all(&elsewhere).unwrap();
     only_fails(&setup, "policies", "docs/policies is a link or a file");
+}
+
+#[test]
+fn a_policy_page_that_names_verify_fails_and_is_told_what_to_write_instead() {
+    let setup = Setup::new();
+    let page = setup.repo.path.join("docs/policies/privacy.md");
+    std::fs::create_dir_all(page.parent().unwrap()).unwrap();
+    for (stages, fix) in [
+        (
+            "spec, verify",
+            "`verify` is no stage any more; write `review`, which does its work",
+        ),
+        (
+            "Verify, review",
+            "`verify` is no stage any more; delete it, for `review` does its work",
+        ),
+    ] {
+        let text = format!("# Privacy\n\n**Owner**: me\n\n**Stages**: {stages}\n\n- No names in logs. **Always**: nothing enforces it yet.\n");
+        std::fs::write(&page, text).unwrap();
+        only_fails(&setup, "policies", fix);
+    }
+}
+
+#[test]
+fn a_page_ns_wrote_that_names_a_skill_that_is_gone_fails_with_the_new_name() {
+    let setup = Setup::new();
+    let page = |name: &str| setup.repo.path.join(name);
+    std::fs::create_dir_all(page("docs/agents")).unwrap();
+    let run = "# How to run\n\nRead by `ns-sdlc-verify`.\n";
+    std::fs::write(page("docs/agents/how-to-run.md"), run).unwrap();
+    only_fails(
+        &setup,
+        "skill names",
+        "docs/agents/how-to-run.md names `ns-sdlc-verify`, which is `ns-sdlc-review` now",
+    );
+    std::fs::remove_file(page("docs/agents/how-to-run.md")).unwrap();
+    for stages in [
+        "a change goes from spec to plan, build, verify, review and ship.",
+        "build, verify and ship",
+        "from build to verify to review",
+        "`spec`, `build`, `verify`",
+    ] {
+        std::fs::write(page("AGENTS.md"), format!("- **Stages**: {stages}\n")).unwrap();
+        only_fails(
+            &setup,
+            "skill names",
+            "AGENTS.md names a stage `verify`, which is part of `ns-sdlc-review` now",
+        );
+    }
+    for prose in [
+        "spec, build and ship. Before you merge, verify, by hand, that it starts.",
+        "build and verify the change, then review it.",
+    ] {
+        std::fs::write(page("AGENTS.md"), format!("- **Stages**: {prose}\n")).unwrap();
+        let (_, report) = setup.doctor();
+        let checks = report["checks"].as_array().unwrap();
+        assert!(
+            checks.iter().all(|c| c["name"] != "skill names"),
+            "{report}"
+        );
+    }
 }
 
 #[test]

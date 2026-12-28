@@ -1,6 +1,6 @@
 ---
 name: ns-verify-review
-description: Have the findings of a review checked by new agents that did not raise them, one for each finding, and give each a verdict, confirmed or not confirmed, with its evidence. Use whenever there are findings of a review, pasted, on a change request or your own, before you say which are real, report, post or fix them, also when they are few and look easy to check yourself. Not for finding defects, which `ns-sdlc-review` does, and never on your own in a session `ns` started.
+description: Have the findings of a review checked by new agents that did not raise them, one for each finding, and give each a verdict, confirmed or not confirmed, with its evidence. Use whenever there are findings of a review, pasted, on a change request or your own, when the user asks "are they right?" or which are real, and before you report, post or fix them, also when they are few and look easy to check yourself. Not for finding defects, which `ns-sdlc-review` does, and never on your own in a session `ns` started.
 ---
 
 # Verify a review
@@ -18,7 +18,7 @@ Do this before you try any finding yourself, also when there is only one or it l
 - the finding, and nothing of who raised it, how many did or what you think of it;
 - the whole request, word for word, or the command that prints it: the issue, the spec or what the user said, and with none of these the full text of the commit messages (`git log --format=%B`). A commit's title is not the request: the lines under it say what callers may do and what was left out;
 - the change, as the command that shows it, and where the coding standards are;
-- in these words: "Load the skill `ns-verify-review` and do its step 3 for this finding. Run code only in a temporary copy of the repository. Answer `confirmed`, `not confirmed` or `not settled`, with the evidence."
+- in these words: "Load the skill `ns-verify-review` and do its step 3 for this finding. Run code, its tests too, only in a temporary copy of the repository. Answer `confirmed`, `not confirmed` or `not settled`, with the evidence."
 
 Only when you have no tool that starts an agent, check the findings yourself, and say in your report that you checked your own findings.
 
@@ -32,7 +32,7 @@ Confirm it only when the defect is in the change as the finding says, and it is 
 
 Settle it with evidence when you can:
 
-- **Run it**: do what the finding says goes wrong in a temporary copy of the repository, with the build's output inside the copy, and remove the copy after. A failed try to reproduce it is no evidence against it: name what stops it.
+- **Run it**: do what the finding says goes wrong in a temporary copy of the repository, with the build's output inside the copy, and remove the copy after. A test run in the repository itself leaves files there, such as `__pycache__`. A failed try to reproduce it is no evidence against it: name what stops it.
 - **Trace it**: follow the code, line by line, from what sets the defect off to the harm, or to the line that stops it.
 
 Answer with the verdict and the evidence: the command and its output, or the lines. When neither way settles it, say so, with what is missing.

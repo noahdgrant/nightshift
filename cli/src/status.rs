@@ -18,7 +18,7 @@ pub const NEEDS_INFO: &str = "status:needs-info";
 pub const WONTFIX: &str = "status:wontfix";
 /// `ns unit run` has the unit.
 pub const IN_PROGRESS: &str = "status:in-progress";
-/// The unit ended `stuck`: a state failed every attempt, or verification could not prove it twice.
+/// The unit ended `stuck`: a state failed every attempt, or its review could not prove it twice.
 pub const STUCK: &str = "status:stuck";
 /// A person holds the unit back though it is ready: `ns runner start` leaves it alone until they
 /// label it `status:ready-for-agent` again. A person sets it, never `ns`.

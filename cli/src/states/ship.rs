@@ -69,9 +69,9 @@ pub struct Options {
 /// a change request that conflicts. The address of the change request is kept as `ship.md`. The
 /// work is already committed: `build` is the only state that commits.
 ///
-/// Only the commit the last verification and review passed is published and merged, by its id, or
+/// Only the commit the last proof and review passed is published and merged, by its id, or
 /// one `ns` made of it by a rebase that left the same change and message. A branch at any other
-/// commit goes back to `verify`. One that moves while `ship` waits changes nothing of what is
+/// commit goes back to `review`. One that moves while `ship` waits changes nothing of what is
 /// merged.
 ///
 /// Failed checks run again once before `ship` decides. Checks that fail again find the build
@@ -600,11 +600,11 @@ pub enum Refresh {
     /// build always leaves the branch on the base it was given, so a conflict is always with a
     /// commit merged since.
     Conflicted(Vec<Conflict>),
-    /// The branch is not at the commit the last verification and review passed, or the rebase left
+    /// The branch is not at the commit the last proof and review passed, or the rebase left
     /// another change or message than that commit's, and nothing was pushed: the unit must go back
-    /// to `verify`.
+    /// to `review`.
     Unreviewed,
-    /// As `Unreviewed`, for a unit with no build summary, which `verify` and `review` cannot judge: a
+    /// As `Unreviewed`, for a unit with no build summary, which `review` cannot judge: a
     /// person must look at it.
     Unjudgeable,
 }
@@ -624,8 +624,8 @@ fn conflicts_named(conflicts: &[Conflict]) -> String {
 
 /// Brings the branch up to date with the base branch, whose newest commit is `tip`, when `commit`,
 /// the one that passed, lacks it, and runs the repository's checks on the result unless
-/// `recheck_locally` is off: then the change request's checks are left to judge it. Neither
-/// `verify` nor `review` runs again after a clean rebase, for the unit's own change is as it was,
+/// `recheck_locally` is off: then the change request's checks are left to judge it. `review`
+/// does not run again after a clean rebase, for the unit's own change is as it was,
 /// and the commit the last review saw moves to the rebased head. `commit` is then that head, which
 /// holds the same change: the branch is read once before the rebase and once after it, for
 /// something else may move it.
@@ -772,7 +772,7 @@ pub fn base_behind(
 
 /// Brings the change request of a unit that is done, and still open, up to date with the base
 /// branch, whose newest commit is `tip`: the refresh `run` makes, then the push and the wait for
-/// the change request's checks. `verify` and `review` do not run again.
+/// the change request's checks. `review` does not run again.
 pub fn open_refresh(ctx: &Context, tip: &str) -> Result<Refresh> {
     let workspace = ctx
         .workspace
@@ -878,7 +878,7 @@ fn summary_find(ctx: &Context, dir: &Path, id: &str) -> Result<Option<String>> {
     Ok(artifact::read(dir, id, "build.md").ok())
 }
 
-/// Publishes the screenshots the last verification took, and returns the section of the change
+/// Publishes the screenshots the last review took, and returns the section of the change
 /// request's description that shows them. `None` when it took none, as for a change that touches
 /// no UI.
 ///
@@ -916,7 +916,7 @@ fn screenshots_publish(ctx: &Context, dir: &Path, id: &str) -> Result<Option<Str
 /// The section of the description that shows the screenshots, each `### <name>` with its image.
 fn screenshots_section(branch: &str, shown: &[String]) -> String {
     format!(
-        "{SCREENSHOTS_START}\n## Screenshots\n\nThe verification took these of the pages this change touches. They \
+        "{SCREENSHOTS_START}\n## Screenshots\n\nThe review took these of the pages this change touches. They \
          are kept on the branch `{branch}`, because the forge takes no image uploaded with a \
          description.\n\n{}\n{SCREENSHOTS_END}",
         shown.join("\n\n")
@@ -976,7 +976,7 @@ pub fn remote_start_check(
         State::Setup => (Checkout::Main, head.clone()),
         // A build squashes the branch, so what it comes from now is not in what `ship` pushes.
         State::Build => (Checkout::Workspace, vcs.workspace_base_find(branch.dir)?),
-        State::Verify | State::Review => (Checkout::Workspace, head.clone()),
+        State::Review => (Checkout::Workspace, head.clone()),
         State::Ship | State::Retrospective | State::CleanUp | State::Done | State::Stuck => {
             return Ok(())
         }
@@ -1172,7 +1172,7 @@ fn publish(
                 ctx.forge
                     .change_request_title_set(dir, existing.number, &subject)?;
             }
-            // The verification since the change request opened took its own screenshots, and any
+            // The review since the change request opened took its own screenshots, and any
             // the description shows are of pages as an earlier build left them. A merged one's
             // are not published again: that would drop the commit its description shows.
             if open {
@@ -1262,14 +1262,14 @@ fn evidence_fail_write(dir: &Path, id: &str, evidence: &str) -> Result<()> {
 }
 
 /// Waits for the checks on change request `number`, running the failed ones again once, and for
-/// every check the last verification left a requirement to to have passed. One that has not passed
+/// every check the last proof left a requirement to to have passed. One that has not passed
 /// once the others have finished (or none is reported) after the first check had time to start did
 /// not run. Each rerun and how it ended is kept in the run log. Without
 /// `recheck_locally` these are the only checks a rebased branch gets, so the evidence of a failure
 /// holds their output, as a failing local check's would. That goes by the setting and not by
 /// whether this call rebased: an earlier `ship` may have, before CI itself failed.
 fn checks_wait(ctx: &Context, dir: &Path, number: u64, id: &str) -> Result<Waited> {
-    let deferred = super::verify::deferred_list(dir, id)?;
+    let deferred = super::proof::deferred_list(dir, id)?;
     let required: Vec<String> = deferred.iter().map(|d| d.check.clone()).collect();
     let log = RunLog::open(ctx.vcs.as_ref(), &ctx.vcs.root_find(&ctx.from)?)?;
     let ended = checks_settle(
@@ -1287,7 +1287,7 @@ fn checks_wait(ctx: &Context, dir: &Path, number: u64, id: &str) -> Result<Waite
     )?;
     match ended {
         Ended::Passed(passed) => {
-            let missing: Vec<&super::verify::Deferred> = deferred
+            let missing: Vec<&super::proof::Deferred> = deferred
                 .iter()
                 .filter(|d| !passed.contains(&d.check))
                 .collect();
@@ -1298,7 +1298,7 @@ fn checks_wait(ctx: &Context, dir: &Path, number: u64, id: &str) -> Result<Waite
             names.dedup();
             let sections: Vec<&str> = missing.iter().map(|d| d.section.as_str()).collect();
             Ok(Waited::NotRun(format!(
-                "The check {} that verify left requirements to did not run on the change \
+                "The check {} that the review left requirements to did not run on the change \
                  request, or was skipped. Make it run, or prove the requirements another way.\n{}\n",
                 names.join(", "),
                 sections.join("\n\n")
@@ -1324,7 +1324,7 @@ fn checks_wait(ctx: &Context, dir: &Path, number: u64, id: &str) -> Result<Waite
                 .collect();
             if !left.is_empty() {
                 evidence.push_str(&format!(
-                    "Verify left these requirements to them:\n{}\n",
+                    "The review left these requirements to them:\n{}\n",
                     left.join("\n\n")
                 ));
             }

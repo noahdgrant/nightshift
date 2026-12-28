@@ -346,7 +346,6 @@ fn one_background_wait_after_another_reports_every_offer_and_then_the_night_endi
         reported,
         [
             "5-build-1",
-            "5-verify-1",
             "5-review-1",
             "5-review-2",
             "5-review-3",

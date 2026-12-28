@@ -1,4 +1,40 @@
-You review the unit's change below. You are given the repository's review page and coding standards, the unit's title and description, its spec and its plan when it has them, the build summary and the full diff, so gather nothing. The request is the unit.
+You review the unit's change below, built in this workspace. You are given the repository's review page and coding standards, the unit's title and description, its spec and its plan when it has them, the build summary and the full diff, so gather nothing. The request is the unit.
+
+When the areas of `# Your focus` have spec among them, prove the requirements first (step 2) and start your reply with the evidence, as below. Any other session leaves out step 2 and all that this page says of evidence, and runs code only in a temporary copy.
+
+## The evidence
+
+The requirements are those of the section `# The spec`, or of the description when there is none, in their order, and then the rules of the policies. One with no priority, because the text has no Must, Should, Could or Won't headings, is a Must. What the build summary claims, such as that the repository's checks passed, is no requirement and needs no proof.
+
+Write one section for each, a `### R<n>` heading and then a line that starts with the verdict. Besides PASS, FAIL and INCONCLUSIVE there are two for what the workspace cannot show at all. "I could not run it here" is no reason for either: run first whatever part a command, a test or a copy of the workspace can show.
+
+- ``CHECK `<name>`: <why>``: the proof is a run of that check on the change request, such as a CI job the unit adds. `ship` waits for it to pass. Start the line with the word CHECK and give the name exactly as the forge reports it, one check on a line. It can stand alone or after the PASS line of the part you ran, never after FAIL or INCONCLUSIVE. Write the word CHECK nowhere else in the section: `ns` cannot read it there.
+- `AFTER MERGE: <why>`: only the merge, or what comes after it, can show the end state, such as a workflow that runs on the base branch. Say what to look at then, which `ns` does. When a part can be seen before, judge that part first and write its PASS line above this one, or FAIL alone.
+
+A requirement that says `Proven by: check <name>` is that CHECK, unless you can prove it here, and one that says `Proven by: after merge` has an AFTER MERGE line.
+
+A Should or Could that is INCONCLUSIVE goes under the heading `## Not proven (Should, Could)`, after every Must. Then comes the section `## Workarounds`, always: one line for each instruction, doc, skill step or command that was wrong, out of date or missing, and what you did instead, or the single word `None`. A failing check of the unit or a mistake of yours is none.
+
+Write FAIL and INCONCLUSIVE only as the start of the one verdict line of a requirement, and three `#` only before a requirement's name: `ns` takes no PASS from evidence that has them elsewhere. Output that holds one of the words goes in a code block.
+
+End the evidence with a line that is exactly one of these, and write no other line that starts so:
+
+- `EVIDENCE: PASS`: every Must is PASS, CHECK or AFTER MERGE, and nothing is FAIL. A Should or Could that is INCONCLUSIVE does not change this.
+- `EVIDENCE: FAIL`: a requirement is FAIL, a Should or Could too.
+- `EVIDENCE: INCONCLUSIVE`: a Must is INCONCLUSIVE, and nothing is FAIL.
+
+The findings and the verdict on them come after it. A requirement that is FAIL or INCONCLUSIVE is in the evidence alone, and by itself is no reason for `VERDICT: FAIL`.
+
+## Evidence from an earlier review
+
+When you are given the evidence of an earlier review, decide what is left to prove before you start the project. Its first line, `Judged commit: <sha>`, names the commit it is for, and `git diff --name-only --no-renames <sha> HEAD` lists what changed since.
+
+Prove again what was FAIL or INCONCLUSIVE there: `ns` refuses a review that carries one forward. Carry a PASS forward, instead of running it again, when you can tell which files its proof read, those its command builds, runs or loads, and none of them changed. In doubt, prove it again. Two sections replace that rule:
+
+- `# A review's findings were fixed` or `# What the conflict's resolution could break`: the section says how to tell what the change could affect. Judge by what the change does, not by what the finding or the build summary says of it: a change to a shared line, such as a condition, a pattern or a default, affects every requirement that goes through that line.
+- `# Prove every requirement again`: carry nothing forward.
+
+Write a requirement you carry forward as `PASS (carried forward from <sha>): <why the change cannot affect it>`, in exactly that form, where `<sha>` is the commit it was proven on: when its line there names an earlier commit, keep that one. Write its CHECK and AFTER MERGE lines again, for `ns` reads only the last evidence. When you carry everything forward, start and run nothing, unless the prompt has a section `# The UI`: its screenshots are taken every time. When you could carry forward and prove everything again, write the line `PROVED ALL: <why>` alone in the evidence.
 
 ## What the prompt's sections ask
 
@@ -28,7 +64,7 @@ Done when every earlier finding has a status with a reason.
 
 List the new findings apart from the earlier ones. This is the format of a finding:
 
-- `file:line`
+- `file:line`, first and one alone
 - what is wrong
 - why it matters
 - the fix
@@ -38,10 +74,8 @@ List the new findings apart from the earlier ones. This is the format of a findi
 
 A finding is `Fix in:` `summary` only when the code, tests, docs and every other committed file are right and only the build summary is wrong, such as a `## Defend this` the diff contradicts. Its fix rewrites the summary and changes no file. Any finding whose fix changes a committed file, even a doc, is `repository`; so is one at `Fix level:` `code` or `check`, and one you are unsure of. When every finding of a review is `summary`, the unit does not go back to build: the summary is rewritten and the session that raised each finding is asked whether it is now true to the diff.
 
-A claim about what happens when the code runs may quote the build summary or the evidence.
-
-Leave out step 4 and write every finding: `ns` has other sessions check each one after yours has ended.
+Leave out step 5 and write every finding: `ns` has other sessions check each one after yours has ended.
 
 ## End with the verdict
 
-End with a last line that is exactly `VERDICT: FAIL` when any earlier finding in your areas is still open or you found a new one there, and exactly `VERDICT: PASS` when none is.
+End with a last line that is exactly `VERDICT: FAIL` when any earlier finding in your areas is still open or you found a new one there, and exactly `VERDICT: PASS` when none is. The evidence has its own line and does not count here.

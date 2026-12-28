@@ -18,7 +18,7 @@ use crate::offers::Offers;
 use crate::places::{self, Places};
 use crate::record_approval::{self, waits_of, Begun, Waits};
 use crate::runlog::{self, Decision, Move, Reason, Resume, RunLog};
-use crate::state::{Outcome, State};
+use crate::state::{Outcome, State, RETIRED};
 use crate::states::clean_up::{self, CleanUp};
 use crate::states::merge_queue::Reservations;
 use crate::states::ship::Refresh;
@@ -52,7 +52,7 @@ pub struct Args {
     /// What to do with a unit whose review still found the work wanting after `[review]
     /// max_rounds` rounds. Without it such a unit does not run, unless a person merged its change
     /// request: then it is taken over to `retrospective`. `build` also works on any other unit that
-    /// is in or stuck in `build`, `verify`, `review` or `ship`, waits for a merge, or is `done`
+    /// is in or stuck in `build`, `review` or `ship`, waits for a merge, or is `done`
     /// with its change request still open.
     #[arg(long, value_enum, conflicts_with = "fresh")]
     decide: Option<Decision>,
@@ -196,7 +196,7 @@ pub fn run(mut args: Args) -> Result<()> {
     manifest::model_read(&root, Place::Build, None)?;
     manifest::efforts_check(
         &root,
-        &[Place::Build, Place::Verify, Place::Review, Place::Risk],
+        &[Place::Build, Place::Review, Place::Risk],
         &*harness::get(),
         args.options.model.as_deref(),
     )?;
@@ -266,6 +266,12 @@ pub fn run(mut args: Args) -> Result<()> {
         workspace::discard(vcs.as_ref(), &from, &unit)?;
         Resume::Fresh
     } else {
+        if log.starts_over(&unit)? {
+            eprintln!(
+                "ns: unit {unit} was in `{RETIRED}`, a state ns no longer has: it starts over from \
+                 `build`"
+            );
+        }
         log.resume(&unit)?
     };
     // What a run that crashed or stopped at a gate left reserved is the unit's only while this run
@@ -297,15 +303,15 @@ pub fn run(mut args: Args) -> Result<()> {
     let builds_again = args.decide == Some(Decision::Build)
         && (matches!(
             resume,
-            Resume::Stuck(State::Build | State::Verify | State::Review | State::Ship)
-                | Resume::At(State::Build | State::Verify | State::Review | State::Ship)
+            Resume::Stuck(State::Build | State::Review | State::Ship)
+                | Resume::At(State::Build | State::Review | State::Ship)
                 | Resume::WaitingForMerge
         ) || (resume == Resume::Finished && left_open()?));
     if args.decide.is_some() && !out_of_rounds && !builds_again {
         bail!(
             "unit {unit} is not waiting for a decision: `--decide accept` and `--decide close` are \
              for a review that ran out of rounds, and `--decide build` for a unit in `build`, \
-             `verify`, `review` or `ship`, that waits for a merge, or that is `done` with its \
+             `review` or `ship`, that waits for a merge, or that is `done` with its \
              change request still open; run it without --decide"
         );
     }
@@ -440,7 +446,7 @@ pub fn run(mut args: Args) -> Result<()> {
         // `setup` has no workspace, and one stuck in `clean_up` is past the change request. In
         // `ship` the change request is `ns`'s own while it is open, so only a merge or a close by a
         // person moves the unit.
-        Resume::Stuck(stuck_in @ (State::Build | State::Verify | State::Review | State::Ship))
+        Resume::Stuck(stuck_in @ (State::Build | State::Review | State::Ship))
             if !args.from_auto =>
         {
             let found = match change_request_find(&ctx, &root)? {
@@ -452,13 +458,11 @@ pub fn run(mut args: Args) -> Result<()> {
             }
             match (found, stuck_in) {
                 (Some(state), _) => state,
-                (None, State::Verify | State::Review) => {
-                    stuck_check_resume(&ctx, &log, &unit, stuck_in)?
-                }
+                (None, State::Review) => stuck_check_resume(&ctx, &log, &unit, stuck_in)?,
                 (None, _) => planned,
             }
         }
-        Resume::Stuck(stuck_in @ (State::Verify | State::Review)) => {
+        Resume::Stuck(stuck_in @ State::Review) => {
             remote_check(ctx.vcs.as_ref(), stuck_in)?;
             stuck_check_resume(&ctx, &log, &unit, stuck_in)?
         }
@@ -743,7 +747,6 @@ fn place_wait(places: &Places, log: &RunLog, unit: u64) -> Result<UnitLock> {
 fn session_place(state: State) -> Option<Place> {
     match state {
         State::Build => Some(Place::Build),
-        State::Verify => Some(Place::Verify),
         State::Review => Some(Place::Review),
         _ => None,
     }
@@ -830,7 +833,7 @@ fn areas_take(
     )
 }
 
-/// Tells the forge what a person needs to go on with a stuck unit: what verification could not
+/// Tells the forge what a person needs to go on with a stuck unit: what its review could not
 /// prove, or the findings its review left open after its last round. Nothing for any other reason.
 fn stuck_comment_add(ctx: &Context, log: &RunLog, root: &Path, unit: &str) -> Result<()> {
     let reason = match log.last_move(unit)? {
@@ -844,7 +847,7 @@ fn stuck_comment_add(ctx: &Context, log: &RunLog, root: &Path, unit: &str) -> Re
     let (note, what): (fn(&Path, &str) -> Result<String>, _) = match reason {
         Reason::Inconclusive => (
             states::unproven_note,
-            "cannot say what verification left unproven",
+            "cannot say what review left unproven",
         ),
         Reason::MaxRounds => (
             review::open_findings_note,
@@ -900,7 +903,16 @@ fn decided(
              `--decide close`"
         ),
         Some(Decision::Close) => return Ok(Next::Close),
-        Some(Decision::Accept) => (State::Ship, Decision::Accept),
+        Some(Decision::Accept) => {
+            if log.judged(unit)?.proven.is_none() {
+                bail!(
+                    "unit {unit} cannot be accepted: its last review did not prove every \
+                     requirement. Decide with `ns unit run {unit} --decide build --note \"<what to \
+                     do>\"` or `--decide close`, or merge the change yourself"
+                );
+            }
+            (State::Ship, Decision::Accept)
+        }
         Some(Decision::Build) => {
             let note = note.context("--decide build needs --note")?;
             // A unit stuck before any check has no evidence, and the note is all build is told.
@@ -1020,7 +1032,7 @@ fn takeover(
             if cr.state == ChangeState::Open && !shipped_by_ns(ctx, unit, &cr)? {
                 eprintln!(
                     "ns: the change request {} is not taken over, for ns said to put its branch back at \
-                     {}: the unit goes on where it stopped. To skip `verify` and `review`, merge it \
+                     {}: the unit goes on where it stopped. To skip `review`, merge it \
                      yourself",
                     cr.url, cr.head
                 );
@@ -1047,7 +1059,7 @@ fn takeover(
                 ChangeState::Open => {
                     "Put both at the commit you want, by a push to the change request or by moving \
                      the workspace's branch, and run the unit again. ns then takes the change \
-                     request over and ships that commit without `verify` or `review`"
+                     request over and ships that commit without `review`"
                 }
                 ChangeState::Merged | ChangeState::Closed => {
                     "Keep what the workspace holds and the merge does not on another branch, move \
@@ -1118,7 +1130,7 @@ fn stuck_check_resume(ctx: &Context, log: &RunLog, unit: &str, stuck_in: State) 
 }
 
 /// Notes, printed and in the run log, how many comments from the team, not posted by `ns`, a unit
-/// stuck unproven got, or had edited, after `stuck_at`, so a person can tell verification is shown their answer.
+/// stuck unproven got, or had edited, after `stuck_at`, so a person can tell the review is shown their answer.
 /// Nothing is noted when there are none, or when the time it got stuck is not known. A forge that
 /// cannot give the comments is noted on stderr, and the unit goes on.
 fn comments_since_note(
@@ -1207,7 +1219,7 @@ fn finished(mut ctx: Context, log: &RunLog, as_it_is: bool, finish: Finish) -> R
                     let to = if refresh == Refresh::Unjudgeable {
                         State::Ship
                     } else {
-                        State::Verify
+                        State::Review
                     };
                     let event = json!({
                         "unit": unit,
@@ -1390,10 +1402,10 @@ const WAITING_MERGE: &str = "merge";
 
 /// Moves the unit from `start` to `done`, or to `stuck` when a state would spend more than
 /// `max_attempts` attempts in all. A rebase conflict gives back the attempts of `build`,
-/// `verify`, `review` and `ship`, so it spends none. A failed review is not counted either: it
-/// sends the unit to `build` with the count of `build`, `verify` and `review` started again, for
-/// `[review] max_rounds` limits it. A branch `ship` finds at a commit that has not passed goes back
-/// to `verify` up to `max_attempts` times. With `Gates::Stop` it also stops, ready to go on, before
+/// `review` and `ship`, so it spends none. A review that failed on its findings is not counted either:
+/// it sends the unit to `build` with the count of `build` and `review` started again, for
+/// `[review] max_rounds` limits it. One in which a requirement failed is. A branch `ship` finds at a
+/// commit that has not passed goes back to `review` up to `max_attempts` times. With `Gates::Stop` it also stops, ready to go on, before
 /// every state after the first. A change request `ship` leaves for a person to merge ends the walk
 /// at `clean_up`, waiting for the merge. `phase` runs a state given its attempt number (from 1).
 /// Every move is passed to `sink` as one JSON event.
@@ -1422,11 +1434,6 @@ fn walk<D: Into<Done>>(
             Outcome::Pass => next,
             Outcome::Unmerged => State::CleanUp,
             Outcome::Unchanged => State::Ship,
-            Outcome::VerifyFull => {
-                // Nothing failed, so the full verification has all its attempts.
-                runs.remove(&State::Verify);
-                State::Verify
-            }
             Outcome::Halt | Outcome::Stop => {
                 unreachable!("a halted or stopped run returns before it moves")
             }
@@ -1438,20 +1445,20 @@ fn walk<D: Into<Done>>(
             Outcome::Unreviewed => {
                 // Nothing the unit ran was found wrong, so each state has all its attempts. The
                 // times it goes round are counted on their own.
-                for again in [State::Verify, State::Review, State::Ship] {
+                for again in [State::Review, State::Ship] {
                     runs.remove(&again);
                 }
                 unreviewed += 1;
                 if unreviewed <= max_attempts {
-                    State::Verify
+                    State::Review
                 } else {
                     State::Stuck
                 }
             }
-            // A failed review spends no attempt: `[review] max_rounds` is its only limit. The
-            // build and verify it sends the unit back to start their count again.
+            // A review that failed on its findings spends no attempt: `[review] max_rounds` is its only
+            // limit. The build and review it sends the unit back to start their count again.
             Outcome::Fail if state == State::Review => {
-                for again in [State::Build, State::Verify, State::Review] {
+                for again in [State::Build, State::Review] {
                     runs.remove(&again);
                 }
                 state.on_fail()
@@ -1459,16 +1466,20 @@ fn walk<D: Into<Done>>(
             Outcome::Conflict => {
                 // Another merge caused the conflict, so the run of the state that met it and the
                 // runs it causes of the states before it are given back.
-                for s in [State::Build, State::Verify, State::Review, State::Ship] {
+                for s in [State::Build, State::Review, State::Ship] {
                     if let Some(n) = runs.get_mut(&s) {
                         *n = n.saturating_sub(1);
                     }
                 }
                 State::Build
             }
-            Outcome::Fail | Outcome::Redo | Outcome::Inconclusive | Outcome::ChecksInfra => {
+            Outcome::Fail
+            | Outcome::Unmet
+            | Outcome::Redo
+            | Outcome::Inconclusive
+            | Outcome::ChecksInfra => {
                 let back = match outcome {
-                    Outcome::Fail => state.on_fail(),
+                    Outcome::Fail | Outcome::Unmet => state.on_fail(),
                     _ => state,
                 };
                 if runs.get(&back).copied().unwrap_or(0) < max_attempts {
@@ -1496,8 +1507,7 @@ fn walk<D: Into<Done>>(
                 }
                 Outcome::Unmerged => "waiting_for_human",
                 Outcome::Unchanged => "unchanged",
-                Outcome::VerifyFull => runlog::VERIFY_FULL,
-                Outcome::Pass | Outcome::Fail => "failed",
+                Outcome::Pass | Outcome::Fail | Outcome::Unmet => "failed",
                 Outcome::Inconclusive | Outcome::Unprovable => "inconclusive",
                 Outcome::MaxRounds => "max_rounds",
                 Outcome::BaseMoved => "base_moved",
@@ -1523,10 +1533,7 @@ fn walk<D: Into<Done>>(
             return Ok(state);
         }
         if gates == Gates::Stop
-            && matches!(
-                outcome,
-                Outcome::Pass | Outcome::Unchanged | Outcome::VerifyFull
-            )
+            && matches!(outcome, Outcome::Pass | Outcome::Unchanged)
             && state.next().is_some()
         {
             let mut waiting = json!({ "unit": unit, "waiting": state.to_string() });
@@ -1620,21 +1627,21 @@ mod tests {
         events
     }
 
-    fn verify_facts(s: State) -> Done {
+    fn review_facts(s: State) -> Done {
         match s {
-            State::Verify => facts_of(check_of(Verdict::Pass, 2, "/w/.ns/1/verify-1.md")),
+            State::Review => facts_of(check_of(Verdict::Pass, 2, "/w/.ns/1/review-1.md")),
             _ => Outcome::Pass.into(),
         }
     }
 
     #[test]
     fn a_move_carries_the_facts_its_state_set_and_a_move_with_none_is_unchanged() {
-        let events = events_with(Gates::Auto, verify_facts);
+        let events = events_with(Gates::Auto, review_facts);
         assert_eq!(
             events[3],
             json!({
-                "unit": "u1", "from": "verify", "to": "review", "to_attempt": 1,
-                "verdict": "PASS", "findings": 2, "artifact": "/w/.ns/1/verify-1.md",
+                "unit": "u1", "from": "review", "to": "ship", "to_attempt": 1,
+                "verdict": "PASS", "findings": 2, "artifact": "/w/.ns/1/review-1.md",
             })
         );
         assert_eq!(
@@ -1648,10 +1655,10 @@ mod tests {
         let mut events = Vec::new();
         let _ = walk(
             "u1",
-            State::Verify,
+            State::Review,
             Gates::Stop,
             2,
-            |s, _| verify_facts(s),
+            |s, _| review_facts(s),
             &mut |e| {
                 events.push(e);
                 Ok(())
@@ -1660,8 +1667,8 @@ mod tests {
         assert_eq!(
             events[2],
             json!({
-                "unit": "u1", "waiting": "review",
-                "verdict": "PASS", "findings": 2, "artifact": "/w/.ns/1/verify-1.md",
+                "unit": "u1", "waiting": "ship",
+                "verdict": "PASS", "findings": 2, "artifact": "/w/.ns/1/review-1.md",
             })
         );
     }
@@ -1748,7 +1755,7 @@ mod tests {
                 .collect()
         };
         let plain = events_with(Gates::Stop, |_| Outcome::Pass.into());
-        let rich = events_with(Gates::Stop, verify_facts);
+        let rich = events_with(Gates::Stop, review_facts);
         assert_eq!(keep(plain), keep(rich));
     }
 
@@ -1781,7 +1788,7 @@ mod tests {
         let mut calls = 0;
         let result = walk(
             "u1",
-            State::Verify,
+            State::Review,
             Gates::Auto,
             1,
             |_, _| {
@@ -1795,10 +1802,10 @@ mod tests {
         );
         assert_eq!(
             result.unwrap_err().to_string(),
-            "unit u1 was stopped in verify"
+            "unit u1 was stopped in review"
         );
         assert_eq!(calls, 1);
-        assert_eq!(events, vec![json!({"unit": "u1", "state": "verify"})]);
+        assert_eq!(events, vec![json!({"unit": "u1", "state": "review"})]);
     }
 
     #[test]
@@ -1815,8 +1822,7 @@ mod tests {
             moves,
             [
                 "setup>build",
-                "build>verify",
-                "verify>review",
+                "build>review",
                 "review>ship",
                 "ship>retrospective",
                 "retrospective>clean_up",
@@ -1840,8 +1846,7 @@ mod tests {
             moves,
             [
                 "setup>build",
-                "build>verify",
-                "verify>review",
+                "build>review",
                 "review>ship",
                 "ship>retrospective",
                 "retrospective>clean_up",
@@ -1947,73 +1952,11 @@ mod tests {
         );
     }
 
-    /// The events of a walk from `review` that asks for a full verification, which then ends in
-    /// `verified`.
-    fn verified_before_ship(gates: Gates, verified: fn(u32) -> Outcome) -> Vec<Value> {
-        let mut events = Vec::new();
-        let mut reviews = 0;
-        let _ = walk(
-            "u1",
-            State::Review,
-            gates,
-            2,
-            |s, attempt| match s {
-                State::Review => {
-                    reviews += 1;
-                    if reviews == 1 {
-                        Outcome::VerifyFull
-                    } else {
-                        Outcome::Pass
-                    }
-                }
-                State::Verify if reviews == 1 => verified(attempt),
-                _ => Outcome::Pass,
-            },
-            &mut |e| {
-                events.push(e);
-                Ok(())
-            },
-        );
-        events
-    }
-
     #[test]
-    fn a_full_verification_after_the_review_goes_on_to_ship_and_not_to_review_again() {
-        let events = verified_before_ship(Gates::Auto, |_| Outcome::Unchanged);
-        assert_eq!(
-            events[1..3],
-            [
-                json!({
-                    "unit": "u1", "from": "review", "to": "verify", "to_attempt": 1,
-                    "attempt": 1, "reason": "verify_full",
-                }),
-                json!({
-                    "unit": "u1", "from": "verify", "to": "ship", "to_attempt": 1,
-                    "attempt": 1, "reason": "unchanged",
-                }),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_full_verification_that_fails_after_the_review_goes_back_to_build() {
-        let events = verified_before_ship(Gates::Auto, |_| Outcome::Fail);
-        assert_eq!(events[2]["to"], "build");
-        assert_eq!(events[2]["reason"], "failed");
-    }
-
-    #[test]
-    fn a_gate_stops_before_the_full_verification_the_review_asked_for() {
-        let events = verified_before_ship(Gates::Stop, |_| Outcome::Unchanged);
-        assert_eq!(events[2], json!({ "unit": "u1", "waiting": "verify" }));
-        assert_eq!(events.len(), 3);
-    }
-
-    #[test]
-    fn a_failed_verify_goes_back_to_build() {
+    fn a_review_with_an_unmet_requirement_goes_back_to_build() {
         let (moves, ok) = moves(|s, attempt| {
-            if s == State::Verify && attempt == 1 {
-                Outcome::Fail
+            if s == State::Review && attempt == 1 {
+                Outcome::Unmet
             } else {
                 Outcome::Pass
             }
@@ -2023,10 +1966,9 @@ mod tests {
             moves,
             [
                 "setup>build",
-                "build>verify",
-                "verify>build",
-                "build>verify",
-                "verify>review",
+                "build>review",
+                "review>build",
+                "build>review",
                 "review>ship",
                 "ship>retrospective",
                 "retrospective>clean_up",
@@ -2036,10 +1978,10 @@ mod tests {
     }
 
     #[test]
-    fn going_back_to_build_is_limited_by_its_attempts() {
+    fn going_back_to_build_for_an_unmet_requirement_is_limited_by_its_attempts() {
         let (moves, ok) = moves(|s, _| {
-            if s == State::Verify {
-                Outcome::Fail
+            if s == State::Review {
+                Outcome::Unmet
             } else {
                 Outcome::Pass
             }
@@ -2049,10 +1991,10 @@ mod tests {
             moves,
             [
                 "setup>build",
-                "build>verify",
-                "verify>build",
-                "build>verify",
-                "verify>stuck",
+                "build>review",
+                "review>build",
+                "build>review",
+                "review>stuck",
             ]
         );
     }
@@ -2066,8 +2008,8 @@ mod tests {
             Gates::Auto,
             2,
             |s, _| {
-                if s == State::Verify {
-                    Outcome::Fail
+                if s == State::Review {
+                    Outcome::Unmet
                 } else {
                     Outcome::Pass
                 }
@@ -2093,10 +2035,10 @@ mod tests {
             .collect();
         let expected: Vec<(String, u64)> = [
             ("setup>build", 1),
-            ("build>verify", 1),
-            ("verify>build", 2),
-            ("build>verify", 2),
-            ("verify>stuck", 1),
+            ("build>review", 1),
+            ("review>build", 2),
+            ("build>review", 2),
+            ("review>stuck", 1),
         ]
         .iter()
         .map(|(m, n)| (m.to_string(), *n))
@@ -2107,7 +2049,7 @@ mod tests {
     #[test]
     fn a_state_that_goes_wrong_is_run_again_even_when_its_failure_goes_back() {
         let (moves, ok) = moves(|s, attempt| match (s, attempt) {
-            (State::Verify, 1) => Outcome::Redo,
+            (State::Review, 1) => Outcome::Redo,
             _ => Outcome::Pass,
         });
         assert!(ok);
@@ -2115,9 +2057,8 @@ mod tests {
             moves,
             [
                 "setup>build",
-                "build>verify",
-                "verify>verify",
-                "verify>review",
+                "build>review",
+                "review>review",
                 "review>ship",
                 "ship>retrospective",
                 "retrospective>clean_up",
@@ -2129,25 +2070,25 @@ mod tests {
     #[test]
     fn an_inconclusive_state_runs_again_and_one_that_is_unprovable_sticks() {
         let (moves, ok) = moves(|s, attempt| match (s, attempt) {
-            (State::Verify, 1) => Outcome::Inconclusive,
+            (State::Review, 1) => Outcome::Inconclusive,
             _ => Outcome::Pass,
         });
         assert!(ok);
         assert_eq!(
             &moves[1..4],
-            ["build>verify", "verify>verify", "verify>review"]
+            ["build>review", "review>review", "review>ship"]
         );
         let (moves, ok) = moves_with(1, |s, _| match s {
-            State::Verify => Outcome::Unprovable,
+            State::Review => Outcome::Unprovable,
             _ => Outcome::Pass,
         });
         assert!(!ok);
-        assert_eq!(moves.last().unwrap(), "verify>stuck");
+        assert_eq!(moves.last().unwrap(), "review>stuck");
         let (moves, _) = self::moves(|s, _| match s {
-            State::Verify => Outcome::Inconclusive,
+            State::Review => Outcome::Inconclusive,
             _ => Outcome::Pass,
         });
-        assert_eq!(moves.last().unwrap(), "verify>stuck");
+        assert_eq!(moves.last().unwrap(), "review>stuck");
     }
 
     /// The reason on each event that has one, for a unit whose every state ends as `outcome`.
@@ -2199,12 +2140,10 @@ mod tests {
             moves,
             [
                 "setup>build",
-                "build>verify",
-                "verify>review",
+                "build>review",
                 "review>ship",
                 "ship>build",
-                "build>verify",
-                "verify>review",
+                "build>review",
                 "review>ship",
                 "ship>retrospective",
                 "retrospective>clean_up",
@@ -2232,7 +2171,7 @@ mod tests {
             },
         );
         assert_eq!(
-            events[5],
+            events[4],
             json!({
                 "unit": "u1", "from": "ship", "to": "build", "to_attempt": 1,
                 "attempt": 1, "reason": "conflict",
@@ -2242,9 +2181,9 @@ mod tests {
 
     #[test]
     fn a_failure_after_a_rebase_conflict_has_every_attempt_it_had_before() {
-        // The conflict gives back the runs it caused, so a failed verify after it still has
+        // The conflict gives back the runs it caused, so an unmet requirement after it still has
         // its second build.
-        let (mut ships, mut verifies) = (0, 0);
+        let (mut ships, mut reviews) = (0, 0);
         let (moves, finished) = moves_with(2, |s, _| match s {
             State::Ship => {
                 ships += 1;
@@ -2254,10 +2193,10 @@ mod tests {
                     Outcome::Pass
                 }
             }
-            State::Verify => {
-                verifies += 1;
-                if verifies == 2 {
-                    Outcome::Fail
+            State::Review => {
+                reviews += 1;
+                if reviews == 2 {
+                    Outcome::Unmet
                 } else {
                     Outcome::Pass
                 }
@@ -2266,13 +2205,12 @@ mod tests {
         });
         assert!(finished, "{moves:?}");
         assert_eq!(
-            &moves[4..],
+            &moves[3..],
             [
                 "ship>build",
-                "build>verify",
-                "verify>build",
-                "build>verify",
-                "verify>review",
+                "build>review",
+                "review>build",
+                "build>review",
                 "review>ship",
                 "ship>retrospective",
                 "retrospective>clean_up",
@@ -2288,20 +2226,12 @@ mod tests {
             _ => Outcome::Pass,
         });
         assert!(!ok);
-        assert_eq!(
-            moves,
-            [
-                "setup>build",
-                "build>verify",
-                "verify>review",
-                "review>stuck"
-            ]
-        );
+        assert_eq!(moves, ["setup>build", "build>review", "review>stuck"]);
         assert_eq!(reasons(|| Outcome::MaxRounds), ["max_rounds"]);
     }
 
     #[test]
-    fn a_failed_review_spends_no_attempt_and_build_and_verify_start_their_count_again() {
+    fn a_review_that_fails_on_findings_alone_spends_no_attempt() {
         // Review fails four times, then passes in its fifth round, with 3 attempts: it ships.
         let mut rounds = 0;
         let (moves, ok) = moves_with(3, |s, _| match s {
@@ -2320,7 +2250,7 @@ mod tests {
         assert!(moves.contains(&"review>ship".to_string()));
 
         // A build that a failed review sent back is still limited by its attempts.
-        let mut verifies = 0;
+        let mut reviews = 0;
         let mut events = Vec::new();
         let _ = walk(
             "u1",
@@ -2328,13 +2258,12 @@ mod tests {
             Gates::Auto,
             2,
             |s, _| match s {
-                State::Review => Outcome::Fail,
-                State::Verify => {
-                    verifies += 1;
-                    if verifies == 1 {
-                        Outcome::Pass
-                    } else {
+                State::Review => {
+                    reviews += 1;
+                    if reviews == 1 {
                         Outcome::Fail
+                    } else {
+                        Outcome::Unmet
                     }
                 }
                 _ => Outcome::Pass,
@@ -2360,13 +2289,12 @@ mod tests {
             seen,
             [
                 "setup>build 1",
-                "build>verify 1",
-                "verify>review 1",
+                "build>review 1",
                 "review>build 1",
-                "build>verify 1",
-                "verify>build 2",
-                "build>verify 2",
-                "verify>stuck 1",
+                "build>review 1",
+                "review>build 2",
+                "build>review 2",
+                "review>stuck 1",
             ]
         );
     }
@@ -2381,8 +2309,7 @@ mod tests {
             moves,
             [
                 "setup>build",
-                "build>verify",
-                "verify>review",
+                "build>review",
                 "review>ship",
                 "ship>ship",
                 "ship>ship",

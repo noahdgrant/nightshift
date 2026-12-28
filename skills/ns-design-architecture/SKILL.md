@@ -51,7 +51,7 @@ A person, a script and a harness can each do everything the software does.
 
 ## Features register themselves
 
-- **Files of its own.** Units build at once, and most of their rebase conflicts are in files each adds itself to (a list of check parts, a README's platforms, a top-level build file), each one costing a rebuild, the checks, verify, review and CI again. So a new feature, platform, example or check part registers itself in files it owns, which the tools that use it find, such as a directory per check part holding its command, paths, description and order. It adds no line to a central list, so two units adding one touch no file in common.
+- **Files of its own.** Units build at once, and most of their rebase conflicts are in files each adds itself to (a list of check parts, a README's platforms, a top-level build file), each one costing a rebuild, the checks, review and CI again. So a new feature, platform, example or check part registers itself in files it owns, which the tools that use it find, such as a directory per check part holding its command, paths, description and order. It adds no line to a central list, so two units adding one touch no file in common.
 - **A list that must stay shared** holds one entry per line, sorted, with no prose wrapped around the entries, so two additions in different places merge cleanly. Not a single line of names, and not a sentence that names them.
 - **Docs point at the command.** `AGENTS.md` and other docs an agent reads do not list what a command can print, such as each check part or platform. They name the command that lists them, such as `check --list`, which reads the same files the tools do.
 

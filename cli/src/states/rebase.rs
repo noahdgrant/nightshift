@@ -1,4 +1,4 @@
-//! What a unit does when the base branch moved before `build`, `verify` or `review` starts: its
+//! What a unit does when the base branch moved before `build` or `review` starts: its
 //! branch is rebased first, so the state works against the base it will merge into.
 
 use std::path::Path;
@@ -32,7 +32,7 @@ struct Moved {
     base: String,
 }
 
-/// What of the workspace is as the last build left it, which `verify` and `review` are held to.
+/// What of the workspace is as the last build left it, which `review` is held to.
 #[derive(Clone, Copy)]
 enum Built {
     /// All of it.
@@ -46,7 +46,7 @@ enum Built {
 
 /// Brings a unit about to start `state` onto a base branch that moved since the unit's base was
 /// recorded, and returns how the state ends when the unit must go back to `build` before it runs:
-/// the rebase conflicted, or the repository's checks failed on the rebased head, which `verify` and
+/// the rebase conflicted, or the repository's checks failed on the rebased head, which
 /// `review` must not judge before they pass. `None` when the state is to run: after a clean rebase,
 /// when the base has not moved, and for a state that does not work against the base.
 ///
@@ -58,7 +58,7 @@ enum Built {
 pub fn before(ctx: &Context, state: State) -> Result<Option<Done>> {
     let judges = match state {
         State::Build => false,
-        State::Verify | State::Review => true,
+        State::Review => true,
         State::Setup
         | State::Ship
         | State::Retrospective
@@ -160,7 +160,7 @@ pub fn before(ctx: &Context, state: State) -> Result<Option<Done>> {
     // Before the checks, during which the run may be stopped.
     let (made, both) = (judged::Made::ByRebase, [head.as_str(), &rebased]);
     let log = RunLog::open(vcs, &root)?;
-    // Nothing holds for a commit nothing judged, as before the first verification.
+    // Nothing holds for a commit nothing judged, as before the first review.
     let same = log.judged(id)?.bases.contains_key(&head)
         && match judged::carry(ctx, &root, dir, state, made, both, Some(&onto))? {
             Carried::Yes => true,

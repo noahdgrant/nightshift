@@ -2,18 +2,22 @@ use anyhow::{Context as _, Result};
 
 use super::build_summary::{self, BuildSummary, Missing};
 use super::findings::{self, Names, Said, Status};
+use super::proof::Proof;
 use super::resolution::{self, Lap};
 use super::rounds::Rounds;
 use super::verdict::{self, Verdict, FAIL_LINE, PASS_LINE};
-use super::{base, check, passed, review_page, standards, Context, Done, Facts, SessionVerdict};
+use super::{
+    base, check, passed, proof, review_page, standards, Context, Done, Facts, SessionVerdict,
+};
 use crate::artifact;
-use crate::harness::Reply;
+use crate::harness::{Needs, Reply};
 use crate::manifest::{self, Place};
 use crate::policies;
 use crate::runlog::RunLog;
 use crate::skill;
 use crate::state::{Outcome, State};
 use crate::ui::{self, Screenshots};
+use crate::vcs::Before;
 
 /// One part of the change a review judges. The skill has a section for each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +57,14 @@ impl Area {
 pub struct Focus {
     pub name: &'static str,
     pub areas: &'static [Area],
+}
+
+impl Focus {
+    /// Whether its session runs the change and proves the requirements, which are what the area spec
+    /// judges. One session of each review does.
+    pub fn proves(&self) -> bool {
+        self.areas.contains(&Area::Spec)
+    }
 }
 
 const AREAS: [Area; 6] = [
@@ -580,11 +592,13 @@ fn said_before(reviews: &Rounds) -> String {
 /// The heading that starts a session's section in the kept review.
 pub(super) const SECTION: &str = "# Review session: ";
 
-/// Has the harness review the unit's changes, in one, three or six sessions one after another. They
-/// read the change and change nothing. See [`check::run`] for how a session ends; a review fails
-/// when any session fails, and goes wrong when any session does. When every finding that stands is
-/// fixed only in the build summary (see [`summary_fixable`]), the summary is rewritten and the
-/// sessions that raised the findings judge it again, so the review can still pass.
+/// Has the harness review the unit's changes, in one, three or six sessions. The one that covers the
+/// area spec runs first and alone in the workspace, and proves the requirements there (see [`proof`]);
+/// the others run once it has ended, and run code only in copies of their own. See [`check::batch`] for
+/// how a session ends; a review fails when any session fails or a requirement does, and goes wrong when
+/// any session does. When every finding that stands is fixed only in the build summary (see
+/// [`summary_fixable`]), the summary is rewritten and the sessions that raised the findings judge it
+/// again, so the review can still pass.
 pub fn run(ctx: &mut Context) -> Result<Done> {
     let dir = ctx
         .workspace
@@ -599,7 +613,10 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let unit = super::unit_described_get(ctx)?;
     let build = artifact::read(&dir, &ctx.unit.to_string(), "build.md")?;
     let head = ctx.vcs.workspace_head_find(&dir)?;
-    let base = base::judged(ctx, State::Review, &head)?.commit();
+    let checked = base::judged(ctx, State::Review, &head)?;
+    let id = ctx.unit.to_string();
+    let base_refused = base::refused(ctx, &root, &dir, &id, &checked)?;
+    let base = checked.commit();
     let diff = ctx.vcs.change_diff(&dir, &base, &head)?;
     let skill = skill::load_for_unit(skill::REVIEW)?;
     let verifier = skill::load_for_unit(skill::VERIFY_REVIEW)?;
@@ -616,7 +633,6 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         policies::section(&policies, "review")
     );
     let skill = standards::instructions(&skill, &standards);
-    let id = ctx.unit.to_string();
     let reviews = Rounds::new(&dir, &id, "review");
     let last = reviews.last();
     let round = reviews.so_far() + 1;
@@ -632,8 +648,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         }) => reviews
             .nth(passed.reviewed)
             .map(|passed| (comparison, passed)),
-        Some(Lap::Full { .. } | Lap::Fix { .. } | Lap::FixFull { .. } | Lap::BeforeShip { .. })
-        | None => None,
+        Some(Lap::Full { .. } | Lap::Fix { .. } | Lap::FixFull { .. }) | None => None,
     };
     let (since, focuses, change) = match &resolved {
         Some((comparison, _)) => (None, &ALL[..], comparison.as_str()),
@@ -656,7 +671,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         .zip(&asked)
         .map(|(focus, asked)| {
             let held = kept(last.as_deref(), since.as_deref(), focus);
-            (focus, held.filter(|_| asked.is_empty()))
+            (focus, held.filter(|_| asked.is_empty() && !focus.proves()))
         })
         .collect();
     let names = |keeps: bool| -> Vec<&str> {
@@ -675,38 +690,89 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         },
         "ran": names(false), "kept": names(true),
     }))?;
-    let shown = screenshots_section(&ui::screenshots_list(&dir, &id)?);
-    // Every session of the round runs in one batch, which a supervised run offers at once.
-    let mut prompts = Vec::new();
-    for ((focus, held), asked) in plan.iter().zip(&asked) {
-        if held.is_some() {
-            continue;
-        }
+    let told = |focus: &Focus, asked: &[&Open]| {
         let earlier = previous.as_ref().and_then(|p| p.shown(focus, asked));
-        prompts.push(
-            prompt(
-                &skill,
-                focus,
-                &unit.title,
-                &unit.body,
-                &build,
-                change,
-                Earlier {
-                    findings: earlier.as_deref(),
-                    since: since.as_deref().filter(|_| judged(last.as_deref(), focus)),
-                },
-            ) + &resolved
-                .as_ref()
-                .map(|(_, passed)| resolution::review_section(passed))
-                .unwrap_or_default()
-                + &shown,
-        );
-    }
-    let held: Vec<bool> = plan.iter().map(|(_, held)| held.is_some()).collect();
+        prompt(
+            &skill,
+            focus,
+            &unit.title,
+            &unit.body,
+            &build,
+            change,
+            Earlier {
+                findings: earlier.as_deref(),
+                since: since.as_deref().filter(|_| judged(last.as_deref(), focus)),
+            },
+        ) + &resolved
+            .as_ref()
+            .map(|(_, passed)| resolution::review_section(passed))
+            .unwrap_or_default()
+    };
+    let at = Before {
+        base: base.clone(),
+        head: head.clone(),
+    };
+    let first = focuses.iter().position(Focus::proves);
+    let first = first.context("no review session covers the area spec")?;
+    let to_prove = proof::Change {
+        dir: &dir,
+        root: &root,
+        id: &id,
+        body: &unit.body,
+        at: &at,
+        lap: lap.as_ref(),
+        since: since
+            .as_deref()
+            .filter(|_| judged(last.as_deref(), &focuses[first])),
+        base_refused,
+    };
+    let wanted = proof::want(ctx, &to_prove)?;
+    let prover_told = told(&focuses[first], &asked[first]) + &wanted.section;
     passed::as_built_check(ctx, &dir, &id, &head)?;
-    let mut said = check::batch(ctx, State::Review, Place::Review, false, prompts.clone())?
-        .into_iter()
-        .zip(&prompts);
+    let mut prover = check::batch(
+        ctx,
+        State::Review,
+        Place::Review,
+        true,
+        vec![prover_told.clone()],
+        Needs::Evidence,
+    )?
+    .remove(0);
+    let ask = proof::ask(&to_prove, &prover_told, &prover.text);
+    if let (Some(ask), Some(session)) = (ask, prover.session.clone()) {
+        let reply =
+            check::session_resume_look(ctx, State::Review, Place::Review, true, ask, session)?;
+        if reply.success {
+            prover.text = proof::answered(&prover.text, &reply.text);
+        }
+    }
+    let (proof, rest) = proof::keep(&log, &to_prove, &wanted, &prover.text)?;
+    prover.text = rest;
+    // What a session before it did wrong is put right, and is not told to the next ones.
+    artifact::remove(&dir, &id, "evidence.md")?;
+    let shown = screenshots_section(&ui::screenshots_list(&dir, &id)?);
+    // The other sessions of the round run in one batch, which a supervised run offers at once.
+    let prompts: Vec<String> = plan
+        .iter()
+        .zip(&asked)
+        .filter(|((focus, held), _)| held.is_none() && !focus.proves())
+        .map(|((focus, _), asked)| told(focus, asked) + COPY_RULES + &shown)
+        .collect();
+    let others = if prompts.is_empty() {
+        Vec::new()
+    } else {
+        check::batch(
+            ctx,
+            State::Review,
+            Place::Review,
+            true,
+            prompts.clone(),
+            Needs::Verdict,
+        )?
+    };
+    let held: Vec<bool> = plan.iter().map(|(_, held)| held.is_some()).collect();
+    let mut said = others.into_iter().zip(&prompts);
+    let mut prover = Some((prover, &prover_told));
     let mut answers: Vec<(&Focus, Answered)> = Vec::new();
     let mut sessions: Vec<Option<(String, &String)>> = Vec::new();
     for ((focus, held), asked) in plan.into_iter().zip(&asked) {
@@ -720,7 +786,12 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
                 }
             }
             None => {
-                let (evidence, told) = said.next().context("a review session gave no evidence")?;
+                let next = if focus.proves() {
+                    prover.take()
+                } else {
+                    said.next()
+                };
+                let (evidence, told) = next.context("a review session gave no evidence")?;
                 sessions.push(evidence.session.clone().map(|session| (session, told)));
                 statuses_settle(ctx, told, evidence, asked)?
             }
@@ -799,17 +870,18 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         .iter()
         .all(|s| verdict::parse(&s.text) == Some(Verdict::Pass));
     // Before the round is kept, which is what says that the review passed.
-    if passed {
+    if passed && proof.verdict == Verdict::Pass {
         BuildSummary::reviewed_keep(&dir, &id, &build)?;
     }
     let done = conclude(
-        &dir, &id, &log, &reviews, seen, &path, &kept, passed, max_rounds,
+        &dir, &id, &log, &reviews, seen, &path, &kept, &proof, max_rounds,
     )?;
-    let Some(raised) = summary_fixable(&kept).filter(|_| !passed) else {
-        return full_verify_asked(&dir, &id, done);
+    let raised = summary_fixable(&kept).filter(|_| !passed && proof.verdict != Verdict::Fail);
+    let Some(raised) = raised else {
+        return Ok(done);
     };
     // Only the build summary is wrong, so it is rewritten here: no build attempt is spent, and
-    // `verify` and the sessions that passed are not run again on code that has not changed.
+    // nothing is proven or read again of code that has not changed.
     let summary = summary_rewrite(ctx, &dir, &id, &raised, &build, &diff)?;
     log.append(&serde_json::json!({
         "unit": id, "state": "review", "round": round + 1,
@@ -820,7 +892,14 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         .iter()
         .map(|r| recheck_prompt(r, summary.as_str(), &diff))
         .collect();
-    let again = check::batch(ctx, State::Review, Place::Review, false, prompts.clone())?;
+    let again = check::batch(
+        ctx,
+        State::Review,
+        Place::Review,
+        false,
+        prompts.clone(),
+        Needs::Verdict,
+    )?;
     for ((raised, again), told) in raised.iter().zip(again).zip(&prompts) {
         let open = raised.open();
         let again = statuses_settle(ctx, told, again, &open.iter().collect::<Vec<_>>())?;
@@ -832,27 +911,22 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let passed = kept
         .iter()
         .all(|s| verdict::parse(&s.text) == Some(Verdict::Pass));
-    if passed {
+    if passed && proof.verdict == Verdict::Pass {
         BuildSummary::reviewed_keep(&dir, &id, summary.as_str())?;
     }
-    let done = conclude(
-        &dir, &id, &log, &reviews, seen, &path, &kept, passed, max_rounds,
-    )?;
-    full_verify_asked(&dir, &id, done)
+    conclude(
+        &dir, &id, &log, &reviews, seen, &path, &kept, &proof, max_rounds,
+    )
 }
 
-/// `done` as the review ended, or, when it passed and only narrowed verifications have run for a
-/// while, asking for a full one before `ship`.
-fn full_verify_asked(dir: &std::path::Path, id: &str, mut done: Done) -> Result<Done> {
-    if matches!(done.outcome, Outcome::Pass) && resolution::before_ship_decide(dir, id)? {
-        done.outcome = Outcome::VerifyFull;
-    }
-    Ok(done)
-}
+/// What the sessions that prove nothing are told of running code, for they run side by side.
+const COPY_RULES: &str = "\n# Running code\n\nAnother session has proven the requirements, so write \
+    no evidence and no `EVIDENCE:` line. Other sessions read this workspace at the same moment: run \
+    code only in a temporary copy of the repository, with the build's output inside the copy, and \
+    remove the copy after.\n";
 
-/// What every review session is told of the screenshots the last verification took of the pages
-/// the change touches, so a session judges what a person will see as well as the diff. Nothing
-/// when it took none.
+/// What the sessions after the first are told of the screenshots it took of the pages the change
+/// touches, so a session judges what a person will see as well as the diff. Nothing when it took none.
 fn screenshots_section(shots: &Screenshots) -> String {
     if shots.is_empty() {
         return String::new();
@@ -873,7 +947,7 @@ fn screenshots_section(shots: &Screenshots) -> String {
         })
         .unwrap_or_default();
     format!(
-        "\n# Screenshots\n\nThe verification opened the pages this change touches and saved \
+        "\n# Screenshots\n\nThe first session opened the pages this change touches and saved \
          what a person sees. Open each image with your tool for reading files, and judge the \
          pages as well as the diff: a page that renders wrong, lacks what the unit asks for or \
          shows an error is a finding, with the image as its place.\n\n{images}{console}"
@@ -881,8 +955,8 @@ fn screenshots_section(shots: &Screenshots) -> String {
 }
 
 /// Keeps the review that merges `kept`, what each session said, as the next round, after `path`,
-/// the line that says which path a review after a rebase conflict took. Tells the build the
-/// findings that stand, notes what the review saw, and returns how it ended.
+/// the line that says which path a review after a rebase conflict took. Tells the build what of the
+/// `proof` is not met and the findings that stand, notes what the review saw, and returns how it ended.
 #[allow(clippy::too_many_arguments)]
 fn conclude(
     dir: &std::path::Path,
@@ -892,22 +966,43 @@ fn conclude(
     seen: Seen,
     path: &str,
     kept: &[Section],
-    passed: bool,
+    proof: &Proof,
     max_rounds: u32,
 ) -> Result<Done> {
-    let text = format!("{path}{}", merge(kept, passed));
+    // A review asks for only PASS and FAIL; any other verdict does not let the unit ship.
+    let found = if kept
+        .iter()
+        .all(|s| verdict::parse(&s.text) == Some(Verdict::Pass))
+    {
+        Verdict::Pass
+    } else {
+        Verdict::Fail
+    };
+    let verdict = match (&found, &proof.verdict) {
+        (Verdict::Pass, proven) => proven.clone(),
+        (Verdict::Fail | Verdict::Inconclusive | Verdict::Error, _) => Verdict::Fail,
+    };
+    let text = format!("{path}{}", merge(kept, &verdict));
     // A review that rewrote the build summary kept a round of its own, so it counts toward the cap.
     let round = reviews.so_far() + 1;
     // The build is told only the findings that stand; the kept review has them all.
+    let unproven = match proof.verdict {
+        Verdict::Pass => String::new(),
+        Verdict::Fail | Verdict::Inconclusive | Verdict::Error => {
+            format!(
+                "# The evidence for the requirements\n\n{}\n\n",
+                proof.text.trim()
+            )
+        }
+    };
     artifact::write(
         dir,
         id,
         "evidence.md",
-        &findings::unconfirmed_removed(&text),
+        &(unproven + &findings::unconfirmed_removed(&text)),
     )?;
     let path = reviews.keep(&text)?;
     seen.keep(dir, id)?;
-    let verdict = if passed { Verdict::Pass } else { Verdict::Fail };
     let mut entry = serde_json::json!({
         "unit": id, "state": "review", "round": round,
         "judged": seen.head, "base": seen.base, "verdict": verdict.word(),
@@ -917,9 +1012,12 @@ fn conclude(
         entry["departed"] = said.contains(&true).into();
     }
     log.append(&entry)?;
+    let mut facts = facts(kept, &text, &path);
+    facts.requirements = Some(proof.verdict.clone());
+    facts.outstanding = (!proof.outstanding.is_empty()).then(|| proof.outstanding.clone());
     Ok(Done {
-        outcome: outcome(verdict, round, max_rounds),
-        facts: facts(kept, &text, &path),
+        outcome: outcome(&found, proof, round, max_rounds),
+        facts,
     })
 }
 
@@ -948,16 +1046,27 @@ fn departed(text: &str) -> Option<bool> {
     Some(!none && !nothing && !said.starts_with("no departure"))
 }
 
-/// How a review in `round` with the merged `verdict` ends: it passes, or it fails and the unit
-/// goes back to `build`, or it fails in round `max_rounds` or later and the unit stops for a person
-/// to decide on the findings. Only a pass lets the unit ship.
-fn outcome(verdict: Verdict, round: usize, max_rounds: u32) -> Outcome {
-    match verdict {
-        Verdict::Pass => Outcome::Pass,
-        Verdict::Fail | Verdict::Inconclusive | Verdict::Error if round >= max_rounds as usize => {
-            Outcome::MaxRounds
+/// How a review in `round` ends whose findings came to `found`. A requirement that failed sends the
+/// unit back to `build` whatever the findings say, for no person may accept that. Findings do too, or
+/// stop the unit for a person in round `max_rounds` or later. With nothing else wrong, a Must that is
+/// not proven has the review run again, and the second time in a row it stops the unit. Only a pass of
+/// both lets it ship.
+fn outcome(found: &Verdict, proof: &Proof, round: usize, max_rounds: u32) -> Outcome {
+    match (&proof.verdict, found) {
+        (Verdict::Fail | Verdict::Error, _) => Outcome::Unmet,
+        (
+            Verdict::Pass | Verdict::Inconclusive,
+            Verdict::Fail | Verdict::Inconclusive | Verdict::Error,
+        ) if round >= max_rounds as usize => Outcome::MaxRounds,
+        (
+            Verdict::Pass | Verdict::Inconclusive,
+            Verdict::Fail | Verdict::Inconclusive | Verdict::Error,
+        ) => Outcome::Fail,
+        (Verdict::Pass, Verdict::Pass) => Outcome::Pass,
+        (Verdict::Inconclusive, Verdict::Pass) if proof.is_second_inconclusive => {
+            Outcome::Unprovable
         }
-        Verdict::Fail | Verdict::Inconclusive | Verdict::Error => Outcome::Fail,
+        (Verdict::Inconclusive, Verdict::Pass) => Outcome::Inconclusive,
     }
 }
 
@@ -1080,25 +1189,36 @@ pub fn open_findings_note(dir: &std::path::Path, unit: &str) -> Result<String> {
     } else {
         open.join("\n\n")
     };
-    let unproven = match super::scope::narrowed_since_full(dir, unit) {
-        0 => String::new(),
-        _ => {
-            " No full verification has run since the last review fix: each one since proved again \
-              only what its fix could affect, and `accept` runs none."
-                .to_string()
-        }
+    let is_proven = proof::is_proven(dir, unit);
+    let (unproven, accept) = if is_proven {
+        let narrowed = if proof::is_narrowed(dir, unit) {
+            " The last review proved again only what the change since the one before it could \
+             affect, and `accept` proves nothing."
+        } else {
+            ""
+        };
+        let accept = format!(
+            "- `ns unit run {unit} --decide accept`: ship the change as it is. Its change request is \
+             labeled `{}`.{narrowed}\n",
+            crate::labels::ACCEPTED_WITH_FINDINGS
+        );
+        (String::new(), accept)
+    } else {
+        let left = proof::unproven_list(dir, unit)?.join("\n\n");
+        let note = format!(
+            "It could not prove these Must requirements either, so `--decide accept` is refused:\n\n\
+             {left}\n\n"
+        );
+        (note, String::new())
     };
     Ok(format!(
         "Review still found the work wanting after its last round, as `[review] max_rounds` \
          counts them, so this unit stops here for a person to decide. These findings are open:\n\n\
-         {body}\n\n\
-         Decide with one of:\n\n\
-         - `ns unit run {unit} --decide accept`: ship the change as it is. Its change request is labeled \
-         `{ACCEPTED}`.{unproven}\n\
+         {body}\n\n{unproven}\
+         Decide with one of:\n\n{accept}\
          - `ns unit run {unit} --decide build --note \"<what to do>\"`: send it back to `build`, which is \
          told your note with the findings.\n\
-         - `ns unit run {unit} --decide close`: close the unit.\n",
-        ACCEPTED = crate::labels::ACCEPTED_WITH_FINDINGS,
+         - `ns unit run {unit} --decide close`: close the unit.\n"
     ))
 }
 
@@ -1451,7 +1571,7 @@ pub(crate) fn seen_rebased(
 
 /// The review that merges what each session found: a section for each session, then the verdict
 /// line the CLI reads.
-fn merge(sessions: &[Section], passed: bool) -> String {
+fn merge(sessions: &[Section], verdict: &Verdict) -> String {
     let mut text = String::new();
     for s in sessions {
         text.push_str(&format!(
@@ -1460,7 +1580,7 @@ fn merge(sessions: &[Section], passed: bool) -> String {
             s.text.trim()
         ));
     }
-    text.push_str(if passed { PASS_LINE } else { FAIL_LINE });
+    text.push_str(verdict.line());
     text.push('\n');
     text
 }
@@ -1763,7 +1883,7 @@ mod tests {
             said(&GROUPS[1], &["fine\nVERDICT: PASS"], ""),
             said(&GROUPS[2], &["fine\nVERDICT: PASS"], ""),
         ];
-        let text = merge(&kept, false);
+        let text = merge(&kept, &Verdict::Fail);
         let facts = facts(&kept, &text, std::path::Path::new("/w/.ns/7/review-1.md"));
         assert_eq!(
             {
@@ -1785,15 +1905,53 @@ mod tests {
         );
     }
 
+    fn proof(verdict: Verdict, is_second_inconclusive: bool) -> Proof {
+        Proof {
+            verdict,
+            text: String::new(),
+            is_second_inconclusive,
+            outstanding: Vec::new(),
+        }
+    }
+
     #[test]
-    fn a_review_that_fails_in_its_last_round_stops_for_a_person() {
+    fn a_review_whose_findings_stand_in_its_last_round_stops_for_a_person() {
         use Verdict::*;
-        assert!(matches!(outcome(Pass, 5, 5), Outcome::Pass));
-        assert!(matches!(outcome(Fail, 4, 5), Outcome::Fail));
-        assert!(matches!(outcome(Fail, 5, 5), Outcome::MaxRounds));
+        let proven = proof(Pass, false);
+        assert!(matches!(outcome(&Pass, &proven, 5, 5), Outcome::Pass));
+        assert!(matches!(outcome(&Fail, &proven, 4, 5), Outcome::Fail));
+        assert!(matches!(outcome(&Fail, &proven, 5, 5), Outcome::MaxRounds));
         // A person sent it back to `build` after the last round: each round after it stops again.
-        assert!(matches!(outcome(Fail, 6, 5), Outcome::MaxRounds));
-        assert!(matches!(outcome(Fail, 1, 1), Outcome::MaxRounds));
+        assert!(matches!(outcome(&Fail, &proven, 6, 5), Outcome::MaxRounds));
+        assert!(matches!(outcome(&Fail, &proven, 1, 1), Outcome::MaxRounds));
+    }
+
+    #[test]
+    fn a_requirement_that_failed_goes_to_build_whatever_the_findings_and_the_round() {
+        use Verdict::*;
+        for found in [Pass, Fail] {
+            for round in [1, 5, 6] {
+                assert!(matches!(
+                    outcome(&found, &proof(Fail, false), round, 5),
+                    Outcome::Unmet
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn a_must_nobody_could_prove_never_ships_and_stops_the_unit_the_second_time_in_a_row() {
+        use Verdict::*;
+        let first = proof(Inconclusive, false);
+        let second = proof(Inconclusive, true);
+        assert!(matches!(
+            outcome(&Pass, &first, 1, 5),
+            Outcome::Inconclusive
+        ));
+        assert!(matches!(outcome(&Pass, &second, 1, 5), Outcome::Unprovable));
+        // Findings can be fixed, so the build has them first.
+        assert!(matches!(outcome(&Fail, &second, 1, 5), Outcome::Fail));
+        assert!(matches!(outcome(&Fail, &first, 5, 5), Outcome::MaxRounds));
     }
 
     #[test]
@@ -2022,7 +2180,7 @@ mod tests {
                     text: found("met\nVERDICT: PASS\n"),
                 },
             ],
-            false,
+            &Verdict::Fail,
         );
         let last = Some(last.as_str());
         // A diff of a doc reaches neither security nor anything else that judges code only.
@@ -2055,7 +2213,7 @@ mod tests {
                     text: found("hm\nVERDICT: INCONCLUSIVE\n"),
                 },
             ],
-            false,
+            &Verdict::Fail,
         );
         assert!(!judged(Some(&last), &GROUPS[0]));
         assert!(judged(Some(&last), &GROUPS[1]));
@@ -2068,7 +2226,7 @@ mod tests {
                 focus: &GROUPS[0],
                 text: found("fine\nVERDICT: PASS\n"),
             }],
-            true,
+            &Verdict::Pass,
         );
         assert!(judged(Some(&passed), &GROUPS[0]));
     }
@@ -2080,7 +2238,7 @@ mod tests {
                 focus: &GROUPS[2],
                 text: found("tidy\nVERDICT: PASS\n"),
             }],
-            true,
+            &Verdict::Pass,
         );
         assert_eq!(kept(Some(&last), None, &GROUPS[2]), None);
         assert_eq!(kept(None, Some(""), &GROUPS[2]), None);
@@ -2106,12 +2264,12 @@ mod tests {
             text: found("bad\nVERDICT: FAIL\n"),
         };
         assert_eq!(
-            merge(&[a.clone(), b.clone()], false),
+            merge(&[a.clone(), b.clone()], &Verdict::Fail),
             "# Review session: Behavior\n\nall good\nVERDICT: PASS\n\n\
              # Review session: Requirements and tests\n\nbad\nVERDICT: FAIL\n\nVERDICT: FAIL\n"
         );
         assert_eq!(
-            merge(&[a], true),
+            merge(&[a], &Verdict::Pass),
             "# Review session: Behavior\n\nall good\nVERDICT: PASS\n\nVERDICT: PASS\n"
         );
     }
@@ -2125,7 +2283,7 @@ mod tests {
                 text: found(text),
             })
             .collect();
-        merge(&kept, false)
+        merge(&kept, &Verdict::Fail)
     }
 
     /// The review `text`, kept as `round`.
@@ -2251,7 +2409,7 @@ mod tests {
             text: answered.kept(),
         }];
         names_give(&mut kept, round, text);
-        merge(&kept, false)
+        merge(&kept, &Verdict::Fail)
     }
 
     #[test]
@@ -2786,7 +2944,7 @@ mod tests {
             focus: &GROUPS[0],
             text: got,
         }];
-        let text = merge(&kept, true);
+        let text = merge(&kept, &Verdict::Pass);
         let facts = facts(&kept, &text, std::path::Path::new("/w/.ns/7/review-1.md"));
         let mut event = serde_json::json!({});
         facts.onto(&mut event);
@@ -2811,9 +2969,11 @@ mod tests {
                     text: found("fine\nVERDICT: PASS\n"),
                 },
             ],
-            false,
+            &Verdict::Fail,
         );
         Rounds::new(tmp.path(), "7", "review").keep(&text).unwrap();
+        let proofs = Rounds::new(tmp.path(), "7", proof::KIND);
+        proofs.keep("### R1\nPASS: ran\nVERDICT: PASS\n").unwrap();
         assert_eq!(
             open_findings_note(tmp.path(), "7").unwrap(),
             "Review still found the work wanting after its last round, as `[review] max_rounds` \
@@ -2835,13 +2995,22 @@ mod tests {
             },
             scope: crate::states::scope::Scope::Narrowed,
         };
-        Rounds::new(tmp.path(), "7", "verify").keep("x").unwrap();
         crate::states::scope::keep(tmp.path(), "7", 1, &narrowed).unwrap();
         let note = open_findings_note(tmp.path(), "7").unwrap();
         assert!(
-            note.contains("`accepted-with-findings`. No full verification has run since"),
+            note.contains("`accepted-with-findings`. The last review proved again only what"),
             "{note}"
         );
+        proofs
+            .keep("### R1\nINCONCLUSIVE: needs staging\nVERDICT: INCONCLUSIVE\n")
+            .unwrap();
+        let note = open_findings_note(tmp.path(), "7").unwrap();
+        assert!(
+            note.contains("### R1\nINCONCLUSIVE: needs staging"),
+            "{note}"
+        );
+        assert!(note.contains("`--decide accept` is refused"), "{note}");
+        assert!(!note.contains("ship the change as it is"), "{note}");
     }
 
     #[test]
@@ -2852,9 +3021,12 @@ mod tests {
                 focus: &GROUPS[0],
                 text: found("no list\nVERDICT: FAIL\n"),
             }],
-            false,
+            &Verdict::Fail,
         );
         Rounds::new(tmp.path(), "7", "review").keep(&text).unwrap();
+        Rounds::new(tmp.path(), "7", proof::KIND)
+            .keep("### R1\nPASS: ran\nVERDICT: PASS\n")
+            .unwrap();
         let note = open_findings_note(tmp.path(), "7").unwrap();
         assert!(
             note.contains(
@@ -2873,7 +3045,7 @@ mod tests {
             focus: &GROUPS[0],
             text: found,
         }];
-        let text = merge(&kept, false);
+        let text = merge(&kept, &Verdict::Fail);
         let facts = facts(&kept, &text, std::path::Path::new("/w/.ns/7/review-1.md"));
         let mut event = serde_json::json!({});
         facts.onto(&mut event);
@@ -2891,7 +3063,7 @@ mod tests {
                 focus: &GROUPS[0],
                 text: found,
             }],
-            false,
+            &Verdict::Fail,
         );
         let earlier = shown(&text, &GROUPS, 0).unwrap();
         assert!(earlier.contains("`a.rs:3` wrong"), "{earlier}");

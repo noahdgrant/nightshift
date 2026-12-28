@@ -354,7 +354,7 @@ fn follow_exits_0_when_its_reader_goes_away() {
     drop(stdout);
     append(
         &repo,
-        &format!("{}\n", json!({"unit": "5", "state": "verify", "at": now()})),
+        &format!("{}\n", json!({"unit": "5", "state": "review", "at": now()})),
     );
     let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(0));

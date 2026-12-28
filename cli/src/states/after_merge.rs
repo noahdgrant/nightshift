@@ -1,5 +1,5 @@
-//! What only a merge can show. A verification leaves such a requirement outstanding rather than
-//! counting it against the unit (see [`verify::outstanding_list`]), and `retrospective` has one
+//! What only a merge can show. A review leaves such a requirement outstanding rather than
+//! counting it against the unit (see [`proof::outstanding_list`]), and `retrospective` has one
 //! harness session check it once the change has merged. Each is checked once, however often the
 //! retrospective runs: the run log says which were. The change has merged, so nothing here fails
 //! the unit: what could not be checked is named for a person, and what does not hold is filed as a
@@ -14,7 +14,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 use serde_json::{json, Value};
 
-use super::verify::{self, Outstanding};
+use super::proof::{self, Outstanding};
 use super::{session_run, Context};
 use crate::auto::NEEDS_TRIAGE;
 use crate::forge::{self, DISCLOSURE};
@@ -83,7 +83,7 @@ struct Answer {
     reason: String,
 }
 
-/// Checks each requirement the unit's last verification left outstanding that the run log has no
+/// Checks each requirement the unit's last proof left outstanding that the run log has no
 /// result for, with one session. Each result is printed and logged, one that failed is filed as a
 /// new unit, and a comment on the unit reports them all. With none outstanding nothing runs. A
 /// halt or an offer no one claimed is the error, and so nothing is recorded; a stop records
@@ -97,7 +97,7 @@ pub fn run(ctx: &mut Context, root: &Path) -> Result<()> {
     let id = ctx.unit.to_string();
     let log = RunLog::open(ctx.vcs.as_ref(), root)?;
     let done = results(&log, &id)?;
-    let items: Vec<Outstanding> = verify::outstanding_list(&dir, &id)?
+    let items: Vec<Outstanding> = proof::outstanding_list(&dir, &id)?
         .into_iter()
         .filter(|item| !done.iter().any(|e| e["after_merge"] == item.id.as_str()))
         .collect();
@@ -220,8 +220,8 @@ fn check(
         }
     };
     let on = ctx
-        .model_find(Place::Verify)
-        .and_then(|model| Ok((model, ctx.effort_find(Place::Verify)?)));
+        .model_find(Place::Review)
+        .and_then(|model| Ok((model, ctx.effort_find(Place::Review)?)));
     let reply = on.and_then(|(model, effort)| {
         // A headless harness does not hold a session to `keeps_workspace`, and a file left here
         // would make `clean_up` keep the workspace and leave the merged unit stuck.
@@ -403,7 +403,7 @@ fn follow_up_file(
          the merge found that part of it does not hold:\n\n{reason}\n\n## What should happen\n\n\
          What the `AFTER MERGE` line under Evidence says is true.\n\n## How to reproduce it\n\nLook \
          at what that line says to look at, now that the change has merged.\n\n## Impact\n\nUnknown\n\n\
-         ## Evidence\n\nWhat the verification left to the merge:\n\n{}\n\n## Since when\n\nSeen \
+         ## Evidence\n\nWhat the review left to the merge:\n\n{}\n\n## Since when\n\nSeen \
          in a check after that merge. Whether it held before is unknown.\n",
         item.section
     );

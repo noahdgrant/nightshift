@@ -205,7 +205,7 @@ mod tests {
     fn a_session_keeps_the_model_it_ran_with_and_none_means_the_harness_default() {
         let (_tmp, t) = store();
         t.keep("7", State::Build, b"a", Some("opus")).unwrap();
-        t.keep("7", State::Verify, b"b", None).unwrap();
+        t.keep("7", State::Review, b"b", None).unwrap();
         let sessions = t.sessions("7").unwrap();
         let model = |state| {
             sessions
@@ -216,7 +216,7 @@ mod tests {
                 .clone()
         };
         assert_eq!(model(State::Build).as_deref(), Some("opus"));
-        assert_eq!(model(State::Verify), None);
+        assert_eq!(model(State::Review), None);
     }
 
     #[test]
@@ -227,7 +227,7 @@ mod tests {
             effort: Some("high"),
         };
         t.keep_as("7", State::Build, 1, b"a", on).unwrap();
-        t.keep("7", State::Verify, b"b", Some("opus")).unwrap();
+        t.keep("7", State::Review, b"b", Some("opus")).unwrap();
         let kept: Vec<_> = t
             .sessions("7")
             .unwrap()
@@ -235,7 +235,7 @@ mod tests {
             .map(|s| (s.state, s.model, s.effort))
             .collect();
         assert!(kept.contains(&(State::Build, None, Some("high".into()))));
-        assert!(kept.contains(&(State::Verify, Some("opus".into()), None)));
+        assert!(kept.contains(&(State::Review, Some("opus".into()), None)));
     }
 
     #[test]
@@ -276,7 +276,7 @@ mod tests {
     fn picked(state: Option<State>, last: bool) -> Vec<(State, usize)> {
         let all = vec![
             session(State::Build, 1),
-            session(State::Verify, 1),
+            session(State::Review, 1),
             session(State::Build, 2),
         ];
         select(all, state, last)
@@ -293,8 +293,8 @@ mod tests {
             [(State::Build, 1), (State::Build, 2)]
         );
         assert_eq!(picked(None, true), [(State::Build, 2)]);
-        assert_eq!(picked(Some(State::Verify), true), [(State::Verify, 1)]);
-        assert!(picked(Some(State::Review), true).is_empty());
+        assert_eq!(picked(Some(State::Review), true), [(State::Review, 1)]);
+        assert!(picked(Some(State::Ship), true).is_empty());
     }
 
     #[test]

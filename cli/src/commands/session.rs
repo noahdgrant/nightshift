@@ -82,8 +82,8 @@ changed put back. Exits 0 once stopped, and 1, changing nothing, when the offer 
 does not exist.
 
 Examples:
-  ns session stop 5-verify-1 --give-up
-  ns session stop 5-verify-1 --usage-limit --resets 2026-12-06T03:00:00-05:00")]
+  ns session stop 5-review-1 --give-up
+  ns session stop 5-review-1 --usage-limit --resets 2026-12-06T03:00:00-05:00")]
 #[command(group(clap::ArgGroup::new("how").required(true).args(["give_up", "usage_limit"])))]
 pub struct StopArgs {
     /// The offer to stop.

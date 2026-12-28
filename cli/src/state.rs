@@ -10,16 +10,15 @@ pub enum Outcome {
     /// `ship` did its work but the change has not merged, so a person merges it: the unit skips
     /// `retrospective` and goes to `clean_up`.
     Unmerged,
-    /// The code is as the last review that passed saw it: `build` left it so, as after `ship` sent
-    /// the unit back for a reason that was not the code, or `verify` passed it after that review
-    /// asked for it with `VerifyFull`. The unit goes straight to `ship`: what it skips would judge
-    /// code it already passed.
+    /// `build` left the code as the last review that passed saw it, as after `ship` sent the unit back
+    /// for a reason that was not the code. The unit goes straight to `ship`: the review it skips would
+    /// judge code it already passed.
     Unchanged,
-    /// `review` passed, but the verifications since the last full one were narrowed. The unit goes
-    /// back to `verify` for a full one before `ship`.
-    VerifyFull,
     /// The state ran and found the work before it wrong. The unit goes to `State::on_fail`.
     Fail,
+    /// `review` ran the change and a requirement failed. The unit goes back to `build`, and unlike a
+    /// review that found something else wrong, this spends an attempt.
+    Unmet,
     /// The state ran and could not prove the work either way. The unit runs the same state once
     /// more, shown what was left unproven.
     Inconclusive,
@@ -28,7 +27,7 @@ pub enum Outcome {
     /// `ship` found the change request's checks failed by CI itself, not by the code: cancelled,
     /// timed out or never started, also when run again. The unit runs `ship` again.
     ChecksInfra,
-    /// `ship`, or the resume of the unit in `build`, `verify` or `review`, could not rebase the
+    /// `ship`, or the resume of the unit in `build` or `review`, could not rebase the
     /// unit onto a base branch that another merge moved: the unit's commit conflicts with it. The unit goes back to `build` to resolve it, and that
     /// costs no attempt, for the unit's own work was not found wrong.
     Conflict,
@@ -37,12 +36,11 @@ pub enum Outcome {
     MaxRounds,
     /// The state could not go on because the base branch kept moving. The unit is stuck.
     BaseMoved,
-    /// `ship` found the unit's branch at a commit that the last verification and review did not
-    /// both pass, and published nothing of it. The unit goes back to `verify`, which with `review`
-    /// judges what is there.
+    /// `ship` found the unit's branch at a commit that the last proof and review did not both
+    /// pass, and published nothing of it. The unit goes back to `review`, which judges what is there.
     Unreviewed,
-    /// As `Unreviewed`, for a unit that `verify` and `review` cannot judge, for it has no build
-    /// summary: one taken over from a person. The unit is stuck, and the reason says what to do.
+    /// As `Unreviewed`, for a unit that `review` cannot judge, for it has no build summary:
+    /// one taken over from a person. The unit is stuck, and the reason says what to do.
     Unjudgeable,
     /// The state could not resume the session it needed to. The unit is stuck for a human.
     Unresumable,
@@ -56,11 +54,13 @@ pub enum Outcome {
     Stop,
 }
 
+/// The state between `build` and `review` in the run logs of an older `ns`.
+pub const RETIRED: &str = "verify";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum State {
     Setup,
     Build,
-    Verify,
     Review,
     Ship,
     Retrospective,
@@ -75,7 +75,6 @@ impl State {
         [
             State::Setup,
             State::Build,
-            State::Verify,
             State::Review,
             State::Ship,
             State::Retrospective,
@@ -87,14 +86,22 @@ impl State {
         .find(|s| s.to_string() == name)
     }
 
+    /// The state a run log names `name`. A unit an older `ns` left in `verify`, a state there is no more,
+    /// starts over from its build.
+    pub fn logged(name: &str) -> Option<State> {
+        if name == RETIRED {
+            return Some(State::Build);
+        }
+        State::parse(name)
+    }
+
     pub const START: State = State::Setup;
 
     /// Where a unit goes when the state passes.
     pub fn next(self) -> Option<State> {
         match self {
             State::Setup => Some(State::Build),
-            State::Build => Some(State::Verify),
-            State::Verify => Some(State::Review),
+            State::Build => Some(State::Review),
             State::Review => Some(State::Ship),
             State::Ship => Some(State::Retrospective),
             State::Retrospective => Some(State::CleanUp),
@@ -106,19 +113,18 @@ impl State {
     /// Whether a unit in this state has work to show and is still to merge it.
     pub fn merges_later(self) -> bool {
         match self {
-            State::Build | State::Verify | State::Review | State::Ship => true,
+            State::Build | State::Review | State::Ship => true,
             State::Setup | State::Retrospective | State::CleanUp | State::Done | State::Stuck => {
                 false
             }
         }
     }
 
-    /// Where a unit goes when the state finds the work before it wrong. `verify`, `review` and
-    /// `ship` (a failed check on the change request) send the unit back to `build`; any other
-    /// state runs again.
+    /// Where a unit goes when the state finds the work before it wrong. `review` and `ship` (a
+    /// failed check on the change request) send the unit back to `build`; any other state runs again.
     pub fn on_fail(self) -> State {
         match self {
-            State::Verify | State::Review | State::Ship => State::Build,
+            State::Review | State::Ship => State::Build,
             other => other,
         }
     }
@@ -129,7 +135,6 @@ impl fmt::Display for State {
         f.write_str(match self {
             State::Setup => "setup",
             State::Build => "build",
-            State::Verify => "verify",
             State::Review => "review",
             State::Ship => "ship",
             State::Retrospective => "retrospective",

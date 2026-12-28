@@ -6,7 +6,7 @@ use std::path::Path;
 use super::verdict::{self, Verdict};
 use crate::artifact;
 
-/// The numbered files of one kind (`review`, `verify`) for one unit.
+/// The numbered files of one kind (`review`, `proof`) for one unit.
 pub struct Rounds<'a> {
     dir: &'a Path,
     unit: &'a str,
@@ -89,8 +89,8 @@ mod tests {
     fn kinds_are_counted_apart() {
         let tmp = tempfile::tempdir().unwrap();
         Rounds::new(tmp.path(), "7", "review").keep("x").unwrap();
-        assert_eq!(Rounds::new(tmp.path(), "7", "verify").so_far(), 0);
-        Rounds::new(tmp.path(), "7", "verify").keep("y").unwrap();
-        assert!(artifact::read(tmp.path(), "7", "verify-1.md").is_ok());
+        assert_eq!(Rounds::new(tmp.path(), "7", "proof").so_far(), 0);
+        Rounds::new(tmp.path(), "7", "proof").keep("y").unwrap();
+        assert!(artifact::read(tmp.path(), "7", "proof-1.md").is_ok());
     }
 }

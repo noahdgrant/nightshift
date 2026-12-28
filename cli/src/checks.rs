@@ -138,7 +138,7 @@ pub fn run(
 }
 
 /// The artifact naming the commit the repository's checks last ran on in a unit's workspace, and
-/// whether they passed there, so `verify` knows when it need not run them again.
+/// whether they passed there, so `review` knows when it need not run them again.
 const LAST_RUN: &str = "checks.last";
 
 /// Keeps, in the artifacts of `unit`, that `report` ran on `commit` and whether it passed. With

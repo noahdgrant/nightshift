@@ -1,4 +1,4 @@
-//! The commit a unit's last verification and review passed, the only one `ship` publishes. The run
+//! The commit a unit's last proof and review passed, the only one `ship` publishes. The run
 //! log keeps it, and not the unit's branch, which any session in the repository can move.
 
 use std::path::Path;
@@ -15,12 +15,12 @@ use crate::vcs::{Before, Compared, Vcs};
 
 /// What `ship` finds on the unit's branch.
 pub(super) enum Passed {
-    /// This commit, which the last verification and the last review both passed.
+    /// This commit, which the last review passed and proved the requirements on.
     Commit(String),
     Not(Unreviewed),
 }
 
-/// A commit on the unit's branch that the last verification and review did not both pass.
+/// A commit on the unit's branch that no review both passed and proved the requirements on.
 pub(super) struct Unreviewed {
     pub head: String,
     /// The commit the last review passed, when the run log holds one.
@@ -32,23 +32,23 @@ pub(super) struct Unreviewed {
 
 /// Who looks at a commit that did not pass.
 pub(super) enum Next {
-    /// `verify` and then `review`.
+    /// `review`.
     Judge,
-    /// A person, for the unit has no build summary, without which neither can.
+    /// A person, for the unit has no build summary, without which `review` cannot.
     Person,
 }
 
-/// Whether the commit the unit's branch is at is the one the last verification and review passed.
+/// Whether the commit the unit's branch is at is the one the last proof and review passed.
 pub(super) fn commit_find(ctx: &Context, root: &Path, dir: &Path, id: &str) -> Result<Passed> {
     let head = ctx.vcs.workspace_head_find(dir)?;
     let judged = RunLog::open(ctx.vcs.as_ref(), root)?.judged(id)?;
-    let why = match (&judged.reviewed, &judged.verified) {
-        (Some(reviewed), Some(verified)) if *reviewed == head && *verified == head => {
+    let why = match (&judged.reviewed, &judged.proven) {
+        (Some(reviewed), Some(proven)) if *reviewed == head && *proven == head => {
             return Ok(Passed::Commit(head))
         }
         (Some(reviewed), _) if *reviewed == head => format!(
-            "the unit's branch is at {head}, which the last review passed and the last verification \
-             did not"
+            "the unit's branch is at {head}, which the last review passed, and no review has \
+             proven the requirements on it"
         ),
         (Some(reviewed), _) => format!(
             "the unit's branch is at {head}, and {} {reviewed}: something other than ns moved the \
@@ -68,7 +68,7 @@ pub(super) fn commit_find(ctx: &Context, root: &Path, dir: &Path, id: &str) -> R
 }
 
 /// Prints and logs that `ship` publishes nothing of what the unit's branch holds, and why, and
-/// makes the workspace ready for whoever looks at it next, which it returns. For `verify`, because a
+/// makes the workspace ready for whoever looks at it next, which it returns. For `review`, because a
 /// check is held to what the last build left, which the branch is no longer at. For a person, a
 /// rebase by `ns` is undone, so that the unit can be run again once what changed it is gone.
 pub(super) fn unreviewed_note(
@@ -97,7 +97,7 @@ pub(super) fn unreviewed_note(
     }
     println!("{}", runlog::event_printed(&event));
     RunLog::open(ctx.vcs.as_ref(), root)?.append(&event)?;
-    // The rebase before `verify` finishes it, and takes its result for the build's.
+    // The rebase before `review` finishes it, and takes its result for the build's.
     if matches!(next, Next::Person) || vcs.workspace_rebasing(dir)?.is_some() {
         return Ok(next);
     }
@@ -126,8 +126,8 @@ pub(super) fn unreviewed_note(
 /// Undoes the rebase that made what was `found`, if one did and nothing is in the way, and says what a
 /// person can do with a unit that has no build summary.
 fn person_ready(vcs: &dyn Vcs, dir: &Path, found: &Unreviewed) -> Result<String> {
-    let unjudged = ". Nothing was pushed. The unit has no build summary, which `verify` and \
-                    `review` need, so ns cannot have that commit judged.";
+    let unjudged = ". Nothing was pushed. The unit has no build summary, which `review` \
+                    needs, so ns cannot have that commit judged.";
     let Some(reviewed) = &found.reviewed else {
         return Ok(format!("{unjudged} Merge the change request yourself"));
     };

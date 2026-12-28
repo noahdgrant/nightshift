@@ -174,7 +174,7 @@ fn a_stop_kills_the_build_session_and_the_run_ends_waiting_for_a_human() {
     assert_eq!(printed[0], serde_json::json!({"unit": 5, "state": "build"}));
     let first_move = printed.iter().find(|e| e.get("to").is_some()).unwrap();
     assert_eq!(first_move["from"], "build");
-    assert_eq!(first_move["to"], "verify");
+    assert_eq!(first_move["to"], "review");
     assert!(first_move.get("attempt").is_none(), "{first_move}");
 }
 

@@ -426,7 +426,7 @@ fn an_unclaimed_offer_leaves_the_session_of_another_unit_to_end() {
         .filter(|l| l["stopped"] == "until" && l.get("unit").is_some())
         .map(|l| &l["offer"])
         .collect();
-    assert_eq!(unclaimed, ["6-build-1", "5-verify-1"]);
+    assert_eq!(unclaimed, ["6-build-1", "5-review-1"]);
     let summary = summary(&repo);
     assert!(
         summary.contains("- #6: its offer 6-build-1 was never claimed"),

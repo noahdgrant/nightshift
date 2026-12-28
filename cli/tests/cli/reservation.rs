@@ -137,8 +137,8 @@ fn mark(repo: &Repo, name: &str) {
 /// and the build that resolves it, which waits for `go`. Then starts unit 7, which passes its
 /// review and waits for unit 5. Returns the runs of units 5 and 7.
 fn overtaken(repo: &Repo, path: &str) -> (Child, Child) {
-    // Four gates: before build, verify, review and ship.
-    for _ in 0..4 {
+    // Three gates: before build, review and ship.
+    for _ in 0..3 {
         run_args(repo, path, &["unit", "run", "5", "--ci-poll-seconds", "0"]).success();
     }
     run_args(repo, path, &unit_args("6")).success();
@@ -347,8 +347,8 @@ fn a_conflict_on_resume_keeps_the_reservation_the_unit_holds() {
 fn a_conflict_on_resume_before_the_review_passed_is_counted_and_reserves_nothing() {
     let repo = Repo::new();
     let path = three_units(&repo, Fakes::passing());
-    // Three gates: before build, verify and review.
-    for _ in 0..3 {
+    // Two gates: before build and review.
+    for _ in 0..2 {
         run_args(
             &repo,
             &path,
@@ -385,7 +385,7 @@ fn a_reserving_unit_closed_on_the_forge_lets_the_others_merge_while_it_still_run
 }
 
 #[test]
-fn a_reservation_outlives_a_failed_verification_after_the_conflict() {
+fn a_reservation_outlives_a_failed_proof_after_the_conflict() {
     let repo = Repo::new();
     let fakes = Fakes {
         first_verdict: FAIL,
@@ -398,7 +398,7 @@ fn a_reservation_outlives_a_failed_verification_after_the_conflict() {
     let bin = bin(&repo);
     script(
         &bin,
-        "on-verify",
+        "on-prove",
         // `failed` comes last: the test then waits for the next `rebuilding`, and writes a `go`
         // that nothing removes.
         &format!(
@@ -410,7 +410,7 @@ touch "{bin}/failed""#,
     );
     mark(&repo, "go");
     let again = || bin.join("failed").exists() && bin.join("rebuilding").exists();
-    wait_until(&mut [&mut five], "unit 5 failed its verification", again);
+    wait_until(&mut [&mut five], "unit 5 failed its proof", again);
     assert!(reservation(&repo, "5").exists());
     assert_eq!(merged(&repo), ["6"]);
     mark(&repo, "go");
@@ -444,12 +444,10 @@ fn a_unit_alone_merges_after_its_conflict_without_waiting_and_lets_go_once_merge
         moves,
         [
             "setup>build",
-            "build>verify",
-            "verify>review",
+            "build>review",
             "review>ship",
             "ship>build",
-            "build>verify",
-            "verify>review",
+            "build>review",
             "review>ship",
             "ship>retrospective",
             "retrospective>clean_up",

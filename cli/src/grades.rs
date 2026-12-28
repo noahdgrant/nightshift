@@ -1159,7 +1159,7 @@ mod tests {
             ("5", 10, 500),
         ] {
             events.push(moved(unit, NOW - 20 * H, "build"));
-            events.push(moved(unit, NOW - 19 * H, "verify"));
+            events.push(moved(unit, NOW - 19 * H, "review"));
             events.push(took_over(unit, NOW, NOW - 20 * H + hours * H));
             entries.push(with_tokens(unit, tokens - 10, 10));
         }
@@ -1407,7 +1407,7 @@ mod tests {
                 effort: None,
             },
             crate::transcripts::Session {
-                state: crate::state::State::Verify,
+                state: crate::state::State::Review,
                 n: 1,
                 path: empty,
                 model: Some("named".into()),

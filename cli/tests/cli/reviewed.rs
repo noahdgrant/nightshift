@@ -8,8 +8,8 @@ use crate::risk::{tools_kept, BARE};
 use crate::run::{
     base_advance_script, base_advanced, base_advanced_for_ship, base_moves_on_checks,
     codeowners_set, conflict_resolved, forge_mark, gh_log, lines, main_published, manifest_set,
-    moves, origin, out_of_rounds, read, review_prompt, review_prompts, run_args, run_log, run_with,
-    stuck_in, tools, verify_prompts, Ci, Fakes, Summary, FAIL, INCONCLUSIVE, SOURCE_FREE,
+    moves, origin, out_of_rounds, proof_prompts, read, review_prompt, review_prompts, run_args,
+    run_log, run_with, stuck_in, tools, Ci, Fakes, Summary, FAIL, INCONCLUSIVE, SOURCE_FREE,
 };
 
 fn bin(repo: &Repo) -> std::path::PathBuf {
@@ -129,9 +129,9 @@ fn claude_hooked(repo: &Repo, says: &str, run: &str) {
     );
 }
 
-/// How many sessions of `verify` and of `review` have run.
+/// How many sessions have proven the requirements, and how many have only read the change.
 fn judged(repo: &Repo) -> (usize, usize) {
-    (verify_prompts(repo), review_prompts(repo))
+    (proof_prompts(repo), review_prompts(repo))
 }
 
 /// Adds a commit with a file as a person does in the unit's workspace, and returns the commit.
@@ -164,10 +164,10 @@ fn a_branch_moved_after_the_review_passed_is_not_pushed_or_merged_before_it_is_j
     // What the forge and the remote were given by the time a session judges the commit.
     script(
         &bin(&repo),
-        "on-verify",
+        "on-prove",
         &format!(
-            "git ls-remote origin refs/heads/ns/5 > '{0}/pushed-at-verify'; cp '{0}/gh.log' '{0}/gh-at-verify'
-ls > '{0}/files-at-verify'",
+            "git ls-remote origin refs/heads/ns/5 > '{0}/pushed-at-proof'; cp '{0}/gh.log' '{0}/gh-at-proof'
+ls > '{0}/files-at-proof'",
             bin(&repo).display()
         ),
     );
@@ -176,15 +176,15 @@ ls > '{0}/files-at-verify'",
     assert_eq!(said.len(), 1, "{events:?}");
     assert_eq!(said[0]["unreviewed"], moved);
     assert_eq!(said[0]["reviewed"], passed);
-    let at_verify = |file: &str| std::fs::read_to_string(bin(&repo).join(file)).unwrap();
-    assert_eq!(at_verify("pushed-at-verify"), "");
-    assert!(!at_verify("gh-at-verify").contains("pr create"));
-    assert!(at_verify("files-at-verify").contains("unseen.txt"));
+    let at_proof = |file: &str| std::fs::read_to_string(bin(&repo).join(file)).unwrap();
+    assert_eq!(at_proof("pushed-at-proof"), "");
+    assert!(!at_proof("gh-at-proof").contains("pr create"));
+    assert!(at_proof("files-at-proof").contains("unseen.txt"));
     assert!(review_prompt(&repo, 4).contains("+unseen"));
     let back = events.iter().find(|e| e["from"] == "ship").unwrap();
     assert_eq!(
         (&back["to"], &back["reason"]),
-        (&json!("verify"), &json!("unreviewed"))
+        (&json!("review"), &json!("unreviewed"))
     );
     assert_eq!(merged(&repo), [moved]);
 }
@@ -221,16 +221,16 @@ fn a_branch_moved_while_ship_waits_is_not_rebased_onto_a_base_that_moved_too() {
     script(&bin(&repo), "on-pr-checks", &both);
     script(
         &bin(&repo),
-        "on-verify",
+        "on-prove",
         &format!(
-            "git ls-remote origin refs/heads/ns/5 > '{}/pushed-at-verify'",
+            "git ls-remote origin refs/heads/ns/5 > '{}/pushed-at-proof'",
             bin(&repo).display()
         ),
     );
     let events = out_of(run_with(&repo, &path, &["--merge"]).success());
     assert_eq!(unreviewed(&events)[0]["unreviewed"], unseen(&repo));
-    let at_verify = std::fs::read_to_string(bin(&repo).join("pushed-at-verify")).unwrap();
-    assert!(at_verify.starts_with(&passed), "{at_verify}");
+    let at_proof = std::fs::read_to_string(bin(&repo).join("pushed-at-proof")).unwrap();
+    assert!(at_proof.starts_with(&passed), "{at_proof}");
     assert!(review_prompt(&repo, 4).contains("+unseen"));
 }
 
@@ -300,7 +300,7 @@ fn rebases_amended(repo: &Repo, edit: &str, options: &str) {
 /// rebase left was not taken for the commit that passed, for the reason `because`, and was judged
 /// before it merged.
 fn rebase_judged(repo: &Repo, path: &str, [name, text]: [&str; 2], because: &str) {
-    let (verified, reviewed) = judged(repo);
+    let (proven, reviewed) = judged(repo);
     base_advanced_for_ship(repo, name, text);
     let events = out_of(run_with(repo, path, &["--merge"]).success());
     let said = unreviewed(&events);
@@ -308,7 +308,7 @@ fn rebase_judged(repo: &Repo, path: &str, [name, text]: [&str; 2], because: &str
     let why = said[0]["why"].as_str().unwrap();
     assert!(why.contains("after its rebase"), "{why}");
     assert!(why.contains(because), "{why}");
-    assert!(verify_prompts(repo) > verified);
+    assert!(proof_prompts(repo) > proven);
     assert_eq!(review_prompts(repo), reviewed + 3);
     assert_eq!(merged(repo), [said[0]["unreviewed"].as_str().unwrap()]);
 }
@@ -446,7 +446,7 @@ fn a_unit_an_older_ns_reviewed_is_judged_once_more_and_then_ships() {
         .into_iter()
         .filter(|e| e["state"] != "review" || e.get("judged").is_none())
         .map(|mut e| {
-            if e["state"] == "verify" {
+            if e["state"] == "review" {
                 let entry = e.as_object_mut().unwrap();
                 entry.remove("judged");
                 entry.remove("verdict");
@@ -459,7 +459,32 @@ fn a_unit_an_older_ns_reviewed_is_judged_once_more_and_then_ships() {
     let said = unreviewed(&events);
     assert_eq!(said.len(), 1, "{events:?}");
     assert!(said[0].get("reviewed").is_none());
-    assert_eq!(verify_prompts(&repo), 2);
+    assert_eq!(proof_prompts(&repo), 2);
+    assert_eq!(merged(&repo), [passed]);
+}
+
+#[test]
+fn a_unit_whose_review_passed_with_no_proof_of_its_requirements_is_judged_again_before_it_ships() {
+    let (repo, path) = mergeable(&Fakes::passing());
+    gates_to(&repo, &path, "ship");
+    let passed = commit_of(&repo, "ns/5");
+    let log = repo.path.join(".git/ns/runs.jsonl");
+    let before = lines(&std::fs::read(&log).unwrap());
+    let kept: Vec<_> = before
+        .iter()
+        .filter(|e| e.get("proved").is_none())
+        .collect();
+    assert_eq!(before.len() - kept.len(), 1);
+    assert!(kept
+        .iter()
+        .any(|e| e["judged"] == passed.as_str() && e["verdict"] == "PASS"));
+    let kept: String = kept.iter().map(|e| format!("{e}\n")).collect();
+    std::fs::write(&log, kept).unwrap();
+    let events = out_of(run_with(&repo, &path, &["--merge"]).success());
+    let said = unreviewed(&events);
+    assert_eq!(said.len(), 1, "{events:?}");
+    assert_eq!(said[0]["reviewed"], passed.as_str());
+    assert_eq!(proof_prompts(&repo), 2);
     assert_eq!(merged(&repo), [passed]);
 }
 
@@ -478,7 +503,7 @@ fn a_unit_whose_log_does_not_say_what_its_diff_was_taken_from_is_judged_once_mor
             format!("{e}\n")
         })
         .collect();
-    assert_eq!(removed, 2);
+    assert_eq!(removed, 1);
     std::fs::write(&log, older).unwrap();
     let because = "the run log does not say which commit the diff of";
     rebase_judged(&repo, &path, OTHER, because);
@@ -569,9 +594,9 @@ fn a_line_a_rebase_moves_in_a_unit_taken_over_with_no_build_summary_waits_for_a_
 }
 
 /// A unit with a build summary that `ns` took over from a person, whose rebase then added a line no
-/// one has seen, stuck in `verify` with `verdict`: its branch is rebased, and the change request is
+/// one has seen, stuck in the review with `verdict`: its branch is rebased, and the change request is
 /// still at the commit the person opened it with, which is returned with the `PATH` of fakes that pass.
-fn taken_over_stuck_in_verify(verdict: &'static str) -> (Repo, String, String) {
+fn taken_over_unproven(verdict: &'static str) -> (Repo, String, String) {
     let unproven = Fakes {
         first_verdict: verdict,
         verdict,
@@ -598,7 +623,7 @@ fn taken_over_stuck_in_verify(verdict: &'static str) -> (Repo, String, String) {
     let last = run_log(&repo).last().unwrap().clone();
     assert_eq!(
         (&last["from"], &last["to"]),
-        (&json!("verify"), &json!("stuck"))
+        (&json!("review"), &json!("stuck"))
     );
     assert_ne!(commit_of(&repo, "ns/5"), opened);
     assert_eq!(pushed(&repo), opened);
@@ -607,11 +632,10 @@ fn taken_over_stuck_in_verify(verdict: &'static str) -> (Repo, String, String) {
 }
 
 #[test]
-fn a_unit_taken_over_and_stuck_in_verify_after_a_rebase_resumes_and_is_judged_before_it_ships() {
-    for (verdict, resumes_in) in [(FAIL, "build"), (INCONCLUSIVE, "verify")] {
-        let (repo, path, opened) = taken_over_stuck_in_verify(verdict);
-        let (verified, reviewed) = judged(&repo);
-        assert_eq!(reviewed, 0);
+fn a_unit_taken_over_and_unproven_after_a_rebase_resumes_and_is_judged_before_it_ships() {
+    for (verdict, resumes_in) in [(FAIL, "build"), (INCONCLUSIVE, "review")] {
+        let (repo, path, opened) = taken_over_unproven(verdict);
+        let (proven, reviewed) = judged(&repo);
         let events = out_of(run_with(&repo, &path, &["--merge"]).success());
         assert!(
             events.iter().all(|e| e.get("took_over").is_none()),
@@ -619,9 +643,9 @@ fn a_unit_taken_over_and_stuck_in_verify_after_a_rebase_resumes_and_is_judged_be
         );
         let first = events.iter().find(|e| e.get("state").is_some()).unwrap();
         assert_eq!(first["state"], resumes_in, "{events:?}");
-        assert!(verify_prompts(&repo) > verified, "{verdict}");
-        assert_eq!(review_prompts(&repo), 3, "{verdict}");
-        assert!(review_prompt(&repo, 1).contains("+unseen"));
+        assert!(proof_prompts(&repo) > proven, "{verdict}");
+        assert!(review_prompts(&repo) > reviewed, "{verdict}");
+        assert!(review_prompt(&repo, reviewed + 1).contains("+unseen"));
         let head = pushed(&repo);
         assert_ne!(head, opened);
         assert_eq!(merged(&repo), std::slice::from_ref(&head));
@@ -631,10 +655,11 @@ fn a_unit_taken_over_and_stuck_in_verify_after_a_rebase_resumes_and_is_judged_be
 }
 
 #[test]
-fn a_persons_commit_on_a_unit_taken_over_and_stuck_in_verify_is_kept_and_not_shipped_unjudged() {
-    let (repo, path, opened) = taken_over_stuck_in_verify(INCONCLUSIVE);
+fn a_persons_commit_on_a_unit_taken_over_and_unproven_is_kept_and_not_shipped_unjudged() {
+    let (repo, path, opened) = taken_over_unproven(INCONCLUSIVE);
+    let (_, reviewed) = judged(&repo);
     let mine = person_commits(&repo);
-    // `verify` refuses a branch the build did not leave, for this unit as for any other.
+    // The review refuses a branch the build did not leave, for this unit as for any other.
     run_with(&repo, &path, &["--merge"]).failure();
     assert_eq!(commit_of(&repo, "ns/5"), mine);
     assert_eq!(pushed(&repo), opened);
@@ -644,8 +669,8 @@ fn a_persons_commit_on_a_unit_taken_over_and_stuck_in_verify_is_kept_and_not_shi
     script(&bin(&repo), "on-rebuild", squash);
     let decided = ["--merge", "--decide", "build", "--note", "keep my commit"];
     run_with(&repo, &path, &decided).success();
-    assert_eq!(review_prompts(&repo), 3);
-    assert!(review_prompt(&repo, 1).contains("+a person's edit"));
+    assert_eq!(review_prompts(&repo), reviewed + 3);
+    assert!(review_prompt(&repo, reviewed + 1).contains("+a person's edit"));
     let head = pushed(&repo);
     assert_eq!(merged(&repo), std::slice::from_ref(&head));
     let files = git(&repo.path, &["ls-tree", "--name-only", &head]);
@@ -653,8 +678,8 @@ fn a_persons_commit_on_a_unit_taken_over_and_stuck_in_verify_is_kept_and_not_shi
 }
 
 #[test]
-fn a_unit_taken_over_and_stuck_in_verify_is_not_resumed_over_what_a_person_pushed_since() {
-    let (repo, path, opened) = taken_over_stuck_in_verify(FAIL);
+fn a_unit_taken_over_and_unproven_is_not_resumed_over_what_a_person_pushed_since() {
+    let (repo, path, opened) = taken_over_unproven(FAIL);
     let ours = commit_of(&repo, "ns/5");
     // As from another clone, so that this one has not seen it.
     let author = ["-c", "user.name=t", "-c", "user.email=t@t"];
@@ -669,7 +694,7 @@ fn a_unit_taken_over_and_stuck_in_verify_is_not_resumed_over_what_a_person_pushe
     for part in [
         "not the head of the change request",
         "Put both at the commit you want",
-        "without `verify` or `review`",
+        "without `review`",
     ] {
         assert!(said.contains(part), "{part}: {said}");
     }
@@ -737,9 +762,9 @@ fn said_by(ran: &assert_cmd::assert::Assert) -> String {
     String::from_utf8_lossy(&ran.get_output().stderr).to_string()
 }
 
-/// A unit stuck in `ship`, which pushed it, that goes through `verify` again for a commit made in its
+/// A unit stuck in `ship`, which pushed it, that goes through the review again for a commit made in its
 /// workspace. While it does, a person pushes to its branch and this clone fetches.
-fn pushed_to_during_verify() -> (Repo, String) {
+fn pushed_to_during_review() -> (Repo, String) {
     let cancelled = Fakes {
         ci: Ci::Cancelled,
         ..Fakes::passing()
@@ -748,12 +773,12 @@ fn pushed_to_during_verify() -> (Repo, String) {
     run_with(&repo, &path, &["--merge"]).failure();
     person_commits(&repo);
     let path = tools(&repo, &Fakes::passing());
-    script(&bin(&repo), "on-verify", &person_pushes_script(&repo));
+    script(&bin(&repo), "on-prove", &person_pushes_script(&repo));
     (repo, path)
 }
 
-/// A unit stuck in `verify`, on `verdict`, that never shipped, and the `PATH` of fakes that pass.
-fn stuck_in_verify(verdict: &'static str) -> (Repo, String) {
+/// A unit stuck in the review, on `verdict`, that never shipped, and the `PATH` of fakes that pass.
+fn unproven(verdict: &'static str) -> (Repo, String) {
     let failing = Fakes {
         first_verdict: verdict,
         verdict,
@@ -761,7 +786,7 @@ fn stuck_in_verify(verdict: &'static str) -> (Repo, String) {
     };
     let (repo, path) = mergeable(&failing);
     run_with(&repo, &path, &["--merge"]).failure();
-    assert_eq!(run_log(&repo).last().unwrap()["from"], "verify");
+    assert_eq!(run_log(&repo).last().unwrap()["from"], "review");
     let path = tools(&repo, &Fakes::passing());
     (repo, path)
 }
@@ -769,7 +794,7 @@ fn stuck_in_verify(verdict: &'static str) -> (Repo, String) {
 #[test]
 fn a_run_stops_before_any_session_or_rewrite_when_the_remote_holds_a_persons_commit() {
     for fresh in [false, true] {
-        let (repo, path) = stuck_in_verify(FAIL);
+        let (repo, path) = unproven(FAIL);
         git(&repo.workspace("5"), &["push", "-q", "origin", "ns/5"]);
         person_pushes(&repo);
         base_advanced(&repo, "other.txt", "other");
@@ -908,7 +933,7 @@ fn each_way_out(made: impl Fn() -> (Repo, String, &'static [&'static str])) {
 }
 
 #[test]
-fn each_way_out_works_when_a_person_opened_the_change_request_during_the_first_verify() {
+fn each_way_out_works_when_a_person_opened_the_change_request_during_the_first_review() {
     each_way_out(|| {
         let (repo, path) = mergeable(&Fakes::passing());
         forge_at_origin(&repo);
@@ -917,24 +942,24 @@ fn each_way_out_works_when_a_person_opened_the_change_request_during_the_first_v
             bin(&repo).display(),
             person_pushes_script(&repo)
         );
-        script(&bin(&repo), "on-verify", &push);
+        script(&bin(&repo), "on-prove", &push);
         (repo, path, &["--merge"])
     });
 }
 
 #[test]
-fn each_way_out_works_when_a_person_pushed_during_a_later_verify() {
+fn each_way_out_works_when_a_person_pushed_during_a_later_review() {
     each_way_out(|| {
-        let (repo, path) = pushed_to_during_verify();
+        let (repo, path) = pushed_to_during_review();
         (repo, path, &["--merge"])
     });
 }
 
 #[test]
-fn each_way_out_works_for_a_unit_taken_over_that_was_pushed_to_during_verify() {
+fn each_way_out_works_for_a_unit_taken_over_that_was_pushed_to_during_review() {
     each_way_out(|| {
-        let (repo, path, _) = taken_over_stuck_in_verify(INCONCLUSIVE);
-        script(&bin(&repo), "on-verify", &person_pushes_script(&repo));
+        let (repo, path, _) = taken_over_unproven(INCONCLUSIVE);
+        script(&bin(&repo), "on-prove", &person_pushes_script(&repo));
         (repo, path, &["--merge"])
     });
 }
@@ -962,11 +987,11 @@ fn each_way_out_works_for_a_unit_with_no_build_summary() {
 }
 
 #[test]
-fn each_way_out_works_for_a_unit_stuck_in_verify() {
+fn each_way_out_works_for_a_unit_unproven() {
     for verdict in [FAIL, INCONCLUSIVE] {
         for opened in [false, true] {
             each_way_out(|| {
-                let (repo, path) = stuck_in_verify(verdict);
+                let (repo, path) = unproven(verdict);
                 person_pushes(&repo);
                 forge_at_origin(&repo);
                 if opened {
@@ -1038,7 +1063,7 @@ fn each_way_out_works_for_a_unit_stuck_in_build() {
 
 #[test]
 fn each_way_out_works_for_a_unit_that_waits_at_a_gate() {
-    for state in ["verify", "review", "ship"] {
+    for state in ["review", "ship"] {
         each_way_out(|| {
             let (repo, path) = mergeable(&Fakes::passing());
             gates_to(&repo, &path, state);
@@ -1165,7 +1190,7 @@ fn log_of_an_older_ns(repo: &Repo) {
     std::fs::write(&file, old.join("\n") + "\n").unwrap();
 }
 
-/// A unit that an older `ns` shipped, and whose build then reworked what it shipped, stuck in `verify`.
+/// A unit that an older `ns` shipped, and whose build then reworked what it shipped, stuck in the review.
 fn shipped_by_an_older_ns() -> (Repo, String) {
     let cancelled = Fakes {
         ci: Ci::Cancelled,
@@ -1194,7 +1219,7 @@ fn shipped_by_an_older_ns() -> (Repo, String) {
         "do it another way",
     ];
     run_with(&repo, &path, &decided).failure();
-    assert_eq!(run_log(&repo).last().unwrap()["from"], "verify");
+    assert_eq!(run_log(&repo).last().unwrap()["from"], "review");
     log_of_an_older_ns(&repo);
     let path = tools(&repo, &Fakes::passing());
     (repo, path)
@@ -1217,7 +1242,7 @@ fn a_unit_with_no_workspace_ships_after_either_way_out() {
         for opened in [false, true] {
             for keeps in [false, true] {
                 let (repo, path) = if fresh {
-                    stuck_in_verify(FAIL)
+                    unproven(FAIL)
                 } else {
                     mergeable(&Fakes::passing())
                 };
@@ -1295,7 +1320,7 @@ fn a_kept_commit_that_conflicts_with_a_later_build_ships_as_the_person_resolved_
     };
     let path = tools(&repo, &fakes);
     let does = "echo mine > thing.txt; git commit -q -a -m mine";
-    script(&bin(&repo), "on-verify", &person_in_clone(&repo, does));
+    script(&bin(&repo), "on-prove", &person_in_clone(&repo, does));
     let decided = ["--merge", "--decide", "build", "--note", "rework it"];
     let ran = run_with(&repo, &path, &decided);
     let (_, keep) = ways_out(&said_by(&ran));
@@ -1332,14 +1357,14 @@ fn a_kept_commit_that_conflicts_with_a_later_build_ships_as_the_person_resolved_
 
 #[test]
 fn a_commit_a_person_was_told_to_put_the_branch_back_at_is_not_taken_over_unjudged() {
-    let (repo, path) = stuck_in_verify(INCONCLUSIVE);
+    let (repo, path) = unproven(INCONCLUSIVE);
     person_pushes(&repo);
     forge_at_origin(&repo);
     let said = said_by(&run_with(&repo, &path, &["--merge"]).failure());
     followed(&repo, &path, &ways_out(&said).0);
-    // Opened by a person, at the commit `verify` could not prove.
+    // Opened by a person, at the commit the review could not prove.
     forge_mark(&repo, "opened", "");
-    let (verified, reviewed) = judged(&repo);
+    let (proven, reviewed) = judged(&repo);
     let ran = run_with(&repo, &path, &["--merge"]).success();
     let said = said_by(&ran);
     assert!(
@@ -1351,7 +1376,7 @@ fn a_commit_a_person_was_told_to_put_the_branch_back_at_is_not_taken_over_unjudg
         events.iter().all(|e| e.get("took_over").is_none()),
         "{events:?}"
     );
-    assert!(verify_prompts(&repo) > verified && review_prompts(&repo) > reviewed);
+    assert!(proof_prompts(&repo) > proven && review_prompts(&repo) > reviewed);
     merged_with(&repo, false);
 }
 
@@ -1397,7 +1422,7 @@ const AMENDS: &str = "echo more > more.txt; git add -A; \
                       git -c user.name=t -c user.email=t@t commit -q --amend --no-edit";
 
 #[test]
-fn a_removal_pushed_while_a_rebased_unit_is_verified_is_not_overwritten() {
+fn a_removal_pushed_while_a_rebased_unit_is_reviewed_is_not_overwritten() {
     let cancelled = Fakes {
         ci: Ci::Cancelled,
         ..Fakes::passing()
@@ -1410,13 +1435,13 @@ fn a_removal_pushed_while_a_rebased_unit_is_verified_is_not_overwritten() {
     person_commits(&repo);
     let path = tools(&repo, &Fakes::passing());
     let removes = person_removes_script(&repo, "extra.txt");
-    script(&bin(&repo), "on-verify", &removes);
+    script(&bin(&repo), "on-prove", &removes);
     refused_for_theirs(&repo, run_with(&repo, &path, &["--merge"]));
     is_removal(&repo, "extra.txt");
 }
 
 #[test]
-fn a_removal_pushed_while_a_reworked_unit_is_verified_is_not_overwritten() {
+fn a_removal_pushed_while_a_reworked_unit_is_reviewed_is_not_overwritten() {
     let (repo, path) = mergeable(&Fakes::passing());
     builds_extra(&repo);
     run_with(&repo, &path, &[]).success();
@@ -1424,7 +1449,7 @@ fn a_removal_pushed_while_a_reworked_unit_is_verified_is_not_overwritten() {
         script(&bin(&repo), name, AMENDS);
     }
     let removes = person_removes_script(&repo, "extra.txt");
-    script(&bin(&repo), "on-verify", &removes);
+    script(&bin(&repo), "on-prove", &removes);
     let decided = ["--merge", "--decide", "build", "--note", "add more"];
     refused_for_theirs(&repo, run_with(&repo, &path, &decided));
     is_removal(&repo, "extra.txt");
@@ -1441,7 +1466,7 @@ fn a_removal_pushed_to_a_unit_an_older_ns_shipped_is_not_overwritten() {
 
 #[test]
 fn a_removal_of_all_a_unit_adds_stops_a_fresh_run_before_its_workspace_is_deleted() {
-    let (repo, path) = stuck_in_verify(FAIL);
+    let (repo, path) = unproven(FAIL);
     person_removes(&repo, "thing.txt");
     let (before, calls) = (commit_of(&repo, "ns/5"), read_calls(&repo));
     let ran = run_with(&repo, &path, &["--merge", "--fresh"]);
@@ -1518,7 +1543,7 @@ fn what_a_person_did_to_the_change_ships_when_they_keep_it_as_told() {
                 for name in ["on-build", "on-rebuild"] {
                     script(&bin(&repo), name, AMENDS);
                 }
-                script(&bin(&repo), "on-verify", &pushes);
+                script(&bin(&repo), "on-prove", &pushes);
                 let decided = ["--merge", "--decide", "build", "--note", "add more"];
                 run_with(&repo, &path, &decided)
             } else {
@@ -1597,7 +1622,7 @@ fn a_kept_commit_whose_file_a_later_build_fixes_ships_with_no_second_refusal() {
 
 #[test]
 fn a_unit_is_not_built_again_before_the_person_puts_the_branch_back() {
-    let (repo, path) = pushed_to_during_verify();
+    let (repo, path) = pushed_to_during_review();
     let said = said_by(&run_with(&repo, &path, &["--merge"]).failure());
     followed(&repo, &path, &ways_out(&said).1[..1]);
     // Its work is in the workspace, but nothing says that this is all they want of it.
@@ -1609,11 +1634,11 @@ fn a_unit_is_not_built_again_before_the_person_puts_the_branch_back() {
 
 #[test]
 fn a_commit_pushed_after_the_branch_was_put_back_is_refused_again() {
-    let (repo, path) = pushed_to_during_verify();
+    let (repo, path) = pushed_to_during_review();
     let said = said_by(&run_with(&repo, &path, &["--merge"]).failure());
     followed(&repo, &path, &ways_out(&said).1[..3]);
     std::fs::remove_file(bin(&repo).join("theirs")).unwrap();
-    std::fs::remove_file(bin(&repo).join("on-verify")).unwrap();
+    std::fs::remove_file(bin(&repo).join("on-prove")).unwrap();
     person_pushes(&repo);
     refused_for_theirs(&repo, run_with(&repo, &path, &["--merge"]));
 }
@@ -1732,9 +1757,9 @@ fn a_unit_with_a_persons_commit_ships_however_often_the_base_moves_after_its_rev
     run_with(&repo, &path, &once).failure();
     person_commits(&repo);
     tools(&repo, &Fakes::passing());
-    // Another change merges during the verification, and two more while `ship` waits.
+    // Another change merges during the review, and two more while `ship` waits.
     let during = base_advance_script(&repo, "during.txt", "during $$");
-    script(&bin(&repo), "on-verify", &during);
+    script(&bin(&repo), "on-prove", &during);
     base_moves_on_checks(&repo, 2);
     let events = out_of(run_with(&repo, &path, &once).success());
     // Only the person's own commit was new.
@@ -1930,23 +1955,21 @@ fn a_branch_that_keeps_moving_leaves_the_unit_stuck_and_its_commit_and_why_are_s
 }
 
 #[test]
-fn a_branch_moved_before_verify_or_review_is_not_judged_from_the_files_it_left() {
-    for state in ["verify", "review"] {
-        let (repo, path) = mergeable(&Fakes::passing());
-        gates_to(&repo, &path, state);
-        branch_moved(&repo);
-        let before = judged(&repo);
-        let args = ["--merge", "--max-attempts", "1"];
-        let events = out_of(run_with(&repo, &path, &args).failure());
-        let stuck = events.iter().find(|e| e["to"] == "stuck").unwrap();
-        assert_eq!(
-            (&stuck["from"], &stuck["reason"]),
-            (&json!(state), &json!("went_wrong"))
-        );
-        assert!(read(&repo, "evidence.md").contains("not as the build left it"));
-        assert_eq!(judged(&repo), before, "{state}");
-        assert_eq!(pushed(&repo), "");
-    }
+fn a_branch_moved_before_the_review_is_not_judged_from_the_files_it_left() {
+    let (repo, path) = mergeable(&Fakes::passing());
+    gates_to(&repo, &path, "review");
+    branch_moved(&repo);
+    let before = judged(&repo);
+    let args = ["--merge", "--max-attempts", "1"];
+    let events = out_of(run_with(&repo, &path, &args).failure());
+    let stuck = events.iter().find(|e| e["to"] == "stuck").unwrap();
+    assert_eq!(
+        (&stuck["from"], &stuck["reason"]),
+        (&json!("review"), &json!("went_wrong"))
+    );
+    assert!(read(&repo, "evidence.md").contains("not as the build left it"));
+    assert_eq!(judged(&repo), before);
+    assert_eq!(pushed(&repo), "");
 }
 
 #[test]
@@ -1963,7 +1986,7 @@ fn a_branch_moved_while_the_unit_waits_for_a_merge_is_not_pushed_with_the_next_r
     let last = events.last().unwrap();
     assert_eq!(
         (&last["from"], &last["to"], &last["reason"]),
-        (&json!("clean_up"), &json!("verify"), &json!("unreviewed"))
+        (&json!("clean_up"), &json!("review"), &json!("unreviewed"))
     );
     assert_eq!(pushed(&repo), passed);
     run_with(&repo, &path, &[]).success();

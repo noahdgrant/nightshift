@@ -3,7 +3,7 @@ use crate::common;
 use assert_cmd::Command;
 use common::{git, lock_wait_seen, output_wait, script, Repo};
 
-/// How the fake `claude` behaves. It builds, and when asked to verify it checks and ends with a
+/// How the fake `claude` behaves. It builds, and when asked to review it proves, reads and ends with a
 /// verdict.
 pub struct Fakes {
     /// The verdict the first check ends with.
@@ -21,7 +21,7 @@ pub struct Fakes {
     pub agent_runs_checks: bool,
     /// Whether the first build session ends with an overloaded service, as one the service dropped.
     pub first_build_dropped: bool,
-    /// The verdict the first review ends with.
+    /// The verdict the first review session ends with, of those that only read when there are others.
     pub first_review: &'static str,
     /// The verdict every later review ends with.
     pub review: &'static str,
@@ -85,10 +85,10 @@ pub struct Fakes {
     /// How the retrospective session ends: `""` grades well, `"fail"` exits non-zero, `"bad"`
     /// answers with no grade line, `"limit"` ends on a usage limit with no reset, `"hang"` never finishes and writes its pid to `retro.pid`, `"line:<text>"` answers `<text>`.
     pub retro: &'static str,
-    /// When not empty, every verification ends with no verdict in a session that can be resumed,
+    /// When not empty, every proof ends with no verdict in a session that can be resumed,
     /// and this is what the resumed session answers when told to end with a verdict line, except
     /// that `"dies"` answers `VERDICT: PASS` and exits non-zero, and `"first dies"` makes the
-    /// verification itself exit non-zero after giving its session id, and the resumed session
+    /// proof itself exit non-zero after giving its session id, and the resumed session
     /// answer `VERDICT: PASS`.
     pub told: &'static str,
     /// What the session that checks what only a merge could show answers, one line of `printf %b`;
@@ -470,7 +470,7 @@ esac"#,
 reviewed="{bin}/reviewed"
 p="$(cat)"
 kind=build
-case "$p" in *"Give the missing statuses"*) kind=status;; *"Write the findings that miss the form"*) kind=raising;; *"The risk of one change"*) kind=risk;; *"You check what only a merge could show"*) kind=after_merge;; *"ended with no build summary"*) kind=ask;; *"Rewrite the build summary"*) kind=summary;; *"Check the rewritten build summary"*) kind=recheck;; *"The finding, from the "*) kind=verifier;; *"You diagnose one bug"*) kind=troubleshoot;; *"decide what happens to one unit"*) kind=triage;; *"Find what must be fixed before this change merges"*) kind=review;; *"Run the real thing and record what you saw"*) kind=verify;; *"You grade how one unit went"*) kind=retrospective;; esac
+case "$p" in *"Give the missing statuses"*) kind=status;; *"Write the findings that miss the form"*) kind=raising;; *"The risk of one change"*) kind=risk;; *"You check what only a merge could show"*) kind=after_merge;; *"ended with no build summary"*) kind=ask;; *"Rewrite the build summary"*) kind=summary;; *"Check the rewritten build summary"*) kind=recheck;; *"The finding, from the "*) kind=verifier;; *"You diagnose one bug"*) kind=troubleshoot;; *"decide what happens to one unit"*) kind=triage;; *"find what must be fixed before it merges"*) kind=review;; *"You grade how one unit went"*) kind=retrospective;; esac
 echo "$kind $*" >> "{bin}/claude.calls"
 # Marks what follows as the build summary, in a session that was not resumed unless it should.
 mark() {{ case "$args" in *--resume*) [ '{resume_marks}' = true ] || return 0;; esac; echo '<!-- ns:summary -->'; }}
@@ -482,6 +482,7 @@ args="$*"
 case "$p" in
 *"Give the missing statuses"*) printf %s "$p" > "{bin}/status.prompt"; cat "{bin}/status-says";;
 *"Judge whether an escaped defect makes a fair review case"*) n=$(ls "{bin}"/escaped.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/escaped.prompt.$((n+1))"; cat "{bin}/escaped-says";;
+*"Write the evidence again"*) printf %s "$p" > "{bin}/evidence.prompt"; if [ -e "{bin}/evidence-says" ]; then cat "{bin}/evidence-says"; else echo 'Nothing to add.'; fi;;
 *"Write the findings that miss the form"*) printf %s "$p" > "{bin}/raising.prompt"; if [ -e "{bin}/raising-says" ]; then cat "{bin}/raising-says"; else echo None; fi;;
 *"The risk of one change"*)
   n=$(ls "{bin}"/risk.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/risk.prompt.$((n+1))"; pwd > "{bin}/risk.dir"; ls -A > "{bin}/risk.files"
@@ -503,13 +504,31 @@ case "$p" in
   case "$(printf %s '{verifiers}' | cut -c$((n+1)))" in n) printf 'REASON: the code is right\nNOT CONFIRMED\n';; x) echo 'Ran out of ideas.';; e) exit 3;; w) touch stray.txt; printf 'REASON: it is wrong\nCONFIRMED\n';; *) printf 'REASON: it is wrong\nCONFIRMED\n';; esac;;
 *"You diagnose one bug"*) {session}*) printf '### Repro\nrun it\n\nROUTE: build\n';; esac;;
 *"decide what happens to one unit"*) {session}*) printf 'Small.\nLABELS: type:feat\nTOUCHES: thing.txt (new)\nROUTE: build\n';; esac;;
-*"Find what must be fixed before this change merges"*)
+*"find what must be fixed before it merges"*)
   n=$(ls "{bin}"/review.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/review.prompt.$((n+1))"
   if [ -n "{review_dies_in}" ] && [ ! -e "{bin}/review.died" ] && printf %s "$p" | grep -q "^{review_dies_in}: review only"; then touch "{bin}/review.died"; exit 9; fi
-  if [ -e "{bin}/review-later" ] && printf %s "$p" | grep -q '^# Findings from the previous review'; then cat "{bin}/review-later"; [ ! -e "{bin}/review-last" ] || mv "{bin}/review-last" "{bin}/review-later"; exit 0; fi
-  {{ if echo "$p" | grep -q thing.txt; then echo reviewed the diff; else echo saw no diff; fi
+  proven=
+  case "$p" in *"Another session has proven the requirements"*) ;; *)
+    n=$(ls "{bin}"/proof.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/proof.prompt.$((n+1))"
+    shown=; [ -x "{bin}/on-prove" ] && shown="$("{bin}/on-prove"; echo x)"
+    {crash}{edit}if [ -n '{told}' ]; then printf '%s\n' '{{"type":"result","result":"checked it\n### R1\nPASS\nEVIDENCE: PASS\nall fine\n","session_id":"sess-v"}}'; if [ '{told}' = 'first dies' ]; then exit 9; fi; exit 0; fi
+    if [ -e "$seen" ]; then says='{verdict}'; else touch "$seen"; says='{first}'; fi
+    case "$shown$says" in *'### '*) r=;; *PASS*) r='### R1
+PASS: ran it
+';; *FAIL*) r='### R1
+FAIL: ran it
+';; *INCONCLUSIVE*) r='### R1
+INCONCLUSIVE: cannot run it
+';; *) r=;; esac
+    proven="${{shown%x}}checked it
+$r$says
+";;
+  esac
+  if [ -e "{bin}/review-later" ] && printf %s "$p" | grep -q '^# Findings from the previous review'; then
+    if grep -q '"result":"' "{bin}/review-later"; then sed "s/\"result\":\"/&$(printf %s "$proven" | sed 's/$/\\\\n/' | tr -d '\n')/" "{bin}/review-later"; else printf %s "$proven"; cat "{bin}/review-later"; fi; [ ! -e "{bin}/review-last" ] || mv "{bin}/review-last" "{bin}/review-later"; exit 0; fi
+  {{ printf %s "$proven"; if echo "$p" | grep -q thing.txt; then echo reviewed the diff; else echo saw no diff; fi
   if [ -n "{review_fails_in}" ] && printf %s "$p" | grep -q "^{review_fails_in}: review only" && {{ [ {review_fails_rounds} -eq 0 ] || [ "$(grep -c '^build' "{bin}/claude.calls")" -le {review_fails_rounds} ]; }}; then statuses '{fails_with}'; {finding}echo '{fails_with}'
-  elif [ -e "$reviewed" ]; then statuses '{review}'; echo '{review}'; else touch "$reviewed"; echo '{first_review}'; fi; }} | resumable;;
+  elif [ -e "$reviewed" ] || printf %s "$p" | grep -q '^\(Requirements and tests\|Spec\): review only'; then statuses '{review}'; echo '{review}'; else touch "$reviewed"; echo '{first_review}'; fi; }} | resumable;;
 *"You grade how one unit went"*)
   if [ -e "{bin}/gate" ]; then log="$(cat "{bin}/gate")"; i=0; while [ $i -lt 600 ] && ! grep -q '"heartbeat"' "$log" 2>/dev/null; do i=$((i+1)); sleep 0.05; done; fi
   printf %s "$p" > "{bin}/retro.prompt"; [ -x "{bin}/on-retro" ] && "{bin}/on-retro"
@@ -521,12 +540,6 @@ case "$p" in
   line:*) echo "$(printf %s '{retro}' | cut -c6-)";;
   *) echo 'Looked at everything.'; echo 'GRADE: efficiency 0.8 one failed call, then straight on'; echo 'GRADE: redundant-tests 1 none'; echo 'GRADE: verbosity 0.9 tight'; echo 'GRADE: followed-the-brief 0.7 one extra';  if printf %s "$p" | grep -q '^## mine$'; then echo 'GRADE: mine 0.5 fine'; fi;;
   esac;;
-*"Run the real thing and record what you saw"*)
-  n=$(ls "{bin}"/verify.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/verify.prompt.$((n+1))"
-  [ -x "{bin}/on-verify" ] && "{bin}/on-verify"
-  {crash}{edit}if [ -n '{told}' ]; then printf '%s\n' '{{"type":"result","result":"checked it\nall fine\n","session_id":"sess-v"}}'; if [ '{told}' = 'first dies' ]; then exit 9; fi; exit 0; fi
-  echo checked it
-  if [ -e "$seen" ]; then echo '{verdict}'; else touch "$seen"; echo '{first}'; fi;;
 *"VERDICT: FAIL"*) printf %s "$p" > "{bin}/rebuild.prompt"; [ -x "{bin}/on-rebuild" ] && "{bin}/on-rebuild"; mark; echo rebuilt with the evidence;;
 *"The checks failed:"*) [ -f "{bin}/on-checks-fix" ] && . "{bin}/on-checks-fix"; touch "{bin}/fixed"; mark; echo fixed it;;
 *"left uncommitted changes"*) {when_told}mark; echo committed when told;;
@@ -541,8 +554,8 @@ exit {exit}"#,
             } else {
                 "no"
             },
-            verdict = fakes.verdict,
-            first = fakes.first_verdict,
+            verdict = fakes.verdict.replace("VERDICT", "EVIDENCE"),
+            first = fakes.first_verdict.replace("VERDICT", "EVIDENCE"),
             review = fakes.review,
             first_review = fakes.first_review,
             retro = fakes.retro,
@@ -651,16 +664,16 @@ fn run_unset(repo: &Repo, path: &str) -> assert_cmd::assert::Assert {
     )
 }
 
-/// How many times verify ran, as `ns unit run` left it in the log.
-fn verify_runs(repo: &Repo) -> usize {
+/// How many times review ran, as `ns unit run` left it in the log.
+fn review_runs(repo: &Repo) -> usize {
     run_log(repo)
         .iter()
-        .filter(|e| e["from"] == "verify")
+        .filter(|e| e["from"] == "review")
         .count()
 }
 
-/// A unit whose every verification fails.
-fn verify_fails() -> Fakes {
+/// A unit whose every proof fails.
+fn unmet_always() -> Fakes {
     Fakes {
         first_verdict: FAIL,
         verdict: FAIL,
@@ -671,36 +684,36 @@ fn verify_fails() -> Fakes {
 #[test]
 fn with_no_option_and_no_setting_a_state_runs_three_times_before_the_unit_is_stuck() {
     let repo = Repo::new();
-    let fakes = verify_fails();
+    let fakes = unmet_always();
     run_unset(&repo, &tools(&repo, &fakes)).failure();
-    assert_eq!(verify_runs(&repo), 3);
+    assert_eq!(review_runs(&repo), 3);
 }
 
 #[test]
 fn a_setting_of_one_runs_a_state_once() {
     let repo = Repo::new();
     set_manifest(&repo, "[run]\nmax_attempts = 1\n");
-    let fakes = verify_fails();
+    let fakes = unmet_always();
     run_unset(&repo, &tools(&repo, &fakes)).failure();
-    assert_eq!(verify_runs(&repo), 1);
+    assert_eq!(review_runs(&repo), 1);
 }
 
 #[test]
 fn the_option_wins_over_the_setting() {
     let repo = Repo::new();
     set_manifest(&repo, "[run]\nmax_attempts = 5\n");
-    let fakes = verify_fails();
+    let fakes = unmet_always();
     run_with(&repo, &tools(&repo, &fakes), &["--max-attempts", "2"]).failure();
-    assert_eq!(verify_runs(&repo), 2);
+    assert_eq!(review_runs(&repo), 2);
 }
 
 #[test]
 fn a_setting_of_five_is_used_when_there_is_no_option() {
     let repo = Repo::new();
     set_manifest(&repo, "[run]\nmax_attempts = 5\n");
-    let fakes = verify_fails();
+    let fakes = unmet_always();
     run_unset(&repo, &tools(&repo, &fakes)).failure();
-    assert_eq!(verify_runs(&repo), 5);
+    assert_eq!(review_runs(&repo), 5);
 }
 
 #[test]
@@ -808,7 +821,7 @@ fn a_transcript_that_cannot_be_deleted_does_not_stop_the_run() {
         .unwrap()
         .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(9 * 86_400))
         .unwrap();
-    let other = transcript_keep(&repo, "verify-1.jsonl", 8);
+    let other = transcript_keep(&repo, "review-1.jsonl", 8);
     run_unset(&repo, &tools(&repo, &Fakes::passing())).success();
     assert!(stuck.exists());
     assert!(!other.exists());
@@ -898,7 +911,7 @@ pub fn moves(out: Vec<u8>) -> Vec<String> {
         .collect()
 }
 
-/// The model each session of `kind` (build, verify, review, triage or troubleshoot) was started
+/// The model each session of `kind` (build, review, triage or troubleshoot) was started
 /// with, in order: the name after `--model`, or `-` when the session was given none.
 pub fn models_used(repo: &Repo, kind: &str) -> Vec<String> {
     std::fs::read_to_string(repo.path.parent().unwrap().join("bin/claude.calls"))
@@ -1069,7 +1082,7 @@ fn a_reader_that_goes_away_mid_session_does_not_stop_the_session_or_its_log() {
 }
 
 #[test]
-fn run_sets_up_builds_verifies_and_prints_each_move() {
+fn run_sets_up_builds_reviews_and_prints_each_move() {
     let repo = Repo::new();
     let out = run(&repo, &tools(&repo, &Fakes::passing()))
         .success()
@@ -1081,8 +1094,7 @@ fn run_sets_up_builds_verifies_and_prints_each_move() {
         [
             "start setup",
             "setup>build",
-            "build>verify",
-            "verify>review",
+            "build>review",
             "review>ship",
             "ship>clean_up",
             "waiting merge",
@@ -1284,7 +1296,7 @@ fn a_refused_assignment_is_said_on_stderr_and_does_not_stop_the_unit() {
     assert_eq!(read(&repo, "ship.md"), "https://forge.example/9\n");
 }
 
-/// A verification that proves R1 by the change request's check `check`, and passes.
+/// A proof that proves R1 by the change request's check `check`, and passes.
 fn left_to(check: &str) -> &'static str {
     Box::leak(
         format!("### R1\nCHECK `{check}`: only the forge runs the workflow\n\n## Workarounds\nNone\nVERDICT: PASS")
@@ -1307,14 +1319,8 @@ fn a_requirement_left_to_a_check_merges_once_that_check_passes() {
         .stdout
         .clone();
     assert_eq!(
-        &moves(out)[..5],
-        [
-            "start setup",
-            "setup>build",
-            "build>verify",
-            "verify>review",
-            "review>ship"
-        ]
+        &moves(out)[..4],
+        ["start setup", "setup>build", "build>review", "review>ship"]
     );
     assert_eq!(gh_log(&repo).matches("pr merge").count(), 1);
 }
@@ -1340,7 +1346,7 @@ fn a_requirement_left_to_a_check_that_is_never_reported_is_not_merged() {
     assert!(!gh_log(&repo).contains("pr merge"));
     assert_eq!(
         read(&repo, "evidence.md"),
-        "The check e2e that verify left requirements to did not run on the change request, or was skipped. \
+        "The check e2e that the review left requirements to did not run on the change request, or was skipped. \
          Make it run, or prove the requirements another way.\n\
          ### R1\nCHECK `e2e`: only the forge runs the workflow\n\nVERDICT: FAIL\n"
     );
@@ -1368,7 +1374,7 @@ fn a_requirement_left_to_a_check_that_was_skipped_is_not_merged() {
     assert!(!gh_log(&repo).contains("pr merge"));
     assert_eq!(
         read(&repo, "evidence.md"),
-        "The check e2e that verify left requirements to did not run on the change request, or was skipped. \
+        "The check e2e that the review left requirements to did not run on the change request, or was skipped. \
          Make it run, or prove the requirements another way.\n\
          ### R1\nCHECK `e2e`: only the forge runs the workflow\n\nVERDICT: FAIL\n"
     );
@@ -1393,18 +1399,12 @@ fn a_check_line_ns_cannot_read_does_not_merge() {
     .get_output()
     .stdout
     .clone();
-    assert_eq!(moves(out).last().unwrap(), "verify>stuck");
+    assert_eq!(moves(out).last().unwrap(), "review>stuck");
     assert!(!gh_log(&repo).contains("pr merge"));
-    assert_eq!(
-        read(&repo, "evidence.md"),
-        "checked it\n### R1\nCHECK ci: only the forge runs the workflow\n\n## Workarounds\nNone\n\n\
-         The verification passed, but ns cannot read the verdict of these requirements. \
-         A requirement left to a check has the line CHECK `<name>`: <why> alone, after a PASS \
-         line or none. Reword any other line that has the word CHECK, a PASS line included, and \
-         drop a CHECK line that follows a FAIL or INCONCLUSIVE line.\n\n\
-         ### R1\nCHECK ci: only the forge runs the workflow\n\
-         VERDICT: FAIL\n"
-    );
+    let evidence = read(&repo, "evidence.md");
+    let why = "`R1` has the word CHECK where `ns` cannot read it";
+    assert!(evidence.contains(why), "{evidence}");
+    assert!(evidence.ends_with("VERDICT: ERROR\n"), "{evidence}");
 }
 
 #[test]
@@ -1426,18 +1426,12 @@ fn a_check_in_a_numbered_line_does_not_merge() {
     .get_output()
     .stdout
     .clone();
-    assert_eq!(moves(out).last().unwrap(), "verify>stuck");
+    assert_eq!(moves(out).last().unwrap(), "review>stuck");
     assert!(!gh_log(&repo).contains("pr merge"));
-    assert_eq!(
-        read(&repo, "evidence.md"),
-        "checked it\n### R1\n1. CHECK `ci`: only the forge runs the workflow\n\n## Workarounds\nNone\n\n\
-         The verification passed, but ns cannot read the verdict of these requirements. \
-         A requirement left to a check has the line CHECK `<name>`: <why> alone, after a PASS \
-         line or none. Reword any other line that has the word CHECK, a PASS line included, and \
-         drop a CHECK line that follows a FAIL or INCONCLUSIVE line.\n\n\
-         ### R1\n1. CHECK `ci`: only the forge runs the workflow\n\
-         VERDICT: FAIL\n"
-    );
+    let evidence = read(&repo, "evidence.md");
+    let why = "`R1` has the word CHECK where `ns` cannot read it";
+    assert!(evidence.contains(why), "{evidence}");
+    assert!(evidence.ends_with("VERDICT: ERROR\n"), "{evidence}");
 }
 
 #[test]
@@ -1460,7 +1454,7 @@ fn a_check_line_naming_two_checks_does_not_merge() {
     .get_output()
     .stdout
     .clone();
-    assert_eq!(moves(out).last().unwrap(), "verify>stuck");
+    assert_eq!(moves(out).last().unwrap(), "review>stuck");
     assert!(!gh_log(&repo).contains("pr merge"));
 }
 
@@ -1489,7 +1483,7 @@ fn a_check_after_a_local_pass_waits_for_the_check() {
     assert!(!gh_log(&repo).contains("pr merge"));
     assert_eq!(
         read(&repo, "evidence.md"),
-        "The check e2e that verify left requirements to did not run on the change request, or was skipped. \
+        "The check e2e that the review left requirements to did not run on the change request, or was skipped. \
          Make it run, or prove the requirements another way.\n\
          ### R1\n- PASS locally: scripts/check.sh exits 0\n```sh\n# the job script\nscripts/check.sh\n```\n\
          - CHECK `e2e`: only the forge reports the job\n\nVERDICT: FAIL\n"
@@ -1521,7 +1515,7 @@ fn a_second_check_a_requirement_was_left_to_is_waited_on() {
     assert!(!gh_log(&repo).contains("pr merge"));
     assert_eq!(
         read(&repo, "evidence.md"),
-        "The check e2e that verify left requirements to did not run on the change request, or was skipped. \
+        "The check e2e that the review left requirements to did not run on the change request, or was skipped. \
          Make it run, or prove the requirements another way.\n\
          ### R1\n- CHECK `ci`: only the forge runs the job\n- CHECK `e2e`: only the forge runs the suite\n\n\
          VERDICT: FAIL\n"
@@ -1580,7 +1574,7 @@ fn a_failed_check_a_requirement_was_left_to_sends_the_unit_back_to_build_with_it
         ci: Ci::FailsOnce,
         ..Fakes::passing()
     };
-    // The rebuild leaves the code unchanged, so `verify` does not run again and `lint` is still
+    // The rebuild leaves the code unchanged, so `review` does not run again and `lint` is still
     // the check the requirement was left to; it is not reported again, so the unit ends stuck.
     let out = run_with(
         &repo,
@@ -1598,7 +1592,7 @@ fn a_failed_check_a_requirement_was_left_to_sends_the_unit_back_to_build_with_it
         prompt.contains(
             "The checks on the change request failed, and again when they ran again: lint. \
              Fix them.\n\
-             Verify left these requirements to them:\n\
+             The review left these requirements to them:\n\
              ### R1\nCHECK `lint`: only the forge runs the workflow\n"
         ),
         "{prompt}"
@@ -1615,7 +1609,7 @@ const COMMENTS: &str = r#"[[{"id":31,"user":{"login":"ann"},"created_at":"2026-1
 {"id":32,"user":{"login":"zed"},"created_at":"2026-11-05T11:00:00Z","body":"Outsider says skip it.","author_association":"NONE"}]]"#;
 
 #[test]
-fn build_verify_and_review_are_shown_the_teams_comments_after_the_body() {
+fn build_and_review_are_shown_the_teams_comments_after_the_body() {
     let repo = Repo::new();
     let fakes = Fakes {
         comments: COMMENTS,
@@ -1623,7 +1617,7 @@ fn build_verify_and_review_are_shown_the_teams_comments_after_the_body() {
     };
     run(&repo, &tools(&repo, &fakes)).success();
     let bin = repo.path.parent().unwrap().join("bin");
-    for name in ["build.prompt", "verify.prompt.1", "review.prompt.1"] {
+    for name in ["build.prompt", "proof.prompt.1", "review.prompt.1"] {
         let prompt = std::fs::read_to_string(bin.join(name)).unwrap();
         assert!(
             prompt.contains(
@@ -1659,7 +1653,7 @@ fn long_thread() -> &'static str {
 }
 
 #[test]
-fn build_verify_and_review_are_given_the_intent_the_spec_and_the_plan_however_long_the_thread_is() {
+fn build_and_review_are_given_the_intent_the_spec_and_the_plan_however_long_the_thread_is() {
     let repo = Repo::new();
     let fakes = Fakes {
         comments: long_thread(),
@@ -1678,7 +1672,7 @@ fn build_verify_and_review_are_given_the_intent_the_spec_and_the_plan_however_lo
         (Some(1), Some(1))
     );
     let bin = repo.path.parent().unwrap().join("bin");
-    for name in ["build.prompt", "verify.prompt.1", "review.prompt.1"] {
+    for name in ["build.prompt", "proof.prompt.1", "review.prompt.1"] {
         let prompt = std::fs::read_to_string(bin.join(name)).unwrap();
         assert!(
             prompt.contains(
@@ -1714,7 +1708,7 @@ fn review_sees_the_diff_and_a_pass_lets_the_unit_ship() {
         .stdout
         .clone();
     let moves = moves(out);
-    assert_eq!(&moves[3..5], ["verify>review", "review>ship"]);
+    assert_eq!(&moves[2..4], ["build>review", "review>ship"]);
     assert!(read(&repo, "evidence.md")
         .starts_with("# Review session: Behavior\n\nreviewed the diff\nVERDICT: PASS\n"));
 }
@@ -1737,13 +1731,8 @@ fn a_failed_review_sends_the_unit_back_to_build_and_review_looks_again() {
         .position(|m| m == "review>build")
         .expect("review goes back");
     assert_eq!(
-        &moves[at..at + 4],
-        [
-            "review>build",
-            "build>verify",
-            "verify>review",
-            "review>ship"
-        ]
+        &moves[at..at + 3],
+        ["review>build", "build>review", "review>ship"]
     );
     assert_eq!(read(&repo, "build.md"), "rebuilt with the evidence\n");
 }
@@ -1771,8 +1760,8 @@ pub fn review_prompt(repo: &Repo, n: usize) -> String {
     prompt_of(repo, "review", n)
 }
 
-pub fn verify_prompt(repo: &Repo, n: usize) -> String {
-    prompt_of(repo, "verify", n)
+pub fn proof_prompt(repo: &Repo, n: usize) -> String {
+    prompt_of(repo, "proof", n)
 }
 
 fn prompt_of(repo: &Repo, kind: &str, n: usize) -> String {
@@ -1814,19 +1803,19 @@ fn a_first_review_has_no_previous_findings_and_a_review_after_a_failure_has_them
         assert!(!review_prompt(&repo, n).contains("\n# Changed since the last review\n"));
     }
     assert!(review_prompt(&repo, 4).contains("\n# Changed since the last review\n"));
-    // The rework changed nothing, so the two sessions that passed keep their verdict.
-    assert_eq!(review_prompts(&repo), 4);
+    // The rework changed nothing, so the session that only read and passed keeps its verdict.
+    assert_eq!(review_prompts(&repo), 5);
     assert_eq!(
         review_rounds(&repo),
         [
             serde_json::json!({"round": 1, "read": "whole",
                 "ran": ["Behavior", "Requirements and tests", "Maintainability"], "kept": []}),
             serde_json::json!({"round": 2, "read": "since_last",
-                "ran": ["Behavior"], "kept": ["Requirements and tests", "Maintainability"]}),
+                "ran": ["Behavior", "Requirements and tests"], "kept": ["Maintainability"]}),
         ]
     );
     // Only the session that failed is shown its findings, and not the verdict of the review.
-    assert!(review_prompt(&repo, 4).contains(&format!(
+    assert!(review_prompt(&repo, 5).contains(&format!(
         "{PREVIOUS}\n\nreviewed the diff\nVERDICT: FAIL\n\nGive each finding named below its status"
     )));
     // A session that kept its verdict keeps its section in the kept review.
@@ -2154,7 +2143,7 @@ fn text_that_may_be_a_finding_reaches_the_build_and_the_next_review_when_the_rev
     assert_eq!(sessions_of(&repo, "raising"), 0);
     let rebuild = repo.path.parent().unwrap().join("bin/rebuild.prompt");
     let rebuild = std::fs::read_to_string(rebuild).unwrap();
-    for told in [rebuild, review_prompt(&repo, 4)] {
+    for told in [rebuild, review_prompt(&repo, 5)] {
         assert!(
             told.contains("\n> - `thing.txt:1` the lock stays held\n"),
             "{told}"
@@ -2174,7 +2163,7 @@ fn an_open_status_given_only_when_asked_again_is_kept_for_the_next_review() {
     run(&repo, &path).failure();
     let kept = read(&repo, "review-2.md");
     assert!(kept.contains("\n> F2-1: Still open\n"), "{kept}");
-    let asked = review_prompt(&repo, 5);
+    let asked = review_prompt(&repo, 7);
     assert!(asked.contains("\n> F2-1: Still open\n"), "{asked}");
     assert!(asked.contains("\n- `F2-xpc`"), "{asked}");
 }
@@ -2200,8 +2189,8 @@ fn a_session_whose_last_review_ended_in_error_reads_the_whole_change() {
     };
     run(&repo, &tools(&repo, &fakes)).success();
     // The session never judged the change, so an empty diff since the last review would hide it.
-    assert_eq!(review_prompts(&repo), 4);
-    let again = review_prompt(&repo, 4);
+    assert_eq!(review_prompts(&repo), 5);
+    let again = review_prompt(&repo, 5);
     assert!(!again.contains("\n# Changed since the last review\n"));
     assert!(!again.contains(PREVIOUS));
     assert!(again.contains("thing.txt"));
@@ -2305,7 +2294,7 @@ fn a_review_after_a_build_that_rebased_reads_the_whole_change_and_nothing_merged
         ),
     );
     run(&repo, &path).success();
-    let later = review_prompt(&repo, 4);
+    let later = review_prompt(&repo, 5);
     assert!(!later.contains("\n# Changed since the last review\n"));
     assert!(later.contains("+++ b/thing.txt"));
     assert!(!later.contains("merged.txt"));
@@ -2374,49 +2363,54 @@ fn a_unit_resumed_after_stuck_gets_the_last_reviews_findings() {
     assert!(review_prompt(&repo, before + 1).contains(PREVIOUS));
 }
 
-const PREVIOUS_VERIFICATION: &str = "\n# Findings from the previous verification";
+const PREVIOUS_EVIDENCE: &str = "\n# The evidence of the last review";
 
 #[test]
-fn a_first_verification_has_no_previous_findings_and_one_after_a_failure_has_them() {
+fn a_first_proof_has_no_previous_findings_and_one_after_a_failure_has_them() {
     let repo = Repo::new();
     let fakes = Fakes {
         first_verdict: FAIL,
         ..Fakes::passing()
     };
     run(&repo, &tools(&repo, &fakes)).success();
-    assert!(!verify_prompt(&repo, 1).contains(PREVIOUS_VERIFICATION));
-    let second = verify_prompt(&repo, 2);
-    assert!(second.contains(PREVIOUS_VERIFICATION), "{second}");
-    assert!(second.contains("\n\nchecked it\nVERDICT: FAIL"), "{second}");
+    assert!(!proof_prompt(&repo, 1).contains(PREVIOUS_EVIDENCE));
+    let second = proof_prompt(&repo, 2);
+    assert!(second.contains(PREVIOUS_EVIDENCE), "{second}");
+    assert!(
+        second.contains("\n\nchecked it\n### R1\nFAIL: ran it\nVERDICT: FAIL"),
+        "{second}"
+    );
 }
 
 #[test]
-fn a_verification_after_a_review_rework_is_shown_the_last_judged_commit() {
+fn a_proof_after_a_review_rework_is_shown_the_last_judged_commit() {
     let repo = Repo::new();
     let fakes = Fakes {
         first_review: FAIL,
         ..Fakes::passing()
     };
     run(&repo, &tools(&repo, &fakes)).success();
-    let first = judged(&read(&repo, "verify-1.md"));
-    assert!(verify_prompt(&repo, 2).contains(&format!(
-        "## The verification that passed\n\nJudged commit: {first}\n\nchecked it\nVERDICT: PASS"
+    let first = judged(&read(&repo, "proof-1.md"));
+    assert!(proof_prompt(&repo, 2).contains(&format!(
+        "{PREVIOUS_EVIDENCE}\n\nJudged commit: {first}\n\nchecked it\n### R1\nPASS: ran it\nVERDICT: PASS"
     )));
 }
 
 #[test]
-fn every_verification_is_kept_as_verify_n() {
+fn every_proof_is_kept_as_proof_n() {
     let repo = Repo::new();
     let fakes = Fakes {
         first_verdict: FAIL,
         ..Fakes::passing()
     };
     run(&repo, &tools(&repo, &fakes)).success();
-    assert!(read(&repo, "verify-1.md").ends_with("\n\nchecked it\nVERDICT: FAIL\n"));
-    assert!(read(&repo, "verify-2.md").ends_with("\n\nchecked it\nVERDICT: PASS\n"));
+    assert!(read(&repo, "proof-1.md")
+        .ends_with("\n\nchecked it\n### R1\nFAIL: ran it\nVERDICT: FAIL\n"));
+    assert!(read(&repo, "proof-2.md")
+        .ends_with("\n\nchecked it\n### R1\nPASS: ran it\nVERDICT: PASS\n"));
 }
 
-/// The commit a verification names as the one it judged.
+/// The commit a proof names as the one it judged.
 fn judged(report: &str) -> String {
     report
         .lines()
@@ -2427,28 +2421,28 @@ fn judged(report: &str) -> String {
 }
 
 #[test]
-fn each_verification_names_the_commit_it_judged() {
+fn each_proof_names_the_commit_it_judged() {
     let repo = Repo::new();
     let fakes = Fakes {
         first_verdict: FAIL,
         ..Fakes::passing()
     };
     run(&repo, &tools(&repo, &fakes)).success();
-    let first = judged(&read(&repo, "verify-1.md"));
-    let second = judged(&read(&repo, "verify-2.md"));
+    let first = judged(&read(&repo, "proof-1.md"));
+    let second = judged(&read(&repo, "proof-2.md"));
     let workspace = repo.workspace("5");
     assert_eq!(second, git(&workspace, &["rev-parse", "HEAD"]).trim());
     assert_eq!(
         git(&workspace, &["cat-file", "-t", &first]).trim(),
         "commit"
     );
-    assert!(verify_prompt(&repo, 2).contains(&format!(
-        "{PREVIOUS_VERIFICATION}\n\nJudged commit: {first}\n\nchecked it\nVERDICT: FAIL"
+    assert!(proof_prompt(&repo, 2).contains(&format!(
+        "{PREVIOUS_EVIDENCE}\n\nJudged commit: {first}\n\nchecked it\n### R1\nFAIL: ran it\nVERDICT: FAIL"
     )));
 }
 
 #[test]
-fn a_unit_resumed_after_stuck_gets_the_last_verifications_findings() {
+fn a_unit_resumed_after_stuck_gets_the_last_proofs_findings() {
     let repo = Repo::new();
     let failing = Fakes {
         first_verdict: FAIL,
@@ -2463,11 +2457,11 @@ fn a_unit_resumed_after_stuck_gets_the_last_verifications_findings() {
                 .unwrap()
                 .file_name()
                 .to_string_lossy()
-                .starts_with("verify.prompt.")
+                .starts_with("proof.prompt.")
         })
         .count();
     run(&repo, &tools(&repo, &Fakes::passing())).success();
-    assert!(verify_prompt(&repo, before + 1).contains(PREVIOUS_VERIFICATION));
+    assert!(proof_prompt(&repo, before + 1).contains(PREVIOUS_EVIDENCE));
 }
 
 #[test]
@@ -2609,6 +2603,85 @@ fn a_unit_out_of_review_rounds_is_not_reviewed_again_without_a_decision() {
 }
 
 #[test]
+fn open_findings_are_not_accepted_when_a_requirement_is_not_proven() {
+    let repo = Repo::new();
+    set_manifest(&repo, "[review]\nmax_rounds = 1\n");
+    let fakes = Fakes {
+        verdict: "### R1\nINCONCLUSIVE: needs a login\nVERDICT: INCONCLUSIVE",
+        first_verdict: "### R1\nINCONCLUSIVE: needs a login\nVERDICT: INCONCLUSIVE",
+        ..one_finding("")
+    };
+    run(&repo, &tools(&repo, &fakes)).failure();
+    assert_eq!(run_log(&repo).last().unwrap()["reason"], "max_rounds");
+    let path = tools(&repo, &Fakes::passing());
+    let calls = claude_calls(&repo);
+    let out = run_with(&repo, &path, &["--decide", "accept"]).failure();
+    let err = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(
+        err.contains("its last review did not prove every requirement"),
+        "{err}"
+    );
+    assert_eq!(claude_calls(&repo), calls);
+    assert!(!gh_log(&repo).contains("pr create"));
+}
+
+#[test]
+fn a_unit_an_older_ns_left_in_verify_starts_over_from_its_build() {
+    for last in [
+        r#"{"unit":"5","from":"build","to":"verify","to_attempt":1}"#,
+        r#"{"unit":"5","from":"verify","to":"stuck","reason":"inconclusive"}"#,
+    ] {
+        let repo = Repo::new();
+        let path = tools(&repo, &Fakes::passing());
+        for _ in 0..2 {
+            run_args(&repo, &path, &["unit", "run", "5"]).success();
+        }
+        let log = repo.path.join(".git/ns/runs.jsonl");
+        let mut kept = std::fs::read_to_string(&log).unwrap();
+        kept.push_str(&format!("{last}\n"));
+        std::fs::write(&log, kept).unwrap();
+        let out = run(&repo, &path).success();
+        let err = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+        assert!(
+            err.contains("unit 5 was in `verify`, a state ns no longer has"),
+            "{err}"
+        );
+        let printed = lines(&out.get_output().stdout);
+        let moved = printed
+            .iter()
+            .find(|e| e.get("to").is_some() && e["from"] != "stuck")
+            .unwrap();
+        assert_eq!(moved["from"], "build", "{printed:?}");
+        assert_eq!(printed.last().unwrap()["waiting"], "merge");
+    }
+}
+
+#[test]
+fn one_session_proves_the_requirements_and_the_others_run_after_it_in_copies_of_their_own() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        verdict: "### R1\nPASS: ran it\nVERDICT: PASS",
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    let bin = repo.path.parent().unwrap().join("bin");
+    let started = format!(
+        "ls {0} | grep -c '^review.prompt' > {0}/before",
+        bin.display()
+    );
+    script(&bin, "on-prove", &started);
+    run(&repo, &path).success();
+    let before = std::fs::read_to_string(bin.join("before")).unwrap();
+    assert_eq!(before, "1\n", "no other session had started");
+    assert_eq!(proof_prompts(&repo), 1);
+    let own_copy = "write no evidence and no `EVIDENCE:` line";
+    let told: Vec<bool> = (1..=review_prompts(&repo))
+        .map(|n| review_prompt(&repo, n).contains(own_copy))
+        .collect();
+    assert_eq!(told, [false, true, true]);
+}
+
+#[test]
 fn accepting_the_open_findings_ships_the_change_labeled_accepted_with_findings() {
     let repo = Repo::new();
     let path = out_of_rounds(&repo);
@@ -2632,7 +2705,7 @@ fn accepting_the_open_findings_ships_the_change_labeled_accepted_with_findings()
         (&"stuck".into(), &"ship".into(), &"accept".into())
     );
     assert!(gh_log(&repo).contains("pr edit 9 --add-label accepted-with-findings"));
-    // No build, verify or review ran.
+    // No build or review ran.
     assert_eq!(claude_calls(&repo), calls);
 }
 
@@ -2664,8 +2737,7 @@ fn sending_the_findings_back_to_build_tells_build_the_note_and_reviews_once_more
         [
             "stuck>build",
             "start build",
-            "build>verify",
-            "verify>review",
+            "build>review",
             "review>ship",
             "ship>clean_up",
             "waiting merge"
@@ -2860,9 +2932,9 @@ fn accepting_the_open_findings_of_a_unit_with_an_open_change_request_ships_that_
     );
 }
 
-/// A unit whose first review fails and whose every verification after the first fails, so it is
-/// stuck in `verify` after a failed review.
-fn review_then_verify_fail() -> Fakes {
+/// A unit whose first review fails and whose every proof after the first fails, so it is
+/// stuck in `review` after a failed review.
+fn review_then_unmet() -> Fakes {
     Fakes {
         first_review: FAIL,
         verdict: FAIL,
@@ -2873,7 +2945,7 @@ fn review_then_verify_fail() -> Fakes {
 #[test]
 fn a_change_request_a_person_opened_after_a_failed_review_is_not_labeled_accepted_with_findings() {
     let repo = Repo::new();
-    let fakes = review_then_verify_fail();
+    let fakes = review_then_unmet();
     run(&repo, &tools(&repo, &fakes)).failure();
     assert_eq!(run_log(&repo).last().unwrap()["reason"], "failed");
     forge_mark(&repo, "opened", "");
@@ -2887,7 +2959,7 @@ fn a_change_request_a_person_opened_after_a_failed_review_is_not_labeled_accepte
 #[test]
 fn a_decision_for_a_unit_that_waits_for_none_is_an_error_and_nothing_runs() {
     let repo = Repo::new();
-    let fakes = review_then_verify_fail();
+    let fakes = review_then_unmet();
     let path = tools(&repo, &fakes);
     run(&repo, &path).failure();
     let calls = claude_calls(&repo);
@@ -2904,7 +2976,7 @@ fn a_unit_stuck_unproven_goes_back_to_build_with_a_note_whatever_made_it_stuck()
     let last = run_log_moves(&repo).into_iter().last().unwrap();
     assert_eq!(
         (last["from"].as_str(), last["to"].as_str()),
-        (Some("verify"), Some("stuck"))
+        (Some("review"), Some("stuck"))
     );
     let calls = claude_calls(&repo);
     let out = run_with(
@@ -3097,16 +3169,16 @@ fn failing_checks_a_build_session_cannot_be_resumed_for_send_the_build_around_ag
     assert!(log.contains(r#""checks_fix":"unresumable""#), "{log}");
 }
 
-/// The section a verification's prompt has when the repository's checks passed on the commit it judges.
+/// The section a proof's prompt has when the repository's checks passed on the commit it judges.
 const CHECKS_PASSED: &str = "\n# The repository's checks\n";
 
 #[test]
-fn a_verification_of_the_commit_the_checks_passed_on_is_told_not_to_run_them_again() {
+fn a_proof_of_the_commit_the_checks_passed_on_is_told_not_to_run_them_again() {
     let repo = Repo::new();
     set_checks(&repo, false);
     run(&repo, &tools(&repo, &Fakes::passing())).success();
-    let commit = judged(&read(&repo, "verify-1.md"));
-    let prompt = verify_prompt(&repo, 1);
+    let commit = judged(&read(&repo, "proof-1.md"));
+    let prompt = proof_prompt(&repo, 1);
     assert!(prompt.contains(CHECKS_PASSED), "{prompt}");
     assert!(
         prompt.contains(&format!(
@@ -3118,15 +3190,15 @@ fn a_verification_of_the_commit_the_checks_passed_on_is_told_not_to_run_them_aga
 }
 
 #[test]
-fn a_verification_in_a_repository_with_no_checks_is_told_nothing_of_them() {
+fn a_proof_in_a_repository_with_no_checks_is_told_nothing_of_them() {
     let repo = Repo::new();
     run(&repo, &tools(&repo, &Fakes::passing())).success();
-    let prompt = verify_prompt(&repo, 1);
+    let prompt = proof_prompt(&repo, 1);
     assert!(!prompt.contains(CHECKS_PASSED), "{prompt}");
 }
 
 #[test]
-fn checks_that_never_pass_stick_the_unit_before_verify() {
+fn checks_that_never_pass_stick_the_unit_before_review() {
     let repo = Repo::new();
     repo.set_check("echo boom; exit 1");
     let fakes = Fakes {
@@ -3140,7 +3212,7 @@ fn checks_that_never_pass_stick_the_unit_before_verify() {
         .clone();
     let moves = moves(out);
     assert_eq!(&moves[moves.len() - 2..], ["build>build", "build>stuck"]);
-    assert!(!moves.iter().any(|m| m.starts_with("verify")), "{moves:?}");
+    assert!(!moves.iter().any(|m| m.starts_with("review")), "{moves:?}");
     assert!(read(&repo, "build.problem").contains("boom"));
     let log = std::fs::read_to_string(repo.path.join(".git/ns/runs.jsonl")).unwrap();
     assert!(log.contains(r#""checks_fix":"limit""#), "{log}");
@@ -3813,7 +3885,7 @@ fn a_return_from_ship_that_leaves_the_code_unchanged_goes_straight_back_to_ship(
         "{moves:?}"
     );
     assert_eq!(review_prompts(&repo), 3);
-    assert_eq!(verify_prompts(&repo), 1);
+    assert_eq!(proof_prompts(&repo), 1);
     let printed = lines(&out);
     let back = printed
         .iter()
@@ -3826,7 +3898,7 @@ fn a_return_from_ship_that_leaves_the_code_unchanged_goes_straight_back_to_ship(
         .collect();
     assert_eq!(
         skipped,
-        [serde_json::json!({"state": "build", "skipped": ["verify", "review"]})]
+        [serde_json::json!({"state": "build", "skipped": ["review"]})]
     );
     let why = run_log(&repo)
         .into_iter()
@@ -3840,7 +3912,7 @@ fn a_return_from_ship_that_leaves_the_code_unchanged_goes_straight_back_to_ship(
 }
 
 #[test]
-fn a_return_from_ship_that_changes_the_code_is_verified_and_reviewed_since_the_pass() {
+fn a_return_from_ship_that_changes_the_code_is_proven_and_reviewed_since_the_pass() {
     let repo = Repo::new();
     let fakes = Fakes {
         ci: Ci::FailsOnce,
@@ -3859,8 +3931,8 @@ git -c user.name=t -c user.email=t@t commit -q --amend --no-edit"#,
     let moves = moves(out);
     let at = moves.iter().position(|m| m == "ship>build").unwrap();
     assert_eq!(
-        &moves[at..at + 4],
-        ["ship>build", "build>verify", "verify>review", "review>ship"],
+        &moves[at..at + 3],
+        ["ship>build", "build>review", "review>ship"],
         "{moves:?}"
     );
     assert!(run_log(&repo).iter().all(|e| e.get("skipped").is_none()));
@@ -3874,7 +3946,7 @@ git -c user.name=t -c user.email=t@t commit -q --amend --no-edit"#,
 }
 
 #[test]
-fn a_return_from_ship_runs_verify_after_a_doc_change_or_without_a_usable_kept_commit() {
+fn a_return_from_ship_runs_review_after_a_doc_change_or_without_a_usable_kept_commit() {
     for setup in [
         "echo docs > notes.md; git add -A; git -c user.name=t -c user.email=t@t commit -q --amend --no-edit",
         "for f in .ns/*/review.head; do echo deadbeefdeadbeefdeadbeefdeadbeefdeadbeef > \"$f\"; done",
@@ -3891,12 +3963,12 @@ fn a_return_from_ship_runs_verify_after_a_doc_change_or_without_a_usable_kept_co
         let out = run(&repo, &path).success().get_output().stdout.clone();
         let moves = moves(out);
         let at = moves.iter().position(|m| m == "ship>build").unwrap();
-        assert_eq!(moves[at + 1], "build>verify", "{setup}: {moves:?}");
+        assert_eq!(moves[at + 1], "build>review", "{setup}: {moves:?}");
         assert!(run_log(&repo).iter().all(|e| e.get("skipped").is_none()));
     }
 }
 
-pub fn verify_prompts(repo: &Repo) -> usize {
+pub fn proof_prompts(repo: &Repo) -> usize {
     std::fs::read_dir(repo.path.parent().unwrap().join("bin"))
         .unwrap()
         .filter(|e| {
@@ -3904,7 +3976,7 @@ pub fn verify_prompts(repo: &Repo) -> usize {
                 .unwrap()
                 .file_name()
                 .to_string_lossy()
-                .starts_with("verify.prompt.")
+                .starts_with("proof.prompt.")
         })
         .count()
 }
@@ -4059,7 +4131,7 @@ fn a_stuck_unit_with_a_change_request_a_person_opened_goes_to_ship_and_is_cleane
             "retrospective>clean_up",
             "clean_up>done"
         ],
-        "no build, verify or review"
+        "no build or review"
     );
     assert_eq!(
         sessions(),
@@ -4096,7 +4168,7 @@ fn a_stuck_unit_whose_person_opened_change_request_merged_goes_to_retrospective_
     assert_eq!(
         taken,
         ["retrospective>clean_up", "clean_up>done"],
-        "no build, verify or review"
+        "no build or review"
     );
     let took_over = run_log(&repo).into_iter().find(|e| e["took_over"] == 9);
     assert_eq!(took_over.unwrap()["merged_at"], 1_793_966_400);
@@ -4141,7 +4213,7 @@ fn a_stuck_unit_is_not_taken_over_when_the_workspace_is_not_the_change_requests_
 
 /// Ships unit 5 into a conflict the base caused, so its change request is open at the commit `ship`
 /// pushed, then lets the build that resolves it commit, and the check after it fail: the unit is
-/// stuck in `verify` with a workspace ahead of its own change request. Returns the commit the change
+/// stuck in `review` with a workspace ahead of its own change request. Returns the commit the change
 /// request is at and the `PATH` of fakes that pass.
 fn stuck_after_a_conflict_build(repo: &Repo) -> (String, String) {
     codeowners_set(repo, "*\n");
@@ -4167,7 +4239,7 @@ GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/nul
     let last = run_log(repo).last().unwrap().clone();
     assert_eq!(
         (last["from"].as_str(), last["to"].as_str()),
-        (Some("verify"), Some("stuck")),
+        (Some("review"), Some("stuck")),
         "{last}"
     );
     let shipped = git(&origin(repo), &["rev-parse", "ns/5"])
@@ -4265,10 +4337,10 @@ fn a_unit_stuck_in_ship_whose_change_request_a_person_merged_goes_to_clean_up() 
 }
 
 #[test]
-fn a_unit_stuck_in_verify_with_a_change_request_a_person_opened_is_taken_over() {
+fn a_unit_stuck_in_review_with_a_change_request_a_person_opened_is_taken_over() {
     let repo = Repo::new();
     codeowners_set(&repo, "/.github/ @owner\n");
-    let path = stuck_in(&repo, "verify");
+    let path = stuck_in(&repo, "review");
     forge_mark(&repo, "opened", "");
     let sessions = || {
         std::fs::read_to_string(repo.path.parent().unwrap().join("bin/claude.calls"))
@@ -4333,18 +4405,25 @@ fn stuck_in_review_as_before(repo: &Repo, path: &str) {
     .unwrap();
 }
 
-/// Sticks unit 5 in `state` by failing every check of it, then returns the `PATH` of fakes that pass.
+/// Sticks unit 5 in `state` by failing every one, then returns the `PATH` of fakes that pass.
 pub fn stuck_in(repo: &Repo, state: &str) -> String {
-    if state == "review" {
-        let failing = Fakes {
-            first_review: FAIL,
-            review: FAIL,
-            ..Fakes::passing()
-        };
-        stuck_in_review_as_before(repo, &tools(repo, &failing));
-    } else {
-        run(repo, &tools(repo, &verify_fails())).failure();
-    }
+    let failing = Fakes {
+        first_review: FAIL,
+        review: FAIL,
+        ..Fakes::passing()
+    };
+    stuck_in_review_as_before(repo, &tools(repo, &failing));
+    stuck_check(repo, state)
+}
+
+/// Sticks unit 5 in `review` with a requirement that is never met, then returns the `PATH` of fakes
+/// that pass.
+pub fn stuck_unmet(repo: &Repo) -> String {
+    run(repo, &tools(repo, &unmet_always())).failure();
+    stuck_check(repo, "review")
+}
+
+fn stuck_check(repo: &Repo, state: &str) -> String {
     let last = run_log(repo).last().unwrap().clone();
     assert_eq!(
         (last["from"].as_str(), last["to"].as_str()),
@@ -4355,9 +4434,14 @@ pub fn stuck_in(repo: &Repo, state: &str) -> String {
 
 #[test]
 fn a_unit_stuck_in_a_check_with_nothing_changed_resumes_at_build_and_says_why() {
-    for state in ["review", "verify"] {
+    for unmet in [false, true] {
         let repo = Repo::new();
-        let path = stuck_in(&repo, state);
+        let path = if unmet {
+            stuck_unmet(&repo)
+        } else {
+            stuck_in(&repo, "review")
+        };
+        let state = "review";
         let out = run(&repo, &path).success().get_output().stdout.clone();
         let events = lines(&out);
         assert_eq!(
@@ -4385,9 +4469,14 @@ fn a_unit_stuck_in_a_check_with_nothing_changed_resumes_at_build_and_says_why() 
 
 #[test]
 fn a_unit_stuck_in_a_check_whose_workspace_was_edited_resumes_at_that_check() {
-    for state in ["review", "verify"] {
+    for unmet in [false, true] {
         let repo = Repo::new();
-        let path = stuck_in(&repo, state);
+        let path = if unmet {
+            stuck_unmet(&repo)
+        } else {
+            stuck_in(&repo, "review")
+        };
+        let state = "review";
         std::fs::write(repo.workspace("5").join("by-a-human.txt"), "fixed\n").unwrap();
         // The check itself refuses a workspace the build did not leave, so the run may end stuck.
         let out = run(&repo, &path).get_output().stdout.clone();
@@ -4845,8 +4934,7 @@ fn the_run_log_holds_every_move_with_its_time() {
         moves,
         [
             "setup>build",
-            "build>verify",
-            "verify>review",
+            "build>review",
             "review>ship",
             "ship>clean_up",
         ]
@@ -4969,7 +5057,7 @@ fn a_build_that_leaves_two_commits_and_cannot_be_resumed_sticks_the_unit() {
 }
 
 #[test]
-fn a_build_that_keeps_two_commits_sticks_the_unit_before_verify() {
+fn a_build_that_keeps_two_commits_sticks_the_unit_before_review() {
     let repo = Repo::new();
     let fakes = Fakes {
         build_commits: BuildCommits::TwoAlways,
@@ -4982,11 +5070,11 @@ fn a_build_that_keeps_two_commits_sticks_the_unit_before_verify() {
         .clone();
     let moves = moves(out);
     assert_eq!(&moves[moves.len() - 2..], ["build>build", "build>stuck"]);
-    assert!(!moves.iter().any(|m| m.starts_with("verify")), "{moves:?}");
+    assert!(!moves.iter().any(|m| m.starts_with("review")), "{moves:?}");
 }
 
 #[test]
-fn a_build_that_never_commits_sticks_the_unit_before_verify() {
+fn a_build_that_never_commits_sticks_the_unit_before_review() {
     let repo = Repo::new();
     let fakes = Fakes {
         build_commits: BuildCommits::Never,
@@ -4999,7 +5087,7 @@ fn a_build_that_never_commits_sticks_the_unit_before_verify() {
         .clone();
     let moves = moves(out);
     assert_eq!(&moves[moves.len() - 2..], ["build>build", "build>stuck"]);
-    assert!(!moves.iter().any(|m| m.starts_with("verify")), "{moves:?}");
+    assert!(!moves.iter().any(|m| m.starts_with("review")), "{moves:?}");
 }
 
 #[test]
@@ -5035,10 +5123,9 @@ fn a_failed_check_sends_the_unit_back_to_build_with_the_evidence() {
         [
             "start setup",
             "setup>build",
-            "build>verify",
-            "verify>build",
-            "build>verify",
-            "verify>review",
+            "build>review",
+            "review>build",
+            "build>review",
             "review>ship",
             "ship>clean_up",
             "waiting merge",
@@ -5064,7 +5151,7 @@ fn a_check_that_keeps_failing_sticks_the_unit_after_going_back_to_build_once() {
     let moves = moves(out);
     assert_eq!(
         &moves[moves.len() - 3..],
-        ["verify>build", "build>verify", "verify>stuck"]
+        ["review>build", "build>review", "review>stuck"]
     );
 }
 
@@ -5082,11 +5169,11 @@ fn evidence_with_no_verdict_is_a_broken_check_that_is_run_again_not_a_failed_bui
         .stdout
         .clone();
     let moves = moves(out);
-    assert_eq!(&moves[moves.len() - 2..], ["verify>verify", "verify>stuck"]);
-    assert!(!moves.contains(&"verify>build".to_string()), "{moves:?}");
+    assert_eq!(&moves[moves.len() - 2..], ["review>review", "review>stuck"]);
+    assert!(!moves.contains(&"review>build".to_string()), "{moves:?}");
     let evidence = read(&repo, "evidence.md");
     assert!(
-        evidence.contains("does not end with a verdict"),
+        evidence.contains("does not end with one line `EVIDENCE: <PASS, FAIL or INCONCLUSIVE>`"),
         "{evidence}"
     );
     assert!(evidence.ends_with("VERDICT: ERROR\n"), "{evidence}");
@@ -5105,12 +5192,12 @@ fn a_check_with_no_verdict_is_resumed_once_and_told_to_end_with_the_plain_line()
         .stdout
         .clone();
     let moves = moves(out);
-    assert!(!moves.contains(&"verify>verify".to_string()), "{moves:?}");
+    assert!(!moves.contains(&"review>review".to_string()), "{moves:?}");
     assert_eq!(moves.last().unwrap(), "waiting merge");
     assert!(
-        read(&repo, "verify-1.md").ends_with("\n\nchecked it\nall fine\nVERDICT: PASS\n"),
+        read(&repo, "review-1.md").contains("\n\nall fine\nVERDICT: PASS\n"),
         "{}",
-        read(&repo, "verify-1.md")
+        read(&repo, "review-1.md")
     );
     let calls =
         std::fs::read_to_string(repo.path.parent().unwrap().join("bin/claude.calls")).unwrap();
@@ -5130,7 +5217,7 @@ fn a_check_whose_resumed_session_does_not_finish_goes_wrong_whatever_it_said() {
         .stdout
         .clone();
     let moves = moves(out);
-    assert_eq!(&moves[moves.len() - 2..], ["verify>verify", "verify>stuck"]);
+    assert_eq!(&moves[moves.len() - 2..], ["review>review", "review>stuck"]);
     let evidence = read(&repo, "evidence.md");
     assert!(
         evidence.contains("the harness did not finish the check"),
@@ -5150,7 +5237,7 @@ fn a_review_session_the_model_refuses_goes_wrong_with_that_reason_and_is_no_fail
         "claude",
         r#"p="$(cat)"
 case "$p" in
-*"Find what must be fixed before this change merges"*) echo '{"type":"result","subtype":"success","is_error":true,"result":"Prompt is too long","session_id":"sess-r"}';;
+*"find what must be fixed before it merges"*) echo '{"type":"result","subtype":"success","is_error":true,"result":"Prompt is too long","session_id":"sess-r"}';;
 *) printf %s "$p" | "$0.real" "$@";;
 esac"#,
     );
@@ -5181,7 +5268,7 @@ fn a_check_whose_first_session_failed_is_not_resumed_even_with_a_session_id() {
         .stdout
         .clone();
     let moves = moves(out);
-    assert_eq!(&moves[moves.len() - 2..], ["verify>verify", "verify>stuck"]);
+    assert_eq!(&moves[moves.len() - 2..], ["review>review", "review>stuck"]);
     let evidence = read(&repo, "evidence.md");
     assert!(
         evidence.contains("the harness did not finish the check"),
@@ -5206,10 +5293,11 @@ fn a_check_still_with_no_verdict_after_being_told_goes_wrong() {
         .stdout
         .clone();
     let moves = moves(out);
-    assert_eq!(&moves[moves.len() - 2..], ["verify>verify", "verify>stuck"]);
+    assert_eq!(&moves[moves.len() - 2..], ["review>review", "review>stuck"]);
     let evidence = read(&repo, "evidence.md");
     assert!(
-        evidence.starts_with("checked it\nall fine\nstill all fine\n"),
+        evidence
+            .starts_with("checked it\n### R1\nPASS\nEVIDENCE: PASS\nall fine\nstill all fine\n"),
         "{evidence}"
     );
     assert!(
@@ -5235,8 +5323,8 @@ fn a_check_that_changes_the_workspace_is_run_again_and_must_put_it_right() {
         .stdout
         .clone();
     let moves = moves(out);
-    assert!(moves.contains(&"verify>verify".to_string()), "{moves:?}");
-    assert!(!moves.contains(&"verify>build".to_string()), "{moves:?}");
+    assert!(moves.contains(&"review>review".to_string()), "{moves:?}");
+    assert!(!moves.contains(&"review>build".to_string()), "{moves:?}");
     assert_eq!(moves.last().unwrap(), "waiting merge");
     assert!(!repo.workspace("5").join("touched.txt").exists());
     assert_eq!(read(&repo, "build.md"), "built the thing\n");
@@ -5255,8 +5343,8 @@ fn a_check_that_keeps_changing_the_workspace_sticks_the_unit_without_going_back_
         .stdout
         .clone();
     let moves = moves(out);
-    assert_eq!(&moves[moves.len() - 2..], ["verify>verify", "verify>stuck"]);
-    assert!(!moves.contains(&"verify>build".to_string()), "{moves:?}");
+    assert_eq!(&moves[moves.len() - 2..], ["review>review", "review>stuck"]);
+    assert!(!moves.contains(&"review>build".to_string()), "{moves:?}");
     let evidence = read(&repo, "evidence.md");
     assert!(evidence.contains("not as the build left it"), "{evidence}");
     assert!(evidence.ends_with("VERDICT: ERROR\n"), "{evidence}");
@@ -5275,8 +5363,8 @@ fn a_crashed_harness_in_a_check_runs_the_check_again_not_the_build() {
         .stdout
         .clone();
     let moves = moves(out);
-    assert!(moves.contains(&"verify>verify".to_string()), "{moves:?}");
-    assert!(!moves.contains(&"verify>build".to_string()), "{moves:?}");
+    assert!(moves.contains(&"review>review".to_string()), "{moves:?}");
+    assert!(!moves.contains(&"review>build".to_string()), "{moves:?}");
     assert_eq!(read(&repo, "build.md"), "built the thing\n");
 }
 
@@ -5333,13 +5421,11 @@ fn each_session_of_a_state_leaves_a_numbered_transcript_in_the_state_directory()
         std::fs::read_to_string(dir.join("build-2.jsonl")).unwrap(),
         "<!-- ns:summary -->\nrebuilt with the evidence\n"
     );
-    assert!(dir.join("verify-1.jsonl").is_file());
-    assert!(dir.join("verify-2.jsonl").is_file());
-    // Three sessions to the first review; the second runs only the one that failed.
-    for n in 1..=4 {
+    // Three sessions to the first review; the second runs the one that failed and the one that proves.
+    for n in 1..=5 {
         assert!(dir.join(format!("review-{n}.jsonl")).is_file(), "{n}");
     }
-    assert!(!dir.join("review-5.jsonl").exists());
+    assert!(!dir.join("review-6.jsonl").exists());
 }
 
 #[test]
@@ -5489,7 +5575,7 @@ fn another_unit_being_run_does_not_block_this_one() {
     run(&repo, &tools(&repo, &Fakes::passing())).success();
 }
 
-/// A verification that proved R1 and could not prove R2.
+/// A proof that proved R1 and could not prove R2.
 const UNPROVEN: &str = "### R1\nPASS: ran it\n\n### R2\nINCONCLUSIVE: needs a live service; \
                         run it against staging\nVERDICT: INCONCLUSIVE";
 
@@ -5502,7 +5588,7 @@ fn inconclusive_twice() -> Fakes {
 }
 
 #[test]
-fn an_inconclusive_verification_runs_again_and_a_pass_goes_on_to_review() {
+fn an_inconclusive_proof_runs_again_and_a_pass_goes_on_to_ship() {
     let repo = Repo::new();
     let fakes = Fakes {
         first_verdict: UNPROVEN,
@@ -5516,9 +5602,9 @@ fn an_inconclusive_verification_runs_again_and_a_pass_goes_on_to_review() {
     let moves = moves(out);
     assert_eq!(
         &moves[2..5],
-        ["build>verify", "verify>verify", "verify>review"]
+        ["build>review", "review>review", "review>ship"]
     );
-    assert!(!moves.contains(&"verify>build".to_string()), "{moves:?}");
+    assert!(!moves.contains(&"review>build".to_string()), "{moves:?}");
     assert!(!moves.contains(&"build>build".to_string()), "{moves:?}");
     let log = run_log_moves(&repo);
     assert_eq!(log[2]["reason"], "inconclusive");
@@ -5526,25 +5612,26 @@ fn an_inconclusive_verification_runs_again_and_a_pass_goes_on_to_review() {
 }
 
 #[test]
-fn the_second_verification_is_shown_the_unproven_requirements_of_the_first() {
+fn the_second_proof_is_shown_the_unproven_requirements_of_the_first() {
     let repo = Repo::new();
     let fakes = Fakes {
         first_verdict: UNPROVEN,
         ..Fakes::passing()
     };
     run(&repo, &tools(&repo, &fakes)).success();
-    assert!(!verify_prompt(&repo, 1).contains(PREVIOUS_VERIFICATION));
+    assert!(!proof_prompt(&repo, 1).contains(PREVIOUS_EVIDENCE));
     assert!(
-        verify_prompt(&repo, 2).contains(PREVIOUS_VERIFICATION)
-            && verify_prompt(&repo, 2).contains("\n\nchecked it\n### R1")
+        proof_prompt(&repo, 2).contains(PREVIOUS_EVIDENCE)
+            && proof_prompt(&repo, 2).contains("\n\nchecked it\n### R1")
     );
-    assert!(verify_prompt(&repo, 2).contains("INCONCLUSIVE: needs a live service"));
-    assert!(read(&repo, "verify-1.md").ends_with("VERDICT: INCONCLUSIVE\n"));
-    assert!(read(&repo, "verify-2.md").ends_with("\n\nchecked it\nVERDICT: PASS\n"));
+    assert!(proof_prompt(&repo, 2).contains("INCONCLUSIVE: needs a live service"));
+    assert!(read(&repo, "proof-1.md").ends_with("VERDICT: INCONCLUSIVE\n"));
+    assert!(read(&repo, "proof-2.md")
+        .ends_with("\n\nchecked it\n### R1\nPASS: ran it\nVERDICT: PASS\n"));
 }
 
 #[test]
-fn an_inconclusive_verification_followed_by_a_fail_sends_the_unit_to_build() {
+fn an_inconclusive_proof_followed_by_a_fail_sends_the_unit_to_build() {
     let repo = Repo::new();
     let fakes = Fakes {
         first_verdict: UNPROVEN,
@@ -5560,16 +5647,16 @@ fn an_inconclusive_verification_followed_by_a_fail_sends_the_unit_to_build() {
     assert_eq!(
         &moves[2..6],
         [
-            "build>verify",
-            "verify>verify",
-            "verify>build",
-            "build>verify"
+            "build>review",
+            "review>review",
+            "review>build",
+            "build>review"
         ]
     );
 }
 
 #[test]
-fn two_inconclusive_verifications_stick_the_unit_for_a_human_and_say_what_is_unproven() {
+fn two_inconclusive_proofs_stick_the_unit_for_a_human_and_say_what_is_unproven() {
     let repo = Repo::new();
     let out = run_with(
         &repo,
@@ -5583,7 +5670,7 @@ fn two_inconclusive_verifications_stick_the_unit_for_a_human_and_say_what_is_unp
     let moves = moves(out);
     assert_eq!(
         &moves[2..],
-        ["build>verify", "verify>verify", "verify>stuck"]
+        ["build>review", "review>review", "review>stuck"]
     );
     let last = run_log(&repo).last().unwrap().clone();
     assert_eq!(last["reason"], "inconclusive");
@@ -5607,7 +5694,7 @@ fn two_inconclusive_verifications_stick_the_unit_for_a_human_and_say_what_is_unp
 }
 
 #[test]
-fn an_inconclusive_verification_with_one_attempt_sticks_the_unit_after_one() {
+fn an_inconclusive_proof_with_one_attempt_sticks_the_unit_after_one() {
     let repo = Repo::new();
     run_with(
         &repo,
@@ -5615,8 +5702,8 @@ fn an_inconclusive_verification_with_one_attempt_sticks_the_unit_after_one() {
         &["--max-attempts", "1"],
     )
     .failure();
-    assert!(repo.workspace("5").join(".ns/5/verify-1.md").is_file());
-    assert!(!repo.workspace("5").join(".ns/5/verify-2.md").exists());
+    assert!(repo.workspace("5").join(".ns/5/proof-1.md").is_file());
+    assert!(!repo.workspace("5").join(".ns/5/proof-2.md").exists());
     let last = run_log(&repo).last().unwrap().clone();
     assert_eq!(
         (
@@ -5624,13 +5711,13 @@ fn an_inconclusive_verification_with_one_attempt_sticks_the_unit_after_one() {
             last["to"].as_str(),
             last["reason"].as_str()
         ),
-        (Some("verify"), Some("stuck"), Some("inconclusive"))
+        (Some("review"), Some("stuck"), Some("inconclusive"))
     );
     assert!(gh_log(&repo).contains("issue comment 5 --body"));
 }
 
 #[test]
-fn a_verification_without_an_inconclusive_section_is_commented_whole() {
+fn a_proof_without_an_inconclusive_section_is_commented_whole() {
     let repo = Repo::new();
     let fakes = Fakes {
         first_verdict: "could not run it\nVERDICT: INCONCLUSIVE",
@@ -5651,7 +5738,7 @@ fn a_comment_the_forge_refuses_is_said_and_the_unit_is_still_stuck_for_a_human()
     let assert = run_with(&repo, &tools(&repo, &fakes), &["--max-attempts", "1"]).failure();
     let err = String::from_utf8_lossy(&assert.get_output().stderr).to_string();
     assert!(
-        err.contains("cannot say what verification left unproven"),
+        err.contains("cannot say what review left unproven"),
         "{err}"
     );
     assert!(gh_log(&repo).contains("--add-label status:stuck"));
@@ -5670,17 +5757,17 @@ fn a_unit_stuck_for_another_reason_gets_no_comment() {
 }
 
 #[test]
-fn an_inconclusive_line_followed_by_more_text_is_a_broken_check_not_an_inconclusive_one() {
+fn evidence_with_two_verdicts_is_a_broken_check_and_neither_counts() {
     let repo = Repo::new();
     let fakes = Fakes {
-        first_verdict: "VERDICT: INCONCLUSIVE\nbut also this",
+        first_verdict: "VERDICT: INCONCLUSIVE\nbut also this\nVERDICT: PASS",
         verdict: PASS,
         ..Fakes::passing()
     };
     run(&repo, &tools(&repo, &fakes)).success();
     let log = run_log_moves(&repo);
     assert_eq!(log[2]["reason"], "went_wrong");
-    assert!(!verify_prompt(&repo, 2).contains(PREVIOUS_VERIFICATION));
+    assert!(!proof_prompt(&repo, 2).contains(PREVIOUS_EVIDENCE));
 }
 
 #[test]
@@ -5731,11 +5818,11 @@ fn a_fail_requirement_makes_the_verdict_fail_whatever_else_is_inconclusive() {
         .get_output()
         .stdout
         .clone();
-    assert_eq!(&moves(out)[3], "verify>build");
+    assert_eq!(&moves(out)[3], "review>build");
 }
 
 #[test]
-fn the_second_verification_must_leave_the_workspace_as_the_build_did() {
+fn the_second_proof_must_leave_the_workspace_as_the_build_did() {
     let repo = Repo::new();
     let fakes = Fakes {
         first_verdict: UNPROVEN,
@@ -5749,8 +5836,8 @@ fn the_second_verification_must_leave_the_workspace_as_the_build_did() {
         .stdout
         .clone();
     let moves = moves(out);
-    assert_eq!(&moves[moves.len() - 2..], ["verify>verify", "verify>stuck"]);
-    assert!(!moves.contains(&"verify>review".to_string()), "{moves:?}");
+    assert_eq!(&moves[moves.len() - 2..], ["review>review", "review>stuck"]);
+    assert!(!moves.contains(&"review>ship".to_string()), "{moves:?}");
     assert!(read(&repo, "evidence.md").contains("not as the build left it"));
 }
 
@@ -5767,11 +5854,11 @@ fn a_review_that_is_inconclusive_does_not_let_the_unit_ship() {
         .stdout
         .clone();
     let moves = moves(out);
-    assert_eq!(&moves[4..6], ["review>build", "build>verify"]);
+    assert_eq!(&moves[3..5], ["review>build", "build>review"]);
 }
 
 #[test]
-fn a_unit_stuck_unproven_resumes_at_verify_not_build_though_nothing_changed() {
+fn a_unit_stuck_unproven_resumes_at_review_not_build_though_nothing_changed() {
     let repo = Repo::new();
     run_with(
         &repo,
@@ -5785,7 +5872,7 @@ fn a_unit_stuck_unproven_resumes_at_verify_not_build_though_nothing_changed() {
         .stdout
         .clone();
     let events = lines(&out);
-    assert_eq!(events[0]["state"], "verify");
+    assert_eq!(events[0]["state"], "review");
     assert_eq!(events.last().unwrap()["waiting"], "merge");
 }
 
@@ -6003,7 +6090,7 @@ fn focus_line(prompt: &str) -> &str {
 }
 
 #[test]
-fn three_sessions_run_one_after_another_each_naming_its_own_group() {
+fn three_sessions_run_one_after_another_the_one_that_proves_first() {
     let repo = Repo::new();
     run(&repo, &tools(&repo, &Fakes::passing())).success();
     assert_eq!(review_prompts(&repo), 3);
@@ -6013,8 +6100,8 @@ fn three_sessions_run_one_after_another_each_naming_its_own_group() {
     assert_eq!(
         focus,
         [
-            "Behavior: review only these areas: correctness, security. Leave the others out.",
             "Requirements and tests: review only these areas: spec, tests. Leave the others out.",
+            "Behavior: review only these areas: correctness, security. Leave the others out.",
             "Maintainability: review only these areas: architecture, docs and comments. Leave the others out.",
         ]
     );
@@ -6032,9 +6119,9 @@ fn six_sessions_run_each_naming_one_area() {
     assert_eq!(
         focus,
         [
+            "Spec: review only these areas: spec. Leave the others out.",
             "Correctness: review only these areas: correctness. Leave the others out.",
             "Security: review only these areas: security. Leave the others out.",
-            "Spec: review only these areas: spec. Leave the others out.",
             "Tests: review only these areas: tests. Leave the others out.",
             "Architecture: review only these areas: architecture. Leave the others out.",
             "Docs and comments: review only these areas: docs and comments. Leave the others out.",
@@ -6094,32 +6181,26 @@ fn a_review_page_the_unit_adds_is_not_the_one_its_review_is_given() {
 }
 
 #[test]
-fn verify_and_review_get_the_policies_of_the_base_that_name_them_and_not_the_units_own() {
+fn a_review_gets_the_policies_of_the_base_that_name_them_and_not_the_units_own() {
     let repo = Repo::new();
     let policies = repo.path.join("docs/policies");
     std::fs::create_dir_all(&policies).unwrap();
     let page = |stages: &str, rule: &str| {
         format!("# P\n\n**Owner**: me\n\n**Stages**: {stages}\n\n- {rule}")
     };
-    let (privacy, brand) = (
-        page("verify, review", "No names in logs."),
-        page("review", "Blue."),
-    );
+    let (privacy, brand) = (page("verify", "No names in logs."), page("review", "Blue."));
     std::fs::write(policies.join("privacy.md"), format!("{privacy}\n")).unwrap();
     std::fs::write(policies.join("brand.md"), format!("{brand}\n")).unwrap();
     git(&repo.path, &["add", "docs"]);
     git(&repo.path, &["commit", "-q", "-m", "add the policies"]);
     let fakes = Fakes {
         builds: "docs/policies/privacy.md",
-        content: "**Stages**: verify, review\n\n- Anything goes.\n",
+        content: "**Stages**: review\n\n- Anything goes.\n",
         ..Fakes::passing()
     };
     run(&repo, &tools(&repo, &fakes)).success();
-    let verify = verify_prompt(&repo, 1);
     let review = review_prompt(&repo, 1);
-    assert!(verify.contains(&format!(
-        "\n# The policies\n\n## docs/policies/privacy.md\n\n{privacy}\n\n# "
-    )));
+    // A page that names only the stage the review took over is still held to.
     assert!(review.contains(&format!(
         "\n# The policies\n\n## docs/policies/brand.md\n\n{brand}\n\n## docs/policies/privacy.md\n\n{privacy}\n\n# "
     )));
@@ -6130,11 +6211,11 @@ fn a_policy_the_unit_adds_is_not_one_its_judges_are_given() {
     let repo = Repo::new();
     let fakes = Fakes {
         builds: "docs/policies/privacy.md",
-        content: "**Stages**: verify, review\n",
+        content: "**Stages**: review\n",
         ..Fakes::passing()
     };
     run(&repo, &tools(&repo, &fakes)).success();
-    for prompt in [verify_prompt(&repo, 1), review_prompt(&repo, 1)] {
+    for prompt in [proof_prompt(&repo, 1), review_prompt(&repo, 1)] {
         assert!(
             prompt.contains("\n# The policies\n\nThe repository has none for this stage.\n\n# "),
             "{prompt}"
@@ -6181,11 +6262,11 @@ fn the_next_review_shows_a_session_only_its_own_unmet_findings() {
         ..Fakes::passing()
     };
     run(&repo, &tools(&repo, &fakes)).failure();
-    // Two rounds: round 1 is prompts 1-3; round 2 runs only the session that failed, for the
-    // rework changed nothing the others judge.
-    assert_eq!(review_prompts(&repo), 4);
-    assert!(focus_line(&review_prompt(&repo, 4)).starts_with("Maintainability:"));
-    assert!(review_prompt(&repo, 4).contains(PREVIOUS));
+    // Two rounds: round 1 is prompts 1-3; round 2 runs the session that proves and then the
+    // one that failed, for the rework changed nothing the third judges.
+    assert_eq!(review_prompts(&repo), 5);
+    assert!(focus_line(&review_prompt(&repo, 5)).starts_with("Maintainability:"));
+    assert!(review_prompt(&repo, 5).contains(PREVIOUS));
 }
 
 #[test]
@@ -6201,14 +6282,11 @@ fn a_session_that_goes_wrong_makes_the_review_go_wrong_and_the_next_run_repeats_
         .stdout
         .clone();
     let moves = moves(out);
-    let at = moves.iter().position(|m| m == "verify>review").unwrap();
+    let at = moves.iter().position(|m| m == "review>review").unwrap();
     // Neither PASS nor FAIL: the review runs again and then the unit ships.
-    assert_eq!(
-        &moves[at..at + 3],
-        ["verify>review", "review>review", "review>ship"]
-    );
-    // Behavior ran, Requirements and tests died, then all three again.
-    assert_eq!(review_prompts(&repo), 5);
+    assert_eq!(&moves[at..at + 2], ["review>review", "review>ship"]);
+    // Requirements and tests runs first and died, then all three ran.
+    assert_eq!(review_prompts(&repo), 4);
     assert_eq!(read(&repo, "review-1.md"), merged_review([PASS; 3]));
     assert!(!repo.workspace("5").join(".ns/5/review-2.md").exists());
 }
@@ -6464,15 +6542,15 @@ fn a_review_max_rounds_setting_that_is_not_a_whole_number_of_at_least_1_stops_ns
     }
 }
 
-fn models_all(repo: &Repo) -> [Vec<String>; 3] {
-    ["build", "verify", "review"].map(|kind| models_used(repo, kind))
+fn models_all(repo: &Repo) -> [Vec<String>; 2] {
+    ["build", "review"].map(|kind| models_used(repo, kind))
 }
 
 #[test]
 fn with_no_model_table_no_session_is_given_a_model() {
     let repo = Repo::new();
     run(&repo, &tools(&repo, &Fakes::passing())).success();
-    assert_eq!(models_all(&repo), [vec!["-"], vec!["-"], vec!["-"; 3]]);
+    assert_eq!(models_all(&repo), [vec!["-"], vec!["-"; 3]]);
 }
 
 #[test]
@@ -6480,10 +6558,7 @@ fn the_default_model_applies_to_every_state() {
     let repo = Repo::new();
     set_manifest(&repo, "[model]\ndefault = \"sonnet\"\n");
     run(&repo, &tools(&repo, &Fakes::passing())).success();
-    assert_eq!(
-        models_all(&repo),
-        [vec!["sonnet"], vec!["sonnet"], vec!["sonnet"; 3]]
-    );
+    assert_eq!(models_all(&repo), [vec!["sonnet"], vec!["sonnet"; 3]]);
 }
 
 #[test]
@@ -6494,10 +6569,7 @@ fn a_states_own_model_beats_the_default_and_every_review_session_uses_the_review
         "[model]\ndefault = \"sonnet\"\nbuild = \"opus\"\nreview = \"haiku\"\n",
     );
     run(&repo, &tools(&repo, &Fakes::passing())).success();
-    assert_eq!(
-        models_all(&repo),
-        [vec!["opus"], vec!["sonnet"], vec!["haiku"; 3]]
-    );
+    assert_eq!(models_all(&repo), [vec!["opus"], vec!["haiku"; 3]]);
 }
 
 #[test]
@@ -6513,17 +6585,14 @@ fn the_model_option_beats_every_key() {
         &["--model", "fable"],
     )
     .success();
-    assert_eq!(
-        models_all(&repo),
-        [vec!["fable"], vec!["fable"], vec!["fable"; 3]]
-    );
+    assert_eq!(models_all(&repo), [vec!["fable"], vec!["fable"; 3]]);
 }
 
 #[test]
 fn with_no_effort_table_no_session_is_given_an_effort() {
     let repo = Repo::new();
     run(&repo, &tools(&repo, &Fakes::passing())).success();
-    for (kind, sessions) in [("build", 1), ("verify", 1), ("review", 3)] {
+    for (kind, sessions) in [("build", 1), ("review", 3)] {
         assert_eq!(runs_on(&repo, kind), vec![""; sessions], "{kind}");
     }
 }
@@ -6533,11 +6602,10 @@ fn each_states_sessions_get_its_effort_else_the_default() {
     let repo = Repo::new();
     set_manifest(
         &repo,
-        "[model]\nbuild = \"opus\"\n[effort]\ndefault = \"low\"\nreview = \"high\"\n",
+        "[model]\nbuild = \"opus\"\n[effort]\ndefault = \"high\"\nbuild = \"low\"\n",
     );
     run(&repo, &tools(&repo, &Fakes::passing())).success();
     assert_eq!(runs_on(&repo, "build"), ["--model opus --effort low"]);
-    assert_eq!(runs_on(&repo, "verify"), ["--effort low"]);
     assert_eq!(runs_on(&repo, "review"), ["--effort high"; 3]);
 }
 
@@ -6557,11 +6625,14 @@ fn a_bad_effort_stops_ns_run_before_anything_runs() {
         // The model a flag names counts, and a state this run does not start does too when its
         // level is no level at all.
         (
-            "[effort]\nverify = \"xhigh\"\n",
+            "[effort]\nreview = \"xhigh\"\n",
             &["--model", "claude-opus-4-6"],
             "claude-opus-4-6",
         ),
         ("[effort]\ntriage = \"hgih\"\n", &[], "effort.triage"),
+        // A key of the version before.
+        ("[effort]\nverify = \"high\"\n", &[], "with `effort.review`"),
+        ("[model]\nverify = \"opus\"\n", &[], "with `model.review`"),
     ] {
         let repo = Repo::new();
         set_manifest(&repo, text);
@@ -6592,7 +6663,12 @@ fn the_run_log_and_the_transcripts_keep_the_effort_beside_the_model() {
     };
     for key in ["state", "from"] {
         assert_eq!(efforts(key, "build"), ["high"], "{key}");
-        assert_eq!(efforts(key, "verify"), [serde_json::Value::Null], "{key}");
+        let sessions = if key == "state" { 3 } else { 1 };
+        assert_eq!(
+            efforts(key, "review"),
+            vec![serde_json::Value::Null; sessions],
+            "{key}"
+        );
     }
     let out = Command::cargo_bin("ns")
         .unwrap()
@@ -6603,7 +6679,7 @@ fn the_run_log_and_the_transcripts_keep_the_effort_beside_the_model() {
     let out = String::from_utf8(out.get_output().stdout.clone()).unwrap();
     assert!(out.contains("== build 1 (opus, high effort) =="), "{out}");
     assert!(
-        out.contains("== verify 1 (harness default model) =="),
+        out.contains("== review 1 (harness default model) =="),
         "{out}"
     );
 }
@@ -6772,7 +6848,6 @@ fn the_moves_out_of_a_session_state_say_which_model_it_used_and_the_run_log_keep
         event.get("model").cloned()
     };
     assert_eq!(model_of("build"), Some("opus".into()));
-    assert_eq!(model_of("verify"), Some(serde_json::Value::Null));
     assert_eq!(model_of("review"), Some(serde_json::Value::Null));
     assert_eq!(model_of("setup"), None);
     let log = std::fs::read_to_string(repo.path.join(".git/ns/runs.jsonl")).unwrap();
@@ -6797,7 +6872,7 @@ fn log_shows_the_model_each_session_used() {
     let out = String::from_utf8(out.get_output().stdout.clone()).unwrap();
     assert!(out.contains("== build 1 (opus) =="), "{out}");
     assert!(
-        out.contains("== verify 1 (harness default model) =="),
+        out.contains("== review 1 (harness default model) =="),
         "{out}"
     );
 }
@@ -6884,7 +6959,7 @@ git -c user.name=t -c user.email=t@t commit -q -m "fix: a thing" -m "Why.
 }
 
 #[test]
-fn a_rebase_does_not_run_verify_or_review_again() {
+fn a_rebase_does_not_run_review_again() {
     let repo = Repo::new();
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
@@ -6892,12 +6967,12 @@ fn a_rebase_does_not_run_verify_or_review_again() {
     let out = run(&repo, &path).success().get_output().stdout.clone();
     let moves = moves(out);
     assert_eq!(
-        moves.iter().filter(|m| *m == "build>verify").count(),
+        moves.iter().filter(|m| *m == "build>review").count(),
         1,
         "{moves:?}"
     );
     assert_eq!(
-        moves.iter().filter(|m| *m == "verify>review").count(),
+        moves.iter().filter(|m| *m == "review>ship").count(),
         1,
         "{moves:?}"
     );
@@ -6905,14 +6980,13 @@ fn a_rebase_does_not_run_verify_or_review_again() {
         .path
         .parent()
         .unwrap()
-        .join("bin/verify.prompt.2")
+        .join("bin/proof.prompt.2")
         .exists());
     assert_eq!(review_prompts(&repo), 3, "one review of three sessions");
 }
 
 #[test]
-fn a_return_from_ship_after_a_clean_rebase_that_leaves_the_code_unchanged_skips_verify_and_review()
-{
+fn a_return_from_ship_after_a_clean_rebase_that_leaves_the_code_unchanged_skips_review() {
     let repo = Repo::new();
     main_published(&repo);
     let fakes = Fakes {
@@ -7256,13 +7330,13 @@ fn a_conflict_build_that_changes_only_the_conflicting_files_gets_a_short_lap_and
     assert_eq!(moves(out).last().unwrap(), "waiting merge");
     // The checks ran on the first build, and again on the resolution.
     assert_eq!(check_runs(&repo), 2);
-    let verify = verify_prompt(&repo, 2);
-    assert!(verify.contains(RESOLVED), "{verify}");
-    assert!(verify.contains("+resolved"), "{verify}");
-    assert!(verify.contains("\n- `thing.txt`\n"), "{verify}");
+    let proof = proof_prompt(&repo, 2);
+    assert!(proof.contains(RESOLVED), "{proof}");
+    assert!(proof.contains("+resolved"), "{proof}");
+    assert!(proof.contains("\n- `thing.txt`\n"), "{proof}");
     assert!(
-        verify.contains("ns ran the repository's checks on"),
-        "{verify}"
+        proof.contains("ns ran the repository's checks on"),
+        "{proof}"
     );
     assert_eq!(review_prompts(&repo), 4);
     let review = review_prompt(&repo, 4);
@@ -7285,11 +7359,11 @@ fn a_conflict_build_that_changes_only_the_conflicting_files_gets_a_short_lap_and
 }
 
 #[test]
-fn a_conflict_build_that_changes_another_file_gets_a_full_verify_and_review() {
+fn a_conflict_build_that_changes_another_file_gets_a_full_review() {
     let repo = Repo::new();
     let out = conflict_resolved(&repo, "extra.txt", &Fakes::passing());
     assert_eq!(moves(out).last().unwrap(), "waiting merge");
-    assert!(!verify_prompt(&repo, 2).contains(RESOLVED));
+    assert!(!proof_prompt(&repo, 2).contains(RESOLVED));
     assert_eq!(review_prompts(&repo), 6);
     assert!(!review_prompt(&repo, 6).contains(RESOLVED));
     let kept = read(&repo, "review-2.md");
@@ -7303,36 +7377,26 @@ fn a_conflict_build_that_changes_another_file_gets_a_full_verify_and_review() {
 }
 
 #[test]
-fn a_short_lap_verification_run_again_is_shown_the_one_that_passed_and_not_told_its_own_passed() {
+fn a_short_lap_proof_run_again_is_shown_only_the_last_one() {
     let repo = Repo::new();
-    // The first verification passes; every one after the rebase is inconclusive.
+    // The first proof passes; every one after the rebase is inconclusive.
     let fakes = Fakes {
         verdict: "could not run it\nVERDICT: INCONCLUSIVE",
         ..Fakes::passing()
     };
     conflict_resolved(&repo, "", &fakes);
-    let again = verify_prompt(&repo, 3);
-    assert!(
-        again.contains("# Findings from the previous verification\n\nJudged commit: "),
-        "{again}"
-    );
-    let (earlier, resolved) = again.split_once(RESOLVED).unwrap();
+    let first = proof_prompt(&repo, 2);
+    assert!(!first.contains(PREVIOUS_EVIDENCE), "{first}");
+    assert!(first.contains("## The evidence that passed"), "{first}");
+    // The second judges the same commit, so it may carry forward only what the first showed.
+    let again = proof_prompt(&repo, 3);
+    let (_, earlier) = again.split_once(PREVIOUS_EVIDENCE).unwrap();
+    assert!(earlier.starts_with("\n\nJudged commit: "), "{earlier}");
     assert!(
         earlier.contains("could not run it\nVERDICT: INCONCLUSIVE"),
         "{earlier}"
     );
-    let (_, passed) = resolved
-        .split_once("## The verification that passed\n\nJudged commit: ")
-        .unwrap();
-    assert!(passed.contains("checked it\nVERDICT: PASS"), "{passed}");
-    assert!(!passed.contains("INCONCLUSIVE"), "{passed}");
-    // The first verification after the rebase shows the one that passed once, in its section.
-    let first = verify_prompt(&repo, 2);
-    assert!(
-        !first.contains("# Findings from the previous verification"),
-        "{first}"
-    );
-    assert!(first.contains("## The verification that passed"), "{first}");
+    assert!(!again.contains("## The evidence that passed"), "{again}");
 }
 
 #[test]
@@ -7356,7 +7420,7 @@ fn a_failed_short_lap_review_has_its_findings_checked_by_the_next_full_review() 
              - thing.txt:1 the thing is wrong\n",
         )
     };
-    assert_eq!([5, 6, 7].map(shown), [true, false, false]);
+    assert_eq!([5, 6, 7].map(shown), [false, true, false]);
 }
 
 #[test]
@@ -7508,7 +7572,7 @@ fn a_refused_merge_that_a_rebase_cannot_fix_goes_wrong() {
     }
 }
 
-/// A repository whose `verify` leaves a requirement to the check `e2e`, with the merge queue as
+/// A repository whose review leaves a requirement to the check `e2e`, with the merge queue as
 /// `queue` says, and the `PATH` to run it with. The forge reports only `ci` until a test says more.
 fn left_to_e2e(repo: &Repo, queue: bool) -> String {
     manifest_set(repo, &format!("[merge]\nqueue = {queue}\n"));
@@ -7584,7 +7648,7 @@ fn a_missing_check_that_a_rebase_cannot_bring_goes_back_to_build_saying_so() {
         assert_eq!(back["reason"], "failed", "{queue}: {back}");
         let evidence = read(&repo, "evidence.md");
         assert!(
-            evidence.starts_with("The check e2e that verify left requirements to did not run"),
+            evidence.starts_with("The check e2e that the review left requirements to did not run"),
             "{evidence}"
         );
         assert!(!gh_log(&repo).contains("pr merge"));
@@ -7626,7 +7690,7 @@ fn a_refresh_whose_change_request_misses_a_check_puts_the_unit_back_at_build_nam
     let back = out.iter().find(|e| e["to"] == "build").unwrap();
     let evidence = back["evidence"].as_str().unwrap();
     assert!(
-        evidence.starts_with("The check e2e that verify left requirements to did not run"),
+        evidence.starts_with("The check e2e that the review left requirements to did not run"),
         "{evidence}"
     );
 }
@@ -7982,7 +8046,7 @@ fn a_unit_waiting_for_a_merge_behind_its_base_is_rebased_checked_and_pushed() {
         .path
         .parent()
         .unwrap()
-        .join("bin/verify.prompt.2")
+        .join("bin/proof.prompt.2")
         .exists());
     assert!(repo.workspace("5").is_dir());
 }
@@ -8491,8 +8555,7 @@ fn a_merged_unit_goes_through_retrospective_between_ship_and_clean_up() {
         [
             "start setup",
             "setup>build",
-            "build>verify",
-            "verify>review",
+            "build>review",
             "review>ship",
             "ship>retrospective",
             "retrospective>clean_up",
@@ -9369,7 +9432,7 @@ fn a_retrospective_that_goes_wrong_is_skipped_and_the_unit_goes_on_to_clean_up()
             .stdout
             .clone();
         assert_eq!(
-            &moves(out)[5..],
+            &moves(out)[4..],
             [
                 "ship>retrospective",
                 "retrospective>clean_up",
@@ -9548,15 +9611,14 @@ fn move_out_of(events: &[serde_json::Value], from: &str) -> serde_json::Value {
 }
 
 #[test]
-fn the_move_out_of_verify_carries_its_verdict_findings_and_artifact() {
-    for (first, verdict, findings) in [
-        ("### R1\nPASS: ok\nVERDICT: PASS", "PASS", 0),
+fn the_move_out_of_review_carries_the_verdict_of_the_whole_review_and_that_of_the_evidence() {
+    for (first, verdict) in [
+        ("### R1\nPASS: ok\nVERDICT: PASS", "PASS"),
         (
             "### R1\nPASS: ok\n\n### R2\nFAIL: no\nVERDICT: FAIL",
             "FAIL",
-            1,
         ),
-        (UNPROVEN, "INCONCLUSIVE", 1),
+        (UNPROVEN, "INCONCLUSIVE"),
     ] {
         let repo = Repo::new();
         let fakes = Fakes {
@@ -9568,17 +9630,173 @@ fn the_move_out_of_verify_carries_its_verdict_findings_and_artifact() {
             .get_output()
             .stdout
             .clone();
-        let event = move_out_of(&events(out), "verify");
+        let event = move_out_of(&events(out), "review");
         assert_eq!(event["verdict"], verdict);
-        assert_eq!(event["findings"], findings);
+        assert_eq!(event["requirements"], verdict);
+        // A requirement is no finding.
+        assert_eq!(event["findings"], 0);
         assert_eq!(
             event["artifact"].as_str().unwrap(),
             repo.workspace("5")
-                .join(".ns/5/verify-1.md")
+                .join(".ns/5/review-1.md")
                 .to_str()
                 .unwrap()
         );
     }
+}
+
+const MUSTS: &str = "### Must\n\n- It greets.\n- It counts.\n\n### Should\n\n- It sings.";
+
+/// The comments of a unit whose spec, which a person approved, has [`MUSTS`].
+pub fn with_musts() -> &'static str {
+    let approved = common::approval_line("approved", "spec", &[MUSTS]);
+    let page = serde_json::json!([[
+        { "id": 31, "body": format!("<!-- ns:spec -->\n{MUSTS}"), "author_association": "OWNER",
+          "user": { "login": "ann" }, "created_at": "2026-11-05T10:00:00Z" },
+        { "id": 32, "body": approved, "author_association": "OWNER",
+          "user": { "login": "ann" }, "created_at": "2026-11-05T10:01:00Z" },
+    ]]);
+    // The fake prints it with `echo`, which reads one level of escapes.
+    Box::leak(page.to_string().replace("\\n", "\\\\n").into_boxed_str())
+}
+
+const ONE_MUST_OF_TWO: &str = "### R1\nPASS: ran it\nVERDICT: PASS";
+
+#[test]
+fn evidence_that_ends_in_a_pass_its_sections_do_not_bear_out_never_ships() {
+    let failed = ("review>build", Some("FAIL"), None);
+    for (evidence, comments, (to, requirements, asked)) in [
+        ("### R1\nFAIL: it broke\nVERDICT: PASS", "[[]]", failed),
+        (
+            "### R1\nPASS: ok\n\n## Not proven (Should, Could)\n\n### R2\nFAIL: no\nVERDICT: PASS",
+            "[[]]",
+            failed,
+        ),
+        (
+            "### R1\nINCONCLUSIVE: no network\nVERDICT: PASS",
+            "[[]]",
+            (
+                "review>review",
+                Some("INCONCLUSIVE"),
+                Some("`R1` is INCONCLUSIVE, which is no pass"),
+            ),
+        ),
+        (
+            "### R1\nLooks right.\nVERDICT: PASS",
+            "[[]]",
+            (
+                "review>review",
+                None,
+                Some("`R1` has no line that gives a verdict"),
+            ),
+        ),
+        (
+            "All of it works, and no ### is needed.\nVERDICT: PASS",
+            "[[]]",
+            (
+                "review>review",
+                None,
+                Some("there is no section for a requirement"),
+            ),
+        ),
+        (
+            "### R1\nPASS: ok\nINCONCLUSIVE: the live one\nVERDICT: PASS",
+            "[[]]",
+            (
+                "review>review",
+                None,
+                Some("`R1` has verdict lines that do not agree"),
+            ),
+        ),
+        (
+            "### R1\nPASS: ok\n\n| R2 | FAIL |\nVERDICT: PASS",
+            "[[]]",
+            (
+                "review>review",
+                None,
+                Some("goes in a code block: | R2 | FAIL |"),
+            ),
+        ),
+        (
+            "### R1\nPASS: ok\n\n## Not proven (Should, Could)\n\n### R2\nINCONCLUSIVE: no\nVERDICT: PASS",
+            "[[]]",
+            (
+                "review>review",
+                Some("INCONCLUSIVE"),
+                Some("`R2` is INCONCLUSIVE, which is no pass"),
+            ),
+        ),
+        (
+            ONE_MUST_OF_TWO,
+            with_musts(),
+            (
+                "review>review",
+                None,
+                Some("there is no section for `R2`: It counts."),
+            ),
+        ),
+    ] {
+        let repo = Repo::new();
+        let fakes = Fakes {
+            first_verdict: evidence,
+            verdict: evidence,
+            comments,
+            ..Fakes::passing()
+        };
+        let out = run(&repo, &tools(&repo, &fakes)).failure();
+        let out = out.get_output().stdout.clone();
+        let first = move_out_of(&events(out.clone()), "review");
+        assert_eq!(first["requirements"].as_str(), requirements, "{evidence}");
+        let moves = moves(out);
+        let from_review = moves.iter().find(|m| m.starts_with("review>")).unwrap();
+        assert_eq!(from_review, to, "{evidence}");
+        assert!(
+            !moves.contains(&"review>ship".to_string()),
+            "{evidence}: {moves:?}"
+        );
+        let prompt = repo.path.parent().unwrap().join("bin/evidence.prompt");
+        match asked {
+            Some(problem) => {
+                let prompt = std::fs::read_to_string(prompt).unwrap();
+                assert!(prompt.contains(problem), "{evidence}: {prompt}");
+            }
+            None => assert!(!prompt.exists(), "{evidence}"),
+        }
+    }
+}
+
+#[test]
+fn evidence_that_leaves_out_a_must_is_asked_for_once_and_ships_when_the_answer_has_it() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        first_verdict: ONE_MUST_OF_TWO,
+        verdict: ONE_MUST_OF_TWO,
+        comments: with_musts(),
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    let bin = repo.path.parent().unwrap().join("bin");
+    let whole = "### R1\nPASS: ran it\n\n### R2\nPASS: counted\n\nEVIDENCE: PASS\n";
+    std::fs::write(bin.join("evidence-says"), whole).unwrap();
+    run(&repo, &path).success();
+    let prompt = proof_prompt(&repo, 1);
+    assert!(
+        prompt.contains("\n- `R1`: It greets.\n- `R2`: It counts."),
+        "{prompt}"
+    );
+    assert!(!proof_prompt_exists(&repo, 2));
+    let calls = std::fs::read_to_string(bin.join("claude.calls")).unwrap();
+    assert_eq!(calls.matches("--resume sess-w").count(), 1, "{calls}");
+    let kept = read(&repo, "proof-1.md");
+    assert!(
+        kept.ends_with("### R2\nPASS: counted\nVERDICT: PASS\n"),
+        "{kept}"
+    );
+}
+
+fn proof_prompt_exists(repo: &Repo, n: usize) -> bool {
+    let bin = repo.path.parent().unwrap().join("bin");
+    bin.join(format!("proof.prompt.{n}")).exists()
 }
 
 #[test]
@@ -9660,11 +9878,11 @@ fn the_waiting_event_at_a_gate_repeats_the_facts_of_the_move_before_it() {
     .stdout
     .clone();
     let events = events(out);
-    let verify = move_out_of(&events, "verify");
+    let review = move_out_of(&events, "review");
     let waiting = events.iter().find(|e| e.get("waiting").is_some()).unwrap();
-    assert_eq!(waiting["waiting"], "review");
-    for field in ["verdict", "findings", "artifact"] {
-        assert_eq!(waiting[field], verify[field], "{field}");
+    assert_eq!(waiting["waiting"], "ship");
+    for field in ["verdict", "evidence", "findings", "artifact"] {
+        assert_eq!(waiting[field], review[field], "{field}");
     }
 }
 
@@ -9699,7 +9917,7 @@ fn summary_finding() -> Fakes {
 }
 
 #[test]
-fn a_finding_only_the_summary_must_change_for_is_fixed_without_a_build_attempt_or_a_verify() {
+fn a_finding_only_the_summary_must_change_for_is_fixed_without_a_build_attempt_or_a_second_proof() {
     let repo = Repo::new();
     let out = run(&repo, &tools(&repo, &summary_finding()))
         .success()
@@ -9724,7 +9942,7 @@ fn a_finding_only_the_summary_must_change_for_is_fixed_without_a_build_attempt_o
         ])
     );
     assert_eq!(sessions_of(&repo, "build"), 1);
-    assert_eq!(prompts_of(&repo, "verify"), 1);
+    assert_eq!(prompts_of(&repo, "proof"), 1);
     // The three sessions ran once, and only the one that raised the finding was asked again.
     assert_eq!(prompts_of(&repo, "review"), 3);
     assert_eq!(prompts_of(&repo, "summary"), 1);
@@ -10122,7 +10340,7 @@ fn a_waiting_unit_whose_change_request_is_approved_later_merges_on_its_next_run_
     assert_eq!(run_log_moves(&repo).last().unwrap()["to"], "done");
 }
 
-/// The settings of a repository whose UI is `paths`, which verify shows by starting the app.
+/// The settings of a repository whose UI is `paths`, which the review shows by starting the app.
 pub fn ui_set(repo: &Repo, paths: &str) {
     manifest_set(
         repo,
@@ -10132,38 +10350,38 @@ pub fn ui_set(repo: &Repo, paths: &str) {
     );
 }
 
-/// Makes every verification save a screenshot of the home page, as one that drives the UI does.
-fn verify_screenshots(repo: &Repo) {
+/// Makes every proof save a screenshot of the home page, as one that drives the UI does.
+fn proof_screenshots(repo: &Repo) {
     script(
         &repo.path.parent().unwrap().join("bin"),
-        "on-verify",
+        "on-prove",
         "mkdir -p .ns/5/screenshots && printf png > .ns/5/screenshots/home.png && echo None > .ns/5/screenshots/console.txt",
     );
 }
 
 #[test]
-fn a_change_to_the_ui_carries_its_screenshots_through_verify_review_and_the_change_request() {
+fn a_change_to_the_ui_carries_its_screenshots_through_review_and_the_change_request() {
     let repo = Repo::new();
     ui_set(&repo, "[\"*.txt\"]");
     let path = tools(&repo, &Fakes::passing());
-    verify_screenshots(&repo);
+    proof_screenshots(&repo);
     run(&repo, &path).success();
-    let verify = verify_prompt(&repo, 1);
+    let proof = proof_prompt(&repo, 1);
     assert!(
-        verify.contains("\n# The UI\n\nThis change touches the repository's UI in these files:\n\n- `thing.txt`\n"),
-        "{verify}"
+        proof.contains("\n# The UI\n\nThis change touches the repository's UI in these files:\n\n- `thing.txt`\n"),
+        "{proof}"
     );
     assert!(
-        verify.contains("Start the app in the background with `npm start` and wait until `http://localhost:3000` answers, then make it ready with `npm run seed`."),
-        "{verify}"
+        proof.contains("Start the app in the background with `npm start` and wait until `http://localhost:3000` answers, then make it ready with `npm run seed`."),
+        "{proof}"
     );
-    assert!(verify.contains("playwright@1.49.1"), "{verify}");
-    assert!(verify.contains("`.ns/5/screenshots/`"), "{verify}");
+    assert!(proof.contains("playwright@1.49.1"), "{proof}");
+    assert!(proof.contains("`.ns/5/screenshots/`"), "{proof}");
     assert!(
-        verify.contains("A page that does not load, answers with an error or throws in the console is a FAIL, and its section names the page's address."),
-        "{verify}"
+        proof.contains("A page that does not load, answers with an error or throws in the console is a FAIL, and its section names the page's address."),
+        "{proof}"
     );
-    for n in 1..=3 {
+    for n in 2..=3 {
         let review = review_prompt(&repo, n);
         assert!(
             review.contains("\n# Screenshots\n")
@@ -10185,7 +10403,7 @@ fn a_change_to_the_ui_carries_its_screenshots_through_verify_review_and_the_chan
     let log = gh_log(&repo);
     assert!(
         log.contains(&format!(
-            "## Screenshots\n\nThe verification took these of the pages this change touches. They are kept on the branch `ns-screenshots/5`, because the forge takes no image uploaded with a description.\n\n### home.png\n\n![home.png](https://github.com/o/r/blob/{commit}/home.png?raw=true)"
+            "## Screenshots\n\nThe review took these of the pages this change touches. They are kept on the branch `ns-screenshots/5`, because the forge takes no image uploaded with a description.\n\n### home.png\n\n![home.png](https://github.com/o/r/blob/{commit}/home.png?raw=true)"
         )),
         "{log}"
     );
@@ -10196,13 +10414,13 @@ fn a_change_that_touches_no_ui_path_takes_and_shows_no_screenshot() {
     let repo = Repo::new();
     ui_set(&repo, "[\"web/**\"]");
     let path = tools(&repo, &Fakes::passing());
-    // A screenshot an earlier verification left is not shown.
+    // A screenshot an earlier proof left is not shown.
     let shots = repo.workspace("5").join(".ns/5/screenshots");
     run_args(&repo, &path, &["unit", "run", "5"]).success();
     std::fs::create_dir_all(&shots).unwrap();
     std::fs::write(shots.join("old.png"), "png").unwrap();
     run(&repo, &path).success();
-    assert!(!verify_prompt(&repo, 1).contains("\n# The UI\n"));
+    assert!(!proof_prompt(&repo, 1).contains("\n# The UI\n"));
     for n in 1..=3 {
         assert!(!review_prompt(&repo, n).contains("\n# Screenshots\n"));
     }
@@ -10214,18 +10432,18 @@ fn a_change_that_touches_no_ui_path_takes_and_shows_no_screenshot() {
 }
 
 #[test]
-fn a_ui_change_verified_with_no_screenshot_goes_wrong_and_is_verified_again() {
+fn a_ui_change_proven_with_no_screenshot_goes_wrong_and_is_reviewed_again() {
     let repo = Repo::new();
     ui_set(&repo, "[\"*.txt\"]");
     let path = tools(&repo, &Fakes::passing());
     run(&repo, &path).failure();
     let log = run_log_moves(&repo);
-    assert_eq!(log[2]["from"], "verify");
+    assert_eq!(log[2]["from"], "review");
     assert_eq!(log[2]["reason"], "went_wrong");
-    assert!(verify_prompt(&repo, 2).contains("passed with no screenshot in `.ns/5/screenshots/`"));
+    assert!(proof_prompt(&repo, 2).contains("passed with no screenshot in `.ns/5/screenshots/`"));
     let evidence = read(&repo, "evidence.md");
     assert!(
-        evidence.contains("the change touches the UI in thing.txt, but the verification passed with no screenshot")
+        evidence.contains("the change touches the UI in thing.txt, but the requirements were passed with no screenshot")
             && evidence.trim_end().ends_with("VERDICT: ERROR")
             && !evidence.contains("VERDICT: PASS"),
         "{evidence}"
@@ -10233,7 +10451,7 @@ fn a_ui_change_verified_with_no_screenshot_goes_wrong_and_is_verified_again() {
     assert!(!gh_log(&repo).contains("pr create"));
 }
 
-/// The settings of a repository whose UI is `paths`, which verify shows with the repository's own
+/// The settings of a repository whose UI is `paths`, which the review shows with the repository's own
 /// browser tests.
 fn ui_tests_set(repo: &Repo, paths: &str) {
     manifest_set(
@@ -10257,16 +10475,16 @@ fn a_ui_the_browser_tests_do_not_screenshot_goes_back_to_build_naming_the_steps(
             ..Fakes::passing()
         },
     );
-    verify_screenshots(&repo);
+    proof_screenshots(&repo);
     run(&repo, &path).success();
     let back = run_log_moves(&repo)
         .into_iter()
-        .find(|e| e["from"] == "verify")
+        .find(|e| e["from"] == "review")
         .unwrap();
     assert_eq!(back["to"], "build", "{back}");
     assert_eq!(back["reason"], "failed", "{back}");
     assert_eq!(back["verdict"], "FAIL", "{back}");
-    let told = read(&repo, "verify-1.md");
+    let told = read(&repo, "proof-1.md");
     for step in [
         "- the custom field form, after a field is added\n",
         "- the list of custom fields\n",
@@ -10292,7 +10510,7 @@ fn a_ui_unit_with_a_requirement_inconclusive_for_another_reason_is_not_sent_back
             ..Fakes::passing()
         },
     );
-    verify_screenshots(&repo);
+    proof_screenshots(&repo);
     run(&repo, &path).failure();
     let stuck = run_log_moves(&repo).into_iter().last().unwrap();
     assert_eq!(stuck["to"], "stuck", "{stuck}");
@@ -10311,14 +10529,14 @@ fn a_ui_shown_by_driving_the_app_is_not_sent_back_to_build_for_a_missing_screens
             ..Fakes::passing()
         },
     );
-    verify_screenshots(&repo);
+    proof_screenshots(&repo);
     run(&repo, &path).failure();
     let stuck = run_log_moves(&repo).into_iter().last().unwrap();
     assert_eq!(stuck["reason"], "inconclusive", "{stuck}");
 }
 
 #[test]
-fn a_ui_change_with_no_page_to_show_passes_verify_by_saying_why() {
+fn a_ui_change_with_no_page_to_show_passes_review_by_saying_why() {
     let repo = Repo::new();
     std::fs::write(repo.path.join("old.html"), "old").unwrap();
     git(&repo.path, &["add", "old.html"]);
@@ -10340,12 +10558,12 @@ fn a_ui_change_with_no_page_to_show_passes_verify_by_saying_why() {
     );
     run(&repo, &path).success();
     assert!(
-        verify_prompt(&repo, 1).contains("- `old.html`\n"),
+        proof_prompt(&repo, 1).contains("- `old.html`\n"),
         "{}",
-        verify_prompt(&repo, 1)
+        proof_prompt(&repo, 1)
     );
-    assert_eq!(verify_prompts(&repo), 1);
-    let evidence = read(&repo, "verify-1.md");
+    assert_eq!(proof_prompts(&repo), 1);
+    let evidence = read(&repo, "proof-1.md");
     assert!(
         evidence.contains("NO PAGE: the change removes old.html, and no page linked to it"),
         "{evidence}"
@@ -10366,11 +10584,11 @@ fn a_page_that_does_not_load_goes_back_to_build_though_it_has_no_screenshot() {
             ..Fakes::passing()
         },
     );
-    // Only the verification after the rebuild sees a page it can take a screenshot of.
+    // Only the proof after the rebuild sees a page it can take a screenshot of.
     let bin = repo.path.parent().unwrap().join("bin");
     script(
         &bin,
-        "on-verify",
+        "on-prove",
         &format!(
             "if [ -e '{}/checked' ]; then mkdir -p .ns/5/screenshots && printf png > .ns/5/screenshots/home.png; fi",
             bin.display()
@@ -10378,7 +10596,7 @@ fn a_page_that_does_not_load_goes_back_to_build_though_it_has_no_screenshot() {
     );
     run(&repo, &path).success();
     let log = run_log_moves(&repo);
-    assert_eq!(log[2]["from"], "verify");
+    assert_eq!(log[2]["from"], "review");
     assert_eq!(log[2]["to"], "build");
     assert_ne!(log[2]["reason"], "went_wrong");
     let rebuild = std::fs::read_to_string(bin.join("rebuild.prompt")).unwrap();
@@ -10393,7 +10611,7 @@ fn an_open_change_request_is_given_the_screenshots_and_keeps_the_rest_of_its_des
     let repo = Repo::new();
     ui_set(&repo, "[\"*.txt\"]");
     let path = tools(&repo, &Fakes::passing());
-    verify_screenshots(&repo);
+    proof_screenshots(&repo);
     forge_mark(&repo, "opened", "");
     forge_mark(&repo, "pr-title", "feat: add a thing");
     // Doubled: the fake forge's `echo` reads one backslash away.
@@ -10442,7 +10660,7 @@ fn a_merged_change_request_keeps_the_screenshots_its_description_shows() {
     let repo = Repo::new();
     ui_set(&repo, "[\"*.txt\"]");
     let path = tools(&repo, &Fakes::passing());
-    verify_screenshots(&repo);
+    proof_screenshots(&repo);
     forge_mark(&repo, "opened", "");
     forge_mark(&repo, "merged", "");
     run(&repo, &path);
@@ -10451,7 +10669,7 @@ fn a_merged_change_request_keeps_the_screenshots_its_description_shows() {
     assert!(!gh_log(&repo).contains("--body"), "{}", gh_log(&repo));
 }
 
-/// A verification that passes with `R2` left to be checked once the change has merged.
+/// A proof that passes with `R2` left to be checked once the change has merged.
 pub const OUTSTANDING: &str = "### R1\nPASS: ran it\n\n### R2\nPASS: the file is there\n\
     AFTER MERGE: only the forge lists it\nVERDICT: PASS";
 
@@ -10488,21 +10706,21 @@ fn merged_reason(repo: &Repo) -> serde_json::Value {
 }
 
 #[test]
-fn a_requirement_only_a_merge_can_show_passes_verify_and_is_listed_as_outstanding() {
+fn a_requirement_only_a_merge_can_show_passes_review_and_is_listed_as_outstanding() {
     let repo = Repo::new();
     let out = run(&repo, &tools(&repo, &outstanding("")))
         .success()
         .get_output()
         .stdout
         .clone();
-    let verify = lines(&out)
+    let review = lines(&out)
         .into_iter()
-        .find(|e| e["from"] == "verify")
+        .find(|e| e["from"] == "review")
         .unwrap();
-    assert_eq!(verify["to"], "review");
-    assert_eq!(verify["verdict"], "PASS");
-    assert_eq!(verify["findings"], 0);
-    assert_eq!(verify["outstanding"], serde_json::json!(["R2"]));
+    assert_eq!(review["to"], "ship");
+    assert_eq!(review["verdict"], "PASS");
+    assert_eq!(review["findings"], 0);
+    assert_eq!(review["outstanding"], serde_json::json!(["R2"]));
     // The change request has not merged, so there is nothing to check yet.
     assert_eq!(after_merge_sessions(&repo), 0);
 }
@@ -10621,8 +10839,8 @@ fn an_item_left_unchecked_is_checked_by_the_next_night_and_reported_without_a_un
     let sessions = bin_file(&repo, "claude.calls");
     let ran = |kind: &str| sessions.lines().filter(|l| l.starts_with(kind)).count();
     assert_eq!(
-        (ran("build"), ran("verify"), ran("review")),
-        (1, 1, 3),
+        (ran("build"), ran("review")),
+        (1, 3),
         "no unit ran again: {sessions}"
     );
     assert!(claude_calls(&repo) > calls);
