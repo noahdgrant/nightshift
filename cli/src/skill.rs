@@ -1001,7 +1001,7 @@ mod tests {
             "blockedBy,subIssues",
             "`updated_at`",
             "read its `updated_at` as in step 1 before you call it approved",
-            "`status:wait`, `status:stuck` or `status:needs-info`",
+            "`ns unit triage <unit>` when someone on the team has",
             "what is not there apart from what you could not see",
             "one paragraph of at most five short sentences",
             "what only a person can do",

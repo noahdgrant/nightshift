@@ -55,13 +55,15 @@ pub fn run(
     number: u64,
     limits: &Sessions,
 ) -> Result<Diagnosis> {
-    let unit = forge::unit_recorded_get(forge, root, number)?;
+    let mut unit = forge.unit_get(root, number)?;
     if !unit.from_team {
         bail!("the author of unit {number} is not on the team");
     }
-    if brief::diagnosis(&unit.body).is_some() {
+    let comments = forge.unit_comments_list(root, number)?;
+    if brief::diagnosis(&Records::of(&comments).after(&unit.body)).is_some() {
         bail!("unit {number} already has a diagnosis");
     }
+    unit.body = forge::described(&unit.body, &unit.url, &comments);
     // Its own name, so it never meets the workspace of the unit's build.
     let scratch = format!("troubleshoot-{number}");
     workspace::discard(vcs, root, &scratch)?;

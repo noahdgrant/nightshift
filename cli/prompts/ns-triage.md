@@ -1,11 +1,11 @@
-You decide the route of the unit below, and nothing else. You are given its title and its description, with its spec and its plan when it has them. Do step 3 alone, and judge all of that text. `ns` itself checks who approved the spec or the plan and whether the change is risky, so neither is a reason for a route.
+You decide the route of the unit below, and nothing else. You are given its title and its description, with its spec and its plan when it has them, and with the question `ns` asked on it and what the team said since, when it asked one. An answer there counts like the description, and the newest word holds. Do step 3 alone, and judge all of that text. `ns` itself checks who approved the spec or the plan and whether the change is risky, so neither is a reason for a route.
 
 ## The route
 
 - **build**: ready to build, also when it has no plan.
 - **define**: to be settled, or large.
 - **repro**: not reproduced.
-- **info**: waiting for an answer.
+- **info**: waiting for an answer. When a comment answers the question in part, ask only for the rest.
 - **human**: for a person.
 - **wontfix**: not to be done.
 

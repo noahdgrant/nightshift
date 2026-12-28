@@ -339,7 +339,7 @@ fn attention_find(
     if has(status::NEEDS_INFO) {
         return Ok(Some(item(
             "decide",
-            "answer the question on the unit",
+            &format!("answer the question in a comment, then `ns unit triage {n}`"),
             &unit.url,
         )));
     }

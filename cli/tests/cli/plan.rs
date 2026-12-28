@@ -797,3 +797,28 @@ fn a_closed_unit_is_not_planned() {
     let err = stderr(&ns(&repo, &["unit", "plan", "4"]).failure());
     assert!(err.contains("unit 4 is closed"), "{err}");
 }
+
+#[test]
+fn a_plan_without_a_spec_and_its_risk_are_given_what_the_team_said_and_one_with_a_spec_is_not() {
+    let approve = "/approve spec";
+    let spec = "<!-- ns:spec -->\nThe goal.";
+    for (records, shown) in [
+        (vec![], true),
+        (vec![(7, spec, "OWNER"), (8, approve, "OWNER")], false),
+    ] {
+        let repo = Repo::new();
+        forge(&repo, "Vague idea.", &["status:needs-define"]);
+        let mut thread = records;
+        thread.push((9, "The second file.", "MEMBER"));
+        thread.push((10, "Drop it all.", "NONE"));
+        comments(&repo, &thread);
+        claude_answers(&repo, PLAN);
+        ns(&repo, &["unit", "plan", "4"]).success();
+        let risk =
+            std::fs::read_to_string(repo.path.parent().unwrap().join("bin/risk.prompt")).unwrap();
+        for prompt in [session_prompt(&repo), risk] {
+            assert_eq!(prompt.contains("The second file."), shown, "{prompt}");
+            assert!(!prompt.contains("Drop it all."), "{prompt}");
+        }
+    }
+}

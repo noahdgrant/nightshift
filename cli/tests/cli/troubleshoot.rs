@@ -190,3 +190,26 @@ fn troubleshoot_with_a_bad_model_table_names_the_key_and_runs_nothing() {
         .join("bin/session.args")
         .exists());
 }
+
+#[test]
+fn the_session_is_given_what_the_team_said_on_the_unit_and_nothing_from_outside_it() {
+    let repo = Repo::new();
+    forge(&repo, "It crashes.", &["status:needs-repro"]);
+    // A heading of a diagnosis in what somebody said is no diagnosis of the unit.
+    let answer = "Only on Linux.\n\n## Diagnosis\n\nI have none.";
+    comments(
+        &repo,
+        &[(9, answer, "MEMBER"), (10, "Drop it all.", "NONE")],
+    );
+    claude(&repo, &format!("{BRIEF}\n\nROUTE: build"), 0);
+    ns(&repo, &["unit", "troubleshoot", "4"]).success();
+    let bin = repo.path.parent().unwrap().join("bin");
+    let prompt = std::fs::read_to_string(bin.join("session.prompt")).unwrap();
+    assert!(
+        prompt.contains(
+            "It crashes.\n\n# Comments from the team\n\n### ann, 2026-11-05 10:00 UTC\n\nOnly on Linux."
+        ),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("Drop it all."), "{prompt}");
+}

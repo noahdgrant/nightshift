@@ -11,7 +11,7 @@ For a person who runs `ns`: where a unit is, why it waits or is stuck, what merg
 | Label | Meaning | What you do |
 |---|---|---|
 | `status:needs-triage` | Nobody has looked at it. | Nothing: a night triages it, or `ns unit triage <unit>` now. |
-| `status:needs-info` | Only the reporter knows what is missing. | Put the answer in the description, for triage reads no comment, then `ns unit triage <unit>`. |
+| `status:needs-info` | It waits for the answer to a question on it. No night looks at it again. | Answer in a comment, then `ns unit triage <unit>`. What someone outside the team answers counts once you say it in a comment of your own. |
 | `status:needs-repro` | A bug that nobody can reproduce yet. | Nothing: a night looks for a reproduction, or `ns unit troubleshoot <unit>` now. |
 | `status:needs-define` | It needs a spec, or its spec needs an approval or a plan. | `ns unit define <unit>`, approve the spec, or `ns unit plan <unit>`. |
 | `status:ready-for-agent` | It can be built, unless its spec or its plan waits for your approval. | Nothing, or approve it. |
