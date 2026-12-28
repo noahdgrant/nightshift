@@ -1,6 +1,3 @@
-//! The records two stages leave on a unit: its spec and its plan, each one comment that a marker
-//! tells from the rest. The unit's description is the intent, and `ns` never changes it.
-
 use std::path::Path;
 
 use anyhow::Result;
@@ -15,8 +12,7 @@ pub enum Record {
 }
 
 impl Record {
-    /// The line that opens the record in its comment. The stage skills name it too, for a session
-    /// that keeps a record without `ns`.
+    /// The stage skills name it too, for a session that keeps a record without `ns`.
     pub fn marker(self) -> &'static str {
         match self {
             Record::Spec => marker::SPEC,
@@ -32,7 +28,6 @@ impl Record {
     }
 }
 
-/// The records of one unit, as they are now.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Records {
     pub spec: Option<String>,
@@ -40,7 +35,6 @@ pub struct Records {
 }
 
 impl Records {
-    /// The records among `comments`, the comments on one unit.
     pub fn of(comments: &[Comment]) -> Records {
         let text = |record| current(comments, record).map(|(_, text)| text);
         Records {
@@ -49,8 +43,8 @@ impl Records {
         }
     }
 
-    /// The unit's description `body` with its records after it, in full. A unit that an earlier
-    /// `ns` defined has a spec and slices in its description, so each record says which text holds.
+    /// A unit that an earlier `ns` defined has a spec and slices in its description, so each record
+    /// says which text holds.
     pub fn after(&self, body: &str) -> String {
         let mut text = body.to_string();
         if let Some(spec) = &self.spec {
@@ -67,15 +61,13 @@ impl Records {
     }
 }
 
-/// Whether `comment` holds a record, the current one or one a newer comment replaced.
 pub fn is_record(comment: &Comment) -> bool {
     [Record::Spec, Record::Plan]
         .into_iter()
         .any(|record| text_in(comment, record).is_some())
 }
 
-/// The comment that holds `record` now, and the record's text: the newest one from the team that
-/// opens with the marker. Of two posted in the same second, the later in the list.
+/// Of two posted in the same second, the later in the list.
 pub fn current(comments: &[Comment], record: Record) -> Option<(&Comment, String)> {
     comments
         .iter()
@@ -83,9 +75,8 @@ pub fn current(comments: &[Comment], record: Record) -> Option<(&Comment, String
         .max_by_key(|(c, _)| c.at)
 }
 
-/// The text of `record` in `comment`, or `None` when it holds none. Only the team's comments count,
-/// and only the first line can be the marker, after a line with which an
-/// agent says it posted this: anyone can write a marker, and a person may quote one.
+/// Anyone can write a marker, and a person may quote one: so only the team's comments count, and
+/// only the first line.
 fn text_in(comment: &Comment, record: Record) -> Option<String> {
     if !comment.from_team {
         return None;
@@ -93,8 +84,7 @@ fn text_in(comment: &Comment, record: Record) -> Option<String> {
     unmarked(&opened(&comment.body), record).filter(|text| !text.is_empty())
 }
 
-/// The text of the comment `body` after the line with which an agent says it posted it, if there is
-/// one. Its first line is the one a marker may be on.
+/// After the line with which an agent says it posted the comment, if there is one.
 pub fn opened(body: &str) -> String {
     // A comment edited in a browser has the line ends of a form.
     let body = body.replace("\r\n", "\n");
@@ -108,8 +98,8 @@ pub fn opened(body: &str) -> String {
     unindented(body).to_string()
 }
 
-/// `text` from its first line that is not blank. The forge shows a line indented by a tab or by four
-/// spaces as code, which quotes something, so that one keeps its indent.
+/// The forge shows a line indented by a tab or by four spaces as code, which quotes something, so
+/// that one keeps its indent.
 fn unindented(text: &str) -> &str {
     let mut from = text;
     while let Some((first, rest)) = from.split_once('\n') {
@@ -125,20 +115,18 @@ fn unindented(text: &str) -> &str {
     line.trim_start()
 }
 
-/// What follows the marker of `record`, when `text` opens with it.
 fn unmarked(text: &str, record: Record) -> Option<String> {
     let (first, rest) = text.trim_start().split_once('\n')?;
     (first.trim_end() == record.marker()).then(|| rest.trim().to_string())
 }
 
-/// The records of unit `number`. An error when the forge cannot give its comments: a session
-/// without the spec would build something else.
+/// An error when the forge cannot give the comments: a session without the spec would build
+/// something else.
 pub fn records_get(forge: &dyn Forge, repo: &Path, number: u64) -> Result<Records> {
     Ok(Records::of(&forge.unit_comments_list(repo, number)?))
 }
 
-/// Makes `text`, written with skill `skill`, the `record` of unit `number`: in the comment of
-/// `comments`, the unit's as just read, that holds it, or in a new one when none does.
+/// `comments` are the unit's as just read.
 pub fn record_set(
     forge: &dyn Forge,
     repo: &Path,

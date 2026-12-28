@@ -1,7 +1,5 @@
-//! `[merge] two_approvals`: the paths whose changes two people approve on the forge before `ns`
-//! merges them. It is one more hold on a change request that waits for a person, beside
-//! `CODEOWNERS`: the approval of a merge (`approvals`) still lets `ns` merge it, and only once the
-//! two are there. A repository that does not set it has none of this.
+//! One more hold on a change request that waits for a person, beside `CODEOWNERS`: the approval of
+//! a merge (`approvals`) still lets `ns` merge it, and only once the two are there.
 
 use std::path::Path;
 
@@ -13,42 +11,31 @@ use crate::forge::ApprovalsGiven;
 use crate::marker::{APPROVALS_END, APPROVALS_START};
 use crate::vcs::{Committed, Vcs};
 
-/// How many people approve such a change.
 pub const NEEDED: usize = 2;
 
-/// Where the setting is, relative to the repository's top.
 pub const FILE: &str = ".nightshift/nightshift.toml";
 
 /// How each hold ends, by which [`is_hold`] knows it in the run log.
 const SO: &str = "so two people approve it on the forge before a person lets it merge";
 
-/// What the repository says needs two people.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Paths {
-    /// The setting is not there or is empty: no change needs two.
     Unset,
-    /// The setting cannot be read, so every change needs two.
-    Unreadable {
-        why: String,
-    },
+    Unreadable { why: String },
     Named(Vec<Named>),
 }
 
-/// One path of the setting.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Named {
-    /// The pattern as it is written.
     text: String,
     pattern: Pattern,
 }
 
-/// The paths `commit` names, which the workspace or checkout at `dir` can read. `ship` asks for the
-/// base branch's newest commit, so a change cannot free itself.
+/// `ship` asks for the base branch's newest commit, so a change cannot free itself.
 pub fn read(vcs: &dyn Vcs, dir: &Path, commit: &str) -> Result<Paths> {
     Ok(of(codeowners::committed_get(vcs, dir, commit, FILE)?))
 }
 
-/// The paths a commit names when it has `found` at [`FILE`].
 pub fn of(found: Committed) -> Paths {
     match found {
         Committed::Missing => Paths::Unset,
@@ -59,7 +46,6 @@ pub fn of(found: Committed) -> Paths {
     }
 }
 
-/// The paths in `text`, a settings file.
 pub fn parse(text: &str) -> Paths {
     let unreadable = |why: String| Paths::Unreadable { why };
     let document = match text.parse::<DocumentMut>() {
@@ -98,9 +84,6 @@ pub fn parse(text: &str) -> Paths {
 }
 
 impl Paths {
-    /// Why two people must approve a change to `files`, whose paths are relative to the
-    /// repository's top: one sentence for each that is named, or one for all of them when the
-    /// setting cannot be read. Empty when nobody has to.
     pub fn holds(&self, files: &[String]) -> Vec<String> {
         match self {
             Paths::Unset => Vec::new(),
@@ -109,7 +92,7 @@ impl Paths {
         }
     }
 
-    /// The patterns that match none of `files`, as a misspelled one does.
+    /// A misspelled pattern matches none.
     pub fn unmatched(&self, files: &[String]) -> Vec<&str> {
         let Paths::Named(named) = self else {
             return Vec::new();
@@ -121,8 +104,6 @@ impl Paths {
             .collect()
     }
 
-    /// The hold of a change whose files cannot be told, for there is no base branch to compare it
-    /// with.
     pub fn hold_unchecked(&self) -> Option<String> {
         match self {
             Paths::Unset => None,
@@ -145,23 +126,18 @@ fn hold_find(named: &[Named], file: &str) -> Option<String> {
     (file == FILE).then(|| format!("{FILE} says which changes two people approve, {SO}"))
 }
 
-/// Whether `hold`, a reason `ship` gave, is one of these.
 pub fn is_hold(hold: &str) -> bool {
     hold.ends_with(SO)
 }
 
-/// A change that not enough people have approved.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Short {
-    /// Why it needs two.
     pub hold: String,
-    /// The commit they approve.
     commit: String,
     given: ApprovalsGiven,
 }
 
 impl Short {
-    /// What `hold` still asks of `commit`, which `given` approved, or `None` when enough have.
     pub fn find(hold: String, commit: &str, given: ApprovalsGiven) -> Option<Short> {
         (given.by.len() < NEEDED).then(|| Short {
             hold,
@@ -170,7 +146,6 @@ impl Short {
         })
     }
 
-    /// How many approvals the change waits for, and what a person can do when they cannot come.
     pub fn waits_say(&self) -> String {
         let given = self.given.by.len();
         let by = match self.given.by.as_slice() {
@@ -192,8 +167,6 @@ impl Short {
         said
     }
 
-    /// The section of the description of `unit`'s change request that says so. The hold can name a
-    /// file of the change, so it is shown as text and not as markdown.
     pub fn section(&self, unit: u64) -> String {
         format!(
             "{APPROVALS_START}\n## Two people must approve this\n\n```text\n{}\n```\n\nWhen `ns` last \
@@ -206,7 +179,6 @@ impl Short {
     }
 }
 
-/// `count` people, in words.
 pub fn people(count: usize) -> String {
     match count {
         1 => "1 person".to_string(),

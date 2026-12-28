@@ -1,9 +1,5 @@
-//! The time of day `ns runner start` stops starting units.
-
 use chrono::{DateTime, Duration, Local, NaiveTime, TimeZone};
 
-/// The next moment the clock reads `time` after `now`. At exactly `time` that is tomorrow's, so a
-/// night started at 06:30 with `--until 06:30` does not stop at once.
 pub fn deadline_find(now: DateTime<Local>, time: NaiveTime) -> DateTime<Local> {
     let today = now.date_naive();
     [today, today + Duration::days(1)]
@@ -13,7 +9,6 @@ pub fn deadline_find(now: DateTime<Local>, time: NaiveTime) -> DateTime<Local> {
         .unwrap_or(now + Duration::days(1))
 }
 
-/// Reads `HH:MM` on the 24-hour clock.
 pub fn time_parse(text: &str) -> Result<NaiveTime, String> {
     NaiveTime::parse_from_str(text, "%H:%M")
         .map_err(|_| format!("{text:?} is not a time of day like 06:30"))

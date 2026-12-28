@@ -13,10 +13,8 @@ use crate::marker;
 
 const DIR: &str = "withheld";
 
-/// What the name of each starts with.
 const PREFIX: &str = "withheld-";
 
-/// One such finding.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Withheld {
     pub path: PathBuf,
@@ -24,7 +22,6 @@ pub struct Withheld {
 }
 
 impl Withheld {
-    /// What a session calls it: `withheld-2026-03-10-1`.
     pub fn name(&self) -> &str {
         self.path
             .file_stem()
@@ -37,21 +34,19 @@ impl Withheld {
         first.trim_start_matches('#').trim()
     }
 
-    /// The file it belongs to and the lines of it that its text names, as [`place_of`] gives them.
-    /// `None` when no line can be read: its file alone would stand for every other fault there.
+    /// `None` when no line can be read: the file alone would stand for every other fault there.
     pub fn place(&self) -> Option<String> {
         place_of(&self.text, marker::scanned_file(&self.text)?)
     }
 }
 
-/// Every one that is not settled, by name.
 pub fn list(state_dir: &Path) -> Result<Vec<Withheld>> {
     let dir = state_dir.join(DIR);
     let read = || -> std::io::Result<Vec<Withheld>> {
         let mut found = Vec::new();
         for entry in std::fs::read_dir(&dir)? {
             let path = entry?.path();
-            // One that is being written has no such name yet.
+            // A file that is being written has no such name yet.
             if path.extension().is_some_and(|e| e == "md") {
                 let text = String::from_utf8_lossy(&std::fs::read(&path)?).into_owned();
                 found.push(Withheld { path, text });
@@ -68,7 +63,6 @@ pub fn list(state_dir: &Path) -> Result<Vec<Withheld>> {
     }
 }
 
-/// Keeps a finding of the scan of `date` and returns its file, whole or not at all.
 pub fn keep(state_dir: &Path, date: NaiveDate, title: &str, text: &str) -> Result<PathBuf> {
     let dir = state_dir.join(DIR);
     let write = || -> std::io::Result<PathBuf> {
@@ -89,13 +83,12 @@ pub fn keep(state_dir: &Path, date: NaiveDate, title: &str, text: &str) -> Resul
     write().with_context(|| format!("cannot keep a withheld finding in {}", dir.display()))
 }
 
-/// Whether `text` holds the name of a withheld finding, or one much like it.
 pub fn is_named_in(text: &str) -> bool {
     text.to_ascii_lowercase().contains(PREFIX)
 }
 
-/// The part of a prompt that names each of `found` whose place is known, or says that there are none.
-/// What a session answers may be filed, so it is told where each is and no word of what it is.
+/// What a session answers may be filed, so it is told where each finding is and no word of what it
+/// is.
 pub fn section(found: &[Withheld]) -> String {
     let known: String = found
         .iter()
@@ -107,8 +100,8 @@ pub fn section(found: &[Withheld]) -> String {
     }
 }
 
-/// Where in `file` the words of `text` are about, as `src/a.rs:12-14, 40`: a path and numbers, and
-/// nothing else of the text. `None` when it names no line of the file in a form that is read.
+/// A path and line numbers, as `src/a.rs:12-14, 40`, and nothing else of the text. `None` when it
+/// names no line of the file in a form that is read.
 pub fn place_of(text: &str, file: &str) -> Option<String> {
     let mut lines: Vec<String> = Vec::new();
     let name = file.rsplit('/').next().unwrap_or(file);
@@ -132,8 +125,6 @@ pub fn place_of(text: &str, file: &str) -> Option<String> {
     (!lines.is_empty()).then(|| format!("{file}:{}", lines.join(", ")))
 }
 
-/// The lines at the start of `rest`, what follows a path: `:12-14`, `#L12`, `, line 12`,
-/// ` (lines 12, 40 and 77)`, also after the end of the path's backticks. Each is `12` or `12-14`.
 fn lines_read(rest: &str) -> Vec<String> {
     let rest = rest.trim_start_matches(['`', '*', '"', '\'']);
     // Straight after the path a number is a line. Further on only a word says so.
@@ -176,7 +167,6 @@ fn lines_read(rest: &str) -> Vec<String> {
     lines
 }
 
-/// The number `text` starts with, as `12` or `L12`, and what follows it.
 fn number(text: &str) -> Option<(&str, &str)> {
     let text = text.strip_prefix('L').unwrap_or(text);
     let end = text.bytes().take_while(u8::is_ascii_digit).count();
@@ -256,7 +246,6 @@ mod tests {
             text: format!("# fix: the hole\n\n{text}\n"),
         };
         let placed = found(format!("{marked} at src/a.rs:12."));
-        // A file alone would stand for every fault in it.
         let unplaced = [format!("{marked}."), "A hole at src/a.rs:12.".to_string()].map(found);
         assert_eq!(section(&unplaced), "(none)\n");
         let [one, other] = unplaced;

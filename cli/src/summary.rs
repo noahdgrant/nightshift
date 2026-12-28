@@ -1,6 +1,3 @@
-//! What a night of `ns runner start` did, as a file a person reads in the morning: the units that merged,
-//! those that wait for a human and those that are stuck, each with its reason.
-
 use chrono::NaiveDate;
 
 use crate::os::Stop;
@@ -10,43 +7,35 @@ use crate::state::State;
 use crate::status;
 use crate::token_totals::Sum;
 
-/// What the summary file is called, for a person told where to look.
 pub const NAME_PATTERN: &str = "night-YYYY-MM-DD.md";
 
-/// The file of the night that started on `date`: `NAME_PATTERN` with the date in place.
 pub fn file_name(date: NaiveDate) -> String {
     NAME_PATTERN.replace("YYYY-MM-DD", &date.format("%Y-%m-%d").to_string())
 }
 
-/// How the run of one unit ended.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Run {
     Done,
-    /// Stopped with `ns unit stop`, or with the runner.
     Stopped(Stop),
-    /// Ended by an offer no one claimed before the night's `--until`: its id.
+    /// The id of an offer that no one claimed before the night's `--until`.
     Unclaimed(String),
-    /// Ended because no session could run, which also stopped the night.
+    /// No session could run, which also stopped the night.
     Halted,
     Failed(String),
 }
 
-/// A unit that `ns runner start` ran, and how its run ended.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Ended {
     pub unit: u64,
     pub run: Run,
-    /// The tokens of the sessions this run kept.
     pub tokens: Sum,
 }
 
-/// Where a unit ended up. Only the outcomes that need a person carry a reason.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     Merged,
     Waiting(String),
     Stuck(String),
-    /// Stopped and left as it was, for the next night.
     Stopped(String),
 }
 
@@ -54,13 +43,9 @@ pub enum Outcome {
 pub struct Entry {
     pub unit: u64,
     pub outcome: Outcome,
-    /// The tokens of the sessions the unit's run kept.
     pub tokens: Sum,
 }
 
-/// Where a unit that `ns runner start` ran ended up. `labels` are its labels on the forge now, or why they
-/// could not be read: a unit whose labels are unknown is never reported as merged. `last_move` is
-/// its last move in the run log and `run` how its run ended.
 pub fn entry_find(
     unit: u64,
     labels: Result<&[String], &str>,
@@ -130,18 +115,15 @@ pub fn entry_find(
     }
 }
 
-/// A merge of a change request that waits for a person, which an approval allowed.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ApprovedMerge {
     /// The unit as `#5`, or the address of a change request `ns` did not make and its commit.
     pub what: String,
-    /// What the approval covered: `unit`, `all` or `change_request`.
+    /// `unit`, `all` or `change_request`.
     pub approval: String,
-    /// The person's words, when they gave any.
     pub note: Option<String>,
 }
 
-/// The merges an approval allowed that `events`, the run log's, hold from second `since` on.
 pub fn approved_merges(events: &[serde_json::Value], since: u64) -> Vec<ApprovedMerge> {
     events
         .iter()
@@ -165,18 +147,13 @@ pub fn approved_merges(events: &[serde_json::Value], since: u64) -> Vec<Approved
         .collect()
 }
 
-/// What a night did before its first unit.
 #[derive(Default, Clone, Copy)]
 pub struct Before<'a> {
-    /// What came of each signal the repository names.
     pub signals: &'a [Checked],
-    /// What came of the night's scan, for a person. `None` when the repository asks for none tonight.
+    /// `None` when the repository asks for no scan tonight.
     pub scan: Option<&'a str>,
 }
 
-/// The file's text. `stopped` is why the night ended before the units ran out, if it did.
-/// `approved` are the merges an approval allowed during the night, and `became_ready` the units
-/// it ran that were not ready when it started.
 pub fn render(
     date: NaiveDate,
     entries: &[Entry],

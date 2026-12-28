@@ -1,13 +1,5 @@
-//! Puts the skills that came with this `ns` where each of the repository's harnesses finds them,
-//! for a session the user takes part in. A copy is a function of the version, so it is kept out
-//! of the repository's changes and rewritten whenever it differs.
-//!
-//! With `NS_DEV` set, in a repository that has a `skills` directory of its own (nightshift's), a
-//! skill is a link to that directory's copy instead, so an edit to a skill shows in a session
-//! without a rebuild.
-//!
-//! A repository with only the framework gets no skill that is only about the factory, one without a
-//! deploy page none that is about releases, and one that names no signal none about what it runs.
+//! A copy of a skill is a function of the version of `ns`, so it is kept out of the repository's
+//! changes and rewritten whenever it differs.
 
 use std::path::{Path, PathBuf};
 
@@ -21,11 +13,8 @@ use crate::{deploy_page, harness, layer, manifest, retired_skill, skill, vcs, wo
 pub struct Synced {
     pub harness: Kind,
     pub dir: String,
-    /// The path, from the top of the repository, of each skill written because it was missing or
-    /// differed.
+    /// Paths from the top of the repository.
     pub written: Vec<String>,
-    /// The path of each copy `ns` once wrote of a skill this version no longer has, or that is not
-    /// for this repository, which it removed.
     pub removed: Vec<String>,
 }
 
@@ -33,14 +22,12 @@ pub fn run(root: &Path, kinds: &[Kind]) -> Result<Vec<Synced>> {
     kinds.iter().map(|kind| one(root, *kind)).collect()
 }
 
-/// What a harness runs when a session starts. A machine without `ns` goes on without it.
 pub const HOOK: &str = "command -v ns >/dev/null 2>&1 && ns repository sync >/dev/null || true";
 
 /// [`HOOK`] as the versions before `ns <noun> <verb>` wrote it.
 const HOOK_OLD: &str = "command -v ns >/dev/null 2>&1 && ns sync >/dev/null || true";
 
-/// Makes each of `kinds` at `root` run [`HOOK`] when a session starts, in place of a [`HOOK_OLD`]
-/// an earlier `ns` wrote. Returns, for each, whether it wrote.
+/// Returns, for each of `kinds`, whether it wrote.
 pub fn hook_install(root: &Path, kinds: &[Kind]) -> Result<Vec<bool>> {
     kinds
         .iter()
@@ -52,9 +39,6 @@ pub fn hook_install(root: &Path, kinds: &[Kind]) -> Result<Vec<bool>> {
         .collect()
 }
 
-/// Rewrites the hook for each of `kinds` at `root`, where it stands, to the spelling the `ns` of
-/// `version` runs: [`HOOK_OLD`] for a version before `ns <noun> <verb>`, [`HOOK`] for any other.
-/// Settings that hold no such hook are left as they are.
 pub fn hook_respell(root: &Path, kinds: &[Kind], version: &str) -> Result<()> {
     let (from, to) = if crate::dispatch::spelled_old(version) {
         (HOOK, HOOK_OLD)
@@ -107,7 +91,6 @@ fn one(root: &Path, kind: Kind) -> Result<Synced> {
             written.push(format!("{dir}/{name}"));
             continue;
         }
-        // A link left by a development run must not be written through into the source.
         if is_link {
             remove(&at)?;
         }
@@ -156,9 +139,8 @@ fn one(root: &Path, kind: Kind) -> Result<Synced> {
     })
 }
 
-/// When `dir` is a symbolic link, the folder it points to as a path from the top of `root`, so the
-/// skills written through the link can be excluded too. A link that points outside `root` is an
-/// error that names the link.
+/// The folder that the symbolic link `dir` points to, from the top of `root`, so the skills written
+/// through the link can be excluded too.
 fn link_target(root: &Path, dir: &str) -> Result<Option<String>> {
     let link = root.join(dir);
     if !link.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
@@ -193,12 +175,10 @@ fn link_target(root: &Path, dir: &str) -> Result<Option<String>> {
     Ok(Some(target.to_string_lossy().into_owned()))
 }
 
-/// The coding standards of its own that an earlier `ns` wrote beside the skills.
 const STANDARDS_RETIRED: &str = "ns-coding-standards.md";
 
-/// Whether the entry `path` of a skills directory is what `ns` wrote for skill `name`, which it does
-/// not write here now. A copy of a skill it still has is known by its name alone, and one of a
-/// skill it renamed by its text, for its old name is anyone's to use.
+/// A copy of a skill `ns` still has is known by its name alone, and one of a skill it renamed by
+/// its text, for its old name is anyone's to use.
 fn written_by_ns(path: &Path, name: &str) -> Result<bool> {
     let kind = path.symlink_metadata()?.file_type();
     if name == STANDARDS_RETIRED {
@@ -233,12 +213,10 @@ fn written_by_ns(path: &Path, name: &str) -> Result<bool> {
     }
 }
 
-/// Where the link a development run makes for skill `name` points.
 fn source_link(name: &str) -> PathBuf {
     Path::new("../../skills").join(name)
 }
 
-/// Removes a skill directory, or the link that stands for it, without touching what it links to.
 fn remove(path: &Path) -> Result<()> {
     if path.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
         std::fs::remove_file(path)?;

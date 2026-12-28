@@ -1,9 +1,5 @@
-//! The places of a repository: how many of its units may run at once, whoever starts them, and
-//! the order in which those that found none free start.
-//!
-//! A unit has a place while a process holds its lock. One that waits holds a ticket, a lock named
-//! `place-<n>-<unit>.ticket` in the same directory, so a process that dies gives up its place and
-//! its turn. Places are counted and taken under one more lock, so two units never take the last.
+//! A unit has a place while a process holds its lock. One that waits holds a ticket, a lock in the
+//! same directory, so a process that dies gives up its place and its turn.
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -16,37 +12,37 @@ use crate::lock::{self, Holder, UnitHold, UnitLock};
 use crate::os::{self, Os};
 use crate::{manifest, workspace};
 
-/// Held while places are counted and taken.
+/// Held while places are counted and taken, so two units never take the last.
 const PLACES_LOCK: &str = "places.lock";
 
-/// How often a unit that waits looks again.
 pub const POLL: Duration = Duration::from_secs(1);
 
-/// The places of one repository.
 pub struct Places {
     state_dir: PathBuf,
     max_running: usize,
     floor: Option<DiskFloor>,
 }
 
-/// The free space the filesystem of the workspaces must have before a unit starts.
 struct DiskFloor {
     bytes: u64,
     workspaces: PathBuf,
 }
 
-/// Why a unit cannot start now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Wait {
     /// Every place is taken by `running`, or kept for `ahead`, the units that began to wait
-    /// earlier, first to start first.
-    Place { running: Vec<u64>, ahead: Vec<u64> },
-    /// The disk has `free` bytes left, and `needed` is the least.
-    Disk { free: u64, needed: u64 },
+    /// earlier.
+    Place {
+        running: Vec<u64>,
+        ahead: Vec<u64>,
+    },
+    Disk {
+        free: u64,
+        needed: u64,
+    },
 }
 
 impl Wait {
-    /// The event `ns` prints for the wait, with no `unit`.
     pub fn event(&self) -> Value {
         match self {
             Wait::Place { running, ahead } => {
@@ -56,7 +52,6 @@ impl Wait {
         }
     }
 
-    /// The wait in words, after "waits: ".
     pub fn describe(&self) -> String {
         let units = |units: &[u64]| {
             let named: Vec<String> = units.iter().map(|u| format!("unit {u}")).collect();
@@ -81,8 +76,7 @@ impl Wait {
         }
     }
 
-    /// Whether a person who was told `self` need not be told `other`: the free space changes all
-    /// the time, and only that it is too low is news.
+    /// The free space changes all the time, and only that it is too low is news.
     pub fn same_news(&self, other: &Wait) -> bool {
         match (self, other) {
             (Wait::Disk { .. }, Wait::Disk { .. }) => true,
@@ -98,32 +92,26 @@ fn gigabytes(bytes: u64) -> f64 {
     bytes as f64 / 1024_f64.powi(3)
 }
 
-/// What came of asking for a place.
 pub enum Asked {
-    /// The unit has a place for as long as the hold lives.
     Taken(UnitHold),
-    /// There is none for it now.
     Waits(Wait),
     /// Some process already runs the unit, or waits to run it.
     Busy,
 }
 
-/// The turn of a unit that waits.
 struct Ticket {
     n: u64,
     unit: u64,
     holder: Holder,
 }
 
-/// The ticket this process holds. A stop asked of the unit reaches it as it does a running one.
+/// Its lock lets a stop asked of the unit reach it as it does a running one.
 struct OwnTicket {
     n: u64,
     lock: UnitLock,
 }
 
 impl Places {
-    /// The places of the repository at `root`, whose `ns` state is in `state_dir`, as its settings
-    /// say. A bad setting is an error.
     pub fn read(root: &Path, state_dir: &Path) -> Result<Places> {
         let floor = manifest::min_free_disk_read(root)?
             .map(|bytes| {
@@ -140,14 +128,12 @@ impl Places {
         })
     }
 
-    /// Why a unit that is not waiting yet could not start now, or `None` when it could. Each unit of
-    /// `kept` counts as running, also once it let go of its lock.
+    /// Each unit of `kept` counts as running, also once it let go of its lock.
     pub fn wait_find(&self, os: &dyn Os, kept: &HashSet<u64>) -> Result<Option<Wait>> {
         let _lock = lock::lock_wait(&self.state_dir, PLACES_LOCK)?;
         self.wait_for(os, None, kept)
     }
 
-    /// Every unit a process runs or waits to run.
     pub fn units_busy(&self) -> Result<Vec<u64>> {
         let running = lock::units_running(&self.state_dir)?;
         let waiting = tickets_list(&self.state_dir)?;
@@ -158,7 +144,6 @@ impl Places {
             .collect())
     }
 
-    /// Takes a place for `unit` if there is one, behind every unit that waits.
     pub fn place_take(&self, os: &dyn Os, unit: u64) -> Result<Asked> {
         let _lock = lock::lock_wait(&self.state_dir, PLACES_LOCK)?;
         if self.units_busy()?.contains(&unit) {
@@ -167,8 +152,6 @@ impl Places {
         self.place_ask(os, unit, None)
     }
 
-    /// Takes a place for `unit`, waiting for one in turn, and hands each new reason to wait to
-    /// `say`. A stop asked of the unit ends the wait with [`os::Stopped`].
     pub fn place_wait(
         &self,
         os: &dyn Os,
@@ -192,8 +175,7 @@ impl Places {
         }
     }
 
-    /// Takes a place for `unit`, or gives it a ticket when it has to wait and has none, both under
-    /// one hold of the lock, so no unit that asks later gets ahead of it.
+    /// Both under one hold of the lock, so no unit that asks later gets ahead of it.
     fn place_or_ticket(
         &self,
         os: &dyn Os,
@@ -225,13 +207,11 @@ impl Places {
         }
     }
 
-    /// Whether a process runs `unit`.
     fn running(&self, unit: u64) -> bool {
         let name = lock::unit_lock_name(&unit.to_string());
         lock::lock_holder(&self.state_dir, &name).is_some()
     }
 
-    /// Why the unit with the ticket `own`, or one with none, cannot start now.
     fn wait_for(&self, os: &dyn Os, own: Option<u64>, kept: &HashSet<u64>) -> Result<Option<Wait>> {
         let mut running: BTreeSet<u64> = kept.iter().copied().collect();
         let locked = lock::units_running(&self.state_dir)?;
@@ -257,10 +237,11 @@ impl Places {
         }))
     }
 
-    /// Takes the ticket after the last. The caller holds the lock on the places.
+    /// The caller holds the lock on the places.
     fn ticket_take(&self, os: &dyn Os, unit: u64) -> Result<OwnTicket> {
         for name in lock::names_list(&self.state_dir)? {
-            // What a process killed while it waited left. Tickets are only made under the lock.
+            // These are what a process killed while it waited left: tickets are only made under the
+            // lock.
             if ticket_parse(&name).is_some() && lock::lock_holder(&self.state_dir, &name).is_none()
             {
                 let _ = std::fs::remove_file(self.state_dir.join(&name));
@@ -278,21 +259,18 @@ impl Places {
     }
 }
 
-/// Works under `hold`, giving up `ticket` when the unit waited for it. A stop asked of the unit at
-/// any instant since it took the ticket ends the start with [`os::Stopped`] or reaches the lock.
+/// A stop asked at any instant since the unit took the ticket ends the start or reaches the lock.
 fn place_start(hold: UnitHold, ticket: Option<OwnTicket>) -> Result<UnitLock> {
     let lock = match ticket {
         Some(ticket) => ticket.lock.hand_over(hold),
         None => hold.work(),
     };
-    // A stop asked while the unit waited ends it here; the lock removes its file.
     if let Some(stop) = os::stop_requested() {
         return Err(os::Stopped(stop).into());
     }
     Ok(lock)
 }
 
-/// The process that waits to run `unit`, if one does.
 pub fn waiting_holder(state_dir: &Path, unit: u64) -> Result<Option<Holder>> {
     Ok(units_waiting(state_dir)?
         .into_iter()
@@ -300,7 +278,6 @@ pub fn waiting_holder(state_dir: &Path, unit: u64) -> Result<Option<Holder>> {
         .map(|(_, holder)| holder))
 }
 
-/// Each unit a process waits to run, with that process, first to start first.
 pub fn units_waiting(state_dir: &Path) -> Result<Vec<(u64, Holder)>> {
     Ok(tickets_list(state_dir)?
         .into_iter()
@@ -308,7 +285,6 @@ pub fn units_waiting(state_dir: &Path) -> Result<Vec<(u64, Holder)>> {
         .collect())
 }
 
-/// The tickets some process holds, first to start first.
 fn tickets_list(state_dir: &Path) -> Result<Vec<Ticket>> {
     let mut tickets: Vec<Ticket> = lock::names_list(state_dir)?
         .iter()
@@ -325,7 +301,6 @@ fn tickets_list(state_dir: &Path) -> Result<Vec<Ticket>> {
     Ok(tickets)
 }
 
-/// The turn and the unit of the ticket called `name`, when it is one.
 fn ticket_parse(name: &str) -> Option<(u64, u64)> {
     let (n, unit) = name
         .strip_prefix("place-")?
@@ -345,10 +320,9 @@ mod tests {
     use super::*;
     use crate::os::{Finished, Installed, Runner, RunnerState, RunnerStop, Streamed};
 
-    /// An operating system whose sleep returns at once, after it did what a test has happen during
-    /// the wait: `during` gets how many waits there were before.
+    /// Its sleep returns at once, after it did what a test has happen during the wait: `during`
+    /// gets how many waits there were before.
     struct Steps<'a> {
-        /// Shared with `during`, which changes it.
         free: Rc<Cell<u64>>,
         disk_reads: Cell<usize>,
         sleeps: Cell<usize>,
@@ -454,7 +428,6 @@ mod tests {
         }
     }
 
-    /// Waits for a place for `unit` and returns each reason that was said.
     fn waited(places: &Places, os: &dyn Os, unit: u64) -> (Result<UnitLock>, Vec<Wait>) {
         let mut said = Vec::new();
         let lock = places.place_wait(os, unit, &mut |wait| {
@@ -496,12 +469,10 @@ mod tests {
                 .collect::<Vec<_>>(),
             [6, 7]
         );
-        // The ticket went with the wait.
         assert!(tickets_list(tmp.path()).unwrap().is_empty());
         drop(lock);
     }
 
-    /// A process that holds the lock `name` in `dir`, as a run of `ns` does.
     fn process_holding(dir: &Path, name: &str) -> Child {
         // The shell becomes `cat`, which keeps the descriptor and so the lock until it dies.
         let mut child = Command::new("sh")
@@ -556,7 +527,6 @@ mod tests {
             .unwrap();
         assert!(matches!(taken, Asked::Waits(ref w) if *w == place(&[5], &[9])));
         five.take();
-        // The place is free, and kept for the one that waited first; no newcomer gets it either.
         let taken = places
             .place_or_ticket(real.as_ref(), 7, &mut second)
             .unwrap();
@@ -623,7 +593,6 @@ mod tests {
         let os = Steps::new(|_| {
             let holder = waiting_holder(tmp.path(), 7).unwrap().unwrap();
             lock::unit_stop_ask(os::get().as_ref(), tmp.path(), "7", holder).unwrap();
-            // The signal is handled at some instant after it is sent.
             while os::stop_requested().is_none() {
                 std::thread::yield_now();
             }
@@ -637,8 +606,7 @@ mod tests {
         assert_eq!(os::stop_requested(), None);
     }
 
-    /// Blocks until the signal of a stop sent to this process was handled, and leaves this
-    /// thread disarmed, as one that has not looked at the stop yet.
+    /// Leaves this thread disarmed, as one that has not looked at the stop yet.
     fn stop_signal_wait() {
         os::stop_arm(|| true);
         while os::stop_requested().is_none() {
@@ -664,7 +632,6 @@ mod tests {
             os::stopped_of(&lock.err().unwrap()),
             Some(os::Stop::ByRequest)
         );
-        // Nothing of the stop is left for the next run of the unit.
         assert!(!tmp.path().join("unit-7.stop").exists());
         assert!(!tmp.path().join("unit-7.lock").exists());
         assert!(tickets_list(tmp.path()).unwrap().is_empty());
@@ -715,7 +682,6 @@ mod tests {
         assert!(tickets_list(tmp.path()).unwrap().is_empty());
         let holder = lock::lock_holder(tmp.path(), "unit-7.lock").unwrap();
         lock::unit_stop_ask(real.as_ref(), tmp.path(), "7", holder).unwrap();
-        // The signal is handled at some instant after it is sent.
         while os::stop_requested().is_none() {
             std::thread::yield_now();
         }

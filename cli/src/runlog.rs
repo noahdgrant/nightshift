@@ -1,5 +1,4 @@
-//! What every unit has done, one JSON line per move, kept with the repository's other `ns` state
-//! so it outlives the unit's workspace. A unit that stopped is resumed from its last move.
+//! Kept with the repository's other `ns` state, so it outlives the unit's workspace.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -12,12 +11,10 @@ use serde_json::Value;
 use crate::state::{State, RETIRED};
 use crate::vcs::Vcs;
 
-/// What `ship` did, for the risk classifier's hold, to the label of a change request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RiskLabel {
-    /// It put on a label that was not there.
     Added,
-    /// It took that one off, or found it gone.
+    /// It took the label off, or found it gone.
     Removed,
 }
 
@@ -40,37 +37,27 @@ pub struct RunLog {
     path: PathBuf,
 }
 
-/// Where a unit picks up.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Resume {
-    /// The unit has never run.
     Fresh,
-    /// The unit stopped at this state, and starts it again.
     At(State),
-    /// The unit got stuck in this state. Where it picks up is for the caller to decide.
     Stuck(State),
-    /// `ship` left the unit's change request for a person to merge. It goes on once it has.
     WaitingForMerge,
-    /// The unit reached `done`.
     Finished,
 }
 
-/// One move of a unit from a state to the next.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Move {
-    /// The state it left. `None` when the log's entry has none that is a state: only a unit that
-    /// is resumed from `stuck` needs it, so nothing else fails for want of it.
+    /// `None` when the log's entry has none that is a state: only a unit that is resumed from
+    /// `stuck` needs it, so nothing else fails for want of it.
     pub from: Option<State>,
     pub to: State,
-    /// When the log recorded it, in seconds since the epoch.
+    /// In seconds since the epoch.
     pub at: Option<u64>,
-    /// Why the unit did not go on to the next state. `None` when it did, or the log gives none
-    /// that is known.
+    /// `None` when the unit went on to the next state, or the log gives no reason that is known.
     pub reason: Option<Reason>,
 }
 
-/// What a person decides for a unit whose review still found the work wanting after its last
-/// round. `ns unit run --decide` takes it, and the run log keeps it as a `decided` event.
 #[derive(Debug, PartialEq, Eq, Clone, Copy, clap::ValueEnum)]
 pub enum Decision {
     /// Ship the change as it is. Its change request is labeled `accepted-with-findings`.
@@ -82,7 +69,6 @@ pub enum Decision {
 }
 
 impl Decision {
-    /// The word `--decide` takes and the `decided` event holds.
     pub fn name(self) -> &'static str {
         match self {
             Decision::Accept => "accept",
@@ -98,8 +84,7 @@ impl Decision {
     }
 }
 
-/// The commits the last proof and the last review of a unit passed, each `None` when it did
-/// not pass or no log entry says what it judged.
+/// Each commit is `None` when it did not pass or no log entry says what was judged.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Judged {
     pub proven: Option<String>,
@@ -112,7 +97,7 @@ pub struct Judged {
 }
 
 impl Judged {
-    /// What a sentence that goes on with `reviewed` says of it first.
+    /// The start of a sentence that goes on with `reviewed`.
     pub fn reviewed_say(&self) -> &'static str {
         if self.taken_over {
             "the commit ns took over from a person is"
@@ -122,17 +107,14 @@ impl Judged {
     }
 }
 
-/// The `verdict` of the entry that notes the commit of a change request a person opened, and the
-/// `base` it stood on, when `ns` took it over: no check judged it, and the person's word stands for
-/// one.
+/// The `verdict` logged for the commit of a change request that a person opened and `ns` took over:
+/// no check judged it, and the person's word stands for one.
 const TAKEN_OVER: &str = "TAKEN_OVER";
 
-/// What `ns` notes of a commit of the unit's branch on the remote.
 #[derive(Debug, Clone, Copy)]
 pub enum Published {
-    /// It is about to push the commit, which a run that is killed may still have done.
+    /// A run that is killed may still have pushed the commit.
     Pushing,
-    /// It pushed the commit.
     Pushed,
 }
 
@@ -145,31 +127,19 @@ impl Published {
     }
 }
 
-/// Why a unit went back to a state or got stuck.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Reason {
-    /// The state ran and its checks found the work wanting.
     Failed,
-    /// The state kept returning an error: the harness, the forge or the clock let it down.
     WentWrong,
-    /// The review could not prove every requirement, twice.
     Inconclusive,
-    /// Review still failed after `[review] max_rounds` rounds, and a person decides.
     MaxRounds,
-    /// The base branch moved more often than the unit could keep up with.
     BaseMoved,
-    /// `ship` found the unit's branch at a commit that the last proof and review did not both
-    /// pass.
     Unreviewed,
-    /// CI itself failed the change request's checks: they were cancelled, timed out or never
-    /// started, also when run again.
     ChecksInfra,
-    /// `ship` left the change request for a person to merge. Nothing failed.
     WaitingForHuman,
 }
 
 impl Reason {
-    /// What a person reads in the morning for a unit that got stuck for this reason.
     pub fn describe(self) -> &'static str {
         match self {
             Reason::Failed => "a state ran and its checks found the work wanting",
@@ -193,7 +163,6 @@ impl Reason {
         }
     }
 
-    /// The word the run log and `ns unit list` use for the reason.
     pub fn name(self) -> &'static str {
         match self {
             Reason::Failed => "failed",
@@ -222,8 +191,8 @@ impl Reason {
     }
 }
 
-/// `event` as `ns` prints it: `unit` is a number, as on every line `ns` prints. The run log keeps
-/// it as the string it has always held there, so its readers and the logs already written agree.
+/// The run log keeps `unit` as the string it has always held there, so its readers and the logs
+/// already written agree.
 pub fn event_printed(event: &Value) -> Value {
     let mut printed = event.clone();
     if let Some(number) = event["unit"].as_str().and_then(|u| u.parse::<u64>().ok()) {
@@ -239,20 +208,17 @@ impl RunLog {
         })
     }
 
-    /// The log kept in `path`.
     #[cfg(test)]
     pub fn at(path: PathBuf) -> RunLog {
         RunLog { path }
     }
 
-    /// A JSON-lines file named `name` in the same state directory, appended to like the run log.
     pub fn sibling_open(vcs: &dyn Vcs, root: &Path, name: &str) -> Result<RunLog> {
         Ok(RunLog {
             path: vcs.state_dir_find(root)?.join(name),
         })
     }
 
-    /// Makes the file, when it is not there yet, one that only this user can read.
     pub fn private_ensure(&self) -> Result<()> {
         if self.path.exists() {
             return Ok(());
@@ -268,7 +234,6 @@ impl RunLog {
         }
     }
 
-    /// Adds `event`, with the time it was added.
     pub fn append(&self, event: &Value) -> Result<()> {
         let mut event = event.clone();
         let at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
@@ -284,37 +249,32 @@ impl RunLog {
         Ok(())
     }
 
-    /// Notes that the unit's change request was brought up to date with, and its checks run on,
-    /// the base branch at `tip`.
+    /// The change request was brought up to date with the base branch at `tip`, and its checks ran
+    /// on that.
     pub fn base_tested_append(&self, unit: &str, tip: &str) -> Result<()> {
         self.append(&serde_json::json!({ "unit": unit, "base_tested": tip }))
     }
 
-    /// Notes that the unit's build left `commits` commits and what resuming its session to squash
-    /// them came to: `squashed` or `unresumable`.
+    /// `result` is `squashed` or `unresumable`.
     pub fn squash_append(&self, unit: &str, result: &str, commits: usize) -> Result<()> {
         self.append(&serde_json::json!({
             "unit": unit, "state": "build", "squash": result, "commits": commits
         }))
     }
 
-    /// Notes what came of handing the checks that failed after a build back to its session.
     pub fn checks_fix_append(&self, unit: &str, result: &str) -> Result<()> {
         self.append(&serde_json::json!({ "unit": unit, "state": "build", "checks_fix": result }))
     }
 
-    /// Notes that a build marked no summary, and whether asking its session for one got it:
-    /// `answered` or `unanswered`.
+    /// `result` is `answered` or `unanswered`.
     pub fn summary_ask_append(&self, unit: &str, result: &str) -> Result<()> {
         self.append(&serde_json::json!({ "unit": unit, "state": "build", "summary_ask": result }))
     }
 
-    /// Notes that the person was told `mv` about the unit.
     pub fn notified_append(&self, unit: &str, mv: &str) -> Result<()> {
         self.append(&serde_json::json!({ "unit": unit, "notified": mv }))
     }
 
-    /// Whether the person was already told `mv` about the unit.
     pub fn notified(&self, unit: &str, mv: &str) -> Result<bool> {
         Ok(self
             .events()?
@@ -322,7 +282,6 @@ impl RunLog {
             .any(|e| e["unit"] == unit && e["notified"] == mv))
     }
 
-    /// The base branch commit the unit's change request was last refreshed against, if ever.
     pub fn base_tested(&self, unit: &str) -> Result<Option<String>> {
         Ok(self
             .events()?
@@ -331,7 +290,6 @@ impl RunLog {
             .and_then(|e| e["base_tested"].as_str().map(String::from)))
     }
 
-    /// The recorded bases of the unit that were refused, as no commit of the base branch.
     pub fn bases_refused(&self, unit: &str) -> Result<Vec<String>> {
         Ok(self
             .events()?
@@ -341,8 +299,8 @@ impl RunLog {
             .collect())
     }
 
-    /// Whether the last check of `commit`, a recorded base of the unit, that the log tells of refused
-    /// it. `None` when none ever did.
+    /// Whether the last check of `commit`, a recorded base of the unit, refused it. `None` when
+    /// none ever did.
     pub fn base_refusal_stands(&self, unit: &str, commit: &str) -> Result<Option<bool>> {
         Ok(self
             .events()?
@@ -352,8 +310,6 @@ impl RunLog {
             .map(|e| e["passed"] != true))
     }
 
-    /// Notes that the unit's change request, which a person opened, was taken over at `commit`, whose
-    /// change is judged from `base`.
     pub fn taken_over_append(&self, unit: &str, commit: &str, base: &str) -> Result<()> {
         self.append(&serde_json::json!({
             "unit": unit, "state": State::Ship.to_string(),
@@ -361,15 +317,13 @@ impl RunLog {
         }))
     }
 
-    /// Notes `published` of `commit`, for [`RunLog::published_list`].
     pub fn published_append(&self, unit: &str, published: Published, commit: &str) -> Result<()> {
         let mut event = serde_json::json!({ "unit": unit, "state": State::Ship.to_string() });
         event[published.name()] = commit.into();
         self.append(&event)
     }
 
-    /// The commits the unit's branch on the remote may be at when nobody but `ns` has moved it: the
-    /// last one `ns` pushed there or took over, then those it began to push since. Empty when there is none.
+    /// The commits the unit's branch on the remote may be at when nobody but `ns` has moved it.
     pub fn published_list(&self, unit: &str) -> Result<Vec<String>> {
         let mut list = Vec::new();
         for event in self.events()?.iter().filter(|e| e["unit"] == unit) {
@@ -393,7 +347,6 @@ impl RunLog {
         self.append(&serde_json::json!({ "unit": unit, "put_back": commit }))
     }
 
-    /// Whether a person was told to put the branch of `unit` on the remote back at `commit`.
     pub fn put_back(&self, unit: &str, commit: &str) -> Result<bool> {
         Ok(self
             .events()?
@@ -401,8 +354,8 @@ impl RunLog {
             .any(|e| e["unit"] == unit && e["put_back"] == commit))
     }
 
-    /// Whether the last take-over of `unit` was of `change_request` at `commit`. One from before the
-    /// unit last left `setup` is of an earlier workspace, which `--fresh` threw away.
+    /// A take-over from before the unit last left `setup` is of an earlier workspace, which
+    /// `--fresh` threw away.
     pub fn took_over_at(&self, unit: &str, change_request: u64, commit: &str) -> Result<bool> {
         Ok(self
             .events()?
@@ -412,9 +365,9 @@ impl RunLog {
             .is_some_and(|e| e["took_over"] == change_request && e["commit"] == commit))
     }
 
-    /// The commits the last proof and the last review of `unit` passed. A commit `ns` made
-    /// from one of them, with the same change, stands for it, and so does the one a person accepted
-    /// though its review failed, and the one a person had opened a change request for.
+    /// A commit `ns` made from a judged one, with the same change, stands for it, and so does the
+    /// one a person accepted though its review failed, and the one a person had opened a change
+    /// request for.
     pub fn judged(&self, unit: &str) -> Result<Judged> {
         let mut judged = Judged::default();
         // What the last review judged, whatever it said, for a person may accept that.
@@ -455,8 +408,7 @@ impl RunLog {
         Ok(judged)
     }
 
-    /// The last `unreviewed` event of `unit`, when no review has judged its branch since and no
-    /// person has decided on it.
+    /// `None` also when a review has judged the branch since, or a person has decided on it.
     pub fn unreviewed_last(&self, unit: &str) -> Result<Option<Value>> {
         let mut last = None;
         for event in self.events()?.into_iter().filter(|e| e["unit"] == unit) {
@@ -472,8 +424,6 @@ impl RunLog {
         Ok(last)
     }
 
-    /// Notes what `ship` did, for the risk classifier's hold, to the label of `change_request` that says
-    /// it waits for a person.
     pub fn risk_label_append(
         &self,
         unit: &str,
@@ -485,7 +435,7 @@ impl RunLog {
         }))
     }
 
-    /// The last `risk_label_append` for `change_request`. `None` when the label is not `ns`'s.
+    /// `None` when the label is not `ns`'s.
     pub fn risk_label_last(&self, unit: &str, change_request: u64) -> Result<Option<RiskLabel>> {
         let events = self.events()?;
         let mut noted = events
@@ -495,8 +445,7 @@ impl RunLog {
         Ok(noted.find_map(|e| RiskLabel::parse(e["risk_label"].as_str()?)))
     }
 
-    /// The spec and the plan the last session of the unit was to work from, as
-    /// `record_approval::entry` gives them.
+    /// As `record_approval::entry` gives them.
     pub fn records_last(&self, unit: &str) -> Result<Option<Value>> {
         let events = self.events()?;
         let last = events
@@ -505,13 +454,12 @@ impl RunLog {
         Ok(last.map(|e| e["records"].clone()))
     }
 
-    /// Notes every reason a person must merge the unit's change request, as `ship` found them.
     pub fn holds_append(&self, unit: &str, holds: &[String]) -> Result<()> {
         self.append(&serde_json::json!({ "unit": unit, "state": "ship", "holds": holds }))
     }
 
-    /// What the last `holds_append` noted for the unit. `None` when none did since it last went to
-    /// `build`, for the change it was about may be another now.
+    /// `None` when none were noted since the unit last went to `build`, for the change they were
+    /// about may be another now.
     pub fn holds_last(&self, unit: &str) -> Result<Option<Vec<String>>> {
         let mut last = None;
         for event in self.events()?.iter().filter(|e| e["unit"] == unit) {
@@ -525,7 +473,7 @@ impl RunLog {
         Ok(last)
     }
 
-    /// When a recorded base of the unit was last refused, in seconds since the epoch, if ever.
+    /// In seconds since the epoch.
     pub fn base_refused_last(&self, unit: &str) -> Result<Option<u64>> {
         Ok(self
             .events()?
@@ -535,8 +483,6 @@ impl RunLog {
             .max())
     }
 
-    /// Every event in the file, none when it does not exist; a line that is not JSON is left out,
-    /// as one is that a full disk cut, also inside a character.
     pub fn events(&self) -> Result<Vec<Value>> {
         let text = match std::fs::read(&self.path) {
             Ok(raw) => String::from_utf8_lossy(&raw).into_owned(),
@@ -551,7 +497,7 @@ impl RunLog {
             .collect())
     }
 
-    /// Where the file ends now, in bytes: 0 when it does not exist.
+    /// In bytes.
     pub fn end(&self) -> Result<u64> {
         match std::fs::metadata(&self.path) {
             Ok(meta) => Ok(meta.len()),
@@ -560,8 +506,6 @@ impl RunLog {
         }
     }
 
-    /// The events whole lines hold from byte `offset` on, and the offset just past the last whole
-    /// line. A line still being written is left for the next read, so it is never half-read.
     pub fn events_from(&self, offset: u64) -> Result<(Vec<Value>, u64)> {
         use std::io::{Read, Seek, SeekFrom};
         let mut file = match std::fs::File::open(&self.path) {
@@ -585,7 +529,6 @@ impl RunLog {
         Ok((events, offset + whole as u64))
     }
 
-    /// Where `unit` picks up, from its last move.
     pub fn resume(&self, unit: &str) -> Result<Resume> {
         Ok(match self.last_move(unit)? {
             None => Resume::Fresh,
@@ -608,8 +551,8 @@ impl RunLog {
         })
     }
 
-    /// Whether the last run of `unit` ended at a gate or for a person's merge, and not by a stop, a
-    /// limit or a kill.
+    /// Whether `unit` waits at a gate or for a person's merge, and not after a stop, a limit or a
+    /// kill.
     pub fn is_waiting(&self, unit: &str) -> Result<bool> {
         Ok(self
             .events()?
@@ -623,7 +566,7 @@ impl RunLog {
             .is_some_and(|e| e.get("waiting").is_some()))
     }
 
-    /// Whether `unit` is, or got stuck, in a state this `ns` has no more, so it starts over from `build`.
+    /// Whether `unit` is, or got stuck, in a state this `ns` has no more.
     pub fn starts_over(&self, unit: &str) -> Result<bool> {
         let events = self.events()?;
         let last = events
@@ -635,7 +578,6 @@ impl RunLog {
         }))
     }
 
-    /// The last move of `unit`, or `None` when it has never run.
     pub fn last_move(&self, unit: &str) -> Result<Option<Move>> {
         let last = self
             .events()?
@@ -656,8 +598,6 @@ impl RunLog {
         }))
     }
 
-    /// How many times a rebase conflict sent `unit` back to `build`, from `ship` or from any other
-    /// state.
     pub fn conflict_returns(&self, unit: &str) -> Result<usize> {
         Ok(self
             .events()?
@@ -668,8 +608,8 @@ impl RunLog {
             .count())
     }
 
-    /// The unit that `unit`, run since `since` in seconds since the epoch, waits for in `ship`
-    /// because that one merges next. `None` when it does not wait.
+    /// The unit that `unit` waits for in `ship`, because that one merges next. `since` is when the
+    /// run of `unit` started, in seconds since the epoch.
     pub fn waits_for(&self, unit: &str, since: u64) -> Result<Option<u64>> {
         Ok(self
             .events()?
@@ -679,8 +619,6 @@ impl RunLog {
             .and_then(|e| e["waits_for"].as_u64()))
     }
 
-    /// The last decision a person took for `unit` on its review's open findings, or `None` when
-    /// no person was ever asked for one.
     pub fn decision_last(&self, unit: &str) -> Result<Option<Decision>> {
         let Some(last) = self
             .events()?
@@ -696,10 +634,6 @@ impl RunLog {
             .with_context(|| format!("the run log holds a bad decision: {last}"))
     }
 
-    /// Which attempt of its state `unit` is in, or was stuck in, as `ns unit run` counted it and logged
-    /// it on the last move: `to_attempt` for a unit that is not stuck, `attempt` for one that is.
-    /// A move with neither is the first attempt. `None` for a unit that never moved, is done, or
-    /// got stuck with no state.
     pub fn attempt(&self, unit: &str) -> Result<Option<u32>> {
         let events = self.events()?;
         let Some(last) = events
@@ -775,7 +709,6 @@ mod tests {
         assert!(log.put_back("5", "ours").unwrap());
         assert!(!log.put_back("5", "theirs").unwrap());
         assert!(!log.put_back("6", "ours").unwrap());
-        // It says where the branch may be, and not that `ns` pushed it.
         assert!(log.published_list("5").unwrap().is_empty());
     }
 

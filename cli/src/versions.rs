@@ -1,6 +1,3 @@
-//! The versions of `ns` installed on this machine, one binary each. A repository is pinned to one
-//! (`.nightshift/nightshift.toml`), and whichever `ns` is run hands over to it.
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -10,10 +7,8 @@ use sha2::{Digest, Sha256};
 use crate::forge::Forge;
 use crate::os::Os;
 
-/// Where releases of `ns` are published.
 const SOURCE: &str = "noahdgrant/nightshift";
 
-/// Where installed versions live: `$NS_HOME`, or `~/.local/share/nightshift`.
 pub fn home() -> Result<PathBuf> {
     if let Some(home) = std::env::var_os("NS_HOME") {
         return Ok(PathBuf::from(home));
@@ -34,7 +29,7 @@ fn check(version: &str) -> Result<()> {
     Ok(())
 }
 
-/// The binary of `version`, whether or not it is installed.
+/// The path the version has, installed or not.
 pub fn binary(home: &Path, version: &str) -> Result<PathBuf> {
     check(version)?;
     Ok(home.join("versions").join(version).join("ns"))
@@ -44,8 +39,6 @@ fn asset(version: &str) -> String {
     format!("ns-{version}-x86_64-unknown-linux-gnu.tar.gz")
 }
 
-/// Downloads `version` from its release, checks it against the checksum published with it and
-/// installs it. Does nothing when it is installed.
 pub fn install(home: &Path, version: &str, forge: &dyn Forge, os: &dyn Os) -> Result<PathBuf> {
     let target = binary(home, version)?;
     if target.is_file() {

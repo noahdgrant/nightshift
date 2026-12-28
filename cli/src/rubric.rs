@@ -1,10 +1,3 @@
-//! The rubrics a retrospective grades a unit by. A rubric is a markdown file with the front matter
-//! `name` and `pass` (a number from 0 to 1) and a body that says what to judge and gives a scale of
-//! labelled values from 0 to 1.
-//!
-//! The default rubrics are kept in the repository's `rubrics` directory and built into the binary.
-//! A repository adds its own as `docs/agents/rubrics/<name>.md`; one named like a default replaces it.
-
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
@@ -18,21 +11,16 @@ pub struct Rubric {
     pub name: String,
     /// The lowest score that passes.
     pub pass: f64,
-    /// What to judge and the scale, as the file says it.
     pub body: String,
 }
 
-/// The default rubrics that came with this `ns`.
 pub fn defaults() -> Result<Vec<Rubric>> {
     embedded::EMBEDDED.iter().map(|text| parse(text)).collect()
 }
 
-/// Where a repository keeps its own rubrics, relative to its root.
 pub const REPO_DIR: &str = "docs/agents/rubrics";
 
-/// The rubrics in force for the repository at `dir`: the defaults, with each valid file in
-/// `docs/agents/rubrics` replacing the default of its name or adding one. The second value has one
-/// line for each file that is not valid, naming the file and what is wrong; that file is left out.
+/// The second value has one line for each file that is not valid.
 pub fn in_force(dir: &Path) -> Result<(Vec<Rubric>, Vec<String>)> {
     let mut rubrics = defaults()?;
     let (own, problems) = repo_read(dir);
@@ -45,8 +33,6 @@ pub fn in_force(dir: &Path) -> Result<(Vec<Rubric>, Vec<String>)> {
     Ok((rubrics, problems))
 }
 
-/// The valid rubric files in `dir`'s `docs/agents/rubrics`, and a line for each invalid one. A
-/// file is valid when it parses and its `name` is its file name without `.md`.
 pub fn repo_read(dir: &Path) -> (Vec<Rubric>, Vec<String>) {
     let folder = dir.join(REPO_DIR);
     let mut files: Vec<_> = std::fs::read_dir(&folder)
@@ -82,7 +68,6 @@ pub fn repo_read(dir: &Path) -> (Vec<Rubric>, Vec<String>) {
     (rubrics, problems)
 }
 
-/// A rubric from the text of its file.
 pub fn parse(text: &str) -> Result<Rubric> {
     let (front, body) = text
         .strip_prefix("---\n")
@@ -115,7 +100,6 @@ pub fn parse(text: &str) -> Result<Rubric> {
     })
 }
 
-/// One rubric's result for one unit, read from a retrospective's reply.
 #[derive(Debug, PartialEq)]
 pub struct Grade {
     pub rubric: String,
@@ -123,9 +107,7 @@ pub struct Grade {
     pub reason: String,
 }
 
-/// The grades in `reply` for the rubrics that have one, from its `GRADE: <rubric> <score> <reason>`
-/// lines (the last line for a rubric counts), and the names of the rubrics that have none. A line
-/// is valid when its score is a number from 0 to 1 and its reason is not empty.
+/// The strings are the names of the rubrics that have no valid grade.
 pub fn grades_parse(reply: &str, rubrics: &[Rubric]) -> (Vec<Grade>, Vec<String>) {
     let (mut grades, mut missing) = (Vec::new(), Vec::new());
     for rubric in rubrics {

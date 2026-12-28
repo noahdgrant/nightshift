@@ -1,5 +1,3 @@
-//! `ns`: the Nightshift CLI.
-
 mod approvals;
 mod areas;
 mod artifact;
@@ -82,14 +80,12 @@ mod testutil {
     use std::path::Path;
     use std::process::{Command, Stdio};
 
-    /// Writes `contents` to `path` as a program a test can run.
+    /// A child process writes the file. Were it open for writing here, a process another test
+    /// thread starts meanwhile would inherit that descriptor, and running the program would fail
+    /// with "text file busy".
     ///
-    /// A child process writes the file, so this process never has it open for writing. If it did,
-    /// a process another test thread started meanwhile would inherit that descriptor and keep the
-    /// file busy until it execs, and running the program then fails with "text file busy".
-    ///
-    /// The file is left read-only, so a test cannot open it for writing itself: a program is
-    /// changed by writing it again with this function, which renames a new file over the old one.
+    /// Read-only, so that a test changes it only with this function, which renames a new file over
+    /// the old one.
     pub fn program_write(path: &Path, contents: impl AsRef<[u8]>) {
         let mut child = Command::new("sh")
             .args([

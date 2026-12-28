@@ -1,6 +1,3 @@
-//! Plan: works out how one unit is built and records it as the unit's plan. The harness reads and
-//! answers; `ns` is the only one that changes the unit.
-
 use std::path::Path;
 use std::time::Duration;
 
@@ -15,23 +12,18 @@ use crate::states::risk::Risk;
 use crate::vcs::Vcs;
 use crate::{auto, brief, plan_risk, skill, status};
 
-/// The statuses planning takes a unit on from. Any other is a person's decision, or waits for
-/// something a plan does not settle, so the unit keeps it.
+/// Any other is a person's decision, or waits for something a plan does not settle, so the unit
+/// keeps it.
 const MOVES_ON: [&str; 3] = [auto::NEEDS_TRIAGE, status::NEEDS_DEFINE, auto::READY];
 
-/// A unit's new plan and what became of its status.
 #[derive(Debug)]
 pub struct Planned {
     pub plan: Plan,
     /// The status the unit had and keeps, when planning did not take it on.
     pub kept: Option<String>,
-    /// What the unit waits for now that it is planned, when a person has to approve something.
     pub waits: Option<Waits>,
 }
 
-/// Plans unit `number` of the repository at `root`: asks the harness for the plan, records it on the
-/// unit and sends the unit on, unless its status is one it keeps. One with a plan already is planned again, from that plan.
-/// A spec that no person approved is not planned, and a risky plan then waits for one.
 pub fn run(
     forge: &dyn Forge,
     harness: &dyn Harness,
@@ -46,7 +38,6 @@ pub fn run(
     unit_plan(forge, harness, vcs, root, &unit, &comments, timeout)
 }
 
-/// Fails when `unit` is not one whose spec or plan `ns` may change now.
 pub fn unit_check(unit: &Unit) -> Result<()> {
     let number = unit.number;
     if !unit.from_team {
@@ -65,9 +56,8 @@ pub fn unit_check(unit: &Unit) -> Result<()> {
     Ok(())
 }
 
-/// Reads the unit `before` and its comments again after a session that was given it with `records`,
-/// which can take long enough for the unit to have been started or split, or its text edited,
-/// meanwhile. Fails when it was, before anything is written.
+/// The session can take long enough for the unit to have been started or split, or its text edited,
+/// meanwhile.
 pub fn unit_reread(
     forge: &dyn Forge,
     root: &Path,
@@ -95,7 +85,6 @@ pub fn unit_reread(
     Ok((unit, comments))
 }
 
-/// The status of `unit` that is none of `moves_on`, if it has one.
 pub fn status_kept(unit: &Unit, moves_on: &[&str]) -> Option<String> {
     unit.labels
         .iter()
@@ -103,7 +92,6 @@ pub fn status_kept(unit: &Unit, moves_on: &[&str]) -> Option<String> {
         .cloned()
 }
 
-/// Like [`run`], for a `unit` that passed [`unit_check`] and its `comments`, just read.
 pub fn unit_plan(
     forge: &dyn Forge,
     harness: &dyn Harness,
@@ -118,7 +106,7 @@ pub fn unit_plan(
         return Err(waits.into());
     }
     let mut records = Records::of(comments);
-    // An approved spec has settled what the comments say. Without one an answer may stand there alone.
+    // Without a spec, an answer may stand in the comments alone.
     let said = match records.spec {
         Some(_) => String::new(),
         None => forge::team_thread(&unit.url, comments),
@@ -174,9 +162,7 @@ pub fn unit_plan(
     Ok(Planned { plan, kept, waits })
 }
 
-/// Judges whether the plan `text` of `unit`, just recorded among `records`, waits for a person, says so
-/// on the unit, and returns the status it leads to. `said` is what the plan was made from besides the
-/// description and the records. A plan that cannot be judged waits for one.
+/// `said` is what the plan was made from besides the description and the records.
 #[allow(clippy::too_many_arguments)]
 fn slices_settle(
     forge: &dyn Forge,

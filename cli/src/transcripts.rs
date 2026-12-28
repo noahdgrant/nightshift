@@ -1,8 +1,6 @@
-//! What each harness session of a unit printed, kept as `transcripts/<unit>/<state>-<n>.jsonl` in
-//! the repository's `ns` state directory so it outlives the unit's workspace. `n` counts the
-//! state's sessions for the unit from 1: a retry or a rework is a new session. The model a session
-//! used is kept beside it as `<state>-<n>.model`, and the effort it was given as
-//! `<state>-<n>.effort`; a session with none used the harness's default.
+//! Kept in the repository's `ns` state directory, so they outlive the unit's workspace:
+//! `transcripts/<unit>/<state>-<n>.jsonl`, with the model beside it in `<state>-<n>.model` and the
+//! effort in `<state>-<n>.effort`.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -18,13 +16,11 @@ pub struct Transcripts {
     dir: PathBuf,
 }
 
-/// One kept session.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Session {
     pub state: State,
     pub n: usize,
     pub path: PathBuf,
-    /// The model the session used. `None` is the harness's own default.
     pub model: Option<String>,
     /// The effort the session was given. `None` is the harness's own default, or not known, as for
     /// a session `ns` did not start.
@@ -38,12 +34,10 @@ impl Transcripts {
         ))
     }
 
-    /// The transcripts kept in `dir`.
     pub fn at(dir: PathBuf) -> Transcripts {
         Transcripts { dir }
     }
 
-    /// The number the next session of `state` for `unit` is kept under.
     pub fn next(&self, unit: &str, state: State) -> Result<usize> {
         Ok(self
             .sessions(unit)?
@@ -56,7 +50,6 @@ impl Transcripts {
     }
 
     #[cfg(test)]
-    /// Keeps `raw` as the next session of `state` for `unit`, with the `model` it ran with.
     pub fn keep(&self, unit: &str, state: State, raw: &[u8], model: Option<&str>) -> Result<()> {
         self.keep_as(
             unit,
@@ -70,8 +63,7 @@ impl Transcripts {
         )
     }
 
-    /// Keeps `raw` as session `n` of `state` for `unit`, with what it ran `on`, as an offer of a
-    /// batch is, whose number was reserved before any of them ended.
+    /// For a session whose number was reserved before it ended, as those of a batch of offers are.
     pub fn keep_as(
         &self,
         unit: &str,
@@ -95,8 +87,7 @@ impl Transcripts {
         Ok(())
     }
 
-    /// Deletes the sessions last modified more than `keep` before `now`, and the unit directories
-    /// left empty. What cannot be deleted is skipped: pruning is housekeeping, not a reason to stop.
+    /// What cannot be deleted is skipped: pruning is housekeeping, not a reason to stop.
     pub fn prune(&self, keep: Keep, now: SystemTime) {
         let Keep::Days(days) = keep else { return };
         let Some(cutoff) = now.checked_sub(Duration::from_secs(u64::from(days) * 86_400)) else {
@@ -123,7 +114,6 @@ impl Transcripts {
         }
     }
 
-    /// The sessions kept for `unit`, oldest first. Files that are not sessions are ignored.
     pub fn sessions(&self, unit: &str) -> Result<Vec<Session>> {
         let entries = match std::fs::read_dir(self.dir.join(unit)) {
             Ok(entries) => entries,
@@ -159,7 +149,6 @@ impl Transcripts {
     }
 }
 
-/// The sessions to show: only those of `state` when given, and then only the last when `last`.
 pub fn select(sessions: Vec<Session>, state: Option<State>, last: bool) -> Vec<Session> {
     let mut chosen: Vec<Session> = sessions
         .into_iter()

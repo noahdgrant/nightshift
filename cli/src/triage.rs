@@ -1,7 +1,3 @@
-//! Triage: reads one unit, decides its route, and records the decision as the unit's labels and as
-//! a comment that gives the reason to the person who acts next.
-//! The harness chooses; `ns` is the only one that writes a state label.
-
 use std::path::Path;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -14,7 +10,6 @@ use crate::states::risk::Risk;
 use crate::vcs::Vcs;
 use crate::{labels, plan_risk, record, record_approval, skill};
 
-/// The labels a harness may ask for. A state is for `ns` to set, from the route.
 pub const CHOSEN_PREFIXES: [&str; 3] = ["type:", "priority:", "area:"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +56,6 @@ impl Route {
         }
     }
 
-    /// The state label a unit takes when triage sends it this way.
     pub fn label(self) -> &'static str {
         match self {
             Route::Build => crate::auto::READY,
@@ -74,22 +68,17 @@ impl Route {
     }
 }
 
-/// What a triage session answered.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Triaged {
     pub route: Route,
-    /// The `type:`, `priority:` and `area:` labels it chose.
     pub labels: Vec<String>,
-    /// Why, in a few sentences.
     pub why: String,
-    /// The numbers of the units it said must be done first. After [`run`], only those recorded.
+    /// After [`run`], only those recorded.
     pub blocked_by: Vec<u64>,
-    /// The files it said the change touches, as it wrote them. Empty when it named none.
+    /// As the session wrote them. Empty when it named none.
     pub touches: String,
 }
 
-/// Reads the answer: why, then a `LABELS:` line, a `ROUTE:` line and optionally `TOUCHES:` lines of
-/// files and a `BLOCKED_BY:` line of unit numbers.
 pub fn parse(reply: &str) -> Result<Triaged> {
     let mut route = None;
     let mut labels = Vec::new();
@@ -140,11 +129,6 @@ pub fn parse(reply: &str) -> Result<Triaged> {
     })
 }
 
-/// Triages unit `number` of the repository at `root`: asks the harness, then sets the labels. A unit
-/// it sends to be built with no spec is judged first, and a risky one goes to `define` instead.
-///
-/// The session is given what the team said since `ns` asked. No session is given a comment from
-/// outside the team: the person is told that there is one, for only the team's word moves a unit.
 pub fn run(
     forge: &dyn Forge,
     harness: &dyn Harness,
@@ -216,12 +200,10 @@ pub fn run(
     let split = labels::types_split(&forge::unit_types_get(forge, root), &triaged.labels);
     let mut add = split.labels;
     add.push(triaged.route.label().to_string());
-    // The type goes first: if it fails the unit is still as it was and triage can run again.
     if let Some(name) = &split.native {
         forge.unit_type_set(root, number, name)?;
     }
     forge.unit_labels_set(root, number, &add, &remove)?;
-    // Before a wontfix unit is closed, so the reason is on it when it is read closed.
     let mut body = comment(&triaged, split.native.as_deref(), &add);
     if let Some(reason) = skips_spec {
         let answered = if said.team.iter().all(|c| is_question(c)) {
@@ -245,7 +227,6 @@ pub fn run(
     Ok(triaged)
 }
 
-/// What was said on a unit since `ns` first asked a question on it.
 #[derive(Default)]
 struct Said<'a> {
     /// The team's comments, and each question of `ns` among them, for an answer such as "the second
@@ -255,8 +236,6 @@ struct Said<'a> {
 }
 
 impl<'a> Said<'a> {
-    /// Nothing when `ns` never asked. A unit whose label says that it waits for an answer, with no
-    /// question of `ns` on it, was asked by a person, so everything said on it counts.
     fn since_question(unit: &Unit, comments: &'a [Comment]) -> Said<'a> {
         let asked = comments.iter().filter(|c| is_question(c)).map(|c| c.at);
         let since = match asked.min() {
@@ -278,7 +257,6 @@ impl<'a> Said<'a> {
     }
 }
 
-/// Whether `comment` is one with which [`run`] sent a unit to wait for an answer.
 fn is_question(comment: &Comment) -> bool {
     comment.from_team
         && comment.by_ns()
@@ -290,8 +268,7 @@ fn is_question(comment: &Comment) -> bool {
             })
 }
 
-/// What the person is told of comments from outside the team. None of the words in them, for later
-/// sessions take this comment for the team's.
+/// It holds none of their words, for later sessions take this comment for the team's.
 fn outside_note(outside: &[&Comment], number: u64) -> String {
     let mut by: Vec<String> = outside
         .iter()
@@ -309,9 +286,7 @@ fn outside_note(outside: &[&Comment], number: u64) -> String {
     )
 }
 
-/// Records that unit `number` is blocked by each of `wanted` that is an open unit other than
-/// itself, and returns those. Any other is ignored, and so is a failure of the forge, with a note
-/// on stderr: the route is already decided.
+/// A failure of the forge is only said: the route is already decided.
 fn blockers_record(forge: &dyn Forge, root: &Path, number: u64, wanted: &[u64]) -> Vec<u64> {
     if wanted.is_empty() {
         return Vec::new();
@@ -338,16 +313,12 @@ fn blockers_record(forge: &dyn Forge, root: &Path, number: u64, wanted: &[u64]) 
     recorded
 }
 
-/// How the comment that records a decision starts.
 const COMMENT_OPENS: &str = "`ns unit triage` ";
 
 fn routed(route: Route) -> String {
     format!("routed this unit to **{}**", route.name())
 }
 
-/// The comment that records the decision on the unit: which `ns` made it, the route, the native
-/// type and labels it set, and why. Each triage, to any route, posts a new one, so the newest is the
-/// current reason.
 fn comment(triaged: &Triaged, native: Option<&str>, labels: &[String]) -> String {
     let mut set: Vec<String> = native.map(|t| format!("type {t}")).into_iter().collect();
     set.push(

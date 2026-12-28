@@ -1,7 +1,6 @@
-//! The offers of supervised runs: each a session a run of `ns unit run --supervised` waits for a
-//! supervisor to run. One offer is one file, `sessions/<id>.json` in the repository's `ns` state
-//! directory. It is open when made, claimed by `ns session start`, and ended by `ns session end`
-//! with the session's reply; the run that made it reads the reply and removes the file.
+//! The offers of supervised runs: each a session that a run of `ns unit run --supervised` waits for
+//! a supervisor to run. It is claimed by `ns session start` and ended by `ns session end`; the run
+//! that made it reads the reply and removes the file.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -14,25 +13,18 @@ use crate::harness::Needs;
 use crate::lock;
 use crate::vcs::Vcs;
 
-/// The lock every change to an offer is made under, so that two claims of one offer never both
-/// win. It sits beside the offers and is not one.
+/// Every change to an offer is made under it, so that two claims of one offer never both win.
 const LOCK: &str = "offers.lock";
 
-/// Where an offer is in its life.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
-    /// Made, and no one has claimed it.
     Open,
-    /// A supervisor's session works on it.
     Claimed,
-    /// The session ended with its reply, which the run has not read yet.
     Ended,
-    /// The session failed, for the reason given, and the run has not read it yet.
     Failed(String),
-    /// The supervisor reached its usage limit, which resets at the time given when it said one.
+    /// With the time it resets, when the supervisor gave one.
     UsageLimit(Option<DateTime<Local>>),
-    /// The session did not end within its time, and the run counted it as timed out. The offer is
-    /// kept so that a late `ns session end` is told so.
+    /// Kept, so that a late `ns session end` is told so.
     TimedOut,
 }
 
@@ -48,7 +40,6 @@ impl Status {
         }
     }
 
-    /// Whether a supervisor may still claim it or end it.
     fn live(&self) -> bool {
         match self {
             Status::Open | Status::Claimed => true,
@@ -57,20 +48,17 @@ impl Status {
     }
 }
 
-/// How a supervisor stops a claimed session it cannot finish.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
-    /// It gave up: the session fails.
     GiveUp,
-    /// It reached its usage limit, which resets at the time given when it said one.
+    /// With the time it resets, when the supervisor gave one.
     UsageLimit(Option<DateTime<Local>>),
 }
 
-/// How many replies a state cannot use an offer turns down before its session fails.
 pub const TURN_DOWNS: u32 = 3;
 
-/// A token no other claim has: what `ns session end` looks for in the harness's saved sessions.
-/// It needs only to be unique, not secret.
+/// It needs only to be unique, not secret: `ns session end` looks for it in the harness's saved
+/// sessions.
 fn token_new(id: &str) -> String {
     use sha2::{Digest, Sha256};
     use std::hash::{BuildHasher, Hasher};
@@ -90,57 +78,42 @@ fn token_new(id: &str) -> String {
     format!("ns-session-{hex}")
 }
 
-/// One session a run waits for.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Offer {
-    /// `<unit>-<state>-<n>`, `n` the number its transcript is kept under.
+    /// `<unit>-<state>-<n>`, where `n` is the number its transcript is kept under.
     pub id: String,
     pub unit: u64,
     pub state: String,
-    /// Where the session works.
     pub workspace: PathBuf,
-    /// Whether the session may change files.
     pub write: bool,
     /// Whether the session must leave the workspace as it found it. A session that only reads
     /// must always.
     pub keeps_workspace: bool,
-    /// The model `ns` would choose for it. `None` is the harness's own.
+    /// The one `ns` would choose. `None` is the harness's own.
     pub model: Option<String>,
-    /// The effort `ns` would choose for it. `None` is the harness's own.
+    /// The one `ns` would choose. `None` is the harness's own.
     pub effort: Option<String>,
-    /// What the session is told to do.
     pub prompt: String,
-    /// The variables the session is told to run its commands with, as `ns` would set them on a
-    /// session it started.
     pub env: BTreeMap<String, String>,
     pub status: Status,
-    /// The session's final reply, once it ended.
     pub reply: Option<String>,
-    /// The model the session ran on, as the one who ended it named it.
+    /// As the one who ended it named it.
     pub ran_on: Option<String>,
-    /// What its reply must hold for the state to use it.
     pub needs: Needs,
-    /// How many replies it turned down.
     pub turned_down: u32,
-    /// The workspace as it was when a session that must keep it claimed it, to put it back to.
+    /// The workspace as it was at the claim, for a session that must leave it so.
     pub held: Option<String>,
-    /// The one-off token `ns session start` printed, by which `ns session end` finds the
-    /// session's transcript; set at the claim.
+    /// Printed by `ns session start`, and by it `ns session end` finds the session's transcript.
     pub token: Option<String>,
-    /// When it was claimed.
     pub claimed_at: Option<DateTime<Local>>,
-    /// The session's transcript, once it ended and one was found.
     pub transcript: Option<String>,
 }
 
 impl Offer {
-    /// The name of the offer of session `n` of `state` for `unit`.
     pub fn id_of(unit: u64, state: &str, n: usize) -> String {
         format!("{unit}-{state}-{n}")
     }
 
-    /// What `ns session show` and `ns session list` print of it: everything but the prompt and the
-    /// reply.
     pub fn shown(&self) -> Value {
         json!({
             "offer": self.id,
@@ -154,8 +127,6 @@ impl Offer {
         })
     }
 
-    /// Puts the workspace back as it was held at the claim, and says whether the session had
-    /// changed it. One that need not keep the workspace holds nothing, and is never put back.
     pub fn workspace_put_back(&self, vcs: &dyn Vcs) -> Result<bool> {
         match &self.held {
             Some(saved) => vcs.workspace_restore(&self.workspace, saved),
@@ -242,15 +213,13 @@ impl Offer {
     }
 }
 
-/// Why an offer could not be claimed or ended. Nothing was changed.
+/// Nothing was changed.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refused {
     Unknown,
-    /// Not claimed yet: an offer is ended only by the session that claimed it.
     Unclaimed,
     Claimed,
     Ended,
-    /// Its session did not end in time, and the run counted it as timed out.
     TimedOut,
 }
 
@@ -274,12 +243,10 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
-/// Why `ns session end` did not take a reply. Unlike [`Refused`], the offer changed.
+/// Unlike with [`Refused`], the offer changed.
 #[derive(Debug, PartialEq, Eq)]
 pub enum NotTaken {
-    /// The reply lacks what the state needs, and the offer stays claimed for a better one.
     TurnedDown { missing: &'static str, left: u32 },
-    /// The session failed for the reason given, and the run goes on without it.
     Failed(String),
 }
 
@@ -303,12 +270,10 @@ pub struct Offers {
 }
 
 impl Offers {
-    /// The offers kept in `dir`.
     pub fn at(dir: PathBuf) -> Offers {
         Offers { dir }
     }
 
-    /// The offers of the repository whose `ns` state directory is `state_dir`.
     pub fn of(state_dir: &Path) -> Offers {
         Offers::at(state_dir.join("sessions"))
     }
@@ -317,13 +282,13 @@ impl Offers {
         self.dir.join(format!("{id}.json"))
     }
 
-    /// Writes `offer`, in place of any offer of the same id a run that died left behind.
+    /// Takes the place of an offer of the same id that a run that died left behind.
     pub fn make(&self, offer: &Offer) -> Result<()> {
         let _lock = lock::lock_wait(&self.dir, LOCK)?;
         self.write(offer)
     }
 
-    /// Replaces the offer's file at once, so a reader sees the old offer or the new, never half.
+    /// At once, so a reader sees the old offer or the new, never half.
     fn write(&self, offer: &Offer) -> Result<()> {
         let path = self.path(&offer.id);
         let new = path.with_extension("json.new");
@@ -332,7 +297,6 @@ impl Offers {
         std::fs::rename(&new, &path).with_context(|| format!("cannot write {}", path.display()))
     }
 
-    /// The offer `id`, `None` when there is none.
     pub fn get(&self, id: &str) -> Result<Option<Offer>> {
         // An id is a file name, and one that reaches out of the directory names no offer.
         if id.is_empty() || id.contains(['/', '\\']) || id.starts_with('.') {
@@ -351,14 +315,12 @@ impl Offers {
             .map(Some)
     }
 
-    /// The offers that a supervisor may still claim or end, by id.
     pub fn list(&self) -> Result<Vec<Offer>> {
         let mut offers = self.all()?;
         offers.retain(|o| o.status.live());
         Ok(offers)
     }
 
-    /// Every offer, by id. A file that is not an offer is skipped.
     fn all(&self) -> Result<Vec<Offer>> {
         let entries = match std::fs::read_dir(&self.dir) {
             Ok(entries) => entries,
@@ -379,8 +341,7 @@ impl Offers {
         Ok(offers)
     }
 
-    /// Claims the open offer `id` and returns it, holding in it what `hold` returns of it, with a
-    /// new token and the time. A [`Refused`] error, and nothing changed, when it is not open.
+    /// `hold` returns what the offer keeps as `held`.
     pub fn claim(
         &self,
         id: &str,
@@ -396,7 +357,6 @@ impl Offers {
         Ok(offer)
     }
 
-    /// The offer `id`, when its status is `want`; a [`Refused`] error otherwise.
     fn claimable(&self, id: &str, want: Status) -> Result<Offer> {
         let offer = self.get(id)?.ok_or(Refused::Unknown)?;
         if offer.status == want {
@@ -411,12 +371,8 @@ impl Offers {
         .into())
     }
 
-    /// Ends the claimed offer `id` with the session's `reply`, its `transcript` when one was found,
-    /// and the model it `ran_on`. A
-    /// [`Refused`] error, and nothing changed, when it is not claimed. First `put_back` is asked
-    /// whether the session changed what it must not, putting it back: then the session fails.
-    /// A reply that lacks what the offer needs is turned down, and the [`TURN_DOWNS`]th fails the
-    /// session. Each is a [`NotTaken`] error.
+    /// `put_back` undoes what the session changed and must not have, and says whether there was
+    /// any.
     pub fn end(
         &self,
         id: &str,
@@ -462,9 +418,6 @@ impl Offers {
         }
     }
 
-    /// Stops the claimed offer `id` as `how` says, once `put_back` has put back what its session
-    /// changed and must not have, as [`Offers::end`] does. A [`Refused`] error, and nothing
-    /// changed, when it is not claimed.
     pub fn stop(
         &self,
         id: &str,
@@ -483,9 +436,8 @@ impl Offers {
         self.write(&offer)
     }
 
-    /// Counts the claimed offer `id` as timed out, once `put_back` has put back what its session
-    /// changed and must not have, and returns whether it was still claimed. One that has moved on
-    /// is left as it is, for the run to read.
+    /// Returns whether it was still claimed. One that has moved on is left as it is, for the run to
+    /// read.
     pub fn time_out(
         &self,
         id: &str,
@@ -504,7 +456,6 @@ impl Offers {
         Ok(true)
     }
 
-    /// Removes the offer `id`, whatever its status. Removing one that is gone does nothing.
     pub fn remove(&self, id: &str) -> Result<()> {
         let _lock = lock::lock_wait(&self.dir, LOCK)?;
         match std::fs::remove_file(self.path(id)) {
@@ -515,8 +466,6 @@ impl Offers {
         }
     }
 
-    /// Removes every offer of `unit`, and returns the ids of those a supervisor could still
-    /// claim or end.
     pub fn unit_remove(&self, unit: u64) -> Result<Vec<String>> {
         let mut removed = Vec::new();
         for offer in self.all()?.into_iter().filter(|o| o.unit == unit) {
@@ -580,8 +529,6 @@ pub(crate) mod tests {
         assert_eq!(offers.get("5-build-2").unwrap(), None);
     }
 
-    /// Writes `offer`'s file as an `ns` would, with its `env` field replaced by `env`, or left
-    /// out when `env` is `None`.
     fn offer_file_write(offers: &Offers, offer: &Offer, env: Option<Value>) {
         let mut json = offer.to_json();
         let fields = json.as_object_mut().unwrap();
@@ -711,7 +658,6 @@ pub(crate) mod tests {
         offers.remove("5-build-1").unwrap();
     }
 
-    /// A claimed offer of a check, which needs a verdict line.
     fn claimed_check(offers: &Offers) -> &'static str {
         let mut check = offer(5, "review", 1);
         check.needs = Needs::Verdict;

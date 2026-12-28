@@ -1,5 +1,3 @@
-//! A unit's workspace: `<repo>.workspaces/<unit>` on the branch `ns/<unit>`.
-
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -15,7 +13,6 @@ pub struct Workspace {
     pub branch: String,
 }
 
-/// A unit id is `[a-z0-9][a-z0-9-]*`.
 pub fn check_unit_id(id: &str) -> Result<()> {
     let mut chars = id.chars();
     let ok = matches!(chars.next(), Some(c) if c.is_ascii_lowercase() || c.is_ascii_digit())
@@ -26,7 +23,6 @@ pub fn check_unit_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Creates the unit's workspace from `base`, or returns it when it exists.
 pub fn ensure(vcs: &dyn Vcs, from: &Path, unit: &str, base: Option<&str>) -> Result<Workspace> {
     check_unit_id(unit)?;
     let root = vcs.root_find(from)?;
@@ -39,8 +35,8 @@ pub fn ensure(vcs: &dyn Vcs, from: &Path, unit: &str, base: Option<&str>) -> Res
     Ok(wt)
 }
 
-/// Removes the unit's workspace and keeps its branch. A workspace with uncommitted changes is
-/// refused. Returns whether there was a workspace to remove.
+/// Keeps the branch, and refuses a workspace with uncommitted changes. Returns whether there was a
+/// workspace to remove.
 pub fn remove(vcs: &dyn Vcs, from: &Path, unit: &str) -> Result<bool> {
     check_unit_id(unit)?;
     let root = vcs.root_find(from)?;
@@ -52,7 +48,6 @@ pub fn remove(vcs: &dyn Vcs, from: &Path, unit: &str) -> Result<bool> {
     Ok(true)
 }
 
-/// Deletes the unit's workspace, whatever it holds, and its branch.
 pub fn discard(vcs: &dyn Vcs, from: &Path, unit: &str) -> Result<()> {
     check_unit_id(unit)?;
     let root = vcs.root_find(from)?;
@@ -70,7 +65,6 @@ pub fn locate(root: &Path, unit: &str) -> Result<Workspace> {
     })
 }
 
-/// The directory that holds the workspaces of the repository at `root`.
 pub(crate) fn dir_find(root: &Path) -> Result<PathBuf> {
     let name = root
         .file_name()
@@ -83,7 +77,6 @@ pub(crate) fn dir_find(root: &Path) -> Result<PathBuf> {
     Ok(parent.join(dir))
 }
 
-/// Whether the checkout at `top` is a unit's workspace or one a person works in.
 pub fn checkout_find(vcs: &dyn Vcs, top: &Path) -> Result<Checkout> {
     let workspaces = dir_find(&vcs.root_find(top)?)?;
     Ok(if top.parent() == Some(workspaces.as_path()) {
@@ -93,8 +86,6 @@ pub fn checkout_find(vcs: &dyn Vcs, top: &Path) -> Result<Checkout> {
     })
 }
 
-/// The units with a workspace of the repository at `root`, in order. A directory there whose name
-/// is not a unit's number is not a unit's workspace.
 pub fn units_list(root: &Path) -> Result<Vec<u64>> {
     let dir = dir_find(root)?;
     let entries = match std::fs::read_dir(&dir) {
@@ -116,8 +107,8 @@ pub fn units_list(root: &Path) -> Result<Vec<u64>> {
     Ok(units)
 }
 
-/// How many bytes the files under `path` take, without following links.
 pub fn size(path: &Path) -> Result<u64> {
+    // A link can lead out of the workspace, or back into it for ever.
     let meta = std::fs::symlink_metadata(path)
         .with_context(|| format!("cannot read {}", path.display()))?;
     if !meta.is_dir() {

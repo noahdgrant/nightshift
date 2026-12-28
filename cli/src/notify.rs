@@ -1,9 +1,6 @@
-//! Tells a person, with a command of their choosing, when a unit needs them. The command is in the
-//! machine's config (see `config::notify`) and is never allowed to change what happens to a unit
-//! or a night: whatever goes wrong with it is logged and `ns` goes on.
-//!
-//! Every such move is also written to the run log, with the facts the command gets, whether or not
-//! a command is set, so that `ns unit wait` in another process sees it.
+//! The command a person sets in `[notify]` never changes what happens to a unit or a night: whatever
+//! goes wrong with it is logged and `ns` goes on. Every move is also written to the run log, whether
+//! or not a command is set, so that `ns unit wait` in another process sees it.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -17,24 +14,20 @@ use crate::os::Os;
 use crate::runlog::RunLog;
 use crate::workspace;
 
-/// How long the command may run before it is killed.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// A thing that happens which a person may want to be told of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Move {
     Stuck,
     WaitingForHuman,
     Merged,
     NightEnded,
-    /// A supervised run offered a session. `ns unit wait` reports it; no command is run for it.
+    /// `ns unit wait` reports it; no command is run for it.
     Offer,
     /// A unit's run ended without moving it: a usage limit, a stop by request or the runner's stop.
     Stopped,
-    /// `ship` did not merge the change request, so a person does.
     NotMerged,
-    /// `ship` waits for another unit, which merges next. `ns unit wait` reports it; no command is
-    /// run for it, for it needs nobody.
+    /// `ns unit wait` reports it; no command is run for it, for it needs nobody.
     WaitsForUnit,
 }
 
@@ -50,7 +43,6 @@ impl Move {
         Move::WaitsForUnit,
     ];
 
-    /// The moves a `[notify]` command can be run for.
     pub const NOTIFIED: [Move; 6] = [
         Move::Stuck,
         Move::WaitingForHuman,
@@ -60,8 +52,7 @@ impl Move {
         Move::NotMerged,
     ];
 
-    /// The moves a `[notify]` command is run for when its `on` is not set. A setting a person made
-    /// before the others existed keeps telling what it told.
+    /// A setting a person made before the other moves existed keeps telling what it told.
     pub const DEFAULT: [Move; 4] = [
         Move::Stuck,
         Move::WaitingForHuman,
@@ -69,7 +60,6 @@ impl Move {
         Move::NightEnded,
     ];
 
-    /// The word the config, the environment and the run log use for it.
     pub fn name(self) -> &'static str {
         match self {
             Move::Stuck => "stuck",
@@ -88,40 +78,33 @@ impl Move {
     }
 }
 
-/// `[notify]` in the machine's config.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Settings {
-    /// A command line, run by the shell.
     pub command: String,
-    /// The moves it is run for.
     pub on: Vec<Move>,
 }
 
-/// What the command is told about a move.
 pub enum Facts<'a> {
-    /// A unit, with where it is and where a person finds it.
     Unit {
         unit: u64,
         title: &'a str,
         state: &'a str,
-        /// Why it is where it is; empty when nothing says.
+        /// Empty when nothing says.
         reason: &'a str,
-        /// The change request when there is one, else the unit.
+        /// Of the change request when there is one, else of the unit.
         url: &'a str,
     },
-    /// A night, with its summary file.
-    Night { summary: &'a Path },
+    Night {
+        summary: &'a Path,
+    },
 }
 
-/// What a unit's move is told with besides the move.
 pub struct UnitFound {
     pub title: String,
-    /// The address of its change request, or of the unit before it has one.
     pub url: String,
 }
 
-/// The title and address of `unit` of the repository at `root`. A forge that cannot say leaves
-/// them empty, so the move is still logged for `ns unit wait`.
+/// Empty when the forge cannot say, so the move is still logged for `ns unit wait`.
 pub fn unit_find(forge: &dyn Forge, root: &Path, unit: u64) -> UnitFound {
     let (title, unit_url) = match forge.unit_get(root, unit) {
         Ok(unit) => (unit.title, unit.url),
@@ -138,9 +121,6 @@ pub fn unit_find(forge: &dyn Forge, root: &Path, unit: u64) -> UnitFound {
     UnitFound { title, url }
 }
 
-/// Writes `mv` and its facts to the run log, then runs the command for `mv` when `settings` names
-/// one for it, and the person was not already told this of the unit. Never fails and never waits
-/// more than 30 seconds.
 pub fn notify(os: &dyn Os, log: &RunLog, settings: Option<&Settings>, mv: Move, facts: &Facts) {
     notify_within(os, log, settings, mv, facts, TIMEOUT);
 }
@@ -187,7 +167,6 @@ fn notify_within(
     }
 }
 
-/// The run log's line for `mv`: its name under `attention`, and the facts the command gets.
 fn attention_event(mv: Move, facts: &Facts) -> Value {
     match facts {
         Facts::Unit {
@@ -211,30 +190,25 @@ fn attention_event(mv: Move, facts: &Facts) -> Value {
     }
 }
 
-/// Which units `ns unit wait` reports. A night that ends is reported for any of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Units {
     All,
     One(u64),
 }
 
-/// Which moves of the run log `ns unit wait` looks at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Start {
-    /// Only those written after it started.
     Now,
-    /// Those the log recorded at or after this time, in seconds since the epoch.
+    /// In seconds since the epoch.
     Since(u64),
 }
 
-/// How long `ns unit wait` waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Timeout {
     Never,
     After(Duration),
 }
 
-/// Reads the run log for the next move that needs attention.
 pub struct Watch<'a> {
     log: &'a RunLog,
     units: Units,
@@ -244,7 +218,6 @@ pub struct Watch<'a> {
 }
 
 impl<'a> Watch<'a> {
-    /// Starts watching `log` for the moves in `on` of `units`, from `start`.
     pub fn start(log: &'a RunLog, units: Units, on: Vec<Move>, start: Start) -> Result<Watch<'a>> {
         let (offset, since) = match start {
             Start::Now => (log.end()?, 0),
@@ -259,9 +232,6 @@ impl<'a> Watch<'a> {
         })
     }
 
-    /// The next move it watches for, as `ns unit wait` prints it: `move`, the facts the notify command
-    /// gets, and `at`. Reads the log every `poll` until one is there; `None` when `timeout` passes
-    /// first.
     pub fn next(&mut self, timeout: Timeout, poll: Duration) -> Result<Option<Value>> {
         let started = Instant::now();
         loop {
@@ -281,11 +251,11 @@ impl<'a> Watch<'a> {
         }
     }
 
-    /// The first offer the run log holds that this watch looks for and `wanted` takes, as
-    /// [`Watch::next`] would print it. `wanted` is given the offer's id and how many times that id
-    /// has been logged up to it, since an id is made again after a usage limit and on a later
-    /// night. A batch of offers is logged at once, so a wait started again after it reported one
-    /// finds the rest here and not in what is logged after it starts.
+    /// `wanted` is given the offer's id and how many times that id has been logged up to it, since
+    /// an id is made again after a usage limit and on a later night.
+    ///
+    /// A batch of offers is logged at once, so a wait started again after it reported one finds the
+    /// rest here and not in what is logged after it starts.
     pub fn offer_find(&self, wanted: impl Fn(&str, usize) -> bool) -> Result<Option<Value>> {
         let (events, _) = self.log.events_from(0)?;
         let mut seen: std::collections::HashMap<String, usize> = Default::default();
@@ -303,7 +273,6 @@ impl<'a> Watch<'a> {
         }))
     }
 
-    /// How many times the run log holds an offer made under `id`.
     pub fn offer_count(&self, id: &str) -> Result<usize> {
         let (events, _) = self.log.events_from(0)?;
         Ok(events
@@ -312,8 +281,6 @@ impl<'a> Watch<'a> {
             .count())
     }
 
-    /// `event` as `ns unit wait` prints it, when it is a move this watch looks for. An offer is
-    /// the line the run printed of it, under the move's name.
     fn matched(&self, mut event: Value) -> Option<Value> {
         let mv = match (event.get("attention"), event.get("offer")) {
             (Some(attention), _) => Move::parse(attention.as_str()?)?,
@@ -345,7 +312,6 @@ impl<'a> Watch<'a> {
     }
 }
 
-/// The names of the variables the command is told, with the move.
 const FACT_VARS: [&str; 6] = [
     "NS_NOTIFY_UNIT",
     "NS_NOTIFY_TITLE",
@@ -555,7 +521,6 @@ mod tests {
         assert!(reason.contains("killed"), "{reason}");
     }
 
-    /// Every `NS_NOTIFY_` name in `text`.
     fn variables(text: &str) -> std::collections::BTreeSet<String> {
         let mut names = std::collections::BTreeSet::new();
         for (at, _) in text.match_indices("NS_NOTIFY_") {

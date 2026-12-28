@@ -1,5 +1,3 @@
-//! Which merged units are worth keeping as review cases, from the run log and the grades.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
@@ -7,18 +5,12 @@ use serde_json::Value;
 use crate::escapes::{merges, Defect, MadeFor, Origin};
 use crate::grades::{week_of, weeks_back, Entry};
 
-/// A merged unit with at least one signal, and the reason for each.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Candidate {
     pub unit: String,
     pub reasons: Vec<String>,
 }
 
-/// The units merged in the last `weeks` ISO weeks up to `now` that review sent back to `build`
-/// at least `rounds` times, that were `stuck` at some point, or that have a grade that did not
-/// pass. A unit with more reasons comes first; ties go by unit number. A unit the run log did
-/// not see merge is left out. A unit that introduced one of the `defects` whose fix merged in
-/// those weeks is there whenever it merged itself.
 pub fn suggest(
     events: &[Value],
     entries: &[Entry],

@@ -1,7 +1,3 @@
-//! Keeps a session from merging a change request that is not ready: while a check on it is
-//! unfinished, failed or cancelled, required or not, and once when the session has not loaded the
-//! skill that says what a change needs before it merges. `[check] before_merge` turns that off.
-//!
 //! It reads a command as [`crate::deploy_guard`] does, and misses what that misses.
 
 use std::path::{Path, PathBuf};
@@ -36,29 +32,26 @@ const READS: [&str; 32] = [
     "sort", "tail", "test", "tr", "true", "uniq", "wc", "yes",
 ];
 
-/// Words that start or end a part of a script and run nothing themselves.
+/// Words of the shell that run nothing themselves.
 const PARTS: [&str; 8] = ["case", "done", "esac", "fi", "for", "in", "select", "}"];
 
 const NOT_ALONE: &str = "This command does more than read before it merges. That may change what is merged or start its checks again, and the checks can only be judged as they are now. Do it first, wait until every check of the change request has finished, and then run the merge on its own.";
 
 const AWAITED: &str = "The change request changed minutes ago and no check on it is reported yet, though this repository has checks. Wait until they are reported and have finished, and merge with a later command. When no check runs for a change like this, the merge goes through five minutes after the last change to the change request.";
 
-/// Whether merges are held in the checkout at `root`. Settings that cannot be read turn nothing off.
+/// Settings that cannot be read turn nothing off.
 pub fn wanted(root: &Path) -> bool {
     !matches!(layer::read(root), Ok(Recorded::NotSetUp))
         && manifest::check_before_merge_read(root).unwrap_or(CheckBeforeMerge::On)
             == CheckBeforeMerge::On
 }
 
-/// Whether a command of `script` merges a change request. Asks nobody.
 pub fn merges(os: &dyn Os, forge: &dyn Forge, script: &str) -> bool {
     commands_find(os, script)
         .iter()
         .any(|words| forge.change_request_merge_read(words).is_some())
 }
 
-/// [`LIMIT`], or in a debug build the seconds in `NS_MERGE_GUARD_LIMIT_SECONDS`, which only a test
-/// sets.
 pub fn limit() -> Duration {
     let set = std::env::var("NS_MERGE_GUARD_LIMIT_SECONDS")
         .ok()
@@ -67,19 +60,16 @@ pub fn limit() -> Duration {
         .map_or(LIMIT, Duration::from_secs)
 }
 
-/// What is said of a merge when the forge gave no answer within [`limit`].
 pub fn unanswered(place: Place, prompts: Prompts) -> Decision {
     let found = "The forge did not say in time whether the checks of this change request passed and whether a person must merge it.";
     person_ask(place, prompts, found, YES)
 }
 
-/// A merge in a script, and where it runs when that is known.
 pub struct Merge {
     pub asked: MergeAsked,
     pub at: Option<PathBuf>,
 }
 
-/// A session that is about to merge.
 pub struct Merging<'a> {
     pub os: &'a dyn Os,
     pub vcs: &'a dyn Vcs,
@@ -88,13 +78,11 @@ pub struct Merging<'a> {
     pub session: Option<&'a SavedSession>,
     pub prompts: Prompts,
     pub place: Place,
-    /// The top of its checkout.
     pub root: &'a Path,
     pub dir: &'a Path,
 }
 
 impl Merging<'_> {
-    /// What is said of the merges in `script`, `None` when they may go ahead.
     pub fn script_decide(&self, script: &str) -> Option<Decision> {
         if let Some(refused) = self.skill_decide() {
             return Some(refused);
@@ -113,7 +101,7 @@ impl Merging<'_> {
         ask
     }
 
-    /// The merges in `script`, in their order. Asks nobody.
+    /// It asks nobody, so a command that merges nothing costs no call to the forge.
     pub fn merges_find(&self, script: &str) -> Vec<Merge> {
         let commands = commands_find(self.os, script);
         let fed = commands
@@ -133,7 +121,7 @@ impl Merging<'_> {
                 if unsure {
                     asked.target = MergeTarget::Unknown;
                 }
-                // It may delete its branch and leave the checkout on another.
+                // The merge may delete its branch and leave the checkout on another.
                 merges.push(Merge {
                     asked,
                     at: at.clone(),
@@ -143,7 +131,6 @@ impl Merging<'_> {
         merges
     }
 
-    /// Whether `script` does nothing but read and merge before each merge in it.
     fn merges_alone(&self, script: &str) -> bool {
         let mut other = false;
         // In a loop, what comes after a merge also comes before the next.
@@ -156,7 +143,7 @@ impl Merging<'_> {
         self.alone_after(script, &mut other) && (!loops || self.alone_after(script, &mut other))
     }
 
-    /// The same when `other` says whether something else ran before, and keeps that for what follows.
+    /// `other` says whether something else ran before, and is kept for what follows.
     fn alone_after(&self, script: &str, other: &mut bool) -> bool {
         self.os.script_commands(script).into_iter().all(|words| {
             let found = command_find(self.os, words.clone(), script.len());
@@ -166,7 +153,7 @@ impl Merging<'_> {
                 *other |= !self.only_reads(&words);
                 return true;
             }
-            // Those a shell is given as one word have an order of their own.
+            // The commands a shell is given as one word have an order of their own.
             let given = words
                 .iter()
                 .skip_while(|word| !shell_named(word))
@@ -178,14 +165,13 @@ impl Merging<'_> {
         })
     }
 
-    /// Whether the command in `words` is known to change nothing.
     fn only_reads(&self, words: &[String]) -> bool {
         let mut words = compound_strip(words);
         while let Some((_, rest)) = words
             .split_first()
             .filter(|(first, _)| RUNNERS.contains(&file_name(first)) && !shell_named(first))
         {
-            // Its options and their values.
+            // The runner's options and their values.
             let own = rest.iter().take_while(|word| {
                 word.starts_with(|c: char| c == '-' || c.is_ascii_digit()) || assigns(word)
             });
@@ -197,14 +183,13 @@ impl Merging<'_> {
             || self.forge.command_only_reads(words)
     }
 
-    /// What is said of a merge a tool that is no shell is asked for.
     pub fn tool_decide(&self, asked: &MergeAsked) -> Option<Decision> {
         self.skill_decide()
             .or_else(|| self.checks_decide(asked, Some(self.dir)))
     }
 
-    /// Refuses the first merge of a session that has not loaded [`SHIP`], where it is installed.
-    /// When that or whether it was refused before cannot be told, it is not.
+    /// When it cannot be told whether the skill is loaded or the merge was refused before, it is
+    /// not refused.
     fn skill_decide(&self) -> Option<Decision> {
         let file = Path::new(self.harness.skills_dir())
             .join(SHIP)
@@ -239,7 +224,6 @@ impl Merging<'_> {
         }
     }
 
-    /// `at` is where the command runs, when that is known.
     fn checks_decide(&self, asked: &MergeAsked, at: Option<&Path>) -> Option<Decision> {
         let ask = |found: &str| Some(person_ask(self.place, self.prompts, found, YES));
         let MergeTarget::Known(place) = &asked.target else {
@@ -310,14 +294,13 @@ fn unreadable(e: &anyhow::Error) -> String {
     )
 }
 
-/// `why` on one line and cut short, for it can hold text of a change request from outside the team.
+/// It can hold text of a change request from outside the team.
 pub fn reason_show(why: &str) -> String {
     let line = why.split_whitespace().collect::<Vec<_>>().join(" ");
     let shown = line.chars().filter(|c| !c.is_control());
     shown.take(REASON_LENGTH).collect()
 }
 
-/// Where a shell in `at` is after the `cd` in `words`, `None` when the text does not say.
 fn directory_find(at: &Path, words: &[String]) -> Option<PathBuf> {
     let [_, to] = words else { return None };
     if to.starts_with(['-', '~', '+']) || to.contains(['$', '`', '*', '?', '[', '{']) {
@@ -326,7 +309,7 @@ fn directory_find(at: &Path, words: &[String]) -> Option<PathBuf> {
     Some(at.join(to)).filter(|dir| dir.is_dir())
 }
 
-/// `names`, in backticks. A change request from outside the team can name its checks as it likes.
+/// A change request from outside the team can name its checks as it likes.
 fn names_show(names: &[String]) -> String {
     let shown: Vec<String> = names
         .iter()

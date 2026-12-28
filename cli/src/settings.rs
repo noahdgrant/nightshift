@@ -1,8 +1,3 @@
-//! Every setting `ns` reads from `.nightshift/nightshift.toml`, with its default and what it does.
-//! `ns init`, `ns repository sync` and `ns pin set` keep the file holding all those of the
-//! repository's layer, so a person sees the whole configuration in one place; `ns doctor` reports
-//! the file when it does not.
-
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -10,29 +5,23 @@ use toml_edit::{DocumentMut, Item, Table};
 
 use crate::layer::Layer;
 
-/// What a setting is when the file does not set it.
 pub enum DefaultValue {
-    /// A value, as TOML text.
     Value(&'static str),
-    /// No value: leaving it unset means something of its own. `example` shows the shape of a value.
     Unset {
         example: &'static str,
         meaning: &'static str,
     },
 }
 
-/// One key `ns` reads.
 pub struct Setting {
-    /// The table the key is in; `""` is the top of the file, before every table.
+    /// `""` is the top of the file, before every table.
     pub table: &'static str,
     pub key: &'static str,
     pub default: DefaultValue,
-    /// One line: what it does and its valid values.
     pub comment: &'static str,
 }
 
 impl Setting {
-    /// `table.key`, or `key` at the top of the file.
     pub fn name(&self) -> String {
         if self.table.is_empty() {
             self.key.to_string()
@@ -41,7 +30,6 @@ impl Setting {
         }
     }
 
-    /// The commented-out line a key with no default is written as.
     fn unset_line(&self) -> Option<String> {
         match self.default {
             DefaultValue::Value(_) => None,
@@ -81,8 +69,8 @@ const fn unset(
     }
 }
 
-/// Every setting, grouped by table in the order the file shows them. Within a table, the keys with
-/// no default come first, because they are written just under the table's header.
+/// In the order the file shows them. Within a table, the keys with no default come first, because
+/// they are written just under the table's header.
 pub const SETTINGS: &[Setting] = &[
     set("", "harness", "[\"claude\"]", "The harnesses that run the sessions: a list of harness names; only \"claude\" is supported."),
     unset("run", "env", "{ SCCACHE_BASEDIRS = \"{workspace}\" }", "they get only ns's own environment", "Variables each unit's sessions and checks get in its workspace, read from the main checkout: a table of strings that may name {unit}, {workspace} and {env:NAME}, NAME's value in ns's own environment."),
@@ -147,10 +135,8 @@ pub const RETIRED: &[Setting] = &[
     unset("effort", "verify", "\"<effort>\"", "`default`, else the harness's default effort", "The effort of verify sessions: a level the harness has, for Claude Code low, medium, high, xhigh or max."),
 ];
 
-/// The tables the framework reads. Every other one is the factory's.
 const FRAMEWORK_TABLES: [&str; 4] = ["", crate::conventions::TABLE, "check", "init"];
 
-/// The tables of `SETTINGS` that `layer` reads, in order, each once.
 fn tables(layer: Layer) -> Vec<&'static str> {
     let mut tables: Vec<&str> = Vec::new();
     for s in SETTINGS.iter().filter(|s| match layer {
@@ -168,9 +154,8 @@ fn known(table: &str, key: &str) -> bool {
     SETTINGS.iter().any(|s| s.table == table && s.key == key)
 }
 
-/// Adds each top-level setting the document lacks, with its default and its comment, and gives a
-/// top-level setting that has no comment above it its comment. The top of the file also holds
-/// keys that are not settings, like `version`, so no key there is removed.
+/// The top of the file also holds keys that are not settings, like `version`, so no key there is
+/// removed.
 fn top_complete(document: &mut DocumentMut, done: &mut Completed) {
     for setting in SETTINGS.iter().filter(|s| s.table.is_empty()) {
         let DefaultValue::Value(default) = setting.default else {
@@ -189,7 +174,6 @@ fn top_complete(document: &mut DocumentMut, done: &mut Completed) {
     }
 }
 
-/// Puts the comment above a key that has no comment above it, so a person's own comment is kept.
 fn give_comment(mut key: toml_edit::KeyMut<'_>, comment: &str) {
     let prefix = key
         .leaf_decor()
@@ -203,14 +187,12 @@ fn give_comment(mut key: toml_edit::KeyMut<'_>, comment: &str) {
     }
 }
 
-/// What completing the file changed, by `table.key`.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Completed {
     pub added: Vec<String>,
     pub removed: Vec<String>,
 }
 
-/// Whether the text holds, inside `[table]`, a commented-out line for `key`.
 fn commented(text: &str, table: &str, key: &str) -> bool {
     let mut current = "";
     for line in text.lines() {
@@ -238,9 +220,8 @@ fn commented(text: &str, table: &str, key: &str) -> bool {
     false
 }
 
-/// Removes each key of the table `ns` no longer reads. `toml_edit` holds the comment lines above a
-/// key as part of it, so they move to the next key kept, or under the table's header when none
-/// follows, rather than going with the key. The comment `ns` wrote for a retired key goes with it.
+/// `toml_edit` holds the comment lines above a key as part of it. They go to the next key kept, or
+/// under the table's header when none follows, but for the comment `ns` wrote for a retired key.
 fn stale_remove(name: &str, table: &mut Table, retired: &[Setting], done: &mut Completed) {
     let keys: Vec<String> = table.iter().map(|(key, _)| key.to_string()).collect();
     let mut carried = String::new();
@@ -286,15 +267,11 @@ fn stale_remove(name: &str, table: &mut Table, retired: &[Setting], done: &mut C
     }
 }
 
-/// Adds each setting of `layer` the document lacks, with its default and its comment, gives a
-/// setting already set that has no comment above it its comment, and removes each key of the
-/// layer's tables `ns` no longer reads. A value already set is never changed. A table that is not a
-/// plain `[table]` is left alone.
 pub fn complete(document: &mut DocumentMut, layer: Layer) -> Completed {
     complete_retiring(document, layer, RETIRED)
 }
 
-/// Removes the lines [`complete`] writes for a setting that is unset, unless a person changed them.
+/// Lines that a person changed stay.
 fn unset_lines_remove(document: &mut DocumentMut, setting: &Setting) {
     if let Some(line) = setting.unset_line() {
         let own = format!("# {}\n{line}\n", setting.comment);
@@ -306,7 +283,6 @@ fn unset_lines_remove(document: &mut DocumentMut, setting: &Setting) {
     }
 }
 
-/// [`complete`], with the settings `ns` no longer reads given.
 fn complete_retiring(document: &mut DocumentMut, layer: Layer, retired: &[Setting]) -> Completed {
     let mut done = Completed::default();
     for setting in retired.iter().filter(|r| tables(layer).contains(&r.table)) {
@@ -383,8 +359,6 @@ fn complete_retiring(document: &mut DocumentMut, layer: Layer, retired: &[Settin
     done
 }
 
-/// The settings of `layer` a file lacks and the keys of the layer's tables it holds that `ns` no
-/// longer reads, by `table.key`. A key with no default is never missing.
 pub fn audit(document: &DocumentMut, layer: Layer) -> Completed {
     let mut found = Completed::default();
     for name in tables(layer) {
@@ -410,8 +384,6 @@ pub fn audit(document: &DocumentMut, layer: Layer) -> Completed {
     found
 }
 
-/// Sets the true or false setting `table.key`, in place of the commented-out line [`complete`]
-/// writes for it while it is unset.
 pub fn flag_set(document: &mut DocumentMut, table: &str, key: &str, on: bool) -> Result<()> {
     if document
         .get(table)
@@ -432,7 +404,6 @@ pub fn flag_set(document: &mut DocumentMut, table: &str, key: &str, on: bool) ->
         .as_table_like_mut()
         .with_context(|| format!("`{table}` in nightshift.toml is not a table"))?;
     match table.get_mut(key) {
-        // Replacing the item, not the key, keeps the comment above the key.
         Some(item) => *item = toml_edit::value(on),
         None => {
             table.insert(key, toml_edit::value(on));
@@ -444,7 +415,6 @@ pub fn flag_set(document: &mut DocumentMut, table: &str, key: &str, on: bool) ->
     Ok(())
 }
 
-/// [`flag_set`] in the settings file of the repository at `root`.
 pub fn flag_write(root: &Path, table: &str, key: &str, on: bool) -> Result<()> {
     let mut document = crate::manifest::document_read(root)?;
     flag_set(&mut document, table, key, on)?;
@@ -453,7 +423,6 @@ pub fn flag_write(root: &Path, table: &str, key: &str, on: bool) -> Result<()> {
         .with_context(|| format!("cannot write {}", file.display()))
 }
 
-/// A default that changed in a version of `ns`.
 pub struct DefaultChange {
     /// The first version with the new default.
     pub version: &'static str,
@@ -463,11 +432,10 @@ pub struct DefaultChange {
     pub new: &'static str,
 }
 
-/// Every default that changed since the file began to hold every setting, oldest first. A change to
-/// a default in `SETTINGS` adds a line here, so `ns pin set` can tell a person about it.
+/// Oldest first. A change to a default in [`SETTINGS`] adds a line here, so `ns pin set` can tell a
+/// person about it.
 pub const DEFAULT_CHANGES: &[DefaultChange] = &[];
 
-/// The numbers of a version like `1.2.3`, for ordering; a part that is not a number counts as 0.
 fn version_order(version: &str) -> Vec<u64> {
     version
         .split(['-', '+'])
@@ -478,7 +446,7 @@ fn version_order(version: &str) -> Vec<u64> {
         .collect()
 }
 
-/// A changed default, with the value the file holds for it, if any.
+/// `value` is what the file holds for the key.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Changed {
     pub key: String,
@@ -487,8 +455,6 @@ pub struct Changed {
     pub value: Option<String>,
 }
 
-/// The defaults in `changes` that changed after `from` and up to `to`, with the file's value of
-/// each.
 pub fn defaults_changed(
     changes: &[DefaultChange],
     document: &DocumentMut,
@@ -515,9 +481,8 @@ pub fn defaults_changed(
         .collect()
 }
 
-/// Completes the repository's settings file with the settings of `layer`, and writes it when that
-/// changed anything. The factory's settings are not completed while a key that must be moved by hand
-/// is among them, for completing them would remove it.
+/// The factory's settings are not completed while a key that must be moved by hand is among them,
+/// for completing them would remove it.
 pub fn file_complete(root: &Path, layer: Layer) -> Result<Completed> {
     if layer == Layer::Factory {
         crate::manifest::human_review_refuse(root)?;
@@ -539,8 +504,6 @@ mod tests {
     use super::*;
     use crate::manifest::{self, Keep, Place};
 
-    /// The text `ns init --factory` writes for the settings into an empty file: every table, every key,
-    /// every comment.
     fn reference() -> String {
         let mut document = DocumentMut::new();
         complete(&mut document, Layer::Factory);
@@ -808,7 +771,6 @@ mod tests {
 
     #[test]
     fn a_commented_out_line_in_another_table_does_not_count() {
-        // `[retrospective] model` is unset; a `# model =` line under `[run]` is not it.
         let (done, _) = completed("[run]\n# model = \"x\"\n[retrospective]\nenabled = true\n");
         assert!(done.added.contains(&"retrospective.model".to_string()));
     }

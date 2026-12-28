@@ -1,11 +1,8 @@
-//! Takes what looks like a secret or an address of a person out of text `ns` is about to put where
-//! others read it. It knows the usual shapes and no more, so it is a net under the care of whoever
+//! It knows the usual shapes of a secret and no more, so it is a net under the care of whoever
 //! writes the text, not a promise.
 
-/// What stands in the place of what was taken out.
 pub const REMOVED: &str = "[removed]";
 
-/// How the tokens of well-known services start.
 const TOKEN_STARTS: [&str; 21] = [
     "ghp_",
     "gho_",
@@ -30,10 +27,8 @@ const TOKEN_STARTS: [&str; 21] = [
     "hf_",
 ];
 
-/// The fewest characters after its start that make a word a token.
 const TOKEN_REST_MIN: usize = 12;
 
-/// Words in the name of a setting whose value is a secret.
 const SECRET_NAMES: [&str; 12] = [
     "password",
     "passwd",
@@ -49,11 +44,9 @@ const SECRET_NAMES: [&str; 12] = [
     "db_pass",
 ];
 
-/// The shortest value of an environment variable that is looked for. A shorter one would take out
-/// words that only happen to match.
+/// A shorter value would take out words that only happen to match.
 const VARIABLE_MIN: usize = 8;
 
-/// The values of those of `variables`, an environment as names and values, that are secrets by name.
 pub fn secrets_of(variables: impl Iterator<Item = (String, String)>) -> Vec<String> {
     let mut values: Vec<String> = variables
         .filter(|(name, value)| is_secret_name(name) && value.len() >= VARIABLE_MIN)
@@ -71,9 +64,8 @@ const ESCAPES_WRITTEN: [&str; 5] = ["\\u001b", "\\u001B", "\\x1b", "\\x1B", "\\0
 /// colour code follows, or it would take the first letter off a token.
 const ESCAPES_AMBIGUOUS: [&str; 4] = ["#033", "\\e", "\\u{1b}", "^["];
 
-/// Whether `text` starts with the rest of a colour code after its `[`: numbers with semicolons, or
-/// a `?` as the code that hides the cursor has, then a letter. Without a number only the two that
-/// `grep` and `git` write count, `m` and `K`.
+/// A `?` stands in the code that hides the cursor. Without a number only the two that `grep` and
+/// `git` write count, `m` and `K`.
 fn colour_follows(text: &str) -> bool {
     let end = text
         .find(|c: char| !c.is_ascii_digit() && c != ';' && c != '?')
@@ -84,7 +76,6 @@ fn colour_follows(text: &str) -> bool {
             && rest.starts_with(|c: char| c.is_ascii_alphabetic()))
 }
 
-/// `text` with the character itself wherever `written` stands for it before a colour code.
 fn ambiguous_replace(text: &str, written: &str) -> String {
     let start = format!("{written}[");
     let mut parts = text.split(start.as_str());
@@ -100,8 +91,7 @@ fn ambiguous_replace(text: &str, written: &str) -> String {
     out
 }
 
-/// `text` as a person reads it in a terminal: without colours and the other sequences for it, and
-/// without control characters. Either can stand within a secret or right before it, and hide it.
+/// A sequence or a control character can stand within a secret or right before it, and hide it.
 fn plain(text: &str) -> String {
     let mut text = text.replace("\r\n", "\n").replace('\r', "\n");
     for written in ESCAPES_WRITTEN {
@@ -129,8 +119,7 @@ fn plain(text: &str) -> String {
 /// What ends a sequence that holds a text, such as a title.
 const STRING_ENDS: [&str; 3] = ["\u{7}", "\u{1b}\\", "\u{9c}"];
 
-/// How long the terminal sequence is that `text` starts with, or its first character when that
-/// starts none. `ends` says whether one of [`STRING_ENDS`] comes later in `text`, which is one line.
+/// `ends` says whether one of [`STRING_ENDS`] comes later in `text`, which is one line.
 fn control_len(text: &str, ends: bool) -> usize {
     let first = text.chars().next().map_or(0, char::len_utf8);
     // Each kind has a form of one character and one of an escape and a letter.
@@ -145,7 +134,6 @@ fn control_len(text: &str, ends: bool) -> usize {
     let while_in = |from: &str, set: std::ops::RangeInclusive<char>| {
         from.find(|c| !set.contains(&c)).unwrap_or(from.len())
     };
-    // One character of `set`, when it is next.
     let last = |from: &str, set: std::ops::RangeInclusive<char>| {
         usize::from(from.starts_with(|c| set.contains(&c)))
     };
@@ -173,8 +161,6 @@ fn control_len(text: &str, ends: bool) -> usize {
     }
 }
 
-/// `text` without terminal sequences, each of `known`, private keys, tokens of well-known services,
-/// the values of settings with a secret's name, logins in addresses and email addresses.
 pub fn redact(text: &str, known: &[String]) -> String {
     let mut text = plain(text);
     for secret in known {
@@ -204,9 +190,7 @@ fn is_name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || c == '-'
 }
 
-/// `line` without the value after each `name=` or `name:` whose name is a secret's: up to the
-/// closing quote, or the next blank or separator. After `authorization` the rest of the line goes,
-/// for the scheme comes first.
+/// After `authorization` the rest of the line goes, for the scheme comes first.
 fn values_redact(line: &str) -> String {
     let mut out = String::new();
     let mut rest = line;
@@ -243,7 +227,6 @@ fn values_redact(line: &str) -> String {
     out + rest
 }
 
-/// `line` without the words that are a token, an email address or the login of an address.
 fn words_redact(line: &str) -> String {
     let in_word = |c: char| is_name_char(c) || ".@:%+~/".contains(c);
     let mut out = String::new();
@@ -275,7 +258,6 @@ fn word_redact(word: &str) -> String {
     parts_redact(word)
 }
 
-/// `word` without each part between `/`, `:`, `@` and the like that is a token.
 fn parts_redact(word: &str) -> String {
     let is_end = |c: char| !(is_name_char(c) || c == '.');
     word.split_inclusive(is_end)
@@ -402,7 +384,7 @@ mod tests {
             let text = sequence.repeat(256 * 1024 / sequence.len()) + last;
             let started = std::time::Instant::now();
             assert_eq!(redact(&text, &[]), "");
-            // Minutes when each start reads the rest of the line.
+            // Reading the rest of the line again for each start would take minutes.
             let took = started.elapsed();
             assert!(took.as_secs() < 10, "{sequence:?} {last:?}: {took:?}");
         }
