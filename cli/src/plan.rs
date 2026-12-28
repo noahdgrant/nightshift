@@ -92,6 +92,10 @@ pub fn status_kept(unit: &Unit, moves_on: &[&str]) -> Option<String> {
         .cloned()
 }
 
+pub fn prompt(skill: &str, title: &str, text: &str) -> String {
+    format!("{skill}\n\n# The unit\n\n## {title}\n\n{text}\n")
+}
+
 pub fn unit_plan(
     forge: &dyn Forge,
     harness: &dyn Harness,
@@ -113,11 +117,10 @@ pub fn unit_plan(
     };
     let reply = harness.task_run(&Task {
         dir: root.to_path_buf(),
-        prompt: format!(
-            "{}\n\n# The unit\n\n## {}\n\n{}{said}\n",
-            skill::load_for_unit(skill::PLAN)?,
-            unit.title,
-            records.after(&unit.body)
+        prompt: prompt(
+            &skill::load_for_unit(skill::PLAN)?,
+            &unit.title,
+            &format!("{}{said}", records.after(&unit.body)),
         ),
         write: false,
         model: None,

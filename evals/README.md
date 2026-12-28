@@ -1,8 +1,8 @@
 # Intent, spec and plan cases
 
-`ns eval run intent`, `spec` and `plan` run those skills on the cases in `evals/intent`, `evals/spec` and `evals/plan`. A run is a conversation: the skill's session is given a request in a small repository, a script stands in for the person, and the text it ends with is checked. Each run is several real harness calls, so it uses subscription time. The review cases have a README of their own.
+`ns eval run intent`, `spec` and `plan` run those skills on the cases in `evals/intent`, `evals/spec` and `evals/plan`. A run is a conversation, but for a plan with `--session unit`: the skill's session is given a request in a small repository, a script stands in for the person, and the text it ends with is checked. Each run is several real harness calls, so it uses subscription time. The review cases have a README of their own.
 
-A spec or a plan case runs on the text an ordinary session gets, which is the skill alone. With `--session unit` it runs on the text a session `ns` starts gets, which has the rules for a unit too and, for a plan, not the lines that name the markers of the spec and the plan. A unit run is still a conversation with the scripted person, and the last text of it is what is checked. The reply format `ns` requires of a real session is not checked, so a right run does not show that `ns` would accept the reply. The report names the one it measured in `session`. A change to `cli/prompts/ns-sdlc-spec.md` or `cli/prompts/ns-sdlc-plan.md` shows only with `--session unit`.
+A spec or a plan case runs on the text an ordinary session gets, which is the skill alone. With `--session unit` it runs on the text a session `ns` starts gets, which has the rules for a unit too and, for a plan, not the lines that name the markers of the spec and the plan. A unit run of a spec is still a conversation with the scripted person, and the last text of it is what is checked. A unit run of a plan is one reply to the prompt of `ns unit plan`, since nobody answers that session: the case's `answers` are not used, and telling the session to go on would make it plan what it had rightly refused to. The reply format `ns` requires of a real session is not checked, so a right run does not show that `ns` would accept the reply. The report names the one it measured in `session`. A change to `cli/prompts/ns-sdlc-spec.md` or `cli/prompts/ns-sdlc-plan.md` shows only with `--session unit`.
 
 A case is a directory `evals/<skill>/<case>/`:
 
@@ -19,7 +19,7 @@ A point is one of two:
 
 A run is right when it holds every point of `holds` and none of `lacks`.
 
-The person answers what the script has an answer for. To anything else they say that they do not know and that it stays open, and that they approve the text once they have seen it whole. When a second reply brings nothing up, they end the conversation and ask for the whole text. So a run takes at most three calls and one more for each answer, and one for the questions.
+The person answers what the script has an answer for. To anything else they say that they do not know and that it stays open, and that they approve the text once they have seen it whole. When a second reply brings nothing up, they end the conversation and ask for the whole text. So a conversation takes at most three calls and one more for each answer, and one for the questions.
 
 ## Write a case
 
