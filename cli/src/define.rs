@@ -1,6 +1,3 @@
-//! Define: turns one vague unit into a spec in a session with the user, records it on the unit, and
-//! plans it. The user decides what the spec says; `ns` is the only one that changes the unit.
-
 use std::path::Path;
 use std::time::Duration;
 
@@ -13,8 +10,8 @@ use crate::record::{self, Record, Records};
 use crate::vcs::Vcs;
 use crate::{auto, brief, plan, record_approval, skill, status};
 
-/// The statuses a new spec takes a unit on from. A bug nobody has reproduced is among them, for the
-/// session asked the person first whether to go on without a diagnosis.
+/// A bug nobody has reproduced is among them, for the session asked the person first whether to go
+/// on without a diagnosis.
 const MOVES_ON: [&str; 4] = [
     auto::NEEDS_TRIAGE,
     status::NEEDS_REPRO,
@@ -22,13 +19,8 @@ const MOVES_ON: [&str; 4] = [
     auto::READY,
 ];
 
-/// Defines unit `number` of the repository at `root` and plans it, and returns the plan. A
-/// session that writes no spec leaves the unit as it was. When only the plan fails, the unit keeps
-/// its spec and `ns unit plan` can be run on it.
-///
-/// `approved` shows the spec it is given to the person and asks whether they approve it: the session
-/// asked them too, and only its word says that they did. Without their yes the unit waits with its
-/// spec, and there is no plan.
+/// `approved` asks the person whether they approve the spec: the session asked them too, and only
+/// its word says that they did.
 pub fn run(
     forge: &dyn Forge,
     harness: &dyn Harness,
@@ -58,8 +50,6 @@ pub fn run(
     }
     let (unit, comments) = plan::unit_reread(forge, root, &unit, &records)
         .with_context(|| format!("the spec is in {}", file.display()))?;
-    // The new spec takes the place of the one with the diagnosis, which the build and the
-    // retrospective still need.
     let diagnosis = records.spec.as_deref().and_then(brief::diagnosis);
     if let Some(diagnosis) = diagnosis.filter(|_| brief::diagnosis(&spec).is_none()) {
         spec = brief::spec_diagnosed(&spec, &diagnosis);

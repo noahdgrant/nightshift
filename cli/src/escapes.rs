@@ -1,7 +1,6 @@
-//! Escaped defects: which change introduced the defect a unit fixes. The session that builds the
-//! fix names the commit, or the one that diagnosed it does, and `ns` checks it and finds its unit.
-//! What it finds is kept in `grades.jsonl`, for the workspace is soon gone. The
-//! commit each unit merged as is kept in the run log, so that a later fix finds the unit by it.
+//! Which change introduced the defect a unit fixes. The session that builds the fix names the
+//! commit, or the one that diagnosed it does, and `ns` checks it and finds its unit. The answer is
+//! kept in `grades.jsonl`, for the workspace is soon gone.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -9,25 +8,19 @@ use std::path::Path;
 use anyhow::Result;
 use serde_json::{json, Value};
 
-use crate::forge::{ChangeRequest, ChangeState, Unit};
+use crate::forge::{ChangeRequest, ChangeState, EpochSeconds, Unit};
 use crate::runlog::RunLog;
 use crate::states::build_summary::BuildSummary;
 use crate::states::retrospective::{change_base_find, GRADES_FILE};
 use crate::states::Context;
 use crate::{brief, closing_line, labels, workspace};
 
-/// What the line that names the origin starts with. The unit rules of the build and of the
-/// diagnosis tell the session to write it.
 const MARKER: &str = "INTRODUCED BY:";
 
-/// The fewest digits of a commit's id that are read as one. A branch or a tag is not taken: it can
-/// move, and `HEAD` is the fix itself.
 const COMMIT_DIGITS: usize = 7;
 
-/// The most defects one retrospective asks the forge about again.
-const ASKED_AGAIN: usize = 5;
+const ASKED_AGAIN_MAX: usize = 5;
 
-/// What a session wrote on its `INTRODUCED BY:` line.
 #[derive(Debug, PartialEq, Eq)]
 struct Stated {
     origin: Named,
@@ -41,10 +34,8 @@ enum Named {
     NotKnown,
 }
 
-/// Where a defect came from, as far as `ns` could check it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {
-    /// A commit on the base branch from before the fix.
     Commit {
         commit: String,
         made_for: MadeFor,
@@ -54,28 +45,22 @@ pub enum Origin {
     NotKnown,
 }
 
-/// The unit a commit was made for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MadeFor {
     Unit(String),
-    /// None, such as a commit made by hand.
     NoUnit,
-    /// The forge did not say when it was asked.
+    /// The forge did not answer when it was asked.
     NotSaid,
 }
 
-/// The defect one merged unit fixed.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Defect {
-    /// The unit that fixed it.
     pub fixed_by: String,
     pub origin: Origin,
-    /// When `ns` kept it, just after the fix merged, in seconds since the epoch.
-    pub at: i64,
+    /// When `ns` kept it, just after the fix merged.
+    pub at: EpochSeconds,
 }
 
-/// The last `INTRODUCED BY:` line of `text`, read through light markdown. One that names neither a
-/// commit, `NONE` nor `NOT KNOWN` is not known.
 fn stated(text: &str) -> Option<Stated> {
     let said = text.lines().rev().find_map(|line| {
         line.trim_start_matches(|c: char| c.is_whitespace() || "-*_`".contains(c))
@@ -97,7 +82,6 @@ fn stated(text: &str) -> Option<Stated> {
         return Some(stated(Named::NoChange, why));
     }
     let said = said.trim_start_matches(edge);
-    // As a session may well write it: `commit 1a2b3c4`.
     let said = match said.split_once(' ') {
         Some((word, rest)) if word.eq_ignore_ascii_case("commit") => rest.trim_start_matches(edge),
         Some(_) | None => said,
@@ -115,9 +99,6 @@ fn stated(text: &str) -> Option<Stated> {
     })
 }
 
-/// The unit `commit` was made for: the one the run log says merged as that commit, or else the one
-/// the change request it came from is of, which the forge is asked, or else the one the commit
-/// closes.
 fn made_for_find(ctx: &Context, root: &Path, commit: &str) -> Result<MadeFor> {
     let events = RunLog::open(ctx.vcs.as_ref(), root)?.events()?;
     let recorded = events
@@ -156,8 +137,6 @@ fn made_for_find(ctx: &Context, root: &Path, commit: &str) -> Result<MadeFor> {
     Ok(unit.map_or(without, MadeFor::Unit))
 }
 
-/// Keeps in the run log when the change of the merged unit `id` merged and the commit it merged as,
-/// as the forge says, whoever merged it. Nothing is kept while it has not merged.
 pub fn merge_keep(ctx: &Context, root: &Path, id: &str) -> Result<()> {
     let branch = workspace::locate(root, id)?.branch;
     match ctx.forge.change_request_get(root, &branch)? {
@@ -166,8 +145,6 @@ pub fn merge_keep(ctx: &Context, root: &Path, id: &str) -> Result<()> {
     }
 }
 
-/// Does what [`merge_keep`] does, with the merged change request `cr` of unit `id`. Written once
-/// for each merge, and not printed.
 fn merged_keep(ctx: &Context, root: &Path, id: &str, cr: &ChangeRequest) -> Result<()> {
     let log = RunLog::open(ctx.vcs.as_ref(), root)?;
     let known = |key: &str, value: Value| {
@@ -197,9 +174,7 @@ fn is_fix(unit: &Unit) -> bool {
         || labels::title_type(&unit.title).is_some_and(|t| t.name == "fix")
 }
 
-/// Keeps what the retrospective of unit `id`, merged with `cr`, could not because the forge did not
-/// answer it, before the workspace `dir` is removed. It writes nothing that is kept already. A
-/// failure is said and does not stop the removal.
+/// Called before the workspace `dir` is removed, which a failure does not stop.
 pub fn last_keep(ctx: &Context, root: &Path, id: &str, cr: &ChangeRequest, dir: &Path) {
     if let Err(e) = merged_keep(ctx, root, id, cr) {
         eprintln!("ns: cannot keep the commit unit {id} merged as: {e:#}");
@@ -212,14 +187,15 @@ pub fn last_keep(ctx: &Context, root: &Path, id: &str, cr: &ChangeRequest, dir: 
     }
 }
 
-/// Asks the forge again which unit introduced each defect it did not say it of, the least
-/// recently tried first and at most [`ASKED_AGAIN`] of them, and adds a line for each: with the
-/// answer, or the same line again, which records that it was tried. It stops when the forge or
-/// the remote does not answer, so an outage costs one question. A commit the forge knows no unit
-/// of and that neither the repository nor its remote has is not known.
+/// The least recently tried goes first. One that is still not known gets the same line again, which
+/// records that it was tried. It stops when the forge or the remote does not answer, so an outage
+/// costs one question.
 pub fn ask_again(ctx: &Context, root: &Path) -> Result<()> {
     let store = RunLog::sibling_open(&*ctx.vcs, root, GRADES_FILE)?;
-    for silent in silent_lines(&store.events()?).into_iter().take(ASKED_AGAIN) {
+    for silent in silent_lines(&store.events()?)
+        .into_iter()
+        .take(ASKED_AGAIN_MAX)
+    {
         let mut line = silent.line;
         let commit = &silent.commit;
         let found = made_for_find(ctx, root, commit);
@@ -245,18 +221,14 @@ pub fn ask_again(ctx: &Context, root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A defect the forge has not said the unit of.
 struct Silent {
     /// The place of its last line, which was written when the forge was last asked.
     tried: usize,
     fixed_by: String,
     commit: String,
-    /// The line that says so, without that it was the forge that did not.
     line: Value,
 }
 
-/// The defects among the lines of `grades.jsonl` the forge has not said the unit of, the
-/// least recently tried first.
 fn silent_lines(events: &[Value]) -> Vec<Silent> {
     let mut silent: Vec<Silent> = parse(events)
         .into_iter()
@@ -285,8 +257,7 @@ fn silent_lines(events: &[Value]) -> Vec<Silent> {
     silent
 }
 
-/// Puts in `line`, of the defect unit `id` fixed, that `commit` introduced it and what that was
-/// `made_for`. A commit made for unit `id` itself never merged with the defect.
+/// A commit made for unit `id` itself never merged with the defect.
 fn made_for_put(line: &mut Value, id: &str, commit: &str, made_for: MadeFor) {
     line["origin"] = "commit".into();
     line["commit"] = commit.into();
@@ -298,7 +269,6 @@ fn made_for_put(line: &mut Value, id: &str, commit: &str, made_for: MadeFor) {
     }
 }
 
-/// Puts in `line` that `commit` is one of the fix itself.
 fn own_put(line: &mut Value, commit: &str) {
     line["origin"] = "no_change".into();
     line["why"] = format!("commit {commit} is the unit's own").into();
@@ -307,7 +277,6 @@ fn own_put(line: &mut Value, commit: &str) {
     }
 }
 
-/// Puts in `line` that neither the repository nor its remote has `commit`, so its unit cannot be found.
 fn gone_put(line: &mut Value, commit: &str) {
     let said = line["why"].as_str().unwrap_or_default();
     let why = format!("commit {commit} is no longer in the repository; the session said: {said}");
@@ -318,9 +287,6 @@ fn gone_put(line: &mut Value, commit: &str) {
     }
 }
 
-/// Keeps where the defect came from that the merged unit `id`, built in the workspace `dir`, fixed,
-/// once, beside its grades. A unit that names no origin and is no `fix` fixed no defect, and has no
-/// line.
 pub fn keep(ctx: &Context, root: &Path, id: &str, dir: &Path) -> Result<()> {
     let store = RunLog::sibling_open(&*ctx.vcs, root, GRADES_FILE)?;
     let kept = store.events()?;
@@ -364,17 +330,12 @@ pub fn keep(ctx: &Context, root: &Path, id: &str, dir: &Path) -> Result<()> {
     store.append(&line)
 }
 
-/// What became of the commit a session named.
 enum Checked {
-    /// Its full id.
     Commit(String),
-    /// One of the fix itself, so the defect never merged.
     Own(String),
     Refused(String),
 }
 
-/// Checks that `named` is a commit of the base branch from before the fix of unit `id`: one the
-/// commit the fix was made on holds.
 fn commit_check(ctx: &Context, root: &Path, dir: &Path, id: &str, named: &str) -> Result<Checked> {
     let found = ctx.vcs.commit_find(root, named).ok();
     // A branch or a tag can have a name of digits too.
@@ -396,9 +357,6 @@ fn commit_check(ctx: &Context, root: &Path, dir: &Path, id: &str, named: &str) -
     Ok(Checked::Commit(commit))
 }
 
-/// The defects among the lines of `grades.jsonl`, in the order they were fixed. A line without an
-/// origin, such as a grade or any line an older `ns` wrote, is none. The last line of a unit says
-/// the origin, for a later one holds what the forge said when asked again, and the first the time.
 pub fn parse(events: &[Value]) -> Vec<Defect> {
     let mut defects: Vec<Defect> = Vec::new();
     for e in events {
@@ -435,18 +393,13 @@ fn origin_of(line: &Value) -> Option<Origin> {
     }
 }
 
-/// The merge of one unit's change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Merge<'a> {
-    /// In seconds since the epoch.
-    pub at: i64,
-    /// The commit it merged as. `None` when the run log does not say: the forge did not, or the `ns`
-    /// that ran the unit did not keep it.
+    pub at: EpochSeconds,
     pub commit: Option<&'a str>,
 }
 
-/// The merge of each unit in the run log's `events`. Its time is the `merged_at` the log holds, or
-/// else the unit's first move into `retrospective`, which only a merge leads to.
+/// Only a merge leads to `retrospective`.
 pub fn merges(events: &[Value]) -> BTreeMap<&str, Merge<'_>> {
     let mut merges: BTreeMap<&str, Merge> = BTreeMap::new();
     let mut said: BTreeMap<&str, i64> = BTreeMap::new();

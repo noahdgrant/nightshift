@@ -1,5 +1,3 @@
-//! The pass rate of each rubric over time, from the grades in `grades.jsonl`.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate};
@@ -7,14 +5,13 @@ use serde_json::{json, Value};
 
 use crate::escapes::{self, Defect};
 use crate::finding_outcomes;
+use crate::forge::EpochSeconds;
 use crate::harness::{Harness, Tokens, Usage};
 use crate::review_rounds;
 use crate::rubric::Grade;
 use crate::stages;
 use crate::transcripts::Session;
 
-/// What one kept session of a unit used: the state it ran for and what its transcript says of
-/// its model and tokens, with the effort it was given.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionUse {
     pub state: String,
@@ -60,10 +57,9 @@ impl SessionUse {
     }
 }
 
-/// What each of `sessions` used. A transcript that cannot be read has no data, as one with no
-/// usage does: the grading session has already run by now, and a grade is worth more than the
-/// tokens beside it. A session kept with an empty transcript, as a supervised session is, has the
-/// model kept beside it and no tokens.
+/// A transcript that cannot be read has no data: the grading session has already run by now, and a
+/// grade is worth more than the tokens beside it. A supervised session has an empty transcript, and
+/// its model is kept beside it.
 pub fn sessions_use(sessions: &[Session], harness: &dyn Harness) -> Vec<SessionUse> {
     sessions
         .iter()
@@ -82,8 +78,7 @@ pub fn sessions_use(sessions: &[Session], harness: &dyn Harness) -> Vec<SessionU
         .collect()
 }
 
-/// `sessions` with an entry for the retrospective, no data, added when its transcript was not
-/// among them: its grade lines are written before anything else could say what it used.
+/// The grade lines of a retrospective are written before anything else could say what it used.
 pub fn with_retrospective(mut sessions: Vec<SessionUse>) -> Vec<SessionUse> {
     if !sessions.iter().any(|s| s.state == "retrospective") {
         sessions.push(SessionUse {
@@ -95,22 +90,17 @@ pub fn with_retrospective(mut sessions: Vec<SessionUse>) -> Vec<SessionUse> {
     sessions
 }
 
-/// One grade, as much of it as the tables need.
 #[derive(Debug, PartialEq)]
 pub struct Entry {
     pub unit: String,
     pub rubric: String,
     pub pass: bool,
-    /// Seconds since the epoch.
-    pub at: i64,
+    pub at: EpochSeconds,
     pub version: String,
-    /// The sessions the grade was made from; none for a line written before they were recorded.
     pub sessions: Vec<SessionUse>,
 }
 
 impl Entry {
-    /// What did the unit's `build`: the last `build` session's model and effort. `None` when it
-    /// names no model or the unit has no `build` session.
     fn built_on(&self) -> Option<BuiltOn> {
         let build = self.sessions.iter().rfind(|s| s.state == "build")?;
         Some(BuiltOn {
@@ -120,7 +110,6 @@ impl Entry {
     }
 }
 
-/// The model of a `build` session, and the effort it was given when one is recorded.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct BuiltOn {
     model: String,
@@ -128,7 +117,6 @@ struct BuiltOn {
 }
 
 impl BuiltOn {
-    /// The `period` of its cells: the model, with the effort when there is one.
     fn label(&self) -> String {
         match &self.effort {
             Some(effort) => format!("{} ({effort})", self.model),
@@ -137,7 +125,6 @@ impl BuiltOn {
     }
 }
 
-/// The line the retrospective appends for one grade; `parse` reads the same field names back.
 /// The run log adds `at` when it appends the line.
 pub fn line(unit: &str, grade: &Grade, pass: bool, base: &str, sessions: &[SessionUse]) -> Value {
     json!({
@@ -152,7 +139,6 @@ pub fn line(unit: &str, grade: &Grade, pass: bool, base: &str, sessions: &[Sessi
     })
 }
 
-/// The grades among `events`; an event that is not a whole grade is left out.
 pub fn parse(events: &[Value]) -> Vec<Entry> {
     events
         .iter()
@@ -172,13 +158,11 @@ pub fn parse(events: &[Value]) -> Vec<Entry> {
         .collect()
 }
 
-/// The ISO week of `at`, as `2026-W45`.
 pub fn week_of(at: i64) -> Option<String> {
     let week = DateTime::from_timestamp(at, 0)?.iso_week();
     Some(format!("{}-W{:02}", week.year(), week.week()))
 }
 
-/// The `weeks` ISO weeks ending with the one that holds `now`, oldest first.
 pub fn weeks_back(now: i64, weeks: u32) -> Vec<String> {
     let Some(today) = DateTime::from_timestamp(now, 0).map(|t| t.date_naive()) else {
         return Vec::new();
@@ -193,7 +177,6 @@ pub fn weeks_back(now: i64, weeks: u32) -> Vec<String> {
         .collect()
 }
 
-/// A version's numbers, so that 0.10.0 sorts after 0.9.0.
 fn version_key(version: &str) -> Vec<u64> {
     version
         .split(|c: char| !c.is_ascii_digit())
@@ -201,7 +184,6 @@ fn version_key(version: &str) -> Vec<u64> {
         .collect()
 }
 
-/// One period's grades for one rubric.
 #[derive(Debug, PartialEq)]
 pub struct Cell {
     pub period: String,
@@ -210,7 +192,6 @@ pub struct Cell {
     pub passed: usize,
 }
 
-/// A grade inside the window, with the week it was made in.
 struct Kept<'a> {
     entry: &'a Entry,
     week: String,
@@ -222,38 +203,33 @@ struct Tally {
     passed: usize,
 }
 
-/// One ISO week's waits for a person's approval of one thing, by the week they ended in.
+/// By the week the waits ended in.
 #[derive(Debug, PartialEq)]
 pub struct WaitRow {
     pub period: String,
-    /// What waited: `spec`, `plan` or `merge`.
+    /// `spec`, `plan` or `merge`.
     pub waited: &'static str,
     pub units: usize,
     pub median_hours: f64,
     pub p90_hours: f64,
 }
 
-/// One ISO week's merged units, by the week they were merged in: how long they took from their
-/// first move to `merged_at` and the input plus output tokens of their sessions.
+/// By the week the units merged in. The hours run from a unit's first move to its merge.
 #[derive(Debug, PartialEq)]
 pub struct CycleRow {
     pub period: String,
     pub units: usize,
     pub median_hours: f64,
     pub p90_hours: f64,
-    /// `None` when no unit of the week has token data.
     pub median_tokens: Option<f64>,
     pub p90_tokens: Option<f64>,
-    /// The units left out of the token figures, for want of token data.
     pub no_tokens: usize,
-    /// The percentage of the week's tokens the `retrospective` sessions took, over the units with
-    /// token data; `None` when no unit has any.
+    /// In percent, over the units with token data.
     pub retro_share: Option<f64>,
-    /// Whether `retro_share` is above the level.
     pub above_level: bool,
 }
 
-/// The tokens spent in one ISO week on units that never merged, by the week of their last move.
+/// By the week of the units' last move.
 #[derive(Debug, PartialEq)]
 pub struct UnmergedRow {
     pub period: String,
@@ -271,12 +247,11 @@ pub struct Report {
     /// The units and the fixes that the escaped defects of `reviews` do not count.
     pub left_out: review_rounds::LeftOut,
     pub findings: Vec<finding_outcomes::Row>,
-    /// The level, in percent, above which a week's retrospective share is marked.
+    /// In percent.
     pub retro_level: f64,
     pub versions: Vec<Cell>,
-    /// The grades by the model and effort that did the unit's `build`, each pair as a `period`.
+    /// The `period` is the model and the effort of the unit's `build`.
     pub models: Vec<Cell>,
-    /// How many units the model split left out, for want of a `build` model.
     pub unmodelled: usize,
     week_keys: Vec<String>,
     version_keys: Vec<String>,
@@ -288,7 +263,6 @@ fn labels(built: &[BuiltOn]) -> Vec<String> {
     built.iter().map(BuiltOn::label).collect()
 }
 
-/// The pass rates of the grades made in the last `weeks` weeks up to `now`.
 pub fn report(entries: &[Entry], now: i64, weeks: u32) -> Report {
     let week_keys = weeks_back(now, weeks);
     let kept: Vec<Kept> = entries
@@ -373,22 +347,15 @@ pub fn report(entries: &[Entry], now: i64, weeks: u32) -> Report {
     }
 }
 
-/// What waits when `ship` leaves a change request for a person.
 const MERGE: &str = "merge";
 
-/// The value at fraction `q` of the sorted `values`, between its neighbours when it falls
-/// between two.
+/// `values` are sorted, and not empty.
 pub fn quantile(values: &[f64], q: f64) -> f64 {
     let at = q * (values.len() - 1) as f64;
     let (low, high) = (at.floor() as usize, at.ceil() as usize);
     values[low] + (values[high] - values[low]) * (at - low as f64)
 }
 
-/// How long units waited for a person, from the run log's `events`: for the approval of their spec
-/// and their plan, as [`stages::approvals`] finds it, and for their merge, from a unit's first
-/// `not_merged` line to the `merged_at` of its take-over. A wait is counted in the ISO week it ended
-/// in and only when that is one of the last `weeks` weeks up to `now`. One that has not ended is not
-/// counted; a week with no wait has no row.
 fn waits(events: &[Value], now: i64, weeks: u32) -> Vec<WaitRow> {
     let mut first: BTreeMap<&str, i64> = BTreeMap::new();
     let mut merged: BTreeMap<&str, i64> = BTreeMap::new();
@@ -437,8 +404,6 @@ fn waits(events: &[Value], now: i64, weeks: u32) -> Vec<WaitRow> {
         .collect()
 }
 
-/// The input plus output tokens of the sessions of a grade line; `None` when no session has
-/// token data. Cache reads and writes are not counted.
 fn entry_tokens(sessions: &[SessionUse]) -> Option<u64> {
     sessions
         .iter()
@@ -447,8 +412,6 @@ fn entry_tokens(sessions: &[SessionUse]) -> Option<u64> {
         .reduce(|a, b| a + b)
 }
 
-/// The tokens of `unit`, input plus output, over the sessions of its latest grade line; `None`
-/// when it has no grade line or none of its sessions says its tokens.
 pub fn unit_tokens(entries: &[Entry], unit: &str) -> Option<u64> {
     let latest = entries
         .iter()
@@ -457,7 +420,6 @@ pub fn unit_tokens(entries: &[Entry], unit: &str) -> Option<u64> {
     entry_tokens(&latest.sessions)
 }
 
-/// The input plus output tokens of the `retrospective` sessions of a grade line; 0 for none.
 fn retro_tokens(sessions: &[SessionUse]) -> u64 {
     sessions
         .iter()
@@ -467,8 +429,6 @@ fn retro_tokens(sessions: &[SessionUse]) -> u64 {
         .sum()
 }
 
-/// The tokens of a unit's kept session `transcripts`, counted as a grade line's are; `None` when
-/// none of them says its tokens.
 pub fn kept_tokens(harness: &dyn Harness, transcripts: &[String]) -> Option<u64> {
     let sessions: Vec<SessionUse> = transcripts
         .iter()
@@ -481,12 +441,8 @@ pub fn kept_tokens(harness: &dyn Harness, transcripts: &[String]) -> Option<u64>
     entry_tokens(&sessions)
 }
 
-/// Cycle time and tokens of the units merged in the last `weeks` weeks up to `now`, and the
-/// tokens of units that never merged. A unit's cycle runs from its first move in `events` to its
-/// merge, as [`escapes::merges`] finds it. A merged unit's tokens are those of its
-/// latest grade line. A unit never merged is one with no merge whose last move is into
-/// `stuck` (a closed change request ends there too); `kept` gives its tokens from the transcripts
-/// still kept.
+/// A unit that never merged is one whose last move is into `stuck`, where a closed change request
+/// ends too. `kept` gives its tokens from the transcripts still kept.
 fn cycles(
     events: &[Value],
     entries: &[Entry],
@@ -507,14 +463,11 @@ fn cycles(
             last.insert(unit, (at, to == "stuck"));
         }
     }
-    /// A unit's latest grade line: when it was written, the tokens of all its
-    /// sessions (`None` without token data) and those of the retrospective.
     struct GradedUnit {
         at: i64,
         tokens: Option<u64>,
         retro_tokens: u64,
     }
-    /// A unit merged in a week: hours from first state to merge, and its tokens.
     struct MergedUnit {
         hours: f64,
         tokens: Option<u64>,
@@ -536,7 +489,6 @@ fn cycles(
         }
     }
     let keys = weeks_back(now, weeks);
-    // Per week: each merged unit's hours, and its tokens where it has them.
     let mut by_week: BTreeMap<String, Vec<MergedUnit>> = BTreeMap::new();
     for (unit, merge) in &merged {
         let merged_at = merge.at;
@@ -564,7 +516,6 @@ fn cycles(
                 .collect();
             hours.sort_by(f64::total_cmp);
             tokens.sort_by(f64::total_cmp);
-            // One share for the week, over the units that have token data.
             let all: u64 = units.iter().filter_map(|u| u.tokens).sum();
             let retro: u64 = units
                 .iter()
@@ -612,22 +563,16 @@ fn cycles(
 }
 
 impl Report {
-    /// Adds the `Stages` table.
     pub fn with_stages(mut self, rows: Vec<stages::Row>) -> Report {
         self.stages = rows;
         self
     }
 
-    /// Adds the `Human wait` table, from the run log's `events`, for the same weeks.
     pub fn with_waits(mut self, events: &[Value], now: i64, weeks: u32) -> Report {
         self.waits = waits(events, now, weeks);
         self
     }
 
-    /// Adds the `Cycle time and tokens` table, from the run log's `events` and the grade
-    /// `entries`, for the same weeks. `kept` returns the tokens of the transcripts still kept for
-    /// a unit, `None` when there are none. A week whose retrospective share is above `retro_level`
-    /// percent is marked.
     pub fn with_cycles(
         mut self,
         events: &[Value],
@@ -642,8 +587,6 @@ impl Report {
         self
     }
 
-    /// Adds the `Review rounds` table, from the run log's `events` and the `defects` that merged
-    /// units fixed, for the same weeks.
     pub fn with_reviews(
         mut self,
         events: &[Value],
@@ -656,21 +599,16 @@ impl Report {
         self
     }
 
-    /// Adds the `Review findings` table.
     pub fn with_findings(mut self, rows: Vec<finding_outcomes::Row>) -> Report {
         self.findings = rows;
         self
     }
 
-    /// Whether no grade was made in the weeks. The run log may still fill the other tables.
+    /// The run log may still fill the other tables.
     pub fn has_no_grades(&self) -> bool {
         self.weeks.is_empty()
     }
 
-    /// Two tables, the weeks and then the versions, and a third by `build` model when any unit
-    /// names one. Each period or model is a row and each rubric a column holding the pass rate
-    /// and, in brackets, the number of grades; `-` where there are none. Then the tables from the
-    /// run log. A table with nothing to show is left out.
     pub fn render(&self) -> String {
         let mut out = String::new();
         if !self.has_no_grades() {
@@ -783,7 +721,6 @@ impl Report {
         out
     }
 
-    /// One JSON line for each rubric and period that has grades.
     pub fn json_lines(&self) -> Vec<String> {
         let line = |kind: &str, c: &Cell| {
             json!({
@@ -894,7 +831,6 @@ fn table(title: &str, keys: &[String], rubrics: &[String], cells: &[Cell]) -> St
     grid(rows)
 }
 
-/// `rows` as plain text with each column as wide as its widest cell.
 pub fn grid(rows: Vec<Vec<String>>) -> String {
     let widths: Vec<usize> = (0..rows[0].len())
         .map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0))
@@ -959,7 +895,6 @@ mod tests {
         );
     }
 
-    /// A grade of unit `unit` whose sessions are `sessions`.
     fn built_by(unit: &str, pass: bool, sessions: Vec<SessionUse>) -> Entry {
         Entry {
             unit: unit.into(),
@@ -1198,7 +1133,6 @@ mod tests {
         })
     }
 
-    /// A unit merged at `NOW` whose build took `build` tokens and retrospective `retro`.
     fn graded_unit(unit: &str, build: u64, retro: u64) -> (Vec<Value>, Entry) {
         (
             vec![
@@ -1234,7 +1168,6 @@ mod tests {
     fn a_week_above_the_level_is_marked_and_one_below_is_not() {
         let w = 7 * 24 * H;
         let (mut events, mut entries) = (Vec::new(), Vec::new());
-        // This week 30 of 100; the week before 20 of 100.
         for (unit, ago, build, retro) in [("1", 0, 70, 30), ("2", w, 80, 20)] {
             events.push(moved(unit, NOW - ago - 5 * H, "build"));
             events.push(took_over(unit, NOW - ago, NOW - ago - H));
@@ -1275,7 +1208,6 @@ mod tests {
         let (e, g) = graded_unit("1", 90, 10);
         events.extend(e);
         entries.push(g);
-        // Unit 2 has no token data at all; its retrospective would swing the share.
         events.extend([
             moved("2", NOW - 5 * H, "build"),
             took_over("2", NOW, NOW - H),
@@ -1324,7 +1256,6 @@ mod tests {
             moved("3", NOW - 9 * H, "build"),
             took_over("3", NOW, NOW - H),
         ];
-        // Unit 2's session has no usage; unit 3 was never graded.
         let silent = built_by("2", true, vec![used("build", None, None)]);
         let entries = [with_tokens("1", 70, 30), silent];
         let r = cycle_report(&events, &entries, &no_kept);
@@ -1354,7 +1285,6 @@ mod tests {
             moved("5", NOW - 5 * H, "build"),
             moved("5", NOW - H, "stuck"),
         ];
-        // Unit 3 merged after all; unit 4 is in progress; unit 5's transcripts are pruned.
         let kept = |unit: &str| match unit {
             "1" => Some(40),
             "2" => Some(2),
@@ -1576,12 +1506,10 @@ mod tests {
     fn cycle_rows_and_never_merged_lines_are_one_for_each_week_in_the_window() {
         let w = 7 * 24 * H;
         let mut events = Vec::new();
-        // Merged this week, three weeks back (a week with none between), and eight weeks back.
         for (unit, ago) in [("1", 0), ("2", 3 * w), ("3", 8 * w)] {
             events.push(moved(unit, NOW - ago - 5 * H, "build"));
             events.push(took_over(unit, NOW - ago, NOW - ago - H));
         }
-        // Stuck this week and two weeks back.
         for (unit, ago) in [("4", 0), ("5", 2 * w)] {
             events.push(moved(unit, NOW - ago - 5 * H, "build"));
             events.push(moved(unit, NOW - ago - H, "stuck"));

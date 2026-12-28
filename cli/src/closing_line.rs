@@ -1,12 +1,11 @@
 //! The line of a commit's message that closes its unit, such as `Closes #12`. The forge closes the
 //! unit once a commit with it is on the base branch, and a check looks for it in the change request.
 
-/// The words that close a unit when a number follows them.
+/// The words by which the forge closes a unit.
 const KEYWORDS: [&str; 9] = [
     "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
 ];
 
-/// The unit `line` starts by closing.
 fn closed_by(line: &str) -> Option<u64> {
     let (word, rest) = line.split_once(' ')?;
     let word = word.strip_suffix(':').unwrap_or(word).to_lowercase();
@@ -18,13 +17,10 @@ fn closed_by(line: &str) -> Option<u64> {
     number.parse().ok().filter(|_| closes)
 }
 
-/// The unit the last closing line of `message` names.
 pub fn unit_find(message: &str) -> Option<u64> {
     message.lines().rev().find_map(closed_by)
 }
 
-/// Whether `paragraph` holds only trailers, such as `Co-authored-by: a name`, among which is the
-/// line `git cherry-pick -x` adds.
 fn trailers(paragraph: &str) -> bool {
     paragraph.lines().all(|line| {
         line.starts_with("(cherry picked from commit ")
@@ -34,9 +30,7 @@ fn trailers(paragraph: &str) -> bool {
     })
 }
 
-/// The message with this `subject` and `body` given the line that closes unit `unit`, or `None` when
-/// it has one. The line goes before the trailers the message ends in, which are read as such only at
-/// its end.
+/// Trailers are read as such only at the end of a message, so the line goes before them.
 pub fn add(subject: &str, body: &str, unit: u64) -> Option<String> {
     if body.lines().any(|line| closed_by(line) == Some(unit)) {
         return None;

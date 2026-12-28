@@ -1,6 +1,5 @@
-//! What `ns` finds by itself, through a signal or a scan: a bug's intent, filed for a person to
-//! triage. A marker in the unit says what it is about, and one closed as not planned is a dismissal,
-//! whose finding is not filed again.
+//! What `ns` finds by itself, through a signal or a scan. A unit of one that is closed as not
+//! planned is a dismissal, whose finding is not filed again.
 
 use std::path::Path;
 
@@ -11,7 +10,6 @@ use crate::forge::{self, Forge, Unit};
 use crate::harness::{self, Harness, Needs, Reply, Sessions, Task};
 use crate::{auto, brief, redact, status};
 
-/// The sections of a bug's intent, which `ns-sdlc-intent` describes.
 pub const SECTIONS: [&str; 6] = [
     "What happens",
     "What should happen",
@@ -21,21 +19,17 @@ pub const SECTIONS: [&str; 6] = [
     "Since when",
 ];
 
-/// What the unit tells the person it waits for.
 pub const DECISION: &str = "A person decides what happens to it: `ns unit triage` sends it on, or \
      closes it as not planned when its session answers `wontfix`. To dismiss it yourself, close it \
      as not planned with a comment that says why. Either way the same finding is not filed again.";
 
-/// A bug's intent, as a session wrote it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Intent {
     pub title: String,
-    /// Every section of [`SECTIONS`], in its place.
     pub text: String,
 }
 
 impl Intent {
-    /// The intent as it can be filed, as [`text_clean`] says.
     pub fn clean(self, secrets: &[String]) -> Intent {
         Intent {
             title: redact::redact(&self.title, secrets),
@@ -43,8 +37,6 @@ impl Intent {
         }
     }
 
-    /// Reads a `TITLE:` line and then `INTENT:`, with the intent below it. `None` when `lines` have
-    /// no `INTENT:` line.
     pub fn parse(lines: &[&str]) -> Option<Result<Intent>> {
         let at = lines.iter().position(|l| l.trim() == "INTENT:")?;
         let read = || {
@@ -69,15 +61,13 @@ impl Intent {
     }
 }
 
-/// What the first of `lines` that starts with `name` says after it.
 pub fn field(lines: &[&str], name: &str) -> Option<String> {
     let said = lines.iter().find_map(|l| l.trim().strip_prefix(name))?;
     Some(said.trim().to_string())
 }
 
-/// `text`, which a session wrote, as it can be filed: without its secrets, and with no line that `ns`
-/// reads in a description as its own. The session quotes code, and whoever wrote that may have
-/// planted one.
+/// The session quotes code, and whoever wrote that may have planted a line that `ns` reads in a
+/// description as its own.
 pub fn text_clean(text: &str, secrets: &[String]) -> String {
     let own = |line: &str| {
         !auto::blocked_by_line(line.trim()).is_empty() || brief::diagnosis(line).is_some()
@@ -94,14 +84,12 @@ pub fn text_clean(text: &str, secrets: &[String]) -> String {
         .join("\n")
 }
 
-/// The unit a session names after `KNOWN:` or `COVERED:`, such as `#12`.
 pub fn unit_parse(said: &str) -> Result<u64> {
     said.trim_start_matches('#')
         .parse()
         .map_err(|_| anyhow!("the session says {said:?} covers it, which is no unit"))
 }
 
-/// The secrets in the environment of `ns`, which [`redact::redact`] takes out.
 pub fn secrets() -> Vec<String> {
     redact::secrets_of(
         std::env::vars_os().filter_map(|(name, value)| {
@@ -110,19 +98,18 @@ pub fn secrets() -> Vec<String> {
     )
 }
 
-/// The open units of the team. Anyone can write a marker, and only the team's counts.
+/// Anyone can write a marker, and only the team's counts.
 pub fn open_list(forge: &dyn Forge, root: &Path) -> Result<Vec<Unit>> {
     let units = forge.unit_list(root)?;
     Ok(units.into_iter().filter(|u| u.from_team).collect())
 }
 
-/// The units of the team that were closed as not planned.
 pub fn dismissed_list(forge: &dyn Forge, root: &Path) -> Result<Vec<Unit>> {
     let units = forge.unit_dismissed_list(root)?;
     Ok(units.into_iter().filter(|u| u.from_team).collect())
 }
 
-/// Adds its comments to the body of `unit`, which was dismissed: they hold the reason.
+/// The comments of a dismissed unit hold the reason.
 pub fn reason_add(forge: &dyn Forge, root: &Path, unit: &mut Unit) -> Result<()> {
     let comments = forge
         .unit_comments_list(root, unit.number)
@@ -131,7 +118,6 @@ pub fn reason_add(forge: &dyn Forge, root: &Path, unit: &mut Unit) -> Result<()>
     Ok(())
 }
 
-/// The part of a prompt that names each of `units`, or says that there are none.
 pub fn titles_section(units: &[Unit]) -> String {
     if units.is_empty() {
         return "(none)\n".to_string();
@@ -142,7 +128,6 @@ pub fn titles_section(units: &[Unit]) -> String {
         .collect()
 }
 
-/// The part of a prompt that shows each of `units` whole, or says that there are none.
 pub fn bodies_section<'a>(units: impl IntoIterator<Item = &'a Unit>) -> String {
     let shown: String = units
         .into_iter()
@@ -154,7 +139,6 @@ pub fn bodies_section<'a>(units: impl IntoIterator<Item = &'a Unit>) -> String {
     }
 }
 
-/// Runs one session that only reads.
 pub fn session_run(
     harness: &dyn Harness,
     root: &Path,
@@ -178,8 +162,7 @@ pub fn session_run(
         .map_err(harness::session_failed)
 }
 
-/// Files a unit for a person to triage and returns its number. `title` and `description` must hold
-/// no secret.
+/// `title` and `description` must hold no secret.
 pub fn file(forge: &dyn Forge, root: &Path, title: String, description: String) -> Result<u64> {
     let draft = Draft {
         title,
@@ -236,7 +219,6 @@ mod tests {
             brief::diagnosis(&text_clean("a\n ## Diagnosis\nb", &[])),
             None
         );
-        // The rest stays as it was.
         let text = "## Evidence\n\n```\nif a < b && c { }\n```\nIt is blocked by #5.";
         assert_eq!(text_clean(text, &[]), text);
     }

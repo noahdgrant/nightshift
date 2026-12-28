@@ -1,6 +1,3 @@
-//! What `ns runner start` decides from the units a repository has open: which to triage and which to run,
-//! in what order. Pure: it reads units and changes nothing.
-
 use std::collections::HashMap;
 
 use crate::areas::{self, Taken};
@@ -8,13 +5,10 @@ use crate::filter::Filter;
 use crate::forge::Unit;
 use crate::harness::{self, Halt};
 
-/// A unit that is ready for the agent.
 pub const READY: &str = "status:ready-for-agent";
-/// A unit nobody has looked at since it was filed.
 pub const NEEDS_TRIAGE: &str = "status:needs-triage";
-/// Every state label starts with this.
 pub const STATE_PREFIX: &str = "status:";
-/// Priority labels, highest first.
+/// Highest first.
 pub const PRIORITIES: [&str; 4] = [
     "priority:critical",
     "priority:high",
@@ -22,18 +16,16 @@ pub const PRIORITIES: [&str; 4] = [
     "priority:low",
 ];
 
-/// The units in a row whose harness session failed, and how many of them stop the night.
 pub struct Streak {
     /// `None` never stops.
     limit: Option<usize>,
     units: Vec<u64>,
-    /// Why the night stopped when no session could run, such as on a usage limit it could not wait
-    /// out. Not a failure of any unit.
+    /// Why the harness can run no session, such as a usage limit `ns` could not wait out. Not a
+    /// failure of any unit.
     halt: Option<Halt>,
 }
 
 impl Streak {
-    /// A streak that stops at `limit` units. `0` turns it off.
     pub fn new(limit: usize) -> Streak {
         Streak {
             limit: (limit > 0).then_some(limit),
@@ -42,8 +34,6 @@ impl Streak {
         }
     }
 
-    /// Notes that unit `unit` ended with `error`. A halt stops the night without adding to
-    /// the streak or ending it; anything else is `record`ed, with `session_failed` as given.
     pub fn error_record(&mut self, unit: u64, error: &anyhow::Error, session_failed: bool) {
         if self.reached() {
             return;
@@ -54,13 +44,11 @@ impl Streak {
         }
     }
 
-    /// Why the night stopped because no session could run, if it did.
     pub fn halt(&self) -> Option<&Halt> {
         self.halt.as_ref()
     }
 
-    /// Notes how unit `unit` ended: a failed session adds to the streak, anything else ends it. A
-    /// streak that was reached stays as it is, so a unit that still ran then starts no other.
+    /// A streak that was reached stays as it is, so a unit that still ran then starts no other.
     pub fn record(&mut self, unit: u64, session_failed: bool) {
         if self.reached() {
             return;
@@ -72,34 +60,25 @@ impl Streak {
         }
     }
 
-    /// Whether no more units should be started: enough in a row failed, or a halt stopped the
-    /// night.
     pub fn reached(&self) -> bool {
         self.halt.is_some() || self.limit.is_some_and(|n| self.units.len() >= n)
     }
 
-    /// The units in the streak, in the order they failed.
     pub fn units(&self) -> &[u64] {
         &self.units
     }
 }
 
 pub struct Plan<'a> {
-    /// Ready units to run, first to run first.
     pub queue: Vec<&'a Unit>,
-    /// Units to triage, first to triage first.
     pub triage: Vec<&'a Unit>,
-    /// Units that need a reproduction, first to troubleshoot first.
     pub repro: Vec<&'a Unit>,
-    /// Ready units that wait for areas other units have taken, first to run first.
     pub passed_over: Vec<(&'a Unit, Vec<areas::Wait>)>,
-    /// Units left out for any other reason, and why.
     pub skipped: Vec<(&'a Unit, String)>,
 }
 
-/// Sorts `open` units into the queue, the triage list and the skipped. `native` holds, by unit, the
-/// open units the forge itself says block it. A unit outside `filter` is skipped, and still blocks
-/// the units it blocks. `taken` is what the open units have taken of the areas.
+/// `native` holds, by unit, the open units the forge itself says block it. A unit outside `filter`
+/// is skipped, and still blocks the units it blocks.
 pub fn plan<'a>(
     open: &'a [Unit],
     native: &HashMap<u64, Vec<u64>>,
@@ -159,7 +138,6 @@ pub fn plan<'a>(
 }
 
 impl Plan<'_> {
-    /// Takes each unit that `why` gives a reason for out of the queue, and skips it for that.
     pub fn queue_hold(&mut self, why: impl Fn(&Unit) -> Option<String>) {
         for unit in std::mem::take(&mut self.queue) {
             match why(unit) {
@@ -170,7 +148,6 @@ impl Plan<'_> {
     }
 }
 
-/// Highest priority first, then lowest number. A unit with no priority goes last.
 pub fn order(unit: &Unit) -> (usize, u64) {
     let rank = PRIORITIES
         .iter()
@@ -179,8 +156,6 @@ pub fn order(unit: &Unit) -> (usize, u64) {
     (rank, unit.number)
 }
 
-/// The open units that block `unit`: those its `Blocked by:` line names, those another line of its
-/// body names as `blocked by #n` and those in `native`, each once.
 pub fn blockers_of(unit: &Unit, open: &[Unit], native: &HashMap<u64, Vec<u64>>) -> Vec<u64> {
     let mut found: Vec<u64> = Vec::new();
     let from_text = blockers(&unit.body)
@@ -198,10 +173,8 @@ pub fn blockers_of(unit: &Unit, open: &[Unit], native: &HashMap<u64, Vec<u64>>) 
     found
 }
 
-/// The open units a line of `unit`'s body names as `blocked by #a, #b`, in any case and with or
-/// without the colon, that the documented first line (see `blockers`) does not name. A line that
-/// does not start with the words, a quoted line, a fenced code block and an inline code span name
-/// none.
+/// The open units named as `blocked by #a, #b` in another line than the documented first one, which
+/// `blockers` reads.
 pub fn blockers_undocumented(unit: &Unit, open: &[Unit]) -> Vec<u64> {
     let documented = blockers(&unit.body);
     let mut found: Vec<u64> = Vec::new();
@@ -224,9 +197,7 @@ pub fn blockers_undocumented(unit: &Unit, open: &[Unit]) -> Vec<u64> {
     found
 }
 
-/// The numbers a line names after `blocked by`, when it starts with those words once the
-/// markdown around them (a bullet, bold) is stripped. A quoted line names none: it is a report, and
-/// may be an outsider's words. Reading stops at the first word that is not `#n`, `and` or `&`.
+/// A quoted line names none: it is a report, and may be an outsider's words.
 pub fn blocked_by_line(line: &str) -> Vec<u64> {
     const WORDS: &str = "blocked by";
     let decoration = |c: char| matches!(c, '-' | '*' | '_') || c.is_whitespace();
@@ -252,8 +223,7 @@ pub fn blocked_by_line(line: &str) -> Vec<u64> {
     numbers
 }
 
-/// The units named by a `Blocked by: #a, #b` line, which is the first line of the body, or the
-/// first after a line that starts with 🤖.
+/// A first line that starts with 🤖 is the disclosure.
 fn blockers(body: &str) -> Vec<u64> {
     let mut lines = body.lines().map(str::trim).filter(|l| !l.is_empty());
     let first = match lines.next() {
@@ -409,7 +379,6 @@ mod tests {
         areas.take(&open, 1, areas::Sharing::Refused).unwrap();
         let taken = areas.taken(&open).unwrap();
         let plan = plan(&open, &HashMap::new(), &Filter::default(), &taken);
-        // Nothing has taken the area units 3 and 7 share, so both are still to run.
         assert_eq!(numbers(&plan.queue), [3, 6, 7]);
         let waits = [areas::Wait {
             unit: 1,

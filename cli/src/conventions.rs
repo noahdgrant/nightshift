@@ -1,9 +1,5 @@
-//! The conventions a repository chooses for its commits and change requests. `ns init` asks for
-//! each, keeps the answer in `[conventions]` of `.nightshift/nightshift.toml` and writes the ones
-//! chosen into `AGENTS.md`, where every session reads them. `enforcement` checks them on the forge.
-//!
-//! A new one is a variant of [`Convention`], a flag in [`Flags`], a workflow and two lines in
-//! `settings::SETTINGS`; the compiler and the tests name what is missing.
+//! The conventions a repository chooses for its commits and change requests. `enforcement` checks
+//! them on the forge.
 
 use std::path::Path;
 
@@ -15,7 +11,6 @@ use crate::instructions::Added;
 use crate::layer::Layer;
 use crate::{instructions, manifest, settings};
 
-/// The table of `.nightshift/nightshift.toml` that keeps the answers.
 pub const TABLE: &str = "conventions";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,7 +27,6 @@ impl Convention {
         Convention::OneCommit,
     ];
 
-    /// Its key in [`TABLE`].
     pub fn key(self) -> &'static str {
         match self {
             Convention::ConventionalTitles => "conventional_titles",
@@ -41,7 +35,6 @@ impl Convention {
         }
     }
 
-    /// The key in [`TABLE`] of the check the repository has of its own for it.
     pub fn check_key(self) -> &'static str {
         match self {
             Convention::ConventionalTitles => "conventional_titles_check",
@@ -60,7 +53,7 @@ impl Convention {
         }
     }
 
-    /// The answer when nobody gives one. With no remote there is no forge to open an issue on.
+    /// With no remote there is no forge to open an issue on.
     fn default_answer(self, remote: Remote) -> Choice {
         match (self, remote) {
             (Convention::ConventionalTitles | Convention::OneCommit, _)
@@ -69,8 +62,6 @@ impl Convention {
         }
     }
 
-    /// Whether the factory works by it, so a repository with the factory always has it and is not
-    /// asked. One it does not need is asked about in either layer.
     fn factory_needs(self) -> bool {
         match self {
             Convention::ConventionalTitles | Convention::ClosesIssue | Convention::OneCommit => {
@@ -79,7 +70,6 @@ impl Convention {
         }
     }
 
-    /// How its line in `AGENTS.md` starts, by which `ns` knows it however a person words the rest.
     fn label(self) -> &'static str {
         match self {
             Convention::ConventionalTitles => "- **Titles**",
@@ -88,7 +78,6 @@ impl Convention {
         }
     }
 
-    /// What `ns` writes of it in `AGENTS.md`, from [`Convention::label`] on.
     fn line(self) -> &'static str {
         match self {
             Convention::ConventionalTitles => "- **Titles**: the title of a commit is a Conventional Commit, `type(scope): subject`, and its change request has the same title.",
@@ -98,7 +87,6 @@ impl Convention {
     }
 }
 
-/// Whether the repository has a remote.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Remote {
     Present,
@@ -111,7 +99,6 @@ pub enum Choice {
     No,
 }
 
-/// The flags of `ns init` that answer its questions about how the repository works.
 #[derive(Debug, Default, Args)]
 pub struct Flags {
     /// Whether commit and change request titles are Conventional Commits. The factory always has
@@ -142,16 +129,13 @@ impl Flags {
     }
 }
 
-/// Where an answer came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Flag,
-    /// The factory needs it, so nothing was asked.
     Factory,
-    /// An earlier `ns init` kept it.
     Saved,
     Terminal,
-    /// Nobody answered.
+    /// Nobody was there. An empty answer is one from the terminal.
     Default,
 }
 
@@ -172,22 +156,18 @@ pub struct Answer {
     pub convention: Convention,
     pub choice: Choice,
     pub source: Source,
-    /// What the repository's settings said before, if anything.
     saved: Option<Choice>,
 }
 
-/// Everything `ns init` learned about how the repository works.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Answers {
     pub conventions: Vec<Answer>,
-    /// What the project is and is not, as lines of `AGENTS.md`.
     about: Vec<String>,
-    /// Whether no earlier run kept every answer. What is asked once is asked only then.
+    /// No earlier run kept every answer. What is asked once is asked only then.
     pub first: bool,
 }
 
-/// Asks a person one question and returns the line they typed, or `None` with no terminal
-/// or at the end of the input.
+/// `None` with no terminal or at the end of the input.
 pub type Ask<'a> = &'a mut dyn FnMut(&str) -> Result<Option<String>>;
 
 fn saved(document: &DocumentMut, convention: Convention) -> Result<Option<Choice>> {
@@ -204,16 +184,12 @@ fn saved(document: &DocumentMut, convention: Convention) -> Result<Option<Choice
     }
 }
 
-/// A check of a convention that the repository has of its own, in place of the one `ns` writes.
 #[derive(Debug, PartialEq, Eq)]
 pub struct OwnCheck {
-    /// The path of its workflow from the repository root.
     pub workflow: String,
-    /// The name it reports to the forge.
     pub name: String,
 }
 
-/// The check of its own that the settings at `root` name for `convention`, if any.
 pub fn own_check(root: &Path, convention: Convention) -> Result<Option<OwnCheck>> {
     let document = manifest::document_read(root)?;
     let key = convention.check_key();
@@ -239,8 +215,6 @@ pub fn own_check(root: &Path, convention: Convention) -> Result<Option<OwnCheck>
     }))
 }
 
-/// Settles each answer for the repository at `root`, asking only for what no flag, no layer and no
-/// earlier run answers. It writes nothing.
 pub fn settle(
     root: &Path,
     layer: Layer,
@@ -286,7 +260,6 @@ pub fn settle(
     })
 }
 
-/// Asks `question` until the answer is a yes or a no. An empty one, or nobody there, is `default`.
 pub fn choice_ask(question: &str, default: Choice, ask: Ask) -> Result<(Choice, Source)> {
     let hint = match default {
         Choice::Yes => "Y/n",
@@ -305,8 +278,6 @@ pub fn choice_ask(question: &str, default: Choice, ask: Ask) -> Result<(Choice, 
     }
 }
 
-/// The lines about what the project is and is not. Each is optional, and one the repository
-/// already has is its own: it is not asked for, and a flag for it changes nothing.
 fn about_settle(root: &Path, first: bool, flags: &Flags, ask: Ask) -> Result<Vec<String>> {
     let have = instructions::read(root)?.map_or(String::new(), |(_, text)| text);
     let mut lines = Vec::new();
@@ -347,17 +318,14 @@ fn about_settle(root: &Path, first: bool, flags: &Flags, ask: Ask) -> Result<Vec
 }
 
 impl Answers {
-    /// The conventions answered with a yes.
     pub fn chosen(&self) -> Vec<Convention> {
         let yes = self.conventions.iter().filter(|a| a.choice == Choice::Yes);
         yes.map(|a| a.convention).collect()
     }
 
-    /// Writes the answers down: the lines of `AGENTS.md` first and then the settings, so a run
-    /// that fails in between adds them again. A convention an earlier run already wrote is not
-    /// added again, unless `created` says `AGENTS.md` is new: the words there are the repository's,
-    /// and so is a line that starts as `ns`'s own would. When the lines cannot be written the
-    /// answers are not kept, so a later run settles them again.
+    /// The lines of `AGENTS.md` go first, so that a run that fails in between adds them again. In
+    /// one that is not `created` just now, the words are the repository's, so a convention an
+    /// earlier run wrote is not added again.
     pub fn write(&self, root: &Path, created: bool) -> Result<()> {
         let have = instructions::read(root)?.map_or(String::new(), |(_, text)| text);
         let mut lines = self.about.clone();
@@ -399,8 +367,6 @@ impl Answers {
     }
 }
 
-/// The conventions of the repository at `root`, which has `layer`: those its settings say are chosen,
-/// and those the factory needs whatever they say.
 pub fn chosen(root: &Path, layer: Layer) -> Result<Vec<Convention>> {
     let document = manifest::document_read(root)?;
     let mut chosen = Vec::new();
@@ -413,7 +379,6 @@ pub fn chosen(root: &Path, layer: Layer) -> Result<Vec<Convention>> {
     Ok(chosen)
 }
 
-/// Whether the settings at `root` hold no answer on any convention.
 pub fn unanswered(root: &Path) -> Result<bool> {
     let document = manifest::document_read(root)?;
     for convention in Convention::ALL {
@@ -424,8 +389,7 @@ pub fn unanswered(root: &Path) -> Result<bool> {
     Ok(true)
 }
 
-/// The conventions the settings at `root` say are chosen that `text`, the repository's
-/// instructions, has no line for: the key of each and how its line starts.
+/// The key of each, and how its line starts.
 pub fn unwritten(root: &Path, text: &str) -> Result<Vec<(&'static str, &'static str)>> {
     let document = manifest::document_read(root)?;
     let mut missing = Vec::new();
@@ -449,7 +413,6 @@ mod tests {
         dir
     }
 
-    /// Settles the framework's answers, with `typed` as what a person types, in order.
     fn typed(root: &Path, flags: &Flags, typed: &[&str]) -> (Answers, Vec<String>) {
         let mut asked = Vec::new();
         let mut typed = typed.iter();
@@ -656,7 +619,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(choices(&answers), [(Choice::Yes, Source::Factory); 3]);
-        // Only what the project is and is not, which the factory cannot know.
         assert_eq!(asked.len(), 2);
         let flags = Flags {
             one_commit: Some(Choice::No),

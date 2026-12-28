@@ -1,8 +1,5 @@
-//! A lock on a file in the repository's `ns` state directory, held until the process ends. The
-//! operating system lets go of it when the process dies, so a crash leaves no lock behind. The
-//! file is removed when the lock is let go, so finished units leave nothing in the directory.
-//! The holder writes its process id and start time into the file, so `lock_holder` can say who
-//! holds a lock without taking it.
+//! Locks on files, each held until its [`Lock`] is dropped. The operating system lets go of it when
+//! the process dies, so a crash leaves no lock behind.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::marker::PhantomData;
@@ -13,11 +10,9 @@ use anyhow::{bail, Context, Result};
 
 use crate::os::{self, Os};
 
-/// Held for as long as it lives.
 pub struct Lock {
     file: File,
     path: PathBuf,
-    /// What the file says of who holds it.
     holder: Holder,
 }
 
@@ -31,27 +26,22 @@ impl Drop for Lock {
     }
 }
 
-/// Takes the lock called `name` in `dir`, or fails at once when another process holds it.
-/// `busy` is what the error says in that case.
 pub fn lock_take(dir: &Path, name: &str, busy: &str) -> Result<Lock> {
     lock_open(dir, name, Some(busy))
 }
 
-/// The name of the lock held while a unit is worked on, by `ns unit run` or `ns unit grade`.
 pub fn unit_lock_name(unit: &str) -> String {
     format!("unit-{unit}.lock")
 }
 
-/// A unit's lock, taken and not yet worked under, so the thread that takes it can hand it to the
-/// one that does the work.
+/// Not yet worked under, so the thread that takes it can hand it to the one that does the work.
 pub struct UnitHold {
     lock: Lock,
     stop: PathBuf,
 }
 
-/// The lock held while a unit is worked on. Holding it means catching `ns unit stop`, which finds
-/// the holder through it: a stop asked of the unit kills the child it runs, with its group, and
-/// none outlives the hold.
+/// `ns unit stop` finds the holder through this lock. A stop asked of the unit kills the child it
+/// runs, with its group.
 pub struct UnitLock {
     /// `None` once handed over, when the stop is left to the next hold of the unit.
     hold: Option<UnitHold>,
@@ -60,18 +50,17 @@ pub struct UnitLock {
 }
 
 impl UnitHold {
-    /// Makes this thread the one that works on the unit and that a stop of it reaches.
+    /// A stop of the unit reaches the thread that calls this.
     pub fn work(self) -> UnitLock {
         self.arm(&[])
     }
 
-    /// Arms the stop of this hold, which also answers a stop that names one of `earlier`: holds of
-    /// the unit this process let go of to work under this one.
+    /// Also answers a stop that names one of `earlier`: holds of the unit this process let go of to
+    /// work under this one.
     fn arm(self, earlier: &[Holder]) -> UnitLock {
         let stop = self.stop.clone();
         let mut asked: Vec<Holder> = earlier.to_vec();
         asked.push(self.lock.holder);
-        // The record tells a stop asked of this hold from one left by an earlier hold.
         os::stop_arm(move || {
             std::fs::read_to_string(&stop)
                 .is_ok_and(|text| holder_parse(&text).is_some_and(|h| asked.contains(&h)))
@@ -84,9 +73,8 @@ impl UnitHold {
 }
 
 impl UnitLock {
-    /// Lets go of the lock and works under `next`, a hold of the same unit, which reads the same
-    /// stop file. A stop asked of either, before or after, reaches the lock this returns: `ns unit
-    /// stop` may have found the unit through this lock and have yet to write the file.
+    /// A stop asked of either lock, before or after, reaches the one this returns: `ns unit stop`
+    /// may have found the unit through this lock and have yet to write the file.
     pub fn hand_over(mut self, next: UnitHold) -> UnitLock {
         // Disarmed first, so this lock's drop never undoes the arm of `next`.
         os::stop_disarm();
@@ -105,13 +93,10 @@ impl Drop for UnitLock {
     }
 }
 
-/// Takes the lock held while `unit` is worked on, or fails at once when another process holds it.
 pub fn unit_lock_take(dir: &Path, unit: &str) -> Result<UnitLock> {
     Ok(unit_hold_take(os::get().as_ref(), dir, unit)?.work())
 }
 
-/// Takes the lock of `unit` for the thread that will work on it, or fails at once when another
-/// process, or another thread of this one, holds it.
 pub fn unit_hold_take(os: &dyn Os, dir: &Path, unit: &str) -> Result<UnitHold> {
     stoppable_take(
         os,
@@ -122,7 +107,6 @@ pub fn unit_hold_take(os: &dyn Os, dir: &Path, unit: &str) -> Result<UnitHold> {
     )
 }
 
-/// Takes the lock called `name`, under which a stop asked of `unit` is caught.
 pub fn stoppable_take(
     os: &dyn Os,
     dir: &Path,
@@ -139,7 +123,6 @@ pub fn stoppable_take(
     })
 }
 
-/// Asks `holder`, found through a lock of `unit`, to stop the unit and nothing else it runs.
 pub fn unit_stop_ask(os: &dyn Os, dir: &Path, unit: &str, holder: Holder) -> Result<()> {
     let path = dir.join(format!("unit-{unit}.stop"));
     // Written first: the signal makes the holder look.
@@ -148,7 +131,6 @@ pub fn unit_stop_ask(os: &dyn Os, dir: &Path, unit: &str, holder: Holder) -> Res
     os.process_kill(holder.pid)
 }
 
-/// Each unit whose lock some process holds, with its holder, lowest first.
 pub fn units_running(dir: &Path) -> Result<Vec<(u64, Holder)>> {
     let mut running: Vec<(u64, Holder)> = names_list(dir)?
         .iter()
@@ -161,7 +143,6 @@ pub fn units_running(dir: &Path) -> Result<Vec<(u64, Holder)>> {
     Ok(running)
 }
 
-/// The names of the files in `dir`, none when it does not exist.
 pub fn names_list(dir: &Path) -> Result<Vec<String>> {
     match std::fs::read_dir(dir) {
         Ok(entries) => Ok(entries
@@ -172,12 +153,11 @@ pub fn names_list(dir: &Path) -> Result<Vec<String>> {
     }
 }
 
-/// Takes the lock called `name` in `dir`, waiting for as long as another process holds it.
 pub fn lock_wait(dir: &Path, name: &str) -> Result<Lock> {
     lock_open(dir, name, None)
 }
 
-/// The process that holds a lock: its id and when it took the lock, in seconds since the epoch.
+/// `since` is in seconds since the epoch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Holder {
     pub pid: u32,
@@ -185,26 +165,21 @@ pub struct Holder {
 }
 
 impl Holder {
-    /// The holder as the lock's file says it.
     fn record(self) -> String {
         format!("{} {}\n", self.pid, self.since)
     }
 }
 
-/// Who holds the lock called `name` in `dir`, or `None` when no process does. It takes nothing for
-/// good and removes nothing, so a leftover file whose holder died reads as `None`: the operating
-/// system's lock decides, never the pid in the file.
 pub fn lock_holder(dir: &Path, name: &str) -> Option<Holder> {
     let path = dir.join(name);
     holder_probe(File::open(&path).ok()?, &path)
 }
 
-/// Who holds the lock on `file`, opened from `path`, as `lock_holder` says.
 fn holder_probe(file: File, path: &Path) -> Option<Holder> {
     match file.try_lock_shared() {
-        // Nobody holds it. Let go at once, not when `file` drops: a process another thread is
-        // starting may hold a copy of the descriptor until it execs, and the shared lock lasts
-        // until every copy is closed. `lock_take` steps past the instant it is held.
+        // Let go at once, not when `file` drops: a process another thread is starting may hold a
+        // copy of the descriptor until it execs, and the shared lock lasts until every copy is
+        // closed.
         Ok(()) => {
             let _ = file.unlock();
             None
@@ -236,7 +211,6 @@ fn holder_parse(text: &str) -> Option<Holder> {
     })
 }
 
-/// Records this process as the holder of the lock on `file`.
 fn holder_write(file: &File) -> Result<Holder> {
     let since = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -250,12 +224,10 @@ fn holder_write(file: &File) -> Result<Holder> {
     Ok(holder)
 }
 
-/// Takes the lock; when `busy` is set, a lock that is held fails with it instead of waiting.
 fn lock_open(dir: &Path, name: &str, busy: Option<&str>) -> Result<Lock> {
     std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let path = dir.join(name);
     loop {
-        // Not truncated: a refused attempt must leave the holder's record alone.
         let file = OpenOptions::new()
             .write(true)
             .create(true)
@@ -265,7 +237,7 @@ fn lock_open(dir: &Path, name: &str, busy: Option<&str>) -> Result<Lock> {
         match busy {
             Some(busy) => {
                 // A `lock_holder` probe holds the lock for an instant; a few tries step past it. A
-                // plain loop, not `retry::retry`, for the reason given in `lock_holder`.
+                // plain loop, not `retry::retry`, for the reason given in `holder_probe`.
                 let mut tries = 0;
                 loop {
                     match file.try_lock() {
@@ -286,7 +258,7 @@ fn lock_open(dir: &Path, name: &str, busy: Option<&str>) -> Result<Lock> {
                 .lock()
                 .with_context(|| format!("cannot lock {}", path.display()))?,
         }
-        // The holder before us removed the file we opened; what we hold is no lock. Try again.
+        // The holder before us removed the file we opened, so what we hold is no lock.
         let same = std::fs::metadata(&path)
             .is_ok_and(|m| m.ino() == file.metadata().map_or(0, |f| f.ino()));
         if same {
@@ -435,7 +407,6 @@ mod tests {
         let dir = tmp.path();
         let (armed, wait_armed) = mpsc::channel();
         std::thread::scope(|scope| {
-            // Each thread says it is armed, then says after a go whether it was stopped.
             let worker = |unit: &'static str| {
                 let hold = unit_hold_take(os::get().as_ref(), dir, unit).unwrap();
                 let (go, wait_go) = mpsc::channel::<()>();
@@ -465,7 +436,6 @@ mod tests {
             assert_eq!(one.join().unwrap(), None);
             assert_eq!(two.join().unwrap(), Some(os::Stop::ByRequest));
         });
-        // Nothing of the stop is left for the next run of the unit.
         assert!(!dir.join("unit-2.stop").exists());
     }
 

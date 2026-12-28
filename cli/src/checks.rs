@@ -1,6 +1,3 @@
-//! The repository's own checks (format, lint, tests), run on the unit's workspace. A pass is
-//! remembered by what the workspace holds, so checking the same work twice runs them once.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -11,21 +8,19 @@ use sha2::{Digest, Sha256};
 
 use crate::artifact;
 use crate::os::Os;
-use crate::vcs::Vcs;
+use crate::vcs::{EpochNanos, Vcs};
 
-/// The file holding the command that runs the repository's checks, read from the workspace. A
-/// unit that changes it is held to its change; whether the change is good is for `review` to say.
+/// A unit that changes this file is held to its change; whether the change is good is for `review`
+/// to say.
 pub(crate) const COMMAND_FILE: &str = ".nightshift/check";
 
 pub struct Report {
     pub passed: bool,
-    /// Whether the pass was remembered from an earlier run on the same work.
     pub cached: bool,
-    /// What the checks printed. Empty when it was streamed or came from the cache.
+    /// Empty when it was streamed or came from the cache.
     pub output: String,
 }
 
-/// The command that runs the repository's checks, if the workspace at `workspace` names one.
 pub fn command_find(workspace: &Path) -> Result<Option<String>> {
     match std::fs::read_to_string(workspace.join(COMMAND_FILE)) {
         Ok(text) => Ok(Some(text.trim().to_string()).filter(|c| !c.is_empty())),
@@ -34,16 +29,13 @@ pub fn command_find(workspace: &Path) -> Result<Option<String>> {
     }
 }
 
-/// The last run of the checks on a workspace, for the hook that looks as a session finishes: it
-/// must be quick, so it goes by times first.
+/// For the hook that looks as a session finishes: it must be quick, so it goes by times first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LastRun {
     pub passed: bool,
-    /// When it ended, in nanoseconds since the epoch.
-    pub ended: i64,
+    pub ended: EpochNanos,
 }
 
-/// The SHA-256 of `bytes`, in hex.
 pub fn digest(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -54,7 +46,6 @@ fn last_run_file(vcs: &dyn Vcs, root: &Path, workspace: &Path) -> Result<PathBuf
     Ok(vcs.state_dir_find(root)?.join("checks-ran").join(name))
 }
 
-/// The last run of the checks on the workspace at `workspace`, if there was one.
 pub fn last_run_find(vcs: &dyn Vcs, root: &Path, workspace: &Path) -> Result<Option<LastRun>> {
     let file = last_run_file(vcs, root, workspace)?;
     let Ok(text) = std::fs::read_to_string(file) else {
@@ -68,14 +59,12 @@ pub fn last_run_find(vcs: &dyn Vcs, root: &Path, workspace: &Path) -> Result<Opt
     }))
 }
 
-/// Where a pass of the checks on what the workspace at `workspace` holds now is remembered.
 fn passed_file(vcs: &dyn Vcs, root: &Path, workspace: &Path) -> Result<PathBuf> {
     let remembered = vcs.state_dir_find(root)?.join("checks-passed");
     Ok(remembered.join(vcs.workspace_snapshot(workspace)?))
 }
 
-/// Whether the checks the workspace at `workspace` names have passed on exactly what it holds. It
-/// reads every file that is not ignored.
+/// Reads every file that is not ignored.
 pub fn passed_already(vcs: &dyn Vcs, root: &Path, workspace: &Path) -> Result<bool> {
     let Some(command) = command_find(workspace)? else {
         return Ok(false);
@@ -99,10 +88,6 @@ fn last_run_write(
         .with_context(|| format!("cannot write {}", file.display()))
 }
 
-/// Runs the checks on the workspace at `workspace`, unless they already passed on exactly what it
-/// holds. `None` when the repository has no checks. With `stream`, the checks print as they run
-/// and the report's output is empty. Checks still running after `timeout` are killed and failed.
-/// They run with `env` on top of the environment `ns` was started with.
 pub fn run(
     vcs: &dyn Vcs,
     os: &dyn Os,
@@ -137,12 +122,10 @@ pub fn run(
     }))
 }
 
-/// The artifact naming the commit the repository's checks last ran on in a unit's workspace, and
-/// whether they passed there, so `review` knows when it need not run them again.
+/// The commit the checks last ran on and whether they passed, so that `review` knows when it need
+/// not run them again.
 const LAST_RUN: &str = "checks.last";
 
-/// Keeps, in the artifacts of `unit`, that `report` ran on `commit` and whether it passed. With
-/// no report, as in a repository with no checks, it keeps none.
 pub fn last_run_keep(
     workspace: &Path,
     unit: &str,
@@ -157,7 +140,6 @@ pub fn last_run_keep(
     Ok(())
 }
 
-/// Whether the last run of the checks kept for `unit` passed, on `commit`.
 pub fn passed_on(workspace: &Path, unit: &str, commit: &str) -> Result<bool> {
     let path = workspace.join(artifact::DIR).join(unit).join(LAST_RUN);
     let text = match std::fs::read_to_string(&path) {
@@ -176,7 +158,7 @@ fn execute(
     stream: bool,
     timeout: Duration,
 ) -> Result<(bool, String)> {
-    // Streamed, the checks print to stderr, where `ns`'s own output stays clear of them.
+    // On stderr, clear of the output of `ns` itself.
     let script = if stream {
         format!("{{ {command}\n}} >&2")
     } else {
@@ -204,7 +186,6 @@ fn execute(
     Ok((done.success == Some(true), output))
 }
 
-/// The last `lines` lines of `output`, where a failure says what failed.
 pub fn tail(output: &str, lines: usize) -> String {
     let all: Vec<&str> = output.lines().collect();
     all[all.len().saturating_sub(lines)..].join("\n")

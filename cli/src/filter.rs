@@ -1,6 +1,3 @@
-//! Which units a night works, when it is not all of them: those of a milestone, of some types and
-//! with some labels. A unit matches when it matches each of the three that is given.
-
 use std::path::Path;
 
 use anyhow::{bail, Result};
@@ -9,13 +6,10 @@ use serde_json::{json, Value};
 use crate::forge::{Forge, Unit};
 use crate::{labels, triage};
 
-/// The default lets every unit through.
 #[derive(Debug, Default, Clone)]
 pub struct Filter {
     pub milestone: Option<String>,
-    /// Conventional Commit types, of which a unit is one.
     pub types: Vec<String>,
-    /// Labels, of which a unit carries one.
     pub labels: Vec<String>,
 }
 
@@ -24,15 +18,14 @@ impl Filter {
         self.milestone.is_none() && self.types.is_empty() && self.labels.is_empty()
     }
 
-    /// Why `unit` is not one of these; `None` when it is.
     pub fn miss(&self, unit: &Unit) -> Option<String> {
         self.milestone_miss(unit)
             .or_else(|| self.types_miss(&labels::types_of(unit)))
             .or_else(|| self.labels_miss(unit))
     }
 
-    /// Why no triage could make `unit` one of these; `None` when one might. Triage sets no
-    /// milestone, and adds labels without removing any.
+    /// Why no triage could make `unit` one of these. Triage sets no milestone, and adds labels
+    /// without removing any.
     pub fn triage_miss(&self, unit: &Unit) -> Option<String> {
         self.milestone_miss(unit)
             .or_else(|| {
@@ -70,7 +63,6 @@ impl Filter {
         (!has).then(|| miss_text(&format!("not labeled {}", self.labels.join(" or "))))
     }
 
-    /// The filter in one line for a person; `None` when it lets every unit through.
     pub fn describe(&self) -> Option<String> {
         let mut parts = Vec::new();
         if let Some(milestone) = &self.milestone {
@@ -90,8 +82,7 @@ impl Filter {
     }
 }
 
-/// An error when `filter` names a milestone or a label the repository at `repo` does not have, so
-/// a mistyped one does not leave a night with nothing to do.
+/// So that a mistyped name does not leave a night with nothing to do.
 pub fn filter_check(filter: &Filter, forge: &dyn Forge, repo: &Path) -> Result<()> {
     if let Some(wanted) = &filter.milestone {
         name_check("milestone", wanted, &forge.milestones_list(repo)?)?;

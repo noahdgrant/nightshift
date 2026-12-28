@@ -1,6 +1,4 @@
-//! Which part of `ns` a repository has. The framework is what any session follows: the checks, the
-//! standards, the pages and the skills. The factory, which takes a unit to a merged change, is
-//! added on top of it and never the other way round.
+//! The factory is added on top of the framework, and never the other way round.
 
 use std::path::Path;
 
@@ -11,9 +9,7 @@ use crate::manifest;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layer {
-    /// The framework alone.
     Framework,
-    /// The framework and the factory.
     Factory,
 }
 
@@ -29,19 +25,15 @@ impl Layer {
     }
 }
 
-/// What `.nightshift/nightshift.toml` says of the layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recorded {
-    /// There is no such file: `ns init` never ran here.
     NotSetUp,
-    /// The file names no layer. An `ns` from before the layers wrote it, and set up the factory.
+    /// An `ns` from before the layers wrote the file, and set up the factory.
     Unnamed,
     Named(Layer),
 }
 
 impl Recorded {
-    /// The layer `ns` checks and writes for: a repository that was never set up has nothing of the
-    /// factory, and one from before the layers has all of it.
     pub fn layer(self) -> Layer {
         match self {
             Recorded::NotSetUp => Layer::Framework,
@@ -70,7 +62,6 @@ pub fn read(root: &Path) -> Result<Recorded> {
     }
 }
 
-/// Records `layer`. A comment above the key that is already there is kept.
 pub fn write(root: &Path, layer: Layer) -> Result<()> {
     let mut document = manifest::document_read(root)?;
     match document.get_mut(KEY) {
@@ -89,8 +80,6 @@ pub fn write(root: &Path, layer: Layer) -> Result<()> {
         .with_context(|| format!("cannot write {}", file.display()))
 }
 
-/// Fails, saying how to add it, when the main checkout at `root` does not have the factory.
-/// `checkout` is the one the command is run in, which may have it in a file not yet brought there.
 pub fn factory_require(root: &Path, checkout: &Path) -> Result<()> {
     if read(root)?.layer() == Layer::Factory {
         return Ok(());

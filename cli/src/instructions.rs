@@ -1,6 +1,6 @@
-//! The files a harness reads in every session, whether or not `ns` started it: `AGENTS.md` and a
-//! `CLAUDE.md` that holds it. They are the repository's own. `ns` writes them once, later only
-//! adds lines at the end, and never changes or removes one.
+//! The files a harness reads in every session, whether or not `ns` started it. They are the
+//! repository's own: `ns` writes them once, later only adds lines at the end, and never changes or
+//! removes one.
 
 use std::path::{Path, PathBuf};
 
@@ -8,9 +8,7 @@ use anyhow::{Context, Result};
 
 use crate::forge::codeowners;
 
-/// The repository's coding standards, which `ns init` writes once.
 pub const STANDARDS_PATH: &str = "docs/CODING_STANDARDS.md";
-/// The first version of [`STANDARDS_PATH`].
 pub const STANDARDS: &str = include_str!("../../standards/CODING_STANDARDS.md");
 /// Where an earlier `ns` kept standards of its own, which it overwrote.
 pub const STANDARDS_RETIRED_PATH: &str = ".nightshift/coding-standards.md";
@@ -18,8 +16,7 @@ pub const STANDARDS_RETIRED_PATH: &str = ".nightshift/coding-standards.md";
 const AGENTS_MD: &str = "# Instructions\n\nWhat every session follows in this repository.\n";
 const CLAUDE_MD: &str = "@AGENTS.md\n";
 
-/// The lines every repository gets, each with its label and what it points to. A file that
-/// already names that, or has a line with the label, has its own words for it and is given none.
+/// Each with its label and what it points to.
 const POINTERS: [(&str, &str, &str); 4] = [
     (
         "- **Checks**",
@@ -43,15 +40,13 @@ const POINTERS: [(&str, &str, &str); 4] = [
     ),
 ];
 
-/// The line, as in [`POINTERS`], of a repository that has the file which gives paths an owner. With
-/// the framework alone nothing else holds back a change to one.
+/// With the framework alone nothing else holds back a change to a file with an owner.
 const OWNED: (&str, &str, &str) = (
     "- **Owned files**",
     codeowners::NAME,
     "- **Owned files**: a change to a file with an owner in `CODEOWNERS` is not merged until that owner has approved it. An agent's review or comment under the owner's account is not that approval.",
 );
 
-/// The pointers the repository at `root` gets.
 fn pointers(root: &Path) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
     let has_owners = codeowners::PLACES
         .iter()
@@ -59,11 +54,10 @@ fn pointers(root: &Path) -> impl Iterator<Item = (&'static str, &'static str, &'
     POINTERS.into_iter().chain(has_owners.then_some(OWNED))
 }
 
-/// Writes `AGENTS.md` and a `CLAUDE.md` that holds it when the repository has neither, and returns
-/// the files it wrote. One that exists is the owner's, and a second file written beside it could
-/// contradict it, so it blocks both. A dangling symlink counts as a file, and a file is created
-/// only if absent, so no write follows a link out of the repository. `CLAUDE.md` goes first and is
-/// removed if `AGENTS.md` fails, so a failed run leaves neither and a rerun can finish.
+/// An `AGENTS.md` or a `CLAUDE.md` that exists is the owner's, and a second file written beside it
+/// could contradict it, so it blocks both. A dangling symlink counts as a file, so no write follows
+/// a link out of the repository. `CLAUDE.md` goes first and is removed if `AGENTS.md` fails, so a
+/// failed run leaves neither and a rerun can finish.
 pub fn files_write(root: &Path) -> Result<Vec<&'static str>> {
     let (agents, claude) = (root.join("AGENTS.md"), root.join("CLAUDE.md"));
     if agents.symlink_metadata().is_ok() || claude.symlink_metadata().is_ok() {
@@ -73,8 +67,7 @@ pub fn files_write(root: &Path) -> Result<Vec<&'static str>> {
     Ok(vec!["AGENTS.md", "CLAUDE.md"])
 }
 
-/// Creates a file only if absent and removes it again if its text cannot be written, so a failure
-/// never leaves an empty file that a rerun would take for the owner's.
+/// Leaves no empty file when it fails, for a rerun would take that for the owner's.
 fn create(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new()
@@ -97,9 +90,8 @@ fn pair_create(agents: &Path, claude: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The repository's `AGENTS.md`, or its `CLAUDE.md` when that is all it has, and its text. `None`
-/// when it has neither, or a link to nothing: that is the owner's, and writing would create what
-/// it points to.
+/// `None` also for a link to nothing: that is the owner's, and writing would create what it points
+/// to.
 pub fn read(root: &Path) -> Result<Option<(PathBuf, String)>> {
     let Some(path) = ["AGENTS.md", "CLAUDE.md"]
         .map(|name| root.join(name))
@@ -115,7 +107,6 @@ pub fn read(root: &Path) -> Result<Option<(PathBuf, String)>> {
     }
 }
 
-/// `have` with `lines` at its end, `gap` between them, in the line endings `have` uses.
 pub fn appended(have: &str, gap: &str, lines: &str) -> String {
     let kept = have.trim_end();
     let gap = if kept.is_empty() { "" } else { gap };
@@ -128,23 +119,17 @@ pub fn appended(have: &str, gap: &str, lines: &str) -> String {
     format!("{kept}{new}")
 }
 
-/// Whether [`lines_add`] could write to the repository's instructions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Added {
-    /// Written. Each warning is about a pointer's line the repository words itself, which was left
-    /// alone though it does not name the pointer's path.
     Done(Vec<String>),
-    /// They are a link to nothing, or to a file outside the repository. Nothing was written.
+    /// The instructions are a link to nothing, or to a file outside the repository.
     LinksAway,
 }
 
-/// Whether `path`, the repository's instructions, is a link to a file outside the repository.
 pub fn links_away(root: &Path, path: &Path) -> Result<bool> {
     Ok(!path.canonicalize()?.starts_with(root.canonicalize()?))
 }
 
-/// Adds to the end of the repository's instructions the pointers they lack, then `lines`. A
-/// pointer whose label a line has already is not added, and is returned as a warning.
 pub fn lines_add(root: &Path, lines: &[String]) -> Result<Added> {
     let Some((path, have)) = read(root)? else {
         return Ok(Added::LinksAway);
@@ -184,7 +169,6 @@ pub fn lines_add(root: &Path, lines: &[String]) -> Result<Added> {
     Ok(Added::Done(warnings))
 }
 
-/// The line of `text` that starts with `label`, such as `- **Titles**`, whatever it goes on to say.
 pub fn line_find<'a>(text: &'a str, label: &str) -> Option<&'a str> {
     text.lines()
         .map(str::trim)
