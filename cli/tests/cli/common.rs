@@ -307,7 +307,7 @@ impl Repo {
             "type": "command"
           }
         ],
-        "matcher": "mcp__.*[Mm]erge.*"
+        "matcher": "^(?!(Bash|Read|Glob|Grep)$)"
       }
     ],
     "UserPromptSubmit": [

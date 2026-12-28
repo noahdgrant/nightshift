@@ -92,7 +92,7 @@ impl Setup {
             group
         };
         let hooks = serde_json::json!({
-            "PreToolUse": [merges("Bash"), merges("mcp__.*[Mm]erge.*")],
+            "PreToolUse": [merges("Bash"), merges("^(?!(Bash|Read|Glob|Grep)$)")],
             "UserPromptSubmit": hook("prompt"),
             "Stop": hook("finish"),
         });

@@ -123,7 +123,7 @@ fn settings(repo: &Repo) -> serde_json::Value {
 }
 
 const SESSION_START: &str = "command -v ns >/dev/null 2>&1 && ns hook run session-start || true";
-const MERGES: &str = "mcp__.*[Mm]erge.*";
+const MERGES: &str = "^(?!(Bash|Read|Glob|Grep)$)";
 const PRE_TOOL: &str = "command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true";
 const PROMPT: &str = "command -v ns >/dev/null 2>&1 && ns hook run prompt || true";
 const FINISH: &str = "command -v ns >/dev/null 2>&1 && ns hook run finish || true";
@@ -820,9 +820,9 @@ fn sync_leaves_the_layer_of_a_repository_from_before_the_layers_unnamed_and_keep
 fn the_hook_for_a_merge_by_a_tool_is_there_while_the_checks_or_the_supervise_hooks_want_it() {
     let repo = Repo::bare();
     for (supervise, checks, matchers) in [
-        (true, true, &["Bash", "mcp__.*[Mm]erge.*"][..]),
-        (true, false, &["Bash", "mcp__.*[Mm]erge.*"]),
-        (false, true, &["Bash", "mcp__.*[Mm]erge.*"]),
+        (true, true, &["Bash", "^(?!(Bash|Read|Glob|Grep)$)"][..]),
+        (true, false, &["Bash", "^(?!(Bash|Read|Glob|Grep)$)"]),
+        (false, true, &["Bash", "^(?!(Bash|Read|Glob|Grep)$)"]),
         (false, false, &[]),
     ] {
         manifest_write(

@@ -853,6 +853,11 @@ impl Harness for Claude {
     fn hook_prompt_read(&self, input: &str) -> Option<Prompt> {
         let v: serde_json::Value = serde_json::from_str(input).ok()?;
         Some(Prompt {
+            text: v["prompt"]
+                .as_str()
+                .filter(|_| v["agent_id"].is_null())
+                .unwrap_or_default()
+                .to_string(),
             session: v["session_id"].as_str()?.to_string(),
             dir: v["cwd"].as_str().map(std::path::PathBuf::from),
             transcript: v["transcript_path"].as_str().map(std::path::PathBuf::from),
@@ -887,6 +892,38 @@ impl Harness for Claude {
             Ending::Hold(reason) => serde_json::json!({ "decision": "block", "reason": reason }),
             Ending::Tell(text) => serde_json::json!({ "systemMessage": text }),
         }
+        .to_string()
+    }
+
+    fn hook_tool_texts_read(&self, input: &str) -> Vec<String> {
+        fn texts(value: &serde_json::Value, found: &mut Vec<String>) {
+            match value {
+                serde_json::Value::String(text) => found.push(text.clone()),
+                serde_json::Value::Array(items) => items.iter().for_each(|v| texts(v, found)),
+                serde_json::Value::Object(fields) => fields.iter().for_each(|(key, v)| {
+                    found.push(key.clone());
+                    texts(v, found);
+                }),
+                serde_json::Value::Null
+                | serde_json::Value::Bool(_)
+                | serde_json::Value::Number(_) => {}
+            }
+        }
+        let mut found = Vec::new();
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(input) {
+            texts(&v["tool_input"], &mut found);
+        }
+        found
+    }
+
+    fn hook_prompt_note_write(&self, text: &str) -> String {
+        serde_json::json!({
+            "systemMessage": text,
+            "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": text,
+            }
+        })
         .to_string()
     }
 
@@ -1056,7 +1093,8 @@ fn hook_place(event: HookEvent) -> (&'static str, Option<&'static str>) {
     match event {
         HookEvent::SessionStart => ("SessionStart", None),
         HookEvent::ShellCommand => ("PreToolUse", Some("Bash")),
-        HookEvent::ToolMerge => ("PreToolUse", Some("mcp__.*[Mm]erge.*")),
+        // What only reads sends nothing, and is called most. A tool nobody thought of is looked at.
+        HookEvent::ToolCall => ("PreToolUse", Some("^(?!(Bash|Read|Glob|Grep)$)")),
         HookEvent::Prompt => ("UserPromptSubmit", None),
         HookEvent::Finish => ("Stop", None),
     }

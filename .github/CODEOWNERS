@@ -22,6 +22,7 @@ CODEOWNERS @noahdgrant
 # The source that carries those decisions out: a mistake in one of these files lets a session run,
 # or lets `ns` or a session merge, what it should not.
 /cli/src/approvals.rs @noahdgrant
+/cli/src/commands/approve.rs @noahdgrant
 /cli/src/commands/hook.rs @noahdgrant
 /cli/src/containment.rs @noahdgrant
 /cli/src/forge/codeowners.rs @noahdgrant

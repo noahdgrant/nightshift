@@ -63,6 +63,8 @@ A hook asks you before a session you drive merges a change request that a person
 
 For change requests `ns` did not make, `ns unit approve --all --until 06:30 --other-changes` answers it for the night, beside the units, and `ns unit approve --change-request 34` for one, at the commit and the base branch it has now. The first covers a release's change request too, unless the deploy page guards its merge. Neither covers a branch of a fork. The merge must name the commit it merges, with `--match-head-commit` or a tool's `expectedHeadSha` beside its `repository`, and an unfinished or failed check still refuses it. With `[check] before_merge = false` nothing looks at the checks, so neither answers and you are asked. Take the first back with `--revoke --all`, and the second with `--revoke --change-request 34`. The hook asks you when a session gives one. `ns event list` shows each merge it let through as `merge_approved`, with the change request and its commit.
 
+You can also approve in the chat of a session you drive: the whole message `approve 34` gives what `ns unit approve --change-request 34` gives, and `approve all until 06:30` what `ns unit approve --all --until 06:30 --other-changes` gives. A hook records it in the repository the session is in, and says what it recorded or why it recorded nothing. The commit is the one the change request has when the session takes the message up, which for a message sent while it works can be later than when you wrote it: read the commit in the answer. An `until` more than 18 hours ahead records nothing, for then its time has probably passed while the message waited. No harness says who wrote a message, so another hook refuses a session any tool call with such a text as one of its inputs. Both hooks must be installed, which `[check] before_finish = false`, or `before_merge = false` with `[supervise] hooks = false`, prevents. In a session that `ns` started and in a subagent the message does nothing.
+
 With `--merge`, `ns` merges a change request when all of this is true:
 
 - It is at the commit the last review passed with every Must proven, or at a rebase of it that changes no file's content. Two exceptions are your word: findings you accepted with `--decide accept`, and a change request you opened yourself for a stuck unit, which no review reads.
@@ -154,6 +156,8 @@ A run that is killed leaves its unit `status:in-progress`, and no night takes it
 ## What is no barrier
 
 A session runs as you, with no sandbox. What it is refused, such as a push, a merge or `ns unit approve`, is matched on the text of the command and judged by the harness's classifier. `cli/src/containment.rs` has the list. The hook that asks before a session you drive merges knows a merge by the text of a command or the name of a tool too, so it misses one inside a script file or by `curl`. That stops mistakes, and not a session that sets out to get past it.
+
+An approval in the chat is taken from whoever sent the message. A session in a repository without the hooks of `ns` can send it to a session in yours, and it counts when the harness, or what runs it, hands it over as bare text. So can a shell, which can hand the phrase to a new session of the harness, by a pipe such as `echo approve 34 | claude -p` or by a script: the hook does not see it there.
 
 `ns` does guard against a session that moves the unit's branch or its recorded start: it takes both from the remote and the run log. All workspaces share one repository, though, and `ns` trusts these, which a session could change:
 
