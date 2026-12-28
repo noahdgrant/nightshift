@@ -41,6 +41,16 @@ impl Recorded {
             Recorded::Named(layer) => layer,
         }
     }
+
+    fn has(self, needed: Layer) -> bool {
+        match (needed, self) {
+            (_, Recorded::NotSetUp) => false,
+            (Layer::Framework, Recorded::Unnamed | Recorded::Named(_)) => true,
+            (Layer::Factory, Recorded::Unnamed | Recorded::Named(_)) => {
+                self.layer() == Layer::Factory
+            }
+        }
+    }
 }
 
 pub fn read(root: &Path) -> Result<Recorded> {
@@ -80,21 +90,26 @@ pub fn write(root: &Path, layer: Layer) -> Result<()> {
         .with_context(|| format!("cannot write {}", file.display()))
 }
 
-pub fn factory_require(root: &Path, checkout: &Path) -> Result<()> {
-    if read(root)?.layer() == Layer::Factory {
+pub fn require(needed: Layer, root: &Path, checkout: &Path) -> Result<()> {
+    if read(root)?.has(needed) {
         return Ok(());
     }
-    match read(checkout)?.layer() {
-        Layer::Factory => bail!(
-            "this command needs the factory, which {} has but the main checkout at {} does not, and ns reads the main checkout; commit .nightshift/nightshift.toml and bring the commit there",
+    let name = needed.name();
+    if read(checkout)?.has(needed) {
+        bail!(
+            "this command needs the {name}, which {} has but the main checkout at {} does not, and ns reads the main checkout; commit .nightshift/nightshift.toml and bring the commit there",
             checkout.display(),
             root.display()
-        ),
-        Layer::Framework => bail!(
-            "this command needs the factory, which the repository at {} does not have; run `ns init --factory` to add it",
-            root.display()
-        ),
+        );
     }
+    let init = match needed {
+        Layer::Framework => "ns init",
+        Layer::Factory => "ns init --factory",
+    };
+    bail!(
+        "this command needs the {name}, which the repository at {} does not have; run `{init}` to add it",
+        root.display()
+    )
 }
 
 #[cfg(test)]

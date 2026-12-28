@@ -254,7 +254,7 @@ pub enum OtherApprovals {
     Answer,
     /// Nothing looks at the checks of a merge, so a person does.
     ChecksOff,
-    /// None can be given, or something else is asked about that none answers.
+    /// None counts here, or something else is asked about that none answers.
     None,
 }
 

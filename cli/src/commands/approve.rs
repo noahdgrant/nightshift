@@ -6,10 +6,12 @@ use clap::Args as ClapArgs;
 use serde_json::{json, Value};
 
 use crate::approvals::{Approvals, FileApprovals, Reach};
-use crate::forge::{ChangeRequestName, ChangeRequestPlace, Forge};
-use crate::merge_holds::unit_of;
+use crate::forge::{ChangeRequestName, ChangeRequestPlace, ChangeRequestSeen, Forge};
+use crate::layer::{self, Layer};
+use crate::merge_guard::reason_show;
+use crate::merge_holds::{path_holds, two_people_find, unit_of};
 use crate::record::Record;
-use crate::{forge, merge_guard, os, record_approval, supervise, until, vcs};
+use crate::{deploy_guard, forge, merge_guard, os, record_approval, supervise, until, vcs};
 
 #[derive(ClapArgs, Default)]
 pub struct Args {
@@ -49,6 +51,17 @@ pub struct Args {
     revoke: bool,
 }
 
+impl Args {
+    /// An approval that names a unit, or covers units alone, says nothing without the factory.
+    pub fn layer_needed(&self) -> Layer {
+        if self.other_changes || !self.change_request.is_empty() || (self.revoke && self.all) {
+            Layer::Framework
+        } else {
+            Layer::Factory
+        }
+    }
+}
+
 pub fn run(args: Args) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&std::env::current_dir()?)?;
@@ -75,7 +88,7 @@ pub fn run(args: Args) -> Result<()> {
     merges_approve(&args, &dir, now, &mut |event| println!("{event}"))
 }
 
-/// Why sessions would still be asked after this approval.
+/// Why this approval would answer for no change request that ns did not make.
 fn warning_find(args: &Args, dir: &Path) -> Result<Option<&'static str>> {
     if !args.other_changes && (args.change_request.is_empty() || args.revoke) {
         return Ok(None);
@@ -94,7 +107,9 @@ fn merges_approve(
     let root = vcs.root_find(dir)?;
     let approvals = FileApprovals::open(vcs.as_ref(), &root)?;
     if !args.change_request.is_empty() {
-        return change_requests_approve(forge::get().as_ref(), &approvals, &root, args, say);
+        let checkout = vcs.workspace_find(dir)?;
+        let forge = forge::get();
+        return change_requests_approve(forge.as_ref(), &approvals, &root, &checkout, args, say);
     }
     let reach = if args.other_changes {
         Reach::Repository(forge::get().repository_name_get(&root)?)
@@ -152,6 +167,9 @@ impl Message {
             Ok(said) => format!(
                 "ns: the message is recorded in {shown}, as `{command}` in a terminal would: {said}"
             ),
+            Err(why) if why.is::<Unanswerable>() => {
+                format!("ns: the message approved nothing in {shown}: {why}. Tell the person.")
+            }
             Err(why) => format!(
                 "ns: the message approved nothing: {why:#}. A person can run `{command}` in a terminal instead, in {shown}. A session does not: tell the person."
             ),
@@ -171,13 +189,22 @@ impl Message {
     }
 
     fn record(&self, dir: &Path) -> Result<String> {
-        if !supervise::tool_calls_held(&vcs::get().workspace_find(dir)?)? {
+        let vcs = vcs::get();
+        let (root, checkout) = (vcs.root_find(dir)?, vcs.workspace_find(dir)?);
+        layer::require(self.args.layer_needed(), &root, &checkout)?;
+        if !supervise::tool_calls_held(&checkout)? {
             bail!("the hook that keeps a session from sending such a message itself is not installed as this ns has it, and `ns repository sync` installs it unless .nightshift/nightshift.toml turns it off");
         }
         // The same time decides whether the message is late and when its approval ends.
         let now = os::get().time_now();
         self.time_check(now)?;
         let warning = warning_find(&self.args, dir)?;
+        let covers_units = self.args.all && layer::read(&root)?.layer() == Layer::Factory;
+        if warning.is_some() && !covers_units {
+            let forge = forge::get();
+            change_requests_find(forge.as_ref(), &root, &checkout, &self.args.change_request)?;
+            return Err(Unanswerable(CHECKS_OFF.to_string()).into());
+        }
         let mut said = Vec::new();
         merges_approve(&self.args, dir, now, &mut |event| {
             said.push(event.to_string())
@@ -187,19 +214,86 @@ impl Message {
     }
 }
 
+/// Why no approval given beforehand lets this merge go through, however it is given.
+#[derive(Debug)]
+struct Unanswerable(String);
+
+impl std::fmt::Display for Unanswerable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unanswerable {}
+
 /// Lets an evening's message name the next morning, and finds one that waited up to six hours.
 const FARTHEST: Duration = Duration::hours(18);
 
-const CHECKS_OFF: &str = "sessions are still asked about the change requests ns did not make, for `before_merge` under `[check]` in .nightshift/nightshift.toml is false and nothing looks at their checks";
+const CHECKS_OFF: &str = "no approval answers for the change requests ns did not make, for `before_merge` under `[check]` in .nightshift/nightshift.toml is false and nothing looks at their checks";
 
 const RELEASE: &str =
-    "This covers a release's change request too, unless the deploy page guards its merge.";
+    "Of the change requests ns did not make, this covers a release's too, but none whose merge the deploy page guards or that two people must approve.";
+
+fn change_requests_find(
+    forge: &dyn Forge,
+    root: &Path,
+    checkout: &Path,
+    numbers: &[u64],
+) -> Result<Vec<(u64, ChangeRequestSeen)>> {
+    let find = |number: &u64| {
+        let place = ChangeRequestPlace {
+            name: ChangeRequestName::Given(number.to_string()),
+            repository: None,
+        };
+        let seen = forge.change_request_see(root, &place)?;
+        match unanswerable_find(forge, root, checkout, *number, &seen)? {
+            Some(why) => Err(Unanswerable(why).into()),
+            None => Ok((*number, seen)),
+        }
+    };
+    numbers.iter().map(find).collect()
+}
+
+fn unanswerable_find(
+    forge: &dyn Forge,
+    root: &Path,
+    checkout: &Path,
+    number: u64,
+    seen: &ChangeRequestSeen,
+) -> Result<Option<String>> {
+    if let Some(unit) = unit_of(seen) {
+        let advice = match layer::read(root)?.layer() {
+            Layer::Factory => format!("run `ns unit approve {unit}`"),
+            Layer::Framework => {
+                "to approve a unit needs the factory, so merge it yourself".to_string()
+            }
+        };
+        return Ok(Some(format!(
+            "change request {number} is unit {unit}'s: {advice}"
+        )));
+    }
+    if !seen.head.own {
+        return Ok(Some(format!("change request {number} is from a fork, and no approval given beforehand covers one: merge it yourself")));
+    }
+    if let Some(guard) =
+        deploy_guard::branch_guarded(os::get().as_ref(), checkout, &seen.head.branch)
+    {
+        return Ok(Some(format!("no approval given beforehand covers change request {number}: {guard} Merge it yourself")));
+    }
+    // The hook that judges the merge asks the forge again, so no answer here refuses nothing.
+    let holds = path_holds(forge, root, seen).unwrap_or_default();
+    Ok(two_people_find(&holds).map(|two| {
+        let two = reason_show(two);
+        format!("no approval given beforehand covers change request {number}: {two}. Merge it yourself once they have")
+    }))
+}
 
 /// When one change request cannot be approved, none is.
 fn change_requests_approve(
     forge: &dyn Forge,
     approvals: &dyn Approvals,
     root: &Path,
+    checkout: &Path,
     args: &Args,
     say: &mut dyn FnMut(Value),
 ) -> Result<()> {
@@ -210,24 +304,10 @@ fn change_requests_approve(
         }
         return Ok(());
     }
-    let mut found = Vec::new();
-    for number in &args.change_request {
-        let place = ChangeRequestPlace {
-            name: ChangeRequestName::Given(number.to_string()),
-            repository: None,
-        };
-        let seen = forge.change_request_see(root, &place)?;
-        if let Some(unit) = unit_of(&seen) {
-            bail!("change request {number} is unit {unit}'s: run `ns unit approve {unit}`");
-        }
-        if !seen.head.own {
-            bail!("change request {number} is from a fork, and no approval given beforehand covers one: merge it yourself");
-        }
-        found.push((number, seen));
-    }
+    let found = change_requests_find(forge, root, checkout, &args.change_request)?;
     let note = args.note.as_deref();
     for (number, seen) in &found {
-        approvals.approval_change_request_add(**number, seen, note)?;
+        approvals.approval_change_request_add(*number, seen, note)?;
         say(
             json!({ "change_request": number, "approved": "change_request", "commit": seen.commit, "note": note }),
         );

@@ -33,7 +33,8 @@ mod workspace;
 use anyhow::Result;
 use clap::Subcommand;
 
-use crate::{layer, vcs};
+use crate::layer::{self, Layer};
+use crate::vcs;
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -258,33 +259,36 @@ pub enum Forge {
     Set(config::Args),
 }
 
-fn factory_needed(command: &Command) -> bool {
+/// `None` for a command that runs in any repository.
+fn layer_needed(command: &Command) -> Option<Layer> {
     match command {
-        Command::Unit(verb) => !matches!(verb, Unit::Stop(_)),
+        Command::Unit(Unit::Stop(_)) => None,
+        Command::Unit(Unit::Approve(args)) => Some(args.layer_needed()),
+        Command::Unit(_) => Some(Layer::Factory),
         Command::Workspace(verb) => match verb {
-            Workspace::New(_) => true,
-            Workspace::Remove(_) | Workspace::Prune(_) => false,
+            Workspace::New(_) => Some(Layer::Factory),
+            Workspace::Remove(_) | Workspace::Prune(_) => None,
         },
-        Command::Session(_) | Command::Signal(_) | Command::Scan(_) => true,
-        Command::Grade(_) | Command::Replay(_) | Command::Event(_) => true,
+        Command::Session(_) | Command::Signal(_) | Command::Scan(_) => Some(Layer::Factory),
+        Command::Grade(_) | Command::Replay(_) | Command::Event(_) => Some(Layer::Factory),
         Command::Runner(verb) => match verb {
-            Runner::Start(_) | Runner::Install => true,
-            Runner::Stop(_) | Runner::Remove => false,
+            Runner::Start(_) | Runner::Install => Some(Layer::Factory),
+            Runner::Stop(_) | Runner::Remove => None,
         },
         Command::Eval(verb) => match verb {
-            Eval::Add(_) | Eval::Suggest(_) => true,
-            Eval::Run(_) => false,
+            Eval::Add(_) | Eval::Suggest(_) => Some(Layer::Factory),
+            Eval::Run(_) => None,
         },
-        Command::Init(_) | Command::Check(_) | Command::Doctor(_) => false,
-        Command::Repository(_) | Command::Pin(_) | Command::Hook(_) => false,
-        Command::Self_(_) | Command::Forge(_) => false,
+        Command::Init(_) | Command::Check(_) | Command::Doctor(_) => None,
+        Command::Repository(_) | Command::Pin(_) | Command::Hook(_) => None,
+        Command::Self_(_) | Command::Forge(_) => None,
     }
 }
 
 pub fn run(command: Command) -> Result<()> {
-    if factory_needed(&command) {
+    if let Some(needed) = layer_needed(&command) {
         let (vcs, here) = (vcs::get(), std::env::current_dir()?);
-        layer::factory_require(&vcs.root_find(&here)?, &vcs.workspace_find(&here)?)?;
+        layer::require(needed, &vcs.root_find(&here)?, &vcs.workspace_find(&here)?)?;
     }
     match command {
         Command::Init(args) => init::run(args),
