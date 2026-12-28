@@ -224,7 +224,8 @@ impl Contradiction {
                     verdict::CHECK_FORMAT
                 )),
                 Some(_) if !r.is_of_one_mind() => found.unread.push(format!(
-                    "`{}` has verdict lines that do not agree. Give it one, for the whole requirement",
+                    "`{}` has more verdict lines than `ns` reads. A FAIL or an INCONCLUSIVE is the \
+                     only one, for the whole requirement, and a section has at most one AFTER MERGE line",
                     name(r)
                 )),
                 Some(RequirementVerdict::Inconclusive) if !is_optional => {
@@ -254,13 +255,26 @@ impl Contradiction {
                      one verdict line may. Output that holds the word goes in a code block: {line}"
                 )
             }));
+        let names: Vec<&str> = judged.iter().flat_map(|r| r.named()).collect();
         let missing = marked
             .musts
             .iter()
-            .filter(|must| !judged.iter().any(|r| r.named().contains(&must.id.as_str())));
+            .filter(|must| !names.iter().any(|name| musts::is_within(name, &must.id)));
         found
             .unread
             .extend(missing.map(|must| format!("there is no section for {}", must_line(must))));
+        if marked.musts.is_empty() {
+            let bare = verdict::not_proven(&split.evidence)
+                .into_iter()
+                .filter(|id| !names.iter().any(|name| musts::is_related(name, id)));
+            found.unread.extend(bare.map(|id| {
+                format!(
+                    "`{id}` is named under `{}` and has no section. The unit marks no Must, so each \
+                     requirement is one and has a section with a verdict",
+                    verdict::NOT_PROVEN_HEADING
+                )
+            }));
+        }
         found
     }
 
@@ -480,7 +494,7 @@ impl Asked {
         let judged: Vec<_> = self
             .from
             .iter()
-            .flat_map(|text| verdict::requirements(text))
+            .map(|text| verdict::requirements(text))
             .collect();
         let (mut unproven, mut lost) = (Vec::new(), Vec::new());
         for r in verdict::requirements(text) {
@@ -488,16 +502,20 @@ impl Asked {
                 Carried::Yes => {}
                 Carried::No | Carried::Unclear => continue,
             }
-            let earlier = judged.iter().find(|e| e.id() == r.id());
-            match earlier.filter(|e| e.met()) {
-                None => unproven.push(r.id().to_string()),
-                Some(e) if e.after_merge().is_some() && r.after_merge().is_none() => {
-                    lost.push(r.id().to_string())
+            for id in r.ids() {
+                let earlier: Vec<_> = judged
+                    .iter()
+                    .map(|proof| proof.iter().filter(|e| e.ids().contains(&id)).collect())
+                    .find(|sections: &Vec<_>| !sections.is_empty())
+                    .unwrap_or_default();
+                if earlier.is_empty() || !earlier.iter().all(|e| e.met()) {
+                    unproven.push(id.to_string());
+                } else if earlier.iter().any(|e| {
+                    (e.after_merge().is_some() && r.after_merge().is_none())
+                        || e.checks().iter().any(|c| !r.checks().contains(c))
+                }) {
+                    lost.push(id.to_string());
                 }
-                Some(e) if e.checks().iter().any(|c| !r.checks().contains(c)) => {
-                    lost.push(r.id().to_string())
-                }
-                Some(_) => {}
             }
         }
         if !unproven.is_empty() {
@@ -834,6 +852,9 @@ mod tests {
     /// Two Must requirements, `R1` and `R2`, and a Should, `R3`.
     const SPEC: &str = "Do it.\n\n# The spec\n\n## Must\n\n- a\n- b\n\n## Should\n\n- c\n";
 
+    /// Two Must requirements and a Should that are parts of others.
+    const PARTS: &str = "Do it.\n\n- R1.1 (Must): a\n- R1.2 (Must): b\n- R2.1 (Should): c\n";
+
     /// What `ns` takes from `evidence` that ends in a pass, for the unit with `body`.
     fn passed(evidence: &str, body: &str) -> Result<Verdict, String> {
         verdict_of(&format!("{evidence}\n\nEVIDENCE: PASS\n"), body)
@@ -853,6 +874,22 @@ mod tests {
             (
                 "### R1\nPASS (carried forward from abcdef1): untouched\n### R2\nPASS",
                 SPEC,
+            ),
+            ("### R1.1\nPASS\n### R1.2\nPASS", PARTS),
+            ("### R1.1\nPASS\n### R1.2\nPASS\n### R2\nPASS", SPEC),
+            (
+                "### R1.1\nPASS\n### R1.2\nPASS\n## Not proven (Should, Could)\n### R2\n\
+                 INCONCLUSIVE: no net",
+                PARTS,
+            ),
+            (
+                "### R1\nPASS\n## Not proven (Should, Could)\n### R2.1\nINCONCLUSIVE: no net",
+                "- Must: a\n- Should: b\n",
+            ),
+            ("### R1, R2, and R3\nPASS", "Do it.\n\n## Must\n- a\n- b\n- c\n"),
+            (
+                "### R1\nPASS\n### R2\nPASS: here\n## Not proven (Should, Could)\n- R2: the live run",
+                "Do it.",
             ),
             // As real sessions wrote them.
             (
@@ -922,6 +959,11 @@ mod tests {
                 "- It must do a.\n- Should: b\n",
                 Verdict::Inconclusive,
             ),
+            (
+                "### R1\nINCONCLUSIVE: no net\n### R1.1\nPASS",
+                "- R1 (Must): a\n- R1.1 (Should): b\n",
+                Verdict::Inconclusive,
+            ),
             // One the unit does not list, such as the rule of a policy.
             (
                 &format!("{both}{not_proven}### R4\nINCONCLUSIVE: no net"),
@@ -935,7 +977,7 @@ mod tests {
 
     #[test]
     fn evidence_that_is_not_plainly_clean_is_no_pass_and_says_what_is_wrong() {
-        const TWICE: &str = "`R1` has verdict lines that do not agree";
+        const TWICE: &str = "`R1` has more verdict lines than `ns` reads";
         const STRAY: &str = "this line says FAIL or INCONCLUSIVE";
         const CHECK: &str = "`R1` has the word CHECK where `ns` cannot read it";
         let beside = |more: &str| format!("### R1\nPASS: saw it\n### R2\nPASS: saw it\n{more}");
@@ -962,7 +1004,11 @@ mod tests {
                 TWICE,
             ),
             ("### R1\nPASS: once\nFAILED: then", "Do it.", TWICE),
-            ("### R1\nAFTER MERGE: a\nAFTER MERGE: b", "Do it.", TWICE),
+            (
+                "### R1\nAFTER MERGE: a\nAFTER MERGE: b",
+                "Do it.",
+                "a section has at most one AFTER MERGE line",
+            ),
             // A verdict in another place.
             ("### R1: FAIL\nPASS: saw it", "Do it.", STRAY),
             ("### R1\nPASS: ran\n## R2\nFAIL: no", "Do it.", STRAY),
@@ -979,6 +1025,22 @@ mod tests {
                 "### R1 (R2 is not done)\nPASS: saw it",
                 SPEC,
                 "there is no section for `R2`: b",
+            ),
+            (
+                "### R1.1\nPASS",
+                PARTS,
+                "there is no section for `R1.2`: R1.2 (Must): b",
+            ),
+            ("### R1\nPASS", PARTS, "there is no section for `R1.1`"),
+            (
+                "### R1\nPASS\n## Not proven (Should, Could)\n- R2: no net",
+                "Do it.",
+                "`R2` is named under `Not proven (Should, Could)` and has no section",
+            ),
+            (
+                "### R1\nPASS\n## Not proven (Should, Could)\n### R2\nPASS\n1. **R1**, R3: no net",
+                "Do it.",
+                "`R3` is named under",
             ),
             ("All good.", "Do it.", "there is no section for a requirement"),
             ("### R1\nSeen.", "Do it.", "`R1` has no line that gives a verdict"),
@@ -1205,6 +1267,18 @@ mod tests {
     }
 
     #[test]
+    fn the_note_lists_what_is_under_not_proven_when_nothing_else_is_unproven() {
+        let tmp = tempfile::tempdir().unwrap();
+        Rounds::new(tmp.path(), "7", KIND)
+            .keep("### R1\nPASS\n\n## Not proven (Should, Could)\n\n### R2\nINCONCLUSIVE: no net\n\n## Workarounds\nNone\nVERDICT: INCONCLUSIVE\n")
+            .unwrap();
+        assert_eq!(
+            unproven_list(tmp.path(), "7").unwrap(),
+            ["### R2\nINCONCLUSIVE: no net"]
+        );
+    }
+
+    #[test]
     fn the_note_keeps_a_must_written_before_the_not_proven_heading() {
         let tmp = tempfile::tempdir().unwrap();
         Rounds::new(tmp.path(), "7", KIND)
@@ -1226,9 +1300,10 @@ mod tests {
             earlier: None,
             section: String::new(),
             from: vec![
-                "### R1\nFAIL: broke\nVERDICT: FAIL\n".into(),
+                "### R1\nFAIL: broke\n### R5, R6\nPASS: ran\n### R6\nFAIL: broke\nVERDICT: FAIL\n"
+                    .into(),
                 "### R1\nPASS: ran\n### R2\nPASS: ran\nAFTER MERGE: the cache\n\
-                 ### R3\nPASS: ran\nCHECK `e2e`: forge\nVERDICT: PASS\n"
+                 ### R3\nPASS: ran\nCHECK `e2e`: forge\n### R7\nPASS: ran\nVERDICT: PASS\n"
                     .into(),
             ],
         };
@@ -1237,12 +1312,22 @@ mod tests {
                 "### {id}\nPASS (carried forward from 5b05db39): no{lines}\n"
             ))
         };
-        for id in ["R1", "R4"] {
-            let said = problem(id, "").unwrap();
+        for (heading, id) in [
+            ("R1", "R1"),
+            ("R4", "R4"),
+            ("R7, R1", "R1"),
+            ("R7, R5, and R4", "R4"),
+            ("R5, R6", "R6"),
+            ("R6", "R6"),
+        ] {
+            let said = problem(heading, "").unwrap();
             assert!(
                 said.starts_with(&format!("it carried forward {id}, which")),
                 "{said}"
             );
+        }
+        for heading in ["R5", "R7", "R5, R7"] {
+            assert_eq!(problem(heading, ""), None, "{heading}");
         }
         for (id, line) in [
             ("R2", "\nAFTER MERGE: the cache"),

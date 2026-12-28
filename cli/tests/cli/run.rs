@@ -9705,7 +9705,7 @@ fn evidence_that_ends_in_a_pass_its_sections_do_not_bear_out_never_ships() {
             (
                 "review>review",
                 None,
-                Some("`R1` has verdict lines that do not agree"),
+                Some("`R1` has more verdict lines than `ns` reads"),
             ),
         ),
         (
