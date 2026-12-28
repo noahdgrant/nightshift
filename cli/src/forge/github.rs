@@ -13,22 +13,18 @@ use yaml_rust2::{Yaml, YamlLoader};
 use super::{
     Address, ApprovalsGiven, CameFrom, ChangeRequest, ChangeRequestAction, ChangeRequestName,
     ChangeRequestPlace, ChangeRequestSeen, ChangeRequestVerb, ChangeState, Checks, ChecksRequired,
-    ChecksStand, Closed, Comment, Filed, Forge, HeadAndLabels, Label, Merge, MergeAsked, MergeRead,
-    MergeTarget, MergeWhen, NotSetUp, Rerun, Unit,
+    ChecksStand, Closed, Comment, EpochSeconds, Filed, Forge, HeadAndLabels, Label, Merge,
+    MergeAsked, MergeRead, MergeTarget, MergeWhen, NotSetUp, Rerun, Unit,
 };
 use crate::containment::Guarded;
 use crate::vcs::Committed;
 use crate::{config, retry};
 
-/// What `gh`, or the forge through it, says when it will not merge a change request because it
-/// conflicts with its base branch.
 const CONFLICTING: [&str; 2] = [
     "the merge commit cannot be cleanly created",
     "Pull Request has merge conflicts",
 ];
 
-/// What `gh` says when a call failed for a reason that can pass: the network, the forge having a
-/// bad moment, or a rate limit. Any other error is permanent, or unknown, and is not repeated.
 const TRANSIENT: [&str; 11] = [
     "http 5",
     "http 429",
@@ -43,17 +39,13 @@ const TRANSIENT: [&str; 11] = [
     "unexpected eof",
 ];
 
-/// How long after a change request changed its first check may still be on its way, as long as
-/// `ship` waits for one by default.
+/// As long as `ship` waits for a first check by default.
 const CHECKS_START: TimeDelta = TimeDelta::seconds(300);
 
-/// How `gh` exits when it has no login for the host.
-const NO_LOGIN: i32 = 4;
+const NO_LOGIN_EXIT: i32 = 4;
 
-/// The name of the ruleset made for a branch that has no rule about checks.
 const RULESET: &str = "Required checks";
 
-/// The error of a `gh` that did not start.
 fn not_run(e: std::io::Error) -> anyhow::Error {
     if e.kind() == std::io::ErrorKind::NotFound {
         return NotSetUp("gh, which ns reaches GitHub with, is not installed; install it from https://cli.github.com and run `gh auth login`".into()).into();
@@ -61,8 +53,7 @@ fn not_run(e: std::io::Error) -> anyhow::Error {
     anyhow::Error::new(e).context("cannot run gh")
 }
 
-/// The hosts, besides GitHub's own, that `gh` takes for an Enterprise server: the one `GH_HOST`
-/// names, and those it has a login for.
+/// Those that `gh` takes for an Enterprise server.
 fn hosts_known() -> Vec<String> {
     let dir = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let config = dir("GH_CONFIG_DIR")
@@ -74,7 +65,6 @@ fn hosts_known() -> Vec<String> {
     hosts
 }
 
-/// The hosts named in `text`, the file in which `gh` keeps its logins.
 fn hosts_read(text: &str) -> Vec<String> {
     let documents = YamlLoader::load_from_str(text).unwrap_or_default();
     let hosts = documents.first().and_then(Yaml::as_hash).into_iter();
@@ -84,7 +74,6 @@ fn hosts_read(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The host that `ssh` connects to for `alias`, which the user's settings of `ssh` may name.
 fn ssh_host(alias: &str) -> Option<String> {
     let out = Command::new("ssh")
         .args(["-G", "--", alias])
@@ -95,17 +84,14 @@ fn ssh_host(alias: &str) -> Option<String> {
     host.map(str::to_string)
 }
 
-/// Where on GitHub a remote is.
 #[derive(Debug, PartialEq, Eq)]
 struct Served {
-    /// The host `gh` knows it by.
     host: String,
-    /// The part of its address after the host.
     path: String,
 }
 
 impl Served {
-    /// Its `owner/name`; `None` when the path is something else, and must not go into a call.
+    /// `None` when the path is no `owner/name`, and must not go into a call.
     fn repository(&self) -> Option<&str> {
         let path = self.path.trim_matches('/');
         let path = path.strip_suffix(".git").unwrap_or(path);
@@ -120,9 +106,6 @@ impl Served {
     }
 }
 
-/// Where the remote `address` is, when its host is GitHub's or one of `hosts`. `ssh` gives the host
-/// an alias stands for; it is asked only about an address that goes by SSH and is not known
-/// otherwise.
 fn address_served(
     address: &str,
     hosts: &[String],
@@ -154,8 +137,7 @@ fn address_served(
     Some(Served { host, path })
 }
 
-/// The address of the repository in `info`, what GitHub says of it, without the scheme: its host,
-/// owner and name, as `gh repo set-default` takes them.
+/// The repository's host, owner and name, as `gh repo set-default` takes them.
 fn repository_address(info: &Value) -> Result<String> {
     let url = info["html_url"]
         .as_str()
@@ -166,9 +148,7 @@ fn repository_address(info: &Value) -> Result<String> {
 
 pub struct GitHub {
     program: OsString,
-    /// How long to wait before the second attempt of a call. Each later wait is twice as long.
     retry_delay: Duration,
-    /// The token of the account named in the config, got once when the first call needs it.
     token: OnceLock<std::result::Result<Option<String>, String>>,
 }
 
@@ -185,8 +165,6 @@ impl GitHub {
         }
     }
 
-    /// The token `gh` should use: the login of the account the config names. None when a
-    /// `GH_TOKEN` is already set, which wins, or when the config names no account.
     fn token(&self) -> Result<Option<&str>> {
         let found = self.token.get_or_init(|| {
             if std::env::var_os("GH_TOKEN").is_some() {
@@ -221,9 +199,8 @@ impl GitHub {
         }
     }
 
-    /// Runs `gh args` in `repo` and returns its stdout, trying again when it fails. For calls
-    /// that are safe to repeat: reads, and writes that leave the same result when made twice. Only a
-    /// transient failure is repeated.
+    /// Only for calls that are safe to repeat: reads, and writes that leave the same result when
+    /// made twice.
     fn gh(&self, repo: &Path, args: &[&str]) -> Result<String> {
         retry::retry(
             self.retry_delay,
@@ -232,7 +209,7 @@ impl GitHub {
         )
     }
 
-    /// The id of unit `number`, by which a relationship names it. It is not its number.
+    /// What a relationship names the unit by. It is not its number.
     fn unit_id_get(&self, repo: &Path, number: u64) -> Result<u64> {
         let json = self.gh(
             repo,
@@ -242,7 +219,6 @@ impl GitHub {
         v["id"].as_u64().context("gh did not give the unit's id")
     }
 
-    /// The number of the parent of unit `number`. An error when it has none.
     fn unit_parent_get(&self, repo: &Path, number: u64) -> Result<u64> {
         let json = self.gh(
             repo,
@@ -257,7 +233,6 @@ impl GitHub {
             .context("gh did not give the parent's number")
     }
 
-    /// Lists the issues in `state` once, `open` or `closed`, as the forge answered.
     fn issues_list_once(&self, repo: &Path, state: &str) -> Result<Vec<Value>> {
         let json = self.gh(
             repo,
@@ -281,7 +256,6 @@ impl GitHub {
             .collect())
     }
 
-    /// Every entry of the list at `endpoint`, across its pages.
     fn pages_get(&self, repo: &Path, endpoint: &str) -> Result<Vec<Value>> {
         let endpoint = format!("{endpoint}?per_page=100");
         let json = self.gh(repo, &["api", "--paginate", "--slurp", &endpoint])?;
@@ -290,11 +264,9 @@ impl GitHub {
         Ok(pages.into_iter().flatten().collect())
     }
 
-    /// The accounts that made change request `number`, in lower case: the one that opened it, and the
-    /// author, each co-author and the committer of every commit of it. One whose address belongs to no
-    /// account is left out.
+    /// In lower case. One whose address belongs to no account is left out.
     fn change_request_authors_list(&self, repo: &Path, number: u64) -> Result<Vec<String>> {
-        // The other API names no co-author.
+        // The REST API names no co-author.
         const QUERY: &str = "query=query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){author{login} commits(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{commit{authors(first:100){nodes{user{login}}} committer{user{login}}}}}}}}";
         let number = format!("number={number}");
         let mut args = vec!["api", "graphql", "--paginate", "--slurp"];
@@ -323,20 +295,17 @@ impl GitHub {
         Ok(logins.iter().map(|l| l.to_lowercase()).collect())
     }
 
-    /// Runs `gh args` in `repo` once and returns its stdout.
     fn gh_once(&self, repo: &Path, args: &[&str]) -> Result<String> {
         let mut cmd = self.command(repo, args)?;
         self.output(args, cmd.output())
     }
 
-    /// What GitHub says of the repository that `gh` takes `repo` for.
     fn repository_get(&self, repo: &Path) -> Result<Value> {
         let json = self.gh(repo, &["api", "repos/{owner}/{repo}"])?;
         serde_json::from_str(&json).context("gh printed invalid JSON")
     }
 
-    /// The present address of the repository at `origin`: GitHub answers for an old name with the
-    /// repository that had it.
+    /// GitHub answers for an old name with the repository that had it.
     fn origin_get(&self, repo: &Path, origin: Option<&str>) -> Result<String> {
         let origin = origin.context("there is no remote `origin`")?;
         let served = address_served(origin, &hosts_known(), &ssh_host)
@@ -351,7 +320,6 @@ impl GitHub {
         repository_address(&info)
     }
 
-    /// Calls the forge's API at `endpoint` once with `body`, by `method`.
     fn api_send(&self, repo: &Path, method: &str, endpoint: &str, body: &Value) -> Result<String> {
         let args = ["api", "--method", method, endpoint, "--input", "-"];
         let mut child = self
@@ -382,7 +350,7 @@ impl GitHub {
         if !out.status.success() {
             let said = String::from_utf8_lossy(&out.stderr);
             let said = format!("gh {} failed: {}", args.join(" "), said.trim());
-            if out.status.code() == Some(NO_LOGIN) {
+            if out.status.code() == Some(NO_LOGIN_EXIT) {
                 return Err(NotSetUp(said).into());
             }
             bail!(said);
@@ -509,8 +477,8 @@ impl Forge for GitHub {
         Ok(branch.to_string())
     }
 
-    /// Looks in the active rulesets first: anyone who can read the repository can read those, but
-    /// only an administrator can read the classic protection.
+    /// The rulesets first: anyone who can read the repository can read those, but only an
+    /// administrator can read the classic protection.
     fn branch_checks_missing(
         &self,
         repo: &Path,
@@ -533,9 +501,8 @@ impl Forge for GitHub {
         Ok(missing)
     }
 
-    /// Adds to the rule about checks the branch has: to a ruleset, whose update replaces its list of
-    /// rules, by sending back all that was read, or to the classic protection, by the call that only
-    /// adds. With neither it makes a ruleset of its own, which leaves any other rule as it is.
+    /// An update of a ruleset replaces its list of rules, so it sends back all that was read. A
+    /// ruleset of its own, made when there is no rule to add to, leaves any other as it is.
     fn branch_checks_require(
         &self,
         repo: &Path,
@@ -783,7 +750,7 @@ impl Forge for GitHub {
     }
 
     fn unit_assignee_add(&self, repo: &Path, number: u64) -> Result<()> {
-        // `@me` is the account `gh` runs as, which `gh` takes from `GH_TOKEN`.
+        // The account `gh` runs as, which it takes from `GH_TOKEN`.
         self.gh(
             repo,
             &[
@@ -819,7 +786,6 @@ impl Forge for GitHub {
         }
         // Not through `gh`: a repeated create could file the unit twice.
         let out = self.gh_once(repo, &args)?;
-        // `gh` prints the new unit's address, which ends with its number.
         out.trim()
             .rsplit('/')
             .next()
@@ -856,7 +822,7 @@ impl Forge for GitHub {
         .collect()
     }
 
-    fn unit_filed_list(&self, repo: &Path, since: i64) -> Result<Vec<Filed>> {
+    fn unit_filed_list(&self, repo: &Path, since: EpochSeconds) -> Result<Vec<Filed>> {
         let since = chrono::DateTime::from_timestamp(since, 0)
             .context("the time is out of range")?
             .to_rfc3339();
@@ -1240,7 +1206,6 @@ impl Forge for GitHub {
     fn change_request_by_commit(&self, repo: &Path, commit: &str) -> Result<Option<CameFrom>> {
         let path = format!("repos/{{owner}}/{{repo}}/commits/{commit}/pulls");
         let said = self.gh(repo, &["api", &path]);
-        // A commit the forge does not have came from none of its change requests.
         if retry::error_says(&said, &["no commit found"]).is_some() {
             return Ok(None);
         }
@@ -1351,7 +1316,6 @@ impl Forge for GitHub {
         } else if !named(&[Kind::Infra]).is_empty() {
             Checks::Infra(named(&[Kind::Infra]))
         } else {
-            // A skipped check is fine but did not pass, so it is not named.
             Checks::Passed(
                 checks
                     .iter()
@@ -1443,17 +1407,12 @@ impl Forge for GitHub {
     }
 }
 
-/// The type of the rule of a ruleset that requires checks.
 const CHECKS_RULE: &str = "required_status_checks";
-/// How a ruleset names the default branch.
 const DEFAULT_BRANCH: &str = "~DEFAULT_BRANCH";
 
-/// The classic protection of a branch.
 enum Protection {
     None,
-    /// It has one, with status checks turned off.
     RequiresNothing,
-    /// It requires the checks of these names.
     Requires(Vec<String>),
 }
 
@@ -1477,9 +1436,9 @@ impl GitHub {
         Ok(Protection::Requires(names.map(text).collect()))
     }
 
-    /// `checks` as a ruleset lists them, each accepted only from GitHub Actions, which runs the
-    /// workflows: a status of the same name that anything else reports does not count. The id of
-    /// Actions is asked for, since an Enterprise server has one of its own.
+    /// Each is accepted only from GitHub Actions, which runs the workflows: a status of the same
+    /// name that anything else reports does not count. An Enterprise server has an id of its own
+    /// for Actions.
     fn checks_bound(&self, repo: &Path, checks: &[&str]) -> Result<Vec<Value>> {
         let json = self.gh(repo, &["api", "apps/github-actions"])?;
         let app: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
@@ -1492,7 +1451,6 @@ impl GitHub {
             .collect())
     }
 
-    /// The active rules of every ruleset that applies to `branch`.
     fn branch_rules_list(&self, repo: &Path, branch: &str) -> Result<Vec<Value>> {
         let endpoint = format!("repos/{{owner}}/{{repo}}/rules/branches/{branch}?per_page=100");
         let json = self.gh(repo, &["api", "--paginate", "--slurp", &endpoint])?;
@@ -1508,8 +1466,7 @@ impl GitHub {
             .collect())
     }
 
-    /// The ruleset that holds `rule`, one of the `rules` of `branch`, and its endpoint, or why `ns`
-    /// must not change it.
+    /// The inner error says why `ns` must not change the ruleset.
     fn ruleset_find(
         &self,
         repo: &Path,
@@ -1540,7 +1497,6 @@ impl GitHub {
     }
 }
 
-/// The settings of a ruleset that an update sends, all of them as they were read.
 const RULESET_SETTINGS: [&str; 6] = [
     "name",
     "target",
@@ -1549,7 +1505,6 @@ const RULESET_SETTINGS: [&str; 6] = [
     "conditions",
     "rules",
 ];
-/// What else the forge says of a ruleset, none of it a setting.
 const RULESET_FACTS: [&str; 8] = [
     "id",
     "node_id",
@@ -1561,9 +1516,8 @@ const RULESET_FACTS: [&str; 8] = [
     "current_user_can_bypass",
 ];
 
-/// Why `ns` must not update `ruleset`, as the end of a sentence about it: a setting is missing from
-/// what was read or unknown, so an update might drop it, or it is about more than `branch`.
-/// `rules` are those the forge lists of it for the branch.
+/// Why `ns` must not update `ruleset`, as the end of a sentence about it. An update would drop a
+/// setting that was not read or is not known.
 fn ruleset_problem(ruleset: &Value, branch: &str, rules: &[&Value]) -> Option<String> {
     let Some(settings) = ruleset.as_object() else {
         return Some("was not read as one".into());
@@ -1597,7 +1551,6 @@ fn ruleset_problem(ruleset: &Value, branch: &str, rules: &[&Value]) -> Option<St
     (!only_ours).then(|| format!("is about other branches than {branch} too"))
 }
 
-/// What to send to have `ruleset` require `checks` as well: every setting as it was read.
 fn ruleset_with(ruleset: &Value, checks: Vec<Value>) -> Value {
     let mut body: serde_json::Map<String, Value> = RULESET_SETTINGS
         .iter()
@@ -1614,7 +1567,6 @@ fn ruleset_with(ruleset: &Value, checks: Vec<Value>) -> Value {
     Value::Object(body)
 }
 
-/// The names of the checks `rule` requires; none for a rule about something else.
 fn contexts(rule: &Value) -> Vec<String> {
     if rule["type"] != CHECKS_RULE {
         return Vec::new();
@@ -1627,13 +1579,10 @@ fn contexts(rule: &Value) -> Vec<String> {
 }
 
 impl GitHub {
-    /// The checks on change request `number` as `gh pr checks` prints them.
     fn checks_read(&self, repo: &Path, number: u64) -> Result<Reported> {
         self.checks_print(repo, &["pr", "checks", &number.to_string()])
     }
 
-    /// The checks on the change request at `place`, none when none is reported. Unlike
-    /// [`GitHub::checks_read`], what cannot be read is an error.
     fn checks_at(
         &self,
         dir: &Path,
@@ -1653,9 +1602,9 @@ impl GitHub {
         )
     }
 
-    /// The runs of workflows on the commit `head`. One is there from the push on, and the check of a
-    /// job only once the job starts: late in a run, when the jobs it needs have passed, or never when
-    /// the run waits for an approval, was cancelled before or could not start.
+    /// A run is there from the push on, and the check of a job only once the job starts: late in a
+    /// run, when the jobs it needs have passed, or never when the run waits for an approval, was
+    /// cancelled before or could not start.
     fn runs_list(&self, dir: &Path, repository: &str, head: &str) -> Result<Vec<Value>> {
         let mut args = vec!["run", "list", "-R", repository, "--commit", head];
         args.extend([
@@ -1667,8 +1616,6 @@ impl GitHub {
         serde_json::from_str(&self.gh(dir, &args)?).context("gh printed invalid JSON")
     }
 
-    /// Whether the checks of the change request in `found`, which has none reported, may only not
-    /// have started.
     fn checks_unreported(
         &self,
         dir: &Path,
@@ -1694,8 +1641,6 @@ impl GitHub {
         })
     }
 
-    /// Whether the repository at the address `repository` has checks: a workflow, or a recent
-    /// change request with a check from anywhere.
     fn checks_exist(&self, dir: &Path, repository: &str) -> Result<bool> {
         let recent = self.gh(
             dir,
@@ -1731,7 +1676,6 @@ impl GitHub {
         Ok(!workflows.is_empty())
     }
 
-    /// What `gh args`, a `gh pr checks`, prints in `repo`.
     fn checks_print(&self, repo: &Path, args: &[&str]) -> Result<Reported> {
         // `gh pr checks` exits non-zero while checks are pending or failing, and prints no
         // JSON when none are reported.
@@ -1761,7 +1705,6 @@ impl GitHub {
     }
 }
 
-/// The parts of a change request's address, `https://<host>/<owner>/<name>/pull/<number>`.
 struct PullAddress<'a> {
     host: &'a str,
     owner: &'a str,
@@ -1801,8 +1744,6 @@ fn head_and_labels(v: &Value) -> HeadAndLabels {
     }
 }
 
-/// What a commit has at `file`, given the entries of the `directory` it is in and its `blob`, as the
-/// forge printed them.
 fn committed_from(file: &str, directory: &Value, blob: &Value) -> Result<Committed> {
     const PLAIN: [u64; 2] = [0o100644, 0o100755];
     let name = file.rsplit('/').next().unwrap_or(file);
@@ -1820,30 +1761,22 @@ fn committed_from(file: &str, directory: &Value, blob: &Value) -> Result<Committ
         .with_context(|| format!("the forge did not give the whole text of {file}"))
 }
 
-/// What `gh pr checks` printed.
 enum Reported {
-    /// No check is reported.
     None,
-    /// Something that is not a list of checks, as while they are still being set up, with what `gh`
-    /// said on stderr.
+    /// No list of checks, as while they are still being set up: what `gh` said on stderr.
     Unreadable(String),
     Checks(Vec<Value>),
 }
 
-/// How one check stands.
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Kind {
     Pending,
-    /// A step of it failed: the code's failure.
     Failed,
-    /// It was cancelled, timed out or never started: CI's failure, not the code's.
     Infra,
-    /// It passed or was skipped.
     Fine,
 }
 
-/// The GitHub Actions runs, each named once, of the `checks` of `gh pr checks` that stand as one
-/// of `kinds`. Only a check of GitHub Actions has a run that `gh` can read or run again.
+/// Only a check of GitHub Actions has a run that `gh` can read or run again.
 fn runs_of<'a>(checks: &'a [Value], kinds: &[Kind]) -> Vec<&'a str> {
     let mut runs: Vec<&str> = Vec::new();
     for check in checks {
@@ -1862,8 +1795,8 @@ fn runs_of<'a>(checks: &'a [Value], kinds: &[Kind]) -> Vec<&'a str> {
     runs
 }
 
-/// How the check `c` of `gh pr checks` stands. `gh` puts a check that never started among the
-/// pending ones, so its state is read before its bucket.
+/// `gh` puts a check that never started among the pending ones, so its state is read before its
+/// bucket.
 fn kind(c: &Value) -> Kind {
     match (c["state"].as_str(), c["bucket"].as_str()) {
         (Some("CANCELLED" | "TIMED_OUT" | "STARTUP_FAILURE"), _) => Kind::Infra,
@@ -1873,8 +1806,7 @@ fn kind(c: &Value) -> Kind {
     }
 }
 
-/// The options of `gh pr close` and `gh pr merge` that take the next word as their value.
-const PR_VALUED: [&str; 13] = [
+const PR_OPTIONS_WITH_VALUE: [&str; 13] = [
     "-c",
     "--comment",
     "-b",
@@ -1890,8 +1822,6 @@ const PR_VALUED: [&str; 13] = [
     "--repo",
 ];
 
-/// `gh pr close` or `gh pr merge` read from its words, with the change request it names, or a
-/// merge through the API: `gh api` with `-X PUT` or `--method PUT` on `pulls/<n>/merge`.
 fn action_read(words: &[String]) -> Option<ChangeRequestAction> {
     let mut rest = words.iter();
     if rest.next()?.rsplit('/').next() != Some("gh") || help_asked(words) {
@@ -1904,8 +1834,7 @@ fn action_read(words: &[String]) -> Option<ChangeRequestAction> {
     }
 }
 
-/// Whether `gh` only prints the help of the command. After an option that is not known to take no
-/// value, `--help` may be that value.
+/// After an option that is not known to take no value, `--help` may be that value.
 fn help_asked(words: &[String]) -> bool {
     const SWITCHES: [&str; 8] = [
         "-d",
@@ -1924,18 +1853,15 @@ fn help_asked(words: &[String]) -> bool {
     })
 }
 
-/// A command [`sure_read`] knows the form of, and where its change request is.
 enum Named<'a> {
     Close,
-    /// Merges the change request of a number, or the one of the current branch.
     MergeHere,
-    /// Merges the one at an address in this repository, with its host.
     MergeIn(&'a str),
 }
 
-/// Reads `gh pr merge` and `gh pr close` in the forms an approval covers and a refusal can rely on:
-/// only the options here, none joined with another, and at most one change request. `None` is any other
-/// form, for `gh` has more ways to write a command than are worth following.
+/// Only the forms an approval covers and a refusal can rely on: the options here, none joined with
+/// another, and at most one change request. `gh` has more ways to write a command than are worth
+/// following.
 fn sure_read(words: &[String]) -> Option<Named<'_>> {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let (merges, rest) = match words.as_slice() {
@@ -1983,7 +1909,6 @@ fn sure_read(words: &[String]) -> Option<Named<'_>> {
     }
 }
 
-/// Whether another of `runs`, of the same workflow and for the same reason, started after `run`.
 fn replaced(run: &Value, runs: &[Value]) -> bool {
     runs.iter().any(|other| {
         other["workflowDatabaseId"] == run["workflowDatabaseId"]
@@ -1992,7 +1917,6 @@ fn replaced(run: &Value, runs: &[Value]) -> bool {
     })
 }
 
-/// Whether `words` are a `gh` command known to change nothing on GitHub.
 fn only_reads(words: &[String]) -> bool {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     match words.as_slice() {
@@ -2012,14 +1936,13 @@ fn only_reads(words: &[String]) -> bool {
     }
 }
 
-/// A short option of `gh api` that takes a value.
 struct ApiShort<'a> {
     letter: char,
-    /// The value in the same word, empty when it is the next word.
+    /// Empty when the value is the next word.
     joined: &'a str,
 }
 
-/// The short option with a value in `word`. `-i`, the one without, may stand before it.
+/// `-i`, which takes no value, may stand before it.
 fn api_short_read(word: &str) -> Option<ApiShort<'_>> {
     let mut rest = word.strip_prefix('-')?.trim_start_matches('i').chars();
     let letter = rest.next().filter(|letter| *letter != '-')?;
@@ -2030,7 +1953,6 @@ fn api_short_read(word: &str) -> Option<ApiShort<'_>> {
     })
 }
 
-/// The words of `gh pr <command>` about the change request at `place`.
 fn place_args<'a>(command: &'a str, place: &'a ChangeRequestPlace) -> Vec<&'a str> {
     let mut args = vec!["pr", command];
     if let ChangeRequestName::Given(name) = &place.name {
@@ -2042,12 +1964,10 @@ fn place_args<'a>(command: &'a str, place: &'a ChangeRequestPlace) -> Vec<&'a st
     args
 }
 
-/// Whether the shell may make something else of `word`.
 fn expands(word: &str) -> bool {
     word.contains(['$', '`', '*', '?', '[', '{'])
 }
 
-/// The merge `gh pr merge` in `words` makes, or a PUT of the merge API.
 fn merge_read(words: &[String]) -> Option<MergeAsked> {
     if words.first()?.rsplit('/').next() != Some("gh") {
         return None;
@@ -2091,10 +2011,8 @@ fn merge_read(words: &[String]) -> Option<MergeAsked> {
     })
 }
 
-/// The words of a `gh pr merge`, read by the options it has.
 #[derive(Default)]
 struct MergeWords<'a> {
-    /// Those that are no option.
     names: Vec<&'a str>,
     repository: Option<&'a str>,
     commit: Option<&'a str>,
@@ -2102,7 +2020,7 @@ struct MergeWords<'a> {
     /// It takes back an earlier `--auto` and merges nothing.
     disables: bool,
     help: bool,
-    /// It has an option that is not known, so another word may be that one's value.
+    /// Another word may be the value of an option that is not known.
     unknown: bool,
 }
 
@@ -2137,7 +2055,6 @@ impl<'a> MergeWords<'a> {
         }
     }
 
-    /// Reads `options`, letters after one `-`: the first that takes a value takes the rest.
     fn short_read(&mut self, options: &'a str, rest: &mut impl Iterator<Item = &'a str>) {
         for (at, letter) in options.char_indices() {
             let after = &options[at + letter.len_utf8()..];
@@ -2164,8 +2081,7 @@ impl<'a> MergeWords<'a> {
     }
 }
 
-/// The merge a PUT of the merge API asks for, in the repository its path names, or one of the GraphQL
-/// API, which names a change request by an id only the forge can read.
+/// The GraphQL API names a change request by an id only the forge can read.
 fn api_merge_asked(words: &[String]) -> Option<MergeAsked> {
     const MUTATIONS: [&str; 3] = [
         "mergePullRequest",
@@ -2210,7 +2126,6 @@ fn api_merge_asked(words: &[String]) -> Option<MergeAsked> {
     })
 }
 
-/// The next word that is no option, nor the repository `-R` or `--repo` gives as a word of its own.
 fn after_options<'a>(words: &mut impl Iterator<Item = &'a String>) -> Option<&'a str> {
     while let Some(word) = words.next() {
         match word.as_str() {
@@ -2224,7 +2139,6 @@ fn after_options<'a>(words: &mut impl Iterator<Item = &'a String>) -> Option<&'a
     None
 }
 
-/// The change request an API call names when it is a PUT of its `pulls/<n>/merge`.
 fn api_merge_read<'a>(words: impl Iterator<Item = &'a String>) -> Option<ChangeRequestAction> {
     let words: Vec<&str> = words.map(String::as_str).collect();
     let put = words.iter().enumerate().any(|(i, word)| {
@@ -2253,7 +2167,6 @@ fn api_merge_read<'a>(words: impl Iterator<Item = &'a String>) -> Option<ChangeR
     })
 }
 
-/// `gh pr close` or `gh pr merge`, after `gh pr`.
 fn pr_action_read<'a>(mut rest: impl Iterator<Item = &'a String>) -> Option<ChangeRequestAction> {
     let verb = match after_options(&mut rest)? {
         "close" => ChangeRequestVerb::Close,
@@ -2262,7 +2175,7 @@ fn pr_action_read<'a>(mut rest: impl Iterator<Item = &'a String>) -> Option<Chan
     };
     let mut name = ChangeRequestName::CurrentBranch;
     while let Some(word) = rest.next() {
-        if PR_VALUED.contains(&word.as_str()) {
+        if PR_OPTIONS_WITH_VALUE.contains(&word.as_str()) {
             rest.next();
         } else if !word.starts_with('-') {
             name = ChangeRequestName::Given(word.clone());
@@ -2310,8 +2223,8 @@ fn filed_from(v: &Value) -> Result<Filed> {
     })
 }
 
-/// Whether the last word of `login` among `reviews`, oldest first, is an approval of the commit
-/// `head`. A review that only comments changes nothing, and one that was dismissed is none.
+/// `reviews` are oldest first. One that only comments changes nothing, and one that was dismissed
+/// is no approval.
 fn approves(reviews: &[Value], login: &str, head: &str) -> bool {
     reviews
         .iter()
@@ -2324,7 +2237,6 @@ fn approves(reviews: &[Value], login: &str, head: &str) -> bool {
         .is_some_and(|r| r["state"] == "APPROVED" && r["commit_id"] == head)
 }
 
-/// Whether an author's association with the repository puts them on its team.
 fn team(association: &Value) -> bool {
     matches!(
         association.as_str(),
@@ -2336,8 +2248,6 @@ fn text(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
 }
 
-/// `path` with each byte outside the letters, digits, `-`, `.`, `_`, `~` and `/` written as `%XX`,
-/// so a file name with a space or a `#` still names the file in an address.
 fn path_encode(path: &str) -> String {
     path.bytes()
         .map(|b| match b {
@@ -2418,7 +2328,6 @@ mod tests {
         }
     }
 
-    /// A stand-in for `gh` that prints `stdout` whatever it is asked.
     fn fake(dir: &Path, stdout: &str) -> GitHub {
         let path = dir.join("gh");
         crate::testutil::program_write(&path, format!("#!/bin/sh\ncat <<'EOF'\n{stdout}\nEOF\n"));
@@ -2461,9 +2370,6 @@ mod tests {
         );
     }
 
-    /// A `gh` that keeps what it is sent, by method, in `sent-<method>`, and answers a read of the
-    /// ruleset 7, the rules of `main`, its classic protection and the repository with the files
-    /// `ruleset`, `rules`, `protection` and `repository`, each an error when there is none.
     fn rules_fake(dir: &Path, files: &[(&str, Value)]) -> GitHub {
         for (name, json) in files {
             std::fs::write(dir.join(name), json.to_string()).unwrap();
@@ -2494,7 +2400,6 @@ esac
         sent(dir, "PUT").is_none() && sent(dir, "POST").is_none()
     }
 
-    /// A ruleset with settings of every kind, as the forge gives it to a login that may change it.
     fn ruleset() -> Value {
         json!({
             "id": 7, "name": "main", "target": "branch", "source_type": "Repository",
@@ -2514,7 +2419,6 @@ esac
         })
     }
 
-    /// The rules of `ruleset` as the forge lists them for a branch.
     fn rules_of(ruleset: &Value) -> Value {
         let mut rules = ruleset["rules"].clone();
         for rule in rules.as_array_mut().unwrap() {
@@ -2774,7 +2678,6 @@ esac
         }
     }
 
-    /// A `gh` that takes the directory for `changed` and answers for `o/r` with `origin`.
     fn origin_fake(dir: &Path, changed: &str, origin: &str) -> GitHub {
         let path = dir.join("gh");
         let script = format!(
@@ -2796,7 +2699,6 @@ esac
         for (changed, origin) in [
             ("github.com/o/r", "github.com/o/r"),
             ("github.com/O/R", "github.com/o/r"),
-            // Renamed since it was cloned.
             ("github.com/new/name", "github.com/new/name"),
         ] {
             let tmp = tempfile::tempdir().unwrap();
@@ -2813,7 +2715,6 @@ esac
                     "`gh repo set-default github.com/o/r`",
                 ][..],
             ),
-            // The same name on another host.
             (
                 "code.example.com/o/r",
                 HTTPS,
@@ -2823,7 +2724,6 @@ esac
                     "with `GH_HOST=github.com`",
                 ],
             ),
-            // What cannot be compared.
             (
                 "github.com/o/r",
                 None,
@@ -3159,8 +3059,6 @@ esac
         assert_eq!(gh.unit_blockers_list(tmp.path(), 1).unwrap(), [4, 6]);
     }
 
-    /// A `gh` that logs its arguments, answers a read of an issue with id 555, and ends a POST as
-    /// `post` says.
     fn blocker_fake(dir: &Path, post: &str) -> GitHub {
         let path = dir.join("gh");
         let log = dir.join("gh.log");
@@ -3201,7 +3099,6 @@ esac
         assert!(gh.unit_blocker_add(tmp.path(), 1, 4).is_err());
     }
 
-    /// A `gh` that knows unit 9 by the id 900 and its parent as 4, and answers a POST with `post`.
     fn parent_fake(dir: &Path, post: &str) -> GitHub {
         let path = dir.join("gh");
         let log = dir.join("gh.log");
@@ -3288,7 +3185,6 @@ esac
         let gh = fake(tmp.path(), &format!("[{}]", list[..2].join(",")));
         assert_eq!(gh.change_request_get(tmp.path(), "ns/1").unwrap(), None);
 
-        // As many as are asked for, so an own one may come after them.
         let full = vec![pr(5, "CLOSED", true); 1000];
         let gh = fake(tmp.path(), &format!("[{}]", full.join(",")));
         let err = gh.change_request_get(tmp.path(), "ns/1").unwrap_err();
@@ -3307,8 +3203,6 @@ esac
         assert_eq!(pr.merged_as.as_deref(), Some("abc"));
     }
 
-    /// A stand-in for `gh` that fails `failures` times, then prints `stdout`. It counts its calls
-    /// in a file beside it.
     fn flaky(dir: &Path, failures: u32, said: &str, stdout: &str) -> GitHub {
         let path = dir.join("gh");
         let calls = dir.join("calls");
@@ -3349,7 +3243,6 @@ esac
         assert_eq!(calls(tmp.path()), retry::ATTEMPTS as usize);
     }
 
-    /// The checks `gh pr checks` reports as `checks`, each a name, a bucket and a state.
     fn checks_of(checks: &[(&str, &str, &str)]) -> Checks {
         let tmp = tempfile::tempdir().unwrap();
         let json: Vec<Value> = checks
@@ -3499,8 +3392,6 @@ esac
         );
     }
 
-    /// The approvals of change request 9 as it is at `head`. The account `opener` opened it, `authors`
-    /// wrote its second commit and `ns` acts as `me`. Each of `reviews` is a login, a state and a commit.
     fn approvals_of(authors: Value, reviews: &[(&str, &str, &str)]) -> ApprovalsGiven {
         let tmp = tempfile::tempdir().unwrap();
         let person = |login: &str, kind: &str, push: bool| json!({"login": login, "type": kind, "permissions": {"push": push}});
@@ -3516,7 +3407,6 @@ esac
             .iter()
             .map(|(by, state, at)| json!({"user": {"login": by}, "state": state, "commit_id": at}))
             .collect();
-        // Each list comes in two pages, the first with one entry.
         let paged = |list: &[Value]| {
             let (first, rest) = list.split_at(list.len().min(1));
             json!([first, rest]).to_string()
@@ -3565,7 +3455,6 @@ esac
         let everyone = ["me", "opener", "ann", "bob", "reader", "robot[bot]", "zed"];
         let all: Vec<_> = everyone.map(|by| (by, "APPROVED", "head")).into();
         assert_eq!(approvals_of(json!([]), &all), approvals(&["ann", "Bob"], 2));
-        // Who wrote a commit of it, alone or with others, is an author too, whoever opened it.
         assert_eq!(
             approvals_of(json!([{"user": null}, {"user": {"login": "Ann"}}]), &all),
             approvals(&["Bob"], 1)
