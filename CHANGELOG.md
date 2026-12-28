@@ -1,5 +1,57 @@
 # Changelog
 
+## [0.21.0](https://github.com/noahdgrant/nightshift/compare/v0.20.1...v0.21.0) (2026-12-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* **cli:** the state `verify`, its move reason `verify_full`, the skill `ns-sdlc-verify`, `ns eval run verify` and the keys `[model] verify` and `[effort] verify` are gone. A move out of `review` has a new field, `requirements`. In `ns unit show`, `artifacts.verify` and `findings.verification` are `proof`. A unit left in `verify` starts over from its build.
+* **skills:** there is no ns-tdd skill. Use ns-sdlc-build, which also starts for work done test-first and for writing tests alone.
+* **skills:** ns-api-design, ns-architecture-design, ns-ci-design, ns-cli-design, ns-permission-design and ns-service-design are now ns-design-api, ns-design-architecture, ns-design-ci, ns-design-cli, ns-design-permission and ns-design-service. No old name is kept.
+
+### Features
+
+* **cli:** a session cannot merge while a check is unfinished or failed ([#1459](https://github.com/noahdgrant/nightshift/issues/1459)) ([520a0ec](https://github.com/noahdgrant/nightshift/commit/520a0ec30490fcbb3f7ee1d03de98506807cf43d)), refs [#1457](https://github.com/noahdgrant/nightshift/issues/1457)
+* **cli:** an approval given beforehand covers a change request ns did not make ([#1477](https://github.com/noahdgrant/nightshift/issues/1477)) ([890abcd](https://github.com/noahdgrant/nightshift/commit/890abcde220cd4bcde4e2a7dd1f36d6cc240d38c)), refs [#1474](https://github.com/noahdgrant/nightshift/issues/1474)
+* **cli:** the review proves the requirements, and verify is gone ([#1463](https://github.com/noahdgrant/nightshift/issues/1463)) ([82aa338](https://github.com/noahdgrant/nightshift/commit/82aa33810836b062e167934e4eecac6ad4bac18c)), refs [#1445](https://github.com/noahdgrant/nightshift/issues/1445)
+* **skills:** ns-design-documentation, and a review that cuts needless docs and comments ([#1458](https://github.com/noahdgrant/nightshift/issues/1458)) ([458f386](https://github.com/noahdgrant/nightshift/commit/458f386c8dab07eaeb736e2313820303da2af442)), refs [#1451](https://github.com/noahdgrant/nightshift/issues/1451)
+* **skills:** ns-sdlc-ship takes a commit to a merged change request ([#1450](https://github.com/noahdgrant/nightshift/issues/1450)) ([d1fe4c8](https://github.com/noahdgrant/nightshift/commit/d1fe4c82c2905e840f19a909b1dbf0ffcb514b15)), refs [#1443](https://github.com/noahdgrant/nightshift/issues/1443)
+* **skills:** ns-triage says what the next step for an issue is ([#1470](https://github.com/noahdgrant/nightshift/issues/1470)) ([0b86017](https://github.com/noahdgrant/nightshift/commit/0b8601749729cfe803301608c90ad0f8fdacc870)), refs [#1446](https://github.com/noahdgrant/nightshift/issues/1446)
+* **skills:** ns-verify-review checks the findings of a review ([#1456](https://github.com/noahdgrant/nightshift/issues/1456)) ([e7de0ca](https://github.com/noahdgrant/nightshift/commit/e7de0cad6a6c348593fc10e6446e34fe6ccc0188)), refs [#1444](https://github.com/noahdgrant/nightshift/issues/1444)
+
+
+### Bug Fixes
+
+* **cli:** a merge by a tool is held to the deploy page ([#1484](https://github.com/noahdgrant/nightshift/issues/1484)) ([f7e252b](https://github.com/noahdgrant/nightshift/commit/f7e252b19540d984d6d772ee2412e29a9a4ea997)), refs [#1481](https://github.com/noahdgrant/nightshift/issues/1481)
+* **cli:** a proof is read for every requirement a heading names ([#1465](https://github.com/noahdgrant/nightshift/issues/1465)) ([fd2c184](https://github.com/noahdgrant/nightshift/commit/fd2c184472a9763c0433d7b1c67e7e9b45512a2e)), refs [#1464](https://github.com/noahdgrant/nightshift/issues/1464)
+* **cli:** a session asks before it merges a path with an owner, label or not ([#1473](https://github.com/noahdgrant/nightshift/issues/1473)) ([5bb3707](https://github.com/noahdgrant/nightshift/commit/5bb370780e22304c30733b23ff4732ae3e08a100)), refs [#1469](https://github.com/noahdgrant/nightshift/issues/1469)
+* **cli:** a unit a person repaired, closed or lost says how to go on ([#1478](https://github.com/noahdgrant/nightshift/issues/1478)) ([8ddfe9e](https://github.com/noahdgrant/nightshift/commit/8ddfe9ea35574804748a5881362b2428425d958d)), refs [#1472](https://github.com/noahdgrant/nightshift/issues/1472)
+* **cli:** an unattended plan does not copy the markers of ns into a project's work ([#1480](https://github.com/noahdgrant/nightshift/issues/1480)) ([2cef7ad](https://github.com/noahdgrant/nightshift/commit/2cef7add19f17d14b419cc63b5ed6ba876e4a0e4)), refs [#1437](https://github.com/noahdgrant/nightshift/issues/1437)
+* **cli:** ns eval runs a plan for a unit as the one reply ns takes ([#1500](https://github.com/noahdgrant/nightshift/issues/1500)) ([f14028a](https://github.com/noahdgrant/nightshift/commit/f14028a703ded582f864b71f04d26db635c81591)), refs [#1493](https://github.com/noahdgrant/nightshift/issues/1493)
+* **cli:** stopping everything works without a night ([#1475](https://github.com/noahdgrant/nightshift/issues/1475)) ([2a53ad4](https://github.com/noahdgrant/nightshift/commit/2a53ad4ce96435e2f9e62137268fdb7cf7320081)), refs [#1467](https://github.com/noahdgrant/nightshift/issues/1467)
+* **cli:** the evals of a spec and a plan can run the text an unattended session gets ([#1485](https://github.com/noahdgrant/nightshift/issues/1485)) ([3c87adc](https://github.com/noahdgrant/nightshift/commit/3c87adc14368964f0a8fe8b6c47ce99e7ca54a54)), refs [#1482](https://github.com/noahdgrant/nightshift/issues/1482)
+* **cli:** the merge hook lets the usual wait for checks through ([#1461](https://github.com/noahdgrant/nightshift/issues/1461)) ([086a73f](https://github.com/noahdgrant/nightshift/commit/086a73f48eecfea0b65b14df0dd101af4be5c221)), refs [#1460](https://github.com/noahdgrant/nightshift/issues/1460)
+* **cli:** triage reads the answer to its question from a comment ([#1479](https://github.com/noahdgrant/nightshift/issues/1479)) ([3182e1b](https://github.com/noahdgrant/nightshift/commit/3182e1b69fdca49a0784af10a3dac0e9c48ff6f3)), refs [#1468](https://github.com/noahdgrant/nightshift/issues/1468)
+* **skills:** an unattended plan has no slice that is only tests ([#1491](https://github.com/noahdgrant/nightshift/issues/1491)) ([af5fcb9](https://github.com/noahdgrant/nightshift/commit/af5fcb94f7fd7f5fc39a0b51d9425345f80b054b)), refs [#1483](https://github.com/noahdgrant/nightshift/issues/1483)
+* **skills:** maintain leaves finding the cause to ns-troubleshoot ([#1447](https://github.com/noahdgrant/nightshift/issues/1447)) ([8fe9e86](https://github.com/noahdgrant/nightshift/commit/8fe9e864c54741f59ed7fe72090c280cdb6cc124)), refs [#1442](https://github.com/noahdgrant/nightshift/issues/1442)
+
+
+### Refactoring
+
+* **cli:** commands keep only the comments that say what code cannot ([#1494](https://github.com/noahdgrant/nightshift/issues/1494)) ([25fbd8c](https://github.com/noahdgrant/nightshift/commit/25fbd8c74e0d4ae96d985009ffdeb084c8d58764)), refs [#1488](https://github.com/noahdgrant/nightshift/issues/1488)
+* **cli:** forge and harness keep only the comments that say what code cannot ([#1492](https://github.com/noahdgrant/nightshift/issues/1492)) ([4185d44](https://github.com/noahdgrant/nightshift/commit/4185d44e7b4f14660e9628f83a253dfd1624c980)), refs [#1486](https://github.com/noahdgrant/nightshift/issues/1486)
+* **cli:** states keep only the comments that say what code cannot ([#1495](https://github.com/noahdgrant/nightshift/issues/1495)) ([3e113be](https://github.com/noahdgrant/nightshift/commit/3e113be831c14a3c566abf3d0698aebb5e3b843c)), refs [#1487](https://github.com/noahdgrant/nightshift/issues/1487)
+* **cli:** the first half of the other source keeps only the comments that say what code cannot ([#1498](https://github.com/noahdgrant/nightshift/issues/1498)) ([1555c9e](https://github.com/noahdgrant/nightshift/commit/1555c9e85935ecb83fd6d5b3e9a26bf3b96f4475)), refs [#1489](https://github.com/noahdgrant/nightshift/issues/1489)
+* **cli:** the second half of the other source keeps only the comments that say what code cannot ([#1499](https://github.com/noahdgrant/nightshift/issues/1499)) ([7e7acf6](https://github.com/noahdgrant/nightshift/commit/7e7acf66242ac3a2e926ba4fbfe223705bbe577c)), refs [#1496](https://github.com/noahdgrant/nightshift/issues/1496)
+* **skills:** the design skills are named ns-design-* ([#1448](https://github.com/noahdgrant/nightshift/issues/1448)) ([e405b2a](https://github.com/noahdgrant/nightshift/commit/e405b2a2534dea1e95772c23d44c126d9348ff5e)), refs [#1440](https://github.com/noahdgrant/nightshift/issues/1440)
+* **skills:** the test-driven loop is part of ns-sdlc-build ([#1455](https://github.com/noahdgrant/nightshift/issues/1455)) ([eb70b2e](https://github.com/noahdgrant/nightshift/commit/eb70b2e78a31bf85bef8385b4a7bb9b504c9ef5d)), refs [#1441](https://github.com/noahdgrant/nightshift/issues/1441)
+
+
+### Documentation
+
+* **repo:** cut the pages in docs to what only they can say ([#1466](https://github.com/noahdgrant/nightshift/issues/1466)) ([97774a3](https://github.com/noahdgrant/nightshift/commit/97774a394442b4dc8d671971919aa06390bc54f8)), refs [#1453](https://github.com/noahdgrant/nightshift/issues/1453)
+* **repo:** cut the README to what a new user needs ([#1462](https://github.com/noahdgrant/nightshift/issues/1462)) ([753b1dd](https://github.com/noahdgrant/nightshift/commit/753b1dd2435bf678639fb1681c6510d32a3a7b8c)), refs [#1452](https://github.com/noahdgrant/nightshift/issues/1452)
+
 ## [0.20.1](https://github.com/noahdgrant/nightshift/compare/v0.20.0...v0.20.1) (2026-12-27)
 
 
