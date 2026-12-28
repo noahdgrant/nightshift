@@ -448,8 +448,9 @@ The fields of `ns unit list` but for `blocker_note`, and more.
 One line for each approval it changes:
 
 - a spec or a plan: `{"unit":..,"approved":"spec"|"plan","fingerprint":..,"by":<account>,"next":<what to run>}`
-- a merge: `{"unit":..,"approved":"unit","note":..}` or `{"approved":"all","until":<RFC 3339>,"note":..}`
-- with `--revoke`: `{"unit":..,"revoked":true}` or `{"revoked":"all"}`
+- a merge: `{"unit":..,"approved":"unit","note":..}` or `{"approved":"all","until":<RFC 3339>,"note":..}`, with `"other_changes":<repository>` and `beware`, a sentence on what that includes, when it covers those too
+- a merge of a change request `ns` did not make: `{"change_request":..,"approved":"change_request","commit":..,"note":..}`
+- with `--revoke`: `{"unit":..,"revoked":true}`, `{"change_request":..,"revoked":true}` or `{"revoked":"all"}`
 
 ## `ns unit grade`
 
@@ -591,7 +592,7 @@ Each entry of the run log, the oldest first, with `at`, when it was written: the
 
 | Key | What the entry says |
 |---|---|
-| `attention` | What `ns unit wait` prints as `move`, with the same fields. Also `merge_approved`, a merge that your approval let through: `change_request`, `approval` (`unit` or `all`) and `note`. |
+| `attention` | What `ns unit wait` prints as `move`, with the same fields. Also `merge_approved`, a merge that your approval let through: `change_request`, `approval` (`unit`, `all` or `change_request`) and `note`. For one `ns` did not make, `change_request` is its address, `commit` is there and `unit` is not. |
 | `holds` | Every reason a person must merge the change request, a list, when `ship` left one open. |
 | `risk` | The risk classifier's answer: `hold`, `pass` or `failed` (none), with `reason`, the `commit` it was asked about and the `base` of its diff. |
 | `merged_as` | The commit on the base branch, with `change_request` and `merged_at`. Left out when the forge does not say it. |

@@ -26,12 +26,14 @@ CODEOWNERS @noahdgrant
 /cli/src/commands/hook.rs @noahdgrant
 /cli/src/containment.rs @noahdgrant
 /cli/src/forge/codeowners.rs @noahdgrant
+/cli/src/harness/claude/tool_merge.rs @noahdgrant
 /cli/src/merge_guard.rs @noahdgrant
 /cli/src/merge_holds.rs @noahdgrant
 /cli/src/plan_risk.rs @noahdgrant
 /cli/src/record_approval.rs @noahdgrant
 /cli/src/states/base.rs @noahdgrant
 /cli/src/states/passed.rs @noahdgrant
+/cli/src/states/risk.rs @noahdgrant
 /cli/src/states/ship.rs @noahdgrant
 /cli/src/supervise.rs @noahdgrant
 /cli/src/two_approvals.rs @noahdgrant

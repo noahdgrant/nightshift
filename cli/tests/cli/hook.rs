@@ -341,10 +341,15 @@ fn merging_a_change_request_held_for_a_person_asks_first() {
 
 /// Runs `ns unit approve` with `args` in `repo`.
 fn approve(repo: &Repo, args: &[&str]) -> assert_cmd::assert::Assert {
+    let path = format!("{}:{}", gh(repo).display(), std::env::var("PATH").unwrap());
     Command::cargo_bin("ns")
         .unwrap()
         .args(["unit", "approve"])
         .args(args)
+        .env("PATH", path)
+        .env_remove("NS_SESSION")
+        .env_remove("GH_TOKEN")
+        .env_remove("GH_REPO")
         .env("NS_CONFIG", repo.path.parent().unwrap().join("config.toml"))
         .current_dir(&repo.path)
         .assert()
@@ -1001,6 +1006,390 @@ fn a_merge_by_a_tool_asks_for_an_owned_path_until_the_unit_is_approved() {
     assert_eq!(merge().0, "ask");
     shipped(&repo, "12", "0123abc", &[]);
     assert_eq!(merge().0, "allow");
+    assert_eq!(merges_logged(&repo).len(), 1);
+}
+
+const ALL_OTHER: [&str; 6] = [
+    "--all",
+    "--until",
+    "06:30",
+    "--other-changes",
+    "--note",
+    "until I am up",
+];
+
+/// The merge of the commit that the change request is at.
+const MERGE: &str = "gh pr merge 34 --match-head-commit 0123abc";
+
+/// A repository with a change request of an owned path that `ns` did not make.
+fn other_change() -> Repo {
+    let repo = Repo::new();
+    change_request(&repo, "fix-typo", &[]);
+    owners(&repo, "/src/ @me\n");
+    repo
+}
+
+/// What the hook says of T3 Code's merge of change request 34, with `more` in its input.
+fn t3_merge(repo: &Repo, more: Value) -> (String, String) {
+    let mut input = json!({ "number": 34, "repository": "o/r", "expectedHeadSha": "0123abc" });
+    let fields = input.as_object_mut().unwrap();
+    fields.extend(more.as_object().unwrap().clone());
+    let input = tool_input(repo, "mcp__t3-code__pull_request_merge", &input, "default");
+    decided(&mut hook(repo, "pre-tool", &input.to_string())).unwrap()
+}
+
+#[test]
+fn an_approval_of_other_changes_lets_a_command_and_a_tool_merge_them_and_logs_each_commit() {
+    for (approval, covers) in [
+        (&ALL_OTHER[..], "all"),
+        (
+            &["--change-request", "34", "--note", "until I am up"],
+            "change_request",
+        ),
+    ] {
+        let repo = other_change();
+        assert_eq!(t3_merge(&repo, json!({})).0, "ask");
+        approve(&repo, approval).success();
+        assert_eq!(
+            verdict(&repo, &format!("{MERGE} --squash")).as_deref(),
+            Some("allow")
+        );
+        assert_eq!(
+            t3_merge(&repo, json!({ "method": "squash", "auto": false })).0,
+            "allow"
+        );
+        let logged = merges_logged(&repo);
+        assert_eq!(logged.len(), 2);
+        for entry in logged {
+            assert_eq!(entry["change_request"], "https://github.com/o/r/pull/34");
+            assert_eq!(entry["commit"], "0123abc");
+            assert_eq!(entry["approval"], covers);
+            assert_eq!(entry["note"], "until I am up");
+            assert_eq!(entry["unit"], Value::Null);
+        }
+    }
+}
+
+#[test]
+fn an_approval_of_other_changes_covers_no_other_repository_fork_auto_merge_or_stack() {
+    for approval in [&ALL_OTHER[..], &["--change-request", "34"]] {
+        let repo = other_change();
+        approve(&repo, approval).success();
+        for more in [
+            json!({ "auto": true }),
+            json!({ "stack": true }),
+            json!({ "environmentId": "elsewhere" }),
+            // The one of a branch, which the tool may look up from another directory.
+            json!({ "number": null, "repository": null }),
+            json!({ "repository": null }),
+            // What it does with these is not known.
+            json!({ "admin": true }),
+            json!({ "mergeWhenReady": true }),
+            json!({ "auto": "true" }),
+            json!({ "stack": "true" }),
+            json!({ "pullNumber": 35 }),
+        ] {
+            assert_eq!(t3_merge(&repo, more.clone()).0, "ask", "{more}");
+        }
+        for command in [
+            "gh pr merge 34 --match-head-commit 0123abc --auto",
+            "gh pr merge 34 --match-head-commit 0123abc --admin",
+            "gh pr merge 34 --match-head-commit 0123abc -R other/repo",
+            "gh api -X PUT repos/o/r/pulls/34/merge",
+        ] {
+            assert_eq!(verdict(&repo, command).as_deref(), Some("ask"), "{command}");
+        }
+        let elsewhere = json!({
+            "headRefName": "fix-typo", "labels": [], "isCrossRepository": false,
+            "url": "https://github.com/other/repo/pull/34",
+        });
+        view(&repo, &elsewhere);
+        // Also when the environment has `gh` take the other repository for this one.
+        assert_eq!(verdict(&repo, MERGE).as_deref(), Some("ask"));
+        assert_eq!(
+            t3_merge(&repo, json!({ "repository": "other/repo" })).0,
+            "ask"
+        );
+        for of_fork in [json!(true), Value::Null] {
+            let fork =
+                json!({ "headRefName": "fix-typo", "labels": [], "isCrossRepository": of_fork });
+            view(&repo, &fork);
+            let (decision, reason) = decide(&repo, MERGE).unwrap();
+            assert_eq!(decision, "ask");
+            assert!(!reason.contains("--other-changes"), "{reason}");
+            assert_eq!(t3_merge(&repo, json!({})).0, "ask");
+        }
+        assert!(merges_logged(&repo).is_empty());
+    }
+}
+
+#[test]
+fn an_approval_of_one_change_request_holds_for_its_commit_and_base_and_for_no_other() {
+    let repo = other_change();
+    approve(&repo, &["--change-request", "34"]).success();
+    for changed in [
+        json!({ "headRefOid": "4567def" }),
+        json!({ "baseRefName": "release" }),
+        json!({ "url": "https://github.com/o/r/pull/35" }),
+    ] {
+        let mut says =
+            json!({ "headRefName": "fix-typo", "labels": [], "isCrossRepository": false });
+        let fields = says.as_object_mut().unwrap();
+        fields.extend(changed.as_object().unwrap().clone());
+        view(&repo, &says);
+        assert_eq!(verdict(&repo, MERGE).as_deref(), Some("ask"), "{changed}");
+        let moved = "gh pr merge 34 --match-head-commit 4567def";
+        assert_eq!(verdict(&repo, moved).as_deref(), Some("ask"), "{changed}");
+    }
+    change_request(&repo, "fix-typo", &[]);
+    assert_eq!(verdict(&repo, MERGE).as_deref(), Some("allow"));
+    // The one below it in a stack was not approved.
+    change_request_named(&repo, "33", "below", &[]);
+    let below = repo.path.parent().unwrap().join("view-33.json");
+    let text = std::fs::read_to_string(&below).unwrap();
+    std::fs::write(&below, text.replace("pull/34", "pull/33")).unwrap();
+    assert_eq!(
+        verdict(&repo, &format!("{} && {MERGE}", MERGE.replace("34", "33"))).as_deref(),
+        Some("ask")
+    );
+    assert_eq!(merges_logged(&repo).len(), 1);
+}
+
+#[test]
+fn an_approval_of_other_changes_ends_when_it_lapses_is_revoked_or_is_replaced() {
+    let repo = other_change();
+    let asks = || assert_eq!(verdict(&repo, MERGE).as_deref(), Some("ask"));
+    approve(&repo, &["--change-request", "34"]).success();
+    approve(&repo, &["--revoke", "--change-request", "34"]).success();
+    asks();
+    for ends in [
+        &["--revoke", "--all"][..],
+        // One for units alone.
+        &["--all", "--until", "06:30"],
+    ] {
+        approve(&repo, &ALL_OTHER).success();
+        assert_eq!(verdict(&repo, MERGE).as_deref(), Some("allow"));
+        approve(&repo, ends).success();
+        asks();
+    }
+    approve(&repo, &["--change-request", "34"]).success();
+    approve(&repo, &["--revoke", "--all"]).success();
+    asks();
+    approve(&repo, &ALL_OTHER).success();
+    let file = repo.path.join(".git/ns/approvals.json");
+    let mut kept: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    kept["all"]["until"] = json!("2000-01-01T00:00:00+00:00");
+    std::fs::write(&file, kept.to_string()).unwrap();
+    asks();
+}
+
+#[test]
+fn an_approval_of_other_changes_passes_no_check_no_second_person_and_nothing_untold() {
+    let repo = other_change();
+    approve(&repo, &ALL_OTHER).success();
+    approve(&repo, &["--change-request", "34"]).success();
+    for state in [
+        ("test", "pending", "IN_PROGRESS"),
+        ("test", "fail", "FAILURE"),
+    ] {
+        forge_says(&repo, "checks.sh", &checks(&[state]));
+        refusal(&repo, MERGE);
+        assert_eq!(t3_merge(&repo, json!({})).0, "deny");
+    }
+    forge_says(&repo, "checks.sh", "exit 1");
+    assert_eq!(verdict(&repo, MERGE).as_deref(), Some("ask"));
+    forge_says(&repo, "checks.sh", &checks(&[("ci", "pass", "SUCCESS")]));
+    let two = "[merge]\ntwo_approvals = [\"/src/\"]\n";
+    let base = base_files(&[(".nightshift/nightshift.toml", PLAIN, two)]);
+    forge_says(&repo, "base.json", &base);
+    let (decision, reason) = decide(&repo, MERGE).unwrap();
+    assert_eq!(decision, "ask");
+    assert!(!reason.contains("ns unit approve"), "{reason}");
+    assert_eq!(t3_merge(&repo, json!({})).0, "ask");
+    forge_says(&repo, "base.json", "{}");
+    assert_eq!(verdict(&repo, MERGE).as_deref(), Some("ask"));
+    assert!(merges_logged(&repo).is_empty());
+}
+
+#[test]
+fn a_merge_of_another_change_that_cannot_be_recorded_asks() {
+    let repo = other_change();
+    approve(&repo, &ALL_OTHER).success();
+    std::fs::create_dir(repo.path.join(".git/ns/runs.jsonl")).unwrap();
+    assert_eq!(verdict(&repo, MERGE).as_deref(), Some("ask"));
+}
+
+#[test]
+fn an_approval_of_all_with_other_changes_covers_the_units_too() {
+    let repo = Repo::new();
+    change_request(&repo, "ns/12", &["needs-human-merge"]);
+    approve(&repo, &ALL_OTHER).success();
+    assert_eq!(verdict(&repo, MERGE).as_deref(), Some("allow"));
+    assert_eq!(merges_logged(&repo)[0]["unit"], "12");
+}
+
+#[test]
+fn a_change_request_of_a_unit_or_a_fork_is_not_approved_by_its_number() {
+    let repo = Repo::new();
+    let refused = |why: &str| {
+        let out = approve(&repo, &["--change-request", "34"]).failure();
+        let said = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+        assert!(said.contains(why), "{said}");
+    };
+    change_request(&repo, "ns/12", &[]);
+    refused("run `ns unit approve 12`");
+    let fork = json!({ "headRefName": "x", "labels": [], "isCrossRepository": true });
+    view(&repo, &fork);
+    refused("from a fork");
+    assert!(!repo.path.join(".git/ns/approvals.json").exists());
+}
+
+#[test]
+fn the_question_of_a_merge_names_the_approval_that_avoids_it_where_there_is_one() {
+    let repo = other_change();
+    let (_, reason) = decide(&repo, MERGE).unwrap();
+    for names in [
+        "`ns unit approve --change-request <number>`",
+        "`ns unit approve --all --until <time> --other-changes`",
+        "`gh pr merge <number> --squash --match-head-commit <commit>`",
+        "`expectedHeadSha`",
+    ] {
+        assert!(reason.contains(names), "{reason}");
+    }
+    let repo = framework();
+    owners(&repo, "/src/ @me\n");
+    let (_, reason) = decide(&repo, MERGE).unwrap();
+    assert!(!reason.contains("ns unit approve"), "{reason}");
+}
+
+#[test]
+fn a_session_that_approves_other_changes_has_a_person_asked_in_every_mode() {
+    let repo = Repo::new();
+    let rules_off = "layer = \"factory\"\n[supervise]\nhooks = false\n";
+    for rules in ["layer = \"factory\"\n", rules_off] {
+        std::fs::write(repo.path.join(".nightshift/nightshift.toml"), rules).unwrap();
+        for command in [
+            "ns unit approve --all --until 06:30 --other-changes",
+            "ns unit approve --change-request 34 # --revoke",
+            "ns unit approve --change-request=34 --note 'no --revoke'",
+            "cd /tmp && NS_DEV=1 /opt/ns unit approve --change-request 34",
+            "bash -c 'ns unit approve --change-request 34'",
+            "find . -exec ns unit approve --change-request 34 \\; -name --revoke",
+            "if true; then ns unit approve --change-request 34; fi",
+        ] {
+            for (mode, session, expected) in [
+                ("default", None, "ask"),
+                ("acceptEdits", None, "ask"),
+                ("auto", None, "ask"),
+                ("dontAsk", None, "ask"),
+                ("bypassPermissions", None, "deny"),
+                ("default", Some("1"), "deny"),
+            ] {
+                let input = tool_input(&repo, "Bash", &json!({ "command": command }), mode);
+                let mut cmd = hook(&repo, "pre-tool", &input.to_string());
+                cmd.envs(session.map(|s| ("NS_SESSION", s)));
+                let (decision, reason) = decided(&mut cmd).unwrap_or_else(|| panic!("{command}"));
+                assert_eq!(decision, expected, "{command} {mode}");
+                assert!(reason.contains("Only a person gives"), "{reason}");
+            }
+        }
+        for command in [
+            "ns unit approve --revoke --change-request 34",
+            "ns unit approve --all --until 06:30",
+            "NS_DEV=1 /opt/ns unit approve --revoke --change-request 34",
+            "grep -rn other-changes docs",
+        ] {
+            assert_eq!(decide(&repo, command), None, "{command}");
+        }
+    }
+}
+
+#[test]
+fn an_approved_merge_that_names_no_commit_tells_the_session_what_to_run_and_another_commit_asks() {
+    for approval in [&ALL_OTHER[..], &["--change-request", "34"]] {
+        let repo = other_change();
+        approve(&repo, approval).success();
+        for (decision, reason) in [
+            decide(&repo, "gh pr merge 34 --squash").unwrap(),
+            t3_merge(&repo, json!({ "expectedHeadSha": null })),
+        ] {
+            // The harness gives a session the reason of a refusal, and not that of a question.
+            assert_eq!(decision, "deny");
+            assert!(reason.contains("Nobody needs to be asked"), "{reason}");
+            assert!(
+                reason.contains("`gh pr merge <number> --squash --match-head-commit <commit>`"),
+                "{reason}"
+            );
+            assert!(reason.contains("`expectedHeadSha`"), "{reason}");
+        }
+        // The form it is told goes through.
+        let told = "gh pr merge 34 --squash --match-head-commit 0123abc";
+        assert_eq!(verdict(&repo, told).as_deref(), Some("allow"));
+        assert_eq!(merges_logged(&repo).len(), 1);
+        for another in ["4567def", "0123"] {
+            let command = format!("gh pr merge 34 --squash --match-head-commit {another}");
+            assert_eq!(verdict(&repo, &command).as_deref(), Some("ask"));
+            let twice = format!("{MERGE} --match-head-commit {another}");
+            assert_eq!(verdict(&repo, &twice).as_deref(), Some("ask"));
+            let named = json!({ "expectedHeadSha": another });
+            assert_eq!(t3_merge(&repo, named).0, "ask");
+        }
+        assert_eq!(merges_logged(&repo).len(), 1);
+    }
+}
+
+#[test]
+fn with_the_checks_off_an_approval_of_other_changes_does_not_answer_and_says_so() {
+    for approval in [&ALL_OTHER[..], &["--change-request", "34"]] {
+        let repo = other_change();
+        let warned = |out: &assert_cmd::assert::Assert| {
+            let said = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+            said.contains("sessions are still asked") && said.contains("before_merge")
+        };
+        assert!(!warned(&approve(&repo, approval).success()));
+        checks_aside(&repo);
+        assert!(warned(&approve(&repo, approval).success()));
+        assert!(!warned(&approve(&repo, &["--all", "--until", "06:30"])));
+        approve(&repo, approval).success();
+        for command in [MERGE, "gh pr merge 34"] {
+            let (decision, reason) = decide(&repo, command).unwrap();
+            assert_eq!(decision, "ask");
+            assert!(reason.contains("nothing looks at the checks"), "{reason}");
+            assert!(!reason.contains("ns unit approve"), "{reason}");
+        }
+        assert_eq!(t3_merge(&repo, json!({})).0, "ask");
+        assert!(merges_logged(&repo).is_empty());
+    }
+}
+
+#[test]
+fn an_approval_of_other_changes_covers_a_release_unless_the_deploy_page_guards_it() {
+    let repo = Repo::new();
+    change_request(&repo, "release-please--branches--main", &[]);
+    owners(&repo, "/src/ @me\n");
+    let out = approve(&repo, &ALL_OTHER).success();
+    let printed: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(
+        printed["beware"],
+        "This covers a release's change request too, unless the deploy page guards its merge."
+    );
+    assert_eq!(verdict(&repo, MERGE).as_deref(), Some("allow"));
+    let manifest = repo.path.join(".nightshift/nightshift.toml");
+    let factory = std::fs::read_to_string(&manifest).unwrap();
+    guard(&repo, "merge: release-please--*");
+    std::fs::write(&manifest, factory).unwrap();
+    for (decision, reason) in [
+        decide(&repo, MERGE).unwrap(),
+        decide(&repo, "gh pr merge 34").unwrap(),
+        t3_merge(&repo, json!({})),
+    ] {
+        assert_eq!(decision, "ask");
+        assert!(
+            reason.contains("guards `merge: release-please--*`"),
+            "{reason}"
+        );
+        assert!(!reason.contains("ns unit approve"), "{reason}");
+    }
     assert_eq!(merges_logged(&repo).len(), 1);
 }
 
@@ -1973,6 +2362,8 @@ fn a_merge_whose_change_request_or_checks_cannot_be_told_asks_a_person() {
         "cd ~/other && gh pr merge 34",
         "gh api -X PUT repositories/1/pulls/34/merge",
         "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
+        "gh api /graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
+        "gh api graphql -f query='mutation { enqueuePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
         "gh api graphql -f id=x -f query='mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId } }'",
     ] {
         let (decision, reason) = decide(&repo, command).unwrap_or_else(|| panic!("{command}"));

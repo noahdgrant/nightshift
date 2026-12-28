@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Local};
 use serde_json::{json, Value};
 
+use crate::forge::ChangeRequestSeen;
 use crate::runlog::RunLog;
 use crate::vcs::Vcs;
 
@@ -18,6 +19,8 @@ pub enum Covers {
     Unit,
     /// Every unit's change request, until a time.
     All,
+    /// One change request `ns` did not make, at one commit.
+    ChangeRequest,
 }
 
 impl Covers {
@@ -25,6 +28,7 @@ impl Covers {
         match self {
             Covers::Unit => "unit",
             Covers::All => "all",
+            Covers::ChangeRequest => "change_request",
         }
     }
 }
@@ -33,7 +37,7 @@ impl Covers {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Approval {
     pub covers: Covers,
-    /// When an all-units approval ends. `None` for a unit's, which ends when its change request
+    /// When an approval of all ends. `None` for that of one, which ends when its change request
     /// merges.
     pub until: Option<DateTime<Local>>,
     /// When the person gave it. `None` when the approval does not say.
@@ -74,8 +78,16 @@ pub fn approval_in_force(
         .is_some_and(|given| given > refused);
     Ok(match approval.covers {
         Covers::Unit if later => Some(approval),
-        Covers::Unit | Covers::All => None,
+        Covers::Unit | Covers::All | Covers::ChangeRequest => None,
     })
+}
+
+/// What an approval until a time covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reach {
+    Units,
+    /// Also the change requests `ns` did not make, in the repository of this name.
+    Repository(String),
 }
 
 /// Where approvals are kept.
@@ -83,24 +95,49 @@ pub trait Approvals {
     /// Approves the merge of `unit`'s change request, at `now`, replacing an approval it had.
     fn approval_unit_add(&self, unit: u64, note: Option<&str>, now: DateTime<Local>) -> Result<()>;
 
-    /// Approves the merge of every unit's change request until `until`, replacing the one before.
-    fn approval_all_add(&self, until: DateTime<Local>, note: Option<&str>) -> Result<()>;
+    /// Approves the merge of every change request in `reach` until `until`, replacing the one before.
+    fn approval_all_add(
+        &self,
+        until: DateTime<Local>,
+        note: Option<&str>,
+        reach: &Reach,
+    ) -> Result<()>;
+
+    /// Approves the merge of change request `number`, which `ns` did not make, as it is in `seen`:
+    /// at that commit and into that base branch.
+    fn approval_change_request_add(
+        &self,
+        number: u64,
+        seen: &ChangeRequestSeen,
+        note: Option<&str>,
+    ) -> Result<()>;
 
     /// Removes `unit`'s approval, if it has one.
     fn approval_unit_revoke(&self, unit: u64) -> Result<()>;
 
-    /// Removes every approval: each unit's and the all-units one.
+    /// Removes the approval of change request `number`, if it has one.
+    fn approval_change_request_revoke(&self, number: u64) -> Result<()>;
+
+    /// Removes every approval, whatever it covers.
     fn approval_revoke_all(&self) -> Result<()>;
 
     /// The approval that covers `unit` at `now`: its own, else the all-units one while it holds.
     fn approval_find(&self, unit: u64, now: DateTime<Local>) -> Result<Option<Approval>>;
+
+    /// The approval that covers `seen`, which `ns` did not make, at `now`: its own, else that of the
+    /// whole repository while it holds.
+    fn approval_change_request_find(
+        &self,
+        seen: &ChangeRequestSeen,
+        now: DateTime<Local>,
+    ) -> Result<Option<Approval>>;
 
     /// Uses `approval`, which covered a merge of `unit`'s change request: a unit's own is used up,
     /// and an all-units one stays until its time.
     fn approval_use(&self, unit: u64, approval: &Approval) -> Result<()> {
         match approval.covers {
             Covers::Unit => self.approval_unit_revoke(unit),
-            Covers::All => Ok(()),
+            Covers::All | Covers::ChangeRequest => Ok(()),
         }
     }
 }
@@ -112,8 +149,26 @@ impl Approvals for NoApprovals {
     fn approval_unit_add(&self, _: u64, _: Option<&str>, _: DateTime<Local>) -> Result<()> {
         anyhow::bail!("there is no repository to keep an approval in")
     }
-    fn approval_all_add(&self, _: DateTime<Local>, _: Option<&str>) -> Result<()> {
+    fn approval_all_add(&self, _: DateTime<Local>, _: Option<&str>, _: &Reach) -> Result<()> {
         anyhow::bail!("there is no repository to keep an approval in")
+    }
+    fn approval_change_request_add(
+        &self,
+        _: u64,
+        _: &ChangeRequestSeen,
+        _: Option<&str>,
+    ) -> Result<()> {
+        anyhow::bail!("there is no repository to keep an approval in")
+    }
+    fn approval_change_request_revoke(&self, _: u64) -> Result<()> {
+        Ok(())
+    }
+    fn approval_change_request_find(
+        &self,
+        _: &ChangeRequestSeen,
+        _: DateTime<Local>,
+    ) -> Result<Option<Approval>> {
+        Ok(None)
     }
     fn approval_unit_revoke(&self, _: u64) -> Result<()> {
         Ok(())
@@ -175,9 +230,39 @@ impl Approvals for FileApprovals {
         self.write(&all)
     }
 
-    fn approval_all_add(&self, until: DateTime<Local>, note: Option<&str>) -> Result<()> {
+    fn approval_all_add(
+        &self,
+        until: DateTime<Local>,
+        note: Option<&str>,
+        reach: &Reach,
+    ) -> Result<()> {
         let mut all = self.read()?;
         all["all"] = json!({ "until": until.to_rfc3339(), "note": note });
+        match reach {
+            Reach::Units => {}
+            Reach::Repository(name) => all["all"]["other_changes"] = json!(name),
+        }
+        self.write(&all)
+    }
+
+    fn approval_change_request_add(
+        &self,
+        number: u64,
+        seen: &ChangeRequestSeen,
+        note: Option<&str>,
+    ) -> Result<()> {
+        let mut all = self.read()?;
+        all["change_requests"][number.to_string()] = json!({
+            "url": seen.url, "commit": seen.commit, "base": seen.base, "note": note,
+        });
+        self.write(&all)
+    }
+
+    fn approval_change_request_revoke(&self, number: u64) -> Result<()> {
+        let mut all = self.read()?;
+        if let Some(own) = all["change_requests"].as_object_mut() {
+            own.remove(&number.to_string());
+        }
         self.write(&all)
     }
 
@@ -207,6 +292,39 @@ impl Approvals for FileApprovals {
             return Ok(None);
         };
         Ok(Some(Approval {
+            covers: Covers::All,
+            until: Some(until),
+            given: None,
+            note: note_of(&all["all"]["note"]),
+        }))
+    }
+
+    fn approval_change_request_find(
+        &self,
+        seen: &ChangeRequestSeen,
+        now: DateTime<Local>,
+    ) -> Result<Option<Approval>> {
+        let all = self.read()?;
+        let mut own = all["change_requests"]
+            .as_object()
+            .into_iter()
+            .flat_map(|o| o.values());
+        let own = own.find(|own| {
+            own["url"] == seen.url && own["commit"] == seen.commit && own["base"] == seen.base
+        });
+        if let Some(own) = own {
+            return Ok(Some(Approval {
+                covers: Covers::ChangeRequest,
+                until: None,
+                given: None,
+                note: note_of(&own["note"]),
+            }));
+        }
+        let here = all["all"]["other_changes"]
+            .as_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(&seen.repository));
+        let until = time_of(&all["all"]["until"]).filter(|until| here && *until > now);
+        Ok(until.map(|until| Approval {
             covers: Covers::All,
             until: Some(until),
             given: None,
@@ -257,7 +375,7 @@ pub mod tests {
     fn an_all_approval_holds_until_its_time_and_a_unit_approval_wins_over_it() {
         let tmp = tempfile::tempdir().unwrap();
         let s = store(tmp.path());
-        s.approval_all_add(at(2, 6), None).unwrap();
+        s.approval_all_add(at(2, 6), None, &Reach::Units).unwrap();
         let found = s.approval_find(7, at(1, 23)).unwrap().unwrap();
         assert_eq!((found.covers, found.until), (Covers::All, Some(at(2, 6))));
         assert_eq!(s.approval_find(7, at(2, 6)).unwrap(), None);
@@ -271,7 +389,7 @@ pub mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let s = store(tmp.path());
         s.approval_unit_add(7, None, at(1, 8)).unwrap();
-        s.approval_all_add(at(2, 6), None).unwrap();
+        s.approval_all_add(at(2, 6), None, &Reach::Units).unwrap();
         let own = s.approval_find(7, at(1, 9)).unwrap().unwrap();
         assert_eq!(own.covers, Covers::Unit);
         s.approval_use(7, &own).unwrap();
@@ -303,7 +421,7 @@ pub mod tests {
             let line = json!({"unit": unit, "base_refused": "abc", "at": refused});
             std::fs::write(&runs, format!("{line}\n")).unwrap();
             let log = RunLog::at(runs);
-            s.approval_all_add(at(2, 6), None).unwrap();
+            s.approval_all_add(at(2, 6), None, &Reach::Units).unwrap();
             let found = |s: &FileApprovals| {
                 approval_in_force(s, &log, 7, at(1, 11))
                     .unwrap()
@@ -322,7 +440,7 @@ pub mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let s = store(tmp.path());
         s.approval_unit_add(7, None, at(1, 8)).unwrap();
-        s.approval_all_add(at(2, 6), None).unwrap();
+        s.approval_all_add(at(2, 6), None, &Reach::Units).unwrap();
         s.approval_revoke_all().unwrap();
         assert_eq!(s.approval_find(7, at(1, 9)).unwrap(), None);
         assert_eq!(s.approval_find(8, at(1, 9)).unwrap(), None);

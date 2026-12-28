@@ -133,8 +133,9 @@ pub fn entry_find(
 /// A merge of a change request that waits for a person, which an approval allowed.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ApprovedMerge {
-    pub unit: u64,
-    /// What the approval covered: `unit` or `all`.
+    /// The unit as `#5`, or the address of a change request `ns` did not make and its commit.
+    pub what: String,
+    /// What the approval covered: `unit`, `all` or `change_request`.
     pub approval: String,
     /// The person's words, when they gave any.
     pub note: Option<String>,
@@ -147,8 +148,16 @@ pub fn approved_merges(events: &[serde_json::Value], since: u64) -> Vec<Approved
         .filter(|e| e["attention"] == crate::supervise::MERGE_APPROVED)
         .filter(|e| e["at"].as_u64().is_some_and(|at| at >= since))
         .filter_map(|e| {
+            let what = match e["unit"].as_str() {
+                Some(unit) => format!("#{unit}"),
+                None => format!(
+                    "{} at {}",
+                    e["change_request"].as_str()?,
+                    e["commit"].as_str()?
+                ),
+            };
             Some(ApprovedMerge {
-                unit: e["unit"].as_str()?.parse().ok()?,
+                what,
                 approval: e["approval"].as_str()?.to_string(),
                 note: e["note"].as_str().map(String::from),
             })
@@ -234,8 +243,8 @@ pub fn render(
             .map(|a| {
                 let note = a.note.as_ref().map_or(String::new(), |n| format!(": {n}"));
                 format!(
-                    "- #{}: a person's approval ({}) allowed the merge{note}\n",
-                    a.unit, a.approval
+                    "- {}: a person's approval ({}) allowed the merge{note}\n",
+                    a.what, a.approval
                 )
             })
             .collect();
@@ -478,15 +487,23 @@ mod tests {
             json!({"attention": "merge_approved", "unit": "4", "approval": "all", "note": null, "at": 99}),
             json!({"attention": "merge_approved", "unit": "5", "approval": "unit", "note": "5 is good", "at": 100}),
             json!({"unit": "6", "merged": 9, "at": 101}),
+            json!({"attention": "merge_approved", "change_request": "https://f/o/r/pull/34", "commit": "abc", "approval": "all", "note": null, "at": 102}),
         ];
         let approved = approved_merges(&events, 100);
         assert_eq!(
             approved,
-            [ApprovedMerge {
-                unit: 5,
-                approval: "unit".into(),
-                note: Some("5 is good".into())
-            }]
+            [
+                ApprovedMerge {
+                    what: "#5".into(),
+                    approval: "unit".into(),
+                    note: Some("5 is good".into())
+                },
+                ApprovedMerge {
+                    what: "https://f/o/r/pull/34 at abc".into(),
+                    approval: "all".into(),
+                    note: None
+                }
+            ]
         );
         let text = render(date(), &[], None, &approved, &[], None, Before::default());
         assert!(
@@ -509,7 +526,7 @@ mod tests {
         );
         assert!(
             text.contains(
-                "## Merged with an approval\n\n- #5: a person's approval (unit) allowed the merge: 5 is good\n"
+                "## Merged with an approval\n\n- #5: a person's approval (unit) allowed the merge: 5 is good\n- https://f/o/r/pull/34 at abc: a person's approval (all) allowed the merge\n"
             ),
             "{text}"
         );

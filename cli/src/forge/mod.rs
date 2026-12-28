@@ -578,6 +578,17 @@ impl ChangeRequestPlace {
 pub struct MergeAsked {
     pub target: MergeTarget,
     pub when: MergeWhen,
+    /// The commit the forge merges, and no other.
+    pub commit: Option<String>,
+    pub read: MergeRead,
+}
+
+/// How much of what was asked is understood.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeRead {
+    Whole,
+    /// Something in it may change what is merged, or how.
+    InPart,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -627,6 +638,8 @@ pub struct HeadAndLabels {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChangeRequestSeen {
     pub url: String,
+    /// The name of its repository, as [`Forge::repository_name_get`] gives it.
+    pub repository: String,
     pub head: HeadAndLabels,
     /// The commit its head branch is at.
     pub commit: String,
