@@ -276,7 +276,7 @@ impl Merging<'_> {
             ));
         }
         Some(Decision::Refuse(format!(
-            "Not every check on {} has passed, and a merge waits for all of them, required or not. {}{auto} Wait for the unfinished ones, see how each ended, and merge with a later command. Fix what failed, and run a cancelled check again. When a check cannot finish or pass, do not look for another way to merge: say so in your reply and leave the merge to a person.",
+            "Not every check on {} has passed, and a merge waits for all of them, required or not. {}{auto} Wait for the unfinished ones, see how each ended, and merge with a later command. Fix what failed, and run a cancelled check again. When a check cannot finish or pass, do not look for another way to merge: say so in your reply and leave the merge to a person. Only a person decides to turn this off, with `before_merge` under `[check]` in .nightshift/nightshift.toml.",
             match &place.name {
                 ChangeRequestName::Given(name) => format!("`{}`", name_show(name)),
                 ChangeRequestName::CurrentBranch => "this branch's change request".to_string(),

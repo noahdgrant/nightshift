@@ -37,13 +37,27 @@ const ALL_LABELS: [&str; 28] = [
 /// The check of each convention, which the factory has.
 const CHECKS: [&str; 3] = ["Conventional Commit title", "Closes a unit", "One commit"];
 
-/// Every setting at its default, as the README shows it (a unit test holds the README to the code).
-fn every_setting() -> String {
-    let readme = include_str!("../../../README.md");
-    let start = "A file with every setting at its default looks like this:\n\n```toml\n";
-    let from = readme.find(start).unwrap() + start.len();
-    let len = readme[from..].find("```").unwrap();
-    readme[from..from + len].to_string()
+/// Every setting at its default, as `ns repository sync` writes it.
+fn every_setting() -> &'static str {
+    static WRITTEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    WRITTEN.get_or_init(|| {
+        let repo = Repo::bare();
+        let file = repo.path.join(".nightshift/nightshift.toml");
+        let pin = format!(
+            "version = \"{}\"\nlayer = \"factory\"\n",
+            env!("CARGO_PKG_VERSION")
+        );
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, &pin).unwrap();
+        assert_cmd::Command::cargo_bin("ns")
+            .unwrap()
+            .args(["repository", "sync"])
+            .current_dir(&repo.path)
+            .assert()
+            .success();
+        let text = std::fs::read_to_string(file).unwrap();
+        text.strip_prefix(&pin).unwrap().to_string()
+    })
 }
 
 /// A repository whose setup is complete, with a `gh` that is logged in as `octo`, a `claude` that

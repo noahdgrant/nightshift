@@ -10,6 +10,9 @@ use crate::states::retrospective::GRADES_FILE;
 use crate::{forge, harness, vcs};
 
 #[derive(ClapArgs)]
+#[command(after_help = "\
+One session that only reads groups the failures by cause. At most three units are filed, each
+status:needs-triage so that a person looks first, and none for a cause an open unit already has.")]
 pub struct Args {
     /// How many days back to read grades from.
     #[arg(long, default_value_t = 7)]

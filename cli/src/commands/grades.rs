@@ -11,6 +11,10 @@ use crate::transcripts::Transcripts;
 use crate::{checks, escapes, forge, grades, harness, manifest, vcs};
 
 #[derive(ClapArgs)]
+#[command(after_help = "\
+In the tables of rubrics, the number in brackets is how many grades there are. In `Cycle
+time and tokens`, a cycle runs from a unit's first move to its merge, with the time it waited for a
+person, and tokens are input and output, without what was read from or written to a cache.")]
 pub struct Args {
     /// How many ISO weeks back to show, the current one included.
     #[arg(long, default_value_t = 8)]

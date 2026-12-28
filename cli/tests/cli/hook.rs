@@ -1333,6 +1333,10 @@ fn a_merge_is_refused_while_a_check_is_unfinished_failed_or_cancelled() {
         reason.contains("Failed or cancelled: `test`, `site`."),
         "{reason}"
     );
+    assert!(
+        reason.contains("`before_merge` under `[check]` in .nightshift/nightshift.toml"),
+        "{reason}"
+    );
 
     forge_says(&repo, "checks.sh", &checks(&RUNNING[..2]));
     assert_eq!(decide(&repo, "gh pr merge 34"), None);

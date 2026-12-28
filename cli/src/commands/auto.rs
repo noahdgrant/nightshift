@@ -39,15 +39,30 @@ use crate::{
     workspace,
 };
 
-#[derive(ClapArgs)]
-#[command(after_help = "\
+pub const HELP: &str = "\
 --milestone, --type and --label narrow what the night triages, troubleshoots, runs and merges on
 an approval. A unit matches each of them that is given, and any one value of --type and of --label.
 A unit outside them still blocks the units it blocks. A unit nobody has triaged is triaged unless
 what it already carries rules it out. A milestone or label the repository does not have is an
 error.
 
-Example: ns runner start --milestone v1.0 --type fix,perf")]
+To be told when a unit needs you, here or in ns unit run, set a command in
+~/.config/nightshift/config.toml:
+
+  [notify]
+  command = \"notify-send \\\"$NS_NOTIFY_MOVE: $NS_NOTIFY_TITLE\\\"\"
+  on = [\"stuck\", \"waiting_for_human\", \"merged\", \"night_ended\"]
+
+A shell runs it for each move in `on`, which is those four when it is left out and can also name
+stopped (a run ended before its unit moved) and not_merged (ship left the change request to a
+person). It gets NS_NOTIFY_MOVE, NS_NOTIFY_UNIT, NS_NOTIFY_TITLE, NS_NOTIFY_STATE,
+NS_NOTIFY_REASON and NS_NOTIFY_URL, or for night_ended NS_NOTIFY_SUMMARY, the path of the night's
+summary, and is killed after 30 seconds.
+
+Example: ns runner start --milestone v1.0 --type fix,perf";
+
+#[derive(ClapArgs)]
+#[command(after_help = HELP)]
 pub struct Args {
     /// Work only the units in this milestone, given by its title.
     #[arg(long)]

@@ -569,14 +569,17 @@ mod tests {
     }
 
     #[test]
-    fn the_readme_documents_the_variables_the_command_gets_and_no_others() {
+    fn the_help_of_runner_start_shows_the_variables_the_command_gets_and_the_moves() {
         let code = include_str!("notify.rs");
         let code = &code[..code.find("#[cfg(test)]").unwrap()];
-        let readme = include_str!("../../README.md");
-        let section = &readme[readme.find("## Notify").unwrap()..];
-        let section = &section[..section.find("\n## ").unwrap()];
-        assert_eq!(variables(section), variables(code));
+        let help = crate::commands::auto::HELP;
+        assert_eq!(variables(help), variables(code));
         assert_eq!(variables(code).len(), 7);
+        let default = Move::DEFAULT.map(|m| format!("{:?}", m.name())).join(", ");
+        assert!(help.contains(&format!("on = [{default}]")), "{help}");
+        for m in Move::NOTIFIED {
+            assert!(help.contains(m.name()), "{}", m.name());
+        }
     }
 
     #[test]

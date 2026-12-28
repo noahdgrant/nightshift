@@ -9,6 +9,18 @@ use crate::states::Context;
 use crate::{lock, vcs};
 
 #[derive(ClapArgs)]
+#[command(after_help = "\
+One session grades the unit by the rubrics ns came with and those of the repository, each a file
+docs/agents/rubrics/<name>.md:
+
+  ---
+  name: <name>
+  pass: 0.7
+  ---
+  What to judge, and a scale of values from 0 to 1, each with what it means.
+
+`pass` is the lowest score that passes. A file named efficiency, redundant-tests, verbosity or
+followed-the-brief takes the place of that rubric of ns.")]
 pub struct Args {
     /// The unit to grade: its number on the forge. Its change request must have merged, and its
     /// workspace must still be there.
