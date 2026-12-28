@@ -210,7 +210,8 @@ pub enum Eval {
     /// Prints one JSON object. A run is right when it gives the expected verdict or, for a review
     /// case that names its defect, when a finding of that defect was confirmed. A run of intent,
     /// spec or plan is a conversation with a scripted person, and is right when its text holds what
-    /// the case says it should and lacks what it should not. Exits 0 when every
+    /// the case says it should and lacks what it should not. A plan with `--session unit` is one
+    /// reply that nobody answers, as when `ns` plans a unit. Exits 0 when every
     /// run was right or, with `--against`, when no case is `worse` or `unclear`, and 1 otherwise. A run that went wrong
     /// itself counts under `errors`, not `wrong`. A usage limit ends the runs and is in no count.
     Run(eval::RunArgs),

@@ -2214,6 +2214,31 @@ say "$(cat "$b/drink")""#;
     );
 }
 
+#[test]
+fn a_plan_for_a_unit_is_the_one_reply_of_a_session_told_what_ns_tells_it() {
+    let repo = Repo::new();
+    talk_case(
+        &repo,
+        "plan",
+        "tea",
+        &[
+            ("request.md", "feat: tea\n\nI want tea.\n"),
+            ("answers", "sugar: No sugar.\n"),
+        ],
+    );
+    let args = ["--runs", "1", "--session", "unit"];
+    let out = talk(&repo, "plan", "say 'Sugar? Then tea.'", &args).success();
+    assert_eq!(calls(&repo), 1);
+    let case = report(&out)["cases"][0].clone();
+    assert_eq!(case["points"][0]["text"], "Sugar? Then tea.", "{case}");
+    let prompt = bin_read(&repo, "prompt.1");
+    assert!(
+        prompt.ends_with("\n\n# The unit\n\n## feat: tea\n\nI want tea.\n"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("# This conversation"), "{prompt}");
+}
+
 fn told(skill: &str, extra: &[&str]) -> (String, String) {
     let repo = Repo::new();
     talk_case(&repo, skill, "tea", &[]);
@@ -2231,7 +2256,7 @@ fn a_spec_or_a_plan_runs_on_the_text_of_either_session_and_its_report_names_it()
     ] {
         let (unit, session) = told(skill, &["--session", "unit"]);
         assert_eq!(session, "unit");
-        for text in [stage, "\n# For a unit\n", rule, "\n\nI want tea.\n"] {
+        for text in [stage, "\n# For a unit\n", rule, "I want tea.\n"] {
             assert!(unit.contains(text), "{skill}: {text}");
         }
         let (ordinary, session) = told(skill, &["--session", "ordinary"]);

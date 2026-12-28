@@ -281,8 +281,16 @@ pub fn run(args: RunArgs) -> Result<()> {
                 Skill::Intent | Skill::Spec => skill::load(skill::GRILLING)? + "\n\n",
                 Skill::Plan | Skill::Review => String::new(),
             };
+            let case_run = match (args.skill, session) {
+                (Skill::Plan, Session::Unit) => conversation::unit_plan_run,
+                (Skill::Plan, Session::Ordinary)
+                | (
+                    Skill::Intent | Skill::Spec | Skill::Review,
+                    Session::Ordinary | Session::Unit,
+                ) => conversation::run,
+            };
             let run = |texts: &Texts, case: &conversation::Case| {
-                conversation::run(
+                case_run(
                     &*harness,
                     &format!("{beside}{}", texts.skill),
                     case,

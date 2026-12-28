@@ -10,6 +10,7 @@ use super::{
     Expected, Scoring,
 };
 use crate::harness::{Harness, Sessions, Task};
+use crate::plan;
 use crate::states::verdict::Verdict;
 
 const UNKNOWN: &str =
@@ -206,6 +207,26 @@ impl<'a> Person<'a> {
         let mut message: Vec<&str> = now.iter().map(|a| a.text.as_str()).collect();
         message.push(UNKNOWN);
         Some(message.join("\n\n"))
+    }
+}
+
+/// `ns` takes the first reply of the session that plans a unit, and nobody is there to answer it.
+pub fn unit_plan_run(
+    harness: &dyn Harness,
+    skill: &str,
+    case: &Case,
+    limits: &Sessions,
+) -> Result<CaseRun> {
+    let dir = match repo_copy(&case.name, &case.repo) {
+        Ok(dir) => dir,
+        Err(e) => return Ok(run_failed(&case.name, &format!("{e:#}"))),
+    };
+    let (title, text) = case.request.split_once('\n').unwrap_or((&case.request, ""));
+    let prompt = plan::prompt(skill, title.trim_end(), text.trim_start());
+    let task = task(dir.path(), prompt, Access::Read, limits);
+    match session_reply(harness, &case.name, &task)? {
+        Some(reply) => check(harness, case, reply.text, limits),
+        None => Ok(CaseRun::of(None)),
     }
 }
 
