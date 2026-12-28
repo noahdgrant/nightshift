@@ -7,7 +7,9 @@ use std::path::Path;
 use anyhow::Result;
 
 use crate::forge::codeowners::{self, Owners};
-use crate::forge::{ChangeRequestName, ChangeRequestSeen, Forge, MergeTarget};
+use crate::forge::{
+    ChangeRequestName, ChangeRequestSeen, Forge, MergeRead, MergeTarget, MergeWhen,
+};
 use crate::merge_guard::{reason_show, Merge, UNKNOWN};
 use crate::runlog::RunLog;
 use crate::states::risk;
@@ -46,6 +48,14 @@ impl PathRules {
     }
 }
 
+/// The commit a merge names, against the one its change request was seen at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitNamed {
+    Seen,
+    Another,
+    Missing,
+}
+
 /// Why a person is asked about a merge.
 pub enum Held {
     /// It cannot be told whether one must be.
@@ -55,8 +65,12 @@ pub enum Held {
         name: String,
         /// The unit, when its own branch is the head.
         unit: Option<u64>,
-        /// Whether the change is the one `ship` left here, by its commit.
-        left_here: bool,
+        seen: Box<ChangeRequestSeen>,
+        /// Whether a call of a tool is known to merge this very change: a unit's is the one `ship`
+        /// left here, by its commit, and any other was named with its repository, is merged now, and
+        /// nothing else is asked of the tool.
+        tool_sure: bool,
+        named: CommitNamed,
         reasons: Vec<String>,
     },
 }
@@ -67,6 +81,15 @@ impl Held {
         match self {
             Held::Untold(_) => false,
             Held::For { reasons, .. } => reasons.iter().any(|r| two_approvals::is_hold(r)),
+        }
+    }
+
+    /// Whether an approval of change requests `ns` did not make can cover it. It covers no branch of
+    /// a fork, whose author may be anyone.
+    pub fn other_coverable(&self) -> bool {
+        match self {
+            Held::Untold(_) => false,
+            Held::For { unit, seen, .. } => unit.is_none() && seen.head.own && !self.needs_two(),
         }
     }
 
@@ -138,10 +161,17 @@ impl Look<'_> {
         }
         reasons.extend(paths);
         let unit = unit_of(&seen);
-        let mut left_here = false;
+        let named = match &merge.asked.commit {
+            Some(commit) if *commit == seen.commit => CommitNamed::Seen,
+            Some(_) => CommitNamed::Another,
+            None => CommitNamed::Missing,
+        };
+        let mut tool_sure = place.anywhere()
+            && merge.asked.when == MergeWhen::Now
+            && merge.asked.read == MergeRead::Whole;
         if let Some(unit) = unit {
             let (left, holds) = self.unit_holds(&unit.to_string(), &seen.commit);
-            left_here = left;
+            tool_sure = left;
             for hold in holds {
                 if !reasons.contains(&hold) {
                     reasons.push(hold);
@@ -150,12 +180,14 @@ impl Look<'_> {
         }
         let name = match &place.name {
             ChangeRequestName::Given(name) => name.clone(),
-            ChangeRequestName::CurrentBranch => seen.head.branch,
+            ChangeRequestName::CurrentBranch => seen.head.branch.clone(),
         };
         (!reasons.is_empty()).then_some(Held::For {
             name,
             unit,
-            left_here,
+            seen: Box::new(seen),
+            tool_sure,
+            named,
             reasons,
         })
     }
@@ -223,7 +255,7 @@ impl Look<'_> {
 }
 
 /// The unit whose own branch is the head of `seen`.
-fn unit_of(seen: &ChangeRequestSeen) -> Option<u64> {
+pub fn unit_of(seen: &ChangeRequestSeen) -> Option<u64> {
     let branch = seen.head.own.then_some(seen.head.branch.as_str())?;
     branch.strip_prefix(workspace::BRANCH_PREFIX)?.parse().ok()
 }

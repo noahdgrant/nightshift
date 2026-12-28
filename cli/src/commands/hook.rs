@@ -7,10 +7,11 @@ use clap::{Args as ClapArgs, ValueEnum};
 use crate::approvals::{Approvals, FileApprovals, NoApprovals};
 use crate::containment::{place_find, Place};
 use crate::harness::{Decision, Prompts, ShellCommand, ToolMerge};
+use crate::layer::{self, Layer, Recorded};
 use crate::manifest::SuperviseHooks;
 use crate::runlog::RunLog;
 use crate::states::risk;
-use crate::supervise::MergeBy;
+use crate::supervise::{MergeBy, OtherApprovals};
 use crate::{
     deploy_guard, finish, forge, harness, manifest, merge_guard, merge_holds, os, supervise, vcs,
 };
@@ -36,8 +37,9 @@ enum Event {
 
 /// What the hooks `ns init` and `ns repository sync` install run, in a session a person drives.
 /// None changes anything in the workspace. In a session `ns` started for a unit, they only refuse a
-/// merge whose checks have not passed and what the deploy page guards: the other rules are for the
-/// session that supervises `ns`, and the checks run after a unit's session.
+/// merge whose checks have not passed or that a person must make, an approval of such merges, and
+/// what the deploy page guards: the other rules are for the session that supervises `ns`, and the
+/// checks run after a unit's session.
 pub fn run(args: Args) -> Result<()> {
     let place = place_find();
     match (args.event, place) {
@@ -157,7 +159,8 @@ struct Session {
 }
 
 impl Session {
-    /// What the deploy page and the rules of `ns-supervise` say of `call`, but for its merges.
+    /// What the deploy page and the rules of `ns-supervise` say of `call`, but for its merges, and
+    /// what is said when it approves merges.
     fn shell_decide(&self, call: &ShellCommand) -> Option<Decision> {
         let (os, forge) = (os::get(), forge::get());
         let guarded = self.checkout.as_ref().and_then(|root| {
@@ -170,6 +173,9 @@ impl Session {
                 self.place,
             )
         });
+        let approves =
+            supervise::other_approval_decide(os.as_ref(), &call.script, self.place, self.prompts);
+        let guarded = stronger(guarded, approves);
         if self.rules == SuperviseHooks::Off || matches!(guarded, Some(Decision::Refuse(_))) {
             return guarded;
         }
@@ -211,7 +217,7 @@ impl Session {
             Call::Shell(call) => self.shell_decide(call),
             Call::Merge(_) => None,
         };
-        let asked = stronger(checked, ruled);
+        let mut asked = stronger(checked, ruled);
         if matches!(asked, Some(Decision::Refuse(_))) {
             return asked;
         }
@@ -230,11 +236,12 @@ impl Session {
                 RunLog::open(vcs.as_ref(), &root)?,
                 // A setting that cannot be read turns nothing off.
                 manifest::risk_mode_read(&root).unwrap_or(risk::Mode::Hold),
+                layer::read(&root).map_or(Layer::Framework, Recorded::layer),
             ))
         });
-        let (log, risk) = match &state {
-            Ok((_, log, risk)) => (Some(log), *risk),
-            Err(_) => (None, risk::Mode::Hold),
+        let (log, risk, layer) = match &state {
+            Ok((_, log, risk, layer)) => (Some(log), *risk, *layer),
+            Err(_) => (None, risk::Mode::Hold, Layer::Framework),
         };
         let look = merge_holds::Look {
             forge: forge.as_ref(),
@@ -243,7 +250,24 @@ impl Session {
             dir: &self.dir,
         };
         let held: Vec<_> = merges.iter().map(|merge| look.held_find(merge)).collect();
-        // An approval is for a unit's merge, not for what else is asked about here.
+        // The deploy page reads commands. An approval must not carry a tool past it.
+        if let (Call::Merge(_), Some(root)) = (call, &self.checkout) {
+            for held in held.iter().flatten().filter(|held| held.other_coverable()) {
+                if let merge_holds::Held::For { seen, .. } = held {
+                    let branch = &seen.head.branch;
+                    let (place, prompts) = (self.place, self.prompts);
+                    let guarded =
+                        deploy_guard::branch_decide(os.as_ref(), root, branch, place, prompts);
+                    asked = stronger(asked, guarded);
+                }
+            }
+        }
+        let others = match (layer, &asked, self.place) {
+            (Layer::Factory, None, Place::Outside) if self.checks => OtherApprovals::Answer,
+            (Layer::Factory, None, Place::Outside) => OtherApprovals::ChecksOff,
+            (Layer::Factory | Layer::Framework, _, _) => OtherApprovals::None,
+        };
+        // An approval is for a merge a person must make, not for what else is asked about here.
         let approvals: &dyn Approvals = match (&state, &asked, self.place) {
             (Ok((approvals, ..)), None, Place::Outside) => approvals,
             (Ok(_), _, _) | (Err(_), _, _) => &NoApprovals,
@@ -256,6 +280,7 @@ impl Session {
             place: self.place,
             prompts: self.prompts,
             dir: &self.dir,
+            others,
         };
         let by = match call {
             Call::Shell(call) => MergeBy::Script(&call.script),

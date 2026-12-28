@@ -13,7 +13,7 @@ use yaml_rust2::{Yaml, YamlLoader};
 use super::{
     Address, ApprovalsGiven, CameFrom, ChangeRequest, ChangeRequestAction, ChangeRequestName,
     ChangeRequestPlace, ChangeRequestSeen, ChangeRequestVerb, ChangeState, Checks, ChecksRequired,
-    ChecksStand, Closed, Comment, Filed, Forge, HeadAndLabels, Label, Merge, MergeAsked,
+    ChecksStand, Closed, Comment, Filed, Forge, HeadAndLabels, Label, Merge, MergeAsked, MergeRead,
     MergeTarget, MergeWhen, NotSetUp, Rerun, Unit,
 };
 use crate::containment::Guarded;
@@ -1080,8 +1080,11 @@ impl Forge for GitHub {
             text.map(str::to_string)
                 .with_context(|| format!("gh did not give the change request's {key}"))
         };
+        let url = said("url")?;
+        let at = PullAddress::parse(&url)?;
         Ok(ChangeRequestSeen {
-            url: said("url")?,
+            repository: format!("{}/{}/{}", at.host, at.owner, at.name),
+            url,
             head: head_and_labels(&v),
             commit: said("headRefOid")?,
             base: said("baseRefName")?,
@@ -2079,6 +2082,8 @@ fn merge_read(words: &[String]) -> Option<MergeAsked> {
         } else {
             MergeWhen::Now
         },
+        commit: read.commit.map(String::from),
+        read: MergeRead::Whole,
     })
 }
 
@@ -2088,6 +2093,7 @@ struct MergeWords<'a> {
     /// Those that are no option.
     names: Vec<&'a str>,
     repository: Option<&'a str>,
+    commit: Option<&'a str>,
     auto: bool,
     /// It takes back an earlier `--auto` and merges nothing.
     disables: bool,
@@ -2108,7 +2114,8 @@ impl<'a> MergeWords<'a> {
             let on = !matches!(value, Some("false" | "False" | "FALSE" | "f" | "F" | "0"));
             match name {
                 "repo" => self.repository = value.or_else(|| rest.next()),
-                "author-email" | "body" | "body-file" | "match-head-commit" | "subject" => {
+                "match-head-commit" => self.commit = value.or_else(|| rest.next()),
+                "author-email" | "body" | "body-file" | "subject" => {
                     if value.is_none() {
                         rest.next();
                     }
@@ -2156,8 +2163,14 @@ impl<'a> MergeWords<'a> {
 /// The merge a PUT of the merge API asks for, in the repository its path names, or one of the GraphQL
 /// API, which names a change request by an id only the forge can read.
 fn api_merge_asked(words: &[String]) -> Option<MergeAsked> {
-    const MUTATIONS: [&str; 2] = ["mergePullRequest", "enablePullRequestAutoMerge"];
-    if words.iter().any(|w| w == "graphql")
+    const MUTATIONS: [&str; 3] = [
+        "mergePullRequest",
+        "enablePullRequestAutoMerge",
+        "enqueuePullRequest",
+    ];
+    if words
+        .iter()
+        .any(|w| w.rsplit('/').next() == Some("graphql"))
         && words
             .iter()
             .any(|w| MUTATIONS.iter().any(|m| w.contains(m)))
@@ -2165,6 +2178,8 @@ fn api_merge_asked(words: &[String]) -> Option<MergeAsked> {
         return Some(MergeAsked {
             target: MergeTarget::Unknown,
             when: MergeWhen::Now,
+            commit: None,
+            read: MergeRead::InPart,
         });
     }
     let action = action_read(words)?;
@@ -2186,6 +2201,8 @@ fn api_merge_asked(words: &[String]) -> Option<MergeAsked> {
             Some(_) | None => MergeTarget::Unknown,
         },
         when: MergeWhen::Now,
+        commit: None,
+        read: MergeRead::InPart,
     })
 }
 

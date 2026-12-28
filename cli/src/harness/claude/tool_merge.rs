@@ -2,7 +2,35 @@
 
 use serde_json::Value;
 
-use crate::forge::{ChangeRequestName, ChangeRequestPlace, MergeAsked, MergeTarget, MergeWhen};
+use crate::forge::{
+    ChangeRequestName, ChangeRequestPlace, MergeAsked, MergeRead, MergeTarget, MergeWhen,
+};
+
+const NAMES: [&str; 14] = [
+    "pullNumber",
+    "pull_number",
+    "pullRequestNumber",
+    "pull_request_number",
+    "prNumber",
+    "pr_number",
+    "number",
+    "pr",
+    "pullRequest",
+    "url",
+    "pullRequestUrl",
+    "pull_request_url",
+    "prUrl",
+    "pr_url",
+];
+const REPOSITORIES: [&str; 4] = ["repo", "repository", "repo_name", "repository_name"];
+const HOWS: [&str; 6] = [
+    "auto",
+    "expectedHeadSha",
+    "mergeMethod",
+    "merge_method",
+    "method",
+    "stack",
+];
 
 /// The merge that the tool `name` makes with `input`, when the name says that it merges a pull
 /// request.
@@ -34,37 +62,38 @@ pub fn read(name: &str, input: &Value) -> Option<MergeAsked> {
         } else {
             MergeWhen::Now
         },
+        commit: input["expectedHeadSha"].as_str().map(String::from),
+        read: extent_read(input),
     })
+}
+
+/// Whether every field of `input` is known, says one thing and has a value that is understood.
+fn extent_read(input: &Value) -> MergeRead {
+    let given: Vec<&str> = input
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, value)| !value.is_null())
+        .map(|(key, _)| key.as_str())
+        .collect();
+    let count = |keys: &[&str]| given.iter().filter(|key| keys.contains(key)).count();
+    let known = count(&NAMES) + count(&REPOSITORIES) + count(&HOWS) + count(&["owner"]);
+    let switch = |key: &str| input[key].is_null() || input[key].is_boolean();
+    if known == given.len()
+        && count(&NAMES) <= 1
+        && count(&REPOSITORIES) <= 1
+        && switch("auto")
+        && switch("stack")
+    {
+        MergeRead::Whole
+    } else {
+        MergeRead::InPart
+    }
 }
 
 /// The one pull request `input` names, or that of the current branch when it has only fields that
 /// say how to merge. `None` when it does not say for certain.
 fn target_read(input: &Value) -> Option<ChangeRequestPlace> {
-    const NAMES: [&str; 14] = [
-        "pullNumber",
-        "pull_number",
-        "pullRequestNumber",
-        "pull_request_number",
-        "prNumber",
-        "pr_number",
-        "number",
-        "pr",
-        "pullRequest",
-        "url",
-        "pullRequestUrl",
-        "pull_request_url",
-        "prUrl",
-        "pr_url",
-    ];
-    const REPOSITORIES: [&str; 4] = ["repo", "repository", "repo_name", "repository_name"];
-    const HOWS: [&str; 6] = [
-        "auto",
-        "expectedHeadSha",
-        "mergeMethod",
-        "merge_method",
-        "method",
-        "stack",
-    ];
     // Words of a field that may say where the pull request is.
     const PLACES: [&str; 9] = [
         "environment",
@@ -152,20 +181,13 @@ mod tests {
     #[test]
     fn a_tool_that_merges_a_pull_request_is_read_with_the_one_its_input_names() {
         let known = |name: &str, repository: Option<&str>, when| {
-            Some(MergeAsked {
-                target: MergeTarget::Known(ChangeRequestPlace {
-                    name: ChangeRequestName::Given(name.into()),
-                    repository: repository.map(String::from),
-                }),
-                when,
-            })
+            let place = ChangeRequestPlace {
+                name: ChangeRequestName::Given(name.into()),
+                repository: repository.map(String::from),
+            };
+            Some((MergeTarget::Known(place), when))
         };
-        let unknown = || {
-            Some(MergeAsked {
-                target: MergeTarget::Unknown,
-                when: MergeWhen::Now,
-            })
-        };
+        let unknown = || Some((MergeTarget::Unknown, MergeWhen::Now));
         let here = json!({ "owner": "o", "repo": "r", "pullNumber": 34 });
         for (tool, input, expected) in [
             (
@@ -201,13 +223,13 @@ mod tests {
             (
                 "mcp__x__merge_pr",
                 json!({ "method": "squash" }),
-                Some(MergeAsked {
-                    target: MergeTarget::Known(ChangeRequestPlace {
+                Some((
+                    MergeTarget::Known(ChangeRequestPlace {
                         name: ChangeRequestName::CurrentBranch,
                         repository: None,
                     }),
-                    when: MergeWhen::Now,
-                }),
+                    MergeWhen::Now,
+                )),
             ),
             // What it merges is not said, or in a way that is not known.
             ("mcp__x__merge_pr", json!({ "title": "x" }), unknown()),
@@ -237,7 +259,8 @@ mod tests {
             ("mcp__x__merge_branches", here.clone(), None),
             ("merge_pull_request", here, None),
         ] {
-            assert_eq!(read(tool, &input), expected, "{tool}");
+            let asked = read(tool, &input).map(|asked| (asked.target, asked.when));
+            assert_eq!(asked, expected, "{tool}");
         }
     }
 }

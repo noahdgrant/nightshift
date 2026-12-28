@@ -10,13 +10,13 @@ use serde_json::{json, Value};
 
 use crate::approvals::{approval_in_force, Approval, Approvals};
 use crate::containment::Place;
-use crate::deploy_guard::person_ask;
-use crate::forge::{ChangeRequestName, ChangeRequestVerb, Forge};
+use crate::deploy_guard::{commands_find, person_ask};
+use crate::forge::{ChangeRequestName, ChangeRequestSeen, ChangeRequestVerb, Forge};
 use crate::harness::{self, Decision, Hook, HookEvent, Kind, Prompts};
 use crate::layer::{self, Layer, Recorded};
 use crate::manifest::{self, CheckBeforeFinish, CheckBeforeMerge, SuperviseHooks};
 use crate::merge_guard::YES;
-use crate::merge_holds::Held;
+use crate::merge_holds::{CommitNamed, Held};
 use crate::os::{self, Os};
 use crate::record::Record;
 use crate::record_approval::{by_hand, MARKERS};
@@ -222,6 +222,58 @@ fn approves(forge: &dyn Forge, script: &str, commands: &[Vec<String>]) -> bool {
         })
 }
 
+/// What a session that approves the merge of change requests `ns` did not make is asked with, and
+/// when to say yes.
+const APPROVE_OTHER: &str = "This records that a person lets sessions merge change requests that `ns` did not make without being asked. Only a person gives that approval.";
+const APPROVE_OTHER_YES: &str = "Say yes only if you want exactly this.";
+
+/// What is said of a session that runs `script` when that approves the merge of change requests `ns`
+/// did not make. It holds wherever merges are held, so also without the rules of `ns-supervise`.
+pub fn other_approval_decide(
+    os: &dyn Os,
+    script: &str,
+    place: Place,
+    prompts: Prompts,
+) -> Option<Decision> {
+    let gives = commands_find(os, script).iter().any(|words| {
+        let after = words.windows(2).position(|w| w == ["unit", "approve"]);
+        let revokes = is_ns(words) && words.iter().any(|w| w == "--revoke");
+        !revokes
+            && after.is_some_and(|at| {
+                words[at..]
+                    .iter()
+                    .any(|w| w.starts_with("--other-changes") || w.starts_with("--change-request"))
+            })
+    });
+    gives.then(|| person_ask(place, prompts, APPROVE_OTHER, APPROVE_OTHER_YES))
+}
+
+/// Whether `words` run `ns` itself, and not another command that is given its words.
+fn is_ns(words: &[String]) -> bool {
+    let program = words.iter().find(|w| !os::assigns(w));
+    program.is_some_and(|program| program.rsplit('/').next() == Some("ns"))
+}
+
+/// Whether an approval of change requests `ns` did not make answers here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OtherApprovals {
+    Answer,
+    /// Nothing looks at the checks of a merge, so a person does.
+    ChecksOff,
+    /// None can be given, or something else is asked about that none answers.
+    None,
+}
+
+/// How to avoid the question for a change request `ns` did not make.
+const MERGE_OTHER: &str = "To let sessions merge without this question, a person runs `ns unit approve --change-request <number>` for this one at its present commit, or `ns unit approve --all --until <time> --other-changes` for all until then. After that a session merges without anyone being asked, when it names the commit:";
+
+/// The merges such an approval covers.
+const MERGE_OTHER_FORM: &str = "`gh pr merge <number> --squash --match-head-commit <commit>`, with nothing before or after it, or a merge tool given only `number`, `repository`, `method` and `expectedHeadSha`. The commit is the full one that was reviewed, and the newest of the change request.";
+
+const MERGE_OTHER_UNNAMED: &str = "A person approved this merge beforehand, but the approval covers only a merge that names its commit, and this one names none. Nobody needs to be asked. Run it again as";
+
+const MERGE_CHECKS_OFF: &str = "No approval given beforehand answers this while `before_merge` under `[check]` in .nightshift/nightshift.toml is false, for then nothing looks at the checks.";
+
 /// What is said besides of a merge that `ns unit approve` can cover.
 const MERGE_APPROVAL: &str = "An approval with `ns unit approve` covers only a script of nothing but approved merges, each written as `gh pr merge <number or address>` with no option but `--squash`, `--merge`, `--rebase`, `--delete-branch` or `--match-head-commit <commit>`.";
 
@@ -303,6 +355,7 @@ pub struct Merging<'a> {
     pub place: Place,
     pub prompts: Prompts,
     pub dir: &'a Path,
+    pub others: OtherApprovals,
 }
 
 /// How a session merges.
@@ -315,22 +368,32 @@ pub enum MergeBy<'a> {
 
 impl Merging<'_> {
     /// What is said of merges of which each is `held` or, when it is `None`, may go: a person is asked,
-    /// unless an approval covers the unit of each, and nothing else runs with them. Then they are
-    /// allowed, and written to the log when there is one.
+    /// unless an approval covers each, and nothing else runs with them. Then they are allowed, and
+    /// written to the log when there is one. One `ns` did not make goes only when it was written.
     pub fn merge_decide(&self, by: MergeBy, held: &[Option<Held>]) -> Option<Decision> {
         if held.iter().all(Option::is_none) {
             return None;
         }
         if let Some(allowed) = self.approved_find(by, held) {
+            let mut recorded = true;
             for entry in &allowed {
                 let Some(log) = self.log else { break };
                 if let Err(e) = log.append(entry) {
                     eprintln!("ns: cannot log the merge an approval allowed: {e:#}");
+                    recorded &= entry["unit"].is_string();
                 }
             }
-            return Some(Decision::Allow(
-                "A person approved this merge ahead of time with `ns unit approve`.".to_string(),
-            ));
+            if recorded {
+                return Some(Decision::Allow(
+                    "A person approved this merge ahead of time with `ns unit approve`."
+                        .to_string(),
+                ));
+            }
+        }
+        if self.commit_unnamed(by, held) {
+            return Some(Decision::Refuse(format!(
+                "{MERGE_OTHER_UNNAMED} {MERGE_OTHER_FORM}"
+            )));
         }
         let held: Vec<&Held> = held.iter().flatten().collect();
         let mut found: Vec<String> = Vec::new();
@@ -339,13 +402,21 @@ impl Merging<'_> {
                 found.push(said);
             }
         }
-        let mut units = held
+        let units: Vec<_> = held
             .iter()
             .filter(|h| matches!(h, Held::For { unit: Some(_), .. }))
-            .peekable();
-        if units.peek().is_some() {
-            let two = units.any(|h| h.needs_two());
-            found.push(if two { MERGE_TWO } else { MERGE_APPROVAL }.to_string());
+            .collect();
+        if held.iter().any(|h| h.other_coverable()) {
+            match self.others {
+                OtherApprovals::Answer => found.push(format!("{MERGE_OTHER} {MERGE_OTHER_FORM}")),
+                OtherApprovals::ChecksOff => found.push(MERGE_CHECKS_OFF.to_string()),
+                OtherApprovals::None => {}
+            }
+        }
+        if units.iter().any(|h| h.needs_two()) {
+            found.push(MERGE_TWO.to_string());
+        } else if !units.is_empty() {
+            found.push(MERGE_APPROVAL.to_string());
         }
         Some(person_ask(self.place, self.prompts, &found.join(" "), YES))
     }
@@ -357,25 +428,51 @@ impl Merging<'_> {
             .iter()
             .map(|held| self.approval_entry(held.as_ref()?))
             .collect::<Option<_>>()?;
-        let sure = match by {
+        self.form_sure(by, held).then_some(allowed)
+    }
+
+    /// Whether what is run merges these very change requests and does nothing else.
+    fn form_sure(&self, by: MergeBy, held: &[Option<Held>]) -> bool {
+        match by {
             MergeBy::Script(script) => {
                 let commands = self.os.script_commands(script);
                 commands.len() == held.len()
                     && script_is_sure(self.forge, script, &commands, self.dir)
             }
-            // The commit says that it is this repository's unit.
             MergeBy::Tool => held.iter().flatten().all(|held| match held {
-                Held::For { left_here, .. } => *left_here,
+                Held::For { tool_sure, .. } => *tool_sure,
                 Held::Untold(_) => false,
             }),
+        }
+    }
+
+    /// Whether an approval would cover these merges if they named their commits. A question about them
+    /// would reach only a person, and the session could not learn from it what to write.
+    fn commit_unnamed(&self, by: MergeBy, held: &[Option<Held>]) -> bool {
+        let unnamed = |held: &Held| match held {
+            Held::For { seen, named, .. } => {
+                *named == CommitNamed::Missing && self.other_approval_find(held, seen).is_some()
+            }
+            Held::Untold(_) => false,
         };
-        sure.then_some(allowed)
+        held.iter().all(|held| held.as_ref().is_some_and(unnamed)) && self.form_sure(by, held)
+    }
+
+    /// The approval in force for `seen`, which is `held` and which `ns` did not make.
+    fn other_approval_find(&self, held: &Held, seen: &ChangeRequestSeen) -> Option<Approval> {
+        if self.others != OtherApprovals::Answer || !held.other_coverable() {
+            return None;
+        }
+        let now = self.os.time_now();
+        approval_or_ask(self.approvals.approval_change_request_find(seen, now))
     }
 
     fn approval_entry(&self, held: &Held) -> Option<Value> {
         let Held::For {
             name,
-            unit: Some(unit),
+            unit,
+            seen,
+            named,
             ..
         } = held
         else {
@@ -384,6 +481,19 @@ impl Merging<'_> {
         if held.needs_two() {
             return None;
         }
+        let Some(unit) = unit else {
+            if *named != CommitNamed::Seen {
+                return None;
+            }
+            let approval = self.other_approval_find(held, seen)?;
+            return Some(json!({
+                "attention": MERGE_APPROVED,
+                "change_request": seen.url,
+                "commit": seen.commit,
+                "approval": approval.covers.name(),
+                "note": approval.note,
+            }));
+        };
         let approval = approval_find(self.approvals, self.log, self.os.time_now(), *unit)?;
         Some(json!({
             "attention": MERGE_APPROVED,
@@ -417,6 +527,10 @@ fn approval_find(
         Some(log) => approval_in_force(approvals, log, unit, now),
         None => approvals.approval_find(unit, now),
     };
+    approval_or_ask(found)
+}
+
+fn approval_or_ask(found: Result<Option<Approval>>) -> Option<Approval> {
     found.unwrap_or_else(|e| {
         eprintln!("ns: cannot read the approvals, so the merge is asked: {e:#}");
         None
@@ -832,6 +946,8 @@ mod tests {
             (action.verb == ChangeRequestVerb::Merge).then_some(MergeAsked {
                 target: MergeTarget::Known(place),
                 when: MergeWhen::Now,
+                commit: None,
+                read: MergeRead::Whole,
             })
         }
         fn change_request_see(
@@ -841,6 +957,7 @@ mod tests {
         ) -> Result<ChangeRequestSeen> {
             Ok(ChangeRequestSeen {
                 url: "https://f/o/r/pull/1".into(),
+                repository: "f/o/r".into(),
                 head: self.change_request_find(dir, &place.name)?,
                 commit: "abc".into(),
                 base: "main".into(),
@@ -1083,7 +1200,30 @@ mod tests {
         fn approval_unit_add(&self, _: u64, _: Option<&str>, _: DateTime<Local>) -> Result<()> {
             unreachable!()
         }
-        fn approval_all_add(&self, _: DateTime<Local>, _: Option<&str>) -> Result<()> {
+        fn approval_all_add(
+            &self,
+            _: DateTime<Local>,
+            _: Option<&str>,
+            _: &crate::approvals::Reach,
+        ) -> Result<()> {
+            unreachable!()
+        }
+        fn approval_change_request_add(
+            &self,
+            _: u64,
+            _: &ChangeRequestSeen,
+            _: Option<&str>,
+        ) -> Result<()> {
+            unreachable!()
+        }
+        fn approval_change_request_revoke(&self, _: u64) -> Result<()> {
+            unreachable!()
+        }
+        fn approval_change_request_find(
+            &self,
+            _: &ChangeRequestSeen,
+            _: DateTime<Local>,
+        ) -> Result<Option<Approval>> {
             unreachable!()
         }
         fn approval_unit_revoke(&self, _: u64) -> Result<()> {
@@ -1149,6 +1289,7 @@ mod tests {
             place: Place::Outside,
             prompts: Prompts::Shown,
             dir,
+            others: OtherApprovals::Answer,
         };
         let decision = shell_command_decide(&os, &Pushes, &Named, script, dir)
             .or_else(|| merging.merge_decide(MergeBy::Script(script), &found));

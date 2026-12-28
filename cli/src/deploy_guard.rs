@@ -85,18 +85,7 @@ pub fn decide(
     root: &Path,
     place: Place,
 ) -> Option<Decision> {
-    let page = match std::fs::read(root.join(deploy_page::PATH)) {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-        Err(e) => {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                eprintln!(
-                    "ns: cannot read {}, so it guards no command: {e}",
-                    deploy_page::PATH
-                );
-            }
-            return None;
-        }
-    };
+    let page = page_read(root)?;
     let lines = deploy_page::guarded_lines(&page)?;
     let guards: Vec<(&str, Guarded)> = lines
         .iter()
@@ -108,8 +97,53 @@ pub fn decide(
         merges.branch_moved |= words.iter().skip(1).any(|w| MOVES.contains(&w.as_str()));
         found
     })?;
-    let yes = "Say yes only if that page lets you authorize it and you know what goes out.";
-    Some(person_ask(place, call.prompts, &found, yes))
+    Some(person_ask(place, call.prompts, &found, YES))
+}
+
+const YES: &str = "Say yes only if that page lets you authorize it and you know what goes out.";
+
+/// The page of the checkout at `root`, when there is one that can be read.
+fn page_read(root: &Path) -> Option<String> {
+    match std::fs::read(root.join(deploy_page::PATH)) {
+        Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                eprintln!(
+                    "ns: cannot read {}, so it guards no command: {e}",
+                    deploy_page::PATH
+                );
+            }
+            None
+        }
+    }
+}
+
+/// What the page of the checkout at `root` says about merging the change request of `branch`, by
+/// whatever means: `None` when it does not guard that.
+pub fn branch_decide(
+    os: &dyn Os,
+    root: &Path,
+    branch: &str,
+    place: Place,
+    prompts: Prompts,
+) -> Option<Decision> {
+    let page = page_read(root)?;
+    let lines = deploy_page::guarded_lines(&page)?;
+    let guard = lines
+        .iter()
+        .find_map(|line| match guarded_read(os, line)? {
+            Guarded::Merge(guard) => like(&guard, branch).then_some(guard),
+            Guarded::Command(_) => None,
+        })?;
+    let found = merge_found(&guard, branch);
+    Some(person_ask(place, prompts, &found, YES))
+}
+
+fn merge_found(guard: &str, branch: &str) -> String {
+    format!(
+        "{} guards `{MERGE} {guard}`, and this merges the change request of `{branch}`.",
+        deploy_page::PATH
+    )
 }
 
 /// Has a person asked about what was `found` in a command, or refuses it where the question would
@@ -221,9 +255,7 @@ fn guard_find(
     };
     if let Some(branch) = &branch {
         if let Some(guard) = branches.iter().find(|guard| like(guard, branch)) {
-            return Some(format!(
-                "{page} guards `{MERGE} {guard}`, and this merges the change request of `{branch}`."
-            ));
+            return Some(merge_found(guard, branch));
         }
         // One that is not read whole may merge another than the one that was looked up.
         if forge.change_request_action_sure(dir, words) {

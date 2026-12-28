@@ -11,8 +11,8 @@ pub struct Args {}
 /// Writes the skills of this `ns` where the harnesses of the checkout it is run in find them, and
 /// makes their settings hold this version's hooks: those that hold a session to the checks, unless
 /// `[check] before_finish` turns them off, and those for a session that supervises `ns`, unless
-/// `[supervise] hooks` does, and the one that holds a merge to its checks, unless `[check]
-/// before_merge` turns that off, and asks before a command the deploy page guards. It adds to
+/// `[supervise] hooks` does, and those that hold a merge that must wait for its checks or for a
+/// person, unless both settings are off, and ask before a command the deploy page guards. It adds to
 /// `.nightshift/nightshift.toml`, when there is one, the settings it lacks and removes those `ns`
 /// no longer reads. Run again, it changes only what differs. A repository with only the framework
 /// gets neither those for a session that supervises `ns` nor the factory's settings. In a unit's
