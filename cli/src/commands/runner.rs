@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -5,8 +6,9 @@ use clap::Args as ClapArgs;
 use serde_json::{json, Value};
 
 use super::stop::unit_stop;
+use crate::lock::Holder;
 use crate::os::{Os, Runner, RunnerStop};
-use crate::{lock, manifest, os, summary, vcs};
+use crate::{lock, manifest, os, places, summary, vcs};
 
 /// What `ns runner` does to the schedule.
 pub enum Action {
@@ -39,55 +41,102 @@ ended: it starts no other unit, triage or troubleshoot session, writes the night
 prints {\"stopped\":\"runner_stop\",\"reason\":..}. With --now it also stops the units it runs at
 once, as an interrupt (SIGINT) or a request to terminate (SIGTERM) does: each gets back the
 status label it had before, prints {\"unit\":..,\"stopped\":\"runner_stop\",\"state\":..}, and the
-next ns runner start resumes it in that state. --now also stops every other unit that runs in the
-repository, such as one a person started with ns unit run, as ns unit stop does. An ns unit run
-that still waits for a place is no running unit and goes on waiting.
-Prints {\"pid\":..,\"stop\":\"after_unit\"|\"now\"}, the process asked to stop, as one JSON line, with
---now also \"units\", the units stopped outside the runner.
+next ns runner start resumes it in that state. --now also stops every other unit that runs or
+waits to start in the repository, such as one a person started with ns unit run, as ns unit stop
+does, and does so when no ns runner start runs too.
+Prints {\"pid\":..,\"stop\":\"after_unit\"|\"now\"}, the ns runner start asked to stop, as one JSON line,
+with --now also \"units\", the units stopped outside the runner; the pid is null when --now stopped
+no ns runner start.
 
-Exits 0 once the stop is asked, 1 when no ns runner start runs in this repository, and 2 on a flag
-or value it does not know.
+Exits 0 once the stop is asked, 1 when there was nothing to stop (without --now, no ns runner
+start; with it, no unit that runs or waits either) or nothing could be stopped, and 2 on a flag or
+value it does not know.
 
 Example: ns runner stop --now")]
 pub struct StopArgs {
-    /// Also stop every unit that runs in the repository at once, each left to resume.
+    /// Also stop every unit that runs or waits to start in the repository at once, each left to resume.
     #[arg(long)]
     now: bool,
 }
 
-/// Asks the process that holds the night's lock to end its night. Changes nothing when none does.
+/// Asks the night to end and, with `--now`, every other unit that runs to stop. Changes nothing
+/// when there is nothing to ask.
 pub fn stop(args: StopArgs) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&std::env::current_dir()?)?;
-    let (stop, name) = if args.now {
-        (RunnerStop::Now, "now")
-    } else {
-        (RunnerStop::AfterUnit, "after_unit")
-    };
-    // The lock, not a pid left in its file, says whether a night runs.
     let state_dir = vcs.state_dir_find(&root)?;
-    let Some(holder) = lock::lock_holder(&state_dir, super::auto::NIGHT_LOCK) else {
-        bail!("no ns runner start is running in this repository, so nothing was stopped");
+    // The lock, not a pid left in its file, says whether a night runs.
+    let night = lock::lock_holder(&state_dir, super::auto::NIGHT_LOCK).map(|holder| holder.pid);
+    let asked = if args.now {
+        now_stop(&state_dir, night)?
+    } else {
+        after_unit_stop(&state_dir, night)?
     };
-    os::get().runner_stop(holder.pid, stop)?;
-    let mut asked = json!({ "pid": holder.pid, "stop": name });
-    if stop == RunnerStop::Now {
-        // The runner stops its own units.
-        let mut units = Vec::new();
-        for (unit, other) in lock::units_running(&state_dir)? {
-            if other.pid == holder.pid {
-                continue;
-            }
-            match unit_stop(&state_dir, unit, other) {
-                Ok(()) => units.push(unit),
-                // It may have ended since; the others are stopped all the same.
-                Err(e) => eprintln!("ns: cannot stop unit {unit}: {e:#}"),
-            }
-        }
-        asked["units"] = units.into();
-    }
     println!("{asked}");
     Ok(())
+}
+
+fn after_unit_stop(state_dir: &Path, night: Option<u32>) -> Result<Value> {
+    let Some(pid) = night else {
+        let units: BTreeSet<u64> = places::units_waiting(state_dir)?
+            .into_iter()
+            .chain(lock::units_running(state_dir)?)
+            .map(|(unit, _)| unit)
+            .collect();
+        let mut nothing =
+            "no ns runner start is running in this repository, so nothing was stopped".to_string();
+        if !units.is_empty() {
+            let units: Vec<String> = units.iter().map(u64::to_string).collect();
+            nothing = format!(
+                "{nothing}; `ns runner stop --now` stops the units that run or wait to start: {}",
+                units.join(", ")
+            );
+        }
+        bail!(nothing);
+    };
+    os::get().runner_stop(pid, RunnerStop::AfterUnit)?;
+    Ok(json!({ "pid": pid, "stop": "after_unit" }))
+}
+
+fn now_stop(state_dir: &Path, mut night: Option<u32>) -> Result<Value> {
+    // Before anything that runs is stopped, which frees a place, and before the locks are read, so
+    // a unit that gets its place in between is not missed.
+    let waiting = places::units_waiting(state_dir)?;
+    let mut found = night.is_some() || !waiting.is_empty();
+    let mut units = BTreeSet::new();
+    units_stop(state_dir, waiting, &mut units);
+    if let Some(pid) = night {
+        if let Err(e) = os::get().runner_stop(pid, RunnerStop::Now) {
+            // It may have ended since, as a unit may.
+            eprintln!("ns: cannot stop ns runner start: {e:#}");
+            night = None;
+        }
+    }
+    let mut running = lock::units_running(state_dir)?;
+    // The runner stops its own units.
+    running.retain(|(unit, holder)| Some(holder.pid) != night && !units.contains(unit));
+    found |= !running.is_empty();
+    units_stop(state_dir, running, &mut units);
+    if !found {
+        bail!("no ns runner start is running in this repository and no unit runs or waits to start, so nothing was stopped");
+    }
+    if night.is_none() && units.is_empty() {
+        bail!("nothing was stopped");
+    }
+    Ok(json!({ "pid": night, "stop": "now", "units": units }))
+}
+
+/// Stops each of `asked` and adds those it stopped to `stopped`.
+fn units_stop(state_dir: &Path, asked: Vec<(u64, Holder)>, stopped: &mut BTreeSet<u64>) {
+    for (unit, holder) in asked {
+        match unit_stop(state_dir, unit, holder) {
+            Ok(()) => {
+                stopped.insert(unit);
+            }
+            // It may have ended since; the others are stopped all the same.
+            Err(e) => eprintln!("ns: cannot stop unit {unit}: {e:#}"),
+        }
+    }
 }
 
 /// The runner for the repository at `root`, from its settings and the running `ns`.

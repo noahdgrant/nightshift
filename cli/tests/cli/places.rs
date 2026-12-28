@@ -1,6 +1,6 @@
 //! Several units at once in a repository, up to `[run] max_running`, and those that wait.
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdout, ExitStatus};
 
 use serde_json::{json, Value};
@@ -318,6 +318,160 @@ fn a_stop_now_stops_every_unit_and_the_one_started_by_hand_too() {
         assert!(status.success(), "{stderr}");
         assert_eq!(seen[0], json!({"unit": unit, "state": "build"}));
     }
+}
+
+#[test]
+fn a_stop_now_without_a_night_stops_every_unit_and_a_plain_stop_only_names_them() {
+    let repo = Repo::new();
+    let path = units(&repo, &[5, 6], TWO);
+    let five = unit_run(&repo, &path, "5");
+    let six = unit_run(&repo, &path, "6");
+    building(&repo, 5);
+    building(&repo, 6);
+    let plain = run_args(&repo, &path, &["runner", "stop"]).code(1);
+    assert!(plain.get_output().stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&plain.get_output().stderr),
+        "ns: no ns runner start is running in this repository, so nothing was stopped; `ns runner stop --now` stops the units that run or wait to start: 5, 6\n"
+    );
+    let asked = run_args(&repo, &path, &["runner", "stop", "--now"]).success();
+    assert_eq!(
+        lines(&asked.get_output().stdout),
+        [json!({"pid": null, "stop": "now", "units": [5, 6]})]
+    );
+    for (unit, run) in [(5, five), (6, six)] {
+        let (seen, _, status) = run.ended();
+        assert_eq!(status.code(), Some(1));
+        let stopped = json!({"unit": unit, "stopped": "by_request", "state": "build"});
+        assert_eq!(seen.last().unwrap(), &stopped);
+    }
+}
+
+/// The end of a unit that was stopped while it waited to start.
+fn stopped_in_wait(repo: &Repo, run: Running, unit: u64) {
+    let (seen, stderr, status) = run.ended();
+    assert_eq!(status.code(), Some(1));
+    assert!(
+        stderr.contains(&format!(
+            "unit {unit} was stopped by request while it waited to start, and is left as it was"
+        )),
+        "{seen:?} {stderr}"
+    );
+    assert!(!builds(repo, unit));
+}
+
+#[test]
+fn a_stop_now_stops_a_waiting_unit_too_so_it_does_not_take_the_place_it_frees() {
+    let repo = Repo::new();
+    let path = units(&repo, &[5, 6], "");
+    let five = unit_run(&repo, &path, "5");
+    building(&repo, 5);
+    let mut six = unit_run(&repo, &path, "6");
+    six.until(waits);
+    let asked = run_args(&repo, &path, &["runner", "stop", "--now"]).success();
+    assert_eq!(
+        lines(&asked.get_output().stdout),
+        [json!({"pid": null, "stop": "now", "units": [5, 6]})]
+    );
+    assert_eq!(five.ended().0.last().unwrap()["stopped"], "by_request");
+    stopped_in_wait(&repo, six, 6);
+}
+
+#[test]
+fn a_stop_now_stops_a_unit_that_waits_with_none_running() {
+    let repo = Repo::new();
+    let path = units(&repo, &[5], "[run]\nmin_free_disk = \"999999T\"\n");
+    let mut five = unit_run(&repo, &path, "5");
+    five.until(waits);
+    let plain = run_args(&repo, &path, &["runner", "stop"]).code(1);
+    let stderr = String::from_utf8_lossy(&plain.get_output().stderr).into_owned();
+    assert!(
+        stderr.ends_with("the units that run or wait to start: 5\n"),
+        "{stderr}"
+    );
+    let asked = run_args(&repo, &path, &["runner", "stop", "--now"]).success();
+    assert_eq!(
+        lines(&asked.get_output().stdout),
+        [json!({"pid": null, "stop": "now", "units": [5]})]
+    );
+    stopped_in_wait(&repo, five, 5);
+}
+
+#[test]
+fn a_stop_now_with_a_night_stops_a_unit_that_waits_for_its_place() {
+    let repo = Repo::new();
+    let path = units(&repo, &[5, 6], "");
+    let night = night(&repo, &path, &[]);
+    building(&repo, 5);
+    let mut six = unit_run(&repo, &path, "6");
+    six.until(waits);
+    let asked = run_args(&repo, &path, &["runner", "stop", "--now"]).success();
+    assert_eq!(
+        lines(&asked.get_output().stdout),
+        [json!({"pid": night.child.id(), "stop": "now", "units": [6]})]
+    );
+    let (seen, stderr, status) = night.ended();
+    assert!(status.success(), "{stderr}");
+    assert_eq!(seen.last().unwrap()["stopped"], "runner_stop");
+    stopped_in_wait(&repo, six, 6);
+}
+
+/// Holds the lock `name` with the record of a process that is gone, as when it ends just after
+/// `ns` found it.
+fn lock_of_a_process_gone(repo: &Repo, name: &str) -> std::fs::File {
+    let mut lock = std::fs::File::create(repo.path.join(".git/ns").join(name)).unwrap();
+    lock.lock().unwrap();
+    // Above the largest pid Linux gives.
+    lock.write_all(b"4194305 1700000000\n").unwrap();
+    lock
+}
+
+#[test]
+fn a_stop_now_stops_the_units_when_the_night_ended_meanwhile() {
+    let repo = Repo::new();
+    let path = units(&repo, &[5], "");
+    let five = unit_run(&repo, &path, "5");
+    building(&repo, 5);
+    let _ended = lock_of_a_process_gone(&repo, "auto.lock");
+    let asked = run_args(&repo, &path, &["runner", "stop", "--now"]).success();
+    let printed = asked.get_output();
+    assert_eq!(
+        lines(&printed.stdout),
+        [json!({"pid": null, "stop": "now", "units": [5]})]
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&printed.stderr),
+        "ns: cannot stop ns runner start: no process 4194305 to stop\n"
+    );
+    assert_eq!(five.ended().0.last().unwrap()["stopped"], "by_request");
+}
+
+#[test]
+fn a_stop_now_without_a_night_stops_the_others_when_one_unit_ended_meanwhile() {
+    let repo = Repo::new();
+    let path = units(&repo, &[5, 6], TWO);
+    let six = unit_run(&repo, &path, "6");
+    building(&repo, 6);
+    let _ended = lock_of_a_process_gone(&repo, "unit-5.lock");
+    let asked = run_args(&repo, &path, &["runner", "stop", "--now"]).success();
+    let printed = asked.get_output();
+    assert_eq!(
+        lines(&printed.stdout),
+        [json!({"pid": null, "stop": "now", "units": [6]})]
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&printed.stderr),
+        "ns: cannot stop unit 5: no process 4194305 to stop\n"
+    );
+    assert_eq!(six.ended().0.last().unwrap()["stopped"], "by_request");
+
+    let asked = run_args(&repo, &path, &["runner", "stop", "--now"]).code(1);
+    let printed = asked.get_output();
+    assert!(printed.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&printed.stderr),
+        "ns: cannot stop unit 5: no process 4194305 to stop\nns: nothing was stopped\n"
+    );
 }
 
 /// Starts a night into a repository whose one place a unit started by hand has, and lets that unit
