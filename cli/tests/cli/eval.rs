@@ -107,6 +107,7 @@ fn a_skill_that_always_gives_the_expected_verdict_is_ok() {
         report(&out),
         serde_json::json!({
             "skill": "review",
+            "session": "unit",
             "runs": 3,
             "model": null,
             "effort": null,
@@ -778,6 +779,7 @@ fn proof_a_right_verdict_is_ok_and_the_run_sees_a_one_commit_repository() {
         report(&out),
         serde_json::json!({
             "skill": "review",
+            "session": "unit",
             "runs": 2,
             "model": null,
             "effort": null,
@@ -1262,6 +1264,7 @@ fn against_counts_each_case_with_the_old_and_the_new_text_side_by_side() {
         report(&out),
         serde_json::json!({
             "skill": "review",
+            "session": "unit",
             "runs": 2,
             "model": null,
             "effort": null,
@@ -2038,6 +2041,7 @@ esac"#;
         report(&out),
         serde_json::json!({
             "skill": "spec",
+            "session": "ordinary",
             "runs": 1,
             "model": null,
             "effort": null,
@@ -2251,6 +2255,72 @@ say "$(cat "$b/drink")""#;
         err.contains("points missing and unwanted: 2 and 2 then, 0 and 0 now"),
         "{err}"
     );
+}
+
+/// What the first session of an eval of `skill` was told, and the session its report names.
+fn told(skill: &str, extra: &[&str]) -> (String, String) {
+    let repo = Repo::new();
+    talk_case(&repo, skill, "tea", &[]);
+    let args = [&["--runs", "1"], extra].concat();
+    let out = talk(&repo, skill, "say 'tea'", &args).success();
+    let session = report(&out)["session"].as_str().unwrap().to_string();
+    (bin_read(&repo, "prompt.1"), session)
+}
+
+#[test]
+fn a_spec_or_a_plan_runs_on_the_text_of_either_session_and_its_report_names_it() {
+    for (skill, stage, rule) in [
+        ("spec", "**Stage**: spec", "You define the unit below"),
+        ("plan", "**Stage**: plan", "You plan the unit below"),
+    ] {
+        let (unit, session) = told(skill, &["--session", "unit"]);
+        assert_eq!(session, "unit");
+        for text in [stage, "\n# For a unit\n", rule, "\n\nI want tea.\n"] {
+            assert!(unit.contains(text), "{skill}: {text}");
+        }
+        let (ordinary, session) = told(skill, &["--session", "ordinary"]);
+        assert_eq!(session, "ordinary");
+        assert!(ordinary.contains(stage), "{skill}");
+        for text in ["# For a unit", rule] {
+            assert!(!ordinary.contains(text), "{skill}: {text}");
+        }
+        assert_eq!(told(skill, &[]), (ordinary, session));
+    }
+}
+
+#[test]
+fn a_session_a_skill_cannot_be_measured_on_is_refused_before_any_call() {
+    for (skill, session, why) in [
+        ("intent", "unit", "`ns` starts no session for an intent"),
+        ("review", "ordinary", "only the text for a unit asks for"),
+    ] {
+        let repo = Repo::new();
+        case(&repo, "good", Some("PASS"));
+        talk_case(&repo, "intent", "tea", &[]);
+        let out = talk(&repo, skill, "say 'tea'", &["--session", session]).failure();
+        let err = stderr(out);
+        assert!(err.contains(why), "{err}");
+        assert_eq!(calls(&repo), 0);
+    }
+}
+
+#[test]
+fn against_on_the_text_for_a_unit_compares_the_rules_of_both_versions() {
+    let repo = Repo::new();
+    let rules = repo.path.join("cli/prompts/ns-sdlc-plan.md");
+    std::fs::create_dir_all(rules.parent().unwrap()).unwrap();
+    std::fs::write(&rules, "OLDTEXT\n").unwrap();
+    git(&repo.path, &["add", "cli"]);
+    skill_commit(&repo, "ns-sdlc-plan", "TEXT");
+    std::fs::write(&rules, "NEWTEXT\n").unwrap();
+    talk_case(&repo, "plan", "tea", &[]);
+    let body = r#"if grep -q OLDTEXT "$b/prompt"; then echo coffee > "$b/drink"; fi
+if grep -q NEWTEXT "$b/prompt"; then echo tea > "$b/drink"; fi
+say "$(cat "$b/drink")""#;
+    let args = ["--runs", "2", "--against", "HEAD", "--session", "unit"];
+    let report = report(&talk(&repo, "plan", body, &args).success());
+    assert_eq!(report["session"], "unit");
+    assert_eq!(report["cases"][0]["change"], "better", "{report}");
 }
 
 #[test]
