@@ -22,8 +22,20 @@ impl Marked {
     /// Whether the unit marks `id` as a Should or Could. In a unit with no Must that can be read, the way
     /// it marks them is not understood, so every requirement is taken for one.
     pub fn is_optional(&self, id: &str) -> bool {
-        !self.musts.is_empty() && self.optional.iter().any(|name| name == id)
+        !self.musts.is_empty()
+            && !self.musts.iter().any(|must| must.id == id)
+            && self.optional.iter().any(|name| is_related(id, name))
     }
+}
+
+/// Whether the requirement `id` is `whole` or a part of it, as `R1.2` is of `R1`.
+pub(super) fn is_within(id: &str, whole: &str) -> bool {
+    id.strip_prefix(whole)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+pub(super) fn is_related(a: &str, b: &str) -> bool {
+    is_within(a, b) || is_within(b, a)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,12 +66,21 @@ fn priority(text: &str) -> Option<(Priority, &str)> {
     })
 }
 
-/// The id a requirement gives itself, such as `R2`, and what follows it.
+/// The id a requirement gives itself, such as `R2` or `R2.1`, and what follows it.
 pub(super) fn own_id(text: &str) -> Option<(&str, &str)> {
-    let digits = text.strip_prefix('R')?;
+    let mut rest = after_number(text, 'R')?;
+    while let Some(after) = after_number(rest, '.') {
+        rest = after;
+    }
+    Some((&text[..text.len() - rest.len()], rest))
+}
+
+/// What follows `mark` and a number at the start of `text`.
+fn after_number(text: &str, mark: char) -> Option<&str> {
+    let digits = text.strip_prefix(mark)?;
     let rest = digits.trim_start_matches(|c: char| c.is_ascii_digit());
-    let is_id = rest.len() < digits.len() && !rest.starts_with(|c: char| c.is_alphanumeric());
-    is_id.then(|| (&text[..text.len() - rest.len()], rest))
+    let is_number = rest.len() < digits.len() && !rest.starts_with(|c: char| c.is_alphanumeric());
+    is_number.then_some(rest)
 }
 
 /// The text of a list item that is in no other.

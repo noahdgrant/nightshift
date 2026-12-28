@@ -273,21 +273,17 @@ impl Requirement {
 
     /// The requirements its heading starts with, such as `R2`, or `R1` and `R2` for `R1, R2: x`.
     pub fn named(&self) -> Vec<&str> {
-        let heading = self.section.lines().next().unwrap_or_default();
-        let mut rest = heading.trim_start_matches(|c: char| "#*`".contains(c) || c.is_whitespace());
-        let mut names = Vec::new();
-        while let Some((name, after)) = musts::own_id(rest) {
-            names.push(name);
-            let after = after.trim_start();
-            let next = [",", "&", "/", "and "]
-                .into_iter()
-                .find_map(|joint| after.strip_prefix(joint));
-            match next {
-                Some(next) => rest = next.trim_start(),
-                None => break,
-            }
+        names(self.section.lines().next().unwrap_or_default())
+    }
+
+    /// The names a proof that carries it forward has to have shown.
+    pub fn ids(&self) -> Vec<&str> {
+        let named = self.named();
+        if named.len() > 1 {
+            named
+        } else {
+            vec![self.id()]
         }
-        names
     }
 
     /// Whether the proof met it.
@@ -382,15 +378,52 @@ impl Requirement {
     }
 }
 
+/// The requirements `line` starts with, after what marks it as a heading or a list item.
+fn names(line: &str) -> Vec<&str> {
+    let is_mark = |c: char| "*`".contains(c) || c.is_whitespace();
+    let mut rest = line.trim_start_matches(|c: char| !c.is_alphabetic());
+    let mut names = Vec::new();
+    while let Some((name, after)) = musts::own_id(rest) {
+        names.push(name);
+        let after = after.trim_start_matches(is_mark);
+        let next = [", and ", ",", "&", "/", "and "]
+            .into_iter()
+            .find_map(|joint| after.strip_prefix(joint));
+        match next {
+            Some(next) => rest = next.trim_start_matches(is_mark),
+            None => break,
+        }
+    }
+    names
+}
+
 /// The requirement sections of a proof, in order. A `### ` heading starts one; any
 /// heading above that level ends it, so `## Workarounds` is not part of one.
 pub fn requirements(text: &str) -> Vec<Requirement> {
-    sections(text).0
+    sections(text).requirements
 }
 
-/// The requirement sections of a proof, and the lines in none of them that are not code.
-fn sections(text: &str) -> (Vec<Requirement>, Vec<&str>) {
+/// The requirements that lines below the `Not proven (Should, Could)` heading start with, those of
+/// the headings there aside.
+pub fn not_proven(text: &str) -> Vec<&str> {
+    sections(text)
+        .not_proven
+        .into_iter()
+        .flat_map(names)
+        .collect()
+}
+
+struct Sections<'a> {
+    requirements: Vec<Requirement>,
+    /// The lines in no requirement that are not code.
+    outside: Vec<&'a str>,
+    /// The lines below the `Not proven (Should, Could)` heading that are neither code nor headings.
+    not_proven: Vec<&'a str>,
+}
+
+fn sections(text: &str) -> Sections<'_> {
     let mut outside = Vec::new();
+    let mut below = Vec::new();
     let mut found: Vec<(Vec<(&str, bool)>, bool)> = Vec::new();
     let mut inside = false;
     // The level of the `Not proven (Should, Could)` heading while inside it.
@@ -414,6 +447,8 @@ fn sections(text: &str) -> (Vec<Requirement>, Vec<&str>) {
             } else if level < 3 {
                 inside = false;
             }
+        } else if !is_code && not_proven.is_some() {
+            below.push(line);
         }
         match found.last_mut().filter(|_| inside) {
             Some((lines, _)) => lines.push((line, is_code)),
@@ -435,12 +470,20 @@ fn sections(text: &str) -> (Vec<Requirement>, Vec<&str>) {
             should_or_could,
         })
         .collect();
-    (requirements, outside)
+    Sections {
+        requirements,
+        outside,
+        not_proven: below,
+    }
 }
 
 /// The lines of a proof that say FAIL or INCONCLUSIVE beside the verdict lines of its requirements.
 pub fn strays(text: &str) -> Vec<String> {
-    let (requirements, outside) = sections(text);
+    let Sections {
+        requirements,
+        outside,
+        ..
+    } = sections(text);
     let mut found: Vec<String> = Vec::new();
     for r in &requirements {
         let heading = r.section.lines().next().unwrap_or_default();
