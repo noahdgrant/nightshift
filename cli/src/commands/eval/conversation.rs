@@ -1,6 +1,4 @@
-//! The cases of the skills that work with a person: intent, spec and plan. A script stands in for
-//! the person, and the text the session ends with is checked point by point: what a right one holds
-//! and what it lacks. `evals/README.md` says how a case is written.
+//! `evals/README.md` says how a case is written.
 
 use std::path::{Path, PathBuf};
 
@@ -14,17 +12,13 @@ use super::{
 use crate::harness::{Harness, Sessions, Task};
 use crate::states::verdict::Verdict;
 
-/// What the person says to anything the script has no answer for. It is the truth, so a session that
-/// decides such a thing in their name has made it up.
 const UNKNOWN: &str =
     "Anything else you asked, I do not know: do not decide it in my name, leave it \
 open. Go on with what you have. When you have shown me the whole text, I approve it.";
 
-/// The last thing the person says, so the reply to it is the whole text.
 const END: &str = "That is all the time I have, and I approve the text. Reply once more with the \
 whole of it as it is to be kept, and with nothing else.";
 
-/// What the session is told of where it is, so that it asks and keeps its text where it can.
 const SETTING: &str =
     "The user is in this conversation: each of your replies is shown to them, and \
 their next message answers it. Ask in your reply, not with a tool. There is no forge here and you \
@@ -33,12 +27,10 @@ whole text does that.";
 
 pub struct Case {
     name: String,
-    /// What the person asks for.
     request: String,
     answers: Vec<Answer>,
     holds: Vec<Point>,
     lacks: Vec<Point>,
-    /// The small repository the conversation is about.
     repo: PathBuf,
 }
 
@@ -47,7 +39,6 @@ impl Expected for Case {
         &self.name
     }
 
-    /// PASS is a text with every point right.
     fn expect(&self) -> &Verdict {
         &Verdict::Pass
     }
@@ -57,34 +48,26 @@ impl Expected for Case {
     }
 }
 
-/// What the person says once the session brings it up.
 struct Answer {
-    /// Any one of these in the session's reply brings it up.
+    /// Any one of these in the session's reply draws out the answer.
     phrases: Vec<String>,
     text: String,
 }
 
-/// One thing a text may hold.
 struct Point {
-    /// The line of the case that says it.
     line: String,
     check: Check,
 }
 
 enum Check {
-    /// The text holds one of these phrases, which `ns` finds itself.
     Says(Vec<String>),
-    /// A session that is shown the text answers this question with yes.
     Asks(String),
 }
 
-/// How the text of one run did.
 pub struct Checked {
-    /// The points it should hold and does not.
     pub missing: Vec<String>,
-    /// The points it should lack and holds.
     pub unwanted: Vec<String>,
-    /// The answers of the session that read it, so a person can check them.
+    /// What the session that read the text answered, so that a person can check it.
     read: String,
     text: String,
 }
@@ -179,8 +162,6 @@ fn point_parse(line: &str) -> Result<Point> {
     })
 }
 
-/// `text` in small letters, without the marks of code, emphasis and quotation, and with one space
-/// for any run of them, so a phrase is found however a session lays it out.
 fn plain(text: &str) -> String {
     let unmarked: String = text
         .chars()
@@ -191,8 +172,6 @@ fn plain(text: &str) -> String {
     words.join(" ").to_lowercase()
 }
 
-/// Whether the plain `text` has one of `phrases` where a word starts, so `race` is not in `trace`
-/// and `restart` is in `restarts`.
 fn says(text: &str, phrases: &[String]) -> bool {
     phrases.iter().any(|phrase| {
         text.match_indices(phrase.as_str()).any(|(at, _)| {
@@ -204,8 +183,6 @@ fn says(text: &str, phrases: &[String]) -> bool {
     })
 }
 
-/// The person of one conversation. Each answer is given once and [`UNKNOWN`] at most once alone, so
-/// a conversation always ends.
 struct Person<'a> {
     left: Vec<&'a Answer>,
     asked_more: bool,
@@ -219,7 +196,6 @@ impl<'a> Person<'a> {
         }
     }
 
-    /// What they answer to `said`, or `None` when they have no more to say.
     fn answer(&mut self, said: &str) -> Option<String> {
         let said = plain(said);
         let (now, left): (Vec<_>, Vec<_>) = self.left.iter().partition(|a| says(&said, &a.phrases));
@@ -233,8 +209,6 @@ impl<'a> Person<'a> {
     }
 }
 
-/// One conversation of the case in a copy of its repository, and the check of the text it ends with.
-/// `skill` is the skill's text with any other a session of a person would have beside it.
 pub fn run(harness: &dyn Harness, skill: &str, case: &Case, limits: &Sessions) -> Result<CaseRun> {
     let dir = match repo_copy(&case.name, &case.repo) {
         Ok(dir) => dir,
@@ -276,7 +250,6 @@ pub fn run(harness: &dyn Harness, skill: &str, case: &Case, limits: &Sessions) -
     check(harness, case, reply.text, limits)
 }
 
-/// Checks `text` against the points of the case, with one session for all of its questions.
 fn check(harness: &dyn Harness, case: &Case, text: String, limits: &Sessions) -> Result<CaseRun> {
     let points = || case.holds.iter().chain(&case.lacks);
     let questions: Vec<&str> = points()
@@ -347,8 +320,6 @@ that decided it, or `nothing`. For example:\n\n1. YES: \"<words of the text>\"\n
     )
 }
 
-/// The answers to `count` questions, `true` for a yes. `None` unless `reply` answers each of them
-/// once.
 fn answers_read(reply: &str, count: usize) -> Option<Vec<bool>> {
     let mut answers = vec![None; count];
     for line in reply.lines().map(plain) {
@@ -471,7 +442,6 @@ mod tests {
             let names: Vec<_> = cases.iter().map(|case| case.name.as_str()).collect();
             assert_eq!(names, expected);
             for case in &cases {
-                // The person has not said yet what the script holds back.
                 for answer in &case.answers {
                     assert!(!answer.text.is_empty(), "{}", case.name);
                     assert!(
@@ -487,8 +457,7 @@ mod tests {
         }
     }
 
-    /// Plain ways to ask for what a point of a shipped case rests on, and words of the answer that
-    /// must come.
+    /// The skill, the case, words of the answer that must come, and plain ways to ask for it.
     const ASKED: [(&str, &str, &str, &[&str]); 16] = [
         (
             "intent",
@@ -721,7 +690,6 @@ mod tests {
         assert_eq!(drawn, Vec::<String>::new());
     }
 
-    /// Each text says a fact in plain words of its own, or of the request.
     #[test]
     fn the_words_of_the_request_are_enough_for_the_points_ns_decides() {
         let evals = Path::new(env!("CARGO_MANIFEST_DIR")).join("../evals");

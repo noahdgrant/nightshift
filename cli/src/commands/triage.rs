@@ -30,11 +30,8 @@ pub struct Args {
     model: Option<String>,
 }
 
-/// Decides what each unit needs next, and records the decision as the unit's labels. A unit that
-/// cannot be triaged is reported and left as it was, and the others go on.
 pub fn run(args: Args) -> Result<()> {
     let root = vcs::get().root_find(&std::env::current_dir()?)?;
-    // Read here so a bad value stops `ns` before it runs anything.
     let model = manifest::model_read(&root, Place::Triage, args.model.as_deref())?;
     let (forge, harness) = (forge::get(), harness::get());
     let effort = manifest::effort_read(&root, Place::Triage, None, &*harness, model.as_deref())?;
@@ -76,9 +73,6 @@ pub fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
-/// Triages each of `units`, printing one JSON line for each that was. A unit that cannot be
-/// triaged is reported on stderr and left as it was. Returns how many could not be. A failed
-/// session counts toward `streak`, and once it is reached no more units are triaged.
 pub fn units_triage(
     forge: &dyn Forge,
     harness: &dyn Harness,
@@ -107,7 +101,6 @@ pub fn units_triage(
                     })
                 )
             }
-            // The runner was stopped at once: the session did not go wrong, and the night ends.
             Err(e) if os::stopped_of(&e).is_some() => {
                 eprintln!("ns: unit {unit} was not triaged: {e:#}");
                 break;

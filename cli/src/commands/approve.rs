@@ -49,10 +49,6 @@ pub struct Args {
     revoke: bool,
 }
 
-/// Approves, or with `--revoke` stops approving, the merge of change requests that wait for a
-/// person, and prints one JSON line for each approval changed. The supervisor hook allows a merge
-/// an approval covers. With `--spec` or `--plan` it approves that text of one unit instead, as a
-/// comment on the unit.
 pub fn run(args: Args) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&std::env::current_dir()?)?;
@@ -94,8 +90,7 @@ const CHECKS_OFF: &str = "sessions are still asked about the change requests ns 
 const RELEASE: &str =
     "This covers a release's change request too, unless the deploy page guards its merge.";
 
-/// Approves the change requests `args` names, or takes their approvals back. When one of them cannot
-/// be approved, none is.
+/// When one change request cannot be approved, none is.
 fn change_requests_approve(
     forge: &dyn Forge,
     approvals: &dyn Approvals,

@@ -23,7 +23,6 @@ pub struct Args {
     json: bool,
 }
 
-/// Prints what each harness session of the unit said and ran, oldest first. Changes nothing.
 pub fn run(args: Args) -> Result<()> {
     let state = match &args.state {
         None => None,
@@ -39,7 +38,7 @@ pub fn run(args: Args) -> Result<()> {
     let harness = harness::get();
     for session in sessions {
         let raw = std::fs::read(&session.path)?;
-        // A supervised session's transcript is not kept yet, and is kept empty.
+        // A supervised session is kept empty when no transcript of it was found.
         let missing = raw.is_empty();
         if args.json {
             if missing {

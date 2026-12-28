@@ -16,21 +16,18 @@ use crate::{
     artifact, auto, forge, harness, lock, manifest, places, status, token_totals, vcs, workspace,
 };
 
-/// Whether `unit_describe` asks the forge for the change request's checks, which the list skips.
 #[derive(Clone, Copy, PartialEq)]
 enum ChecksRead {
     Skip,
     Read,
 }
 
-/// Whether `findings` carries the text of the findings as well as their counts.
 #[derive(Clone, Copy, PartialEq)]
 enum FindingsText {
     CountsOnly,
     WithText,
 }
 
-/// Whether the unit's change request is held for a person to review.
 #[derive(Clone, Copy, PartialEq)]
 enum ReviewHold {
     Held,
@@ -58,7 +55,6 @@ pub struct ShowArgs {
     findings: bool,
 }
 
-/// What `ns unit list` and `ns unit show` ask for: one unit in full, or the list.
 pub struct Args {
     unit: Option<u64>,
     findings: bool,
@@ -88,10 +84,6 @@ impl From<ShowArgs> for Args {
     }
 }
 
-/// Prints every open unit, in the order `ns runner start` takes them, with its status, where the run log
-/// says it stands, and its change request, and for an open one whether it is `current` with the
-/// base branch or `behind` it, which only the unit's workspace can say. Given a unit, prints that
-/// one in full instead: see `unit_detail`. Changes nothing.
 pub fn run(args: Args) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&std::env::current_dir()?)?;
@@ -153,8 +145,6 @@ pub fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
-/// Every open unit of the repository at `root`, in the order `ns runner start` takes them, as `ns unit list`
-/// lists it.
 pub(crate) fn units_list(root: &std::path::Path) -> Result<Vec<Value>> {
     let vcs = vcs::get();
     let forge = forge::get();
@@ -191,8 +181,6 @@ pub(crate) fn units_list(root: &std::path::Path) -> Result<Vec<Value>> {
         .collect()
 }
 
-/// Notes on a ready unit the areas it waits for, each with the unit that has taken it, when
-/// `ns runner start` would pass it over for them.
 fn area_waits_describe(described: &mut Value, unit: &Unit, taken: &Taken) {
     let waits = taken.waits_of(unit);
     if !waits.is_empty() && unit.labels.iter().any(|l| l == auto::READY) {
@@ -200,8 +188,8 @@ fn area_waits_describe(described: &mut Value, unit: &Unit, taken: &Taken) {
     }
 }
 
-/// `text` with each control character written as its escape, so forge text (a title anyone who
-/// opens an issue chooses) cannot move the cursor or send sequences to the person's terminal.
+/// Anyone who opens an issue chooses its title, which must not send control sequences to the
+/// person's terminal.
 fn terminal_safe(text: &str) -> String {
     text.chars()
         .map(|c| {
@@ -214,8 +202,6 @@ fn terminal_safe(text: &str) -> String {
         .collect()
 }
 
-/// Whether `unit` is in progress with no process that runs it or waits for a place to: its run died
-/// without a trace.
 fn is_stale(
     forge: &dyn Forge,
     root: &std::path::Path,
@@ -236,8 +222,6 @@ fn is_stale(
         && !has_process()?)
 }
 
-/// The state a run of unit `id` that got stuck, was stopped or was killed ended in. `None` when it
-/// ended in another way, and when the run log does not say, which must not fail a list.
 fn cut_off_in(log: &RunLog, id: &str) -> Option<State> {
     match log.resume(id).ok()? {
         Resume::At(state) => (!log.is_waiting(id).ok()?).then_some(state),
@@ -246,8 +230,6 @@ fn cut_off_in(log: &RunLog, id: &str) -> Option<State> {
     }
 }
 
-/// The command that goes on with what a person changed in the workspace of unit `id`, which ended in
-/// `state`. `None` when nobody did, and when that cannot be read, which must not fail a list.
 fn repair_command(
     vcs: &dyn Vcs,
     root: &std::path::Path,
@@ -292,7 +274,6 @@ fn unit_describe(
                     checks_describe(forge.change_request_checks_get(root, cr.number)?);
             }
             if queue && cr.state == ChangeState::Open && wanted.path.exists() {
-                // An unreachable origin must not fail the whole list; the base is just unknown.
                 described["base"] = match ship::base_behind(vcs, log, root, &wanted.path, &id) {
                     Ok(Some(_)) => "behind",
                     Ok(None) => "current",
@@ -331,7 +312,6 @@ fn unit_describe(
     if running.is_none() && is_stale(forge, root, &state_dir, unit)? {
         described["stale"] = true.into();
     }
-    // A supervised run waits on it: claimed, a supervisor works on it; open, none has yet.
     let offers = Offers::of(&state_dir).list()?;
     if let Some(offer) = offers.iter().find(|o| o.unit == unit.number) {
         described["offer"] =
@@ -346,13 +326,10 @@ fn checks_describe(checks: Checks) -> Value {
         Checks::Failed(names) | Checks::Infra(names) => {
             json!({ "state": "failing", "failing": names })
         }
-        // No check reported yet on an open request: none has started, so it is not passing.
         Checks::Pending | Checks::NoneReported => json!({ "state": "pending" }),
     }
 }
 
-/// Why `unit` waits for a person to approve its spec or its plan, when its status is one from which
-/// it would be planned or built next.
 fn approval_waits_find(
     forge: &dyn Forge,
     log: &RunLog,
@@ -366,7 +343,6 @@ fn approval_waits_find(
     }
     let comments = forge.unit_comments_list(root, unit.number)?;
     if !builds {
-        // Without a spec it waits for one, and with an approved one for a plan.
         return Ok(record_approval::spec_waits_find(unit, &comments));
     }
     let begun = super::run::unit_begun(log, unit.number)?;
@@ -375,10 +351,6 @@ fn approval_waits_find(
     Ok(record_approval::waits_find(unit, &comments, begun))
 }
 
-/// What a person must do next on `unit`, in a few words, and where to do it, or `None` when the
-/// unit needs nobody: it is ready with nothing to approve, running, waiting on other units, or its run reached `done` and
-/// it waits only for `ns` to grade a change request a person merged. The status label says whether a person is needed; the run log
-/// and the change request say which action.
 fn attention_find(
     forge: &dyn Forge,
     vcs: &dyn Vcs,
@@ -485,9 +457,6 @@ fn attention_find(
         path: dir, branch, ..
     } = workspace::locate(root, &id)?;
     match forge.change_request_get(root, &branch)? {
-        // Only a run that reached `done` or waited for the merge is graded and cleaned up by `ns`
-        // on its own; one that stopped at a gate after the merge waits for a person like any
-        // other gate.
         Some(cr)
             if cr.state == ChangeState::Merged
                 && matches!(
@@ -506,11 +475,9 @@ fn attention_find(
                 }
                 None => checks["state"].as_str().unwrap_or_default().to_string(),
             };
-            // The first reason, as `ship` gives it; `ns unit show` has them all.
             let why = match dir.exists() {
                 true => match ship::holds_list(vcs, root, &dir, &id) {
                     Ok(holds) => holds.into_iter().next(),
-                    // One workspace that cannot be read must not fail the whole list.
                     Err(e) => Some(format!("its reasons could not be read: {e:#}")),
                 },
                 false => None,
@@ -561,13 +528,6 @@ fn attention_find(
     }))
 }
 
-/// One unit in full: what `unit_describe` gives, with its spec and its plan and who approved them, the
-/// approval it waits for, the attempt it is in out of the most a state
-/// may have, how often a rebase conflict sent it back to `build`, the unit it waits for when that
-/// one merges next, why it stopped when it is stuck, the commit `ship` found that no review has
-/// judged, what a person must do when the unit waits for one, the tokens of its kept sessions, the
-/// paths of its artifacts, and how many findings the checks made (their text with `text`). What
-/// needs the unit's workspace is left out when the workspace is gone.
 fn unit_detail(
     forge: &dyn Forge,
     vcs: &dyn Vcs,
@@ -580,7 +540,6 @@ fn unit_detail(
     let id = unit.number.to_string();
     let mut described = unit_describe(forge, vcs, log, root, queue, unit, ChecksRead::Read)?;
     let areas = Areas::open(vcs, root)?;
-    // Only a ready unit that has not started can wait, so no other costs a look at every unit.
     if unit.labels.iter().any(|l| l == auto::READY) && areas.due(unit.number)? {
         area_waits_describe(&mut described, unit, &areas.taken(&forge.unit_list(root)?)?);
     }
@@ -598,7 +557,6 @@ fn unit_detail(
             described["waits_for"] = other.into();
         }
     }
-    // Only the sessions kept so far: the one running is kept when it ends.
     let kept = Transcripts::open(vcs, root)?.sessions(&id)?;
     described["tokens"] = token_totals::read(&*harness::get(), &kept).json();
     let last = log.last_move(&id)?;
@@ -622,7 +580,6 @@ fn unit_detail(
     if let Some(event) = log.unreviewed_last(&id)? {
         described["unreviewed"] = json!({ "commit": event["unreviewed"], "why": event["why"] });
     }
-    // Left by a merged unit, whose workspace may be gone by now.
     let left = states::after_merge::outstanding_shown(log, &id)?;
     if !left.is_empty() {
         described["after_merge"] = left.into();
@@ -649,10 +606,6 @@ fn unit_detail(
     Ok(described)
 }
 
-/// What a person must do, when `ns` knows: for a change request that waits for a person, the files
-/// that make them merge it; for a unit stuck as inconclusive, the requirements still
-/// unproven. A unit that waits for another reason (hardware, credentials, a decision) has none, for
-/// `ns` does not know what the person must do then.
 fn needs_find(
     vcs: &dyn Vcs,
     root: &std::path::Path,
@@ -676,8 +629,6 @@ fn needs_find(
     Ok(None)
 }
 
-/// The paths, in the workspace, of the build summary, the latest proof and the latest
-/// review, for each that exists.
 fn artifacts_list(dir: &std::path::Path, id: &str) -> Value {
     let path = |name: String| dir.join(artifact::DIR).join(id).join(name);
     let latest = |kind: &str| {
@@ -697,8 +648,6 @@ fn artifacts_list(dir: &std::path::Path, id: &str) -> Value {
     Value::Object(listed)
 }
 
-/// How many requirements the latest proof left unmet and how many findings each session of the latest review made, with
-/// their text when asked. `None` when no check has run.
 fn findings_read(dir: &std::path::Path, id: &str, text: FindingsText) -> Option<Value> {
     let read = |kind: &str| {
         let n = states::rounds_so_far(dir, id, kind);

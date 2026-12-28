@@ -24,12 +24,10 @@ pub struct Args {
     model: Option<String>,
 }
 
-/// Diagnoses a bug nobody has reproduced, adds the diagnosis to the unit and sends it on.
 pub fn run(args: Args) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&std::env::current_dir()?)?;
     let timeout = Duration::from_secs(args.harness_timeout_seconds);
-    // Read here so a bad value stops `ns` before it runs anything.
     let model = manifest::model_read(&root, Place::Troubleshoot, args.model.as_deref())?;
     let harness = harness::get();
     let effort = manifest::effort_read(
@@ -58,9 +56,6 @@ pub fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
-/// Troubleshoots each of `units`, printing one JSON line for each that was. A unit that cannot be
-/// is reported on stderr and left as it was. Returns how many could not be. A failed session
-/// counts toward `streak`, and once it is reached no more units are troubleshot.
 pub fn units_troubleshoot(
     forge: &dyn Forge,
     harness: &dyn Harness,
@@ -83,7 +78,6 @@ pub fn units_troubleshoot(
                     json!({ "unit": unit, "route": diagnosis.route.name() })
                 )
             }
-            // The runner was stopped at once: the session did not go wrong, and the night ends.
             Err(e) if os::stopped_of(&e).is_some() => {
                 eprintln!("ns: unit {unit} was not troubleshot: {e:#}");
                 break;

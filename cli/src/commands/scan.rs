@@ -41,7 +41,6 @@ pub struct RunArgs {
     model: Option<String>,
 }
 
-/// Scans the part of the code whose turn it is today.
 pub fn run(args: RunArgs) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&std::env::current_dir()?)?;
@@ -73,7 +72,6 @@ pub fn run(args: RunArgs) -> Result<()> {
     Ok(())
 }
 
-/// Prints what each scan did, oldest first, and then each withheld finding that is not settled.
 pub fn list() -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&std::env::current_dir()?)?;

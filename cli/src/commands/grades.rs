@@ -24,11 +24,6 @@ pub struct Args {
     json: bool,
 }
 
-/// Prints each rubric's pass rate and number of grades per ISO week, per `ns` version and per
-/// model of the unit's last `build` session, from `grades.jsonl`, then the tables per ISO week that
-/// the run log fills, one of them with the escaped defects of `grades.jsonl`, and the one of what came
-/// of the review findings in [`FINDINGS_FILE`]. What became of the
-/// units filed in those weeks is asked of the forge, in one call. Changes nothing and starts no session.
 pub fn run(args: Args) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&std::env::current_dir()?)?;
@@ -40,7 +35,6 @@ pub fn run(args: Args) -> Result<()> {
     let findings = RunLog::sibling_open(&*vcs, &root, FINDINGS_FILE)?.events()?;
     let harness = harness::get();
     let transcripts = Transcripts::open(&*vcs, &root)?;
-    // The tokens of a unit's kept sessions; `None` when none is kept or none says its tokens.
     let kept = |unit: &str| {
         let texts: Vec<String> = transcripts
             .sessions(unit)
@@ -52,7 +46,6 @@ pub fn run(args: Args) -> Result<()> {
         grades::kept_tokens(&*harness, &texts)
     };
     let since = now - i64::from(args.weeks) * 7 * 86_400;
-    // The rest needs no network, so a forge that cannot be asked costs only this number.
     let filed = forge::get().unit_filed_list(&root, since);
     let intents = match &filed {
         Ok(filed) => Intents::Filed(filed),

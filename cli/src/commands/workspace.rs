@@ -10,7 +10,7 @@ use crate::states::clean_up::{self, CleanUp};
 use crate::states::{retrospective, Context};
 use crate::{lock, status, vcs, workspace};
 
-/// How long a unit's retrospective may take before it is killed, as for `ns unit grade`.
+/// The default of `ns unit grade`.
 const HARNESS_TIMEOUT: Duration = Duration::from_secs(3600);
 
 #[derive(ClapArgs)]
@@ -67,8 +67,6 @@ pub fn remove(args: RemoveArgs) -> Result<()> {
     Ok(())
 }
 
-/// Removes the workspace and branch of each unit whose change request merged, after grading the
-/// unit when it has no grades, and then forgets workspaces whose directory is gone.
 pub fn prune(args: PruneArgs) -> Result<()> {
     let from = std::env::current_dir()?;
     let vcs = vcs::get();
@@ -104,8 +102,6 @@ pub fn prune(args: PruneArgs) -> Result<()> {
     Ok(())
 }
 
-/// Prunes the workspace of `unit` when its change request merged, and says what it did. `None`
-/// when the change request has not merged, so the workspace is still needed.
 fn unit_prune(
     from: &Path,
     root: &Path,
@@ -128,7 +124,6 @@ fn unit_prune(
         line["prune"] = "would_remove".into();
         return Ok(Some(line));
     }
-    // The same lock as `ns unit run`, so a unit is never pruned while it runs.
     let _lock = lock::unit_lock_take(&vcs.state_dir_find(root)?, &unit.to_string())?;
     let mut ctx = Context {
         harness_timeout: HARNESS_TIMEOUT,
@@ -145,7 +140,6 @@ fn unit_prune(
     Ok(Some(line))
 }
 
-/// `line` for a workspace left for the work it holds, which `why` says.
 fn skipped(mut line: Value, why: String) -> Value {
     if let Some(map) = line.as_object_mut() {
         map.remove("bytes");

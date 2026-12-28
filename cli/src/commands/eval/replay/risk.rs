@@ -1,6 +1,3 @@
-//! `ns replay run --risk`: ask the risk classifier about changes that merged, to see what it would
-//! have held before `[merge] risk` lets it hold anything.
-
 use std::collections::BTreeSet;
 use std::io::IsTerminal;
 use std::path::Path;
@@ -20,7 +17,6 @@ use crate::states::risk::{self, Risk};
 use crate::vcs::Vcs;
 use crate::{forge, harness, vcs, workspace};
 
-/// A unit's change as it merged.
 struct Merged {
     unit: u64,
     title: String,
@@ -28,8 +24,6 @@ struct Merged {
     diff: String,
 }
 
-/// The units the run log says reached `done` or that a person merged, by number. The forge says which
-/// of them merged.
 fn units_past(events: &[Value]) -> Vec<u64> {
     let units: BTreeSet<u64> = events
         .iter()
@@ -39,7 +33,6 @@ fn units_past(events: &[Value]) -> Vec<u64> {
     units.into_iter().collect()
 }
 
-/// The change of `unit` as it merged, or `None` when its change request has not merged.
 fn merged_find(vcs: &dyn Vcs, forge: &dyn Forge, root: &Path, unit: u64) -> Result<Option<Merged>> {
     let branch = workspace::locate(root, &unit.to_string())?.branch;
     let Some(cr) = forge
@@ -65,7 +58,7 @@ fn merged_find(vcs: &dyn Vcs, forge: &dyn Forge, root: &Path, unit: u64) -> Resu
     }))
 }
 
-/// The files `diff`, a plain diff with no renames, changes.
+/// Takes a diff with no renames.
 fn files_changed(diff: &str) -> Vec<String> {
     diff.lines()
         .filter_map(|line| line.strip_prefix("diff --git "))
@@ -74,7 +67,6 @@ fn files_changed(diff: &str) -> Vec<String> {
         .collect()
 }
 
-/// What one model said over all its sessions.
 #[derive(Default)]
 struct Tally {
     sessions: usize,
@@ -119,7 +111,6 @@ pub fn run(args: ReplayArgs) -> Result<()> {
     let (mut changes, mut waiting, mut left_out) = (Vec::new(), 0, 0);
     for unit in units {
         match merged_find(&*vcs, &*forge, &root, unit) {
-            // The classifier is not asked about a change that waits for a person anyway.
             Ok(Some(merged)) if !owners.holds(&files_changed(&merged.diff)).is_empty() => {
                 waiting += 1;
             }
@@ -215,7 +206,6 @@ pub fn run(args: ReplayArgs) -> Result<()> {
     Ok(())
 }
 
-/// Prints what the classifier `said` of `change`, `None` when its session gave no answer.
 fn said_print(change: &Merged, model: Option<&str>, said: Option<&Risk>, as_json: bool) {
     let word = said.map_or("failed", Risk::word);
     let reason = said.map(Risk::reason);

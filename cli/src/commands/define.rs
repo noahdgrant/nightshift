@@ -17,8 +17,6 @@ pub struct Args {
     harness_timeout_seconds: u64,
 }
 
-/// Works out a spec for the unit with you, records it, asks you to approve it, plans it and makes it
-/// ready for the agent.
 pub fn run(args: Args) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&std::env::current_dir()?)?;
@@ -49,8 +47,7 @@ pub fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
-/// Shows the person the spec that is on unit `number` now and asks whether they approve it. `ns` asks
-/// this itself, for the session that wrote the spec could say yes for them. No terminal is no yes.
+/// `ns` asks this itself, for the session that wrote the spec could say yes for the person.
 fn spec_approved(number: u64, spec: &str) -> Result<bool> {
     if !std::io::stdin().is_terminal() {
         return Ok(false);

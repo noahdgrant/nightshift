@@ -17,9 +17,6 @@ pub struct Args {
     harness_timeout_seconds: u64,
 }
 
-/// Plans the unit, records the plan on it and makes it ready for the agent. A unit that
-/// is held, stuck or waits for something else keeps its status. A spec that no person approved is
-/// not planned, and a risky plan waits for a person: `ns unit approve` approves either.
 pub fn run(args: Args) -> Result<()> {
     let root = vcs::get().root_find(&std::env::current_dir()?)?;
     let plan = plan::run(
@@ -37,8 +34,6 @@ pub fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
-/// `event`, which names unit `number`, with what its plan came to, with the approval it waits for, and
-/// with the status it kept and how to move on from there when planning did not change it.
 pub fn planned(mut event: Value, number: u64, planned: &Planned) -> Value {
     match &planned.plan {
         Plan::Slices(text) => event["slices"] = json!(text),
@@ -55,7 +50,7 @@ pub fn planned(mut event: Value, number: u64, planned: &Planned) -> Value {
             _ => format!("`ns unit triage {number}` decides what happens to it next"),
         });
     }
-    // Before anything the status leads to.
+    // The approval comes before anything the status leads to.
     if let Some(waits) = &planned.waits {
         event["waits_for_approval"] = json!(waits.why);
         event["next"] = json!(waits.next);

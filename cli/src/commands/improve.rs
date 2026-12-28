@@ -28,8 +28,6 @@ pub struct Args {
     model: Option<String>,
 }
 
-/// Files a unit for each cause that at least 3 different units failed on, from the grades of the
-/// last `--since` days. Changes nothing else, and `ns runner start` never runs it.
 pub fn run(args: Args) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&std::env::current_dir()?)?;

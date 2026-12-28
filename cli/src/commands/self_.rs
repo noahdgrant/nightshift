@@ -14,8 +14,6 @@ pub struct Args {
     version: Option<String>,
 }
 
-/// Installs `version`, and always the `ns-setup` skill of the running `ns` with the user's own
-/// skills, so that a session can set up a repository that has never seen `ns`.
 pub fn run(args: Args) -> Result<()> {
     let Some(version) = args.version else {
         let skills = Kind::ALL
@@ -32,7 +30,6 @@ pub fn run(args: Args) -> Result<()> {
         forge::get().as_ref(),
         os::get().as_ref(),
     )?;
-    // The version is what was asked for, and it is there, so its skill failing is only a warning.
     let skills: Vec<_> = Kind::ALL
         .into_iter()
         .map(|kind| {
@@ -46,7 +43,6 @@ pub fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
-/// Installs the skill for `kind`, and returns what is printed of it.
 fn skill_install(kind: Kind) -> Result<Value> {
     let (file, placed) = user_skill::install(kind)?;
     if placed == Placed::LeftAlone {

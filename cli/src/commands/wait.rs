@@ -8,7 +8,6 @@ use crate::offers::{Offers, Status};
 use crate::runlog::{self, RunLog};
 use crate::vcs;
 
-/// How often the run log is read again while nothing has happened.
 const POLL: Duration = Duration::from_millis(500);
 
 #[derive(ClapArgs)]
@@ -46,9 +45,6 @@ fn move_parse(name: &str) -> Result<Move, String> {
     })
 }
 
-/// Blocks until a unit of the repository gets stuck, waits for a person, merges, is stopped, is left unmerged or waits for a
-/// unit that merges next, or the night ends, as any `ns unit run` or `ns runner start` writes it to the run log, and prints that move as one JSON
-/// line. Changes nothing.
 pub fn run(args: Args) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&std::env::current_dir()?)?;
@@ -64,8 +60,6 @@ pub fn run(args: Args) -> Result<()> {
         .timeout
         .map_or(Timeout::Never, |s| Timeout::After(Duration::from_secs(s)));
     let mut watch = Watch::start(&log, units, on, start)?;
-    // The offers a supervisor was told of; `ns unit wait` is started again after each, and a batch
-    // is logged at once.
     let state_dir = vcs.state_dir_find(&root)?;
     let told = Told::at(state_dir.join("waited-offers"));
     let offers = Offers::of(&state_dir);
@@ -107,7 +101,6 @@ impl Told {
         Told(path)
     }
 
-    /// Whether the `times`th offer under `id` was printed, or a later one was.
     fn has(&self, id: &str, times: usize) -> bool {
         std::fs::read_to_string(&self.0).is_ok_and(|text| {
             text.lines()

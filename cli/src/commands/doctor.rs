@@ -33,12 +33,9 @@ pub struct Check {
     pub detail: String,
 }
 
-/// What the checks may look at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reach {
-    /// The files of the repository alone.
     Repository,
-    /// Also this machine, its programs and the forge.
     Everything,
 }
 
@@ -58,9 +55,6 @@ fn fail(name: &'static str, detail: impl Into<String>) -> Check {
     }
 }
 
-/// Checks the setup in the checkout this is run in, which is where `ns init` writes it, and prints
-/// what it found: the framework, and the factory only when the checkout has it. It changes nothing,
-/// and fails when any check does.
 pub fn run(_args: Args) -> Result<()> {
     let root = vcs::get().workspace_find(&std::env::current_dir()?)?;
     let results = checks_run(&root, Reach::Everything)?;
@@ -76,7 +70,6 @@ pub fn run(_args: Args) -> Result<()> {
     Ok(())
 }
 
-/// The checks that fail in the repository at `root`, of those that read only its files.
 pub fn repository_failures(root: &Path) -> Result<Vec<Check>> {
     let mut results = checks_run(root, Reach::Repository)?;
     results.retain(|c| !c.ok);
@@ -86,7 +79,6 @@ pub fn repository_failures(root: &Path) -> Result<Vec<Check>> {
 fn checks_run(root: &Path, reach: Reach) -> Result<Vec<Check>> {
     let everything = reach == Reach::Everything;
     let recorded = layer::read(root);
-    // A layer that cannot be read fails its own check; the framework is what every repository has.
     let layer = recorded.as_ref().map_or(Layer::Framework, |r| r.layer());
     let mut results = vec![pin(root), layer_named(recorded)];
     if everything {
@@ -142,7 +134,6 @@ fn checks_run(root: &Path, reach: Reach) -> Result<Vec<Check>> {
     Ok(results)
 }
 
-/// `.nightshift/nightshift.toml` must name the layer the repository has.
 fn layer_named(recorded: Result<Recorded>) -> Check {
     match recorded {
         Ok(Recorded::Named(layer)) => pass("layer", layer.name()),
@@ -158,8 +149,6 @@ fn layer_named(recorded: Result<Recorded>) -> Check {
     }
 }
 
-/// `.nightshift/nightshift.toml` must hold every setting `layer` reads, and none of the layer's
-/// tables a key `ns` no longer reads.
 fn settings_complete(root: &Path, layer: Layer) -> Check {
     const FILE: &str = ".nightshift/nightshift.toml";
     let document = match manifest::document_read(root) {
@@ -191,7 +180,6 @@ fn settings_complete(root: &Path, layer: Layer) -> Check {
     )
 }
 
-/// Each value of `[run.env]` must name only the placeholders `ns` fills in.
 fn unit_env(root: &Path) -> Check {
     let problems = match manifest::unit_env_read(root) {
         Ok(env) => env.problems(),
@@ -207,7 +195,6 @@ fn unit_env(root: &Path) -> Check {
     }
 }
 
-/// With `[notify]` set, the program its command starts must exist.
 fn notify() -> Check {
     let settings = match config::notify() {
         Ok(Some(settings)) => settings,
@@ -233,9 +220,6 @@ fn notify() -> Check {
     }
 }
 
-/// Each tool `[check] tools` names must be found and must run `<tool> --version` in the
-/// environment harness sessions get: this process's, from the repository's root. It does not run
-/// the check itself.
 fn tools(root: &Path) -> Check {
     let tools = match manifest::check_tools_read(root) {
         Ok(Some(tools)) if !tools.is_empty() => tools,
@@ -269,11 +253,7 @@ fn tools(root: &Path) -> Check {
     }
 }
 
-/// What is wrong with `tool`, or `None` when `<tool> --version`, run from `root`, succeeds within
-/// `timeout`.
 fn tool_problem(os: &dyn Os, root: &Path, tool: &str, timeout: Duration) -> Option<String> {
-    // One pipe for stdout and stderr, so what the tool says on either is read; no shell sees the
-    // name.
     let (said, wrote) = match std::io::pipe() {
         Ok(pipe) => pipe,
         Err(e) => return Some(format!("`{tool} --version` cannot start: {e}")),
@@ -329,12 +309,10 @@ fn tool_problem(os: &dyn Os, root: &Path, tool: &str, timeout: Duration) -> Opti
     }
 }
 
-/// The times `[runner]` sets at `root` must be ones `ns` can read. A runner that is installed must
-/// match the settings of the main checkout at `main`, the only one it runs in, and this `ns`; with
-/// none installed, those settings are not looked at.
+/// The settings at `root` are looked at only for times `ns` cannot read: an installed runner runs
+/// by those of the main checkout.
 fn runner(root: &Path, main: &Path) -> Check {
     const FIX: &str = "run `ns runner install`";
-    // The runner of the main checkout, with the times set at `settings`.
     let state = |settings: &Path| -> Result<RunnerState> {
         let ns = std::env::current_exe()?;
         let path = std::env::var("PATH").unwrap_or_default();
@@ -345,7 +323,6 @@ fn runner(root: &Path, main: &Path) -> Check {
         os::get().runner_check(&runner)
     };
     let found = match state(root) {
-        // Whether one is installed does not depend on the times.
         Ok(RunnerState::NotInstalled) => Ok(RunnerState::NotInstalled),
         Ok(RunnerState::Current | RunnerState::Differs) => state(main),
         Err(e) => Err(e),
@@ -396,8 +373,6 @@ fn harness(root: &Path) -> Check {
     pass("harness", seen.join(", "))
 }
 
-/// What holds the sessions that write unattended. It says so and never fails: `ns` gives each such
-/// session its rules itself, so there is nothing here to set up.
 fn containment(root: &Path) -> Check {
     match manifest::harness_read(root) {
         Ok(kinds) => {
@@ -407,16 +382,12 @@ fn containment(root: &Path) -> Check {
                 .collect();
             pass("containment", said.join("; "))
         }
-        // The harness check says so, and how to fix it.
         Err(_) => pass("containment", "not checked: the harnesses cannot be read"),
     }
 }
 
-/// A headless session must start with the repository's instructions, hooks and skills. Only one that
-/// says it does not fails: a harness that says nothing `ns` can read is no proof of it.
 fn sessions(root: &Path) -> Check {
     let Ok(kinds) = manifest::harness_read(root) else {
-        // The harness check says so, and how to fix it.
         return pass("sessions", "not checked: the harnesses cannot be read");
     };
     let mut seen = Vec::new();
@@ -511,8 +482,6 @@ fn labels_present(root: &Path, forge: &dyn Forge) -> Check {
     }
 }
 
-/// The forge must hold a change request to each convention in `chosen`. Its branch rules are looked at
-/// only when `reach` has the forge.
 fn enforced(
     root: &Path,
     forge: &dyn Forge,
@@ -536,9 +505,8 @@ fn enforced(
     protected.into_iter().chain([there]).collect()
 }
 
-/// The forge must require the check of each of `workflows` of a change request before it merges into
-/// the default branch. The framework works on a machine that cannot call the forge, so that is no
-/// fault there.
+/// The framework works on a machine that cannot call the forge, so being unable to is no fault
+/// there.
 fn protection(root: &Path, forge: &dyn Forge, workflows: &[Workflow], layer: Layer) -> Check {
     const NAME: &str = "protection";
     let unread = |what: &str, e: anyhow::Error| match layer {
@@ -578,7 +546,6 @@ fn protection(root: &Path, forge: &dyn Forge, workflows: &[Workflow], layer: Lay
     }
 }
 
-/// Each of `workflows` must be there and report its check.
 fn workflow(root: &Path, workflows: &[Workflow]) -> Check {
     let problems: Vec<String> = workflows.iter().filter_map(|w| w.problem(root)).collect();
     if problems.is_empty() {
@@ -591,8 +558,6 @@ fn workflow(root: &Path, workflows: &[Workflow]) -> Check {
     }
 }
 
-/// What a person must merge must be named, in a file that is committed and that `ns` can read:
-/// without one, every change waits for a person.
 fn owners(root: &Path) -> Check {
     match codeowners::read(vcs::get().as_ref(), root, "HEAD") {
         Ok(Owners::Read { place, .. }) => pass("codeowners", place),
@@ -612,8 +577,6 @@ fn owners(root: &Path) -> Check {
     }
 }
 
-/// `[merge] two_approvals` must be readable, and at least two people able to give an approval that
-/// counts, or a change it names never merges. A path that matches no file is a warning. A repository that does not set it gets no check.
 fn two_people(root: &Path, forge: &dyn Forge) -> Option<Check> {
     const NAME: &str = "two_approvals";
     let text = match manifest::document_read(root) {
@@ -660,17 +623,11 @@ fn two_people(root: &Path, forge: &dyn Forge) -> Option<Check> {
     })
 }
 
-/// The settings of each harness must hold exactly the hooks of this version that the repository
-/// wants: those that hold a session to the checks, and with the factory those for a session that
-/// supervises `ns`, each unless a setting turns them off, and the one for merges and the deploy
-/// page.
 fn hooks(root: &Path) -> Check {
     const FIX: &str = "run `ns repository sync`, then commit the settings it changes";
-    // The harness check already fails on harnesses it cannot read.
     let Ok(kinds) = manifest::harness_read(root) else {
         return pass("hooks", "not checked: the harnesses cannot be read");
     };
-    // Nor does the layer check pass on a layer it cannot read.
     if layer::read(root).is_err() {
         return pass("hooks", "not checked: the layer cannot be read");
     }
@@ -714,8 +671,6 @@ fn hooks(root: &Path) -> Check {
     }
 }
 
-/// A session a person starts must read the repository's instructions, and they must hold a line for
-/// each convention the settings say is chosen.
 fn instructions_reach(root: &Path) -> Check {
     const NAME: &str = "instructions";
     let (file, text) = match instructions::read(root) {
@@ -724,7 +679,7 @@ fn instructions_reach(root: &Path) -> Check {
         Err(e) => return fail(NAME, format!("{e:#}")),
     };
     let shown = file.strip_prefix(root).unwrap_or(&file).display();
-    // The harness check already fails on harnesses it cannot read.
+    // Harnesses that cannot be read fail the harness check.
     for kind in manifest::harness_read(root).unwrap_or_default() {
         if !harness::of(kind).instructions_read(root, &file) {
             return fail(
@@ -733,7 +688,6 @@ fn instructions_reach(root: &Path) -> Check {
             );
         }
     }
-    // `ns init` writes and saves nothing then, so nothing below would say that it did not.
     match instructions::links_away(root, &file).and_then(|away| Ok(away && conventions::unanswered(root)?)) {
         Ok(false) => {}
         Ok(true) => return fail(NAME, format!("{shown} is a link to a file outside the repository, so `ns init` wrote no convention; repair the link and run `ns init` again")),
@@ -763,8 +717,6 @@ fn instructions_reach(root: &Path) -> Check {
     }
 }
 
-/// The coding standards are the repository's own, so only their place is checked: the file an
-/// earlier `ns` kept is no longer written, and `ns` never deletes it.
 fn standards(root: &Path) -> Check {
     const PATH: &str = instructions::STANDARDS_PATH;
     const OLD: &str = instructions::STANDARDS_RETIRED_PATH;
@@ -784,9 +736,8 @@ fn standards(root: &Path) -> Check {
     }
 }
 
-/// The review page must not be where `ns` no longer reads it, nor be tracked under a name in another
-/// case: a disk that ignores case finds that one, but the VCS, which a review reads it with, does
-/// not. A repository may have none.
+/// A page tracked under a name in another case is found by a disk that ignores case, but not by the
+/// VCS, which a review reads it with.
 fn review(root: &Path) -> Check {
     const PATH: &str = review_page::PATH;
     const OLD: &str = review_page::OLD_PATH;
@@ -824,9 +775,6 @@ fn review(root: &Path) -> Check {
     }
 }
 
-/// No page may still hold a line of its first version that asks to be replaced: a session reads the
-/// page and learns nothing from it. A repository may have no page about deploys, but one it has
-/// lists the commands a person must authorize.
 fn pages(root: &Path, layer: Layer) -> Check {
     const NAME: &str = "pages";
     const DEPLOY: &str = deploy_page::PATH;
@@ -864,8 +812,6 @@ fn pages(root: &Path, layer: Layer) -> Check {
     }
 }
 
-/// Each signal must be a command. It is not run: `ns signal run --dry-run` does that. A project that
-/// names none gets no check, since many run nothing.
 fn signals(root: &Path) -> Option<Check> {
     const NAME: &str = "signals";
     match manifest::signals_read(root) {
@@ -878,7 +824,6 @@ fn signals(root: &Path) -> Option<Check> {
     }
 }
 
-/// The nights of the scan must be days of the week. A project that asks for no scan gets no check.
 fn scan(root: &Path) -> Option<Check> {
     const NAME: &str = "scan";
     match manifest::scan_nights_read(root) {
@@ -891,8 +836,6 @@ fn scan(root: &Path) -> Option<Check> {
     }
 }
 
-/// No page `ns` wrote a first version of may send a session to a skill that is gone. No check when none
-/// does.
 fn skill_names(root: &Path) -> Option<Check> {
     let mut stale = Vec::new();
     for page in init::pages_written() {
@@ -920,7 +863,7 @@ fn skill_names(root: &Path) -> Option<Check> {
     })
 }
 
-/// Whether the line lists `verify` next to a stage, so prose that says to verify something does not.
+/// Only next to a stage: prose that says to verify something is no list.
 fn lists_verify(line: &str) -> bool {
     let line = line.replace(['`', '.', ':'], "").replace(" and ", ",");
     let items: Vec<&str> = line
@@ -935,8 +878,6 @@ fn lists_verify(line: &str) -> bool {
     })
 }
 
-/// Each policy must be filled in and name stages that exist, or no stage works to it. A project with
-/// none gets no check, since most have none.
 fn policies(root: &Path) -> Option<Check> {
     const NAME: &str = "policies";
     let pages = match policies::read(root) {
