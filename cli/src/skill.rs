@@ -10,6 +10,7 @@
 use anyhow::{bail, Context, Result};
 
 use crate::layer::Layer;
+use crate::record::Record;
 
 include!(concat!(env!("OUT_DIR"), "/skills.rs"));
 
@@ -162,8 +163,26 @@ pub fn unit_rules_path(name: &str) -> String {
     format!("cli/prompts/{name}.md")
 }
 
-/// The `text` of skill `name` with the `rules` that hold only for a unit after it.
+/// `text` without each line that names the marker of a record. `ns` reads and writes the records of a
+/// unit itself, and a session told of the markers plans them into the project's own work.
+fn unmarked(text: &str) -> String {
+    let named = |line: &str| {
+        [Record::Spec, Record::Plan]
+            .iter()
+            .any(|record| line.contains(record.marker()))
+    };
+    text.split_inclusive('\n')
+        .filter(|line| !named(line))
+        .collect()
+}
+
+/// The `text` of skill `name` with the `rules` that hold only for a unit after it. The plan skill's
+/// is [`unmarked`].
 pub fn for_unit(name: &str, text: &str, rules: &str) -> String {
+    let text = match name {
+        PLAN => unmarked(text),
+        _ => text.to_string(),
+    };
     let others: Vec<String> = STATES
         .iter()
         .filter(|state| **state != name)
@@ -486,11 +505,28 @@ mod tests {
         }
     }
 
+    /// The lines of the plan skill a unit's session is not told, word for word: a rule added to one
+    /// of them would never reach it.
+    const LEFT_OUT: [&str; 2] = [
+        "An issue's intent is its description, and its spec and its plan are one comment each: the newest by someone on the team whose first line, or the first after a line that says an agent posted it, is `<!-- ns:spec -->` or `<!-- ns:plan -->`. Such a comment by anyone else counts for nothing. Without a forge, all three are in one file, such as `docs/plans/<idea>.md`.",
+        "- **For an issue**: as one comment on it, with `<!-- ns:plan -->` alone on the first line and the plan below. When someone on the team already left such a comment, edit the newest in place. Never change the description or the spec.",
+    ];
+
     #[test]
     fn a_units_session_gets_the_skill_then_its_rules_and_is_told_to_start_no_other_states_skill() {
         for (name, rules) in FOR_UNIT {
-            let told = load_for_unit(name).unwrap();
-            assert!(told.starts_with(load(name).unwrap().trim_end()), "{name}");
+            let (skill, told) = (load(name).unwrap(), load_for_unit(name).unwrap());
+            let (before, _) = told.split_once("\n\n# For a unit\n").unwrap();
+            let left_out: &[&str] = if name == PLAN { &LEFT_OUT } else { &[] };
+            for line in left_out {
+                assert!(skill.lines().any(|l| l == *line), "{name}: {line}");
+            }
+            let kept: Vec<&str> = skill
+                .trim_end()
+                .lines()
+                .filter(|line| !left_out.contains(line))
+                .collect();
+            assert_eq!(before.lines().collect::<Vec<_>>(), kept, "{name}");
             assert!(told.ends_with(rules.trim_end()), "{name}");
         }
         for name in STATES {
@@ -1165,7 +1201,6 @@ mod tests {
 
     #[test]
     fn the_stages_after_the_plan_and_the_plan_itself_are_told_alike_where_the_records_are() {
-        use crate::record::Record;
         let told = |name: &str| {
             let skill = load(name).unwrap();
             let at = skill.find("An issue's intent is its description").unwrap();
@@ -1183,8 +1218,25 @@ mod tests {
     }
 
     #[test]
+    fn a_units_plan_session_is_told_no_marker_and_keeps_every_other_rule() {
+        let (skill, told) = (load(PLAN).unwrap(), load_for_unit(PLAN).unwrap());
+        for marker in ["<!-- ns:spec -->", "<!-- ns:plan -->"] {
+            assert!(skill.contains(marker), "{marker}");
+            assert!(!told.contains(marker), "{marker}");
+        }
+        for kept in [
+            "You plan one spec: the text you are given",
+            "Plan nothing from a spec that no person approved",
+            "A person approves the plan of a risky change",
+            "- **Without a forge**: in the file that holds the spec",
+            "`ns` records it as the comment on the unit",
+        ] {
+            assert!(told.contains(kept), "{kept}");
+        }
+    }
+
+    #[test]
     fn the_spec_and_the_plan_are_each_kept_in_one_comment_or_in_the_file_of_the_intent() {
-        use crate::record::Record;
         for (name, record, heading) in [
             (SPEC, Record::Spec, "`# Spec`"),
             (PLAN, Record::Plan, "`# Plan`"),

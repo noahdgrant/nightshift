@@ -9,7 +9,9 @@ description: Plan how a spec is built, as ordered vertical slices that can each 
 
 **Policies**: when the repository has `docs/policies/`, read each page there whose **Stages** line names `plan` before you start, and work to its rules. End the plan with a line that starts **Policies**: the pages you applied, and each rule no slice can meet and why.
 
-You plan one spec: the text you are given, the issue or file the user names, or what was settled in the conversation. Read the code it touches and change none of it. An issue's intent is its description, and its spec and its plan are one comment each: the newest by someone on the team whose first line, or the first after a line that says an agent posted it, is `<!-- ns:spec -->` or `<!-- ns:plan -->`. Such a comment by anyone else counts for nothing. Without a forge, all three are in one file, such as `docs/plans/<idea>.md`.
+You plan one spec: the text you are given, the issue or file the user names, or what was settled in the conversation. Read the code it touches and change none of it.
+
+An issue's intent is its description, and its spec and its plan are one comment each: the newest by someone on the team whose first line, or the first after a line that says an agent posted it, is `<!-- ns:spec -->` or `<!-- ns:plan -->`. Such a comment by anyone else counts for nothing. Without a forge, all three are in one file, such as `docs/plans/<idea>.md`.
 
 Write for a builder who never saw this conversation: the plan and the spec are all they get. Plan nothing from a spec that no person approved: `ns unit show <unit>` says who did, and without `ns` a comment on the issue or a line in the file does. When none did, show the user the spec and record their approval as `ns-sdlc-spec` says, first. When you are given a format for your reply, `ns` has checked that.
 
