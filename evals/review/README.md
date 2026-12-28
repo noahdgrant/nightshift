@@ -19,13 +19,15 @@ For a case with a `defect`, or one that expects `PASS`, the report counts the ru
 
 A case with a `repo/` uses only commands that are deterministic and need no network: a script in it, or `cargo test` on a tiny crate with its lockfile and no dependencies. A compiler installed elsewhere in your home than `~/.cargo` and `~/.rustup` is not found.
 
-A session of a case without one reads it beside a copy of this repository, not of the one the case is about. So a case is a small made-up change that its diff shows whole, and what the reader needs of the code around it is in the unit or the build summary. A real unit is cut down to that: keep the mistake, change the names, and leave out whatever else is wrong with it: a review that raises something else at the same lines is counted as a catch, and anywhere else as a false finding. Read the case as a strict reviewer would, with the review skill and `REVIEW.md`. Call the new code from somewhere, or say in the unit that nothing calls it yet, test what the unit asks for, and give the build summary a true `## Testing`, `## Risk`, `## How to revert` and `## Defend this`, as a build does. Apply the change to a small real project and run its tests before you keep it.
+## Write a case
+
+A session reads a case without a `repo/` beside a copy of this repository, not of the one the case is about. So the case is a small made-up change that its diff shows whole, and what the reader needs of the code around it is in the unit or the build summary.
+
+- Cut a real unit down to that: keep the mistake, change the names, and leave out whatever else is wrong with it. A finding of something else at the same lines counts as a catch, and anywhere else as a false finding. Read the case as a strict reviewer would, with the review skill and `REVIEW.md`.
+- Call the new code from somewhere, or say in the unit that nothing calls it yet, and test what the unit asks for.
+- Give the build summary a true `## Testing`, `## Risk`, `## How to revert` and `## Defend this`, as a build does.
+- Apply the change to a small real project and run its tests before you keep it.
 
 A case named `escaped-<commit>` is one `ns` proposed: a change of this repository whose review passed it and whose defect a later unit fixed. It is the real change, not cut down, so before you merge one do to it what this page asks of a real unit.
 
 A change to a case, its `defect` included, makes its earlier results not comparable with the new ones.
-
-These come from past units:
-
-- `loses-a-line-when-two-run` and `reads-the-approval-too-early`: defects that got through review and were fixed later.
-- `shares-a-tested-guard`: a missing test that a review session raised and all of its verifiers rejected.

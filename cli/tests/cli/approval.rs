@@ -27,6 +27,14 @@ fn stderr(out: &assert_cmd::assert::Assert) -> String {
     String::from_utf8(out.get_output().stderr.clone()).unwrap()
 }
 
+/// What `ns unit show` prints of a unit whose spec no person has approved.
+pub fn waiting_shown() -> Value {
+    let repo = Repo::new();
+    forge(&repo, "Vague.", &["status:needs-define"]);
+    comments(&repo, &[(31, SPEC, "OWNER")]);
+    printed(&ns(&repo, &["unit", "show", "4"]).success())
+}
+
 #[test]
 fn a_person_reads_the_spec_approves_that_text_and_the_unit_says_who_and_when() {
     let repo = Repo::new();

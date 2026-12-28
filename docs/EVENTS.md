@@ -1,533 +1,563 @@
 # Events
 
-What `ns unit run`, `ns runner start`, `ns runner stop`, `ns unit grade`, `ns unit stop`, `ns unit wait`, `ns unit log --json`, `ns session list`, `ns session show`, `ns signal run`, `ns scan run`, `ns scan list` and `ns event list` print on stdout, for a session or a script that reads it. Each event is one JSON object on one line. What `ns` writes to stderr is not described here and is not a contract.
-
-A test (`cli/tests/cli/events.rs`) runs the commands through the fakes and compares what they print with the tables below. It fails when `ns` prints an event or a field that is not listed, when a listed one is never printed, and when a field has a type that is not listed.
+The JSON that `ns` prints on stdout, for a program or a session that reads it. [STATES.md](STATES.md) says what the states, the waits and the reasons mean, and `ns <noun> <verb> --help` has the flags and the exit status. The one-line output of `ns unit new`, `hold` and `release` and of `ns workspace prune` is in their `--help`.
 
 ## The contract
 
-- A field is added and never renamed or removed. A reader ignores fields it does not know.
-- A break (a field renamed or removed, a type changed, an event dropped) is deliberate, and the commit says so: its title or body names the event and the field.
-- There is no version field on an event. The version of `ns` is the version of the contract.
-- The types are JSON types. A field is present when its row says nothing else; one that is printed only sometimes says when.
-- `unit` is a number on every event, as on every other line `ns` prints, so a script matches a unit across commands without converting it. The events of a run's states once printed it as a string; that changed as a deliberate break.
+- Each line is one JSON object, except under `ns unit list`. Lines of units that run at once are interleaved, each whole and with its `unit`.
+- A field is added and never renamed or removed. Ignore fields and events you do not know. A break is deliberate, and the title or body of its commit names the event and the field.
+- Events carry no version: that of `ns` is the version of the contract.
+- A field that is not on every such line has a row that says when it is there.
+- `unit` is always a number. A time is in seconds since the epoch, unless its row says otherwise.
+- What `ns` writes to stderr is no contract, and nor are its files: read the run log with `ns event list`.
 
-The `areas`, `records`, `squash`, `read`, `scope`, `judged`, `carried_from`, `pushing`, `pushed`, `put_back`, `skipped`, `lap`, `notified`, `notify`, `holds`, `risk`, `risk_label`, `eval_case` and `attention` entries, and the one with `merged_as` (see `docs/STATES.md`), that `ns unit run` and `ns runner start` append to the run log are not printed by them, so they are not events here. `notified` and `notify` are described under Notify in `docs/STATES.md`; `ns unit wait` prints an `attention` entry as described under `ns unit wait`. A `risk` entry is the risk classifier's answer on the change `ship` is about to merge: `{"unit":"<unit>","commit":"<the commit it was asked about>","base":"<the commit its diff was taken from>","risk":"hold"|"pass"|"failed","reason":"<one sentence>"}`, where `failed` is a session that gave no answer while the risk classifier only records. A `records` entry says which spec and plan the next session of the unit works from, and is written before a `build` or `review` when it differs from the last one: `{"unit":"<unit>","records":{"spec":<record or null>,"plan":<record or null>}}`, a record being `{"fingerprint":"<as ns unit show gives it>","written":<when its comment last changed>,"approved":<when a person approved it, or null>}`, in seconds since the epoch. The `judged` entry of a review has `departed`, `true` or `false`, when the review says whether the change departs from the plan. A `risk_label` entry, `{"unit":"<unit>","state":"ship","change_request":<number>,"risk_label":"added"|"removed"}`, says that `ship` put `needs-human-merge` on the change request for the classifier's hold, or took that one off; a label with no `added` is somebody else's, and `ship` leaves it. `ship` writes `holds`, every reason a person must merge the change request, when it leaves one open, with `--merge` or without it, and `ns unit run` when it brings the change request up to date, each only when they differ from the last ones written since the last build: `{"unit":"<unit>","state":"ship","holds":[<sentence>,..]}`, with an empty list when there is no reason. The supervisor hook writes one more `attention` entry, `merge_approved`, for each merge an approval let through, and `ship` writes it, and does not print it, for a merge it made under `--merge` that an approval allowed (with the branch as `change_request`): `{"attention":"merge_approved","unit":"<unit>","change_request":"<name as the command gave it>","approval":"unit"|"all","note":<string or null>}`; `ns unit wait` ignores it. `ns unit approve` prints one JSON line for each approval it changes: `{"unit":<n>,"approved":"unit","note":..}`, `{"approved":"all","until":<RFC 3339>,"note":..}`, `{"unit":<n>,"revoked":true}` or `{"revoked":"all"}`. With `--spec` or `--plan` it approves no merge and prints `{"unit":<n>,"approved":"spec"|"plan","fingerprint":..,"by":<the account it is recorded as>,"next":<what to run>}`.
+A test, `cli/tests/cli/events.rs`, compares the tables below with what `ns` prints.
 
 ## `ns unit run`
 
-`ns unit run <unit>` prints one event for each thing it does, in order, as it does it. A reader tells the events apart by the field they have: `blocked_by`, `waits_for_approval`, `waits_for_areas`, `took_over`, `merged`, `comments_since_stuck`, `decided`, `waiting`, `unreviewed`, `not_merged`, `waits_for`, `waits_for_place`, `waits_for_disk`, `rerun`, `rebase`, `base_refused`, `base_rechecked`, `stopped`, `offer`, `session`, `heartbeat`, `from`, or else `state`. `ns runner start` prints the events of the units it runs in the same way, among its own. Events of units that run at once are interleaved, each a whole line that carries its `unit`.
+One line for each thing it does, as it does it, and each is also in the run log unless its section says otherwise. Tell the events apart by the first of these keys a line has: `blocked_by`, `waits_for_approval`, `waits_for_areas`, `took_over`, `merged`, `after_merge`, `comments_since_stuck`, `decided`, `waiting`, `unreviewed`, `not_merged`, `waits_for`, `waits_for_place`, `waits_for_disk`, `rerun`, `rebase`, `base_refused`, `base_rechecked`, `stopped`, `offer`, `session`, `heartbeat`, `from`, or else `state`.
 
 ### `ns unit run: state`
 
-Printed when a run begins at a state, when it resumes there, and when it finishes: the last line of a run that reached `done`. Also written to the run log.
+The run begins or resumes at a state, or has reached `done`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `unit` | `number` | The unit's number. |
-| `state` | `string` | The state the run is in: `setup`, `build`, `review`, `ship`, `retrospective`, `clean_up` or `done`. |
-
-### `ns unit run: offer`
-
-Printed under `--supervised` when a state needs a session: `ns` starts none, and the run waits until a supervisor claims the offer with `ns session start` and ends it with `ns session end`. An offer no one claims is waited for for ever, or under `ns runner start --supervised --until` until that time, when it is removed; a claimed one that does not end within `--harness-timeout-seconds` is a session that timed out, as a headless one is. A state that needs several sessions at once, such as a review with its sessions, prints one line for each offer, all before any ends, and waits for every one; a review then does the same for its first verifiers, and again for any more it needs once those have voted; a supervisor may run them side by side. After `ns session stop --usage-limit` the same offer is printed again once the limit resets. Its `session start` is printed once the run sees it claimed, and its `session end` once it ends, with the tokens and model of the transcript `ns session end` found; no `heartbeat` is printed for it. Also written to the run log.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `unit` | `number` | The unit's number. |
-| `offer` | `string` | The offer's id, `<unit>-<state>-<n>`, `n` being the number its transcript is kept under. |
-| `state` | `string` | The state the session runs for. |
-
-### `ns unit run: session start`
-
-Printed when a harness session starts. Also written to the run log.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `unit` | `number` | The unit's number. |
-| `session` | `string` | Always `start`. |
-| `state` | `string` | The state the session runs for. |
-| `n` | `number` | The number the session's transcript is kept under, from 1. |
-| `model` | `string or null` | The model the session uses; `null` is the harness's own. |
-| `effort` | `string or null` | The effort `ns` gave the session; `null` is the harness's own. In a supervised run it is the one `ns` would choose: the supervisor starts the session, and `ns` does not learn the effort it ran at. |
-
-### `ns unit run: heartbeat`
-
-Printed every 60 seconds while a session runs (`--heartbeat-seconds` sets the interval, `0` turns it off). Also written to the run log.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `unit` | `number` | The unit's number. |
-| `heartbeat` | `string` | The state the session runs for. |
-| `seconds` | `number` | The seconds the session has run. |
-| `last_tool` | `string or null` | The name of the last tool the harness ran; `null` before it has run one. |
-
-### `ns unit run: session end`
-
-Printed when a session ends, however it ends: finished, timed out, a usage limit or a harness that failed. Also written to the run log.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `unit` | `number` | The unit's number. |
-| `session` | `string` | Always `end`. |
-| `state` | `string` | The state the session ran for. |
-| `n` | `number` | The number the session's transcript is kept under. |
-| `seconds` | `number` | The seconds the session ran. |
-| `model` | `string or null` | The model the session's transcript records; `null` when it records none. |
-| `tokens` | `object` | `input`, `output`, `cache_read` and `cache_write`, each a number or `null` when the harness's stream does not report that kind. Never summed across kinds. |
+| `unit` | `number` | |
+| `state` | `string` | `setup`, `build`, `review`, `ship`, `retrospective`, `clean_up` or `done`. |
 
 ### `ns unit run: move`
 
-Printed when a unit moves from one state to another, and also written to the run log. A move that goes on to the next state has no `attempt` and no `reason`.
+The unit goes from one state to another.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `unit` | `number` | The unit's number. |
-| `from` | `string` | The state the unit leaves, or `stuck`. |
-| `to` | `string` | The state the unit moves to: the next one, an earlier one to try again, or `stuck`. |
-| `to_attempt` | `number` | Which attempt of `to` this will be, from 1. Not on the move that sends a finished unit back to `build` after a refresh failed, or to `review` or `ship` with the reason `unreviewed`. |
-| `attempt` | `number` | Which attempt of `from` just ended. Only on a move that is not to the next state. |
-| `reason` | `string` | Why the move is not to the next state: `failed`, `went_wrong`, `inconclusive`, `max_rounds` (review still found the work wanting in its last round, as `[review] max_rounds` counts them; the unit waits for a person's decision), `base_moved`, `unreviewed` (`ship` found the unit's branch at a commit the last proof and review did not both pass, so the unit goes back to `review`, or is `stuck` once that has happened more than `[run] max_attempts` times in the run, or at once when it has no build summary; from `clean_up` or `done`, the refresh of a finished unit found it), `checks_infra` (CI itself failed the change request's checks: cancelled, timed out or never started, also when run again), `conflict` (the unit could not be rebased onto a base branch another merge moved, by `ship` or before `build` or `review`, so the unit goes back to `build` to resolve it; it spends no attempt, so `to_attempt` is the attempt `build` was already in), `waiting_for_human` (`ship` left the change request for a person to merge, so the unit goes to `clean_up` without a retrospective and the run ends there with a `waiting` event; nothing failed), `unchanged` (`build` left the code as the last review that passed saw it, so the unit goes straight to `ship` without `review`), or a sentence when a stuck unit goes back to `build` because nothing changed since the check failed. Only on a move that is not to the next state. |
-| `model` | `string or null` | The model the session of `from` used; `null` is the harness's own. Only on a move out of `build` or `review`. |
-| `effort` | `string or null` | The effort `ns` gave the session of `from`, or in a supervised run would choose for it, as on `session start`; `null` is the harness's own. Only on a move out of `build` or `review`. |
-| `verdict` | `string` | `PASS`, `FAIL` or `INCONCLUSIVE`, as the review came to with its findings and the evidence for the requirements. Only on a move out of `review`, and on the `waiting` event after it. Left out when the evidence has none of these three, for example `ERROR`. |
-| `findings` | `number` | The findings of the review, summed over its sessions: only those that stand, not those its verifiers did not confirm. An earlier finding still open counts again in each review that leaves it open. On every move out of a `review` that judged the change, with or without `verdict`: not when the rebase before it sent the unit to `build` first. |
-| `not_confirmed` | `number` | The findings of a review its verifiers did not confirm, summed over review sessions. Only on a move out of `review`. |
-| `artifact` | `string` | The path in the workspace of the notes the state kept: `review-<n>.md` or `build.md`. Only on a move out of `build` or `review`. |
-| `sessions` | `array` | One `{"name":..,"verdict":..}` for each review session; a session's `verdict` is left out when its evidence has none of the three, for example `ERROR`. Only on a move out of `review`. |
-| `requirements` | `string` | The verdict on the requirements alone, `PASS`, `FAIL` or `INCONCLUSIVE`, as `proof-<n>.md` ends. With `reason` it says why a review did not pass: `FAIL` here sends the unit to `build` whatever the findings. Only on a move out of `review` that judged the change, and on the `waiting` event after it. |
-| `outstanding` | `array` | The ids, such as `R2`, of the requirements the review left to be checked once the change has merged. Only on a move out of `review` that left any, and on the `waiting` event after it. |
-| `change_request` | `string` | The address of the change request `ship` left for a person to merge. Only on the move out of `ship` with the reason `waiting_for_human`. |
-| `conflicts` | `array` | One `{"file":..,"commit":..}` for each file the rebase onto the base branch conflicted in: its path, and the newest commit on the base branch since the unit's branch left it that changed it. `commit` is left out when no commit there changed the file by that name, as when the unit's own commit renamed it. Only on a move with the reason `conflict`, and on the move back to `build` that a refresh's conflict causes. |
-| `error` | `string` | What `from` failed with, the text `ns` printed on stderr. For a push that failed it holds the last 4000 bytes of each of its stdout and stderr, so what a hook that stopped it printed: text to read, that nobody vetted. Only on a move with the reason `went_wrong`, and left out when a build session that left several commits could not be resumed. |
-| `evidence` | `string` | The text of `evidence.md`, why the refresh failed. Only on the move from `clean_up` back to `build` that a failed refresh causes. |
+| `unit` | `number` | |
+| `from` | `string` | A state, or `stuck`. |
+| `to` | `string` | A state, or `stuck`. |
+| `to_attempt` | `number` | Which attempt of `to` this will be, from 1. Not when a refresh sends a unit that waits for its merge back. |
+| `attempt` | `number` | Which attempt of `from` ended. Only when `to` is not the next state. |
+| `reason` | `string` | Why `to` is not the next state, and only then. To `stuck`: `failed`, `went_wrong`, `inconclusive`, `max_rounds`, `base_moved`, `unreviewed` or `checks_infra`. Back, to try again: one of these but `max_rounds` and `base_moved`, or `conflict`, a rebase conflict, which spends no attempt. Ahead: `unchanged`, from `build` to `ship`, since the code is what the last review passed; `waiting_for_human`, from `ship` to `clean_up`, since a person merges, which is no failure. A sentence when a stuck unit goes back to `build` because nothing changed since. |
+| `error` | `string` | What went wrong, as on stderr. Only with `went_wrong`, and not always. It can hold the output of a hook: text nobody vetted. |
+| `model` | `string or null` | The model of the session of `from`; `null` is the harness's own. Only out of `build` and `review`. |
+| `effort` | `string or null` | As `model`, for the effort `ns` chose. |
+| `artifact` | `string` | The path of `build.md` or `review-<n>.md`. Only out of `build` and `review`. |
+| `verdict` | `string` | `PASS`, `FAIL` or `INCONCLUSIVE`: the whole review. Only out of `review`, as are the next five. Left out when a review ended in none of them. |
+| `requirements` | `string` | The same three, on the requirements alone. |
+| `findings` | `number` | The findings that stand. |
+| `not_confirmed` | `number` | Those its verifiers did not confirm. |
+| `sessions` | `array` | `{"name":..,"verdict":..}` for each review session. `verdict` is left out as above. |
+| `outstanding` | `array` | The ids, such as `R2`, of the requirements left until after the merge, when there are any. |
+| `change_request` | `string` | The address of the change request a person merges. Only with `waiting_for_human`. |
+| `conflicts` | `array` | `{"file":..,"commit":..}` for each file that conflicted, with the newest commit on the base branch that changed it, left out when none did by that name. Only after a conflict. |
+| `evidence` | `string` | Why a refresh failed. Only from `clean_up` to `build`. |
 
 ### `ns unit run: waiting`
 
-Printed when the run stops before a state because gates ask it to (the default), and the next `ns unit run` goes on from there. Also the last line of a run whose change request `ship` left for a person to merge, gates or not, and of each `ns unit run` of the unit while the change request is open. Once it has merged, the next `ns unit run` grades the unit, cleans up and moves it to `done`. Also written to the run log.
+The run stops at a gate, or for a person to merge. The next `ns unit run` goes on from there.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `unit` | `number` | The unit's number. |
-| `waiting` | `string` | The state the unit waits to run, or `merge` when it waits for a person to merge its change request. |
-| `change_request` | `string` | Only with `merge`: the address of the change request. |
-| `refresh` | `string` | Only with `merge`, when the run is not from `ns runner start`: `current` when the change request was up to date with the base branch, `refreshed` when `ns` rebased it and the checks passed (the change request's and, unless `[ship] recheck_locally` is `false`, a local run first), `rechecked` when it was up to date but CI itself had failed its checks (or, with `recheck_locally` `false`, they had failed or not finished), and they then passed. A unit an older `ns` logged as `done` with its change request open gets it on its `state` line. |
-| `approvals` | `string` | Only with `merge`: as on `not_merged` below, when two people have not both approved the change, and `--merge` and `ns unit approve` allow the merge or `[merge] queue` is `false`. |
-| `verdict` | `string` | Repeated from the move just before, when it had it. |
-| `requirements` | `string` | Repeated from the move just before, when it had it. |
-| `findings` | `number` | Repeated from the move just before, when it had it. |
-| `not_confirmed` | `number` | Repeated from the move just before, when it had it. |
-| `artifact` | `string` | Repeated from the move just before, when it had it. |
-| `sessions` | `array` | Repeated from the move just before, when it had it. |
-| `outstanding` | `array` | Repeated from the move just before, when it had it. |
-
-### `ns unit run: took_over`
-
-Printed when `ns unit run` finds that a change request for the unit's branch exists, opened by a person, and takes it over. Also written to the run log.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `unit` | `number` | The unit's number. |
-| `took_over` | `number` | The number of the change request. |
-| `commit` | `string` | The change request's last commit, which `ship` then takes for one that passed. |
-| `merged_at` | `number` | Only when the change request has merged: when, in seconds since the epoch. |
-
-### `ns unit run: merged`
-
-Printed when `ns unit run`, `ns runner start` or `ns unit grade` finds that a person merged the change request `ship` left for them, just before the retrospective grades the unit. Also written to the run log.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `unit` | `number` | The unit's number. |
-| `merged` | `number` | The number of the change request. |
-| `merged_at` | `number` | When it merged, in seconds since the epoch, when the forge says. |
-
-### `ns unit run: after_merge`
-
-Printed when `ns unit run`, `ns runner start` or `ns unit grade` has checked, after the merge, a requirement the review left outstanding: one line for each. A requirement left `unchecked` is checked again by `ns runner start` at the start of each of the next nights, with no unit running, and each of those checks prints one more line for it (see `docs/STATES.md`). Also written to the run log.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `unit` | `number` | The unit's number. |
-| `after_merge` | `string` | The requirement's id, such as `R2`. |
-| `result` | `string` | `confirmed`, `failed` or `unchecked`. |
-| `item` | `string` | The requirement's `AFTER MERGE` line. |
-| `reason` | `string` | What the check saw, or why it could not look; for an `unchecked` one, what would prove it. |
-| `section` | `string` | The requirement's section of the proof. Only on an `unchecked` one, which is checked again once the workspace it was read from is gone. |
-| `follow_up` | `number` | The number of the unit filed for it. Only on a `failed` one whose unit could be filed. |
-
-### `ns unit run: comments_since_stuck`
-
-Printed when `ns unit run` resumes a unit stuck as `inconclusive` that has comments from the team, not posted by `ns`, posted or edited after the move to `stuck`, so a person can tell `review` is shown their answer. A changed spec or plan counts too, whoever wrote it. Also written to the run log.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `unit` | `number` | The unit's number. |
-| `comments_since_stuck` | `number` | How many such comments there are. |
-
-### `ns unit run: decided`
-
-Printed when `ns unit run --decide` acts on a unit whose review still found the work wanting after `[review] max_rounds` rounds, or, for `build`, on a unit that stopped for another reason. Also written to the run log. For `accept` and `build` it is the move out of where the unit was, which `ns unit run` resumes from; for `close` it moves nothing.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `unit` | `number` | The unit's number. |
-| `decided` | `string` | `accept`, `build` or `close`, as `--decide` said. |
-| `from` | `string` | `stuck`, or for `build` also the state a unit that is not stuck stopped in: `clean_up` for one that waits for a merge, `done` for one whose change request is still open. Not for `close`. |
-| `to` | `string` | `ship` for `accept`, `build` for `build`. Not for `close`. |
-| `note` | `string` | The `--note` that `build` is told. Only for `build`. |
-
-### `ns unit run: blocked_by`
-
-Printed, and nothing else runs, when open units block the unit and `--ignore-blockers` is not given. The exit status is not zero. Also written to the run log.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `unit` | `number` | The unit's number. |
-| `blocked_by` | `array` | The numbers of the open units that block it. |
-
-### `ns unit run: waits_for_approval`
-
-Printed, and nothing else runs, when a unit that has not started waits for a person to approve its spec or its plan, or for `ns` to judge whether it may go without a spec; its status stays as it was. Also printed when the spec or the plan of a unit that runs has changed and waits: the run stops before the next session and the unit becomes `status:waiting-for-human`. The exit status is not zero. Also written to the run log. `ns runner start` prints it for each ready unit it passes over, again when the reason changes, and does not write it to the run log; the unit stays ready and the night goes on.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `unit` | `number` | The unit's number. |
-| `waits_for_approval` | `string` | Why the unit waits. From `ns runner start` it ends with what to do. |
-| `next` | `string` | What a person does about it. Not from `ns runner start`. |
-
-### `ns unit run: waits_for_areas`
-
-Printed, and nothing else runs, when other units have taken an area of a unit that has not started, and `--same-area` is not given. The exit status is not zero. Also written to the run log. `ns runner start` prints it for each ready unit it passes over, again when what the unit waits for changes, and does not write it to the run log; the unit stays ready and the night goes on.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `unit` | `number` | The unit's number. |
-| `waits_for_areas` | `array` | One `{"unit":..,"area":..}` for each area it shares with a unit that has taken it: that unit's number and the `area:` label. |
-
-### `ns unit run: not_merged`
-
-Printed when `ship` does not merge the change request, so a person does: the change touches a path that has an owner in `CODEOWNERS` or that `[merge] two_approvals` names, the risk classifier held it, the unit's recorded base was refused or could not be checked (`base_refused`, below), or the base branch kept moving. Also written to the run log, except when the base branch kept moving.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `unit` | `number` | The unit's number. |
-| `state` | `string` | Always `ship`. |
-| `not_merged` | `string` | Why, in a sentence. |
-| `approvals` | `string` | How many approvals of two people the change still waits for, on which commit, and whether enough people can give one. Only when `[merge] two_approvals` asks for them and they are not all there. |
-
-### `ns unit run: unreviewed`
-
-Printed when `ship`, or the refresh of a unit waiting for a merge, finds the unit's branch at a commit that the last proof and review did not both pass. Nothing of it is pushed, and a move to `review`, or to `stuck`, follows, or to `ship` for a unit that waits for a merge and has no build summary ([`STATES.md`](STATES.md) has the rules). Also written to the run log.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `unit` | `number` | The unit's number. |
-| `state` | `string` | Always `ship`. |
-| `unreviewed` | `string` | The commit the branch is at. |
-| `reviewed` | `string` | The commit the last review passed, or `ns` took over from a person. Left out when the run log holds none. |
-| `why` | `string` | What it means, in a sentence, and what a person can do when the unit has no build summary. |
-
-### `ns unit run: waits_for`
-
-Printed when the unit waits in `ship`, before it rebases and merges, for another unit that reserved the next merge (see [`STATES.md`](STATES.md)), again when it is another unit it waits for, and once the wait is over. Also written to the run log.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `unit` | `number` | The unit's number. |
-| `state` | `string` | Always `ship`. |
-| `waits_for` | `number or null` | The number of the unit that merges first; `null` when the wait is over and the unit goes on. |
-
-### `ns unit run: waits_for_place`
-
-Printed before anything else when `[run] max_running` units already run in the repository, and again when the units it waits for change. The run starts when a place is free and every unit in `ahead` has one. Also written to the run log. A unit that `ns runner start` runs has its place already and never prints it.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `unit` | `number` | The unit's number. |
-| `waits_for_place` | `array` | The numbers of the units that run now, which have every place there is, or all but those kept for `ahead`. |
-| `ahead` | `array` | The numbers of the units that began to wait earlier and start first, first to start first. |
-
-### `ns unit run: waits_for_disk`
-
-Printed when there is a place and the filesystem that holds the workspaces has less free space than `[run] min_free_disk`. The run starts once it has enough. Also written to the run log.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `unit` | `number` | The unit's number. |
-| `waits_for_disk` | `number` | The bytes `[run] min_free_disk` asks for. |
-| `free` | `number` | The bytes that were free. |
-
-### `ns unit run: rerun`
-
-Printed when `ship` finds checks on the change request failed and the forge starts running them again, once, before `ship` decides, and again when the rerun has ended. When the forge refuses the rerun or can run none of the failed checks again, only the line with `result` is printed. Also written to the run log.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `unit` | `number` | The unit's number. |
-| `state` | `string` | Always `ship`. |
-| `rerun` | `array` | The names of the checks that failed and are run again. |
-| `result` | `string` | Only once the rerun has ended: `passed`, `failed` (a check failed for the code, and the unit goes back to `build`), `checks_infra` (every failed check was cancelled, timed out or never started, and `ship` runs again), `unfinished` when the rerun did not finish in time or its checks could not be read, or `not_rerun` when the forge refused the rerun or could run none of the failed checks again, and the first failure stands. |
-
-### `ns unit run: rebase`
-
-Printed before `build` or `review` runs when the unit's base branch has moved since its base was recorded, or its workspace holds a rebase a session left unfinished, unless `[run] rebase_on_resume` is `false`: when a unit is resumed in one of them, and before each `review` of a run. It says why the unit's base moved before `ship`, or why it did not. A `conflict`, or checks that fail on the rebased head, are followed by the move to `build`. Also written to the run log.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `unit` | `number` | The unit's number. |
-| `state` | `string` | The state about to run. |
-| `rebase` | `string` | `clean` (the branch sits on the new base), `conflict` (`build` is to resolve the conflict: the branch is as it was, or, with work that was not committed or a rebase left unfinished, the rebase is unfinished in the workspace) or `skipped` (nothing was changed, and the new base is left to `ship`). |
-| `onto` | `string` | The base branch's newest commit, or, for a rebase left unfinished that conflicts, the commit it is onto. It is now the unit's recorded base, unless `skipped`. |
-| `base` | `string` | The unit's recorded base before. |
-| `why` | `string` | Only with `skipped`: `uncommitted` (the workspace holds work not committed in the middle of a merge, a cherry-pick or a revert). |
-
-### `ns unit run: base_refused`
-
-Printed when the unit's recorded base is not a commit of the base branch as the remote has it, or there is no base branch to check it against, because the remote has none or the main checkout is on no branch: before `review` or `ship` judges the change, before `build` when the unit is resumed there, and after a `build` that resolved a rebase conflict or fixed what a review found. The change is judged from where the branch leaves the base branch instead, when there is one, and `ship` leaves the unit for a person to merge ([`STATES.md`](STATES.md) has the rules). Printed once for each commit refused. Also written to the run log.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `unit` | `number` | The unit's number. |
-| `state` | `string` | The state about to run, or `build` after one that resolved a conflict or fixed what a review found. |
-| `base_refused` | `string` | The recorded base that was refused. |
-| `why` | `string` | What it means, in a sentence. |
-
-### `ns unit run: base_rechecked`
-
-Printed when a check of a recorded base refused earlier (`base_refused`, above) comes out other than the last one did: it passes, because the commit has reached the base branch since, or it is refused again. It decides whether `ns unit show` and `ns unit list --attention` still give the refusal as a reason a person must merge. It does not change what `ship` holds the unit for, or which approval counts. Also written to the run log.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `unit` | `number` | The unit's number. |
-| `state` | `string` | The state about to run, or `build` after one that resolved a conflict or fixed what a review found. |
-| `base_rechecked` | `string` | The recorded base that was checked again. |
-| `passed` | `boolean` | Whether it is a commit of the base branch now. |
-| `why` | `string` | Only when `passed` is `false`: what it means, in a sentence. |
+| `unit` | `number` | |
+| `waiting` | `string` | The state that runs next, or `merge`. |
+| `change_request` | `string` | Its address. Only with `merge`. |
+| `refresh` | `string` | Only with `merge`, from an `ns unit run` of a unit that waited already: `current`, already up to date with the base branch; `refreshed`, rebased, and the checks passed; `rechecked`, up to date, and its failed checks passed when run again. |
+| `approvals` | `string` | Only with `merge`: as on `not_merged`. |
+| `verdict` | `string` | This and those below repeat the move just before, when it had them. |
+| `requirements` | `string` | |
+| `findings` | `number` | |
+| `not_confirmed` | `number` | |
+| `artifact` | `string` | |
+| `sessions` | `array` | |
+| `outstanding` | `array` | |
 
 ### `ns unit run: stopped`
 
-Printed when the harness has reached its usage limit or does not start sessions as `ns` asks, when `ns unit stop` stopped the unit, or when `ns runner stop --now`, an interrupt or a request to terminate stopped the `ns runner start` running it, or when a supervised night ended with its offer unclaimed. With a usage limit, an unfit harness, the runner's stop or an unclaimed offer the unit is left as it was, with its status as before; stopped by request it is labeled `status:waiting-for-human`. Either way nothing is logged for the state it was in, so the unit resumes there: with `usage_limit`, `harness_unfit` or `by_request`, `ns unit run <unit>` resumes it and the exit status is not zero; with `until`, the next `ns runner start` offers it again and the exit status is not zero; with `runner_stop`, the next `ns runner start` resumes it and the exit status is that of `ns runner start: stopped`. Also written to the run log.
+The run ends and the unit is still in its state, where it resumes. No attempt is spent.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `unit` | `number` | The unit's number. |
-| `stopped` | `string` | `usage_limit`, `harness_unfit` when the harness started a session in another way than `ns` asked and `ns` ended it there, `by_request` when `ns unit stop` stopped it, `runner_stop` when the runner's stop did, or `until` when, under `--supervised` in `ns runner start`, no one claimed its offer before the time `--until` gives. |
-| `reason` | `string` | Only with `usage_limit`, the limit, in a sentence, with when it resets when the harness says, and with `harness_unfit`, what is wrong and what to do. |
-| `offer` | `string` | Only with `until`: the offer no one claimed, which is removed; the unit is left as it was and `ns runner start` offers it again the next night. |
-| `state` | `string` | Only with `by_request` and `runner_stop`: the state the unit was stopped in, where it resumes. |
+| `unit` | `number` | |
+| `stopped` | `string` | `usage_limit`; `harness_unfit`, when the harness starts sessions in another way than `ns` asks; `by_request`, by `ns unit stop`, which labels the unit `status:waiting-for-human`; `runner_stop`, by the end of its night; `until`, when nobody claimed its offer before `--until`. All but `by_request` leave the unit its status label. |
+| `reason` | `string` | A sentence. Only with `usage_limit` and `harness_unfit`. |
+| `offer` | `string` | The offer nobody claimed, now removed. Only with `until`. |
+| `state` | `string` | Only with `by_request` and `runner_stop`. |
+
+### `ns unit run: session start`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | |
+| `session` | `string` | `start` |
+| `state` | `string` | The state it runs for. |
+| `n` | `number` | Its number among the sessions of that state, from 1. One started again after a usage limit has the same. |
+| `model` | `string or null` | `null` is the harness's own. |
+| `effort` | `string or null` | `null` is the harness's own. In a supervised run, what `ns` would choose and not what the session ran at. |
+
+### `ns unit run: heartbeat`
+
+While a session runs, every `--heartbeat-seconds`. None for an offer.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | |
+| `heartbeat` | `string` | The state the session runs for. |
+| `seconds` | `number` | How long it has run. |
+| `last_tool` | `string or null` | The last tool it used; `null` before the first. |
+
+### `ns unit run: session end`
+
+However it ended.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | |
+| `session` | `string` | `end` |
+| `state` | `string` | |
+| `n` | `number` | |
+| `seconds` | `number` | |
+| `model` | `string or null` | The model its transcript records; `null` when it records none. |
+| `tokens` | `object` | `input`, `output`, `cache_read` and `cache_write`, each `null` when not known. Never summed. |
+
+### `ns unit run: offer`
+
+Under `--supervised`, a session that waits for a supervisor to claim it with `ns session start`. Sessions that may run side by side are offered together. The same offer is printed again after a usage limit.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | |
+| `offer` | `string` | Its id, `<unit>-<state>-<n>`. |
+| `state` | `string` | |
+
+### `ns unit run: blocked_by`
+
+Nothing runs, and the exit status is not zero.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | |
+| `blocked_by` | `array` | The open units that block it. |
+
+### `ns unit run: waits_for_approval`
+
+Nothing runs, and the exit status is not zero; or a run stops before its next session, because the spec or the plan changed. `ns runner start` prints it for each ready unit it passes over, and does not log it.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | |
+| `waits_for_approval` | `string` | Why, in a sentence. From `ns runner start` it ends with what to do. |
+| `next` | `string` | What a person does. Not from `ns runner start`. |
+
+### `ns unit run: waits_for_areas`
+
+As `blocked_by`, for the areas other units have taken. `ns runner start` prints it for each ready unit it passes over, and does not log it.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | |
+| `waits_for_areas` | `array` | `{"unit":..,"area":..}` for each area: the unit that has taken it, and its label. |
+
+### `ns unit run: waits_for_place`
+
+The run waits, and starts by itself. Printed again when what it waits for changes. A night prints it without `unit`, about units it did not start, and does not log it.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | Not from `ns runner start`. |
+| `waits_for_place` | `array` | The units that run now. |
+| `ahead` | `array` | Those that began to wait earlier, the first to start first. |
+
+### `ns unit run: waits_for_disk`
+
+As `waits_for_place`, for free disk space.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | Not from `ns runner start`. |
+| `waits_for_disk` | `number` | The bytes `[run] min_free_disk` asks for. |
+| `free` | `number` | The bytes that are free. |
+
+### `ns unit run: waits_for`
+
+The unit waits in `ship` for one that merges first, and goes on by itself.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | |
+| `state` | `string` | `ship` |
+| `waits_for` | `number or null` | That unit; `null` once the wait is over. |
+
+### `ns unit run: rebase`
+
+The base branch had moved before `build` or `review`, or a session left a rebase unfinished.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | |
+| `state` | `string` | The state about to run. |
+| `rebase` | `string` | `clean`; `conflict`, which `build` is to resolve; `skipped`, nothing changed, and `ship` rebases later. |
+| `onto` | `string` | The commit it is rebased onto. |
+| `base` | `string` | The recorded base before. |
+| `why` | `string` | `uncommitted`: work that is not committed, in the middle of a merge. Only with `skipped`. |
+
+### `ns unit run: base_refused`
+
+The unit's recorded base is not on the base branch, or there is no base branch to check it against. A person merges the change.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | |
+| `state` | `string` | |
+| `base_refused` | `string` | The commit refused. |
+| `why` | `string` | A sentence. |
+
+### `ns unit run: base_rechecked`
+
+A base refused earlier now passes, or is refused again. It says whether `ns unit show` still gives the refusal as a reason, and does not change which approval counts.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | |
+| `state` | `string` | |
+| `base_rechecked` | `string` | The commit. |
+| `passed` | `boolean` | Whether it is on the base branch now. |
+| `why` | `string` | A sentence. Only when it did not pass. |
+
+### `ns unit run: unreviewed`
+
+`ship` found the branch at a commit that no review passed. It pushes nothing, and a move follows.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | |
+| `state` | `string` | `ship` |
+| `unreviewed` | `string` | The commit the branch is at. |
+| `reviewed` | `string` | The commit the last review passed, or `ns` took over from a person. Left out when there is none. |
+| `why` | `string` | A sentence. |
+
+### `ns unit run: rerun`
+
+The forge runs failed checks of the change request again, once. A second line has the `result`; when the forge refuses, it is the only one.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | |
+| `state` | `string` | `ship` |
+| `rerun` | `array` | The names of the checks. |
+| `result` | `string` | `passed`; `failed`, for the code; `checks_infra`, CI itself failed them; `unfinished`; or `not_rerun`, the forge would not run them, and the failure stands. Only once it is known. |
+
+### `ns unit run: not_merged`
+
+`ship` leaves the merge to a person. Also when the base branch kept moving, and then it is not in the run log and the unit is stuck.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | |
+| `state` | `string` | `ship` |
+| `not_merged` | `string` | Why, in a sentence. |
+| `approvals` | `string` | What is missing of the approvals `[merge] two_approvals` asks for, when any is. |
+
+### `ns unit run: merged`
+
+A person merged the change request. The unit is graded next.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | |
+| `merged` | `number` | The change request's number. |
+| `merged_at` | `number` | When the forge says it. |
+
+### `ns unit run: after_merge`
+
+One for each requirement checked after the merge. `ns runner start` checks an `unchecked` one again on later nights.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | |
+| `after_merge` | `string` | The requirement's id, such as `R2`. |
+| `result` | `string` | `confirmed`, `failed` or `unchecked`. |
+| `item` | `string` | Its `AFTER MERGE` line. |
+| `reason` | `string` | What the check saw, or what would prove it. |
+| `section` | `string` | The requirement's part of the proof. Only with `unchecked`. |
+| `follow_up` | `number` | The unit filed for it. Only with `failed`, when one could be filed. |
+
+### `ns unit run: took_over`
+
+A stuck unit goes on with the change request a person opened for it.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | |
+| `took_over` | `number` | The change request's number. |
+| `commit` | `string` | Its last commit. `ship` takes it for one that passed. |
+| `merged_at` | `number` | Only when it has merged. |
+
+### `ns unit run: decided`
+
+`ns unit run --decide` did what a person decided. This is also the move.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | |
+| `decided` | `string` | `accept`, `build` or `close`. |
+| `from` | `string` | `stuck`, or the state the unit stopped in. Not with `close`. |
+| `to` | `string` | `ship` or `build`. Not with `close`. |
+| `note` | `string` | The `--note`. Only with `build`. |
+
+### `ns unit run: comments_since_stuck`
+
+A unit stuck as `inconclusive` resumes, and `review` is shown what the team answered.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | |
+| `comments_since_stuck` | `number` | The comments posted or edited since. |
 
 ## `ns runner start`
 
-`ns runner start` prints the events of each unit it runs, as `ns unit run` does, and the events below. Before anything else it prints a `signal` event, as `ns signal run` does, for each signal the repository names, and then a `scan` event, as `ns scan run` does, on a night the repository asks for one.
+It prints a `signal` line for each signal of the repository, a `scan` line on a night it scans, the events of `ns unit run` for each unit it runs, and those below. A line with `route` is none of them: it is the result of a triage or a troubleshoot, as `ns unit triage` and `ns unit troubleshoot` print it. None of those below is in the run log.
 
 ### `ns runner start: plan`
 
-Printed by `ns runner start --dry-run` instead of running anything: what a night would do. Each list holds objects with `unit` (a number) and `title`; `skipped` holds `unit` and `why`, and names a ready unit that waits for an area with the unit that has taken it, and one that waits for an approval with what to do.
+The only line of `--dry-run`. The first three list `{"unit":..,"title":..}`, in the order they would go.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `queue` | `array` | The units that would be run, in order. |
-| `triage` | `array` | The units that would be triaged first. |
-| `repro` | `array` | The units that would be given a reproduction first. |
-| `skipped` | `array` | The units left out, each with `why`. |
-| `filter` | `object` | What `--milestone`, `--type` and `--label` narrow the night to: `milestone`, a string or null, and `types` and `labels`, lists of strings, empty when the flag is not given. |
+| `queue` | `array` | The units to run. |
+| `triage` | `array` | The units to triage first. |
+| `repro` | `array` | The units to give a reproduction first. |
+| `skipped` | `array` | `{"unit":..,"why":..}` for each unit left out. |
+| `filter` | `object` | `milestone`, a string or null, and the lists `types` and `labels`: what the flags narrow the night to. |
 
-### `ns runner start: waits_for_place`
+### `ns runner start: unit`
 
-Printed when a night could start a unit and units it did not start, such as one from `ns unit run`, have or wait for a place of `[run] max_running`, and again when they change. The night starts a unit when a place is free that no `ns unit run` waits for. It is not printed while only the night's own units have the places.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `waits_for_place` | `array` | The numbers of the units that run now, which have every place there is, or all but those kept for `ahead`. |
-| `ahead` | `array` | The numbers of the units that began to wait earlier and start first, first to start first. |
-
-### `ns runner start: waits_for_disk`
-
-Printed when a night could start a unit and the filesystem that holds the workspaces has less free space than `[run] min_free_disk`. The night starts a unit once it has enough.
+A unit's run ended.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `waits_for_disk` | `number` | The bytes `[run] min_free_disk` asks for. |
-| `free` | `number` | The bytes that were free. |
-
-### `ns runner start: stopped`
-
-Printed when the night ends before the units run out. `usage_limit` and `until` end it with a zero exit status; `went_wrong` and `harness_unfit` with a non-zero one; `runner_stop` with a zero one unless a unit of the night did not finish.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `stopped` | `string` | Why: `usage_limit` when the harness's limit resets after the time `--until` gives or is not known, `harness_unfit` when the harness does not start sessions as `ns` asks, `went_wrong` when units in a row went wrong in the harness, `until` when the time given to `--until` has come, `runner_stop` when `ns runner stop`, an interrupt or a request to terminate stopped it. |
-| `reason` | `string` | Only with `usage_limit`, `harness_unfit`, `went_wrong` and `runner_stop`: the cause, in a sentence. |
-| `offer` | `string` | Only with `until` under `--supervised`: the offer no one claimed before the time `--until` gives, which is removed. The unit keeps its state for the next night. |
-| `units` | `array` | Only with `went_wrong`: the numbers of the units that went wrong, in order. |
+| `unit` | `number` | |
+| `ok` | `boolean` | Whether it ended without an error. |
+| `error` | `string or null` | |
+| `status` | `array` | The unit's `status:` labels now. |
+| `change_request` | `string or null` | Its address. |
+| `tokens` | `object` | The night's total so far: `input`, `output`, `cache_read` and `cache_write`, left out when none is known, and how many sessions are `known` and `unknown`. |
 
 ### `ns runner start: idle`
 
-Printed under `--until` when no unit is ready: the night waits `--poll-seconds`, or until the time `--until` gives if that comes first, then triages the units filed since it last looked and looks again.
+Under `--until`, no unit is ready.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `idle` | `string` | When it looks again, in RFC 3339. |
 
-### `ns runner start: unit`
+### `ns runner start: stopped`
 
-Printed after each unit `ns runner start` ran, whether it finished or not.
+The night ends before the units run out. One that ran out of them, or reached `--max-units`, prints no such line.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `unit` | `number` | The unit's number. |
-| `ok` | `boolean` | Whether the run ended without an error. |
-| `status` | `array` | The unit's `status:` labels on the forge when it ended. |
-| `change_request` | `string or null` | The URL of the unit's change request; `null` when it has none. |
-| `tokens` | `object` | The night's running total after this unit: `input`, `output`, `cache_read` and `cache_write`, kept apart and never summed, over the sessions kept so far in the night, `known` and `unknown` (sessions whose tokens cannot be read, left out of the totals). With no known session the four totals are absent. |
-| `error` | `string or null` | What went wrong; `null` when `ok`. |
+| `stopped` | `string` | `usage_limit`, `until` or `runner_stop`, with exit status 0 (for `runner_stop`, only when every unit finished); `harness_unfit` or `went_wrong`, when units in a row did, with another. |
+| `reason` | `string` | A sentence. Not with `until`. |
+| `offer` | `string` | The offer nobody claimed in time. Only with `until`, under `--supervised`. |
+| `units` | `array` | The units that went wrong. Only with `went_wrong`. |
 
 ## `ns runner stop`
-
-`ns runner stop` prints one line once it has asked the `ns runner start` of the repository to end its night, and nothing when none runs. What that process prints then is under `ns runner start: stopped`, and with `--now` also `ns unit run: stopped` with `runner_stop`.
 
 ### `ns runner stop: stop`
 
 | Field | Type | Meaning |
 |---|---|---|
-| `pid` | `number` | The `ns runner start` asked to stop. |
-| `stop` | `string` | `after_unit` when every unit it runs finishes first, `now` with `--now`. |
-| `units` | `array` | Only with `--now`: the numbers of the units stopped that the runner did not run. |
+| `pid` | `number` | The process asked to stop. |
+| `stop` | `string` | `after_unit`, or `now` with `--now`. |
+| `units` | `array` | The units stopped that the night did not run. Only with `--now`. |
+
+## `ns unit list`
+
+One object, `{"units":[..]}`, with every open unit in the order a night takes them.
+
+### `ns unit list: unit`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | |
+| `title` | `string` | |
+| `status` | `string or null` | Its `status:` label. |
+| `state` | `string or null` | The state the last move led to; `null` when it never ran. |
+| `moved_at` | `number or null` | When that was. |
+| `change_request` | `object or null` | `url`, `state` (`open`, `merged` or `closed`) and, for an open one while the merge queue is on and the workspace is there, `base`: `current`, `behind` or `unknown`. |
+| `approved` | `object or null` | The approval of its merge: `covers` (`unit` or `all`), `until` (RFC 3339, or null) and `note`. Only for an open change request. |
+| `running` | `object or null` | `pid` and `since` of the process that runs it now. |
+| `stale` | `boolean` | `true` on a unit in progress that nothing runs: its run was killed. |
+| `offer` | `object` | `id` and `claimed`, when a supervised run waits on an offer. |
+| `waits_for_areas` | `array` | As in `ns unit run: waits_for_areas`, on a ready unit that waits for any. |
+| `blocker_note` | `string` | On a unit whose description names a blocker in another place than its `Blocked by: #a, #b` first line. It counts all the same. |
+
+## `ns unit list --attention --json`
+
+One line for each unit that needs a person, and none when there is none.
+
+### `ns unit list --attention --json: unit`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | |
+| `title` | `string` | |
+| `action` | `string` | `merge`, `stuck`, `approve` (a spec, a plan or a cut, or what to do about a missing spec), `plan`, `gate` or `decide`. |
+| `what` | `string` | What to do, in a few words. |
+| `where` | `string` | An address, or how to do it. |
+| `checks` | `object` | As in `ns unit show`. Only with `merge`. |
+| `stopped` | `object` | As in `ns unit show`. Only with `stuck`, when the run log says it. |
+| `waiting` | `string` | The state that runs next. Only with `gate`. |
+
+## `ns unit show`
+
+### `ns unit show: unit`
+
+The fields of `ns unit list` but for `blocker_note`, and more.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | `number` | |
+| `title` | `string` | |
+| `status` | `string or null` | |
+| `state` | `string or null` | |
+| `moved_at` | `number or null` | |
+| `change_request` | `object or null` | Also `checks`, for an open one: `state` is `passing`, `pending` or `failing`, and then `failing` has the names. |
+| `approved` | `object or null` | |
+| `running` | `object or null` | |
+| `stale` | `boolean` | |
+| `offer` | `object` | |
+| `waits_for_areas` | `array` | |
+| `records` | `object` | `spec` and `plan`, each `null` or its `text`, its `fingerprint`, and `approved` and `cleared`: `by`, `at` (RFC 3339) and `words`, or `null`. |
+| `waits_for_approval` | `string` | Why it waits for an approval, when it does. |
+| `next` | `string` | What a person does about that. |
+| `attempt` | `number or null` | The attempt its state is in; `null` when it never ran or is done. |
+| `max_attempts` | `number` | `[run] max_attempts`. |
+| `conflict_returns` | `number` | How often a rebase conflict sent it back to `build`. |
+| `waits_for` | `number` | The unit that merges first, while its run waits for that. |
+| `stopped` | `object` | `reason`, as on the move, and `state`. Only on a stuck unit. |
+| `unreviewed` | `object` | `commit` and `why`, from the event `unreviewed` until a review or a person settles it. |
+| `needs` | `object` | `review`, each reason a person must merge the change request, or `unproven`, each Must left unproven. Not when `ns` does not know what the person must do. |
+| `after_merge` | `array` | `{"id":..,"item":..,"reason":..}` for each requirement still unchecked after the merge. |
+| `tokens` | `object` | Of the sessions that ended: as on `ns runner start: unit`, and `by_state`, the same for each state. |
+| `artifacts` | `object` | The paths `build`, `proof` and `review`, each when it exists. Only while the workspace does. |
+| `findings` | `object` | Counts from the last review: `proof`, the requirements not met, and `review`, the findings of each session. With `--findings` also `text`, what they say. |
+
+## `ns unit approve`
+
+One line for each approval it changes:
+
+- a spec or a plan: `{"unit":..,"approved":"spec"|"plan","fingerprint":..,"by":<account>,"next":<what to run>}`
+- a merge: `{"unit":..,"approved":"unit","note":..}` or `{"approved":"all","until":<RFC 3339>,"note":..}`
+- with `--revoke`: `{"unit":..,"revoked":true}` or `{"revoked":"all"}`
 
 ## `ns unit grade`
 
-`ns unit grade <unit>` prints the events of `ns unit run` its retrospective prints (`merged`, `session` and `heartbeat`), then the line below. It prints nothing more on stdout when it fails. When `ns unit stop` stops it, it prints `ns unit run: stopped` with `by_request` and the state `retrospective` instead of the line below, logs it, leaves the labels as they are and exits non-zero; `ns unit grade <unit>` grades the unit again.
+It prints the `merged`, `after_merge`, `session` and `heartbeat` events of `ns unit run`, then the line below. When it is stopped it prints `ns unit run: stopped` with the state `retrospective` instead.
 
 ### `ns unit grade: retrospective`
 
-The last line: what became of grading the unit.
-
 | Field | Type | Meaning |
 |---|---|---|
-| `unit` | `number` | The unit's number. |
-| `retrospective` | `string` | `graded` when grades of the unit were kept, `skipped` when the retrospective ran and kept none (it is disabled, or its session failed, timed out or gave no valid grade line; the run log says why), `already_graded` when the unit had grades and nothing ran. |
+| `unit` | `number` | |
+| `retrospective` | `string` | `graded`, `already_graded`, or `skipped`: it is disabled or gave no grade. |
 
 ## `ns unit stop`
 
-`ns unit stop <unit>` prints one line once it has asked the process that runs the unit to stop it, and nothing when no process runs it. What that process prints then is under `ns unit run: stopped`. It also removes the unit's offer of a supervised run, claimed or not, so a later `ns session start` or `ns session end` of it is turned down. When it is `ns unit grade` or `ns workspace prune`, the state is `retrospective`, the labels are left as they are, the workspace and branch are kept, and `ns unit grade <unit>` grades the unit again.
-
 ### `ns unit stop: stop`
+
+Nothing is printed when no process runs the unit. That process prints `ns unit run: stopped`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `unit` | `number` | The unit's number. |
-| `pid` | `number` | The process asked to stop: the `ns unit run`, `ns runner start`, `ns unit grade` or `ns workspace prune` that runs the unit. |
+| `unit` | `number` | |
+| `pid` | `number` | The process asked to stop. |
 
 ## `ns unit wait`
 
-`ns unit wait` prints one line, the first move that matches `--unit` and `--on`, then exits 0. Of the offers a batch logged at once it prints one for each call, in order: a call started again also reports an offer still open that an earlier call did not print. It prints nothing when `--timeout` passes first. A reader tells the three events apart by `move`: `night_ended`, `offer`, or else a unit's move. `offer` is the run's `offer` event with `move` added; each other is the run log's `attention` entry with `attention` renamed `move`. `unit` is a number on each.
+It prints the first move that matches and exits. One of several offers made together is printed by each call, until none is left. `move` tells the three events apart.
 
 ### `ns unit wait: unit`
 
-A unit moved: `stuck`, `waiting_for_human`, `merged`, `stopped`, `not_merged` or `waits_for_unit`. Its fields are the facts a `[notify]` command gets. `stopped` is a run that ended without moving the unit, for a usage limit, an unfit harness, `ns unit stop` or the runner's stop; the unit sits in its state with no run, and `ns unit run` resumes it there. `not_merged` is `ship` leaving the change request to a person because the change touches a path that has an owner in `CODEOWNERS`, the risk classifier held it or the unit's recorded base was refused, with the reason `ship` gave; it comes just before `waiting_for_human` for the same unit, which a supervisor that listens for both reads second. A merge that the base branch kept moving from leaves the unit `stuck` with `base_moved` and has no `not_merged` move. `waits_for_unit` is a unit that waits in `ship` for another that merges next; it goes on by itself, and no `[notify]` command is run for it.
-
 | Field | Type | Meaning |
 |---|---|---|
-| `move` | `string` | `stuck`, `waiting_for_human`, `merged`, `stopped`, `not_merged` or `waits_for_unit`. |
-| `unit` | `number` | The unit's number. |
-| `title` | `string` | The unit's title; empty when the forge could not say. |
-| `state` | `string` | The state the unit is in: `stuck`, the state it waits before, `done`, `ship` for `waits_for_unit`, or for `stopped` the state it was stopped in, where it resumes. |
-| `reason` | `string` | Why: the reason of the move to `stuck`, `gate`, `merge`, for `stopped` the `stopped` value of `ns unit run: stopped` (`usage_limit`, `harness_unfit`, `by_request`, `runner_stop` or `until`), for `not_merged` the sentence of `ns unit run: not_merged`, for `waits_for_unit` a sentence that names the unit it waits for, or empty. |
-| `url` | `string` | The address of the unit's change request, or of the unit before it has one; empty when the forge could not say. |
-| `at` | `number` | When the move was logged, in seconds since the epoch. |
+| `move` | `string` | `stuck`, `waiting_for_human`, `merged`, `stopped`, `not_merged`, which comes just before `waiting_for_human`, or `waits_for_unit`, which ends by itself. |
+| `unit` | `number` | |
+| `title` | `string` | Empty when the forge could not say. |
+| `state` | `string` | `stuck`, `done`, or the state the unit is in or waits before. |
+| `reason` | `string` | For `stuck`, as on the move. For `waiting_for_human`, `gate`, `merge` or `approval`. For `stopped`, as on `ns unit run: stopped`. For `not_merged` and `waits_for_unit`, a sentence. It can be empty. |
+| `url` | `string` | Of the change request, or of the unit before it has one. Empty when the forge could not say. |
+| `at` | `number` | |
 
 ### `ns unit wait: night_ended`
 
-A night of `ns runner start` ended.
-
 | Field | Type | Meaning |
 |---|---|---|
-| `move` | `string` | Always `night_ended`. |
+| `move` | `string` | `night_ended` |
 | `summary` | `string` | The path of the night's summary. |
-| `at` | `number` | When the night ended, in seconds since the epoch. |
+| `at` | `number` | |
 
 ### `ns unit wait: offer`
 
-A supervised run offered a session. No `[notify]` command is run for it.
-
 | Field | Type | Meaning |
 |---|---|---|
-| `move` | `string` | Always `offer`. |
-| `unit` | `number` | The unit's number. |
-| `offer` | `string` | The offer's id, which `ns session start` takes. |
-| `state` | `string` | The state the session runs for. |
-| `at` | `number` | When the offer was logged, in seconds since the epoch. |
+| `move` | `string` | `offer` |
+| `unit` | `number` | |
+| `offer` | `string` | |
+| `state` | `string` | |
+| `at` | `number` | |
 
-## `ns session list` and `ns session show`
+## `ns session list`
 
-`ns session list` prints one line for each offer of the repository that a supervisor can still claim or end, claimed or not, ordered by id, then exits 0. `ns session show <id>` prints the one line of that offer, and exits 1 with nothing printed when there is none. Neither changes anything.
+One line for each offer that can still be claimed or ended. `ns session show <id>` prints the same line for one.
 
 ### `ns session list: offer`
 
 | Field | Type | Meaning |
 |---|---|---|
-| `offer` | `string` | The offer's id, `<unit>-<state>-<n>`. |
-| `unit` | `number` | The unit's number. |
-| `state` | `string` | The state the session runs for. |
-| `workspace` | `string` | The path of the workspace the session works in. |
-| `write` | `boolean` | Whether the session may change files. |
-| `model` | `string or null` | The model `ns` would choose for it; `null` is the harness's own. |
-| `effort` | `string or null` | The effort `ns` would choose for it; `null` is the harness's own. |
-| `claimed` | `boolean` | Whether `ns session start` has claimed it. |
-
-### `ns session show: offer`
-
-The fields of `ns session list: offer`.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `offer` | `string` | The offer's id. |
-| `unit` | `number` | The unit's number. |
-| `state` | `string` | The state the session runs for. |
-| `workspace` | `string` | The path of the workspace the session works in. |
-| `write` | `boolean` | Whether the session may change files. |
-| `model` | `string or null` | The model `ns` would choose for it; `null` is the harness's own. |
-| `effort` | `string or null` | The effort `ns` would choose for it; `null` is the harness's own. |
-| `claimed` | `boolean` | Whether `ns session start` has claimed it. |
+| `offer` | `string` | Its id. |
+| `unit` | `number` | |
+| `state` | `string` | |
+| `workspace` | `string` | The path the session works in. |
+| `write` | `boolean` | Whether it may change files. |
+| `model` | `string or null` | What `ns` would choose; `null` is the harness's own. |
+| `effort` | `string or null` | As `model`. |
+| `claimed` | `boolean` | |
 
 ## `ns signal run`
 
 ### `ns signal run: signal`
 
-Printed for each signal once it is known what came of it. Not written to the run log.
-
 | Field | Type | Meaning |
 |---|---|---|
-| `signal` | `string` | The signal's name, its key in `[signals]`. |
-| `result` | `string` | `healthy`; `crossed`, only with `--dry-run`, which goes no further; `filed` when it crossed and `ns` filed a unit; `open` when it crossed and an open unit has it; `dismissed` when it crossed with a finding whose unit was closed as not planned, by a person or by `ns unit triage`; `not_filed` when it crossed and no unit could be filed; `could_not_run` when the command said nothing about health. |
-| `unit` | `number` | Only with `filed`, `open` and `dismissed`: that unit. |
-| `reason` | `string` | Only with `not_filed` and `could_not_run`: why, in a sentence. |
+| `signal` | `string` | Its key in `[signals]`. |
+| `result` | `string` | `healthy`; `could_not_run`; or it crossed: `filed`; `open`, an open unit has it; `dismissed`, its unit was closed as not planned; `not_filed`, no unit could be filed; `crossed`, only with `--dry-run`. |
+| `unit` | `number` | Only with `filed`, `open` and `dismissed`. |
+| `reason` | `string` | Only with `not_filed` and `could_not_run`. |
 
 ## `ns scan run`
 
-`ns scan list` prints the event of each scan so far, oldest first, and then those of its own.
-
 ### `ns scan run: scan`
 
-Printed once a scan has ended. Not written to the run log, but kept in `scans.jsonl` in the `ns` state directory, except with `--dry-run`.
+`ns scan list` prints this line for each scan so far, then its own.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `scan` | `string` | `scanned`; `failed` when it went wrong or no answer could be read; `stopped` when it ended early because the runner was stopped; `planned`, only with `--dry-run`, which has none of the fields from `filed` on. |
-| `date` | `string` | The date whose part it read, like `2026-03-10`: of a night, the date it started on. |
-| `part` | `number` | Which part of the code it read, from 1. |
-| `parts` | `number` | How many parts there are. |
-| `files` | `array` | The paths of the part's files. |
-| `filed` | `array` | The units it filed, the worst finding first. |
-| `withheld` | `array` | The files of the findings it did not file, since each may be a security fault and the repository is not known to be private. |
-| `known` | `array` | For each finding that was filed or dismissed already, the unit that has it. |
-| `known_withheld` | `array` | For each finding that an earlier scan withheld, its file. |
-| `rejected` | `number` | How many findings the second session did not confirm. |
-| `left_out` | `number` | How many findings were none of these: past the most a scan files or checks, of a file in another part, with no clear answer from the second session, or not to be read. |
-| `findings` | `array` | Only from `ns scan list`: an object for each finding, with its `result`, which is `filed`, `withheld`, `known`, `rejected` or `left_out`; the `unit` or the `withheld` file that has it; its `title`, empty when it could not be read and left out for a withheld one; for one that was taken for a withheld finding, its own `place`, such as `src/app.rs:200`, or `null` when none can be read; and the `reason` it was rejected or left out. |
-| `tokens` | `object` | What it cost: how many sessions have their tokens `known` and `unknown`, and the `input`, `output`, `cache_read` and `cache_write` of the known ones, left out when there are none. |
-| `reason` | `string` | Only with `failed`: why, in a sentence. |
-| `at` | `number` | Only from `ns scan list`: when it was kept, in seconds since the epoch. |
+| `scan` | `string` | `scanned`, `failed`, `stopped`, or `planned` with `--dry-run`, which has none of the fields from `filed` on. |
+| `date` | `string` | Like `2026-03-10`; of a night, the date it started on. |
+| `part` | `number` | The part of the code it read, from 1. |
+| `parts` | `number` | How many there are. |
+| `files` | `array` | The paths of that part. |
+| `filed` | `array` | The units it filed, the worst first. |
+| `withheld` | `array` | The files of the findings it kept off the forge, since each may be a security fault. |
+| `known` | `array` | For each finding filed or dismissed before, its unit. |
+| `known_withheld` | `array` | For each finding withheld before, its file. |
+| `rejected` | `number` | Findings the second session did not confirm. |
+| `left_out` | `number` | Findings that were none of these, such as past the most a scan checks. |
+| `findings` | `array` | Only from `ns scan list`, an object for each finding: `result` (`filed`, `withheld`, `known`, `rejected` or `left_out`), its `unit` or its `withheld` file, its `title` (not for a withheld one), the `reason` it was rejected or left out, and for one taken for an earlier withheld finding its `place` or null. |
+| `tokens` | `object` | As on `ns runner start: unit`. |
+| `reason` | `string` | Only with `failed`. |
+| `at` | `number` | Only from `ns scan list`. |
 
 ## `ns scan list`
 
@@ -538,25 +568,30 @@ One for each withheld finding whose file is still there.
 | Field | Type | Meaning |
 |---|---|---|
 | `withheld` | `string` | The path of the file. |
-| `place` | `string or null` | The lines the finding is about, such as `src/app.rs:12-14`; `null` when its text names none that can be read. |
-
-## `ns event list`
-
-`ns event list` prints the events of the repository's run log, oldest first, one line each, from the main checkout or any workspace, then exits 0. Each line is the event as it was written to the run log, with `unit` a number and `at`, when it was written, in seconds since the epoch. The events of `ns unit run` (and so of the units `ns runner start` runs) that say "Also written to the run log" are there with the fields they were printed with, except the `not_merged` of a base branch that kept moving, which is not written. The entries listed above as not printed are printed too, and a reader skips what it does not know.
-
-`--since <duration>` (`30s`, `30m`, `6h`, `2d`; `24h` by default) keeps the events written within that long before now, and `--unit <n>` keeps that unit's. `--follow` goes on printing each event as it is written, whatever wrote it, and waits for a log that does not exist yet; it exits 0 on an interrupt or a request to terminate. It never writes the log. This is the run log's interface: its file is not.
+| `place` | `string or null` | Such as `src/app.rs:12-14`; `null` when its text names none. |
 
 ## `ns unit log --json`
 
-`ns unit log <unit> --json` prints each message of the unit's harness sessions, oldest session first, as one line, instead of the rendered text. `--state` and `--last` pick the same sessions as without `--json`. A message is what the agent said, a tool it called or what the tool returned.
-
 ### `ns unit log --json: message`
+
+Each message of the unit's sessions, the oldest first.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `state` | `string` | The state the session ran for. |
-| `n` | `number` | Which session of that state, from 1. |
-| `kind` | `string` | `text` for what the agent said, `tool_call` for a tool it called, `tool_result` for what the tool returned, or `missing`, the one line of a session whose transcript was not kept, such as one a supervisor ran. |
-| `text` | `string` | Only on `text` and `tool_result`: the whole text. |
-| `tool` | `string` | Only on `tool_call`: the name of the tool. |
-| `input` | `object` | Only on `tool_call`: the tool's input as the harness gave it. |
+| `state` | `string` | |
+| `n` | `number` | |
+| `kind` | `string` | `text`, what the agent said; `tool_call`; `tool_result`; or `missing`, the one line of a session whose transcript was not kept. |
+| `text` | `string` | Only on `text` and `tool_result`. |
+| `tool` | `string` | Only on `tool_call`: its name. |
+| `input` | `object` | Only on `tool_call`. |
+
+## `ns event list`
+
+Each entry of the run log, the oldest first, with `at`, when it was written: the events of `ns unit run`, and these, which nothing else prints. Any other entry is internal to `ns` and may change or go.
+
+| Key | What the entry says |
+|---|---|
+| `attention` | What `ns unit wait` prints as `move`, with the same fields. Also `merge_approved`, a merge that your approval let through: `change_request`, `approval` (`unit` or `all`) and `note`. |
+| `holds` | Every reason a person must merge the change request, a list, when `ship` left one open. |
+| `risk` | The risk classifier's answer: `hold`, `pass` or `failed` (none), with `reason`, the `commit` it was asked about and the `base` of its diff. |
+| `merged_as` | The commit on the base branch, with `change_request` and `merged_at`. Left out when the forge does not say it. |

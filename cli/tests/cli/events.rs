@@ -1,13 +1,13 @@
-//! `docs/EVENTS.md` is the contract of what `ns unit run`, `ns runner start`, `ns runner stop`, `ns unit grade`, `ns unit stop`, `ns unit wait` and
-//! `ns unit log --json` print. These
-//! tests drive the commands through the fakes of `run.rs` and `auto.rs`, and fail when the output
-//! and the document disagree in either direction: a line or field the document does not list, or
-//! one it lists that no scenario printed.
+//! `docs/EVENTS.md` is the contract of the JSON `ns` prints. These tests drive the commands through
+//! the fakes of `run.rs` and `auto.rs`, and fail when the output and the document disagree in
+//! either direction: a line or field the document does not list, or one it lists that no scenario
+//! printed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
+use crate::approval::waiting_shown;
 use crate::areas::refused_and_passed_over;
 use crate::auto::{
     auto, auto_by, auto_env, dry_run, events as auto_events, three_units_on_a_broken_harness, unit,
@@ -31,6 +31,7 @@ use crate::run::{
 };
 use crate::session::offered;
 use crate::signal::every_result;
+use crate::status::described;
 use crate::stop::{runner_stopped_now, stopped_in_build};
 use crate::two_approvals;
 use crate::wait::{stuck, wait};
@@ -87,8 +88,6 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
         "scan" if has("withheld") => "withheld",
         "auto" if has("idle") => "idle",
         "auto" if has("stopped") && !has("unit") => "stopped",
-        "auto" if has("waits_for_place") && !has("unit") => "waits_for_place",
-        "auto" if has("waits_for_disk") && !has("unit") => "waits_for_disk",
         "retro" if has("retrospective") => "retrospective",
         "run" | "auto" | "retro" => match () {
             _ if has("blocked_by") => "blocked_by",
@@ -124,6 +123,7 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
         "session_list" | "session_show" if has("offer") => "offer",
         "wait" if has("move") => "unit",
         "stop" | "runner_stop" if has("pid") => "stop",
+        "unit_list" | "attention" | "unit_show" if has("title") => "unit",
         "signal" if has("signal") => "signal",
         _ => return None,
     };
@@ -133,13 +133,14 @@ fn event_of(command: &str, line: &Value) -> Option<String> {
         (_, "scan") => "ns scan run",
         (_, "withheld") => "ns scan list",
         ("auto", "plan" | "unit" | "stopped" | "idle") => "ns runner start",
-        ("auto", "waits_for_place" | "waits_for_disk") if !has("unit") => "ns runner start",
         ("retro", "retrospective") => "ns unit grade",
         ("wait", _) => "ns unit wait",
         ("stop", _) => "ns unit stop",
         ("runner_stop", _) => "ns runner stop",
-        ("session_list", _) => "ns session list",
-        ("session_show", _) => "ns session show",
+        ("session_list" | "session_show", _) => "ns session list",
+        ("unit_list", _) => "ns unit list",
+        ("attention", _) => "ns unit list --attention --json",
+        ("unit_show", _) => "ns unit show",
         _ => "ns unit run",
     };
     Some(format!("{owner}: {name}"))
@@ -521,15 +522,31 @@ fn runner_stop_scenario() -> Vec<Seen> {
     seen
 }
 
-/// A supervised run up to its first offer, with what `ns unit wait`, `ns session list` and
-/// `ns session show` print of the offer.
+/// A supervised run up to its first offer, with what `ns unit wait`, `ns session list`,
+/// `ns session show`, `ns unit list` and `ns unit show` print of the offer.
 fn supervised_scenario() -> Vec<Seen> {
     let offered = offered();
     let mut seen: Vec<Seen> = offered.run.into_iter().map(|l| ("run", l)).collect();
     seen.extend(tagged("wait", &offered.wait));
     seen.extend(tagged("session_list", &offered.list));
     seen.extend(tagged("session_show", &offered.show));
+    for list in lines(&offered.unit_list) {
+        let units = list["units"].as_array().unwrap().clone();
+        seen.extend(units.into_iter().map(|unit| ("unit_list", unit)));
+    }
+    seen.extend(tagged("unit_show", &offered.unit_show));
     seen
+}
+
+/// Units as `ns unit list`, its `--attention --json` and `ns unit show` describe them.
+fn described_scenario() -> Vec<Seen> {
+    let described = described();
+    let list = described.list.into_iter().map(|l| ("unit_list", l));
+    let attention = described.attention.into_iter().map(|l| ("attention", l));
+    let show = described.show.into_iter().chain([waiting_shown()]);
+    list.chain(attention)
+        .chain(show.map(|l| ("unit_show", l)))
+        .collect()
 }
 
 /// Units and nights that wait to start, for a place and for free disk space.
@@ -569,6 +586,7 @@ fn everything_printed() -> Vec<Seen> {
         all.extend(supervised_scenario());
         all.extend(waits_to_start_scenario());
         all.extend(areas_scenario());
+        all.extend(described_scenario());
         all.extend(tagged("run", &two_approvals::waited()));
         all
     })
@@ -577,7 +595,7 @@ fn everything_printed() -> Vec<Seen> {
 const DOCUMENT: &str = include_str!("../../../docs/EVENTS.md");
 
 #[test]
-fn the_document_lists_exactly_what_ns_run_ns_auto_ns_retro_ns_wait_and_ns_log_print() {
+fn the_document_lists_exactly_what_ns_prints() {
     let seen = everything_printed();
     let problems = problems(DOCUMENT, &seen);
     assert!(problems.is_empty(), "{}", problems.join("\n"));
