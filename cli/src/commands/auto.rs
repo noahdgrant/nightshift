@@ -1608,6 +1608,28 @@ mod tests {
         ) -> Option<crate::forge::ChangeRequestAction> {
             unreachable!()
         }
+        fn change_request_see(
+            &self,
+            _: &Path,
+            _: &crate::forge::ChangeRequestPlace,
+        ) -> Result<crate::forge::ChangeRequestSeen> {
+            unreachable!()
+        }
+        fn base_files_read(
+            &self,
+            _: &Path,
+            _: &crate::forge::ChangeRequestSeen,
+            _: &[&str],
+        ) -> Result<Vec<crate::vcs::Committed>> {
+            unreachable!()
+        }
+        fn change_request_files_list(
+            &self,
+            _: &Path,
+            _: &crate::forge::ChangeRequestSeen,
+        ) -> Result<Vec<String>> {
+            unreachable!()
+        }
         fn change_request_find(
             &self,
             _: &Path,

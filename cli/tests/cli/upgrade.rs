@@ -342,7 +342,22 @@ fn a_move_keeps_the_order_of_the_keys_in_the_settings() {
   },
   "env""#;
     let after = std::fs::read_to_string(repo.path.join(".claude/settings.json")).unwrap();
-    assert_eq!(after, before.replace("\n  },\n  \"env\"", added));
+    let merges = r#",
+      {
+        "hooks": [
+          {
+            "command": "command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true",
+            "type": "command"
+          }
+        ],
+        "matcher": "mcp__.*[Mm]erge.*"
+      }
+    ],
+    "SessionStart""#;
+    let expected = before
+        .replace("\n  },\n  \"env\"", added)
+        .replace("\n    ],\n    \"SessionStart\"", merges);
+    assert_eq!(after, expected);
 }
 
 #[test]

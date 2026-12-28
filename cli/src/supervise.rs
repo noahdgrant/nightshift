@@ -9,16 +9,20 @@ use chrono::{DateTime, Local};
 use serde_json::{json, Value};
 
 use crate::approvals::{approval_in_force, Approval, Approvals};
-use crate::forge::{ChangeRequestName, ChangeRequestVerb, Forge, HeadAndLabels};
-use crate::harness::{self, Decision, Hook, HookEvent, Kind};
+use crate::containment::Place;
+use crate::deploy_guard::person_ask;
+use crate::forge::{ChangeRequestName, ChangeRequestVerb, Forge};
+use crate::harness::{self, Decision, Hook, HookEvent, Kind, Prompts};
 use crate::layer::{self, Layer, Recorded};
 use crate::manifest::{self, CheckBeforeFinish, CheckBeforeMerge, SuperviseHooks};
+use crate::merge_guard::YES;
+use crate::merge_holds::Held;
 use crate::os::{self, Os};
 use crate::record::Record;
 use crate::record_approval::{by_hand, MARKERS};
 use crate::runlog::RunLog;
 use crate::vcs::Vcs;
-use crate::{deploy_page, finish, labels, two_approvals, workspace};
+use crate::{deploy_page, finish, workspace};
 
 /// What every command of these hooks and those of `finish` contains, and no other hook's does: how `ns` tells its own
 /// apart from the rest of the settings when it replaces them.
@@ -60,8 +64,8 @@ const HOOKS_OLD: [Hook; 2] = [
 
 /// The hooks with [`OWNED`] in their command that the repository at `root` wants: [`HOOKS`], when
 /// it has the factory and did not turn them off, those of `finish`, unless it turned those off,
-/// [`PRE_TOOL`] when merges are held or it has a deploy page, and [`TOOL_MERGE`] when merges are
-/// held. One that was never set up wants none.
+/// [`PRE_TOOL`] when merges are held or it has a deploy page, and [`TOOL_MERGE`] with the first of
+/// these or when merges are held. One that was never set up wants none.
 pub fn hooks_wanted(root: &Path) -> Result<Vec<Hook>> {
     let supervised = match layer::read(root)? {
         Recorded::NotSetUp => return Ok(Vec::new()),
@@ -79,9 +83,8 @@ pub fn hooks_wanted(root: &Path) -> Result<Vec<Hook>> {
         }
         SuperviseHooks::Off => {}
     }
-    match merges {
-        CheckBeforeMerge::On => wanted.push(TOOL_MERGE),
-        CheckBeforeMerge::Off => {}
+    if supervised == SuperviseHooks::On || merges == CheckBeforeMerge::On {
+        wanted.push(TOOL_MERGE);
     }
     match manifest::check_before_finish_read(root)? {
         CheckBeforeFinish::On => wanted.extend(finish::HOOKS),
@@ -98,10 +101,7 @@ pub fn hooks_describe(hooks: &[Hook]) -> String {
             holds(&HOOKS),
             "hold a session supervising ns to ns-supervise",
         ),
-        (
-            holds(&[TOOL_MERGE]),
-            "hold a merge until every check has passed",
-        ),
+        (holds(&[TOOL_MERGE]), "hold a merge that must wait"),
         (
             holds(&[PRE_TOOL]) && !holds(&HOOKS) && !holds(&[TOOL_MERGE]),
             "ask before a command the deploy page guards",
@@ -222,51 +222,32 @@ fn approves(forge: &dyn Forge, script: &str, commands: &[Vec<String>]) -> bool {
         })
 }
 
-const MERGE: &str = "This change request is labeled needs-human-merge: merge it only when the person has said to, in this conversation. An approval with `ns unit approve` covers only a script of nothing but approved merges, each written as `gh pr merge <number or address>` with no option but `--squash`, `--merge`, `--rebase`, `--delete-branch` or `--match-head-commit <commit>`.";
-
-/// What is asked of a merge that does not say what it merges, and that the forge finds nothing for.
-const MERGE_UNKNOWN: &str = "It cannot be told which change request this merges, so not whether it is labeled needs-human-merge either: go on only when the person has said to merge it, in this conversation. Written as `gh pr merge <number>`, one command for each and not with a variable, it can be looked up.";
+/// What is said besides of a merge that `ns unit approve` can cover.
+const MERGE_APPROVAL: &str = "An approval with `ns unit approve` covers only a script of nothing but approved merges, each written as `gh pr merge <number or address>` with no option but `--squash`, `--merge`, `--rebase`, `--delete-branch` or `--match-head-commit <commit>`.";
 
 /// What is asked of a close that does not say for certain what it closes.
 const CLOSE: &str = "It cannot be told for certain which change request this closes, and closing the one of an ns/<unit> branch by hand leaves the unit stuck. Write it as `gh pr close <number>`, with nothing before or after it and no option but `--comment <text>`, whose text holds no `$`, `>`, `<` or backtick, and `--delete-branch`.";
 
-/// What is asked when an approval covers the merge of a change that two people must approve: only
-/// `ns` looks whether they have, so the person says so here.
+/// What is said besides of the merge of a unit that two people must approve: an approval does not
+/// cover it, for only `ns` looks whether they have.
 const MERGE_TWO: &str = "Two people must approve this change on the forge before it merges ([merge] two_approvals), and this command does not look whether they have. `ns unit run <unit> --merge` does, and merges it once they have.";
 
 /// What the rules say about a session running `script` in `dir`: a push to a unit's branch and
-/// closing a unit's change request are refused, and merging a change request held for a person
-/// is asked first, as is an approval of a unit's spec or plan. When an approval covers the unit of
-/// each merge at the time `os` gives, and the script is nothing but merges sure to be of those units,
-/// it is allowed, and written to `log` when there is one. Only a command's own words are read, so
-/// text that mentions a unit's branch is not refused. A refusal wins over a question, and a question
-/// over an allowance. Each is also seen in a loop, a condition, a negation or a group.
-/// What the VCS or forge cannot say is let through, but for a merge or a close that is not read whole.
+/// closing a unit's change request are refused, and an approval of a unit's spec or plan is asked
+/// first. Only a command's own words are read, so text that mentions a unit's branch is not refused.
+/// A refusal wins over a question. Each is also seen in a loop, a condition, a negation or a group.
+/// What the VCS or forge cannot say is let through, but for a close that is not read whole. A merge
+/// is for [`Merging::merge_decide`].
 pub fn shell_command_decide(
     os: &dyn Os,
     vcs: &dyn Vcs,
     forge: &dyn Forge,
-    approvals: &dyn Approvals,
-    log: Option<&RunLog>,
     script: &str,
     dir: &Path,
 ) -> Option<Decision> {
     let unit_branch = |branch: &str| branch.starts_with(workspace::BRANCH_PREFIX);
-    let of_unit = |found: &HeadAndLabels| found.own && unit_branch(&found.branch);
-    let mut ask = None;
-    let mut allowed = Vec::new();
     let commands = os.script_commands(script);
-    if approves(forge, script, &commands) {
-        ask = Some(Decision::Ask(APPROVE.to_string()));
-    }
-    // What stands before a merge or a close, or in it unseen, can make it act on another repository or
-    // branch than it is looked up in here. The splitter does not report code a substitution, a
-    // redirection or an assignment hides in a command, so a script with any of them is not plain. A
-    // command in a loop, a condition or a group is not read here, so nothing is sure of one.
-    let nothing_else = script_is_plain(script)
-        && commands
-            .iter()
-            .all(|words| forge.change_request_action_read(words).is_some());
+    let mut ask = approves(forge, script, &commands).then(|| Decision::Ask(APPROVE.to_string()));
     for words in &commands {
         let words = os::compound_strip(words);
         if let Ok(Some(branches)) = vcs.push_branches_find(dir, words) {
@@ -277,92 +258,141 @@ pub fn shell_command_decide(
         let Some(action) = forge.change_request_action_read(words) else {
             continue;
         };
-        let found = forge.change_request_find(dir, &action.name);
-        // A merge can delete the current branch and leave the checkout on another.
-        let by_branch = action.name == ChangeRequestName::CurrentBranch;
-        let sure = || {
-            nothing_else
-                && (!by_branch || commands.len() == 1)
-                && forge.change_request_action_sure(dir, words)
-        };
-        if action.verb == ChangeRequestVerb::Close && !found.as_ref().is_ok_and(of_unit) && !sure()
-        {
+        match action.verb {
+            ChangeRequestVerb::Close => {}
+            ChangeRequestVerb::Merge => continue,
+        }
+        let found = forge.change_request_find(dir, &action.name).ok();
+        if let Some(found) = found.filter(|found| found.own && unit_branch(&found.branch)) {
+            return Some(Decision::Refuse(format!(
+                "This closes the change request of an ns unit ({}). Closing one by hand leaves the unit stuck. Resume the unit with `ns unit run <unit>`, or start it over with `ns unit run <unit> --fresh`.",
+                found.branch
+            )));
+        }
+        if !script_is_sure(forge, script, &commands, dir) {
             ask = Some(Decision::Ask(CLOSE.to_string()));
         }
-        let Ok(found) = found else {
-            // The forge may only be out of reach, unless what was read may be no change request at
-            // all, such as the variable of a loop.
-            if action.verb == ChangeRequestVerb::Merge
-                && !forge.change_request_action_sure(dir, words)
-            {
-                ask = Some(Decision::Ask(MERGE_UNKNOWN.to_string()));
-            }
-            continue;
-        };
-        match action.verb {
-            ChangeRequestVerb::Close if of_unit(&found) => {
-                return Some(Decision::Refuse(format!(
-                    "This closes the change request of an ns unit ({}). Closing one by hand leaves the unit stuck. Resume the unit with `ns unit run <unit>`, or start it over with `ns unit run <unit> --fresh`.",
-                    found.branch
-                )));
-            }
-            ChangeRequestVerb::Merge
-                if found.labels.iter().any(|l| l == labels::NEEDS_HUMAN_MERGE) =>
-            {
-                let approval = (of_unit(&found) && sure())
-                    .then(|| approval_find(approvals, log, os.time_now(), &found.branch));
-                match approval.flatten() {
-                    Some((unit, _)) if needs_two(log, unit) => {
-                        ask = Some(Decision::Ask(MERGE_TWO.to_string()));
-                    }
-                    Some((unit, approval)) => {
-                        let change_request = match &action.name {
-                            ChangeRequestName::Given(name) => name.clone(),
-                            ChangeRequestName::CurrentBranch => found.branch.clone(),
-                        };
-                        allowed.push(json!({
-                            "attention": MERGE_APPROVED,
-                            "unit": unit.to_string(),
-                            "change_request": change_request,
-                            "approval": approval.covers.name(),
-                            "note": approval.note,
-                        }));
-                    }
-                    None => ask = Some(Decision::Ask(MERGE.to_string())),
-                }
-            }
-            ChangeRequestVerb::Close | ChangeRequestVerb::Merge => {}
-        }
     }
-    if ask.is_some() || allowed.is_empty() {
-        return ask;
-    }
-    // Allowing skips the harness's own permission check for the whole script, so only a script
-    // that is nothing but approved merges is allowed.
-    if allowed.len() != commands.len() {
-        return Some(Decision::Ask(MERGE.to_string()));
-    }
-    for entry in &allowed {
-        let Some(log) = log else { break };
-        if let Err(e) = log.append(entry) {
-            eprintln!("ns: cannot log the merge an approval allowed: {e:#}");
-        }
-    }
-    Some(Decision::Allow(
-        "A person approved this merge ahead of time with `ns unit approve`.".to_string(),
-    ))
+    ask
 }
 
-/// Whether two people must approve the change of `unit`, as `ship` found when it last left it. A run
-/// log that cannot be read says so too, for then nobody knows.
-fn needs_two(log: Option<&RunLog>, unit: u64) -> bool {
-    log.is_some_and(|log| match log.holds_last(&unit.to_string()) {
-        Ok(holds) => holds
+/// Whether `script`, whose commands are `commands`, does nothing but merge and close the change
+/// requests that are read in it. What stands before a merge or a close, or in it unseen, can make it
+/// act on another repository or branch than it is looked up in. The splitter does not report code a
+/// substitution, a redirection or an assignment hides in a command, so a script with any of them is
+/// not sure, nor is one with a command in a loop, a condition or a group.
+fn script_is_sure(forge: &dyn Forge, script: &str, commands: &[Vec<String>], dir: &Path) -> bool {
+    script_is_plain(script)
+        && commands.iter().all(|words| {
+            forge
+                .change_request_action_read(words)
+                // A merge can delete the current branch and leave the checkout on another.
+                .is_some_and(|a| a.name != ChangeRequestName::CurrentBranch || commands.len() == 1)
+        })
+        && commands
             .iter()
-            .flatten()
-            .any(|hold| two_approvals::is_hold(hold)),
-        Err(_) => true,
-    })
+            .all(|words| forge.change_request_action_sure(dir, words))
+}
+
+/// A session whose merges are held.
+pub struct Merging<'a> {
+    pub os: &'a dyn Os,
+    pub forge: &'a dyn Forge,
+    pub approvals: &'a dyn Approvals,
+    pub log: Option<&'a RunLog>,
+    pub place: Place,
+    pub prompts: Prompts,
+    pub dir: &'a Path,
+}
+
+/// How a session merges.
+#[derive(Clone, Copy)]
+pub enum MergeBy<'a> {
+    Script(&'a str),
+    /// One call of a tool that is no shell.
+    Tool,
+}
+
+impl Merging<'_> {
+    /// What is said of merges of which each is `held` or, when it is `None`, may go: a person is asked,
+    /// unless an approval covers the unit of each, and nothing else runs with them. Then they are
+    /// allowed, and written to the log when there is one.
+    pub fn merge_decide(&self, by: MergeBy, held: &[Option<Held>]) -> Option<Decision> {
+        if held.iter().all(Option::is_none) {
+            return None;
+        }
+        if let Some(allowed) = self.approved_find(by, held) {
+            for entry in &allowed {
+                let Some(log) = self.log else { break };
+                if let Err(e) = log.append(entry) {
+                    eprintln!("ns: cannot log the merge an approval allowed: {e:#}");
+                }
+            }
+            return Some(Decision::Allow(
+                "A person approved this merge ahead of time with `ns unit approve`.".to_string(),
+            ));
+        }
+        let held: Vec<&Held> = held.iter().flatten().collect();
+        let mut found: Vec<String> = Vec::new();
+        for said in held.iter().map(|h| h.say()) {
+            if !found.contains(&said) {
+                found.push(said);
+            }
+        }
+        let mut units = held
+            .iter()
+            .filter(|h| matches!(h, Held::For { unit: Some(_), .. }))
+            .peekable();
+        if units.peek().is_some() {
+            let two = units.any(|h| h.needs_two());
+            found.push(if two { MERGE_TWO } else { MERGE_APPROVAL }.to_string());
+        }
+        Some(person_ask(self.place, self.prompts, &found.join(" "), YES))
+    }
+
+    /// The entry of the run log for each of the merges, when an approval covers them all.
+    fn approved_find(&self, by: MergeBy, held: &[Option<Held>]) -> Option<Vec<Value>> {
+        // What an approval may cover first, for the rest can ask the forge.
+        let allowed: Vec<Value> = held
+            .iter()
+            .map(|held| self.approval_entry(held.as_ref()?))
+            .collect::<Option<_>>()?;
+        let sure = match by {
+            MergeBy::Script(script) => {
+                let commands = self.os.script_commands(script);
+                commands.len() == held.len()
+                    && script_is_sure(self.forge, script, &commands, self.dir)
+            }
+            // The commit says that it is this repository's unit.
+            MergeBy::Tool => held.iter().flatten().all(|held| match held {
+                Held::For { left_here, .. } => *left_here,
+                Held::Untold(_) => false,
+            }),
+        };
+        sure.then_some(allowed)
+    }
+
+    fn approval_entry(&self, held: &Held) -> Option<Value> {
+        let Held::For {
+            name,
+            unit: Some(unit),
+            ..
+        } = held
+        else {
+            return None;
+        };
+        if held.needs_two() {
+            return None;
+        }
+        let approval = approval_find(self.approvals, self.log, self.os.time_now(), *unit)?;
+        Some(json!({
+            "attention": MERGE_APPROVED,
+            "unit": unit.to_string(),
+            "change_request": name,
+            "approval": approval.covers.name(),
+            "note": approval.note,
+        }))
+    }
 }
 
 /// Whether `script` has no command substitution, redirection or variable assignment: text that
@@ -375,29 +405,22 @@ fn script_is_plain(script: &str) -> bool {
             .any(|command| command.split_whitespace().next().is_some_and(os::assigns))
 }
 
-/// The unit of a `ns/<unit>` branch and the approval that covers it now. `None` when the branch
-/// is not a unit's, or the approvals or the run log cannot be read: then the merge is asked, as without one.
+/// The approval that covers `unit` now. `None` also when the approvals or the run log cannot be read:
+/// then the merge is asked, as without one.
 fn approval_find(
     approvals: &dyn Approvals,
     log: Option<&RunLog>,
     now: DateTime<Local>,
-    branch: &str,
-) -> Option<(u64, Approval)> {
-    let unit: u64 = branch
-        .strip_prefix(workspace::BRANCH_PREFIX)?
-        .parse()
-        .ok()?;
+    unit: u64,
+) -> Option<Approval> {
     let found = match log {
         Some(log) => approval_in_force(approvals, log, unit, now),
         None => approvals.approval_find(unit, now),
     };
-    match found {
-        Ok(found) => found.map(|approval| (unit, approval)),
-        Err(e) => {
-            eprintln!("ns: cannot read the approvals, so the merge is asked: {e:#}");
-            None
-        }
-    }
+    found.unwrap_or_else(|e| {
+        eprintln!("ns: cannot read the approvals, so the merge is asked: {e:#}");
+        None
+    })
 }
 
 /// What a session is told when it starts: the open units that have a status, as `ns unit list`
@@ -478,7 +501,12 @@ mod tests {
 
     use crate::approvals::Covers;
     use crate::forge::*;
-    use crate::vcs::{CommitChange, Compared, FileKind, OnConflict, Rebase, Unfinished};
+    use crate::labels;
+    use crate::merge_guard::Merge;
+    use crate::merge_holds::Look;
+    use crate::states::risk::Mode;
+    use crate::two_approvals;
+    use crate::vcs::{CommitChange, Committed, Compared, FileKind, OnConflict, Rebase, Unfinished};
     use chrono::TimeZone;
     use std::path::PathBuf;
     use std::process::Command;
@@ -782,7 +810,7 @@ mod tests {
 
     /// A forge where `merge <name>` and `close <name>` act on change request `<name>`, whose head
     /// is `ns/<name>` and which waits for a person. `merge` alone acts on the current branch,
-    /// `ns/12`. A `plain` change request has no label.
+    /// `ns/12`. A `plain` change request has no label and is no unit's.
     struct Named;
 
     impl Forge for Named {
@@ -795,8 +823,46 @@ mod tests {
         fn milestones_list(&self, _: &Path) -> Result<Vec<String>> {
             unreachable!()
         }
-        fn change_request_merge_read(&self, _: &[String]) -> Option<crate::forge::MergeAsked> {
-            unreachable!()
+        fn change_request_merge_read(&self, words: &[String]) -> Option<MergeAsked> {
+            let action = self.change_request_action_read(words)?;
+            let place = ChangeRequestPlace {
+                name: action.name,
+                repository: None,
+            };
+            (action.verb == ChangeRequestVerb::Merge).then_some(MergeAsked {
+                target: MergeTarget::Known(place),
+                when: MergeWhen::Now,
+            })
+        }
+        fn change_request_see(
+            &self,
+            dir: &Path,
+            place: &ChangeRequestPlace,
+        ) -> Result<ChangeRequestSeen> {
+            Ok(ChangeRequestSeen {
+                url: "https://f/o/r/pull/1".into(),
+                head: self.change_request_find(dir, &place.name)?,
+                commit: "abc".into(),
+                base: "main".into(),
+                files: 0,
+            })
+        }
+        fn base_files_read(
+            &self,
+            _: &Path,
+            _: &ChangeRequestSeen,
+            _: &[&str],
+        ) -> Result<Vec<Committed>> {
+            let owners = Committed::Plain("/x @me\n".into());
+            let none = Committed::Missing;
+            Ok(vec![owners, none.clone(), none.clone(), none])
+        }
+        fn change_request_files_list(
+            &self,
+            _: &Path,
+            _: &ChangeRequestSeen,
+        ) -> Result<Vec<String>> {
+            Ok(Vec::new())
         }
         fn command_only_reads(&self, _: &[String]) -> bool {
             unreachable!()
@@ -837,7 +903,7 @@ mod tests {
         fn change_request_find(&self, _: &Path, name: &ChangeRequestName) -> Result<HeadAndLabels> {
             let (branch, labels) = match name {
                 ChangeRequestName::CurrentBranch => ("ns/12".to_string(), true),
-                ChangeRequestName::Given(n) if n == "plain" => ("ns/14".to_string(), false),
+                ChangeRequestName::Given(n) if n == "plain" => ("fix-typo".to_string(), false),
                 ChangeRequestName::Given(n) => (format!("ns/{n}"), true),
             };
             Ok(HeadAndLabels {
@@ -1058,15 +1124,34 @@ mod tests {
         log: Option<&RunLog>,
         script: &str,
     ) -> Option<String> {
-        let decision = shell_command_decide(
-            &Clock(now),
-            &Pushes,
-            &Named,
-            held,
+        let (os, dir) = (Clock(now), Path::new("."));
+        let look = Look {
+            forge: &Named,
             log,
-            script,
-            Path::new("."),
-        );
+            risk: Mode::Record,
+            dir,
+        };
+        let merges = os.script_commands(script).into_iter();
+        let found: Vec<_> = merges
+            .filter_map(|words| Named.change_request_merge_read(&words))
+            .map(|asked| {
+                look.held_find(&Merge {
+                    asked,
+                    at: Some(dir.to_path_buf()),
+                })
+            })
+            .collect();
+        let merging = Merging {
+            os: &os,
+            forge: &Named,
+            approvals: held,
+            log,
+            place: Place::Outside,
+            prompts: Prompts::Shown,
+            dir,
+        };
+        let decision = shell_command_decide(&os, &Pushes, &Named, script, dir)
+            .or_else(|| merging.merge_decide(MergeBy::Script(script), &found));
         decision.map(|d| match d {
             Decision::Allow(_) => "allow".to_string(),
             Decision::Ask(_) => "ask".to_string(),

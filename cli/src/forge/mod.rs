@@ -14,6 +14,7 @@ use chrono::{DateTime, Local};
 
 use crate::record::{self, Records};
 use crate::record_approval;
+use crate::vcs::Committed;
 
 /// The parts of a remote's address.
 struct Address {
@@ -227,6 +228,30 @@ pub trait Forge {
     /// command-line tool reads it run in `dir`: [`ChangeRequestName`] says how. An error when
     /// there is none or the forge cannot say.
     fn change_request_find(&self, dir: &Path, name: &ChangeRequestName) -> Result<HeadAndLabels>;
+
+    /// The change request at `place`, seen from `dir`, as a judgement of its merge needs it. An
+    /// error when there is none or the forge cannot say.
+    fn change_request_see(
+        &self,
+        dir: &Path,
+        place: &ChangeRequestPlace,
+    ) -> Result<ChangeRequestSeen>;
+
+    /// What the newest commit of the base branch of `seen` has at each of `files`, in their order.
+    fn base_files_read(
+        &self,
+        dir: &Path,
+        seen: &ChangeRequestSeen,
+        files: &[&str],
+    ) -> Result<Vec<Committed>>;
+
+    /// Every path `seen` changes, for a file it renames the old one too. An error when the forge
+    /// does not list them all.
+    fn change_request_files_list(
+        &self,
+        dir: &Path,
+        seen: &ChangeRequestSeen,
+    ) -> Result<Vec<String>>;
 
     /// Opens a change request from `branch` for unit `unit`, linked to the unit so that merging
     /// it closes the unit on the forge. The change request carries `labels`.
@@ -598,6 +623,17 @@ pub struct HeadAndLabels {
     pub labels: Vec<String>,
 }
 
+/// A change request, as a judgement of its merge needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangeRequestSeen {
+    pub url: String,
+    pub head: HeadAndLabels,
+    /// The commit its head branch is at.
+    pub commit: String,
+    pub base: String,
+    pub files: u64,
+}
+
 /// What asking the forge to run failed checks again did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Rerun {
@@ -808,6 +844,28 @@ mod tests {
         ) -> Option<crate::forge::ChangeRequestAction> {
             unreachable!()
         }
+        fn change_request_see(
+            &self,
+            _: &Path,
+            _: &crate::forge::ChangeRequestPlace,
+        ) -> Result<crate::forge::ChangeRequestSeen> {
+            unreachable!()
+        }
+        fn base_files_read(
+            &self,
+            _: &Path,
+            _: &crate::forge::ChangeRequestSeen,
+            _: &[&str],
+        ) -> Result<Vec<crate::vcs::Committed>> {
+            unreachable!()
+        }
+        fn change_request_files_list(
+            &self,
+            _: &Path,
+            _: &crate::forge::ChangeRequestSeen,
+        ) -> Result<Vec<String>> {
+            unreachable!()
+        }
         fn change_request_find(
             &self,
             _: &Path,
@@ -1007,6 +1065,28 @@ mod tests {
             &self,
             _: &[String],
         ) -> Option<crate::forge::ChangeRequestAction> {
+            unreachable!()
+        }
+        fn change_request_see(
+            &self,
+            _: &Path,
+            _: &crate::forge::ChangeRequestPlace,
+        ) -> Result<crate::forge::ChangeRequestSeen> {
+            unreachable!()
+        }
+        fn base_files_read(
+            &self,
+            _: &Path,
+            _: &crate::forge::ChangeRequestSeen,
+            _: &[&str],
+        ) -> Result<Vec<crate::vcs::Committed>> {
+            unreachable!()
+        }
+        fn change_request_files_list(
+            &self,
+            _: &Path,
+            _: &crate::forge::ChangeRequestSeen,
+        ) -> Result<Vec<String>> {
             unreachable!()
         }
         fn change_request_find(

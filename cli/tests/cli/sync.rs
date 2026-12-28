@@ -828,6 +828,34 @@ fn sync_leaves_the_layer_of_a_repository_from_before_the_layers_unnamed_and_keep
 }
 
 #[test]
+fn the_hook_for_a_merge_by_a_tool_is_there_while_the_checks_or_the_supervise_hooks_want_it() {
+    let repo = Repo::bare();
+    for (supervise, checks, matchers) in [
+        (true, true, &["Bash", "mcp__.*[Mm]erge.*"][..]),
+        (true, false, &["Bash", "mcp__.*[Mm]erge.*"]),
+        (false, true, &["Bash", "mcp__.*[Mm]erge.*"]),
+        (false, false, &[]),
+    ] {
+        manifest_write(
+            &repo,
+            &format!("layer = \"factory\"\n[supervise]\nhooks = {supervise}\n[check]\nbefore_merge = {checks}\n"),
+        );
+        sync_in(&repo.path);
+        let settings = settings(&repo);
+        let installed = settings["hooks"]["PreToolUse"].as_array();
+        let installed: Vec<_> = installed.into_iter().flatten().collect();
+        let found: Vec<_> = installed
+            .iter()
+            .map(|h| h["matcher"].as_str().unwrap())
+            .collect();
+        assert_eq!(found, matchers, "{supervise} {checks}");
+        assert!(installed
+            .iter()
+            .all(|h| h["hooks"][0]["command"] == PRE_TOOL));
+    }
+}
+
+#[test]
 fn a_repository_has_the_release_skill_and_its_hook_only_while_it_has_a_deploy_page() {
     let repo = Repo::bare();
     manifest_write(

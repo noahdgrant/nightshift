@@ -8,7 +8,7 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::vcs::{FileKind, Vcs};
+use crate::vcs::{Committed, FileKind, Vcs};
 
 pub const NAME: &str = "CODEOWNERS";
 
@@ -42,23 +42,39 @@ pub struct Rule {
     has_owner: bool,
 }
 
+/// What `commit` has at `file`, for a commit the workspace or checkout at `dir` can read.
+pub fn committed_get(vcs: &dyn Vcs, dir: &Path, commit: &str, file: &str) -> Result<Committed> {
+    Ok(match vcs.workspace_file_kind(dir, commit, file)? {
+        FileKind::Missing => Committed::Missing,
+        FileKind::Plain => {
+            let text = vcs.workspace_file_read(dir, commit, file)?;
+            text.map_or(Committed::Missing, Committed::Plain)
+        }
+        FileKind::Other => Committed::Other,
+    })
+}
+
 /// The owners in `commit`, which the workspace or checkout at `dir` can read.
 pub fn read(vcs: &dyn Vcs, dir: &Path, commit: &str) -> Result<Owners> {
-    for place in PLACES {
-        match vcs.workspace_file_kind(dir, commit, place)? {
-            FileKind::Missing => {}
-            FileKind::Plain => {
-                let text = vcs.workspace_file_read(dir, commit, place)?;
-                return Ok(text.map_or(Owners::Missing, |text| parse(place, &text)));
-            }
-            FileKind::Other => {
-                return Ok(Owners::Unreadable {
+    let found = PLACES.map(|place| committed_get(vcs, dir, commit, place));
+    let [first, second, third] = found;
+    Ok(of([first?, second?, third?]))
+}
+
+/// The owners when a commit has `found` at each of [`PLACES`].
+pub fn of(found: [Committed; 3]) -> Owners {
+    for (place, found) in PLACES.into_iter().zip(found) {
+        match found {
+            Committed::Missing => {}
+            Committed::Plain(text) => return parse(place, &text),
+            Committed::Other => {
+                return Owners::Unreadable {
                     why: format!("{place} is not a plain file"),
-                })
+                }
             }
         }
     }
-    Ok(Owners::Missing)
+    Owners::Missing
 }
 
 /// The owners in `text`, the file at `place`.

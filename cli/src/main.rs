@@ -34,6 +34,7 @@ mod lock;
 mod manifest;
 mod marker;
 mod merge_guard;
+mod merge_holds;
 mod notify;
 mod offers;
 mod os;

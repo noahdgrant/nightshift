@@ -16,6 +16,15 @@ pub enum FileKind {
     Other,
 }
 
+/// What a commit has at a path, with the text of a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Committed {
+    Missing,
+    Plain(String),
+    /// What [`FileKind::Other`] is.
+    Other,
+}
+
 /// A file of a workspace that was written or removed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Written {

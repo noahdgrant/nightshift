@@ -567,7 +567,7 @@ fn a_missing_hook_that_holds_merges_fails_and_says_so() {
     only_fails(
         &setup,
         "hooks",
-        "the hooks of claude that hold a merge until every check has passed are missing",
+        "the hooks of claude that hold a merge that must wait are missing",
     );
 }
 

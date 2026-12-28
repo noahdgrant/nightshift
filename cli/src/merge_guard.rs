@@ -23,10 +23,11 @@ const LIMIT: Duration = Duration::from_secs(60);
 
 const NAMES_SHOWN: usize = 12;
 const NAME_LENGTH: usize = 80;
+const REASON_LENGTH: usize = 300;
 
-const YES: &str = "Say yes only if you have seen that its checks passed.";
+pub const YES: &str = "Say yes only if you have seen that its checks passed and want it merged.";
 
-const UNKNOWN: &str = "It cannot be told which change request this merges, so not whether its checks have passed. Written as `gh pr merge <number>`, one command for each and with no variable, or asked of a tool with the number and the repository of one change request, it can be looked up.";
+pub const UNKNOWN: &str = "It cannot be told which change request this merges, so neither whether its checks have passed nor whether a person must merge it. Written as `gh pr merge <number>`, one command for each and with no variable, or asked of a tool with the number and the repository of one change request, it can be looked up.";
 
 /// Commands that change neither a change request nor what a later command does, but for where it runs.
 const READS: [&str; 32] = [
@@ -68,8 +69,14 @@ pub fn limit() -> Duration {
 
 /// What is said of a merge when the forge gave no answer within [`limit`].
 pub fn unanswered(place: Place, prompts: Prompts) -> Decision {
-    let found = "The forge did not say in time whether the checks of this change request passed.";
+    let found = "The forge did not say in time whether the checks of this change request passed and whether a person must merge it.";
     person_ask(place, prompts, found, YES)
+}
+
+/// A merge in a script, and where it runs when that is known.
+pub struct Merge {
+    pub asked: MergeAsked,
+    pub at: Option<PathBuf>,
 }
 
 /// A session that is about to merge.
@@ -95,35 +102,45 @@ impl Merging<'_> {
         if !self.merges_alone(script) {
             return Some(Decision::Refuse(NOT_ALONE.to_string()));
         }
+        let mut ask = None;
+        for merge in self.merges_find(script) {
+            match self.checks_decide(&merge.asked, merge.at.as_deref()) {
+                Some(Decision::Refuse(why)) => return Some(Decision::Refuse(why)),
+                Some(decision) => ask = Some(decision),
+                None => {}
+            }
+        }
+        ask
+    }
+
+    /// The merges in `script`, in their order. Asks nobody.
+    pub fn merges_find(&self, script: &str) -> Vec<Merge> {
         let commands = commands_find(self.os, script);
         let fed = commands
             .iter()
             .any(|words| words.first().is_some_and(|w| file_name(w) == "xargs"));
         let elsewhere = script.contains(self.forge.repository_variable());
         let mut at = Some(self.dir.to_path_buf());
-        let mut merged = false;
-        let mut ask = None;
+        let mut merges = Vec::new();
         for words in &commands {
             if matches!(words[0].as_str(), "cd" | "pushd" | "popd") {
                 at = at.and_then(|at| directory_find(&at, words));
             }
             if let Some(mut asked) = self.forge.change_request_merge_read(words) {
                 let unsure = matches!(&asked.target, MergeTarget::Known(place)
-                    if ((fed || merged) && place.name == ChangeRequestName::CurrentBranch)
+                    if ((fed || !merges.is_empty()) && place.name == ChangeRequestName::CurrentBranch)
                         || (elsewhere && !place.anywhere()));
                 if unsure {
                     asked.target = MergeTarget::Unknown;
                 }
                 // It may delete its branch and leave the checkout on another.
-                merged = true;
-                match self.checks_decide(&asked, at.as_deref()) {
-                    Some(Decision::Refuse(why)) => return Some(Decision::Refuse(why)),
-                    Some(decision) => ask = Some(decision),
-                    None => {}
-                }
+                merges.push(Merge {
+                    asked,
+                    at: at.clone(),
+                });
             }
         }
-        ask
+        merges
     }
 
     /// Whether `script` does nothing but read and merge before each merge in it.
@@ -287,12 +304,17 @@ impl Merging<'_> {
 }
 
 fn unreadable(e: &anyhow::Error) -> String {
-    let why = format!("{e:#}");
-    let why: String = why.split_whitespace().collect::<Vec<_>>().join(" ");
     format!(
         "The forge cannot be asked whether the checks of this change request passed ({}).",
-        why.chars().take(300).collect::<String>()
+        reason_show(&format!("{e:#}"))
     )
+}
+
+/// `why` on one line and cut short, for it can hold text of a change request from outside the team.
+pub fn reason_show(why: &str) -> String {
+    let line = why.split_whitespace().collect::<Vec<_>>().join(" ");
+    let shown = line.chars().filter(|c| !c.is_control());
+    shown.take(REASON_LENGTH).collect()
 }
 
 /// Where a shell in `at` is after the `cd` in `words`, `None` when the text does not say.
