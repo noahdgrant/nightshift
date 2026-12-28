@@ -1,13 +1,9 @@
-//! What only a merge can show. A review leaves such a requirement outstanding rather than
-//! counting it against the unit (see [`proof::outstanding_list`]), and `retrospective` has one
-//! harness session check it once the change has merged. Each is checked once, however often the
-//! retrospective runs: the run log says which were. The change has merged, so nothing here fails
-//! the unit: what could not be checked is named for a person, and what does not hold is filed as a
-//! new unit.
+//! What only a merge can show, which a review leaves outstanding (see [`proof::outstanding_list`]).
+//! The change has merged, so nothing here fails the unit.
 //!
 //! The session looks once and never waits, so a requirement that depends on later work, such as a
-//! later change request, is left `unchecked`. The runner checks such a requirement again each
-//! night with no unit running ([`later_find`], [`later_run`]), up to [`RECHECKS`] times.
+//! later change request, is left `unchecked`, and the runner checks it again each night with no
+//! unit running.
 
 use std::path::Path;
 
@@ -24,7 +20,6 @@ use crate::os;
 use crate::runlog::{self, RunLog};
 use crate::state::State;
 
-/// What the session is told before it is shown the outstanding requirements.
 const INSTRUCTIONS: &str = "You check what only a merge could show. The change of one unit has \
 merged into the base branch, and the requirements below each have a part, on their `AFTER MERGE` \
 line, that nothing could prove before. Check each one now where you can: read the forge with its \
@@ -39,15 +34,12 @@ either, such as what depends on a later change request, a later release or a per
 one line for each requirement, and nothing after them:\n\nOUTSTANDING: <id> <CONFIRMED|FAILED|\
 UNCHECKED> <what you saw, or what would prove it, on one line>";
 
-/// How many nights after the retrospective an item left `unchecked` is checked again. What is
-/// still unchecked after that is left to a person, so a requirement nothing will ever prove does
-/// not cost a session every night for ever.
+/// How many nights after the retrospective an `unchecked` requirement is checked again, so that one
+/// nothing will ever prove does not cost a session every night for ever.
 pub const RECHECKS: usize = 5;
 
-/// What starts each line of the reply that answers for a requirement.
 const ANSWER: &str = "OUTSTANDING:";
 
-/// What the check of one requirement found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Found {
     Confirmed,
@@ -58,7 +50,6 @@ enum Found {
 impl Found {
     const ALL: [Found; 3] = [Found::Confirmed, Found::Failed, Found::Unchecked];
 
-    /// The word of the session's reply.
     fn answer(self) -> &'static str {
         match self {
             Found::Confirmed => "CONFIRMED",
@@ -67,7 +58,6 @@ impl Found {
         }
     }
 
-    /// The word of the event.
     fn name(self) -> &'static str {
         match self {
             Found::Confirmed => "confirmed",
@@ -83,11 +73,7 @@ struct Answer {
     reason: String,
 }
 
-/// Checks each requirement the unit's last proof left outstanding that the run log has no
-/// result for, with one session. Each result is printed and logged, one that failed is filed as a
-/// new unit, and a comment on the unit reports them all. With none outstanding nothing runs. A
-/// halt or an offer no one claimed is the error, and so nothing is recorded; a stop records
-/// nothing either.
+/// A halt or an offer no one claimed is the error, and then, as after a stop, nothing is recorded.
 pub fn run(ctx: &mut Context, root: &Path) -> Result<()> {
     let workspace = ctx
         .workspace
@@ -114,9 +100,6 @@ pub fn run(ctx: &mut Context, root: &Path) -> Result<()> {
     )
 }
 
-/// The requirements the run log holds as left `unchecked` for a later check, by unit: each one
-/// whose last result is `unchecked`, that kept its section to check from, and that has been
-/// checked at most [`RECHECKS`] times since the first.
 pub fn later_find(log: &RunLog) -> Result<Vec<(u64, Vec<Outstanding>)>> {
     let mut by_unit: Vec<(String, Vec<(Outstanding, usize)>)> = Vec::new();
     for e in log.events()? {
@@ -168,9 +151,7 @@ pub fn later_find(log: &RunLog) -> Result<Vec<(u64, Vec<Outstanding>)>> {
         .collect())
 }
 
-/// Checks `items` of the unit again, now that it is merged and its workspace is gone, with one
-/// session in the main checkout. Each result is recorded, reported and filed as [`run`] does.
-/// Errors as [`run`] does.
+/// Runs in the main checkout, for the unit's workspace is gone.
 pub fn later_run(ctx: &mut Context, root: &Path, items: &[Outstanding]) -> Result<()> {
     let id = ctx.unit.to_string();
     let branch = crate::workspace::locate(root, &id)?.branch;
@@ -188,17 +169,12 @@ pub fn later_run(ctx: &mut Context, root: &Path, items: &[Outstanding]) -> Resul
     )
 }
 
-/// Where and how [`check`] looks.
 struct Checked<'a> {
-    /// Where the session runs, and what is put back after it.
     dir: &'a Path,
-    /// The branch of the unit's change request, which gives its address.
     branch: &'a str,
-    /// How the comment on the unit starts.
     heading: &'a str,
 }
 
-/// Checks `items` with one session in `at.dir`, then records and reports each result.
 fn check(
     ctx: &mut Context,
     root: &Path,
@@ -281,7 +257,7 @@ fn check(
             "item": item.line,
             "reason": answer.reason,
         });
-        // What a later check needs, once the workspace the section was read from is gone.
+        // A later check needs it, once the workspace the section was read from is gone.
         if answer.found == Found::Unchecked {
             event["section"] = item.section.clone().into();
         }
@@ -319,8 +295,6 @@ fn check(
     Ok(())
 }
 
-/// What `ns unit show` lists of the unit: each requirement whose last result is `unchecked`, as
-/// the id, the `AFTER MERGE` line, and the reason, which says what would prove it.
 pub fn outstanding_shown(log: &RunLog, unit: &str) -> Result<Vec<Value>> {
     let mut last: Vec<Value> = Vec::new();
     for e in results(log, unit)? {
@@ -336,9 +310,6 @@ pub fn outstanding_shown(log: &RunLog, unit: &str) -> Result<Vec<Value>> {
     Ok(last)
 }
 
-/// What a person is told of the unit's outstanding requirements when it is done: those that were
-/// not checked, to check by hand, and those that failed. Empty when every one was confirmed or the
-/// unit had none.
 pub fn note(log: &RunLog, unit: &str) -> Result<String> {
     let said: Vec<String> = latest(log, unit)?
         .iter()
@@ -362,8 +333,6 @@ pub fn note(log: &RunLog, unit: &str) -> Result<String> {
     Ok(said.join("; "))
 }
 
-/// The last after-merge result the run log holds of each requirement of `unit`, in the order the
-/// requirements were first answered for: a later check replaces what an earlier one left.
 fn latest(log: &RunLog, unit: &str) -> Result<Vec<Value>> {
     let mut last: Vec<Value> = Vec::new();
     for e in results(log, unit)? {
@@ -378,7 +347,6 @@ fn latest(log: &RunLog, unit: &str) -> Result<Vec<Value>> {
     Ok(last)
 }
 
-/// The after-merge results the run log holds of `unit`.
 fn results(log: &RunLog, unit: &str) -> Result<Vec<Value>> {
     Ok(log
         .events()?
@@ -387,8 +355,6 @@ fn results(log: &RunLog, unit: &str) -> Result<Vec<Value>> {
         .collect())
 }
 
-/// Files a unit for `item`, which does not hold, and returns its number. It waits for triage like
-/// any unit `ns` files itself.
 fn follow_up_file(
     ctx: &Context,
     root: &Path,
@@ -419,8 +385,6 @@ fn prompt(url: &str, items: &[Outstanding]) -> String {
     )
 }
 
-/// The last line of `reply` that answers for the requirement `id`, however it is bulleted or
-/// bolded.
 fn answer_find(reply: &str, id: &str) -> Option<Answer> {
     reply.lines().rev().find_map(|line| {
         let marks = |c: char| c.is_whitespace() || "-*`".contains(c);

@@ -1,12 +1,8 @@
-//! The last line of a check's evidence says how the check ended.
-
 use super::{markdown, musts};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    /// The work meets the unit.
     Pass,
-    /// The work does not meet the unit.
     Fail,
     /// No requirement failed, but at least one could not be proven from the workspace.
     Inconclusive,
@@ -15,7 +11,6 @@ pub enum Verdict {
 }
 
 impl Verdict {
-    /// The last line of evidence that says it. The one table of verdicts and their words.
     pub fn line(&self) -> &'static str {
         match self {
             Verdict::Pass => PASS_LINE,
@@ -25,16 +20,13 @@ impl Verdict {
         }
     }
 
-    /// The word after [`VERDICT_PREFIX`] that says it.
     pub fn word(&self) -> &'static str {
         self.line().strip_prefix(VERDICT_PREFIX).unwrap_or_default()
     }
 }
 
-/// What every verdict line starts with.
 pub const VERDICT_PREFIX: &str = "VERDICT: ";
 
-/// Whether `line` is a verdict line, however it is indented.
 pub fn is_verdict_line(line: &str) -> bool {
     line.trim_start().starts_with(VERDICT_PREFIX)
 }
@@ -44,9 +36,6 @@ pub const FAIL_LINE: &str = "VERDICT: FAIL";
 pub const INCONCLUSIVE_LINE: &str = "VERDICT: INCONCLUSIVE";
 pub const ERROR_LINE: &str = "VERDICT: ERROR";
 
-/// The verdict on the last non-empty line of `evidence`, if that line is one. The line may be
-/// wrapped in `**` or `__` emphasis or backticks and end with one full stop, but its words must be
-/// exact.
 pub fn parse(evidence: &str) -> Option<Verdict> {
     match unmarked(evidence.lines().rev().find(|l| !l.trim().is_empty())?) {
         PASS_LINE => Some(Verdict::Pass),
@@ -57,7 +46,6 @@ pub fn parse(evidence: &str) -> Option<Verdict> {
     }
 }
 
-/// `line`, trimmed, without the emphasis or code marks that wrap it or one full stop at its end.
 fn unmarked(line: &str) -> &str {
     let mut line = line.trim();
     let mut stopped = false;
@@ -76,21 +64,19 @@ fn unmarked(line: &str) -> &str {
     }
 }
 
-/// What starts the line a proof ends in, with a word of [`VERDICT_PREFIX`]'s after it. The same reply
-/// goes on with findings and ends in a verdict line of its own.
+/// Starts the line a proof ends in. The same reply goes on with findings and ends in a verdict line
+/// of its own.
 pub const EVIDENCE_PREFIX: &str = "EVIDENCE: ";
 
-/// The two parts of the reply of a session that proved the requirements and reviewed the change.
 #[derive(Debug, PartialEq, Eq)]
 pub struct EvidenceSplit {
     pub evidence: String,
     pub verdict: Verdict,
-    /// What it said after the evidence.
     pub rest: String,
 }
 
-/// Splits `text` at its one line, outside code, that says how the evidence before it ended.
-/// `None` when it has no such line or more than one: which part is which is then a guess.
+/// `None` when no line says how the evidence before it ended, or more than one does: which part is
+/// which is then a guess.
 pub fn evidence_split(text: &str) -> Option<EvidenceSplit> {
     let lines: Vec<&str> = text.lines().collect();
     let found: Vec<(usize, Verdict)> = markdown::lines(text)
@@ -122,14 +108,10 @@ macro_rules! check_word {
     };
 }
 
-/// The word that starts the verdict line of a requirement left to a check of the change request.
 pub const CHECK_WORD: &str = check_word!();
 
-/// The verdict line of a requirement left to a check of the change request, as the session
-/// writes it.
 pub const CHECK_FORMAT: &str = concat!(check_word!(), " `<name>`: <why>");
 
-/// The words that start the verdict line of a requirement only a merge can show.
 pub const AFTER_MERGE_WORDS: &str = "AFTER MERGE";
 
 macro_rules! no_page_words {
@@ -138,11 +120,8 @@ macro_rules! no_page_words {
     };
 }
 
-/// The line of a proof of a UI change that has no page to show, as the session writes it.
 pub const NO_PAGE_FORMAT: &str = concat!(no_page_words!(), " <why>");
 
-/// Whether a line of `text` says there is no page to show and why, however it is bulleted or
-/// bolded.
 pub fn declares_no_page(text: &str) -> bool {
     declared(text, no_page_words!()).is_some()
 }
@@ -153,18 +132,13 @@ macro_rules! proved_all_words {
     };
 }
 
-/// The line of a proof that was asked to prove only some requirements again and proved
-/// them all, as the session writes it.
+/// Of a proof that was asked to prove only some requirements again and proved them all.
 pub const PROVED_ALL_FORMAT: &str = concat!(proved_all_words!(), " <why>");
 
-/// Why a proof asked to prove only some requirements again proved them all, when a line of
-/// `text` says it did.
 pub fn proved_all(text: &str) -> Option<&str> {
     declared(text, proved_all_words!())
 }
 
-/// What `line` says after `label`, when it starts with it, however it is bulleted, bolded or quoted.
-/// The colon a label ends in may be inside its bold or code marks or right after them.
 pub fn after_label<'a>(line: &'a str, label: &str) -> Option<&'a str> {
     let line = line.trim_start_matches(|c: char| c.is_whitespace() || "-*`".contains(c));
     line.strip_prefix(label).or_else(|| {
@@ -174,8 +148,6 @@ pub fn after_label<'a>(line: &'a str, label: &str) -> Option<&'a str> {
     })
 }
 
-/// What the first line of `text` that starts with `words` says after them, however it is bulleted
-/// or bolded. `None` when no line says anything after them.
 fn declared<'a>(text: &'a str, words: &str) -> Option<&'a str> {
     text.lines().find_map(|line| {
         let why =
@@ -190,13 +162,9 @@ macro_rules! missing_screenshot_words {
     };
 }
 
-/// The line of a requirement the repository's browser tests could not prove, because they take no
-/// screenshot of a step it names, as the session writes it.
 pub const MISSING_SCREENSHOT_FORMAT: &str =
     concat!(missing_screenshot_words!(), " <the page and step>");
 
-/// The steps `section` says the browser tests take no screenshot of, one for each
-/// `MISSING SCREENSHOT:` line, however it is bulleted or bolded.
 pub fn missing_screenshots(section: &str) -> Vec<String> {
     section
         .lines()
@@ -208,33 +176,24 @@ pub fn missing_screenshots(section: &str) -> Vec<String> {
         .collect()
 }
 
-/// The heading a proof puts its unproven Should and Could requirements under.
 pub const NOT_PROVEN_HEADING: &str = "Not proven (Should, Could)";
 
-/// How a proof judged one requirement, from the first line of its section that starts
-/// with a verdict, except that a section that mentions `CHECK` is never a plain PASS (see
-/// `section_verdict`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RequirementVerdict {
     Pass,
     Fail,
     Inconclusive,
-    /// Left to the named checks of the change request, one per CHECK line, each of which `ship`
-    /// waits on.
     Check(Vec<String>),
-    /// Only the merge, or what happens after it, can show it. It does not count against the
-    /// proof, and is checked once the change has merged.
+    /// Only the merge, or what happens after it, can show it, so it does not count against the
+    /// proof.
     AfterMerge,
-    /// The section mentions `CHECK` on a line that is not a CHECK line naming one check in
-    /// backticks (a PASS line or the heading included), or has a CHECK line but its first verdict
-    /// is FAIL or INCONCLUSIVE, so `ship` could not wait on that check.
-    /// Unmet, and a passing proof with one, whether a Must, Should or Could, is refused,
-    /// so a slip in the format does not let the unit merge without waiting.
+    /// The section mentions `CHECK` without leaving the requirement to one named check on each such
+    /// line. A passing proof with one, also of a Should or Could, is refused, so a slip in the
+    /// format does not let the unit merge without waiting.
     Unreadable,
 }
 
 impl RequirementVerdict {
-    /// Whether it leaves the requirement unmet, so the proof counts it as a finding.
     pub fn unmet(&self) -> bool {
         match self {
             RequirementVerdict::Fail
@@ -247,18 +206,14 @@ impl RequirementVerdict {
     }
 }
 
-/// One requirement section (`### R<n>`) of a proof.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Requirement {
-    /// The section's text, trimmed, without any `VERDICT: ` line.
     pub section: String,
     pub verdict: Option<RequirementVerdict>,
-    /// Whether it is under the `Not proven (Should, Could)` heading, so a Should or Could.
     pub should_or_could: bool,
 }
 
 impl Requirement {
-    /// What the heading calls it, such as `R2`.
     pub fn id(&self) -> &str {
         self.section
             .lines()
@@ -271,7 +226,7 @@ impl Requirement {
             .trim_end_matches([':', '.', ','])
     }
 
-    /// The requirements its heading starts with, such as `R2`, or `R1` and `R2` for `R1, R2: x`.
+    /// `R1` and `R2` for the heading `R1, R2: x`.
     pub fn named(&self) -> Vec<&str> {
         names(self.section.lines().next().unwrap_or_default())
     }
@@ -286,12 +241,10 @@ impl Requirement {
         }
     }
 
-    /// Whether the proof met it.
     pub fn met(&self) -> bool {
         self.verdict.as_ref().is_some_and(|v| !v.unmet())
     }
 
-    /// The checks of the change request it is left to.
     pub fn checks(&self) -> &[String] {
         match &self.verdict {
             Some(RequirementVerdict::Check(names)) => names,
@@ -306,7 +259,6 @@ impl Requirement {
         }
     }
 
-    /// Its lines under the heading that are not code.
     fn said(&self) -> impl Iterator<Item = &str> {
         markdown::lines(&self.section)
             .into_iter()
@@ -315,9 +267,8 @@ impl Requirement {
             .map(|(line, _)| line)
     }
 
-    /// Whether its PASS line says, right after the verdict or in brackets that open there, that the
-    /// proof is an earlier one's. A bare PASS line goes on in the line below it. The words
-    /// anywhere else are the proof's own.
+    /// A bare PASS line goes on in the line below it. `carried forward` anywhere else is the proof's
+    /// own words.
     pub fn carried(&self) -> Carried {
         let lines: Vec<&str> = self.said().filter(|l| !l.trim().is_empty()).collect();
         let said = lines.iter().enumerate().filter_map(|(i, line)| {
@@ -338,8 +289,7 @@ impl Requirement {
         })
     }
 
-    /// Whether its verdict lines give one verdict: a FAIL or an INCONCLUSIVE is the only one, and any
-    /// others are PASS, CHECK and at most one AFTER MERGE, the only one `after_merge` reads.
+    /// At most one verdict is AFTER MERGE, for `after_merge` reads only one.
     pub fn is_of_one_mind(&self) -> bool {
         let verdicts: Vec<_> = self.said().filter_map(requirement_verdict).collect();
         let is_unmet = |v: &RequirementVerdict| match v {
@@ -356,8 +306,6 @@ impl Requirement {
         after_merge <= 1 && (verdicts.len() <= 1 || !verdicts.iter().any(is_unmet))
     }
 
-    /// The `AFTER MERGE` line of a requirement that has a part left to check once the change has
-    /// merged. None when it has no such line, or when the proof did not meet it.
     pub fn after_merge(&self) -> Option<&str> {
         match &self.verdict {
             Some(
@@ -378,7 +326,6 @@ impl Requirement {
     }
 }
 
-/// The requirements `line` starts with, after what marks it as a heading or a list item.
 fn names(line: &str) -> Vec<&str> {
     let is_mark = |c: char| "*`".contains(c) || c.is_whitespace();
     let mut rest = line.trim_start_matches(|c: char| !c.is_alphabetic());
@@ -397,14 +344,10 @@ fn names(line: &str) -> Vec<&str> {
     names
 }
 
-/// The requirement sections of a proof, in order. A `### ` heading starts one; any
-/// heading above that level ends it, so `## Workarounds` is not part of one.
 pub fn requirements(text: &str) -> Vec<Requirement> {
     sections(text).requirements
 }
 
-/// The requirements that lines below the `Not proven (Should, Could)` heading start with, those of
-/// the headings there aside.
 pub fn not_proven(text: &str) -> Vec<&str> {
     sections(text)
         .not_proven
@@ -415,9 +358,7 @@ pub fn not_proven(text: &str) -> Vec<&str> {
 
 struct Sections<'a> {
     requirements: Vec<Requirement>,
-    /// The lines in no requirement that are not code.
     outside: Vec<&'a str>,
-    /// The lines below the `Not proven (Should, Could)` heading that are neither code nor headings.
     not_proven: Vec<&'a str>,
 }
 
@@ -432,7 +373,6 @@ fn sections(text: &str) -> Sections<'_> {
         if is_verdict_line(line) {
             continue;
         }
-        // In code, a `#` line is a shell comment or a shebang, not a heading.
         if !is_code && line.starts_with('#') {
             let level = line.chars().take_while(|c| *c == '#').count();
             if not_proven.is_some_and(|l| level <= l) {
@@ -477,7 +417,7 @@ fn sections(text: &str) -> Sections<'_> {
     }
 }
 
-/// The lines of a proof that say FAIL or INCONCLUSIVE beside the verdict lines of its requirements.
+/// The lines that say FAIL or INCONCLUSIVE and are no verdict line of a requirement.
 pub fn strays(text: &str) -> Vec<String> {
     let Sections {
         requirements,
@@ -492,7 +432,6 @@ pub fn strays(text: &str) -> Vec<String> {
                 .filter(|line| *line != heading)
                 .and_then(requirement_verdict);
             let said = match verdict {
-                // The verdict itself is no stray.
                 Some(RequirementVerdict::Fail | RequirementVerdict::Inconclusive) => line
                     .trim_start_matches(|c: char| !c.is_alphanumeric())
                     .trim_start_matches(char::is_alphanumeric),
@@ -518,7 +457,6 @@ pub fn strays(text: &str) -> Vec<String> {
     found
 }
 
-/// Whether `line` has FAIL or INCONCLUSIVE as a word of its own outside code.
 fn says_unmet(line: &str) -> bool {
     markdown::spans_removed(line)
         .split(|c: char| !(c.is_alphanumeric() || c == '_'))
@@ -526,14 +464,7 @@ fn says_unmet(line: &str) -> bool {
         .any(|word| word == Verdict::Fail.word() || word == Verdict::Inconclusive.word())
 }
 
-/// The verdict of a section, its heading first, each line with whether it is code, which gives no
-/// verdict: its first verdict line's, except that a section
-/// whose first verdict line is PASS, CHECK or AFTER MERGE, and that has a CHECK line, is left to every check
-/// its CHECK lines name, each of which `ship` waits on. Every line that mentions `CHECK`, the
-/// heading and PASS lines included, must be a CHECK line (see `check_line`), and a section that
-/// mentions `CHECK` must have PASS, CHECK or AFTER MERGE as its first verdict, or the section is
-/// unreadable,
-/// so no check a session names is dropped, even under an INCONCLUSIVE Should or Could.
+/// No check a session names is dropped, even under an INCONCLUSIVE Should or Could.
 fn section_verdict(lines: &[(&str, bool)]) -> Option<RequirementVerdict> {
     let verdicts: Vec<(usize, RequirementVerdict)> = lines
         .iter()
@@ -571,32 +502,25 @@ fn section_verdict(lines: &[(&str, bool)]) -> Option<RequirementVerdict> {
     }
 }
 
-/// Whether `line` has the word `CHECK` anywhere in it, as a whole word. `_` joins a word only
-/// inside it, so a name such as `IOF_CHECK_SKIP` on a PASS line is not a mention of a check,
-/// while `__CHECK__`, the word in underscore emphasis, still is.
 fn mentions_check(line: &str) -> bool {
     line.split(|c: char| !(c.is_alphanumeric() || c == '_'))
         .any(|word| word.trim_matches('_') == CHECK_WORD)
 }
 
-/// Whether `rest`, what follows the word `CHECK`, carries on the same word, as `_ALL` does in
-/// `CHECK_ALL`.
 fn word_goes_on(rest: &str) -> bool {
     let joined = rest.strip_prefix('_').unwrap_or(rest);
     joined.starts_with(|c: char| c.is_alphanumeric())
 }
 
-/// Whether the proof of a requirement is an earlier one's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Carried {
     No,
-    /// It names the commit it was proven on, as [`CARRIED_FORMAT`] does.
     Yes,
-    /// It seems to say so in other words, so nobody can tell whether it may.
+    /// It seems to be carried forward, in other words than [`CARRIED_FORMAT`], so nobody can tell
+    /// whether it may be.
     Unclear,
 }
 
-/// The verdict line of a requirement carried forward, as the session writes it.
 pub const CARRIED_FORMAT: &str = "PASS (carried forward from <sha>): <why>";
 
 /// What starts a line that hands the proof to an earlier one without [`CARRIED_FORMAT`].
@@ -622,8 +546,6 @@ const HANDED_ON: [&str; 19] = [
     "already shown",
 ];
 
-/// What `after`, which follows a PASS, says of where the proof comes from, at once or in brackets that
-/// open at once. Every other line is the proof's own words.
 fn carried_said(after: &str) -> Carried {
     let plain = after.replace(['*', '_', '`'], "").to_lowercase();
     let start = plain.trim_start_matches(|c: char| c.is_whitespace() || ":;,.-–—+".contains(c));
@@ -644,12 +566,10 @@ fn carried_said(after: &str) -> Carried {
     }
 }
 
-/// Whether `word` reads as the id of a commit, whole or cut short.
 fn is_commit(word: &str) -> bool {
     word.len() >= 7 && word.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// The verdict a line of a requirement section gives, however it is bulleted or bolded.
 fn requirement_verdict(line: &str) -> Option<RequirementVerdict> {
     let unbulleted = line.trim_start_matches(|c: char| c.is_whitespace() || "-*+".contains(c));
     if let Some(rest) = unbulleted
@@ -686,10 +606,6 @@ fn requirement_verdict(line: &str) -> Option<RequirementVerdict> {
     })
 }
 
-/// The one check a CHECK line names, from what follows the word `CHECK`: an optional `**`, a
-/// space, the name in backticks, then `:` and the reason, or the end of the line. Only the first
-/// backticked span is the name, so the reason may have code in backticks. None for anything
-/// else, such as no name, an empty one, or a second name after the first.
 fn check_line(rest: &str) -> Option<&str> {
     let rest = rest.strip_prefix("**").unwrap_or(rest);
     let (name, after) = rest
@@ -701,7 +617,6 @@ fn check_line(rest: &str) -> Option<&str> {
     (!name.is_empty() && (after.trim().is_empty() || after.starts_with(':'))).then_some(name)
 }
 
-/// The evidence the unit has so far, if it ends in `verdict`.
 pub fn evidence_ending_in(
     workspace: &std::path::Path,
     unit: &str,
@@ -1027,7 +942,6 @@ mod tests {
         };
         let unreadable = Some(RequirementVerdict::Unreadable);
         let cases = [
-            // Well formed: optional list markers and bold, CHECK, one name, then `:` or the end.
             ("### R1\nCHECK `ci`: forge only", check(&["ci"])),
             ("### R1\nCHECK `release / build`", check(&["release / build"])),
             ("### R1\nCHECK `ci`:", check(&["ci"])),
@@ -1066,7 +980,6 @@ mod tests {
             // The word in underscore emphasis is still a mention, so it is refused, not dropped.
             ("### R1\nPASS: ran it\n__CHECK__ `ci`: why", unreadable.clone()),
             ("### R1\nPASS: ran it\n_CHECK_ `ci`: why", unreadable.clone()),
-            // No name, or not exactly one name in backticks.
             ("### R1\nCHECK: the forge", unreadable.clone()),
             ("### R1\nCHECK ci: forge only", unreadable.clone()),
             ("### R1\nCHECK ``: empty", unreadable.clone()),
@@ -1078,13 +991,11 @@ mod tests {
             ("### R1\nCHECK `ci`. forge only", unreadable.clone()),
             ("### R1\n**CHECK `ci`**: forge only", unreadable.clone()),
             ("### R1\n`CHECK` `ci`: forge only", unreadable.clone()),
-            // CHECK off the start of the line: a number, a label, a quote, a heading.
             ("### R1\n1. CHECK `ci`: forge only", unreadable.clone()),
             ("### R1\nVerdict: CHECK `ci`", unreadable.clone()),
             ("### R1\n> CHECK `ci`: forge only", unreadable.clone()),
             ("### R1: CHECK `ci`\nforge only", unreadable.clone()),
             ("### R1: CHECK `ci`\nPASS: ran it", unreadable.clone()),
-            // Any other line that mentions CHECK, a PASS line included.
             ("### R1\nPASS: the `CHECK` job ran", unreadable.clone()),
             (
                 "### R1\nCHECK `ci`: forge only\nPASS locally: the `CHECK` job's script ran",
@@ -1107,7 +1018,6 @@ mod tests {
                 "### R1\nCHECK `lint`: forge only\nCHECK `e2e`, `ci`: forge only",
                 unreadable.clone(),
             ),
-            // CHECK in a section whose first verdict line is not PASS or CHECK.
             ("### R1\nINCONCLUSIVE: CHECK e2e would show it", unreadable.clone()),
             (
                 "### R1\nINCONCLUSIVE: no runner here\nCHECK `e2e`: only the forge runs it",

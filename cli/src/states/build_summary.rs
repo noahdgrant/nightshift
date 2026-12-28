@@ -1,5 +1,5 @@
-//! The build summary a session wrote. A session's last message may be no summary, such as a remark
-//! on a background task that reported late, so a session marks the message that is one.
+//! A session's last message may be no summary, such as a remark on a background task that reported
+//! late, so a session marks the message that is one.
 
 use std::path::{Path, PathBuf};
 
@@ -11,17 +11,12 @@ use crate::harness::{Harness, Reply};
 pub use crate::marker::SUMMARY as MARKER;
 
 const FILE: &str = "build.md";
-/// The summary the last review that passed judged.
 pub(super) const REVIEWED: &str = "build.reviewed.md";
 
-/// A unit's build summary. It is one a session marked or the one kept as `build.md`, never a
-/// session's last message as such.
 #[derive(Debug)]
 pub struct BuildSummary(String);
 
 impl BuildSummary {
-    /// The last build summary the session of `reply` marked, whatever it said after it. `None`
-    /// when it marked none.
     pub fn find(harness: &dyn Harness, reply: &Reply) -> Option<Self> {
         let said = harness.transcript_said_list(&String::from_utf8_lossy(&reply.transcript));
         // A supervised session may leave no transcript, so the reply is read on its own too.
@@ -30,24 +25,20 @@ impl BuildSummary {
             .map(Self)
     }
 
-    /// The summary the unit keeps.
     pub fn read(workspace: &Path, unit: &str) -> Result<Self> {
         artifact::read(workspace, unit, FILE).map(Self)
     }
 
-    /// Keeps the summary as the unit's and returns its path.
     pub fn write(&self, workspace: &Path, unit: &str) -> Result<PathBuf> {
         artifact::write(workspace, unit, FILE, &self.0)
     }
 
-    /// Keeps `text`, which a review that passes judged. A later build may leave the code as it is, and
-    /// no review reads the summary it writes.
+    /// Keeps the summary a review passed. A later build may leave the code as it is, and no review
+    /// reads the summary it writes.
     pub fn reviewed_keep(workspace: &Path, unit: &str, text: &str) -> Result<()> {
         artifact::write(workspace, unit, REVIEWED, text).map(drop)
     }
 
-    /// Makes the summary that review judged the unit's again. Nothing when none was kept, as by an
-    /// `ns` from before it was.
     pub fn reviewed_restore(workspace: &Path, unit: &str) -> Result<()> {
         match artifact::read(workspace, unit, REVIEWED) {
             Ok(text) => Self(text).write(workspace, unit).map(drop),
@@ -60,17 +51,17 @@ impl BuildSummary {
     }
 }
 
-/// What the session that is asked for a missing summary was to write it from.
 pub enum Missing<'a> {
-    /// A build: what it was told, and the change it left.
-    Build { told: &'a str, diff: &'a str },
-    /// A rewrite of the summary, whose prompt holds the change.
-    Rewrite { told: &'a str },
+    Build {
+        told: &'a str,
+        diff: &'a str,
+    },
+    /// `told` holds the change already.
+    Rewrite {
+        told: &'a str,
+    },
 }
 
-/// The prompt that asks for the summary a session did not mark, after the session ended on `said`.
-/// It stands on its own: a supervised run offers a resumed turn to a new agent, which knows only
-/// what this says.
 pub fn ask(missing: Missing, said: &str) -> String {
     let (told, change) = match missing {
         Missing::Build { told, diff } => (told, format!("\n\n# The change\n\n{diff}")),
@@ -88,8 +79,6 @@ pub fn ask(missing: Missing, said: &str) -> String {
     )
 }
 
-/// The summary `text` holds: what follows its first marker line. `None` without a marker line, or
-/// with nothing after it.
 fn marked(text: &str) -> Option<String> {
     let mut lines = text.lines();
     lines.by_ref().find(|line| line.trim() == MARKER)?;

@@ -1,5 +1,5 @@
-//! What a unit does when the base branch moved before `build` or `review` starts: its
-//! branch is rebased first, so the state works against the base it will merge into.
+//! When the base branch moved before `build` or `review` starts, the unit's branch is rebased
+//! first, so the state works against the base it will merge into.
 
 use std::path::Path;
 
@@ -17,16 +17,14 @@ use crate::runlog::{self, RunLog};
 use crate::state::{Outcome, State};
 use crate::vcs::{Conflict, OnConflict, Rebase, Unfinished, Vcs};
 
-/// How the rebase of a unit went, as the `rebase` event says it.
 #[derive(Clone, Copy)]
 enum Went {
     Clean,
     Conflict,
-    /// Nothing was rebased, for this reason, and the new base is left to `ship`.
+    /// The new base is left to `ship`, for this reason.
     Skipped(&'static str),
 }
 
-/// The base a unit is rebased onto, and the one recorded before.
 struct Moved {
     onto: String,
     base: String,
@@ -35,24 +33,19 @@ struct Moved {
 /// What of the workspace is as the last build left it, which `review` is held to.
 #[derive(Clone, Copy)]
 enum Built {
-    /// All of it.
     Workspace,
-    /// The branch's commit. What is not committed came later, as from a check that died, which its
-    /// next run puts back.
+    /// Only the branch's commit. What is not committed came later, as from a check that died, which
+    /// its next run puts back.
     Head,
-    /// Neither, so it must not pass for the build's after a rebase.
+    /// Nothing of it, so it must not pass for the build's after a rebase.
     Neither,
 }
 
-/// Brings a unit about to start `state` onto a base branch that moved since the unit's base was
-/// recorded, and returns how the state ends when the unit must go back to `build` before it runs:
-/// the rebase conflicted, or the repository's checks failed on the rebased head, which
-/// `review` must not judge before they pass. `None` when the state is to run: after a clean rebase,
-/// when the base has not moved, and for a state that does not work against the base.
+/// Returns how the state ends when the unit must go back to `build` first, and `None` when the
+/// state is to run.
 ///
-/// `build` runs the checks on what it leaves, so none run before it. Work that is not committed
-/// goes along, and a rebase a stopped session left unfinished is finished first, whether the base
-/// moved or not.
+/// `build` runs the checks on what it leaves, so none run before it, but `review` must not judge a
+/// rebased head before they pass.
 ///
 /// The recorded base moves last, so a run stopped on the way does again what is left.
 pub fn before(ctx: &Context, state: State) -> Result<Option<Done>> {
@@ -182,9 +175,9 @@ pub fn before(ctx: &Context, state: State) -> Result<Option<Done>> {
     Ok((!passed).then(|| Outcome::Fail.into()))
 }
 
-/// The base the build that finishes `unfinished` is judged against: the commit it goes onto, which
-/// may be behind the base branch by now. A session may also have rebased onto a commit that is no
-/// newer base, as to squash its own commits; the recorded base then stays.
+/// The commit an unfinished rebase goes onto may be behind the base branch by now. A session may
+/// also have rebased onto a commit that is no newer base, as to squash its own commits; the
+/// recorded base then stays.
 fn unfinished_onto(
     vcs: &dyn Vcs,
     dir: &Path,
@@ -202,8 +195,8 @@ fn unfinished_onto(
     })
 }
 
-/// What of the workspace is as the last build left it. `rebased` says that a rebase moved it since,
-/// so its snapshot tells nothing and its commit is taken for the build's.
+/// `rebased` says that a rebase moved the workspace since the build, so the build's snapshot tells
+/// nothing and the commit is taken for the build's.
 fn built_find(vcs: &dyn Vcs, dir: &Path, id: &str, rebased: bool) -> Result<Built> {
     if rebased {
         return Ok(if vcs.workspace_changes_list(dir)?.is_empty() {
@@ -226,7 +219,6 @@ fn built_find(vcs: &dyn Vcs, dir: &Path, id: &str, rebased: bool) -> Result<Buil
     })
 }
 
-/// Takes what `built` names, as it is now, for what the last build left.
 fn built_keep(vcs: &dyn Vcs, dir: &Path, id: &str, built: Built) -> Result<()> {
     let snapshot = match built {
         Built::Workspace => vcs.workspace_snapshot(dir)?,
@@ -237,13 +229,10 @@ fn built_keep(vcs: &dyn Vcs, dir: &Path, id: &str, built: Built) -> Result<()> {
     Ok(())
 }
 
-/// What stands between a conflict and what the build was told before it.
 const ALREADY_TOLD: &str =
     "# What the build was already told\n\nIt was stopped before it ended, so \
                             this may not be fixed yet.";
 
-/// Writes evidence for `build` that says `first` and then `told`, what it was already told to fix
-/// and may not have fixed yet.
 fn evidence_join(dir: &Path, id: &str, first: &str, told: &str) -> Result<()> {
     let body = |text: &str| {
         let lines: Vec<&str> = text
@@ -273,8 +262,6 @@ fn evidence_join(dir: &Path, id: &str, first: &str, told: &str) -> Result<()> {
     Ok(())
 }
 
-/// Prints and logs what became of the unit's branch, so a reader of the run log sees why its base
-/// moved before `ship`, or why it did not.
 fn event_log(
     ctx: &Context,
     root: &Path,

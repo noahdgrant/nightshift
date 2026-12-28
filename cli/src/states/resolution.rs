@@ -1,17 +1,7 @@
 //! The lap: how much of a change that was already judged the review judges again.
 //!
-//! After a build that resolved a rebase conflict: the rebase that conflicted, in `ship` or before a
-//! state, keeps where the unit's change was when it was last judged, and the build that resolves it
-//! compares the change before and after. When the resolution changed only the files the conflict
-//! named, the lap is short: one session proves again only what the resolution could affect and reviews
-//! the resolution alone. Any other change gets the full lap.
-//!
-//! After a build that fixed what a review found: when the fix stayed in the files the unit had
-//! already changed, only what it could affect is proven again; otherwise everything is. The change is
-//! read as after any rework.
-//!
-//! The lap keeps what it was decided from and not what it found: a clean rebase or a person's edit
-//! can change the commit before the review starts, so it reads the change again then.
+//! It keeps what it was decided from and not what it found: a clean rebase or a person's edit can
+//! change the commit before the review starts, so it reads the change again then.
 
 use std::path::Path;
 
@@ -24,20 +14,15 @@ use super::verdict::{self, Verdict};
 use crate::artifact;
 use crate::vcs::{Before, Conflict, Vcs};
 
-/// Where the unit's change was when it was last judged, and the files its rebase conflicted in,
-/// kept for the build that resolves them.
 const CONFLICT: &str = "conflict.json";
 
-/// The lap the last build decided on, kept for the review.
 const LAP: &str = "lap.json";
 
-/// Which lap a unit is on.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Lap {
-    /// After a rebase conflict: the resolution changed only the files the conflict named.
-    /// `comparison` is the change before the rebase compared with the change now, `brought` the
-    /// files the base branch brought changes to since, `conflict` the record it was compared by, and
-    /// `passed` the rounds that passed before the rebase, which the lap carries forward.
+    /// The resolution of a rebase conflict changed only the files the conflict named. `brought` are
+    /// the files the base branch brought changes to since, and `conflict` is the record the change
+    /// was compared by.
     Short {
         why: String,
         comparison: String,
@@ -45,38 +30,32 @@ pub(crate) enum Lap {
         conflict: String,
         passed: Passed,
     },
-    /// After a rebase conflict: the resolution changed more, or could not be compared: everything
-    /// is proven and reviewed again.
+    /// The resolution of a rebase conflict changed more, or could not be compared.
     Full { why: String },
-    /// After a failed review: the fix changed only files the unit had already changed. `change` is
-    /// what it changed since the proof `proven` that passed, by its round, which the next one carries
-    /// forward.
+    /// The fix of a failed review changed only files the unit had already changed. `proven` is the
+    /// round of the last proof that passed.
     Fix {
         why: String,
         change: FixChange,
         proven: usize,
     },
-    /// After a failed review: the fix went outside those files, or could not be compared: every
-    /// requirement is proven again.
+    /// The fix of a failed review went outside those files, or could not be compared.
     FixFull { why: String },
 }
 
-/// What a fix changed since a proof passed.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum FixChange {
-    /// The diff since the commit that proof judged.
+    /// Since the commit the last proof that passed judged.
     Diff(String),
     /// The base branch moved in between, and a diff would hold what it brought.
     BaseMoved {
-        /// The unit's change as it was judged compared with the change now.
         comparison: String,
-        /// The files the base branch brought changes to, which the comparison leaves out.
         brought: Vec<String>,
     },
 }
 
-/// The proof and the review that passed before the rebase, by their round, so a later review on the lap
-/// still shows those and not one since that did not pass.
+/// The rounds that passed before the rebase, so a later review on the lap still shows those and not
+/// one since that did not pass.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub(crate) struct Passed {
     pub proven: usize,
@@ -84,8 +63,6 @@ pub(crate) struct Passed {
 }
 
 impl Lap {
-    /// The line the review after a rebase conflict keeps first, saying which path it took and why.
-    /// Empty after anything else, when the review takes its usual path.
     pub(crate) fn path_line(&self) -> String {
         match self {
             Lap::Short { why, .. } => format!(
@@ -99,15 +76,12 @@ impl Lap {
     }
 }
 
-/// Keeps, for the build that resolves them, the files a rebase of `dir` onto a moved base
-/// conflicted in and the change to compare the resolution with. `head` is where the branch was
-/// before the rebase. Called before the recorded base moves.
+/// Called before the recorded base moves.
 ///
-/// That change is the one the last review passed, not always the one the rebase met: a unit resumed
-/// before `review` holds work nothing has judged, and a comparison that began after it would let a
-/// short lap carry a pass forward over it. A conflict whose earlier one no build has resolved yet
-/// keeps that one's change, for its recorded base is already one the branch is not on, and adds its
-/// files.
+/// The change it keeps is the one the last review passed, not always the one the rebase met: a unit
+/// resumed before `review` holds work nothing has judged, and a comparison that began after it
+/// would let a short lap carry a pass forward over it. A conflict whose earlier one no build has
+/// resolved yet keeps that one's change, for its recorded base is already one the branch is not on.
 pub(crate) fn conflict_keep(
     vcs: &dyn Vcs,
     dir: &Path,
@@ -117,7 +91,7 @@ pub(crate) fn conflict_keep(
 ) -> Result<()> {
     let mut files: Vec<String> = conflicts.iter().map(|c| c.file.clone()).collect();
     let before = if let Ok(earlier) = artifact::read(dir, id, CONFLICT) {
-        // One that cannot be read stays, and the build's lap is a full one.
+        // A record that cannot be read stays, and the build's lap is a full one.
         let Ok((before, named)) = conflict_parse(&earlier) else {
             return Ok(());
         };
@@ -142,15 +116,10 @@ pub(crate) fn conflict_keep(
     Ok(())
 }
 
-/// Whether a rebase conflicted and no build has resolved it yet.
 pub(crate) fn conflict_pending(dir: &Path, id: &str) -> bool {
     artifact::read(dir, id, CONFLICT).is_ok()
 }
 
-/// Decides the lap after a build that finished, now on the commit `base` finds, and keeps it: one of a
-/// conflict after a build that resolved one, one of a fix after a failed review, and none otherwise.
-/// It is a full one when `base` finds none, as with no network: the build is done, and the review asks
-/// again. Returns it.
 pub(crate) fn lap_decide(
     vcs: &dyn Vcs,
     dir: &Path,
@@ -190,7 +159,6 @@ fn lap_keep(dir: &Path, id: &str, lap: &Lap) -> Result<()> {
     Ok(())
 }
 
-/// The last round of `kind`, when it passed.
 fn round_passed(dir: &Path, id: &str, kind: &str) -> Option<usize> {
     let rounds = Rounds::new(dir, id, kind);
     let n = rounds.so_far();
@@ -201,8 +169,6 @@ fn no_base_why(e: &anyhow::Error) -> String {
     format!("ns could not find the base of the change after the build: {e:#}")
 }
 
-/// The lap after a build that fixed what the last review found in a change whose last proof
-/// passed; `None` after any other build.
 fn fix_decide(
     vcs: &dyn Vcs,
     dir: &Path,
@@ -223,8 +189,6 @@ fn fix_decide(
     }))
 }
 
-/// The lap after a review fix, from what the branch, now on `base`, changed since the proof
-/// `proven` passed.
 fn fix_compare(vcs: &dyn Vcs, dir: &Path, id: &str, base: &str, proven: usize) -> Lap {
     let full = |why: String| Lap::FixFull { why };
     let Some(record) = scope::read(dir, id, proven) else {
@@ -278,8 +242,6 @@ fn decide(vcs: &dyn Vcs, dir: &Path, id: &str, base: &str, kept: &str) -> Lap {
     conflict_compare(vcs, dir, base, kept, Passed { proven, reviewed })
 }
 
-/// The lap after a conflict, from what the branch, now on `base`, changed since the `conflict` was
-/// recorded.
 fn conflict_compare(vcs: &dyn Vcs, dir: &Path, base: &str, conflict: &str, passed: Passed) -> Lap {
     let (before, named) = match conflict_parse(conflict) {
         Ok(parsed) => parsed,
@@ -347,9 +309,8 @@ fn conflict_parse(kept: &str) -> Result<(Before, Vec<String>)> {
     ))
 }
 
-/// The lap the unit is on, for the branch as it is now, on `base`: a narrowed one may have become
-/// full since the build. `None` after an ordinary build, or when it cannot be read, and the review
-/// then does as after any rework.
+/// `None` after an ordinary build, or when it cannot be read, and the review then does as after any
+/// rework.
 pub(crate) fn lap_read(vcs: &dyn Vcs, dir: &Path, id: &str, base: &str) -> Option<Lap> {
     let value: serde_json::Value =
         serde_json::from_str(&artifact::read(dir, id, LAP).ok()?).ok()?;
@@ -373,20 +334,14 @@ pub(crate) fn lap_read(vcs: &dyn Vcs, dir: &Path, id: &str, base: &str) -> Optio
     }
 }
 
-/// The heading of the section a review is given on a short lap.
 pub(crate) const RESOLVED_HEADING: &str = "# A rebase conflict was resolved";
 
-/// The heading of the section on what to prove again on a short lap.
 pub(crate) const RESOLVED_PROOF_HEADING: &str = "# What the conflict's resolution could break";
 
-/// The heading of the section a narrowed proof after a review fix is given.
 pub(crate) const FIXED_HEADING: &str = "# A review's findings were fixed";
 
-/// The heading of the section a full proof of a change proven before is given.
 pub(crate) const WHOLE_HEADING: &str = "# Prove every requirement again";
 
-/// What a narrowed proof is told to do with the requirements of `passed`, the proof it carries forward
-/// from, when `changed` is what happened to the unit since.
 fn carry_section(changed: &str, passed: &str) -> String {
     format!(
         "Decide which requirements {changed} could affect, also one that nobody mentioned, and \
@@ -403,8 +358,6 @@ fn carry_section(changed: &str, passed: &str) -> String {
     )
 }
 
-/// Names the files the base branch brought changes to, which a comparison of the unit's change
-/// leaves out. Empty when it brought none, as after a revert.
 fn brought_note(brought: &[String]) -> String {
     if brought.is_empty() {
         return String::new();
@@ -415,8 +368,6 @@ fn brought_note(brought: &[String]) -> String {
     )
 }
 
-/// What a proof after a review fix is told: what the fix changed, and `passed`, the proof that passed
-/// before it. A diff the session has as `since`, the change since the last review, is not shown again.
 pub(crate) fn fix_section(passed: &str, change: &FixChange, since: Option<&str>) -> String {
     let (changed, shown) = match change {
         FixChange::Diff(text) if text.trim().is_empty() => (
@@ -456,7 +407,6 @@ pub(crate) fn fix_section(passed: &str, change: &FixChange, since: Option<&str>)
     )
 }
 
-/// What a full proof of a change that was proven before is told, for the reason `why`.
 pub(crate) fn whole_section(why: &str) -> String {
     format!(
         "\n{WHOLE_HEADING}\n\nThis time, everything: {why}. Prove every requirement on the commit \
@@ -464,8 +414,6 @@ pub(crate) fn whole_section(why: &str) -> String {
     )
 }
 
-/// What the proof on a short lap is told after [`review_section`], which says what happened: the files
-/// the base `brought`, and `passed`, the proof that passed before the rebase.
 pub(crate) fn resolved_section(passed: &str, brought: &[String]) -> String {
     let brought = match brought_note(brought) {
         note if note.is_empty() => note,
@@ -478,8 +426,6 @@ pub(crate) fn resolved_section(passed: &str, brought: &[String]) -> String {
     )
 }
 
-/// What the one review session on a short lap is told: the review that passed, and the rules
-/// for judging the resolution alone.
 pub(crate) fn review_section(passed: &str) -> String {
     format!(
         "\n{RESOLVED_HEADING}\n\nThe review below passed the unit's change. Since \
@@ -496,8 +442,6 @@ pub(crate) fn review_section(passed: &str) -> String {
 mod tests {
     use super::*;
 
-    /// A workspace whose unit kept `conflict` as the conflict record, and a passing proof and
-    /// review when `passed`.
     fn kept(conflict: &str, passed: bool) -> tempfile::TempDir {
         let tmp = tempfile::tempdir().unwrap();
         artifact::write(tmp.path(), "5", CONFLICT, conflict).unwrap();

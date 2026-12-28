@@ -1,6 +1,5 @@
-//! The part of a change request's description that holds the unit's build summary. The marker that
-//! opens it has the fingerprint of the summary it was written from, so `ship` can tell a summary that
-//! has changed since from a section that someone has edited.
+//! The marker that opens the section has the fingerprint of the summary it was written from, so
+//! `ship` can tell a summary that has changed since from a section that someone has edited.
 
 use std::ops::Range;
 
@@ -10,18 +9,15 @@ use crate::marker::{
 };
 use crate::record_approval::fingerprint;
 
-/// Goes above the section in a description that had none, whose own text may hold an older summary.
 const ADDED: &str = "*`ns` keeps the summary below as it was last reviewed. A summary above it may be out of date.*";
 
 const EDITED: &str = "An earlier summary, as someone edited it. The change was built again since.";
 
-/// The section for `build`, a build summary.
 pub fn section(build: &str) -> String {
     let build = text_of(build);
     format!("{OPEN}{} -->\n{build}\n{END}", fingerprint(&[&build]))
 }
 
-/// `build` with nothing in it that reads as a marker of a description.
 fn text_of(build: &str) -> String {
     [SCREENSHOTS_START, SCREENSHOTS_END]
         .iter()
@@ -30,11 +26,6 @@ fn text_of(build: &str) -> String {
         })
 }
 
-/// `body`, the description of an open change request, with the section for `build`. All outside the
-/// section is kept as it is. A section written from this summary is left alone, edited or not. When
-/// someone edited one that an earlier summary was written to, their text is kept, folded, below the
-/// new section. A description with no section gets one ahead of the line that closes the unit, unless
-/// it already holds the summary.
 pub fn update(body: &str, build: &str) -> String {
     let new = section(build);
     let Some(have) = find(body) else {
@@ -69,18 +60,16 @@ pub fn update(body: &str, build: &str) -> String {
     )
 }
 
-/// The section a description has.
 struct Section<'a> {
     at: Range<usize>,
-    /// Of the summary it was written from.
     fingerprint: &'a str,
     text: &'a str,
 }
 
-/// The last section of `body`: a marker someone left alone above it opens none.
+/// The last one, for a marker someone left alone above it opens none.
 fn find(body: &str) -> Option<Section<'_>> {
     let starts = body.rmatch_indices(OPEN).map(|(at, _)| at);
-    // Within a line it is text that someone shows.
+    // A marker within a line is text that someone shows.
     let mut starts = starts.filter(|at| *at == 0 || body[..*at].ends_with('\n'));
     starts.find_map(|start| {
         let (fingerprint, rest) = body[start + OPEN.len()..].split_once(" -->")?;
@@ -114,7 +103,7 @@ mod tests {
             update(&around(&section("old\n\nRevert it.\n")), "new\n"),
             around(&section("new"))
         );
-        // A description saved in a browser has the line ends of a form.
+        // A browser saves a description with the line ends of a form.
         let saved = around(&section("old\n\nRevert it.")).replace('\n', "\r\n");
         let got = update(&saved, "new");
         assert!(
@@ -150,10 +139,8 @@ mod tests {
         );
         assert_eq!(update(&got, "new"), got);
         assert_eq!(update("", "new"), section("new"));
-        // As an older `ns` wrote it, and still true.
         let old = "By ns.\r\n\r\none\r\ntwo\r\n\r\nCloses #5\r\n";
         assert_eq!(update(old, "one\ntwo\n"), old);
-        // Someone deleted the line that ends the section.
         let broken = section("old").replace(END, "");
         let got = update(&broken, "new");
         assert!(

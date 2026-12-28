@@ -1,6 +1,6 @@
-//! The proof of a unit's requirements: what the review session that covers the area spec saw when it
-//! ran the change. That session runs first and alone in the workspace, and ends its evidence with a
-//! line of its own (see [`verdict::evidence_split`]) before it writes its findings.
+//! The review session that covers the area spec runs first and alone in the workspace, and ends its
+//! evidence for the requirements with a line of its own (see [`verdict::evidence_split`]) before it
+//! writes its findings.
 
 use std::path::Path;
 
@@ -18,50 +18,40 @@ use crate::runlog::RunLog;
 use crate::ui::{self, Ui};
 use crate::vcs::Before;
 
-/// The kind of the numbered files that hold the proofs, `proof-<n>.md`.
 pub(crate) const KIND: &str = "proof";
 
-/// What a proof is about to judge.
 pub(super) struct Change<'a> {
     pub dir: &'a Path,
     pub root: &'a Path,
     pub id: &'a str,
-    /// The unit's description with its spec, which say the requirements.
     pub body: &'a str,
     pub at: &'a Before,
     pub lap: Option<&'a Lap>,
-    /// The diff since the last review, when the session is shown it.
-    pub since: Option<&'a str>,
+    pub since_last_review: Option<&'a str>,
     pub base_refused: bool,
 }
 
-/// A proof the session is asked for.
 pub(super) struct Wanted {
     asked: Asked,
     touched: Option<Touched>,
-    /// What the session's prompt says of it.
     pub section: String,
 }
 
-/// The files of the change that are the repository's UI.
 struct Touched {
     ui: Ui,
     files: Vec<String>,
 }
 
-/// A proof `ns` kept.
 pub(super) struct Proof {
     pub verdict: Verdict,
-    /// The evidence without its verdict.
     pub text: String,
-    /// Whether the proof before it was inconclusive too, so another try is of no use.
+    /// When the proof before it was inconclusive too, another try is of no use.
     pub is_second_inconclusive: bool,
-    /// The requirements it leaves to be checked once the change has merged.
     pub outstanding: Vec<String>,
 }
 
-/// Says what the proof of `change` has to show and clears the screenshots of the one before, so that
-/// nobody is shown those of a page the build has changed since.
+/// Clears the screenshots of the proof before, so that nobody is shown those of a page the build
+/// has changed since.
 pub(super) fn want(ctx: &Context, change: &Change) -> Result<Wanted> {
     let Change { dir, id, at, .. } = change;
     let touched = match crate::manifest::ui_read(change.root)? {
@@ -93,8 +83,7 @@ pub(super) fn want(ctx: &Context, change: &Change) -> Result<Wanted> {
     })
 }
 
-/// Reads the proof in what the session `said`, keeps it and logs it, and returns it with the rest, which
-/// is the session's review. A reply `ns` cannot take a proof from makes the check go wrong.
+/// Also returns the rest of what the session `said`, which is its review.
 pub(super) fn keep(
     log: &RunLog,
     change: &Change,
@@ -167,15 +156,12 @@ pub(super) fn keep(
     Ok((proof, split.rest))
 }
 
-/// What keeps a proof from being plainly clean. A proof is only as good as its sections: no other
-/// session proves the requirements, so none would see that its last line is wrong.
+/// A proof is only as good as its sections: no other session proves the requirements, so none would
+/// see that its last line is wrong.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Contradiction {
-    /// The requirements that failed in a proof that does not say so.
     failed: Vec<String>,
-    /// The Must requirements that are INCONCLUSIVE in a proof that passes.
     unproven: Vec<String>,
-    /// Anything else, a sentence each.
     unread: Vec<String>,
 }
 
@@ -306,7 +292,6 @@ fn must_line(must: &Must) -> String {
     format!("`{}`: {}", must.id, must.text)
 }
 
-/// The Must requirements a proof is held to, by the names its sections have.
 pub fn musts_section(body: &str) -> String {
     let musts = musts::read(body).musts;
     if musts.is_empty() {
@@ -322,8 +307,6 @@ pub fn musts_section(body: &str) -> String {
     )
 }
 
-/// The verdict `ns` takes from the reply of a session that proved the requirements in `body`, or why it
-/// takes none.
 pub fn verdict_of(said: &str, body: &str) -> Result<Verdict, String> {
     let split = verdict::evidence_split(said)
         .ok_or("its session gave no evidence, or more than one `EVIDENCE:` line")?;
@@ -331,9 +314,7 @@ pub fn verdict_of(said: &str, body: &str) -> Result<Verdict, String> {
     verdict::parse(&text).ok_or_else(|| "its evidence ends in no verdict".to_string())
 }
 
-/// The prompt that asks the session that `said` a proof for its evidence again, when its sections do not
-/// bear its last line out in a way it can put right. It stands on its own: a supervised run offers a
-/// resumed turn to a new agent, which knows only what this and what the session was `told` say.
+/// `None` when there is nothing the session can put right.
 pub(super) fn ask(change: &Change, told: &str, said: &str) -> Option<String> {
     let split = verdict::evidence_split(said)?;
     let found = Contradiction::find(&split, change.body);
@@ -357,7 +338,6 @@ pub(super) fn ask(change: &Change, told: &str, said: &str) -> Option<String> {
     ))
 }
 
-/// What the session is told is wrong, a list item each.
 fn ask_why(found: &Contradiction) -> String {
     let unproven = found.unproven.iter().map(|id| {
         format!("`{id}` is INCONCLUSIVE, which is no pass: the unit marks it as no Should or Could")
@@ -371,8 +351,6 @@ fn ask_why(found: &Contradiction) -> String {
         .collect()
 }
 
-/// What a session `said`, with the evidence of its `answer` to [`ask`] in place of its own. An answer
-/// with none changes nothing.
 pub(super) fn answered(said: &str, answer: &str) -> String {
     match (
         verdict::evidence_split(said),
@@ -389,10 +367,8 @@ pub(super) fn answered(said: &str, answer: &str) -> String {
     }
 }
 
-/// The heading of the last proof in the prompt of the next.
 pub(crate) const EARLIER_HEADING: &str = "# The evidence of the last review";
 
-/// What a proof is asked to show, and what it is shown of those before it.
 struct Asked {
     scope: Scope,
     why: String,
@@ -403,8 +379,6 @@ struct Asked {
     from: Vec<String>,
 }
 
-/// What the proof of `change` is asked to show. It carries forward from a proof before it at most every
-/// second time, so that no change merges on two narrowed proofs in a row.
 fn asked(change: &Change) -> Asked {
     let proofs = Rounds::new(change.dir, change.id, KIND);
     let Some(last) = proofs.last().filter(|text| verdict::parse(text).is_some()) else {
@@ -476,7 +450,7 @@ fn asked(change: &Change) -> Asked {
             change: fix,
             proven,
         }) => narrowed(why, *proven, &|text| {
-            resolution::fix_section(text, fix, change.since)
+            resolution::fix_section(text, fix, change.since_last_review)
         }),
         Some(Lap::Full { .. } | Lap::FixFull { .. }) | None => from_last(
             Scope::Narrowed,
@@ -486,10 +460,9 @@ fn asked(change: &Change) -> Asked {
 }
 
 impl Asked {
-    /// What is wrong with what `text` carries forward: a requirement that did not pass in the last
-    /// proof of `from` that judged it, or that none of them judged, or one without the
-    /// CHECK or AFTER MERGE lines it had there, which `ship` and the checks after the merge read
-    /// from the last proof alone. `None` when nothing is.
+    /// What is wrong with what `text` carries forward. A requirement also has to keep the CHECK and
+    /// AFTER MERGE lines it had in the last proof that judged it, for `ship` and the checks after
+    /// the merge read them from the last proof alone.
     fn carried_wrongly(&self, text: &str) -> Option<String> {
         let judged: Vec<_> = self
             .from
@@ -534,8 +507,6 @@ impl Asked {
         })
     }
 
-    /// Whether the proof that said `text` was full or narrowed, and why. One asked to be
-    /// narrowed is full when it says it proved every requirement and carried none forward.
     fn done(&self, text: &str) -> (Scope, String) {
         let carried = || {
             verdict::requirements(text)
@@ -552,7 +523,6 @@ impl Asked {
     }
 }
 
-/// `text` without its verdict lines.
 fn unjudged(text: &str) -> String {
     let said: Vec<&str> = text
         .lines()
@@ -561,8 +531,6 @@ fn unjudged(text: &str) -> String {
     said.join("\n")
 }
 
-/// What a proof of `commit` is told of the repository's checks: when their last run
-/// passed on it, not to run them again. Nothing when they did not, or ran on another commit.
 fn checks_section(dir: &Path, unit: &str, commit: &str) -> Result<String> {
     if !checks::passed_on(dir, unit, commit)? {
         return Ok(String::new());
@@ -575,17 +543,13 @@ fn checks_section(dir: &Path, unit: &str, commit: &str) -> Result<String> {
     ))
 }
 
-/// The proof as it is kept, under a first line that names the commit it judged, for the next one to
-/// diff against.
 fn judged_named(commit: &str, text: &str) -> String {
     format!("Judged commit: {commit}\n\n{text}")
 }
 
-/// The failing proof an inconclusive one becomes when the repository's browser tests,
-/// run with `tests`, are the only reason: every Must requirement it left unproven says, on a
-/// `MISSING SCREENSHOT:` line, which step they take no screenshot of. Nothing in the workspace
-/// could change that but the tests, so the unit goes back to `build` with the steps named, which
-/// is where a screenshot is added. None when any requirement is unproven for another reason.
+/// The failing proof an inconclusive one becomes when all that is missing are screenshots the
+/// browser tests do not take: only a change to those tests can add them, so the unit goes back to
+/// `build`. `None` when a Must is unproven for another reason.
 fn screenshots_missing(text: &str, tests: &str) -> Option<String> {
     let mut steps = Vec::new();
     for r in verdict::requirements(text)
@@ -627,20 +591,15 @@ fn screenshots_missing(text: &str, tests: &str) -> Option<String> {
     ))
 }
 
-/// Whether the last proof of the unit passed.
 pub(super) fn is_proven(dir: &Path, unit: &str) -> bool {
     last_read(dir, unit).is_ok_and(|text| verdict::parse(&text) == Some(Verdict::Pass))
 }
 
-/// Whether the last proof of the unit carried forward what an earlier one showed.
 pub(super) fn is_narrowed(dir: &Path, unit: &str) -> bool {
     let last = Rounds::new(dir, unit, KIND).so_far();
     scope::read(dir, unit, last).is_some_and(|record| record.scope == Scope::Narrowed)
 }
 
-/// What a person needs to unstick a unit whose requirements could not be proven: the sections of the
-/// last proof that are inconclusive, without those under `Not proven (Should, Could)`. The whole proof
-/// when none can be told apart.
 pub fn unproven_note(dir: &Path, unit: &str) -> Result<String> {
     let text = last_read(dir, unit)?;
     let unproven = unproven_sections(&text);
@@ -655,23 +614,16 @@ pub fn unproven_note(dir: &Path, unit: &str) -> Result<String> {
     ))
 }
 
-/// The Must requirements the last proof left unproven, one section each, as `unproven_note` words
-/// them. An empty list when none can be told apart; an error when the unit has no proof to read.
 pub fn unproven_list(dir: &Path, unit: &str) -> Result<Vec<String>> {
     Ok(unproven_sections(&last_read(dir, unit)?))
 }
 
-/// A requirement the last proof left to a check of the change request: the check's name and the
-/// requirement's section.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Deferred {
     pub check: String,
     pub section: String,
 }
 
-/// The requirements the last proof of the unit left to a check of the change request,
-/// one for each ``CHECK `<name>`: <why>`` line of a requirement's section. None when the unit has
-/// no proof, as a unit taken over from a person has.
 pub fn deferred_list(dir: &Path, unit: &str) -> Result<Vec<Deferred>> {
     if Rounds::new(dir, unit, KIND).so_far() == 0 {
         return Ok(Vec::new());
@@ -702,8 +654,6 @@ fn deferred(text: &str) -> Vec<Deferred> {
         .collect()
 }
 
-/// A requirement with a part only the merge can show, which the proof left to be checked
-/// once the change has merged: what its heading calls it, its `AFTER MERGE` line and its section.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Outstanding {
     pub id: String,
@@ -711,7 +661,6 @@ pub struct Outstanding {
     pub section: String,
 }
 
-/// The requirements the last proof of the unit left outstanding. None when the unit has no proof, as a unit taken over from a person has.
 pub fn outstanding_list(dir: &Path, unit: &str) -> Result<Vec<Outstanding>> {
     if Rounds::new(dir, unit, KIND).so_far() == 0 {
         return Ok(Vec::new());
@@ -737,10 +686,6 @@ fn last_read(dir: &Path, unit: &str) -> Result<String> {
     artifact::read(dir, unit, &format!("{KIND}-{n}.md"))
 }
 
-/// The Must sections the proof left INCONCLUSIVE, or whose CHECK line ns
-/// could not read, each of those saying so. Nothing under `Not proven (Should, Could)` goes in, for
-/// a Should or Could does not stick the unit, unless there is nothing else: then `ns` took one there
-/// for a Must.
 fn unproven_sections(text: &str) -> Vec<String> {
     let (optional, musts): (Vec<_>, Vec<_>) = verdict::requirements(text)
         .into_iter()
@@ -775,8 +720,6 @@ fn unproven_of(requirements: Vec<verdict::Requirement>) -> Vec<String> {
         .collect()
 }
 
-/// What a proof of a change that touches the UI in `files` is told: which files, how to
-/// show their pages, and where to keep what it saw.
 fn ui_section(ui: &Ui, files: &[String], unit: &str) -> String {
     let dir = ui::screenshots_dir(unit).display().to_string();
     let listed: String = files.iter().map(|f| format!("- `{f}`\n")).collect();
@@ -849,13 +792,10 @@ mod tests {
         checks::last_run_keep(dir, "7", commit, Some(&report)).unwrap();
     }
 
-    /// Two Must requirements, `R1` and `R2`, and a Should, `R3`.
     const SPEC: &str = "Do it.\n\n# The spec\n\n## Must\n\n- a\n- b\n\n## Should\n\n- c\n";
 
-    /// Two Must requirements and a Should that are parts of others.
     const PARTS: &str = "Do it.\n\n- R1.1 (Must): a\n- R1.2 (Must): b\n- R2.1 (Should): c\n";
 
-    /// What `ns` takes from `evidence` that ends in a pass, for the unit with `body`.
     fn passed(evidence: &str, body: &str) -> Result<Verdict, String> {
         verdict_of(&format!("{evidence}\n\nEVIDENCE: PASS\n"), body)
     }
@@ -948,7 +888,6 @@ mod tests {
                 SPEC,
                 Verdict::Inconclusive,
             ),
-            // The unit marks no requirement, or none as a Must.
             (
                 &format!("### R1\nPASS\n{not_proven}### R2\nINCONCLUSIVE: no net"),
                 "Do it.",
@@ -982,7 +921,6 @@ mod tests {
         const CHECK: &str = "`R1` has the word CHECK where `ns` cannot read it";
         let beside = |more: &str| format!("### R1\nPASS: saw it\n### R2\nPASS: saw it\n{more}");
         for (evidence, body, why) in [
-            // A second verdict in a section.
             (
                 "### R1\nPASS: greets here\nINCONCLUSIVE: the live greeting needs the service\n### R2\nPASS",
                 SPEC,
@@ -1009,7 +947,6 @@ mod tests {
                 "Do it.",
                 "a section has at most one AFTER MERGE line",
             ),
-            // A verdict in another place.
             ("### R1: FAIL\nPASS: saw it", "Do it.", STRAY),
             ("### R1\nPASS: ran\n## R2\nFAIL: no", "Do it.", STRAY),
             ("### R1\nPASS: ran\n\n**R2** FAIL: no", "Do it.", STRAY),
@@ -1019,7 +956,6 @@ mod tests {
             ("### R1\n`PASS a_test`", "Do it.", "`R1` has no line that gives a verdict"),
             (&beside("### R3\nINCONCLUSIVE: or a FAIL"), SPEC, STRAY),
             (&beside("## Not proven\n- R3: INCONCLUSIVE"), SPEC, STRAY),
-            // A requirement with no verdict, or none that can be read.
             ("### R1\nPASS", SPEC, "there is no section for `R2`: b"),
             (
                 "### R1 (R2 is not done)\nPASS: saw it",

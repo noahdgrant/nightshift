@@ -1,12 +1,10 @@
 //! Which lines of a Markdown text are code, so that what a session quotes is not read as its own words.
 
-/// A code fence that is open.
 struct Fence {
     mark: char,
     length: usize,
 }
 
-/// The number of columns `line` is indented by, a tab going to the next multiple of four.
 fn indent(line: &str) -> usize {
     let mut columns = 0;
     for c in line.chars() {
@@ -19,7 +17,7 @@ fn indent(line: &str) -> usize {
     columns
 }
 
-/// The fence `line` opens. The words after backticks hold none, or the line is a code span.
+/// Words after backticks that hold another backtick make the line a code span.
 fn fence_opened(line: &str) -> Option<Fence> {
     let line = line.trim();
     let mark = line.chars().next().filter(|c| ['`', '~'].contains(c))?;
@@ -45,8 +43,6 @@ fn is_list_item(line: &str) -> bool {
     rest.is_some_and(|rest| rest.starts_with([' ', '\t']))
 }
 
-/// Each line of `text`, with whether it is code: in a fence, the lines that open and close it included,
-/// or indented by four columns outside a list and a paragraph.
 pub fn lines(text: &str) -> Vec<(&str, bool)> {
     let mut fence: Option<Fence> = None;
     let mut in_list = false;
@@ -86,7 +82,6 @@ pub fn lines(text: &str) -> Vec<(&str, bool)> {
         .collect()
 }
 
-/// `line` without its code spans, each opened by a run of backticks and closed by one as long.
 pub fn spans_removed(line: &str) -> String {
     let mut kept = String::new();
     let mut rest = line;
@@ -104,7 +99,6 @@ pub fn spans_removed(line: &str) -> String {
     kept + rest
 }
 
-/// Where the span that `words` starts in ends, after the run of `length` backticks that closes it.
 fn span_end(words: &str, length: usize) -> Option<usize> {
     let mut at = 0;
     while let Some(next) = words[at..].find('`') {

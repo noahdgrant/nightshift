@@ -17,27 +17,20 @@ use crate::runlog::RunLog;
 use crate::skill;
 use crate::state::{Outcome, State};
 
-/// What the last build run did wrong, kept for the next one.
 const PROBLEM: &str = "build.problem";
 
-/// What a build is told before the summary an earlier build of the unit left. A later build, such
-/// as one that resolves a rebase conflict, otherwise writes a summary of its own work alone, and
-/// review judges the whole change by it.
+/// Without it a later build, such as one that resolves a rebase conflict, writes a summary of its
+/// own work alone, and review judges the whole change by it.
 const EARLIER_SUMMARY: &str = "# The summary of the earlier build\n\n\
     An earlier build of this unit left the summary below. Yours replaces it, so it must still \
     describe the unit's whole change: keep what still holds, among it the **Assumptions**, \
     `## Risk`, `## How to revert` and `## Defend this`, change what your work made untrue, and add \
     what you changed.";
 
-/// How many times a build hands failed checks back to its own session before it goes wrong.
-const CHECKS_FIXES: usize = 2;
+const CHECKS_FIXES_MAX: usize = 2;
 
-/// Has the harness implement the unit in the unit's workspace and commit its work as one commit,
-/// and keeps the summary the harness marked as `build.md` and a snapshot of the result, for the review
-/// to hold the workspace to. The harness owns the commit and its message. `build` only makes sure
-/// nothing is left uncommitted and the branch holds one commit; a build that did not goes wrong,
-/// and its next run is told what. A message that does not close the unit is given the line that
-/// does.
+/// The harness owns the commit and its message. `build` only makes sure nothing is left uncommitted
+/// and the branch holds one commit.
 pub fn run(ctx: &mut Context) -> Result<Done> {
     let dir = ctx
         .workspace
@@ -80,7 +73,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         },
     )?;
     if !reply.success {
-        // A summary it marked before it failed is still the latest. Its transcript has the rest.
+        // A summary it marked before it failed is still the latest.
         summary_keep(ctx, &dir, &id, &reply)?;
         bail!("the harness did not finish the build");
     }
@@ -111,7 +104,8 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     }
     let mut fixes = 0;
     loop {
-        // Its commits are not all on the branch yet, so there is nothing to count or check.
+        // The commits of an unfinished rebase are not all on the branch yet, so there is nothing to
+        // count or check.
         if ctx.vcs.workspace_rebasing(&dir)?.is_some() {
             let problem = format!(
                 "The last build ended with a rebase unfinished. When it still is, {}.",
@@ -137,7 +131,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             artifact::write(&dir, &id, PROBLEM, &problem)?;
             bail!("{problem}");
         }
-        // Here, so the checks and the states after them see the commit that ships.
+        // Before the checks, so they and the states after them see the commit that ships.
         let said = ctx.vcs.commit_show(&dir, "HEAD")?;
         if let Some(message) = closing_line::add(&said.subject, &said.body, ctx.unit) {
             ctx.vcs.workspace_commit_reword(&dir, &message)?;
@@ -163,7 +157,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             "The checks failed:\n{}\nFix them.",
             checks::tail(&report.output, 40)
         );
-        if fixes == CHECKS_FIXES {
+        if fixes == CHECKS_FIXES_MAX {
             log.checks_fix_append(&id, "limit")?;
         } else if let Some(fixed) = checks_fix(ctx, &log, &dir, &id, &mut session, &problem)? {
             summary = summary_keep(ctx, &dir, &id, &fixed)?.or(summary);
@@ -188,7 +182,6 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let resolved = match resolution::lap_decide(ctx.vcs.as_ref(), &dir, &id, base)? {
         Some(Lap::Short { why, .. }) => Some(("short", why)),
         Some(Lap::Full { why }) => Some(("full", why)),
-        // The review logs what it does with these.
         Some(Lap::Fix { .. } | Lap::FixFull { .. }) | None => None,
     };
     if let Some((kind, why)) = resolved {
@@ -222,8 +215,6 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     Ok(done(Outcome::Pass, summary))
 }
 
-/// Keeps the summary the session of `reply` marked, if any, as `build.md` and returns its path. A
-/// `build.md` of an earlier session stays as it is when this one marked none.
 fn summary_keep(ctx: &Context, dir: &Path, id: &str, reply: &Reply) -> Result<Option<PathBuf>> {
     BuildSummary::find(ctx.harness.as_ref(), reply)
         .map(|summary| summary.write(dir, id))
@@ -236,9 +227,6 @@ fn done(outcome: Outcome, summary: Option<PathBuf>) -> Done {
     done
 }
 
-/// Has the build's own session, resumed, squash the `n` commits it left into one. That is not an
-/// attempt: the build goes on to count the commits as usual. `None` when the session cannot be
-/// resumed.
 fn squash(
     ctx: &Context,
     log: &RunLog,
@@ -262,10 +250,6 @@ fn squash(
     Ok(squashed)
 }
 
-/// Hands the checks that failed after the build, as `problem` says, back to the build's own
-/// session to fix, and keeps in `session` the id to resume it by next. That is not an attempt: the
-/// build checks its work again as usual. The reply that fixed them, or `None` when the session cannot be resumed, and the build
-/// goes wrong as it would with no session to hand the checks back to.
 fn checks_fix(
     ctx: &Context,
     log: &RunLog,
@@ -295,9 +279,8 @@ fn checks_fix(
     Ok(fixed)
 }
 
-/// Resumes the build's `session` with `prompt`. `None` when there is no session to resume, or it
-/// did not finish. A time limit, a halt or an unclaimed offer is an error, as for any
-/// session, for the run to handle.
+/// `None` also when the session did not finish. A time limit, a halt or an unclaimed offer is an
+/// error, as for any session, for the run to handle.
 fn resume(
     ctx: &Context,
     dir: &Path,
@@ -338,8 +321,6 @@ fn resume(
     }
 }
 
-/// What a finished build got wrong about its commits, if anything: it must leave nothing
-/// uncommitted and exactly one commit on the branch.
 fn what_is_left(ctx: &Context, dir: &Path, base: &str) -> Result<Option<String>> {
     // A commit that held work for a rebase is not the build's own.
     ctx.vcs.workspace_changes_restore(dir)?;
@@ -364,8 +345,6 @@ fn what_is_left(ctx: &Context, dir: &Path, base: &str) -> Result<Option<String>>
     })
 }
 
-/// Tells the harness that ns runs the repository's checks after it, and with what, so it does not
-/// spend its own time limit on them.
 fn checks_note() -> Result<String> {
     let ns = std::env::current_exe().context("cannot find the ns program")?;
     Ok(format!(
@@ -375,8 +354,6 @@ fn checks_note() -> Result<String> {
     ))
 }
 
-/// What `build` is given for a unit with this `title` and `body`, started on `base`, as a first
-/// attempt: no earlier findings. `ns replay run` builds with it in a workspace of its own.
 pub(crate) fn replay_prompt(dir: &Path, title: &str, body: &str, base: &str) -> Result<String> {
     let unit = Unit {
         number: 0,
@@ -401,9 +378,7 @@ pub(crate) fn replay_prompt(dir: &Path, title: &str, body: &str, base: &str) -> 
     ))
 }
 
-/// The skill text and the checks note every build prompt starts from, for `run` and for
-/// `replay_prompt` alike, so a replay sends what `ns unit run` sends. The skill ends in the coding
-/// standards `root` holds, the text the review judges by.
+/// For `run` and `replay_prompt` alike, so a replay sends what `ns unit run` sends.
 fn prompt_inputs(dir: &Path, root: &Path) -> Result<(String, Option<String>)> {
     let skill = standards::instructions(
         &skill::load_for_unit(skill::BUILD)?,

@@ -1,8 +1,4 @@
-//! The risk classifier: before `ship` merges a change that no path of it holds for a person, one
-//! read-only session that did not build it reads the repository's review page and the diff, and says
-//! whether a person must look. It can add a hold and never remove one. `[merge] risk` says what its
-//! answer does. While it is only recorded, nothing the session does or fails to do changes what the
-//! unit does, except that a harness no session can run on stops the run, as in any state.
+//! The risk classifier can add a hold and never remove one.
 
 use std::path::Path;
 use std::time::Duration;
@@ -21,33 +17,25 @@ use crate::runlog::RunLog;
 use crate::state::State;
 use crate::vcs::{Before, Compared, Vcs};
 
-/// What the session is told before it is shown the review page and the change.
 const INSTRUCTIONS: &str = include_str!("../../prompts/risk.md");
 
-/// What it is told besides when the change is not built yet.
 const NOT_BUILT: &str = include_str!("../../prompts/risk-not-built.md");
 
-/// What starts the line that holds the answer.
 const ANSWER: &str = "RISK:";
 
-/// The most time a session gets, whatever the harness timeout is. The unit is ready to merge, and
-/// when it holds a reservation every other unit waits for it too.
+/// Short, for the unit is ready to merge, and when it holds a reservation every other unit waits
+/// for it too.
 const SESSION_LIMIT: Duration = Duration::from_secs(5 * 60);
 
-/// The most characters of a reason that are kept.
 const REASON_LIMIT: usize = 300;
 
-/// What the classifier says of a change, with its reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Risk {
-    /// A person must look.
     Hold(String),
-    /// No person is needed.
     Pass(String),
 }
 
 impl Risk {
-    /// The word the run log and `ns replay run --risk` use for it.
     pub fn word(&self) -> &'static str {
         match self {
             Risk::Hold(_) => "hold",
@@ -65,19 +53,15 @@ impl Risk {
 /// What the classifier's answer does: `[merge] risk`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Mode {
-    /// It is not asked.
     Off,
-    /// It goes to the run log and holds nothing.
     #[default]
     Record,
-    /// It also leaves a change it holds for a person.
     Hold,
 }
 
 impl Mode {
     pub const ALL: [Mode; 3] = [Mode::Off, Mode::Record, Mode::Hold];
 
-    /// The word `[merge] risk` uses for it.
     pub fn word(self) -> &'static str {
         match self {
             Mode::Off => "off",
@@ -87,24 +71,18 @@ impl Mode {
     }
 }
 
-/// What was recorded of a change.
 #[derive(Debug, PartialEq, Eq)]
 enum Recorded {
     Said(Risk),
-    /// The session gave no answer.
     Failed,
 }
 
-/// Why the classifier holds the change in `dir`, or `None` when it does not. The change is what
-/// `commit`, the one `ship` publishes wherever the branch is by now, has since `base`, the commit
-/// `ship` checked and judged the paths against, never the recorded one, which a session can move.
-/// `tip` is the base branch's newest commit. The unit is one `ns` is to merge and that no path
-/// holds. An answer the run log has for the same change is used again, also after a rebase that
-/// left the change as it was.
+/// `base` is the commit `ship` checked and judged the paths against, never the recorded one, which
+/// a session can move. `tip` is the base branch's newest commit.
 ///
-/// While it only records, the only errors are a stop asked of the run and an unfit harness. When it
-/// holds, a session that gives no answer is a hold, but either of these, a usage limit or an offer no
-/// one claimed stops the run as in any state.
+/// While the classifier only records, the only errors are a stop asked of the run and an unfit
+/// harness. When it holds, a session that gives no answer is a hold, but either of these, a usage
+/// limit or an offer no one claimed stops the run as in any state.
 pub fn hold_find(
     ctx: &mut Context,
     root: &Path,
@@ -132,8 +110,7 @@ pub fn hold_find(
     }
 }
 
-/// The classifier's answer on the change `commit` holds in `dir`, from the run log or from a
-/// session, whose answer is then recorded. `None` when there is none and `ns` does not hold for it.
+/// `None` when there is no answer and `ns` does not hold for that.
 fn judge(
     ctx: &mut Context,
     root: &Path,
@@ -159,7 +136,6 @@ fn judge(
     if ctx.ship.risk != Mode::Hold && ctx.harness.sessions_offered() {
         return Ok(None);
     }
-    // As the remote has the base branch, so a change cannot loosen what it is judged by.
     let page = ctx.vcs.workspace_file_read(dir, tip, review_page::PATH)?;
     let asked = session_ask(ctx, prompt(page.as_deref(), &diff));
     let mut entry = json!({ "unit": id, "commit": commit, "base": base });
@@ -187,8 +163,6 @@ fn judge(
     Ok(risk)
 }
 
-/// What `events`, the run log's, last hold of the risk of a change of `unit`: the newest answer on a
-/// commit that `same` says holds that change.
 fn recorded(
     events: &[Value],
     unit: &str,
@@ -213,8 +187,7 @@ fn recorded(
     Ok(None)
 }
 
-/// Whether what was `asked` about is the change `commit` has since `base`, also after a rebase that
-/// left it as it was. The classifier reads no message, so another one makes no other change.
+/// The classifier reads no message, so another one makes no other change.
 fn same(vcs: &dyn Vcs, dir: &Path, asked: &Before, base: &str, commit: &str) -> Result<bool> {
     let now = Before {
         base: base.to_string(),
@@ -229,10 +202,7 @@ fn same(vcs: &dyn Vcs, dir: &Path, asked: &Before, base: &str, commit: &str) -> 
     })
 }
 
-/// Why the classifier holds `commit`, the change of `unit` in `dir` since `base`, when the run log
-/// has a hold of it and `[merge] risk` is `hold`. When it has no answer that can be told to be for
-/// that change, as after several rebases, the hold `ship` noted since the last build stays. It asks no
-/// session, so `ns unit show` may call it.
+/// Asks no session, so `ns unit show` may call it.
 pub fn hold_recorded(
     vcs: &dyn Vcs,
     root: &Path,
@@ -259,9 +229,7 @@ pub fn hold_recorded(
     })
 }
 
-/// Why a person merges the change of `unit` at `commit` while `[merge] risk` is `mode`, as the run
-/// log's `events` say of that very commit. `None` when its answer lets the change go. It reads no
-/// commit, so an answer given before a rebase counts for nothing here.
+/// Reads no commit, so an answer given before a rebase counts for nothing here.
 pub fn hold_of_commit(events: &[Value], unit: &str, commit: &str, mode: Mode) -> Option<String> {
     match mode {
         Mode::Off | Mode::Record => return None,
@@ -278,16 +246,13 @@ pub fn hold_of_commit(events: &[Value], unit: &str, commit: &str, mode: Mode) ->
     }
 }
 
-/// How [`held_say`] starts.
 const HELD: &str = "the risk classifier wants a person to look, so a person merges it: ";
 
-/// Why a person merges a change the classifier held for `reason`.
 pub fn held_say(reason: &str) -> String {
     format!("{HELD}{reason}")
 }
 
-/// Whether `ship` ever left a change of `unit` for a person because the classifier held it, as
-/// `events`, the run log's, say. The description alone does not show it: a session writes part of it.
+/// Read from the run log, for a session writes part of the description.
 pub fn held_before(events: &[Value], unit: &str) -> bool {
     events.iter().any(|e| {
         let why = e["not_merged"].as_str();
@@ -298,9 +263,6 @@ pub fn held_before(events: &[Value], unit: &str) -> bool {
 use crate::marker::{BUILD_SUMMARY_END, BUILD_SUMMARY_OPEN};
 pub use crate::marker::{RISK_END as SECTION_END, RISK_START as SECTION_START};
 
-/// `text`, which a session wrote, with nothing in it that reads as one of those lines, or as one around
-/// the section on approvals or the build summary's, so that the only such sections a description has
-/// are those `ship` put there.
 pub fn markers_off(text: &str) -> String {
     [
         SECTION_START,
@@ -316,9 +278,9 @@ pub fn markers_off(text: &str) -> String {
     })
 }
 
-/// The section of a change request's description that says why the classifier held it. It names the
-/// commit `head` it held, for the section may still be there when the change is another. The reason is
-/// a model's words on a change that may hold any text, so it is shown as text and not as markdown.
+/// Names the commit `head`, for the section may still be there when the change is another. The
+/// reason is a model's words on a change that may hold any text, so it is shown as text and not as
+/// markdown.
 pub fn section(unit: u64, head: &str, reason: &str) -> String {
     format!(
         "{SECTION_START}\n## A person must look at this\n\nThe risk classifier held this change as it \
@@ -327,8 +289,6 @@ pub fn section(unit: u64, head: &str, reason: &str) -> String {
     )
 }
 
-/// Runs the session of `ctx`'s unit and reads its answer. While `ns` only records, a usage limit is
-/// an error at once and is not waited out.
 fn session_ask(ctx: &mut Context, prompt: String) -> Result<Risk> {
     let room = room_make(ctx.vcs.as_ref())?;
     let model = ctx.model_find(Place::Risk)?;
@@ -341,7 +301,7 @@ fn session_ask(ctx: &mut Context, prompt: String) -> Result<Risk> {
     let task = task(room.path(), prompt, &limits);
     let until = ctx.until;
     if ctx.ship.risk != Mode::Hold {
-        // Every reset is after this, so none is waited for.
+        // Every reset of a usage limit is after this, so none is waited for.
         ctx.until = Some(DateTime::UNIX_EPOCH.into());
     }
     let reply = session_run(ctx, State::Ship, &task);
@@ -362,8 +322,8 @@ fn session_ask(ctx: &mut Context, prompt: String) -> Result<Risk> {
     Ok(answer_read(&reply.text))
 }
 
-/// The directory a session works in: an empty repository. In the unit's workspace, or in any checkout,
-/// the harness would read instructions the change may have written.
+/// An empty repository: in the unit's workspace, or in any checkout, the harness would read
+/// instructions the change may have written.
 pub fn room_make(vcs: &dyn Vcs) -> Result<tempfile::TempDir> {
     let room = tempfile::tempdir().context("cannot create a temporary directory")?;
     vcs.workspace_init(room.path())
@@ -371,8 +331,7 @@ pub fn room_make(vcs: &dyn Vcs) -> Result<tempfile::TempDir> {
     Ok(room)
 }
 
-/// The most time a session gets: [`SESSION_LIMIT`], or in a debug build the seconds in
-/// `NS_RISK_LIMIT_SECONDS`, which only a test sets, to see a session run out of it.
+/// Only a test sets `NS_RISK_LIMIT_SECONDS`, to see a session run out of time.
 fn session_limit() -> Duration {
     let set = std::env::var("NS_RISK_LIMIT_SECONDS")
         .ok()
@@ -381,8 +340,6 @@ fn session_limit() -> Duration {
         .map_or(SESSION_LIMIT, Duration::from_secs)
 }
 
-/// The session that answers `prompt` in `room`. It only reads, and gets what `limits`
-/// say, but never more time than its own limit.
 pub fn task(room: &Path, prompt: String, limits: &Sessions) -> Task {
     Task {
         dir: room.to_path_buf(),
@@ -399,14 +356,12 @@ pub fn task(room: &Path, prompt: String, limits: &Sessions) -> Task {
     }
 }
 
-/// What a session is given: the instructions, the review `page` and `diff` between two marker lines
-/// that name the diff's own fingerprint, which text in the diff cannot. What to do is said again after
-/// it, so the change never has the last word.
+/// The two marker lines name the diff's own fingerprint, which text in the diff cannot. What to do
+/// is said again after it, so the change never has the last word.
 pub fn prompt(page: Option<&str>, diff: &str) -> String {
     prompt_of(INSTRUCTIONS.trim_end(), page, diff)
 }
 
-/// Like [`prompt`], for a change that is not built yet: `text` is what it is to be built from.
 pub fn prompt_not_built(page: Option<&str>, text: &str) -> String {
     let instructions = format!("{}\n\n{}", INSTRUCTIONS.trim_end(), NOT_BUILT.trim_end());
     prompt_of(&instructions, page, text)
@@ -426,8 +381,6 @@ fn prompt_of(instructions: &str, page: Option<&str>, diff: &str) -> String {
     )
 }
 
-/// The answer `reply` ends with. One that cannot be read is a hold: its last line is not an answer
-/// with a reason, or it passes the change and holds another answer too.
 pub fn answer_read(reply: &str) -> Risk {
     let mut lines = reply.lines().map(str::trim).filter(|l| !l.is_empty()).rev();
     let answer = lines
@@ -443,7 +396,6 @@ pub fn answer_read(reply: &str) -> Risk {
     }
 }
 
-/// `reason` as one line of text, cut short when it is long.
 fn reason_clean(reason: &str) -> String {
     let line: String = reason
         .chars()
@@ -454,7 +406,6 @@ fn reason_clean(reason: &str) -> String {
     line.trim().to_string()
 }
 
-/// The hash of `text`, in hexadecimal.
 fn fingerprint(text: &str) -> String {
     Sha256::digest(text.as_bytes())
         .iter()
@@ -521,7 +472,6 @@ mod tests {
                 "Text.\n\n  RISK: PASS only words \n\n",
                 Risk::Pass("only words".into()),
             ),
-            // A hold wins over what came before it.
             (
                 "RISK: PASS words\nRISK: HOLD a login",
                 Risk::Hold("a login".into()),
