@@ -1,4 +1,5 @@
 use crate::common::{cleared_arms, git, script, Repo};
+use crate::run::run_args;
 
 use assert_cmd::Command;
 use serde_json::{json, Value};
@@ -306,11 +307,15 @@ fn a_merged_change_request_shows_no_base() {
 
 /// Holds `unit-<n>.lock` in the repository's `ns` state directory the way `ns unit run` does.
 fn lock_held(repo: &Repo, unit: u64, record: &str) -> std::fs::File {
+    lock_held_named(repo, &format!("unit-{unit}.lock"), record)
+}
+
+fn lock_held_named(repo: &Repo, name: &str, record: &str) -> std::fs::File {
     let dir = repo.path.join(".git/ns");
     std::fs::create_dir_all(&dir).unwrap();
-    let file = std::fs::File::create(dir.join(format!("unit-{unit}.lock"))).unwrap();
+    let file = std::fs::File::create(dir.join(name)).unwrap();
     file.lock().unwrap();
-    std::fs::write(dir.join(format!("unit-{unit}.lock")), record).unwrap();
+    std::fs::write(dir.join(name), record).unwrap();
     file
 }
 
@@ -410,6 +415,16 @@ fn an_in_progress_unit_that_is_run_is_not_stale() {
     let out = status_in(&repo, &[unit(3, &["status:in-progress"])]);
     assert_eq!(out["units"][0]["running"]["pid"], 4242);
     assert!(out["units"][0].get("stale").is_none());
+}
+
+#[test]
+fn an_in_progress_unit_that_waits_for_a_place_is_not_stale() {
+    let repo = Repo::new();
+    let _held = lock_held_named(&repo, "place-1-3.ticket", "4242 1700000000\n");
+    let issues = [unit_at(3, &["status:in-progress"], "")];
+    let out = status_in(&repo, &issues);
+    assert!(out["units"][0].get("stale").is_none(), "{out}");
+    assert!(attention_in(&repo, &issues, &[], "", "[]").is_empty());
 }
 
 #[test]
@@ -796,8 +811,18 @@ fn unit_at(number: u64, labels: &[&str], body: &str) -> String {
 }
 
 fn attention(issues: &[String], crs: &[(u64, &str)], runs: &str, checks: &str) -> Vec<Value> {
+    attention_in(&Repo::new(), issues, crs, runs, checks)
+}
+
+fn attention_in(
+    repo: &Repo,
+    issues: &[String],
+    crs: &[(u64, &str)],
+    runs: &str,
+    checks: &str,
+) -> Vec<Value> {
     let out = run_ns(
-        &Repo::new(),
+        repo,
         issues,
         crs,
         runs,
@@ -1036,8 +1061,65 @@ fn a_unit_that_needs_a_decision_points_at_the_unit_or_at_ns_define() {
 }
 
 #[test]
-fn units_that_need_nobody_are_left_out() {
+fn a_unit_whose_run_was_killed_says_run_it_again() {
     let out = attention(
+        &[unit_at(3, &["status:in-progress"], "")],
+        &[],
+        r#"{"unit":"3","from":"setup","to":"build","at":2}"#,
+        "[]",
+    );
+    assert_eq!(
+        out,
+        [json!({
+            "unit": 3, "title": "unit 3", "action": "stale",
+            "what": "its run was killed; resume it", "where": "ns unit run 3",
+        })]
+    );
+}
+
+#[test]
+fn a_unit_whose_run_ended_while_the_list_was_made_is_not_called_stale() {
+    let repo = Repo::new();
+    let issues = [unit_at(3, &["status:in-progress"], "")];
+    assert_eq!(attention_in(&repo, &issues, &[], "", "[]").len(), 1);
+    let bin = repo.path.parent().unwrap().join("bin");
+    let gh = std::fs::read_to_string(bin.join("gh")).unwrap();
+    // The first answer is for the unit alone, read after the list.
+    let ended = gh.replacen("status:in-progress", "status:waiting-for-human", 1);
+    script(&bin, "gh", &ended);
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let list = |args: &[&str]| {
+        let out = run_args(&repo, &path, args).success();
+        String::from_utf8(out.get_output().stdout.clone()).unwrap()
+    };
+    assert_eq!(list(&["unit", "list", "--attention", "--json"]), "");
+    assert!(!list(&["unit", "list"]).contains("stale"));
+}
+
+#[test]
+fn a_stuck_unit_whose_workspace_was_changed_says_the_command_that_builds_on_it() {
+    let repo = workspace_with(&[("src/a.rs", "fn a() {}\n")]);
+    std::fs::write(repo.workspace("7").join("src/a.rs"), "fn b() {}\n").unwrap();
+    let runs = r#"{"unit":"7","from":"ship","to":"stuck","reason":"went_wrong","at":3}"#;
+    let out = attention_in(&repo, &[unit_at(7, &["status:stuck"], "")], &[], runs, "[]");
+    let command = "ns unit run 7 --decide build --note \"<what you did>\"";
+    assert_eq!(
+        out,
+        [json!({
+            "unit": 7, "title": "unit 7", "action": "stuck",
+            "what": "its workspace was changed since it got stuck: went_wrong in ship; build on that",
+            "where": command,
+            "stopped": {"reason": "went_wrong", "state": "ship", "next": command},
+        })]
+    );
+}
+
+#[test]
+fn units_that_need_nobody_are_left_out() {
+    let repo = Repo::new();
+    let _held = lock_held(&repo, 3, "4242 1700000000\n");
+    let out = attention_in(
+        &repo,
         &[
             unit_at(1, &["status:ready-for-agent"], ""),
             // Waits only on unit 4, which needs a person and is listed instead.

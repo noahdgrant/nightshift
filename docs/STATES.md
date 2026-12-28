@@ -16,7 +16,7 @@ For a person who runs `ns`: where a unit is, why it waits or is stuck, what merg
 | `status:needs-define` | It needs a spec, or its spec needs an approval or a plan. | `ns unit define <unit>`, approve the spec, or `ns unit plan <unit>`. |
 | `status:ready-for-agent` | It can be built, unless its spec or its plan waits for your approval. | Nothing, or approve it. |
 | `status:wait` | You held it with `ns unit hold`. A night leaves it alone. | `ns unit release <unit>`. |
-| `status:in-progress` | `ns` runs it. When `ns unit list` marks it `stale`, its run was killed. | Nothing. A stale one, which `--attention` leaves out: `ns unit run <unit>`. |
+| `status:in-progress` | `ns` runs it. When `ns unit list` marks it `stale`, its run was killed. | Nothing. A stale one: what `--attention` says. |
 | `status:waiting-for-human` | You have to act, and nothing is broken: a merge, an approval, a gate, a unit you stopped, a problem a signal or a scan filed, or work that needs hardware, credentials or a decision. | What `--attention` says. |
 | `status:stuck` | `ns` gave up. A night never resumes it. | See [Why a unit is stuck](#why-a-unit-is-stuck). |
 | `status:split` | Its child units carry the work. | Close it when they are done. |
@@ -104,7 +104,7 @@ A run also stops, with the unit as it was, when the harness starts a session in 
 
 ## Why a unit is stuck
 
-`ns unit show <unit>` gives the reason under `stopped`. `ns unit run <unit>` resumes it where it got stuck, with all its attempts again. One whose review failed goes back to `build`. `ns unit run <unit> --decide build --note "<what to do>"` sends one stuck in `build`, `review` or `ship` back to `build` with your word, and is the way on when you changed its workspace.
+`ns unit show <unit>` gives the reason under `stopped`. `ns unit run <unit>` resumes it where it got stuck, with all its attempts again. One whose review failed goes back to `build`. `ns unit run <unit> --decide build --note "<what to do>"` sends one stuck in `build`, `review` or `ship` back to `build` with your word, and is the way on when you changed its workspace: a plain resume then refuses, and `--attention` and `ns unit show` give the command.
 
 | Reason | What happened | What you do |
 |---|---|---|
@@ -132,14 +132,14 @@ A run also stops, with the unit as it was, when the harness starts a session in 
 | clean up after change requests you merged | Nothing: the next night does it. `ns workspace prune` does it now. |
 | undo a merged change | Revert it on the forge: `ns` undoes no merge. The change request says how under `## How to revert`. |
 
-A run that is killed leaves its unit `status:in-progress`, and no night takes it. Run it again.
+A run that is killed leaves its unit `status:in-progress`, and no night takes it. `ns unit list --attention` lists it with the command that goes on. That is `ns unit run <unit>`, unless it was killed in `review` or `ship` and its workspace holds changes that are not committed: a plain resume then refuses, for `ns` cannot tell your work from what the killed session left.
 
 ## When you work on a unit yourself
 
-- **In its workspace**: edit it while the unit is stuck or stopped, do not commit, then `ns unit run <unit> --decide build --note "<what you did>"`. The build takes your work into its commit, and a review judges it. A plain resume does that only in `build`: `review` refuses a workspace the build did not leave, and `ship` leaves out what is not committed.
+- **In its workspace**: edit it while the unit is stuck or stopped, do not commit, then `ns unit run <unit> --decide build --note "<what you did>"`. The build takes your work into its commit, and a review judges it. A plain resume does that only in `build`. In `review` and `ship` it runs nothing, and names that command. Do not edit it while the unit waits at a gate, for a review there may undo your work.
 - **On its branch on the forge**: do not push there, and do not press "Update branch". `ns` overwrites no commit it did not make. It stops, and the error lists the commits, with the commands to keep or drop them.
 - **With a change request of your own**: when a unit is stuck in `build`, `review` or `ship`, open one from `ns/<unit>` at the commit its workspace is at, and run the unit. `ns` takes it over and goes on at `ship`, with no review. One stuck with `max_rounds` needs `--decide` first.
-- **Closing its change request** leaves the unit stuck, until you reopen it or start over.
+- **Closing its change request** stops the unit, until you reopen it, and it goes on where it was, or you start over.
 
 ## How a change is judged
 

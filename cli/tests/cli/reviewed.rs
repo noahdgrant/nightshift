@@ -1910,6 +1910,13 @@ fn accepting_the_findings_ships_what_the_last_review_judged_and_nothing_put_ther
     let path = out_of_rounds(&repo);
     let accepted = commit_of(&repo, "ns/5");
     let before = judged(&repo);
+    // What is not committed would be left out, so it is refused before anything ships.
+    let edit = repo.workspace("5").join("edit.txt");
+    std::fs::write(&edit, "an edit\n").unwrap();
+    let out = run_with(&repo, &path, &["--decide", "accept"]).failure();
+    let err = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+    assert!(err.contains("--decide build --note"), "{err}");
+    std::fs::remove_file(&edit).unwrap();
     run_with(&repo, &path, &["--decide", "accept"]).success();
     assert_eq!(pushed(&repo), accepted);
     assert_eq!(judged(&repo), before);

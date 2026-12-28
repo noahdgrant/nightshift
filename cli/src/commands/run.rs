@@ -24,7 +24,7 @@ use crate::states::merge_queue::Reservations;
 use crate::states::ship::Refresh;
 use crate::states::verdict::{self, Verdict};
 use crate::states::{
-    self, after_merge, retrospective, review, ship, Context, Done, BUILT_SNAPSHOT,
+    self, after_merge, left, retrospective, review, ship, Context, Done, BUILT_SNAPSHOT,
 };
 use crate::transcripts::Transcripts;
 use crate::vcs::Vcs;
@@ -434,6 +434,9 @@ pub fn run(mut args: Args) -> Result<()> {
                     if args.decide == Some(Decision::Build) {
                         remote_check(ctx.vcs.as_ref(), State::Build)?;
                     }
+                    if matches!(args.decide, None | Some(Decision::Accept)) {
+                        person_edit_refuse(&ctx, &unit, State::Ship)?;
+                    }
                     let note = args.note.as_deref();
                     match decided(&ctx, &log, &unit, decided_in, args.decide, note)? {
                         Next::Resume(state) => state,
@@ -455,6 +458,12 @@ pub fn run(mut args: Args) -> Result<()> {
             };
             if found.is_none() {
                 remote_check(ctx.vcs.as_ref(), stuck_in)?;
+                person_edit_refuse(&ctx, &unit, stuck_in)?;
+            } else if uncommitted_edit(&ctx, &unit, State::Ship)? {
+                eprintln!(
+                    "ns: the change request is taken over as it is, without what is not committed in \
+                     the workspace of unit {unit}"
+                );
             }
             match (found, stuck_in) {
                 (Some(state), _) => state,
@@ -464,6 +473,7 @@ pub fn run(mut args: Args) -> Result<()> {
         }
         Resume::Stuck(stuck_in @ State::Review) => {
             remote_check(ctx.vcs.as_ref(), stuck_in)?;
+            person_edit_refuse(&ctx, &unit, stuck_in)?;
             stuck_check_resume(&ctx, &log, &unit, stuck_in)?
         }
         // Looked at above, before its area was taken.
@@ -481,6 +491,10 @@ pub fn run(mut args: Args) -> Result<()> {
             | State::Stuck,
         ) => {
             remote_check(ctx.vcs.as_ref(), planned)?;
+            // At a gate `ns` left nothing behind, and `review` itself judges what is there.
+            if !log.is_waiting(&unit)? {
+                person_edit_refuse(&ctx, &unit, planned)?;
+            }
             planned
         }
     };
@@ -555,6 +569,11 @@ pub fn run(mut args: Args) -> Result<()> {
         }
     };
     let harness = harness::get();
+    let dir = workspace::locate(&root, &unit)?.path;
+    // Whether the workspace holds changes from before this run that no build has taken in, which
+    // must not be kept as what the run left.
+    let found_changed =
+        std::cell::Cell::new(left::person_edit(vcs::get().as_ref(), &dir, &unit, start)?.is_some());
     let mut sink = |mut event: Value| -> Result<()> {
         if let Some(place) = event["from"]
             .as_str()
@@ -566,6 +585,14 @@ pub fn run(mut args: Args) -> Result<()> {
                 manifest::effort_read(&root, place, None, &*harness, model.as_deref())?.into();
             event["model"] = model.into();
         }
+        if event["from"] == State::Build.to_string() {
+            found_changed.set(false);
+        }
+        if event["to"] == State::Stuck.to_string() && !found_changed.get() {
+            if let Some(stuck_in) = event["from"].as_str().and_then(State::parse) {
+                left::keep(vcs::get().as_ref(), &dir, &unit, stuck_in);
+            }
+        }
         println!("{}", runlog::event_printed(&event));
         log.append(&event)
     };
@@ -575,6 +602,7 @@ pub fn run(mut args: Args) -> Result<()> {
         Resume::Fresh | Resume::At(_) | Resume::Stuck(_) | Resume::Finished => args.gates,
     };
     let log_start = log.end()?;
+    left::forget(&dir, &unit)?;
     let ended = walk(&unit, start, gates, max_attempts, phase, &mut sink);
     // Stuck, stopped or left to a person, the unit does not merge next. At a gate it still may.
     if !matches!(ended, Ok(state) if state.merges_later()) {
@@ -588,6 +616,14 @@ pub fn run(mut args: Args) -> Result<()> {
         root: &root,
         settings: notify.as_ref(),
     };
+    // It resumes in this state, and nothing is logged that says it is not stuck there any more.
+    let ended_early = match &*halted.borrow() {
+        Some(_) => running.get(),
+        None => stopped.get().map(|(state, _)| state),
+    };
+    if let Some(state) = ended_early.filter(|_| !found_changed.get()) {
+        left::keep(ctx.vcs.as_ref(), &dir, &unit, state);
+    }
     if let Some((state, by)) = stopped.get() {
         // Nothing was logged for the state that was stopped, so a run resumes in it. A person who
         // stopped the unit is waited for, and it is not stuck; a unit the runner stopped is left
@@ -988,8 +1024,8 @@ fn shipped_by_ns(ctx: &Context, unit: &str, cr: &ChangeRequest) -> Result<bool> 
 
 /// Where a stuck unit goes when a person opened its change request `cr` by hand: `ship` for an open
 /// one, so `ns` waits for it and merges it as for a unit it shipped itself, `retrospective` for one
-/// that has merged, and `clean_up` for a closed one, where it reports it and removes nothing, so
-/// the unit ends `stuck`. `None` when the unit resumes where it is stuck: in `ship` with an open change
+/// that has merged. A closed one is an error, so that the unit goes on where it is stuck once it is
+/// reopened, unless it is from before the unit started over. `None` when the unit resumes where it is stuck: in `ship` with an open change
 /// request, or with a workspace that has moved on from one taken over before. Any other open or merged
 /// one must be at the commit the workspace holds, or `ns` stops before it changes anything. The
 /// take-over is printed and logged with the change request's number.
@@ -1004,13 +1040,8 @@ fn takeover(
         .workspace
         .as_ref()
         .context("a stuck unit has no workspace")?;
-    let state = match cr.state {
-        ChangeState::Open => State::Ship,
-        ChangeState::Merged => State::Retrospective,
-        ChangeState::Closed => State::CleanUp,
-    };
     // A unit stuck in `ship` with its own open change request resumes as it always did.
-    if state == stuck_in {
+    if cr.state == ChangeState::Open && stuck_in == State::Ship {
         return Ok(None);
     }
     // The commit there is one `ns` told a person to put the branch back at, which is no word for it. When
@@ -1045,34 +1076,39 @@ fn takeover(
     if cr.state == ChangeState::Open && shipped_by_ns(ctx, unit, &cr)? {
         return Ok(None);
     }
-    // A merged change request can be an older one that reused the branch name, and `clean_up`
-    // would throw away the workspace's newer work; a closed one makes `clean_up` remove nothing.
-    if cr.state != ChangeState::Closed {
-        let head = ctx.vcs.workspace_head_find(&workspace.path)?;
-        if head != cr.head {
-            // Taken over before, and nobody pushed since: what the workspace holds beyond the change
-            // request is judged where the unit is stuck, and `ship` pushes only what passed.
-            if cr.state == ChangeState::Open && log.took_over_at(unit, cr.number, &cr.head)? {
-                return Ok(None);
-            }
-            let todo = match cr.state {
-                ChangeState::Open => {
-                    "Put both at the commit you want, by a push to the change request or by moving \
-                     the workspace's branch, and run the unit again. ns then takes the change \
-                     request over and ships that commit without `review`"
-                }
-                ChangeState::Merged | ChangeState::Closed => {
-                    "Keep what the workspace holds and the merge does not on another branch, move \
-                     the workspace's branch to the change request's commit, and run the unit again"
-                }
-            };
-            bail!(
-                "the workspace of unit {unit} is at {head}, which is not the head of the \
-                 change request {}, at {}; nothing was changed. {todo}",
-                cr.url,
-                cr.head
-            );
+    let head = ctx.vcs.workspace_head_find(&workspace.path)?;
+    let (state, todo) = match cr.state {
+        ChangeState::Open => (
+            State::Ship,
+            "Put both at the commit you want, by a push to the change request or by moving the \
+             workspace's branch, and run the unit again. ns then takes the change request over and \
+             ships that commit without `review`",
+        ),
+        ChangeState::Merged => (
+            State::Retrospective,
+            "Keep what the workspace holds and the merge does not on another branch, move the \
+             workspace's branch to the change request's commit, and run the unit again",
+        ),
+        ChangeState::Closed if head == cr.head || shipped_by_ns(ctx, unit, &cr)? => {
+            bail!(clean_up::closed_say(unit, &cr.url))
         }
+        // From before the unit started over: `ship` opens another.
+        ChangeState::Closed => return Ok(None),
+    };
+    // A merged change request can be an older one that reused the branch name, and `clean_up`
+    // would throw away the workspace's newer work.
+    if head != cr.head {
+        // Taken over before, and nobody pushed since: what the workspace holds beyond the change
+        // request is judged where the unit is stuck, and `ship` pushes only what passed.
+        if cr.state == ChangeState::Open && log.took_over_at(unit, cr.number, &cr.head)? {
+            return Ok(None);
+        }
+        bail!(
+            "the workspace of unit {unit} is at {head}, which is not the head of the change \
+             request {}, at {}; nothing was changed. {todo}",
+            cr.url,
+            cr.head
+        );
     }
     if cr.state == ChangeState::Open {
         let dir = &workspace.path;
@@ -1092,9 +1128,32 @@ fn takeover(
     Ok(Some(state))
 }
 
+/// Whether a unit about to go on in `state` would do so without what is not committed in its
+/// workspace.
+fn uncommitted_edit(ctx: &Context, unit: &str, state: State) -> Result<bool> {
+    let Some(workspace) = &ctx.workspace else {
+        return Ok(false);
+    };
+    let edit = left::person_edit(ctx.vcs.as_ref(), &workspace.path, unit, state)?;
+    Ok(edit == Some(left::Edit::Uncommitted))
+}
+
+/// Stops such a unit before anything of it changes.
+fn person_edit_refuse(ctx: &Context, unit: &str, state: State) -> Result<()> {
+    if uncommitted_edit(ctx, unit, state)? {
+        bail!(
+            "the workspace of unit {unit} holds changes that are not committed, made since its last \
+             run or left by one that was killed, and {state} would go on without them. Nothing was \
+             run. Have them built on and reviewed with `{}`, or remove them and run the unit again",
+            left::build_command(unit)
+        );
+    }
+    Ok(())
+}
+
 /// Where a unit stuck in the check `stuck_in` picks up. A workspace exactly as the last build left
 /// it holds nothing the failed check could judge differently, so the unit goes back to `build`,
-/// which is told the failing findings. Otherwise a human worked on it, and the check runs again.
+/// which is told the failing findings. Otherwise the check itself changed it, and runs again.
 /// The move is printed and logged like any other.
 fn stuck_check_resume(ctx: &Context, log: &RunLog, unit: &str, stuck_in: State) -> Result<State> {
     let dir = &ctx
@@ -1543,7 +1602,19 @@ fn walk<D: Into<Done>>(
         }
     }
     if state == State::Stuck {
-        bail!("unit {unit} is stuck in {stuck_in}");
+        match stuck_in {
+            // Only a build takes a person's work into the commit that is reviewed and shipped.
+            State::Review | State::Ship => bail!(
+                "unit {unit} is stuck in {stuck_in}; if you change its workspace, go on with `{}`",
+                left::build_command(unit)
+            ),
+            State::Setup
+            | State::Build
+            | State::Retrospective
+            | State::CleanUp
+            | State::Done
+            | State::Stuck => bail!("unit {unit} is stuck in {stuck_in}"),
+        }
     }
     Ok(state)
 }
