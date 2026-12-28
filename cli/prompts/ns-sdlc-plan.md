@@ -7,8 +7,8 @@ Answer with only the plan, starting at the `## Slices` line, with these three se
 ```
 ## Slices
 
-1. **<title>**: <the behaviour this slice adds>. Proof: <how a test or the real surface shows it>.
-2. ...
+1. **<title>**: <the behaviour this slice adds>. Proof: <the test this slice adds, or what the real surface shows>.
+2. <the next behaviour, when there is one>
 
 ## What changes
 
@@ -19,6 +19,8 @@ Answer with only the plan, starting at the `## Slices` line, with these three se
 
 - <what could go wrong, and what the plan does about it, or `None`>
 ```
+
+One slice is enough when it holds all the behaviour. A test the spec asks for is then the proof of that slice, written out there, and never a second slice.
 
 `ns` reads the files under `## What changes` to decide whether a person must approve the plan, so that section is only such a list. Each item starts with the paths of the files it is about, from the top of the repository, each in backticks, then a colon. Put `(new)` after a file the change adds. Name every file the change touches, tests and docs too, and no directory or pattern: a plan whose files `ns` cannot read waits for a person.
 
