@@ -1,6 +1,6 @@
-//! The hooks that hold a session supervising `ns` to the rules of `ns-supervise`, which a session
-//! loads once and can lose when its context is summarised. A hook only wires the harness to
-//! `ns hook run`, so the rules are kept and tested here and the repository holds the wiring alone.
+//! The rules of `ns-supervise` for a session that supervises `ns`, which loads the skill once and
+//! can lose it when its context is summarised. A hook only wires the harness to `ns hook run`, so
+//! the rules are kept and tested here.
 
 use std::path::Path;
 
@@ -24,24 +24,20 @@ use crate::runlog::RunLog;
 use crate::vcs::Vcs;
 use crate::{deploy_page, finish, workspace};
 
-/// What every command of these hooks and those of `finish` contains, and no other hook's does: how `ns` tells its own
-/// apart from the rest of the settings when it replaces them.
+/// What every command of these hooks and those of `finish` contains, and no other hook's does: how
+/// `ns` tells its own apart from the rest of the settings when it replaces them.
 pub const OWNED: &str = "ns hook ";
 
-/// The hook that holds a session's shell commands to these rules, to the deploy page of a
-/// repository that has one, and a merge to its checks.
 const PRE_TOOL: Hook = Hook {
     event: HookEvent::ShellCommand,
     command: "command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true",
 };
 
-/// The same for a merge by a tool that is no shell.
 const TOOL_MERGE: Hook = Hook {
     event: HookEvent::ToolMerge,
     command: PRE_TOOL.command,
 };
 
-/// The hooks, each a no-op on a machine without `ns`.
 const HOOKS: [Hook; 2] = [
     Hook {
         event: HookEvent::SessionStart,
@@ -62,10 +58,6 @@ const HOOKS_OLD: [Hook; 2] = [
     },
 ];
 
-/// The hooks with [`OWNED`] in their command that the repository at `root` wants: [`HOOKS`], when
-/// it has the factory and did not turn them off, those of `finish`, unless it turned those off,
-/// and [`PRE_TOOL`] when merges are held or it has a deploy page. [`TOOL_MERGE`] goes wherever
-/// [`PRE_TOOL`] does. One that was never set up wants none.
 pub fn hooks_wanted(root: &Path) -> Result<Vec<Hook>> {
     let supervised = match layer::read(root)? {
         Recorded::NotSetUp => return Ok(Vec::new()),
@@ -93,7 +85,7 @@ pub fn hooks_wanted(root: &Path) -> Result<Vec<Hook>> {
     Ok(wanted)
 }
 
-/// What `hooks`, of [`hooks_wanted`] for `root`, are for, as the end of "the hooks that".
+/// Returns words that end a sentence begun with "the hooks that".
 pub fn hooks_describe(root: &Path, hooks: &[Hook]) -> String {
     let holds = |these: &[Hook]| these.iter().all(|h| hooks.contains(h));
     [
@@ -118,9 +110,8 @@ pub fn hooks_describe(root: &Path, hooks: &[Hook]) -> String {
     .join(" or ")
 }
 
-/// Whether a session at `root` is held to the rules of `ns-supervise`. One without the factory, or
-/// that turned the hooks off, can still have [`PRE_TOOL`] for its deploy page and its merges.
-/// Settings that cannot be read turn nothing off.
+/// The hook also runs without these rules, for a deploy page and for merges. Settings that cannot
+/// be read turn nothing off.
 pub fn rules_wanted(root: &Path) -> SuperviseHooks {
     match layer::read(root) {
         Ok(Recorded::Named(Layer::Framework)) => SuperviseHooks::Off,
@@ -130,14 +121,11 @@ pub fn rules_wanted(root: &Path) -> SuperviseHooks {
     }
 }
 
-/// Whether installing the hooks wrote the settings of one harness.
 pub struct Installed {
     pub harness: Kind,
     pub written: bool,
 }
 
-/// Makes the settings of each of `kinds` at `root` hold the hooks this `ns` wants, replacing the
-/// ones an earlier `ns` wrote, or none when the repository wants none.
 pub fn install(root: &Path, kinds: &[Kind]) -> Result<Vec<Installed>> {
     let hooks = hooks_wanted(root)?;
     kinds
@@ -151,12 +139,11 @@ pub fn install(root: &Path, kinds: &[Kind]) -> Result<Vec<Installed>> {
         .collect()
 }
 
-/// Rewrites the hooks of each of `kinds` at `root`, when they are this `ns`'s or an earlier one's
-/// exactly, to the spelling the `ns` of `version` runs. Settings that hold other hooks, or none,
-/// are left as they are, so a version that has no hooks is given none. Those of `finish`,
-/// [`TOOL_MERGE`], and [`PRE_TOOL`] without the rest of [`HOOKS`], go when the version is an old
-/// one: it has none of the first two, and knows no deploy page, so the last would hold the session
-/// to the rules of `ns-supervise`.
+/// Settings that hold other hooks, or none, are left as they are.
+///
+/// An old version has neither the hooks of `finish` nor [`TOOL_MERGE`], so they go. It knows no
+/// deploy page either, so a [`PRE_TOOL`] without the rest of [`HOOKS`] goes too: it would hold the
+/// session to the rules of `ns-supervise`.
 pub fn respell(root: &Path, kinds: &[Kind], version: &str) -> Result<()> {
     let mut respelled: Vec<(Vec<Hook>, &[Hook])> = Vec::new();
     if crate::dispatch::spelled_old(version) {
@@ -184,15 +171,13 @@ pub fn respell(root: &Path, kinds: &[Kind], version: &str) -> Result<()> {
 
 const PUSH: &str = "This pushes to an ns/<unit> branch by hand. ns then finds the unit's change request at a commit its workspace does not hold, and stops. Bring a unit's change request up to date, or resume the unit, with `ns unit run <unit>`.";
 
-/// The run log's `attention` for a merge an approval allowed.
 pub const MERGE_APPROVED: &str = "merge_approved";
 
-/// What an approval of a spec or a plan is asked with, for the hook cannot hear what the person said.
+/// The hook cannot hear what the person said, so it asks.
 const APPROVE: &str = "This records that a person approved the spec or the plan of a unit. Only the person approves, after they have read that text: go on only when they said so, in this conversation.";
 
-/// Whether `script`, whose commands are `commands`, approves a spec or a plan: with `ns`, or with a
-/// comment through the forge's own command-line tool. The words of a comment kept in a file are not
-/// seen, nor is a call of the forge's API by another tool.
+/// Not seen are the words of a comment kept in a file, and a call of the forge's API by another
+/// tool.
 fn approves(forge: &dyn Forge, script: &str, commands: &[Vec<String>]) -> bool {
     let by_ns = commands.iter().any(|words| {
         let after = words.windows(2).position(|w| w == ["unit", "approve"]);
@@ -222,13 +207,10 @@ fn approves(forge: &dyn Forge, script: &str, commands: &[Vec<String>]) -> bool {
         })
 }
 
-/// What a session that approves the merge of change requests `ns` did not make is asked with, and
-/// when to say yes.
 const APPROVE_OTHER: &str = "This records that a person lets sessions merge change requests that `ns` did not make without being asked. Only a person gives that approval.";
 const APPROVE_OTHER_YES: &str = "Say yes only if you want exactly this.";
 
-/// What is said of a session that runs `script` when that approves the merge of change requests `ns`
-/// did not make. It holds wherever merges are held, so also without the rules of `ns-supervise`.
+/// This holds wherever merges are held, so also without the rules of `ns-supervise`.
 pub fn other_approval_decide(
     os: &dyn Os,
     script: &str,
@@ -248,13 +230,11 @@ pub fn other_approval_decide(
     gives.then(|| person_ask(place, prompts, APPROVE_OTHER, APPROVE_OTHER_YES))
 }
 
-/// Whether `words` run `ns` itself, and not another command that is given its words.
 fn is_ns(words: &[String]) -> bool {
     let program = words.iter().find(|w| !os::assigns(w));
     program.is_some_and(|program| program.rsplit('/').next() == Some("ns"))
 }
 
-/// Whether an approval of change requests `ns` did not make answers here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OtherApprovals {
     Answer,
@@ -264,32 +244,22 @@ pub enum OtherApprovals {
     None,
 }
 
-/// How to avoid the question for a change request `ns` did not make.
 const MERGE_OTHER: &str = "To let sessions merge without this question, a person runs `ns unit approve --change-request <number>` for this one at its present commit, or `ns unit approve --all --until <time> --other-changes` for all until then. After that a session merges without anyone being asked, when it names the commit:";
 
-/// The merges such an approval covers.
 const MERGE_OTHER_FORM: &str = "`gh pr merge <number> --squash --match-head-commit <commit>`, with nothing before or after it, or a merge tool that takes `expectedHeadSha`, given only that, `number`, `repository` and `method`. The commit is the full one that was reviewed, and the newest of the change request.";
 
 const MERGE_OTHER_UNNAMED: &str = "A person approved this merge beforehand, but the approval covers only a merge that names its commit, and this one names none. Nobody needs to be asked. Run it again as";
 
 const MERGE_CHECKS_OFF: &str = "No approval given beforehand answers this while `before_merge` under `[check]` in .nightshift/nightshift.toml is false, for then nothing looks at the checks.";
 
-/// What is said besides of a merge that `ns unit approve` can cover.
 const MERGE_APPROVAL: &str = "An approval with `ns unit approve` covers only a script of nothing but approved merges, each written as `gh pr merge <number or address>` with no option but `--squash`, `--merge`, `--rebase`, `--delete-branch` or `--match-head-commit <commit>`.";
 
-/// What is asked of a close that does not say for certain what it closes.
 const CLOSE: &str = "It cannot be told for certain which change request this closes, and closing the one of an ns/<unit> branch by hand leaves the unit stuck. Write it as `gh pr close <number>`, with nothing before or after it and no option but `--comment <text>`, whose text holds no `$`, `>`, `<` or backtick, and `--delete-branch`.";
 
-/// What is said besides of the merge of a unit that two people must approve: an approval does not
-/// cover it, for only `ns` looks whether they have.
 const MERGE_TWO: &str = "Two people must approve this change on the forge before it merges ([merge] two_approvals), and this command does not look whether they have. `ns unit run <unit> --merge` does, and merges it once they have.";
 
-/// What the rules say about a session running `script` in `dir`: a push to a unit's branch and
-/// closing a unit's change request are refused, and an approval of a unit's spec or plan is asked
-/// first. Only a command's own words are read, so text that mentions a unit's branch is not refused.
-/// A refusal wins over a question. Each is also seen in a loop, a condition, a negation or a group.
-/// What the VCS or forge cannot say is let through, but for a close that is not read whole. A merge
-/// is for [`Merging::merge_decide`].
+/// What the version control or the forge cannot say is let through, but for a close that is not
+/// read whole.
 pub fn shell_command_decide(
     os: &dyn Os,
     vcs: &dyn Vcs,
@@ -328,11 +298,9 @@ pub fn shell_command_decide(
     ask
 }
 
-/// Whether `script`, whose commands are `commands`, does nothing but merge and close the change
-/// requests that are read in it. What stands before a merge or a close, or in it unseen, can make it
-/// act on another repository or branch than it is looked up in. The splitter does not report code a
-/// substitution, a redirection or an assignment hides in a command, so a script with any of them is
-/// not sure, nor is one with a command in a loop, a condition or a group.
+/// What stands before a merge or a close, or in it unseen, can make it act on another repository or
+/// branch than it is looked up in. The splitter does not report code that a substitution, a
+/// redirection or an assignment hides, so a script with any of them is not sure.
 fn script_is_sure(forge: &dyn Forge, script: &str, commands: &[Vec<String>], dir: &Path) -> bool {
     script_is_plain(script)
         && commands.iter().all(|words| {
@@ -346,7 +314,6 @@ fn script_is_sure(forge: &dyn Forge, script: &str, commands: &[Vec<String>], dir
             .all(|words| forge.change_request_action_sure(dir, words))
 }
 
-/// A session whose merges are held.
 pub struct Merging<'a> {
     pub os: &'a dyn Os,
     pub forge: &'a dyn Forge,
@@ -358,18 +325,13 @@ pub struct Merging<'a> {
     pub others: OtherApprovals,
 }
 
-/// How a session merges.
 #[derive(Clone, Copy)]
 pub enum MergeBy<'a> {
     Script(&'a str),
-    /// One call of a tool that is no shell.
     Tool,
 }
 
 impl Merging<'_> {
-    /// What is said of merges of which each is `held` or, when it is `None`, may go: a person is asked,
-    /// unless an approval covers each, and nothing else runs with them. Then they are allowed, and
-    /// written to the log when there is one. One `ns` did not make goes only when it was written.
     pub fn merge_decide(&self, by: MergeBy, held: &[Option<Held>]) -> Option<Decision> {
         if held.iter().all(Option::is_none) {
             return None;
@@ -421,7 +383,6 @@ impl Merging<'_> {
         Some(person_ask(self.place, self.prompts, &found.join(" "), YES))
     }
 
-    /// The entry of the run log for each of the merges, when an approval covers them all.
     fn approved_find(&self, by: MergeBy, held: &[Option<Held>]) -> Option<Vec<Value>> {
         // What an approval may cover first, for the rest can ask the forge.
         let allowed: Vec<Value> = held
@@ -446,8 +407,8 @@ impl Merging<'_> {
         }
     }
 
-    /// Whether an approval would cover these merges if they named their commits. A question about them
-    /// would reach only a person, and the session could not learn from it what to write.
+    /// Whether an approval would cover these merges if they named their commits. A question about
+    /// them would reach only a person, and the session could not learn from it what to write.
     fn commit_unnamed(&self, by: MergeBy, held: &[Option<Held>]) -> bool {
         let unnamed = |held: &Held| match held {
             Held::For { seen, named, .. } => {
@@ -458,7 +419,6 @@ impl Merging<'_> {
         held.iter().all(|held| held.as_ref().is_some_and(unnamed)) && self.form_sure(by, held)
     }
 
-    /// The approval in force for `seen`, which is `held` and which `ns` did not make.
     fn other_approval_find(&self, held: &Held, seen: &ChangeRequestSeen) -> Option<Approval> {
         if self.others != OtherApprovals::Answer || !held.other_coverable() {
             return None;
@@ -505,9 +465,7 @@ impl Merging<'_> {
     }
 }
 
-/// Whether `script` has no command substitution, redirection or variable assignment: text that
-/// can run or change something the split commands do not show. Conservative: a quoted `$` or `>`
-/// also makes it not plain.
+/// Conservative: a quoted `$` or `>` also makes the script not plain.
 fn script_is_plain(script: &str) -> bool {
     !script.contains(['`', '$', '>', '<'])
         && !script
@@ -515,8 +473,6 @@ fn script_is_plain(script: &str) -> bool {
             .any(|command| command.split_whitespace().next().is_some_and(os::assigns))
 }
 
-/// The approval that covers `unit` now. `None` also when the approvals or the run log cannot be read:
-/// then the merge is asked, as without one.
 fn approval_find(
     approvals: &dyn Approvals,
     log: Option<&RunLog>,
@@ -537,9 +493,6 @@ fn approval_or_ask(found: Result<Option<Approval>>) -> Option<Approval> {
     })
 }
 
-/// What a session is told when it starts: the open units that have a status, as `ns unit list`
-/// lists them in `units`, and to load `ns-supervise` before it drives `ns`. When the units cannot
-/// be read it says so, and still names the skill.
 pub fn orientation(units: Result<Vec<Value>>) -> String {
     let listed = match units {
         Err(e) => format!("`ns unit list` failed, so the units are not listed here: {e:#}\n"),
@@ -557,7 +510,6 @@ pub fn orientation(units: Result<Vec<Value>>) -> String {
     format!("{listed}\nWhen you start, resume or check on units with `ns`, load the ns-supervise skill first and follow it. When the user asks what is next for an issue or whether it is ready to build, load ns-triage instead and change nothing: `ns unit triage` sets labels.\n")
 }
 
-/// One unit as a line, or `None` when it has no status.
 fn unit_line(unit: &Value) -> Option<String> {
     let status = unit["status"].as_str()?;
     let mut line = format!(
@@ -633,7 +585,7 @@ mod tests {
             .unwrap()
     }
 
-    /// An operating system at a fixed time that reads a script as words split on `&&`.
+    /// At a fixed time. It reads a script as words split on `&&`.
     struct Clock(DateTime<Local>);
 
     impl Os for Clock {
@@ -697,7 +649,6 @@ mod tests {
         }
     }
 
-    /// A VCS where `git push <branch>` pushes that branch.
     struct Pushes;
 
     impl Vcs for Pushes {
@@ -1188,7 +1139,6 @@ mod tests {
         }
     }
 
-    /// Approvals held in memory; `broken` fails every read.
     #[derive(Default)]
     struct Held {
         units: Vec<(u64, Option<String>)>,

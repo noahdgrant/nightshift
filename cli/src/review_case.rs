@@ -1,7 +1,6 @@
-//! The files of a review case, the defect it names, and whether a finding is of it. Both name files
-//! and lines, so a person can check the answer by looking, and it costs no session. It goes wrong in
-//! two ways: a finding of something else at those lines counts as the defect, and a finding of the
-//! defect that gives another place does not.
+//! A finding is matched to a case's defect by file and lines, so a person can check the answer by
+//! looking, and it costs no session. It goes wrong in two ways: a finding of something else at
+//! those lines counts as the defect, and a finding of the defect that gives another place does not.
 
 use std::path::Path;
 
@@ -11,15 +10,10 @@ use crate::forge::Unit;
 use crate::states::verdict::Verdict;
 use crate::vcs::CommitChange;
 
-/// Where a repository keeps its review cases, from its root.
 pub const DIR: &str = "evals/review";
 
-/// The file of a case that names its defect: a location on each line up to the first blank one,
-/// then what is wrong there, for a person.
 pub const FILE: &str = "defect";
 
-/// Writes a case into the new directory `dir`: the `change` that a commit made for `unit`, and the
-/// verdict a review of it should reach. `defect` is the text of its [`FILE`], when it names one.
 pub fn write(
     dir: &Path,
     unit: &Unit,
@@ -45,7 +39,7 @@ pub fn write(
     Ok(())
 }
 
-/// The lines `diff` shows of the file at `path`, by their numbers after the change.
+/// Each line by its number after the change.
 pub fn lines_shown(diff: &str, path: &str) -> Vec<u32> {
     let mut shown = Vec::new();
     let mut inside = false;
@@ -68,13 +62,12 @@ pub fn lines_shown(diff: &str, path: &str) -> Vec<u32> {
     shown
 }
 
-/// Where a review case's defect is. A finding at any one of the locations is of the defect.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Defect {
     pub at: Vec<Location>,
 }
 
-/// A place in the change, by the lines of the file after it.
+/// `lines` are numbered as in the file after the change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Location {
     pub path: String,
@@ -85,12 +78,13 @@ pub struct Location {
 pub enum Lines {
     /// Anywhere in the file, for something that is missing from it.
     Whole,
-    /// From the first to the last, both included.
-    Range { first: u32, last: u32 },
+    Range {
+        first: u32,
+        last: u32,
+    },
 }
 
 impl Defect {
-    /// Reads a case's [`FILE`].
     pub fn parse(text: &str) -> Result<Defect> {
         let at = text
             .lines()
@@ -104,10 +98,6 @@ impl Defect {
         Ok(Defect { at })
     }
 
-    /// Whether `finding` is of this defect: it is at one of its locations. A finding is at every
-    /// `file:line` on its first line that has one, which is where the review skill puts it, and not
-    /// at those it only mentions further down. One with no `file:line` at all is of a defect that
-    /// is a whole file when it names that file.
     pub fn found_by(&self, finding: &str) -> bool {
         let named = finding
             .lines()
@@ -123,9 +113,7 @@ impl Defect {
         }
     }
 
-    /// Every `file:line` in `line`, and each bare `:line` after one, which is in the same file. A
-    /// name with no `.` or `/` is taken for a file only when the defect is in it, since it can be
-    /// any word before a number.
+    /// A bare `:line` after a `file:line` is in the same file.
     fn locations_named(&self, line: &str) -> Vec<Location> {
         let mut named: Vec<Location> = Vec::new();
         for word in words(line) {
@@ -149,7 +137,6 @@ impl Defect {
 }
 
 impl Location {
-    /// Whether `named`, where a finding is, is here or shares a line with here.
     fn meets(&self, named: &Location) -> bool {
         same_file(&named.path, &self.path)
             && match (self.lines, named.lines) {
@@ -176,8 +163,6 @@ impl std::fmt::Display for Location {
     }
 }
 
-/// A location as a case and `ns eval add --defect` write it: `<file>`, `<file>:<line>` or
-/// `<file>:<first>-<last>`.
 pub fn location_parse(text: &str) -> Result<Location, String> {
     let parsed = match text.split_once(':') {
         None => Some((text, Lines::Whole)),
@@ -201,21 +186,18 @@ pub fn location_parse(text: &str) -> Result<Location, String> {
         })
 }
 
-/// `12` or `12-15`.
 fn range_parse(text: &str) -> Option<Lines> {
     let (first, last) = text.split_once(['-', '–']).unwrap_or((text, text));
     let (first, last) = (first.parse().ok()?, last.parse().ok()?);
     (0 < first && first <= last).then_some(Lines::Range { first, last })
 }
 
-/// The words of `text` without the marks around them.
 fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| c.is_whitespace() || "`()[]<>,;*\"'".contains(c))
         .map(|word| word.trim_end_matches(['.', ':']))
         .filter(|word| !word.is_empty())
 }
 
-/// Whether `named`, as a session wrote it, is the file at `path` in the repository.
 fn same_file(named: &str, path: &str) -> bool {
     let named = named.strip_prefix("./").unwrap_or(named);
     // The absolute path of the file in the copy the session worked in.

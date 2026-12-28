@@ -1,6 +1,3 @@
-//! A systemd user service and timer that start `ns runner start` for one repository. The unit files live
-//! in the user's own directory, so nothing here needs root.
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -9,10 +6,8 @@ use sha2::{Digest, Sha256};
 
 use super::{Installed, Runner, RunnerState};
 
-/// Runs `systemctl --user` with these arguments.
 pub type Ctl<'a> = &'a mut dyn FnMut(&[&str]) -> Result<()>;
 
-/// `$XDG_CONFIG_HOME/systemd/user`, or under `~/.config`: where systemd looks for a user's units.
 pub fn dir_find() -> Result<PathBuf> {
     let config = match std::env::var_os("XDG_CONFIG_HOME") {
         Some(dir) => PathBuf::from(dir),
@@ -37,8 +32,8 @@ pub fn ctl(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// The name both files share: the checkout's directory name and a hash of its whole path, so two
-/// checkouts with the same name do not share a runner.
+/// The hash is of the whole path, so two checkouts with the same directory name do not share a
+/// runner.
 fn name_of(root: &Path) -> String {
     let hash: String = Sha256::digest(root.as_os_str().as_encoded_bytes())
         .iter()
@@ -55,12 +50,10 @@ fn name_of(root: &Path) -> String {
     format!("ns-runner-{dir}-{hash}")
 }
 
-/// Escapes what systemd reads inside a value: `%` and `$` start specifiers and variables.
 fn escape(text: &str) -> String {
     text.replace('%', "%%").replace('$', "$$")
 }
 
-/// A word of an `ExecStart` line, in double quotes so a space does not split it.
 fn quote(text: &str) -> String {
     format!(
         "\"{}\"",
@@ -110,8 +103,6 @@ fn files_of(dir: &Path, root: &Path) -> (String, PathBuf, PathBuf) {
     (name, service, timer)
 }
 
-/// Writes the service and the timer into `dir` and enables the timer. A file already as it should
-/// be is left alone, and enabling a timer that is enabled changes nothing.
 pub fn install(dir: &Path, runner: &Runner, ctl: Ctl) -> Result<Installed> {
     let (name, service, timer) = files_of(dir, &runner.root);
     std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
@@ -136,7 +127,6 @@ pub fn install(dir: &Path, runner: &Runner, ctl: Ctl) -> Result<Installed> {
     })
 }
 
-/// Disables the timer and deletes both files. Returns whether either was there.
 pub fn remove(dir: &Path, root: &Path, ctl: Ctl) -> Result<bool> {
     let (name, service, timer) = files_of(dir, root);
     if timer.exists() {
@@ -156,8 +146,8 @@ pub fn remove(dir: &Path, root: &Path, ctl: Ctl) -> Result<bool> {
     Ok(removed)
 }
 
-/// The service without its `PATH`, which differs from one shell to the next and is no reason to
-/// call an installed runner out of date.
+/// Without the `PATH`, which differs from one shell to the next and is no reason to call an
+/// installed runner out of date.
 fn without_path(service: &str) -> String {
     service
         .lines()
@@ -166,8 +156,6 @@ fn without_path(service: &str) -> String {
         .join("\n")
 }
 
-/// Compares the files in `dir` with what `install` would write for `runner`, leaving the `PATH`
-/// out of the comparison.
 pub fn check(dir: &Path, runner: &Runner) -> Result<RunnerState> {
     let (_, service, timer) = files_of(dir, &runner.root);
     let read = |file: &Path| std::fs::read_to_string(file).ok();
@@ -201,7 +189,6 @@ mod tests {
         }
     }
 
-    /// A `ctl` that writes down what it was told.
     fn recorder(calls: &mut Vec<String>) -> impl FnMut(&[&str]) -> Result<()> + '_ {
         move |args| {
             calls.push(args.join(" "));

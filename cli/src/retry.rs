@@ -1,19 +1,15 @@
-//! Repeating a call that failed for a reason that can pass, as `docs/CODING_STANDARDS.md`
-//! says. The caller decides which calls are safe to repeat and which failures can pass.
+//! Repeats a call as `docs/CODING_STANDARDS.md` says. The caller decides which calls are safe to
+//! repeat and which failures can pass.
 
 use std::time::Duration;
 
 use anyhow::Result;
 
-/// How many times a call is made before its last result is returned.
 pub const ATTEMPTS: u32 = 3;
 
-/// How long to wait before the second attempt, when nothing says otherwise.
 pub const DELAY: Duration = Duration::from_secs(2);
 
-/// Makes `call` until `transient` finds nothing to wait out in its result, or `ATTEMPTS` calls
-/// have been made. `transient` returns why the result is worth another attempt. The wait doubles
-/// after each attempt, and each reason is printed.
+/// `transient` returns why the result is worth another attempt, or `None` when it is not.
 pub fn retry<T>(
     delay: Duration,
     mut call: impl FnMut() -> Result<T>,
@@ -35,13 +31,12 @@ pub fn retry<T>(
     }
 }
 
-/// The error of `result`, when its text holds any of `known`, ignoring case.
 pub fn error_says<T>(result: &Result<T>, known: &[&str]) -> Option<String> {
     let said = format!("{:#}", result.as_ref().err()?);
     says(&said, known).then_some(said)
 }
 
-/// Whether `text` holds any of `known`, ignoring case.
+/// `known` is in lowercase: the case of `text` does not count.
 pub fn says(text: &str, known: &[&str]) -> bool {
     let text = text.to_lowercase();
     known.iter().any(|k| text.contains(k))

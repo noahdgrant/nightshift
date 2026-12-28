@@ -1,5 +1,3 @@
-//! How many review rounds units take before they pass, by week, from the run log.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
@@ -8,14 +6,11 @@ use crate::escapes::{self, Defect, MadeFor, Merge, Origin};
 use crate::grades::{grid, quantile, week_of, weeks_back};
 use crate::runlog::Reason;
 
-/// One ISO week's reviews. The units are those whose first review ended in the week, whenever
-/// their later ones did; the findings are those of the reviews that ended in it.
 #[derive(Debug, PartialEq)]
 pub struct Row {
     pub period: String,
     pub units: usize,
     pub passed_first: usize,
-    /// The units that passed their first or their second review.
     pub passed_by_second: usize,
     /// `None` when no unit had its first review in the week.
     pub median_rounds: Option<f64>,
@@ -24,26 +19,23 @@ pub struct Row {
     pub escaped: Escaped,
 }
 
-/// The defects found so far that the changes merged in one week introduced.
 #[derive(Debug, Default, PartialEq)]
 pub struct Escaped {
     pub defects: usize,
-    /// The units merged in the week whose merged commit is known, whenever their first review ended.
+    /// The units whose merged commit is known, whenever their first review ended.
     pub merged: usize,
     pub week: Settled,
 }
 
-/// Whether a week's defects have had time to be found.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Settled {
-    /// One of the last [`RECENT_WEEKS`].
     #[default]
     Recent,
     Older,
 }
 
-/// How many of the latest weeks are marked as looking better than they are. A defect can be found
-/// at any time, so this is a first guess and not a promise about the older ones.
+/// A defect can be found at any time, so this is a first guess and not a promise about the older
+/// weeks.
 const RECENT_WEEKS: u32 = 4;
 
 impl Escaped {
@@ -53,19 +45,14 @@ impl Escaped {
     }
 }
 
-/// What the escaped defects of the weeks shown do not count.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct LeftOut {
-    /// The units merged in these weeks whose merged commit the run log does not hold. A defect of one
-    /// may have been found with nobody to say so, so none of them counts as a unit without defects.
+    /// The units merged in these weeks whose merged commit the run log does not hold. A defect of
+    /// one may have been found with nobody to say so, so none counts as a unit without defects.
     pub units: usize,
-    /// The fixes merged in these weeks whose defect such a unit introduced, whenever it merged.
     pub of_such_units: usize,
-    /// The fixes nobody could name the change for.
     pub not_known: usize,
-    /// The fixes of a change that is of no unit the run log saw merge.
     pub no_unit: usize,
-    /// The fixes of a change whose unit the forge did not say.
     pub forge_silent: usize,
 }
 
@@ -85,7 +72,6 @@ impl LeftOut {
         })
     }
 
-    /// The lines that say so, one for each reason there is.
     pub fn note(&self) -> String {
         [
             (
@@ -116,9 +102,8 @@ impl LeftOut {
     }
 }
 
-/// How the unit that introduced a defect stands in the rate.
 enum Standing {
-    /// It counts, in the week it merged at this time.
+    /// With the time its unit merged.
     Counted(i64),
     UnitLeftOut,
     NoUnit,
@@ -147,8 +132,7 @@ fn standing(defect: &Defect, merges: &BTreeMap<&str, Merge>) -> Standing {
     }
 }
 
-/// What the escaped defects of the last `weeks` weeks up to `now` leave out. A unit is there by the
-/// week it merged, and a defect by the week its fix merged.
+/// A unit is counted by the week it merged, and a defect by the week its fix merged.
 pub fn left_out(events: &[Value], defects: &[Defect], now: i64, weeks: u32) -> LeftOut {
     let merges = escapes::merges(events);
     let keys = weeks_back(now, weeks);
@@ -172,15 +156,14 @@ pub fn left_out(events: &[Value], defects: &[Defect], now: i64, weeks: u32) -> L
     out
 }
 
-/// The findings of the reviews that logged how many their verifiers did not confirm.
+/// Counts only reviews that logged how many findings their verifiers did not confirm.
 #[derive(Debug, Default, PartialEq)]
 pub struct Checked {
-    /// All of them, those not confirmed included.
+    /// Includes the findings not confirmed.
     pub findings: usize,
     pub not_confirmed: usize,
 }
 
-/// One column of the table: its header and what it shows for a week.
 struct Column {
     name: &'static str,
     cell: fn(&Row) -> String,
@@ -236,7 +219,6 @@ const COLUMNS: [Column; 7] = [
     },
 ];
 
-/// `part` of `whole` as a percentage; `-` of nothing.
 fn share(part: usize, whole: usize) -> String {
     if whole == 0 {
         return "-".to_string();
@@ -263,7 +245,6 @@ impl Row {
     }
 }
 
-/// What the table cannot say in a header.
 const NOTE: &str = "not confirmed: share of the findings raised (their number in brackets), only \
                     from reviews that logged their verifiers' counts; one still open in a later \
                     review counts again\n\
@@ -271,7 +252,6 @@ const NOTE: &str = "not confirmed: share of the findings raised (their number in
                     * a recent week looks better than it is: more of its defects may not have been \
                     found yet\n";
 
-/// `rows` as a plain-text table with a note under it.
 pub fn table(rows: &[Row]) -> String {
     grid(
         std::iter::once(COLUMNS.iter().map(|c| c.name.to_string()).collect())
@@ -283,17 +263,14 @@ pub fn table(rows: &[Row]) -> String {
     ) + NOTE
 }
 
-/// How one review round judged the change.
 #[derive(Clone, Copy, PartialEq)]
 enum Judged {
     Passed,
     Failed,
 }
 
-/// How the review round that `event` ends judged the change; `None` for any other event. It reads
-/// the move and not its `verdict`, which older lines lack.
+/// It reads the move and not its `verdict`, which older lines lack.
 fn judged(event: &Value) -> Option<Judged> {
-    // A review that rewrote the build summary failed a round, and goes on in the same state.
     if event["state"] == "review" && event.get("summary_fix").is_some() {
         return Some(Judged::Failed);
     }
@@ -318,17 +295,12 @@ fn judged(event: &Value) -> Option<Judged> {
     }
 }
 
-/// A unit's review rounds up to the first that passed.
 struct Reviewed {
-    /// When the first round ended.
     first: i64,
     rounds: usize,
     passed: bool,
 }
 
-/// The review rounds of the last `weeks` weeks up to `now`, from the run log's `events`. A unit
-/// that has not passed counts the rounds it has had. Each of the `defects` is counted in the week the
-/// unit that introduced it merged. A week with no review and no counted merge has no row.
 pub fn rows(events: &[Value], defects: &[Defect], now: i64, weeks: u32) -> Vec<Row> {
     let mut reviewed: BTreeMap<&str, Reviewed> = BTreeMap::new();
     let mut checked: BTreeMap<String, Checked> = BTreeMap::new();
@@ -351,13 +323,11 @@ pub fn rows(events: &[Value], defects: &[Defect], now: i64, weeks: u32) -> Vec<R
                 rounds: 0,
                 passed: false,
             });
-            // A review after the first pass, such as one after a rebase conflict, is another matter.
             if !unit.passed {
                 unit.rounds += 1;
                 unit.passed = judged == Judged::Passed;
             }
         }
-        // The `waiting` event repeats the counts of the move before it.
         if e["from"] == "review" {
             if let (Some(stand), Some(not), Some(week)) = (
                 e["findings"].as_u64(),
@@ -431,7 +401,6 @@ mod tests {
     const NOW: i64 = 1_794_000_000;
     const WEEK: i64 = 7 * 86_400;
 
-    /// The move out of a review that failed, as an older `ns` logged it.
     fn failed(unit: &str, at: i64) -> Value {
         json!({"unit": unit, "from": "review", "to": "build", "reason": "failed", "at": at})
     }
@@ -533,7 +502,6 @@ mod tests {
             passed("1", NOW),
         ]);
         assert_eq!((row.passed_first, row.median_rounds), (1, Some(1.0)));
-        // The review ran after the rebase, and failed.
         let row = only(&[
             rebase(),
             round(),
@@ -706,7 +674,6 @@ mod tests {
             defect(Origin::NotKnown, NOW - 20 * WEEK),
             defect(Origin::NoChange, NOW),
         ];
-        // A unit that cannot be told to have no defect is no unit without one.
         assert_eq!(rows(&log, &defects, NOW, 8), []);
         let out = left_out(&log, &defects, NOW, 8);
         assert_eq!(

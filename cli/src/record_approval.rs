@@ -1,11 +1,8 @@
-//! Who let the spec and the plan of a unit go on. A person approves every spec, and the plan of a
-//! risky change; `ns` clears any other plan, and an intent that needs no spec. Each is a comment on
-//! the unit, bound to the exact text by its fingerprint, so a text that changes is asked for again.
-//! The approval of a merge is another thing, in `approvals`.
+//! Who let the spec and the plan of a unit go on, each a comment on the unit bound to the exact
+//! text by its fingerprint. The approval of a merge is another thing, in `approvals`.
 //!
-//! Only the team's comments count, and only as they were posted: an account outside the team can
-//! approve nothing, and an edit makes no approval. `ns` cannot tell a session from the person whose
-//! account both use; `containment` and the hook of `supervise` keep a session from approving.
+//! `ns` cannot tell a session from the person whose account both use: `containment` and the hook of
+//! `supervise` keep a session from approving.
 
 use std::path::Path;
 
@@ -13,11 +10,10 @@ use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::forge::{self, Comment, Forge, Unit};
+use crate::forge::{self, Comment, EpochSeconds, Forge, Unit};
 use crate::record::{self, Record, Records};
 use crate::{auto, brief};
 
-/// What a comment lets go on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Subject {
     /// The unit's title and description, to be built with no spec.
@@ -25,19 +21,15 @@ enum Subject {
     Record(Record),
 }
 
-/// Whose word a comment is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Word {
-    /// A person approved it.
     Approved,
     /// `ns` judged that no person is needed.
     Cleared,
 }
 
-/// The start of the lines that open such a comment, whatever they let go on.
 pub const MARKERS: [&str; 2] = ["<!-- ns:approved", "<!-- ns:cleared"];
 
-/// The line that opens a comment in which somebody on the team approves `record` by hand.
 pub fn by_hand(record: Record) -> String {
     format!("/approve {}", record.name())
 }
@@ -59,7 +51,6 @@ fn marker(word: Word, subject: Subject, fingerprint: &str) -> String {
     format!("{start} {} {fingerprint} -->", subject.name())
 }
 
-/// The first 16 digits of the hash of `texts`, each kept apart from the next.
 pub(crate) fn fingerprint(texts: &[&str]) -> String {
     let mut hash = Sha256::new();
     for text in texts {
@@ -73,13 +64,13 @@ pub(crate) fn fingerprint(texts: &[&str]) -> String {
     hash[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The fingerprint of the intent of `unit`, whose body is its description alone.
+/// The body of `unit` is its description alone, here and in what follows.
 pub fn intent_fingerprint(unit: &Unit) -> String {
     fingerprint(&[&unit.title, &unit.body])
 }
 
-/// The fingerprint of `record` among `records` of `unit`. A plan's covers what it was made from, the
-/// spec or else the intent, so a new spec asks for the plan again too.
+/// A plan's covers what it was made from, the spec or else the intent, so a new spec asks for the
+/// plan again too.
 fn record_fingerprint(unit: &Unit, records: &Records, record: Record) -> Option<String> {
     match (record, &records.spec, &records.plan) {
         (Record::Spec, spec, _) => Some(fingerprint(&[spec.as_ref()?])),
@@ -88,24 +79,18 @@ fn record_fingerprint(unit: &Unit, records: &Records, record: Record) -> Option<
     }
 }
 
-/// An approval or a clearance, as its comment gives it.
 #[derive(Debug, PartialEq, Eq)]
 struct Given {
-    /// The account that posted it.
     by: String,
-    /// When, in seconds since the epoch.
-    at: i64,
-    /// What the comment says below its first line.
+    at: EpochSeconds,
     words: String,
 }
 
-/// Whether `comment` is one with which `ns` said that an intent or a plan waits for no person.
 pub fn is_clearance(comment: &Comment) -> bool {
     comment.from_team && record::opened(&comment.body).starts_with(MARKERS[1])
 }
 
-/// The first of `comments` for which `opens` accepts the first line, from the team and as it was
-/// posted.
+/// An edit makes no approval, so only a comment that is as it was posted counts.
 fn given_find(comments: &[Comment], opens: impl Fn(&Comment, &str) -> bool) -> Option<Given> {
     comments
         .iter()
@@ -126,8 +111,7 @@ fn marked_find(comments: &[Comment], word: Word, subject: Subject, of: &str) -> 
     given_find(comments, |_, first| first == line)
 }
 
-/// The approval of `record` as it is now: one `ns` recorded, or one by hand that came after the last
-/// change of the text, for it names none.
+/// One by hand names no text, so it counts only when it came after the last change of the text.
 fn approval_find(
     unit: &Unit,
     comments: &[Comment],
@@ -154,15 +138,13 @@ fn approval_find(
     })
 }
 
-/// Whether the unit's run has started, as the run log has it. One that has is not asked why it had no spec.
+/// A unit that has begun is not asked why it had no spec.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Begun {
     Yes,
     No,
 }
 
-/// Why a unit waits before it is planned or built, and what a person does about it. As an error, why
-/// a session was not started for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Waits {
     unit: u64,
@@ -179,12 +161,10 @@ impl std::fmt::Display for Waits {
 
 impl std::error::Error for Waits {}
 
-/// The wait `error` is, however much context is on top of it.
 pub fn waits_of(error: &anyhow::Error) -> Option<&Waits> {
     error.downcast_ref::<Waits>()
 }
 
-/// Why `unit`, whose body is its description alone, waits because no person approved its spec.
 pub fn spec_waits_find(unit: &Unit, comments: &[Comment]) -> Option<Waits> {
     let records = Records::of(comments);
     records.spec.as_ref()?;
@@ -212,7 +192,6 @@ fn record_waits(unit: &Unit, records: &Records, record: Record) -> Waits {
     }
 }
 
-/// Why `unit`, whose body is its description alone, may not be built now, or `None` when it may.
 pub fn waits_find(unit: &Unit, comments: &[Comment], begun: Begun) -> Option<Waits> {
     let number = unit.number;
     let waits = |why: &str, next: String| {
@@ -264,19 +243,16 @@ pub fn waits_find(unit: &Unit, comments: &[Comment], begun: Begun) -> Option<Wai
     }
 }
 
-/// Whether what the unit's spec was approved for still has to be planned: an approved spec with no
-/// plan that may be built from.
+/// An approved spec with no plan that may be built from.
 pub fn plan_due(unit: &Unit, comments: &[Comment]) -> bool {
     let records = Records::of(comments);
     records.spec.is_some() && spec_waits_find(unit, comments).is_none() && records.plan.is_none()
 }
 
-/// The first line of a comment that clears the intent of `unit`, whose body is its description alone.
 pub fn intent_cleared_line(unit: &Unit) -> String {
     marker(Word::Cleared, Subject::Intent, &intent_fingerprint(unit))
 }
 
-/// Says on `unit` that its plan, among `records`, waits for no person, for `reason`.
 pub fn plan_clear(
     forge: &dyn Forge,
     repo: &Path,
@@ -300,14 +276,12 @@ pub fn plan_clear(
     forge::unit_comment_post(forge, repo, unit.number, &text)
 }
 
-/// `text`, a model's words, as code on one line, so that it is shown as it is.
+/// A model's words are shown as code, on one line, so that nothing in them is read as markup.
 pub fn quoted(text: &str) -> String {
     format!("`{}`", text.replace('`', "'").replace(['\n', '\r'], " "))
 }
 
-/// Records on unit `number` that a person approved its `record`, the text with the fingerprint
-/// `wanted`, with their words in `note`. What it returns says what was approved and what comes next. Only for a
-/// person, or a session they told to in the conversation.
+/// Only for a person, or a session they told to in the conversation.
 pub fn approve(
     forge: &dyn Forge,
     repo: &Path,
@@ -374,7 +348,6 @@ pub fn approve(
     }))
 }
 
-/// Like [`approve`], for the text `spec` of unit `number`, which the person just said yes to.
 pub fn spec_approve(forge: &dyn Forge, repo: &Path, number: u64, spec: &str) -> Result<()> {
     approve(
         forge,
@@ -387,9 +360,7 @@ pub fn spec_approve(forge: &dyn Forge, repo: &Path, number: u64, spec: &str) -> 
     .map(|_| ())
 }
 
-/// The run log's `records` entry for `unit`: the fingerprint of its spec and of its plan, when each
-/// was last changed and when a person approved it, `null` when nobody did or had to. The times are in
-/// seconds since the epoch.
+/// `approved` is `null` when nobody approved the record or had to.
 pub fn entry(unit: &Unit, comments: &[Comment]) -> Value {
     let records = Records::of(comments);
     let of = |record: Record| {
@@ -403,8 +374,6 @@ pub fn entry(unit: &Unit, comments: &[Comment]) -> Value {
     json!({ "spec": of(Record::Spec), "plan": of(Record::Plan) })
 }
 
-/// The records of `unit` with their fingerprints, and who approved each and when, for a person to
-/// read before they approve one.
 pub fn describe(unit: &Unit, comments: &[Comment]) -> Value {
     let records = Records::of(comments);
     let described = |record: Record, text: &Option<String>| -> Value {

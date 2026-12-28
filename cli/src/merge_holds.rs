@@ -1,6 +1,5 @@
-//! Why a person must merge a change. `ship` and the hook that asks before a session merges both
-//! judge the paths of a change by [`PathRules`]. The hook reads them from the forge, for a session
-//! can merge a change request that no checkout here holds.
+//! Why a person must merge a change. The hook that asks before a session merges reads the paths
+//! from the forge, for a session can merge a change request that no checkout here holds.
 
 use std::path::Path;
 
@@ -19,14 +18,12 @@ use crate::{labels, workspace};
 
 const REASONS_SHOWN: usize = 5;
 
-/// What a commit of the base branch says of the paths a person must merge.
 pub struct PathRules {
     two: Paths,
     owners: Owners,
 }
 
 impl PathRules {
-    /// Those in `commit`, which the workspace or checkout at `dir` can read.
     pub fn read(vcs: &dyn Vcs, dir: &Path, commit: &str) -> Result<PathRules> {
         Ok(PathRules {
             two: two_approvals::read(vcs, dir, commit)?,
@@ -34,21 +31,19 @@ impl PathRules {
         })
     }
 
-    /// Why a person must merge a change to `files`: first those that need two people's approval,
-    /// then those that have an owner.
     pub fn holds(&self, files: &[String]) -> Vec<String> {
         let mut holds = self.two.holds(files);
         holds.extend(self.owners.holds(files));
         holds
     }
 
-    /// Whether [`PathRules::holds`] depends on the files.
+    /// Whether [`PathRules::holds`] depends on the files: without that, the forge is not asked for
+    /// them.
     fn names_paths(&self) -> bool {
         matches!(self.two, Paths::Named(_)) || matches!(self.owners, Owners::Read { .. })
     }
 }
 
-/// The commit a merge names, against the one its change request was seen at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommitNamed {
     Seen,
@@ -56,9 +51,7 @@ pub enum CommitNamed {
     Missing,
 }
 
-/// Why a person is asked about a merge.
 pub enum Held {
-    /// It cannot be told whether one must be.
     Untold(String),
     For {
         /// The change request as the command names it, or its branch when that names none.
@@ -76,7 +69,6 @@ pub enum Held {
 }
 
 impl Held {
-    /// Whether two people must approve the change on the forge.
     pub fn needs_two(&self) -> bool {
         match self {
             Held::Untold(_) => false,
@@ -84,8 +76,7 @@ impl Held {
         }
     }
 
-    /// Whether an approval of change requests `ns` did not make can cover it. It covers no branch of
-    /// a fork, whose author may be anyone.
+    /// An approval covers no branch of a fork, whose author may be anyone.
     pub fn other_coverable(&self) -> bool {
         match self {
             Held::Untold(_) => false,
@@ -93,7 +84,6 @@ impl Held {
         }
     }
 
-    /// What a person is told of it.
     pub fn say(&self) -> String {
         let reasons = match self {
             Held::Untold(why) => return why.clone(),
@@ -115,19 +105,14 @@ impl Held {
     }
 }
 
-/// What the hook looks a merge up with.
 pub struct Look<'a> {
     pub forge: &'a dyn Forge,
-    /// The run log of the repository, when there is one to read.
     pub log: Option<&'a RunLog>,
-    /// What the repository has the risk classifier's answer do.
     pub risk: risk::Mode,
-    /// Where the session is.
     pub dir: &'a Path,
 }
 
 impl Look<'_> {
-    /// Why a person is asked about `merge`, or `None` when nothing holds it.
     pub fn held_find(&self, merge: &Merge) -> Option<Held> {
         let MergeTarget::Known(place) = &merge.asked.target else {
             return Some(Held::Untold(UNKNOWN.to_string()));
@@ -192,9 +177,9 @@ impl Look<'_> {
         })
     }
 
-    /// What the base branch says of the paths `seen` changes. With no `CODEOWNERS` file `ship`
-    /// leaves every unit for a person. Of any other change request that says only that nobody
-    /// claimed a path: a session would otherwise be asked about each merge.
+    /// With no `CODEOWNERS` file `ship` leaves every unit for a person. Of any other change request
+    /// that says only that nobody claimed a path: a session would otherwise be asked about each
+    /// merge.
     fn path_holds(&self, at: &Path, seen: &ChangeRequestSeen) -> Result<Vec<String>> {
         let [first, second, third] = codeowners::PLACES;
         let files = [first, second, third, two_approvals::FILE];
@@ -220,9 +205,8 @@ impl Look<'_> {
         })
     }
 
-    /// Whether `commit`, the change of `unit`, is the one `ship` left, and why a person must merge it
-    /// for what only the run log says: a refused base, the risk classifier, or that `ship` has not
-    /// judged it.
+    /// Whether `commit` is the one `ship` left, and why a person must merge it for what only the
+    /// run log says.
     fn unit_holds(&self, unit: &str, commit: &str) -> (bool, Vec<String>) {
         let unjudged = || {
             format!("the run log here does not say that `ship` left unit {unit} at {commit}, so what it found is not known")
@@ -254,7 +238,6 @@ impl Look<'_> {
     }
 }
 
-/// The unit whose own branch is the head of `seen`.
 pub fn unit_of(seen: &ChangeRequestSeen) -> Option<u64> {
     let branch = seen.head.own.then_some(seen.head.branch.as_str())?;
     branch.strip_prefix(workspace::BRANCH_PREFIX)?.parse().ok()

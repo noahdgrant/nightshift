@@ -1,6 +1,3 @@
-//! The repository's `.nightshift/nightshift.toml`. `ns` reads and changes only the keys it knows,
-//! and leaves the rest, comments included, as it found them.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -12,7 +9,6 @@ use crate::harness::{Harness, Kind};
 use crate::states::risk;
 use crate::ui::{App, Ui};
 
-/// Where the file is, from the repository root.
 pub const PATH: &str = ".nightshift/nightshift.toml";
 
 pub(crate) fn file_find(root: &Path) -> PathBuf {
@@ -30,12 +26,10 @@ pub(crate) fn document_read(root: &Path) -> Result<DocumentMut> {
         .with_context(|| format!("{} is not valid TOML", file.display()))
 }
 
-/// What the repository says about how it uses nightshift.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Pin {
-    /// The version of `ns` the repository uses. `None` before `ns init`.
+    /// `None` before `ns init`.
     pub version: Option<String>,
-    /// The harnesses whose skills the repository wants. `claude` when it names none.
     pub harness: Vec<Kind>,
 }
 
@@ -46,7 +40,6 @@ pub fn pin_read(root: &Path) -> Result<Pin> {
     })
 }
 
-/// The version the repository is pinned to, without looking at its harnesses.
 pub fn version_read(root: &Path) -> Result<Option<String>> {
     document_read(root)?
         .get("version")
@@ -58,7 +51,6 @@ pub fn version_read(root: &Path) -> Result<Option<String>> {
         .transpose()
 }
 
-/// The harnesses the repository names, without looking at its version.
 pub fn harness_read(root: &Path) -> Result<Vec<Kind>> {
     let document = document_read(root)?;
     match document.get("harness") {
@@ -72,8 +64,7 @@ pub fn harness_read(root: &Path) -> Result<Vec<Kind>> {
     }
 }
 
-/// An error when the file still holds `[merge] human_review`, which `ns` read before `CODEOWNERS`
-/// replaced it. The key is refused and not removed, so the list in it is moved and not lost.
+/// The key is refused and not removed, so the list in it is moved and not lost.
 pub fn human_review_refuse(root: &Path) -> Result<()> {
     let document = document_read(root)?;
     if document
@@ -94,8 +85,6 @@ pub fn human_review_refuse(root: &Path) -> Result<()> {
     )
 }
 
-/// The commands the repository's check and its agents' instructions need: `[check] tools`, or
-/// `None` when the key is missing. A value that is not a list of names is an error.
 pub fn check_tools_read(root: &Path) -> Result<Option<Vec<String>>> {
     let document = document_read(root)?;
     let Some(item) = document.get("check").and_then(|c| c.get("tools")) else {
@@ -120,11 +109,8 @@ pub fn check_tools_read(root: &Path) -> Result<Option<Vec<String>>> {
         .map(Some)
 }
 
-/// How many attempts a state may spend before the unit is stuck, when the person gives no number.
 const MAX_ATTEMPTS_DEFAULT: u32 = 3;
 
-/// The attempts a state gets: `[run] max_attempts`, or the built-in default when the key is
-/// missing. A value that is not a whole number of at least 1 is an error.
 pub fn max_attempts_read(root: &Path) -> Result<u32> {
     let document = document_read(root)?;
     let Some(item) = document.get("run").and_then(|r| r.get("max_attempts")) else {
@@ -141,11 +127,8 @@ pub fn max_attempts_read(root: &Path) -> Result<u32> {
         })
 }
 
-/// How many review sessions a review runs, when the person gives no number.
 const REVIEW_SESSIONS_DEFAULT: u32 = 3;
 
-/// The review sessions a review runs: `[review] sessions`, or the built-in default when the key is
-/// missing. Only 1, 3 and 6 are allowed; anything else is an error.
 pub fn review_sessions_read(root: &Path) -> Result<u32> {
     let document = document_read(root)?;
     let Some(item) = document.get("review").and_then(|r| r.get("sessions")) else {
@@ -162,12 +145,8 @@ pub fn review_sessions_read(root: &Path) -> Result<u32> {
         })
 }
 
-/// How many verifier sessions check each finding of a review, when the person gives no number.
 const REVIEW_VERIFIERS_DEFAULT: u32 = 3;
 
-/// The verifier sessions that check each finding of a review: `[review] verifiers`, or the
-/// built-in default when the key is missing. `0` turns the check off. A value that is not a whole
-/// number of at least 0 is an error.
 pub fn review_verifiers_read(root: &Path) -> Result<u32> {
     let document = document_read(root)?;
     let Some(item) = document.get("review").and_then(|r| r.get("verifiers")) else {
@@ -183,13 +162,8 @@ pub fn review_verifiers_read(root: &Path) -> Result<u32> {
         })
 }
 
-/// How many rounds a unit's review gets before its open findings go to a person, when the
-/// person gives no number.
 const REVIEW_MAX_ROUNDS_DEFAULT: u32 = 5;
 
-/// The rounds a unit's review gets, counted over every run of the unit, before a review that
-/// still fails stops the unit for a person: `[review] max_rounds`, or the built-in default when
-/// the key is missing. A value that is not a whole number of at least 1 is an error.
 pub fn review_max_rounds_read(root: &Path) -> Result<u32> {
     let document = document_read(root)?;
     let Some(item) = document.get("review").and_then(|r| r.get("max_rounds")) else {
@@ -206,12 +180,9 @@ pub fn review_max_rounds_read(root: &Path) -> Result<u32> {
         })
 }
 
-/// The level of `ns grade list`' retrospective share, in percent, when the person gives none. A first
-/// guess: revisit it once there is data.
+/// A first guess: revisit it once there is data.
 const RETROSPECTIVE_SHARE_DEFAULT: f64 = 25.0;
 
-/// The level `[grades] retrospective_share` sets, a percentage from 0 to 100, or the built-in
-/// default when the key is missing. Anything else is an error.
 pub fn retrospective_share_read(root: &Path) -> Result<f64> {
     let document = document_read(root)?;
     let Some(item) = document
@@ -231,8 +202,6 @@ pub fn retrospective_share_read(root: &Path) -> Result<f64> {
         })
 }
 
-/// A place where a headless session starts, which `[model]` can give its own model and `[effort]`
-/// its own effort.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     Triage,
@@ -240,12 +209,11 @@ pub enum Place {
     Build,
     Review,
     Risk,
-    /// Any other. It has no key of its own, so the default one names it.
     Other,
 }
 
 impl Place {
-    /// Every place that has a key of its own.
+    /// Every place with a key of its own.
     pub const ALL: [Place; 5] = [
         Place::Triage,
         Place::Troubleshoot,
@@ -254,7 +222,6 @@ impl Place {
         Place::Risk,
     ];
 
-    /// The key of `[model]` and `[effort]` that names this place.
     fn key(self) -> &'static str {
         match self {
             Place::Triage => "triage",
@@ -267,11 +234,8 @@ impl Place {
     }
 }
 
-/// The key of `[model]` and `[effort]` that applies to every place without a key of its own.
 const PLACE_DEFAULT_KEY: &str = "default";
 
-/// The table `name`, whose keys are places, as text values: empty when there is none. A key `ns`
-/// does not know, or a value that is not a non-empty string, is an error.
 fn place_table_read(root: &Path, name: &str) -> Result<BTreeMap<String, String>> {
     let document = document_read(root)?;
     let Some(item) = document.get(name) else {
@@ -310,17 +274,12 @@ fn place_table_read(root: &Path, name: &str) -> Result<BTreeMap<String, String>>
     Ok(values)
 }
 
-/// The key of a place table that applies to `place`: its own, else the default one.
 fn place_key_find(table: &BTreeMap<String, String>, place: Place) -> Option<&str> {
     [place.key(), PLACE_DEFAULT_KEY]
         .into_iter()
         .find(|key| table.contains_key(*key))
 }
 
-/// The model a session at `place` uses: `option` when the person gave one, else `[model]`'s key
-/// for the place, else its `default`, else `None` for the harness's own default. The names are
-/// the harness's and pass through as they are. A key `ns` does not know, or a value that is not a
-/// non-empty string, is an error even when `option` wins.
 pub fn model_read(root: &Path, place: Place, option: Option<&str>) -> Result<Option<String>> {
     let table = place_table_read(root, "model")?;
     Ok(option
@@ -328,9 +287,6 @@ pub fn model_read(root: &Path, place: Place, option: Option<&str>) -> Result<Opt
         .or_else(|| place_key_find(&table, place).map(|key| table[key].clone())))
 }
 
-/// The effort a session at `place` uses, found in `[effort]` as [`model_read`] finds the model. A
-/// value `harness` does not take is an error whichever key holds it, and so is one that it knows
-/// `model`, the one the session uses, does not take.
 pub fn effort_read(
     root: &Path,
     place: Place,
@@ -356,8 +312,6 @@ pub fn effort_read(
     Ok(Some(effort.to_string()))
 }
 
-/// Reads the effort of each of `places`, with the model it goes with, `model` when the person gave
-/// one, so that a bad one is an error before any session starts.
 pub fn efforts_check(
     root: &Path,
     places: &[Place],
@@ -371,13 +325,8 @@ pub fn efforts_check(
     Ok(())
 }
 
-/// Whether `ship` tests a change request on the base branch's newest commit before it merges,
-/// when the person says nothing.
 const MERGE_QUEUE_DEFAULT: bool = true;
 
-/// Whether `ship` serializes merges, bringing the branch up to date and merging under a lock:
-/// `[merge] queue`, or the built-in default when the key is missing. A value that is not a boolean
-/// is an error.
 pub fn merge_queue_read(root: &Path) -> Result<bool> {
     let document = document_read(root)?;
     let Some(item) = document.get("merge").and_then(|m| m.get("queue")) else {
@@ -391,9 +340,6 @@ pub fn merge_queue_read(root: &Path) -> Result<bool> {
     })
 }
 
-/// Whether a unit that a rebase conflict in `ship` sends back to `build` reserves the next merge:
-/// `[merge] reserve_after_conflict`, or true when the key is missing. A value that is not a boolean
-/// is an error.
 pub fn reserve_after_conflict_read(root: &Path) -> Result<bool> {
     let document = document_read(root)?;
     let Some(item) = document
@@ -410,8 +356,6 @@ pub fn reserve_after_conflict_read(root: &Path) -> Result<bool> {
     })
 }
 
-/// What the risk classifier's answer does: `[merge] risk`, or only recorded when the key is
-/// missing. Any other value than a mode's word is an error.
 pub fn risk_mode_read(root: &Path) -> Result<risk::Mode> {
     let document = document_read(root)?;
     let Some(item) = document.get("merge").and_then(|m| m.get("risk")) else {
@@ -428,15 +372,12 @@ pub fn risk_mode_read(root: &Path) -> Result<risk::Mode> {
         })
 }
 
-/// Whether `ns init --factory` and `ns repository sync` install the hooks that hold a session supervising `ns` to the
-/// rules of `ns-supervise`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SuperviseHooks {
     On,
     Off,
 }
 
-/// `[supervise] hooks`, or on when the key is missing. A value that is not a boolean is an error.
 pub fn supervise_hooks_read(root: &Path) -> Result<SuperviseHooks> {
     let document = document_read(root)?;
     let Some(item) = document.get("supervise").and_then(|s| s.get("hooks")) else {
@@ -455,15 +396,12 @@ pub fn supervise_hooks_read(root: &Path) -> Result<SuperviseHooks> {
     })
 }
 
-/// Whether a session that changed files is told to run the checks before it finishes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckBeforeFinish {
     On,
     Off,
 }
 
-/// `[check] before_finish`, or on when the key is missing. A value that is not a boolean is an
-/// error.
 pub fn check_before_finish_read(root: &Path) -> Result<CheckBeforeFinish> {
     let document = document_read(root)?;
     let Some(item) = document.get("check").and_then(|c| c.get("before_finish")) else {
@@ -482,15 +420,12 @@ pub fn check_before_finish_read(root: &Path) -> Result<CheckBeforeFinish> {
     })
 }
 
-/// Whether a session is kept from merging a change request whose checks have not all passed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckBeforeMerge {
     On,
     Off,
 }
 
-/// `[check] before_merge`, or on when the key is missing. A value that is not a boolean is an
-/// error.
 pub fn check_before_merge_read(root: &Path) -> Result<CheckBeforeMerge> {
     let document = document_read(root)?;
     let Some(item) = document.get("check").and_then(|c| c.get("before_merge")) else {
@@ -509,14 +444,12 @@ pub fn check_before_merge_read(root: &Path) -> Result<CheckBeforeMerge> {
     })
 }
 
-/// Whether `ns init` writes the templates for change requests and issues.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InitTemplates {
     On,
     Off,
 }
 
-/// `[init] templates`, or on when the key is missing. A value that is not a boolean is an error.
 pub fn init_templates_read(root: &Path) -> Result<InitTemplates> {
     let document = document_read(root)?;
     let Some(item) = document.get("init").and_then(|i| i.get("templates")) else {
@@ -535,12 +468,8 @@ pub fn init_templates_read(root: &Path) -> Result<InitTemplates> {
     })
 }
 
-/// How many times the base branch may move while one change request is merged, when the person
-/// gives no number.
 const MAX_BASE_MOVES_DEFAULT: u32 = 3;
 
-/// The moves of the base branch a unit survives: `[merge] max_base_moves`, or the built-in default
-/// when the key is missing. A value that is not a whole number of at least 1 is an error.
 pub fn max_base_moves_read(root: &Path) -> Result<u32> {
     let document = document_read(root)?;
     let Some(item) = document.get("merge").and_then(|m| m.get("max_base_moves")) else {
@@ -557,21 +486,16 @@ pub fn max_base_moves_read(root: &Path) -> Result<u32> {
         })
 }
 
-/// How many days a transcript is kept, when the person gives no number.
 const TRANSCRIPT_DAYS_DEFAULT: u32 = 7;
 
-/// How long `ns` keeps a transcript.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Keep {
     Forever,
     Days(u32),
 }
 
-/// The units that run at once in a repository, when the person gives no number.
 const MAX_RUNNING_DEFAULT: usize = 1;
 
-/// How many units may run at once in the repository: `[run] max_running`, or 1 when the key is
-/// missing. A value that is not a whole number of at least 1 is an error.
 pub fn max_running_read(root: &Path) -> Result<usize> {
     let document = document_read(root)?;
     let Some(item) = document.get("run").and_then(|r| r.get("max_running")) else {
@@ -588,9 +512,6 @@ pub fn max_running_read(root: &Path) -> Result<usize> {
         })
 }
 
-/// The free disk space, in bytes, below which no unit starts: `[run] min_free_disk`, or `None`,
-/// which does not look at the disk, when the key is missing. A value that is not a size is an
-/// error.
 pub fn min_free_disk_read(root: &Path) -> Result<Option<u64>> {
     let document = document_read(root)?;
     let Some(item) = document.get("run").and_then(|r| r.get("min_free_disk")) else {
@@ -608,7 +529,6 @@ pub fn min_free_disk_read(root: &Path) -> Result<Option<u64>> {
         })
 }
 
-/// The bytes of a size such as `20G`, in powers of 1024.
 fn size_parse(text: &str) -> Option<u64> {
     let (last, _) = text.char_indices().last()?;
     let (number, unit) = text.split_at(last);
@@ -630,8 +550,6 @@ fn size_parse(text: &str) -> Option<u64> {
         .checked_mul(1024_u64.pow(power))
 }
 
-/// The transcripts' keep time: `[run] transcript_days`, or the built-in default when the key is
-/// missing. `0` is for ever. A value that is not a whole number of at least 0 is an error.
 pub fn transcript_days_read(root: &Path) -> Result<Keep> {
     let document = document_read(root)?;
     let Some(item) = document.get("run").and_then(|r| r.get("transcript_days")) else {
@@ -648,23 +566,18 @@ pub fn transcript_days_read(root: &Path) -> Result<Keep> {
         })
 }
 
-/// The environment a repository gives each unit's sessions and checks: `[run.env]`, by variable
-/// name, each value a template that may name `{unit}`, `{workspace}` and `{env:NAME}`.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct UnitEnv {
     templates: BTreeMap<String, String>,
 }
 
-/// What a unit's environment templates are filled in with.
 pub struct UnitPlace<'a> {
     pub unit: &'a str,
     pub workspace: &'a Path,
-    /// A variable of the environment `ns` was started with; `None` when it is unset.
+    /// A variable of the environment `ns` was started with.
     pub outer: &'a dyn Fn(&str) -> Option<String>,
 }
 
-/// `[run.env]` of the repository at `root`, empty when it is missing. A value that is not a table
-/// of strings is an error. Its placeholders are checked when it is filled in.
 pub fn unit_env_read(root: &Path) -> Result<UnitEnv> {
     let document = document_read(root)?;
     let Some(item) = document.get("run").and_then(|r| r.get("env")) else {
@@ -687,8 +600,6 @@ pub fn unit_env_read(root: &Path) -> Result<UnitEnv> {
 }
 
 impl UnitEnv {
-    /// Each variable with its placeholders filled in from `at`. A placeholder that is not one of
-    /// the three is an error naming the variable.
     pub fn expand(&self, at: &UnitPlace) -> Result<BTreeMap<String, String>> {
         self.templates
             .iter()
@@ -700,7 +611,6 @@ impl UnitEnv {
             .collect()
     }
 
-    /// One line for each variable whose value names an unknown placeholder.
     pub fn problems(&self) -> Vec<String> {
         let at = UnitPlace {
             unit: "",
@@ -725,8 +635,7 @@ fn unknown_say(name: &str, unknown: &str) -> String {
     )
 }
 
-/// `template` with each `{...}` filled in from `at`, or the first placeholder it does not know.
-/// A `{` with no `}` after it is kept as it is.
+/// The error is the first placeholder that is not known.
 fn template_fill(template: &str, at: &UnitPlace) -> std::result::Result<String, String> {
     let mut out = String::new();
     let mut rest = template;
@@ -750,11 +659,8 @@ fn template_fill(template: &str, at: &UnitPlace) -> std::result::Result<String, 
     Ok(out)
 }
 
-/// How long `ship` waits for the change request's checks, when the person gives no number.
 const CI_TIMEOUT_SECONDS_DEFAULT: u64 = 1800;
 
-/// Seconds `ship` waits for the checks: `[ship] ci_timeout_seconds`, or 1800 when the key is
-/// missing. A value that is not a whole number above 0 is an error.
 pub fn ci_timeout_read(root: &Path) -> Result<u64> {
     seconds_read(
         root,
@@ -764,13 +670,8 @@ pub fn ci_timeout_read(root: &Path) -> Result<u64> {
     )
 }
 
-/// Whether `ship` runs the repository's checks itself on a branch it rebased, when the person
-/// says nothing.
 const RECHECK_LOCALLY_DEFAULT: bool = true;
 
-/// Whether `ship` runs the repository's checks on a branch it rebased before it pushes:
-/// `[ship] recheck_locally`, or true when the key is missing. False leaves the rebased branch to
-/// the change request's checks. A value that is not a boolean is an error.
 pub fn recheck_locally_read(root: &Path) -> Result<bool> {
     let document = document_read(root)?;
     let Some(item) = document.get("ship").and_then(|s| s.get("recheck_locally")) else {
@@ -784,11 +685,8 @@ pub fn recheck_locally_read(root: &Path) -> Result<bool> {
     })
 }
 
-/// Whether two units that share an area are kept from running at once, when the person says nothing.
 const ONE_UNIT_PER_AREA_DEFAULT: bool = true;
 
-/// Whether a unit does not start while another has taken one of its areas: `[run]
-/// one_unit_per_area`, or true when the key is missing. A value that is not a boolean is an error.
 pub fn one_unit_per_area_read(root: &Path) -> Result<bool> {
     let document = document_read(root)?;
     let Some(item) = document.get("run").and_then(|r| r.get("one_unit_per_area")) else {
@@ -802,13 +700,8 @@ pub fn one_unit_per_area_read(root: &Path) -> Result<bool> {
     })
 }
 
-/// Whether a unit is rebased onto a base branch that moved before its state runs, when the person
-/// says nothing.
 const REBASE_ON_RESUME_DEFAULT: bool = true;
 
-/// Whether a unit is rebased onto a base branch that moved when it resumes in `build` or
-/// `review`, and before each `review`: `[run] rebase_on_resume`, or true when the key is missing. A value that is not a boolean
-/// is an error.
 pub fn rebase_on_resume_read(root: &Path) -> Result<bool> {
     let document = document_read(root)?;
     let Some(item) = document.get("run").and_then(|r| r.get("rebase_on_resume")) else {
@@ -822,11 +715,8 @@ pub fn rebase_on_resume_read(root: &Path) -> Result<bool> {
     })
 }
 
-/// How long `ns doctor` waits for `<tool> --version`, when the person gives no number.
 const TOOLS_TIMEOUT_SECONDS_DEFAULT: u64 = 30;
 
-/// Seconds `ns doctor` waits for each tool's `--version`: `[check] tools_timeout_seconds`, or 30
-/// when the key is missing. A value that is not a whole number above 0 is an error.
 pub fn check_tools_timeout_read(root: &Path) -> Result<u64> {
     seconds_read(
         root,
@@ -836,7 +726,6 @@ pub fn check_tools_timeout_read(root: &Path) -> Result<u64> {
     )
 }
 
-/// `[table] key` as a whole number of seconds above 0, or `default` when the key is missing.
 fn seconds_read(root: &Path, table: &str, key: &str, default: u64) -> Result<u64> {
     let document = document_read(root)?;
     let Some(item) = document.get(table).and_then(|t| t.get(key)) else {
@@ -853,17 +742,12 @@ fn seconds_read(root: &Path, table: &str, key: &str, default: u64) -> Result<u64
         })
 }
 
-/// What `[retrospective]` says about grading a merged unit.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Retrospective {
-    /// Whether the state runs. True when the key is missing.
     pub enabled: bool,
-    /// The model its session uses. `None` takes the harness's own default.
     pub model: Option<String>,
 }
 
-/// The `[retrospective]` table, with `enabled` true and no model when a key is missing. A value of
-/// the wrong type is an error that names the key and the file.
 pub fn retrospective_read(root: &Path) -> Result<Retrospective> {
     let document = document_read(root)?;
     let table = document.get("retrospective");
@@ -888,10 +772,6 @@ pub fn retrospective_read(root: &Path) -> Result<Retrospective> {
     Ok(Retrospective { enabled, model })
 }
 
-/// The repository's UI: `[ui]`, or `None` when it declares none, which is when the table is
-/// missing or empty or `paths` is an empty list. A table with keys but no `paths`, a value of the
-/// wrong type, `start` without `url` or the other way round, and paths with neither the app nor
-/// `tests` to show them by, are errors that name the key and the file.
 pub fn ui_read(root: &Path) -> Result<Option<Ui>> {
     let document = document_read(root)?;
     let file = file_find(root);
@@ -959,15 +839,12 @@ pub fn ui_read(root: &Path) -> Result<Option<Ui>> {
     Ok(Some(Ui { paths, app, tests }))
 }
 
-/// When the runner starts `ns runner start` and when `ns runner start` stops starting units.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct RunnerTimes {
     pub start: NaiveTime,
     pub until: NaiveTime,
 }
 
-/// The runner's times: `[runner] start` and `[runner] until`, as a time of day like `22:00`. They
-/// are 22:00 and 06:00 when a key is missing. A value that is not a time of day is an error.
 pub fn runner_read(root: &Path) -> Result<RunnerTimes> {
     let document = document_read(root)?;
     let time = |key: &str, default: &str| -> Result<NaiveTime> {
@@ -989,17 +866,12 @@ pub fn runner_read(root: &Path) -> Result<RunnerTimes> {
     })
 }
 
-/// A command that watches what the project runs, as `[signals]` names it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Signal {
     pub name: String,
-    /// A command line for the system's shell.
     pub command: String,
 }
 
-/// The signals of the repository at `root`, in the order of the file: each key of `[signals]`, whose
-/// value is its command. None when the table is missing. A name that is not one word, or a value
-/// that is not a command line, is an error.
 pub fn signals_read(root: &Path) -> Result<Vec<Signal>> {
     let document = document_read(root)?;
     let Some(item) = document.get("signals") else {
@@ -1034,9 +906,6 @@ pub fn signals_read(root: &Path) -> Result<Vec<Signal>> {
         .collect()
 }
 
-/// The nights on which `ns runner start` scans a part of the code of the repository at `root`:
-/// `[scan] nights`, a list of days of the week. None when the table is missing, for the scan is off
-/// until a repository asks for it. Another key, or a value that is not such a list, is an error.
 pub fn scan_nights_read(root: &Path) -> Result<Vec<chrono::Weekday>> {
     let document = document_read(root)?;
     let Some(item) = document.get("scan") else {
@@ -1067,11 +936,8 @@ pub fn scan_nights_read(root: &Path) -> Result<Vec<chrono::Weekday>> {
         })
 }
 
-/// Records the version of `ns` the repository uses, and its harnesses. A `[skills]` table from an
-/// `ns` that copied skills into the repository is dropped.
 pub fn pin_write(root: &Path, pin: &Pin) -> Result<()> {
     let mut document = document_read(root)?;
-    // Replacing the item, not the key, keeps the comment above the key.
     let mut set = |key: &str, new: Item| match document.get_mut(key) {
         Some(item) => *item = new,
         None => {
@@ -1328,7 +1194,6 @@ mod tests {
             ("[model]\ndefault = 3\n", "model.default"),
         ] {
             let tmp = model_file(text);
-            // Even an option, or a place the bad key does not touch, does not hide it.
             let err = model_read(tmp.path(), Place::Triage, Some("x"))
                 .unwrap_err()
                 .to_string();

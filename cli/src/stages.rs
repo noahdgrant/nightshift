@@ -1,23 +1,18 @@
-//! One number for each stage by week, so that the one that costs the most rework shows. The
-//! review has its own in [`review_rounds`](crate::review_rounds): the escaped defects.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
 use crate::auto::READY;
-use crate::forge::{Closed, Filed};
+use crate::forge::{Closed, EpochSeconds, Filed};
 use crate::grades::{grid, week_of, weeks_back};
 use crate::status::{IN_PROGRESS, SPLIT, STUCK, WAIT};
 
-/// What the forge says of the units filed in the weeks shown.
 pub enum Intents<'a> {
     Filed(&'a [Filed]),
-    /// It did not say.
     Silent,
 }
 
-/// Whether the repository names a command that runs its checks. Without one every build goes on.
+/// With no command that runs the checks, every build goes on.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Checks {
     Run,
@@ -44,7 +39,6 @@ impl Stage {
         }
     }
 
-    /// What of the stage's units is counted, as the JSON lines name it.
     fn counts(self) -> &'static str {
         match self {
             Stage::Intent => "went_on",
@@ -64,7 +58,6 @@ impl Stage {
     }
 }
 
-/// The units one stage's number is of, and what was counted among them.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Tally {
     units: usize,
@@ -90,15 +83,13 @@ impl Tally {
     }
 }
 
-/// One ISO week's numbers. A stage with no unit in the week has none.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Row {
     period: String,
     stages: BTreeMap<Stage, Tally>,
 }
 
-/// Whether the intent `filed` went on to be specified, planned or built. `None` while that is open,
-/// as for one that waits for a person or for an answer.
+/// `None` while that is open, as for an intent that waits for a person or for an answer.
 fn went_on(filed: &Filed) -> Option<bool> {
     match filed.closed {
         Some(Closed::Done) => Some(true),
@@ -111,7 +102,6 @@ fn went_on(filed: &Filed) -> Option<bool> {
     }
 }
 
-/// How the first checks of a unit's build came out.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FirstChecks {
     Passed,
@@ -120,7 +110,6 @@ enum FirstChecks {
     NotKnown,
 }
 
-/// What `event`, one of the unit's, says of the first checks of its build; `None` when nothing.
 fn first_checks(event: &Value) -> Option<FirstChecks> {
     if event.get("checks_fix").is_some() {
         return Some(FirstChecks::Failed);
@@ -140,10 +129,9 @@ fn first_checks(event: &Value) -> Option<FirstChecks> {
     }
 }
 
-/// What the run log says of one unit's spec and plan.
 #[derive(Default)]
 struct Built {
-    /// When the first session read them.
+    /// When the first session read the spec and the plan.
     since: i64,
     spec: Option<String>,
     has_spec: bool,
@@ -151,17 +139,14 @@ struct Built {
     spec_changes: usize,
 }
 
-/// Whether the reviews of a unit found that its change departs from its plan.
 struct Reviewed {
     /// When the first review that says so or not ended.
     first: i64,
     departed: bool,
 }
 
-/// The numbers of the last `weeks` weeks up to `now`, from the run log's `events` and what the forge
-/// says of the `intents`. An intent is counted in the week it was filed, and a unit in the week its
-/// spec was first built from, its first review ended or its checks first ran, whatever happened to
-/// it later. A week with no number has no row.
+/// An intent is counted in the week it was filed, and a unit in the week its spec was first built
+/// from, its first review ended or its checks first ran, whatever happened to it later.
 pub fn rows(events: &[Value], intents: &Intents, checks: Checks, now: i64, weeks: u32) -> Vec<Row> {
     let mut built: BTreeMap<&str, Built> = BTreeMap::new();
     let mut reviewed: BTreeMap<&str, Reviewed> = BTreeMap::new();
@@ -237,7 +222,6 @@ pub fn rows(events: &[Value], intents: &Intents, checks: Checks, now: i64, weeks
         .collect()
 }
 
-/// What the table cannot say in a header.
 const NOTE: &str =
     "in brackets: the units a share is of; few of them say little\n\
      intent went on: of the units filed in the week that were settled, those not closed as not planned\n\
@@ -246,7 +230,6 @@ const NOTE: &str =
      build passed first: units whose checks passed the first time they ran after a build\n\
      review: see the escaped defects under Review rounds\n";
 
-/// `rows` as a plain-text table with a note under it.
 pub fn table(rows: &[Row]) -> String {
     let header = std::iter::once("week".to_string())
         .chain(STAGES.iter().map(|s| s.header().to_string()))
@@ -261,7 +244,6 @@ pub fn table(rows: &[Row]) -> String {
 }
 
 impl Row {
-    /// One value for each stage that has a number.
     pub fn to_json(&self) -> Vec<Value> {
         self.stages
             .iter()
@@ -278,19 +260,15 @@ impl Row {
     }
 }
 
-/// How long a spec or a plan waited for a person's approval.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Approved {
     /// `spec` or `plan`.
     pub record: &'static str,
-    /// When the approval came, in seconds since the epoch.
-    pub at: i64,
+    pub at: EpochSeconds,
     pub seconds: i64,
 }
 
-/// The waits for the approval of the specs and the plans that the run log's `events` name: from the
-/// last change of the text to its approval, and for a plan no earlier than the approval of its spec.
-/// One approval counts once, however many sessions read the text.
+/// The wait for a plan starts no earlier than the approval of its spec.
 pub fn approvals(events: &[Value]) -> Vec<Approved> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
@@ -399,7 +377,6 @@ mod tests {
             records("1", NOW, Some("b"), Some("p")),
             records("1", NOW, Some("a"), Some("p")),
             records("2", NOW - WEEK, Some("a"), None),
-            // Written once the build had begun without one.
             records("3", NOW, None, None),
             records("3", NOW, Some("a"), None),
             records("4", NOW, None, None),
@@ -422,7 +399,6 @@ mod tests {
             review("1", false),
             records("2", NOW, None, Some("p")),
             review("2", false),
-            // No plan, and one whose review does not say.
             records("3", NOW, None, None),
             review("3", false),
             records("4", NOW, None, Some("p")),
@@ -459,7 +435,6 @@ mod tests {
             // An older log says that it went wrong and not why.
             to("5", Some("went_wrong"), None),
             to("5", None, None),
-            // Not built yet.
             at("6", NOW, json!({"from": "setup", "to": "build"})),
         ];
         assert_eq!(

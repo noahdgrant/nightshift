@@ -1,13 +1,11 @@
-//! `ns scan run`, and the scan of a night: a session reads one part of the code for security faults
-//! and drift from the coding standards, another one checks each finding, and `ns` files the worst as
-//! bugs' intents for a person to triage. Every session only reads. Whoever can read the repository
-//! can read a unit, so a security fault is filed only where that is nobody else: in a private one.
+//! Whoever can read the repository can read a unit, so a security fault is filed only where that is
+//! nobody else: in a private one.
 //!
-//! The date alone says which part it is, so there is no place to keep and none to lose. A file is in
-//! the part its path says, whatever else is in the repository, and the number of parts is a power of
-//! two: when it doubles, each part is cut in two and the round goes on. Seven has no factor in
-//! common with it, so even a scan on the same day of each week reads every part in as many weeks as
-//! there are parts.
+//! The date alone says which part of the code a scan reads, so there is no place to keep and none
+//! to lose. A file is in the part its path says, whatever else is in the repository, and the number
+//! of parts is a power of two: when it doubles, each part is cut in two and the round goes on.
+//! Seven has no factor in common with it, so even a scan on the same day of each week reads every
+//! part in as many weeks as there are parts.
 
 use std::collections::BTreeSet;
 use std::io::{ErrorKind, Read};
@@ -28,21 +26,17 @@ use crate::vcs::Vcs;
 use crate::withheld::Withheld;
 use crate::{labels, lock, marker, os, policies, skill, withheld};
 
-/// About how many bytes of code a part has at most, which one session can read.
+/// About what one session can read.
 const PART_BYTES: u64 = 256 * 1024;
 
-/// The most units one scan files.
 const FILED_MAX: usize = 3;
 
-/// The most findings one scan has checked, each by one session.
 const CHECKED_MAX: usize = 5;
 
-/// What each scan so far did, one event each.
 pub fn kept_open(vcs: &dyn Vcs, root: &Path) -> Result<RunLog> {
     RunLog::sibling_open(vcs, root, "scans.jsonl")
 }
 
-/// What a finding that is not filed tells its reader.
 const WITHHELD: &str =
     "It may be a security fault, and the repository is not known to be private, \
      so `ns` did not file it: this file is all there is of it. While the file is here, the same \
@@ -51,19 +45,15 @@ const WITHHELD: &str =
 const SCAN: &str = include_str!("../prompts/scan.md");
 const CHECK: &str = include_str!("../prompts/scan-check.md");
 
-/// The part of the code one scan reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Part {
     /// From 1 to `of`.
     pub number: u64,
     pub of: u64,
-    /// The paths of its files, from the repository root.
     pub files: Vec<String>,
 }
 
 impl Part {
-    /// The part that is read on `date` of the code at `root`: the tracked files that are neither
-    /// docs, empty nor binary.
     pub fn find(vcs: &dyn Vcs, root: &Path, date: NaiveDate) -> Result<Part> {
         let mut code = Vec::new();
         let mut bytes = 0;
@@ -88,7 +78,6 @@ impl Part {
         })
     }
 
-    /// The fields of an event that name the part.
     fn json(&self) -> Value {
         json!({ "part": self.number, "parts": self.of, "files": self.files })
     }
@@ -98,14 +87,14 @@ fn parts_count(bytes: u64) -> u64 {
     bytes.div_ceil(PART_BYTES).next_power_of_two()
 }
 
-/// A number for `path` that is the same on every machine and in every version of `ns`.
+/// The same on every machine and in every version of `ns`.
 fn hash(path: &str) -> u64 {
     let digest = Sha256::digest(path.as_bytes());
     digest.iter().take(8).fold(0, |n, b| n << 8 | u64::from(*b))
 }
 
-/// The size of the file at `path`, or 0 when it is no text: a binary, a link, another repository or
-/// one that is tracked and not there.
+/// 0 when it is no text: a binary, a link, another repository or a file that is tracked and not
+/// there.
 fn code_size(path: &Path) -> Result<u64> {
     let read = || -> std::io::Result<u64> {
         let about = path.symlink_metadata()?;
@@ -124,8 +113,7 @@ fn code_size(path: &Path) -> Result<u64> {
     }
 }
 
-/// Whether one of `scans`, the events kept, is of a whole scan on `date`, so that another would only
-/// read the same part.
+/// Another scan on that date would only read the same part.
 pub fn is_done(date: NaiveDate, scans: &[Value]) -> bool {
     let date = date.to_string();
     scans
@@ -133,7 +121,6 @@ pub fn is_done(date: NaiveDate, scans: &[Value]) -> bool {
         .any(|scan| scan["date"] == date.as_str() && scan["scan"] == "scanned")
 }
 
-/// What a scan of `part` on `date` would read, as an event.
 pub fn planned_line(date: NaiveDate, part: &Part) -> Value {
     let mut line = part.json();
     line["scan"] = "planned".into();
@@ -141,32 +128,25 @@ pub fn planned_line(date: NaiveDate, part: &Part) -> Value {
     line
 }
 
-/// Where a finding is kept for a person.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Kept {
     Unit(u64),
-    /// The file of a finding that was not filed, as [`withheld`] says.
     Withheld(PathBuf),
 }
 
-/// What became of a finding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Outcome {
     New(Kept),
-    /// It was kept there already.
     Known(Kept),
-    /// The second session did not confirm it, for this reason.
     Rejected(String),
-    /// None of these, for this reason.
     LeftOut(String),
 }
 
-/// A finding once the scan is done with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Judged {
     /// Empty when its session gave none that can be read.
     title: String,
-    /// Where it is, as [`withheld::place_of`] gives it.
+    /// As [`withheld::place_of`] gives it.
     place: Option<String>,
     outcome: Outcome,
 }
@@ -180,8 +160,8 @@ impl Judged {
         }
     }
 
-    /// What the first session left out as `name`, which `kept` is, with the words `saw` beside it.
-    /// Beside the name of a withheld finding only a place in one of `files` is kept.
+    /// What the first session left out as `name`, with the words `saw` beside it. Beside the name
+    /// of a withheld finding only a place in one of `files` is kept.
     fn known(name: &str, saw: String, files: &[String], kept: Option<Kept>) -> Judged {
         let private = withheld::is_named_in(name) || withheld::is_named_in(&saw);
         Judged {
@@ -197,8 +177,8 @@ impl Judged {
         }
     }
 
-    /// The finding in the event that is kept. One that is withheld is told by its file, and one that
-    /// was taken for that by its own place too, for it may be another.
+    /// A finding that is withheld is told by its file, and one that was taken for it by its own
+    /// place too, for it may be another.
     fn json(&self) -> Value {
         let (result, more) = match &self.outcome {
             Outcome::New(Kept::Unit(unit)) => ("filed", json!({ "unit": unit })),
@@ -219,23 +199,18 @@ impl Judged {
     }
 }
 
-/// What one scan did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scan {
     pub date: NaiveDate,
     pub part: Part,
-    /// Those the first session took for known, then the others, the worst first.
+    /// First what the first session took for known, then the others, the worst first.
     findings: Vec<Judged>,
-    /// The sessions and their tokens.
     cost: Sum,
-    /// Whether it ended early because the runner was stopped.
     stopped: bool,
-    /// Why the scan went wrong, if it did.
     failure: Option<String>,
 }
 
 impl Scan {
-    /// What `of` finds in the outcome of each finding.
     fn each<'a, T: 'a>(&'a self, of: impl Fn(&'a Outcome) -> Option<T> + 'a) -> Vec<T> {
         self.findings
             .iter()
@@ -243,7 +218,6 @@ impl Scan {
             .collect()
     }
 
-    /// The units filed, the worst finding first.
     fn filed(&self) -> Vec<u64> {
         self.each(|o| match o {
             Outcome::New(Kept::Unit(unit)) => Some(*unit),
@@ -251,7 +225,6 @@ impl Scan {
         })
     }
 
-    /// The files of the findings that were not filed for what they are.
     pub fn withheld(&self) -> Vec<&PathBuf> {
         self.each(|o| match o {
             Outcome::New(Kept::Withheld(path)) => Some(path),
@@ -259,7 +232,6 @@ impl Scan {
         })
     }
 
-    /// The units that had a finding already, open or dismissed.
     fn known(&self) -> Vec<u64> {
         self.each(|o| match o {
             Outcome::Known(Kept::Unit(unit)) => Some(*unit),
@@ -267,7 +239,6 @@ impl Scan {
         })
     }
 
-    /// The files of the findings that were withheld by an earlier scan.
     fn known_withheld(&self) -> Vec<&PathBuf> {
         self.each(|o| match o {
             Outcome::Known(Kept::Withheld(path)) => Some(path),
@@ -285,17 +256,15 @@ impl Scan {
             .len()
     }
 
-    /// How many findings it kept for a person, filed or withheld.
     fn new_count(&self) -> usize {
         self.filed().len() + self.withheld().len()
     }
 
-    /// Whether the scan did not do its work, which a person must hear of.
     pub fn failed(&self) -> bool {
         self.failure.is_some()
     }
 
-    /// The event of `docs/EVENTS.md`, as it is printed: with no word of what a finding is about.
+    /// As it is printed: with no word of what a finding is about.
     pub fn line(&self) -> Value {
         let mut line = self.part.json();
         line["scan"] = match (self.failed(), self.stopped) {
@@ -318,14 +287,13 @@ impl Scan {
         line
     }
 
-    /// The event as this machine keeps it, with each finding.
+    /// As this machine keeps it, with each finding.
     fn line_kept(&self) -> Value {
         let mut line = self.line();
         line["findings"] = self.findings.iter().map(Judged::json).collect();
         line
     }
 
-    /// What a person reads of it.
     pub fn describe(&self) -> String {
         let list = |named: Vec<String>| match named.is_empty() {
             true => "none".to_string(),
@@ -368,20 +336,16 @@ impl Scan {
     }
 }
 
-/// What a scan is made with.
 pub struct Scanner<'a> {
     pub vcs: &'a dyn Vcs,
     pub forge: &'a dyn Forge,
     pub harness: &'a dyn Harness,
-    /// The repository's main checkout, whose code is read.
     pub root: &'a Path,
-    /// Where `ns` keeps its locks for the repository.
     pub state_dir: &'a Path,
     pub sessions: &'a Sessions<'a>,
 }
 
 impl Scanner<'_> {
-    /// Scans the part of `date`, prints what came of it and keeps that.
     pub fn run(&self, date: NaiveDate) -> Result<Scan> {
         let scan = self.scan(date, Part::find(self.vcs, self.root, date)?);
         println!("{}", scan.line());
@@ -399,7 +363,6 @@ impl Scanner<'_> {
         Ok(scan)
     }
 
-    /// Scans `part`. Whatever goes wrong is in the result, with what was done and used before it.
     fn scan(&self, date: NaiveDate, part: Part) -> Scan {
         let mut scan = Scan {
             date,
@@ -459,7 +422,7 @@ impl Scanner<'_> {
         }
         let mut checked = 0;
         for (at, found) in (start..).zip(&read.findings) {
-            // Its own file's turn comes, with what is known of that.
+            // The scan of that other part looks at the file, with what is known of it.
             let outcome = if !scan.part.files.contains(&found.file) {
                 Outcome::LeftOut(format!("{} is in another part", found.file))
             } else if let Some(kept) = known.titled(&found.intent.title) {
@@ -478,7 +441,6 @@ impl Scanner<'_> {
         Ok(())
     }
 
-    /// Has a second session check `found`, and keeps it for a person when that confirms it.
     fn check(
         &self,
         scan: &mut Scan,
@@ -503,7 +465,7 @@ impl Scanner<'_> {
             Answer::Known(name) => {
                 return Ok(match known.find(&name) {
                     Some(kept) => Outcome::Known(kept),
-                    // Nothing that can have it, so the answer is worth nothing.
+                    // Nothing has that name, so the answer is worth nothing.
                     None => Outcome::LeftOut(taken_for_none(&name)),
                 });
             }
@@ -519,7 +481,7 @@ impl Scanner<'_> {
         };
         // Either session's word is enough to keep it from everyone who reads the repository.
         let kind = found.kind.max(kind_of(&reply.text));
-        // Nor is what says something of a withheld finding published.
+        // A text that says something of a withheld finding is not published either.
         let kind = match [&found.intent.title, &found.intent.text, &reply.text]
             .iter()
             .any(|text| withheld::is_named_in(text))
@@ -539,7 +501,6 @@ impl Scanner<'_> {
         ))
     }
 
-    /// Whether the repository is surely private.
     fn is_private(&self) -> bool {
         self.forge
             .repository_is_private(self.root)
@@ -551,14 +512,12 @@ impl Scanner<'_> {
             })
     }
 
-    /// Runs one session and adds what it used to the cost of `scan`.
     fn session(&self, scan: &mut Scan, prompt: String) -> Result<Reply> {
         let result = finding::session_run(self.harness, self.root, prompt, self.sessions);
         scan.cost.result_add(self.harness, &result);
         result
     }
 
-    /// Reads the findings that are filed or dismissed already, for a scan of `files`.
     fn known_read(&self, files: &[String]) -> Result<Known> {
         let open = finding::open_list(self.forge, self.root)?;
         let mut dismissed = finding::dismissed_list(self.forge, self.root)?;
@@ -598,19 +557,15 @@ impl Scanner<'_> {
     }
 }
 
-/// The findings a session may say it has found again.
 struct Known {
-    /// The part of a prompt that shows them.
     section: String,
-    /// Every open unit of the team.
     open: Vec<Unit>,
-    /// The dismissed findings of scans.
     dismissed: Vec<u64>,
     withheld: Vec<Withheld>,
 }
 
 impl Known {
-    /// What a session calls `name`: `#12`, or a withheld finding's own.
+    /// `name` is what a session gives: `#12`, or a withheld finding's own.
     fn find(&self, name: &str) -> Option<Kept> {
         let called = |w: &&Withheld| w.name().eq_ignore_ascii_case(name);
         if let Some(found) = self.withheld.iter().find(called) {
@@ -622,7 +577,6 @@ impl Known {
         has.then_some(Kept::Unit(unit))
     }
 
-    /// What is open or withheld with exactly this title.
     fn titled(&self, title: &str) -> Option<Kept> {
         if let Some(found) = self.withheld.iter().find(|w| w.title() == title) {
             return Some(Kept::Withheld(found.path.clone()));
@@ -632,13 +586,12 @@ impl Known {
     }
 }
 
-/// The file the finding of `unit` belongs to, when a scan filed it: its first marker names it.
 fn file_of(unit: &Unit) -> Option<&str> {
     marker::scanned_file(&unit.body)
 }
 
-/// Why a finding that a session took for `name`, which nothing has, is left out. What stands where the
-/// name of a withheld finding should be may be words about it, and is not kept.
+/// What stands where the name of a withheld finding should be may be words about it, and is not
+/// kept.
 fn taken_for_none(name: &str) -> String {
     match withheld::is_named_in(name) {
         true => "it was taken for a withheld finding that is not there".to_string(),
@@ -646,8 +599,6 @@ fn taken_for_none(name: &str) -> String {
     }
 }
 
-/// What the code is held to, for either session: the security part of a review, the review page, the
-/// coding standards and the policies a review works to.
 fn rules(root: &Path) -> Result<String> {
     let page = match std::fs::read_to_string(root.join(review_page::PATH)) {
         Err(e) if e.kind() == ErrorKind::NotFound => None,
@@ -662,22 +613,20 @@ fn rules(root: &Path) -> Result<String> {
     ))
 }
 
-/// How bad a finding is, the worst first.
+/// The worst first, for the findings are sorted by it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Severity {
     Critical,
     Important,
 }
 
-/// What a finding is. Of two answers the greater one holds.
+/// Of two answers the greater one holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
     Drift,
     Security,
 }
 
-/// The kind that the lines of `text` give. Whatever does not clearly say drift, as two that differ,
-/// is security.
 fn kind_of(text: &str) -> Kind {
     let mut said = text.lines().filter_map(is_drift).peekable();
     match said.peek().is_some() && said.all(|drift| drift) {
@@ -686,8 +635,7 @@ fn kind_of(text: &str) -> Kind {
     }
 }
 
-/// Whether `line` says that a finding is drift. `None` when it gives no kind: it holds no `KIND:`, and
-/// is no such line in other letters or bold either. Code that is quoted can have a field `kind`.
+/// `None` when it gives no kind: code that is quoted can have a field `kind` too.
 fn is_drift(line: &str) -> Option<bool> {
     let bare = |c: char| c.is_whitespace() || matches!(c, '*' | '_' | '`' | '-' | '>');
     let is = |kind: &str| kind.trim_matches(bare).to_ascii_lowercase();
@@ -700,7 +648,6 @@ fn is_drift(line: &str) -> Option<bool> {
     gives.then_some(kind == "drift")
 }
 
-/// One finding of the session that read the part, as it can be filed.
 #[derive(Debug, PartialEq, Eq)]
 struct Finding {
     kind: Kind,
@@ -710,8 +657,6 @@ struct Finding {
 }
 
 impl Finding {
-    /// The unit's description: the intent, below the marker, the `reason` it was confirmed for and
-    /// what its reader does `next`.
     fn description(&self, reason: &str, next: &str) -> String {
         format!(
             "{}{} -->\n\nA scan of the code found this, and a second session that only \
@@ -723,26 +668,21 @@ impl Finding {
     }
 }
 
-/// What the session that read the part answered.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Reading {
-    /// What it left out as known: the name of what has it, and what it saw.
+    /// The name of what has the finding, and what the session saw.
     known: Vec<(String, String)>,
-    /// The worst first.
     findings: Vec<Finding>,
-    /// Why each of the others cannot be read, in words that say nothing of what it is about.
+    /// In words that say nothing of what the finding is about.
     faults: Vec<String>,
 }
 
-/// What a session says after `KNOWN:`: the name of what has the finding, and what else it says.
 fn known_parse(said: &str) -> (&str, &str) {
     let (name, more) = said.trim().split_once(' ').unwrap_or((said.trim(), ""));
     (name.trim_matches(['`', ':', ',', '.']), more.trim())
 }
 
-/// Reads the reply: `KNOWN:` lines, then `NOTHING` or `FINDING` blocks.
 fn parse(reply: &str, secrets: &[String]) -> Result<Reading> {
-    // Wherever they stand, for one after a finding would be filed with it.
     let known = |l: &&str| l.trim().starts_with("KNOWN:");
     let (known, lines): (Vec<&str>, Vec<&str>) = reply.lines().partition(known);
     let mut blocks = lines.split(|l| l.trim() == "FINDING");
@@ -763,7 +703,6 @@ fn parse(reply: &str, secrets: &[String]) -> Result<Reading> {
     if none && !before.iter().any(|l| l.trim() == "NOTHING") {
         bail!("the session's answer has neither a NOTHING line nor a FINDING");
     }
-    // One said twice would be filed twice.
     let mut titles = BTreeSet::new();
     read.findings
         .retain(|f| titles.insert(f.intent.title.clone()));
@@ -771,7 +710,6 @@ fn parse(reply: &str, secrets: &[String]) -> Result<Reading> {
     Ok(read)
 }
 
-/// The path in `said`, which may be in backticks and have a line after it.
 fn path_parse(said: &str) -> &str {
     let said = said.trim_matches('`');
     match said.split_once(':') {
@@ -790,7 +728,7 @@ fn finding_parse(lines: &[&str], secrets: &[String]) -> Result<Finding> {
     if labels::title_type_known(&intent.title).is_none() {
         bail!("a finding has a title that is no Conventional Commit title");
     }
-    // Not the lines below it, which may quote anything.
+    // The lines below `INTENT:` may quote anything, so no field is read there.
     let at = lines.iter().position(|l| l.trim() == "INTENT:");
     let head = &lines[..at.unwrap_or(lines.len())];
     let field = |name: &str| {
@@ -810,14 +748,12 @@ fn finding_parse(lines: &[&str], secrets: &[String]) -> Result<Finding> {
     })
 }
 
-/// What the session that checked a finding says.
 #[derive(Debug, PartialEq, Eq)]
 enum Answer {
-    /// What has this name has it.
     Known(String),
     Confirmed(String),
     NotConfirmed(String),
-    /// Nothing `ns` can read. A review takes that for a confirmation, but nobody waits for a scan.
+    /// A review takes what `ns` cannot read for a confirmation, but nobody waits for a scan.
     None,
 }
 
@@ -846,8 +782,7 @@ mod tests {
         format!("FINDING\nSEVERITY: {severity}\nFILE: {file}\nTITLE: {title}\n{INTENT}")
     }
 
-    /// Whether the file at `path` is read when only `days` are scanned, with as many parts as `of`
-    /// says for each day.
+    /// `of` gives the number of parts on each day.
     fn is_read(path: &str, days: impl Iterator<Item = i32>, of: impl Fn(i32) -> u64) -> bool {
         days.into_iter()
             .any(|day| hash(path) % of(day) == day as u64 % of(day))

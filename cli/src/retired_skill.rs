@@ -1,6 +1,3 @@
-//! The copies an earlier `ns` wrote of skills it has since renamed or dropped, known by their text, so
-//! a sync can take them away and leave a skill of the same name that a person wrote or changed.
-
 use sha2::{Digest, Sha256};
 
 use crate::skill;
@@ -147,13 +144,10 @@ const RETIRED: [(&str, &[&str]); 14] = [
     ),
 ];
 
-/// Whether `name` is one that a skill of `ns` had and none has now.
 pub fn name_is(name: &str) -> bool {
     RETIRED.iter().any(|(old, _)| *old == name)
 }
 
-/// The skill that does the work of the one that was called `name`. `None` when `name` is none that is
-/// gone.
 pub fn replacement(name: &str) -> Option<&'static str> {
     match name {
         "ns-idea-to-units" => Some(skill::INTENT),
@@ -171,7 +165,6 @@ pub fn replacement(name: &str) -> Option<&'static str> {
     }
 }
 
-/// The names of skills that are gone in `text`, each once, in its order.
 pub fn named_in(text: &str) -> Vec<&str> {
     let mut found = Vec::new();
     // Whole names, for one that is in use can start with a retired one.
@@ -183,8 +176,7 @@ pub fn named_in(text: &str) -> Vec<&str> {
     found
 }
 
-/// Whether `text` is what a release wrote for the skill it called `name`, in a person's checkout or
-/// in a unit's workspace, whose copy has one more line in its frontmatter.
+/// The copy in a unit's workspace has one more line in its frontmatter.
 pub fn text_is(name: &str, text: &str) -> bool {
     let shipped = text.replace("\r\n", "\n").replacen(
         "\ndisable-model-invocation: true\n---\n",

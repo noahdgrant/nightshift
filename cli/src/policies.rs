@@ -1,8 +1,3 @@
-//! A project's policies: its rules on a subject such as privacy, one short page each, which says who
-//! owns it and which stages work to it. A stage's skill tells its session to read the pages that
-//! name it, so any session does. The sessions of `review` are handed the pages as they were
-//! before the unit's change, so a unit cannot loosen a rule that judges it.
-
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
@@ -11,28 +6,25 @@ use crate::commands::init;
 use crate::skill;
 use crate::vcs::Vcs;
 
-/// Where the pages are, from the repository root. A project with no policy has no such directory.
+/// A project with no policy has no such directory.
 pub const DIR: &str = "docs/policies";
 
-/// What starts the paragraph of a plan that says which pages it applied.
 pub const APPLIED: &str = "**Policies";
 
 const OWNER: &str = "**Owner**:";
 const STAGES: &str = "**Stages**:";
-/// What follows a rule that must always hold: the check or hook that enforces it, or that none does.
+/// What follows is the check or hook that enforces the rule, or that none does.
 const ALWAYS: &str = "**Always**:";
 /// A stage there is no more. The review does its work, and so works to a page that names only this one.
 const RETIRED_STAGE: &str = "verify";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Page {
-    /// From the repository root.
     pub path: String,
     pub text: String,
 }
 
 impl Page {
-    /// What the page's line that starts with `label` says. `None` without such a line.
     fn field(&self, label: &str) -> Option<&str> {
         self.text
             .lines()
@@ -40,7 +32,6 @@ impl Page {
             .map(str::trim)
     }
 
-    /// The stages the page names, as it writes them.
     fn stages(&self) -> Vec<&str> {
         let said = self.field(STAGES).unwrap_or_default();
         said.split(',')
@@ -53,7 +44,6 @@ impl Page {
         self.stages().iter().any(|s| s.eq_ignore_ascii_case(stage))
     }
 
-    /// What keeps a stage from working to the page.
     pub fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
         if self.field(OWNER).is_none_or(str::is_empty) {
@@ -120,8 +110,6 @@ impl Page {
     }
 }
 
-/// The policy `text` holds at `path`, or `None` for a file that is none: one that is not markdown, or
-/// a `README.md` that names no owner and no stages, which is about the directory.
 fn page(path: String, text: String) -> Option<Page> {
     let is_readme = path
         .rsplit('/')
@@ -133,7 +121,6 @@ fn page(path: String, text: String) -> Option<Page> {
     (is_markdown && (is_policy || !is_readme)).then_some(page)
 }
 
-/// The pages in the checkout at `root`, by path.
 pub fn read(root: &Path) -> Result<Vec<Page>> {
     match root.join(DIR).symlink_metadata() {
         // A commit holds only where a link leads, so `review` would be given no page.
@@ -161,7 +148,6 @@ pub fn read(root: &Path) -> Result<Vec<Page>> {
     Ok(pages)
 }
 
-/// The pages at `commit`, which the workspace at `dir` can read, by path.
 pub fn read_at(vcs: &dyn Vcs, dir: &Path, commit: &str) -> Result<Vec<Page>> {
     let mut pages = Vec::new();
     for path in vcs.workspace_files_in(dir, commit, DIR)? {
@@ -171,8 +157,7 @@ pub fn read_at(vcs: &dyn Vcs, dir: &Path, commit: &str) -> Result<Vec<Page>> {
     Ok(pages)
 }
 
-/// The part of a session's instructions that holds those of `pages` that name `stage`. With none it
-/// says so, so the session does not take a page the change adds for one.
+/// With no page it says so, so the session does not take one that the change adds for one.
 pub fn section(pages: &[Page], stage: &str) -> String {
     let naming: Vec<String> = pages
         .iter()
@@ -296,7 +281,6 @@ mod tests {
         }
     }
 
-    /// The change under review may have deleted the pages, or loosened them.
     #[test]
     fn the_review_takes_the_pages_from_the_commit_the_change_started_from() {
         let text = skill::load(skill::REVIEW).unwrap();
@@ -313,8 +297,6 @@ mod tests {
         assert!(!text.contains("the repository has `docs/policies/`"));
     }
 
-    /// The page the setup skill has a session write is one `ns doctor` fails until it is filled in,
-    /// for no other reason.
     #[test]
     fn the_page_of_the_setup_skill_lacks_only_its_answers() {
         let skill = skill::load(skill::SETUP).unwrap();

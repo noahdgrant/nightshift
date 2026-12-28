@@ -47,8 +47,9 @@ pub struct Options {
 }
 
 /// The merge lock does not keep out a merge from outside `ns`, so the base branch is fetched again
-/// before the merge. Without `queue` the branch is also rebased once a check a requirement was left
-/// to did not run, for a forge may run no check on a change request that conflicts.
+/// before the merge. Without `queue` the branch is rebased only when the base branch has moved and
+/// the forge refuses the merge for a conflict, or a check that a requirement was left to did not run:
+/// a forge may run no check on a change request that conflicts.
 pub fn run(ctx: &mut Context) -> Result<Done> {
     let workspace = ctx
         .workspace

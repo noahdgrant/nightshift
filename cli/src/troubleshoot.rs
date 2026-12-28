@@ -1,7 +1,3 @@
-//! Troubleshoot: diagnoses one unit that has no reproduction, in a scratch workspace, and records
-//! the diagnosis in the unit's spec. The harness works and answers; `ns` is the only one
-//! that changes the unit.
-
 use std::path::Path;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -13,15 +9,12 @@ use crate::triage::Route;
 use crate::vcs::Vcs;
 use crate::{brief, skill, status, workspace};
 
-/// What a troubleshooting session answered.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Diagnosis {
-    /// Where the unit goes next: `build`, `define`, `info` or `human`.
     pub route: Route,
     pub brief: String,
 }
 
-/// Reads the answer: the brief, then a `ROUTE:` line.
 pub fn parse(reply: &str) -> Result<Diagnosis> {
     let mut route = None;
     let mut brief = Vec::new();
@@ -45,8 +38,6 @@ pub fn parse(reply: &str) -> Result<Diagnosis> {
     Ok(Diagnosis { route, brief })
 }
 
-/// Troubleshoots unit `number` of the repository at `root`: a session in a scratch workspace
-/// writes the diagnosis, which `ns` adds to the unit's spec before it sends the unit on.
 pub fn run(
     forge: &dyn Forge,
     harness: &dyn Harness,
@@ -81,7 +72,6 @@ pub fn run(
         env: Default::default(),
         events: None,
     });
-    // Nothing in it is kept, whether or not the session got anywhere.
     workspace::discard(vcs, root, &scratch)?;
     let reply = reply.map_err(harness::session_failed)?;
     if !reply.success {

@@ -1,11 +1,8 @@
-//! The skills the states hand the harness. A state's prompt starts with its skill's text, so the
-//! harness always gets the same instructions, whether or not it would have found the skill.
+//! A state's prompt starts with its skill's text, so the harness always gets the same instructions,
+//! whether or not it would have found the skill.
 //!
 //! A skill holds in any session, with a unit or without. What holds only for a unit, such as the
-//! format of a reply `ns` reads, is in `cli/prompts/` under the skill's name, and a state's prompt
-//! has it right after the skill.
-//!
-//! The skills are in the binary, so every install runs the skills that came with it.
+//! format of a reply `ns` reads, is in `cli/prompts/` under the skill's name.
 
 use anyhow::{bail, Context, Result};
 
@@ -30,8 +27,8 @@ pub const SUPERVISE: &str = "ns-supervise";
 pub const SETUP: &str = "ns-setup";
 
 /// The skills of the steps `ns` takes a unit through, and of the check of a review's findings. One
-/// that started by itself in the session of another would do that one's work twice, or answer in its
-/// place.
+/// that started by itself in the session of another would do that one's work twice, or answer in
+/// its place.
 const STATES: [&str; 8] = [
     TRIAGE,
     BUILD,
@@ -43,27 +40,22 @@ const STATES: [&str; 8] = [
     TROUBLESHOOT,
 ];
 
-/// The skills that are only about the factory.
 const FACTORY_ONLY: [&str; 1] = [SUPERVISE];
 
-/// The skill that works by the deploy page, so only a repository that has the page gets it.
 const DEPLOY_ONLY: [&str; 1] = [RELEASE];
 
-/// The skill for what a project runs, so only a repository that names a signal gets it.
 const SIGNALS_ONLY: [&str; 1] = [MAINTAIN];
 
-/// The skill that is needed before a repository has any, so `ns self install` puts it with the user's
-/// own skills. No repository gets it, or a session there would find it twice.
+/// Needed before a repository has any skill, so `ns self install` puts it with the user's own. No
+/// repository gets it, or a session there would find it twice.
 const USER_ONLY: [&str; 1] = [SETUP];
 
-/// The stages a change goes through: each has a skill, `ns-sdlc-<stage>`.
 pub fn stages() -> impl Iterator<Item = &'static str> {
     embedded()
         .iter()
         .filter_map(|(name, _)| name.strip_prefix("ns-sdlc-"))
 }
 
-/// What each skill's session is told on top of the skill when it is for a unit.
 const FOR_UNIT: [(&str, &str); 7] = [
     (TRIAGE, include_str!("../prompts/ns-triage.md")),
     (BUILD, include_str!("../prompts/ns-sdlc-build.md")),
@@ -77,17 +69,15 @@ const FOR_UNIT: [(&str, &str); 7] = [
     (TROUBLESHOOT, include_str!("../prompts/ns-troubleshoot.md")),
 ];
 
-/// Where a session finds the skills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Checkout {
     /// A checkout a person works in.
     Own,
-    /// A unit's workspace, whose sessions `ns` starts, each for one state.
     Unit,
 }
 
-/// Whether skill `name` runs in `checkout` only when the user types its name: in a unit's workspace
-/// the skill of any state, and those of the release and of what is running, which no unit touches.
+/// Whether the skill runs only when the user types its name. No unit touches the release or what is
+/// running.
 pub fn typed_only(name: &str, checkout: Checkout) -> bool {
     match checkout {
         Checkout::Own => false,
@@ -97,8 +87,6 @@ pub fn typed_only(name: &str, checkout: Checkout) -> bool {
     }
 }
 
-/// The file of skill `name` as a session in `checkout` should find it: the embedded file, and for
-/// one that is [`typed_only`] the frontmatter line that keeps the harness from starting it.
 pub fn file_for_session(name: &str, text: &str, checkout: Checkout) -> String {
     if !typed_only(name, checkout) {
         return text.to_string();
@@ -112,26 +100,22 @@ pub fn file_for_session(name: &str, text: &str, checkout: Checkout) -> String {
     }
 }
 
-/// Every skill that came with this `ns`, as its name and its file's text.
 pub fn embedded() -> &'static [(&'static str, &'static str)] {
     EMBEDDED
 }
 
-/// Whether a repository deploys or publishes anything, as its deploy page shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Deploys {
     Yes,
     No,
 }
 
-/// Whether a repository has what it runs watched, as its signals show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Watched {
     Yes,
     No,
 }
 
-/// The skills a repository with `layer` gets.
 pub fn embedded_for(
     layer: Layer,
     deploys: Deploys,
@@ -148,8 +132,6 @@ pub fn embedded_for(
     })
 }
 
-/// What a session that does the work of skill `name` for a unit starts with: the skill, then what
-/// holds only for a unit.
 pub fn load_for_unit(name: &str) -> Result<String> {
     let rules = FOR_UNIT
         .iter()
@@ -158,13 +140,12 @@ pub fn load_for_unit(name: &str) -> Result<String> {
     Ok(for_unit(name, &load(name)?, rules))
 }
 
-/// Where the repository that owns skill `name` keeps what holds only for a unit.
 pub fn unit_rules_path(name: &str) -> String {
     format!("cli/prompts/{name}.md")
 }
 
-/// `text` without each line that names the marker of a record. `ns` reads and writes the records of a
-/// unit itself, and a session told of the markers plans them into the project's own work.
+/// `ns` reads and writes the records of a unit itself, and a session told of their markers plans them
+/// into the project's own work.
 fn unmarked(text: &str) -> String {
     let named = |line: &str| {
         [Record::Spec, Record::Plan]
@@ -176,8 +157,6 @@ fn unmarked(text: &str) -> String {
         .collect()
 }
 
-/// The `text` of skill `name` with the `rules` that hold only for a unit after it. The plan skill's
-/// is [`unmarked`].
 pub fn for_unit(name: &str, text: &str, rules: &str) -> String {
     let text = match name {
         PLAN => unmarked(text),
@@ -201,7 +180,6 @@ pub fn for_unit(name: &str, text: &str, rules: &str) -> String {
     .to_string()
 }
 
-/// The text of skill `name`, without its frontmatter.
 pub fn load(name: &str) -> Result<String> {
     match embedded().iter().find(|(embedded, _)| *embedded == name) {
         Some((_, text)) => Ok(body(text).to_string()),
@@ -209,7 +187,6 @@ pub fn load(name: &str) -> Result<String> {
     }
 }
 
-/// A skill's text without its frontmatter.
 pub fn body(skill: &str) -> &str {
     skill
         .strip_prefix("---\n")
@@ -217,7 +194,6 @@ pub fn body(skill: &str) -> &str {
         .map_or(skill, |(_, body)| body.trim_start())
 }
 
-/// What the review skill says of the area `name`, for a session that judges code without a change.
 pub fn review_area(name: &str) -> Result<String> {
     let skill = load(REVIEW)?;
     let (_, from) = skill
@@ -227,8 +203,6 @@ pub fn review_area(name: &str) -> Result<String> {
     Ok(from[..end].trim().to_string())
 }
 
-/// The sections of each template in the intent skill, the feature's and then the bug's. What else
-/// writes or asks for an intent is held to them in tests.
 #[cfg(test)]
 pub fn intent_templates() -> Vec<Vec<String>> {
     let text = load(INTENT).unwrap();
@@ -250,7 +224,6 @@ mod tests {
     /// The longest description a harness accepts for a skill.
     const DESCRIPTION_MAX_CHARS: usize = 1024;
 
-    /// The frontmatter of the skill in folder `name`, or what is wrong with it, naming the file.
     fn frontmatter(name: &str, text: &str) -> Result<Yaml> {
         let file = format!("skills/{name}/SKILL.md");
         let Some((front, _)) = text
@@ -470,7 +443,7 @@ mod tests {
         assert!(!neither.contains(&RELEASE) && !neither.contains(&MAINTAIN));
     }
 
-    /// What only a unit's session can do or be given, in the words the prompts of `ns` use.
+    /// What only a unit's session can do or be given.
     const UNIT_WORDS: [&str; 19] = [
         "VERDICT:",
         "REASON:",
@@ -714,7 +687,6 @@ mod tests {
         assert!(text.contains("`AGENTS.md` and the documents it names"));
     }
 
-    /// The prompts are in `prompts/` and in the sources, where only the constant may spell such a path.
     #[test]
     fn no_skill_or_prompt_names_a_file_ns_no_longer_writes() {
         fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
@@ -1079,12 +1051,9 @@ mod tests {
         assert!(skill.contains("every area the unit is about, and no more"));
     }
 
-    /// The `ns` commands and `--flags` that `text` names in backticks and the real `ns` does
-    /// not have. Each line or quoted part of a span is read on its own, so an `ns` command
-    /// inside another program's, such as `systemd-run ... -lc 'ns runner start --merge'`, is
-    /// checked and the other program's own flags are not. A noun named alone is known when the
-    /// real `ns` has it. A part that starts with a bare `--flag` is read as `ns unit run`,
-    /// `ns unit log` or `ns unit wait`'s.
+    /// Each line or quoted part of a span is read on its own, so an `ns` command inside another
+    /// program's is checked and the other program's own flags are not. A part that starts with a
+    /// bare `--flag` is read as that of `ns unit run`, `ns unit log` or `ns unit wait`.
     fn unknown_ns_names(text: &str) -> Vec<String> {
         use clap::CommandFactory;
         let cli = crate::Cli::command();

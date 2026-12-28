@@ -1,7 +1,3 @@
-//! The tokens a unit and a night have used, totaled over their kept sessions. The four kinds are
-//! never summed together, and a session whose tokens cannot be read is counted as unknown and
-//! left out of every total, never counted as zero.
-
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
@@ -10,13 +6,10 @@ use crate::harness::{Harness, Reply, TimedOut, Tokens};
 use crate::state::State;
 use crate::transcripts::Session;
 
-/// The totals of each kind over the sessions whose tokens are known, and how many are not.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Sum {
     pub tokens: Tokens,
-    /// How many sessions are in `tokens`.
     pub known: usize,
-    /// How many sessions are left out of `tokens` because their tokens cannot be read.
     pub unknown: usize,
 }
 
@@ -31,13 +24,12 @@ impl Sum {
         }
     }
 
-    /// Adds every session that ended in `result`, also those started again before the last one.
     pub fn result_add(&mut self, harness: &dyn Harness, result: &anyhow::Result<Reply>) {
         let (earlier, last) = match result {
             Ok(reply) => (&reply.earlier[..], &reply.transcript[..]),
             Err(e) => match e.downcast_ref::<TimedOut>() {
                 Some(timed_out) => (&timed_out.earlier[..], &timed_out.transcript[..]),
-                // It may have used some, and kept nothing that says so.
+                // The session may have used some, and kept nothing that says so.
                 None => (&[][..], &[][..]),
             },
         };
@@ -50,20 +42,16 @@ impl Sum {
         }
     }
 
-    /// How many sessions there were.
     pub fn sessions(&self) -> usize {
         self.known + self.unknown
     }
 
-    /// Adds `other`'s totals and counts to these.
     pub fn merge(&mut self, other: &Sum) {
         self.tokens += other.tokens;
         self.unknown += other.unknown;
         self.known += other.known;
     }
 
-    /// The four totals, then how many sessions are known and unknown. With no known session there
-    /// are no totals, which is not the same as totals of zero.
     pub fn json(&self) -> Value {
         let mut v = json!({ "known": self.known, "unknown": self.unknown });
         if self.known > 0 {
@@ -75,7 +63,6 @@ impl Sum {
         v
     }
 
-    /// The totals as one line of text for a person, `unknown` mentioned when there are any.
     pub fn text(&self) -> String {
         let mut text = if self.known == 0 {
             "no tokens known".to_string()
@@ -95,7 +82,6 @@ impl Sum {
     }
 }
 
-/// The totals over all sessions and by the state each ran in.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Totals {
     pub all: Sum,
@@ -115,7 +101,6 @@ impl Totals {
     }
 }
 
-/// Totals sessions given as the state each ran in and the tokens it used, `None` when unknown.
 pub fn total(sessions: &[(State, Option<Tokens>)]) -> Totals {
     let mut totals = Totals::default();
     for (state, tokens) in sessions {
@@ -129,9 +114,6 @@ pub fn total(sessions: &[(State, Option<Tokens>)]) -> Totals {
     totals
 }
 
-/// The one reader of kept transcripts for the four kinds, as `grades::kept_tokens` is for a grade.
-/// Totals the kept `sessions`, reading each transcript. A transcript that cannot be read or says
-/// no tokens is unknown.
 pub fn read(harness: &dyn Harness, sessions: &[Session]) -> Totals {
     let used: Vec<_> = sessions
         .iter()
@@ -253,7 +235,6 @@ mod tests {
         let mut sum = Sum::default();
         sum.result_add(crate::harness::get().as_ref(), &Err(timed_out));
         assert_eq!((sum.sessions(), sum.tokens), (2, t(2, 25, 0, 0)));
-        // Another error keeps nothing of its session, which is not the same as none used.
         let refused = anyhow::anyhow!("refused");
         sum.result_add(crate::harness::get().as_ref(), &Err(refused));
         assert_eq!((sum.known, sum.unknown), (2, 1));

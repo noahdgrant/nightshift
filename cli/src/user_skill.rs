@@ -1,7 +1,3 @@
-//! Puts the skill that sets a repository up with the user's own skills, where a harness finds it in
-//! a repository that has never seen `ns`. It is the skill of the running `ns`, which is also the one
-//! that runs `ns init` where nothing is pinned.
-
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -16,9 +12,7 @@ const MARK: &str = "# Written by `ns self install`";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Placed {
     Written,
-    /// This version's skill was there already.
     Current,
-    /// There is a skill of that name that `ns` did not write.
     LeftAlone,
 }
 
@@ -32,7 +26,6 @@ impl Placed {
     }
 }
 
-/// Puts the skill where harness `kind` finds the user's own, and returns its file.
 pub fn install(kind: Kind) -> Result<(PathBuf, Placed)> {
     let text = skill::embedded()
         .iter()
@@ -44,7 +37,6 @@ pub fn install(kind: Kind) -> Result<(PathBuf, Placed)> {
     Ok((dir.join("SKILL.md"), placed))
 }
 
-/// `text` with the line that marks it as written by `ns`.
 fn marked(text: &str) -> Result<String> {
     let rest = text
         .strip_prefix("---\n")

@@ -1,6 +1,3 @@
-//! Linux. A child leads its own process group, and one that runs out of time takes its group
-//! down with it.
-
 use std::io::{BufRead, BufReader, Write};
 use std::iter::Peekable;
 use std::ops::ControlFlow;
@@ -24,20 +21,15 @@ pub struct Linux;
 
 static CLOCK_READS: AtomicU64 = AtomicU64::new(0);
 
-/// How far from the real time `ns` reads the clock. Only a test sets either, to reach a time of day
-/// without waiting for it.
 #[derive(Default)]
 struct ClockShift {
-    /// `NS_CLOCK_TICK_SECONDS`: each read is this many seconds later than the one before.
     tick: Option<String>,
-    /// `NS_CLOCK_AHEAD_FILE`: a file with the seconds the clock is ahead, none while it is missing.
-    /// The test writes it when the time is to have passed, however often `ns` read the clock.
     ahead: Option<PathBuf>,
 }
 
 impl ClockShift {
-    /// What the environment sets. A release build reads none of it: there the time decides when an
-    /// approval ends, and no one may move it.
+    /// A release build reads none of it: there the time decides when an approval ends, and no one
+    /// may move it.
     fn from_env() -> ClockShift {
         if !cfg!(debug_assertions) {
             return ClockShift::default();
@@ -49,7 +41,6 @@ impl ClockShift {
     }
 }
 
-/// The time now, shifted by `shift`.
 fn clock_read(shift: &ClockShift) -> DateTime<Local> {
     let seconds = |text: Option<&str>| text.and_then(|t| t.trim().parse::<i64>().ok()).unwrap_or(0);
     let reads = CLOCK_READS.fetch_add(1, Ordering::Relaxed) as i64;
@@ -98,7 +89,6 @@ impl Os for Linux {
     }
 
     fn sleep(&self, duration: Duration) -> Result<()> {
-        // A wait can last hours, so it looks for a stop as often as a running child does.
         let end = Instant::now() + duration;
         loop {
             if let Some(stop) = super::stop_requested() {
@@ -195,15 +185,8 @@ impl Os for Linux {
     }
 }
 
-/// Splits a POSIX shell script into its simple commands: a new command starts after an unquoted
-/// `;`, `&`, `|`, newline, `(` or `)`. Within one, words part at unquoted blanks, and single
-/// quotes, double quotes and backslashes are read as `sh` reads them. A leading `VAR=value` or
-/// `VAR+=value` is an assignment, not a word, and a redirection (`>`, `>>`, `>|`, `<`, `<>`, `<<`,
-/// `>&`, `<&`, `&>` or `&>>`, with an optional descriptor number before it) and its target are not words either.
-///
-/// The text of a here-document is input, not commands, unless it goes to a shell ([`text_run`]): then
-/// its own commands follow. The shell runs the substitutions in a text whose end is not quoted, so
-/// those are read wherever the text goes.
+/// The shell runs the substitutions in a here-document whose end is not quoted, wherever its text
+/// goes.
 fn commands_split(script: &str) -> Vec<Vec<String>> {
     let (mut commands, mut texts) = simples_split(script);
     let mut read = Vec::new();
@@ -230,35 +213,28 @@ fn commands_split(script: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// A simple command as [`simples_split`] reads it.
 #[derive(Default)]
 struct Simple {
     /// Empty when it only redirects, as after a `)`.
     words: Vec<String>,
-    /// What is written before its words, such as `VAR=value`.
     assignments: Vec<String>,
-    /// The targets of its redirections.
     targets: Vec<String>,
-    /// Whether it reads what another command prints: after a `|`, or by `<(…)` or `>(…)`.
+    /// After a `|`, or by `<(…)` or `>(…)`.
     fed: bool,
-    /// Whether the next command reads what it prints.
     piped: bool,
 }
 
-/// The text of a here-document.
 struct Text {
     body: String,
-    /// Whether its end was quoted, so that nothing in it is replaced.
+    /// Whether its end was quoted: then the shell replaces nothing in it.
     quoted: bool,
-    /// The command that reads it, as a place in the list of them.
+    /// The index of the command that reads it.
     of: usize,
-    /// Where the commands of the script it stands in end in that list.
+    /// The index after the last command of the script it stands in.
     until: usize,
 }
 
-/// Whether a shell runs `text`, as far as `commands`, those around it, say: a shell reads it, or
-/// reads what is printed, or runs the file it is written to. A program that runs its input in
-/// another way is not known, so a text it is given is no command.
+/// A program that runs its input in a way not known here is taken to run none of it.
 fn text_run(text: &Text, commands: &[Simple]) -> bool {
     const CLOSERS: [&str; 4] = ["}", "done", "fi", "esac"];
     let closes = |command: &Simple| {
@@ -309,13 +285,12 @@ fn text_run(text: &Text, commands: &[Simple]) -> bool {
         })
 }
 
-/// Whether `command` runs the file that `is` tells the name of, itself or in a substitution.
 fn file_run(command: &Simple, is: &dyn Fn(&str) -> bool) -> bool {
-    // Variables that name a program to run.
-    const PROGRAMS: [&str; 5] = ["EDITOR", "PAGER", "ASKPASS", "COMMAND", "BASH_ENV"];
+    const PROGRAM_VARIABLES: [&str; 5] = ["EDITOR", "PAGER", "ASKPASS", "COMMAND", "BASH_ENV"];
     let named = |word: &String| {
-        word.split_once('=')
-            .is_some_and(|(name, value)| PROGRAMS.iter().any(|p| name.ends_with(p)) && is(value))
+        word.split_once('=').is_some_and(|(name, value)| {
+            PROGRAM_VARIABLES.iter().any(|p| name.ends_with(p)) && is(value)
+        })
     };
     let words = super::compound_strip(&command.words);
     words.first().is_some_and(|word| is(word))
@@ -330,7 +305,7 @@ fn file_run(command: &Simple, is: &dyn Fn(&str) -> bool) -> bool {
         })
 }
 
-/// Whether `word`, the first of a command, runs another command that is in its words.
+/// Whether `word` runs the command in the words after it.
 fn wraps(word: &str) -> bool {
     const OTHERS: [&str; 7] = [
         "chroot", "doas", "docker", "kubectl", "nix", "podman", "setsid",
@@ -339,8 +314,7 @@ fn wraps(word: &str) -> bool {
     super::RUNNERS.contains(&name) || OTHERS.contains(&name) || word.starts_with('$')
 }
 
-/// The words of a command that a first word that [`wraps`] may take for the program it runs: up to
-/// the first that is no option, value of one, number or variable.
+/// The words that may name the program that a command which [`wraps`] another runs.
 fn wrapped(words: &[String]) -> &[String] {
     if !words.first().is_some_and(|word| wraps(word)) {
         return &[];
@@ -356,7 +330,6 @@ fn wrapped(words: &[String]) -> &[String] {
     &words[1..last.map_or(words.len(), |at| at + 1)]
 }
 
-/// Whether a command of `words` is a shell that runs its input, or the file it is given.
 fn shell_runs(words: &[String]) -> bool {
     let words = super::compound_strip(words);
     let Some((first, rest)) = words.split_first() else {
@@ -383,8 +356,6 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// The scripts that the shell runs in `text` to replace them by what they print: `$(…)` and those
-/// between backticks. One in another is a part of it.
 fn substitutions_find(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut chars = text.chars().peekable();
@@ -412,16 +383,13 @@ fn substitutions_find(text: &str) -> Vec<String> {
     found
 }
 
-/// Whether a here-document can open after `inside`: what was read of a `$(…)` between double quotes
-/// since it opened or since the last text in it. Not where that has ended, and not after what this
-/// does not read, such as an open single quote: a text seen where there is none would hide commands.
+/// Says no when unsure: a here-document seen where there is none would hide commands.
 fn substitution_open(inside: &str) -> bool {
     inside.matches('\'').count().is_multiple_of(2) && !inside.contains([')', '(', '#', '\\'])
 }
 
-/// The simple commands of `script` without the texts of its here-documents, and those texts. One in a
-/// substitution between double quotes is a part of its word instead, as the rest of the
-/// substitution is.
+/// A here-document in a substitution between double quotes is a part of its word, not one of the
+/// texts.
 fn simples_split(script: &str) -> (Vec<Simple>, Vec<Text>) {
     let mut commands: Vec<Simple> = Vec::new();
     let mut texts: Vec<Text> = Vec::new();
@@ -431,12 +399,11 @@ fn simples_split(script: &str) -> (Vec<Simple>, Vec<Text>) {
     let mut target = false;
     // That target is the end of a here-document, or the text after `<<<`, and no file.
     let mut ends = false;
-    // A `((` is open on this line.
     let mut arithmetic = false;
-    // The here-documents whose text starts on the next line, each with the place of its command.
+    // The text of each starts on the next line. The number is the index of the command.
     let mut documents: Vec<(usize, Document)> = Vec::new();
-    // The same of a `$(…)` between the double quotes of the word, and where in the word it is read
-    // from.
+    // The here-documents of a `$(…)` between the double quotes of the word, and where in the word
+    // that `$(…)` is read from.
     let mut inner: Vec<Document> = Vec::new();
     let mut substitution: Option<usize> = None;
     let mut chars = script.chars().peekable();
@@ -569,7 +536,7 @@ fn simples_split(script: &str) -> (Vec<Simple>, Vec<Text>) {
                                 substitution.is_some_and(|from| substitution_open(&w[from..]));
                             w.push_str("<<");
                             if let Some(document) = document.filter(|_| open) {
-                                // Its quotes are none of the word's.
+                                // Quotes in the end mark are none of the word's.
                                 w.push_str(&document.end);
                                 inner.push(document);
                                 chars = after;
@@ -617,19 +584,16 @@ fn simples_split(script: &str) -> (Vec<Simple>, Vec<Text>) {
     (commands, texts)
 }
 
-/// A here-document of a script.
 struct Document {
-    /// The line that ends it.
     end: String,
-    /// Whether that line is quoted where it is named, so that nothing in the text is replaced.
     quoted: bool,
-    /// Whether tabs may stand before that line, as after `<<-`.
+    /// Whether tabs may stand before the end line, as after `<<-`.
     tabs: bool,
 }
 
 impl Document {
-    /// How many characters of `text`, which starts with this document, it takes up with its last
-    /// line. None when nothing ends it: then `<<` was no here-document, but a shift in arithmetic.
+    /// In characters, with the end line. `None` when nothing ends it: then the `<<` was a shift in
+    /// arithmetic.
     fn length(&self, text: &str) -> usize {
         let mut length = 0;
         for line in text.split_inclusive('\n') {
@@ -648,8 +612,7 @@ impl Document {
     }
 }
 
-/// The here-document that `chars`, what follows its `<<`, name the end of. `None` when it is `<<<`,
-/// which has no text on the next line. It takes what it reads.
+/// `None` when it is `<<<`, which has no text on the next line.
 fn document_read(chars: &mut Peekable<Chars>) -> Option<Document> {
     let tabs = chars.next_if_eq(&'-').is_some();
     if chars.peek() == Some(&'<') {
@@ -659,7 +622,6 @@ fn document_read(chars: &mut Peekable<Chars>) -> Option<Document> {
     let mut end = String::new();
     let mut quoted = false;
     let mut open = None;
-    // What ends it is left.
     let ends = |c: char, open: Option<char>| {
         c == '\n' || open.is_none() && (c.is_whitespace() || ";&|<>()".contains(c))
     };
@@ -697,7 +659,6 @@ fn run(
             let _ = stdin.write_all(&input);
         })
     });
-    // The reader sends each line as it arrives; the loop below hands it on.
     let (lines, arrived) = mpsc::channel::<Vec<u8>>();
     let reader = child.stdout.take().map(|stdout| {
         thread::spawn(move || {
@@ -715,7 +676,6 @@ fn run(
             }
         })
     });
-    // A callback that panics unwinds out of here, and the child must not outlive it.
     let mut group = GroupGuard(Some(child.id()));
     let mut stdout = Vec::new();
     let mut take = |line: Vec<u8>, on: &mut dyn FnMut(Streamed) -> ControlFlow<()>| {
@@ -733,7 +693,6 @@ fn run(
             child.wait().context("cannot wait for the process")?;
             break (Some(false), None);
         }
-        // A stop asked of `ns` ends the child at once, whatever it is doing.
         if let Some(stop) = super::stop_requested() {
             kill_group(child.id());
             child.wait().context("cannot wait for the process")?;
@@ -770,7 +729,6 @@ fn run(
     if let Some(feed) = feed {
         let _ = feed.join();
     }
-    // What the child printed last is still in the channel until the reader reaches the end.
     for line in arrived {
         // The child is gone, so there is nothing left to end.
         let _ = take(line, on);
@@ -785,7 +743,6 @@ fn run(
     })
 }
 
-/// Kills the child's process group when dropped, unless the child is already gone.
 struct GroupGuard(Option<u32>);
 
 impl Drop for GroupGuard {
@@ -796,7 +753,6 @@ impl Drop for GroupGuard {
     }
 }
 
-/// Kills the process group led by `pid`, which this module started and which is its own group.
 fn kill_group(pid: u32) {
     let _ = Command::new("kill")
         .args(["-s", "KILL", "--", &format!("-{pid}")])
@@ -968,7 +924,6 @@ mod tests {
     fn a_line_reaches_the_callback_before_the_child_exits() {
         let tmp = tempfile::tempdir().unwrap();
         let go = tmp.path().join("go");
-        // The child goes on only once the callback has its first line.
         let script = format!(
             "echo first; while [ ! -e {} ]; do sleep 0.05; done; echo second",
             go.display()
@@ -998,8 +953,6 @@ mod tests {
     fn a_silent_child_gets_a_tick_each_interval_until_it_ends() {
         let tmp = tempfile::tempdir().unwrap();
         let go = tmp.path().join("go");
-        // The child ends when the callback has seen two ticks, so the test waits on that event and
-        // not on the clock.
         let script = format!("while [ ! -e {} ]; do sleep 0.05; done", go.display());
         let interval = Duration::from_millis(100);
         let mut ticks = Vec::new();
@@ -1027,7 +980,7 @@ mod tests {
         }
     }
 
-    /// What the processes that write to stderr said there, read once the last of them is gone.
+    /// Blocks until the last process that writes there is gone.
     fn said(mut stderr: std::io::PipeReader) -> String {
         let mut text = String::new();
         stderr.read_to_string(&mut text).unwrap();
@@ -1058,7 +1011,6 @@ mod tests {
     #[test]
     fn a_callback_that_breaks_ends_the_child_and_what_it_started() {
         let tmp = tempfile::tempdir().unwrap();
-        // The child ends by itself only when this file appears, which it never does.
         let script = format!(
             "echo hi; while [ ! -e {} ]; do sleep 0.05; done",
             tmp.path().join("never").display()

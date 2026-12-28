@@ -1,7 +1,3 @@
-//! Whether a change that is not built yet is risky: it touches a path that has an owner in
-//! `CODEOWNERS`, or the risk classifier says that it does what `REVIEW.md` calls a risk. The same two
-//! judge a change before it merges. A change whose paths are not named, or cannot be read, is risky.
-
 use std::path::Path;
 use std::time::Duration;
 
@@ -16,24 +12,19 @@ use crate::states::review_page;
 use crate::states::risk::{self, Risk};
 use crate::vcs::{FileKind, Vcs};
 
-/// A file that a change is said to touch, by its path from the top of the repository.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Touched {
     path: String,
-    /// Whether the change is said to add it.
     new: bool,
 }
 
-/// What a text says of the files a change touches.
 pub struct Named {
-    /// The files it lists. An error says why they cannot be read.
     files: Result<Vec<Touched>, String>,
     /// The words of its whole text, any of which may be a file.
     words: Vec<String>,
 }
 
 impl Named {
-    /// What `plan` says: the files it lists under `## What changes`, and the words of all it says.
     pub fn by_plan(plan: &str) -> Named {
         Named {
             files: plan_files(plan),
@@ -41,7 +32,6 @@ impl Named {
         }
     }
 
-    /// What `list` says, the files on the `TOUCHES:` lines of triage.
     pub fn by_triage(list: &str) -> Named {
         Named {
             files: files_parse(list),
@@ -50,11 +40,8 @@ impl Named {
     }
 }
 
-/// What ends the name of a file the change adds.
 const NEW: &str = "(new)";
 
-/// The files `plan` says it changes: those each item under `## What changes` names before its first
-/// colon. An error says why they cannot be read.
 fn plan_files(plan: &str) -> Result<Vec<Touched>, String> {
     let mut files = Vec::new();
     for line in brief::changes_section(plan) {
@@ -63,7 +50,7 @@ fn plan_files(plan: &str) -> Result<Vec<Touched>, String> {
             continue;
         }
         let Some(item) = text.strip_prefix("- ").or(text.strip_prefix("* ")) else {
-            // What goes on with an item above it is indented.
+            // What goes on with an item is indented below it.
             if line.starts_with(char::is_whitespace) && !files.is_empty() {
                 continue;
             }
@@ -80,9 +67,8 @@ fn plan_files(plan: &str) -> Result<Vec<Touched>, String> {
     Ok(files)
 }
 
-/// The words of `plan` that may be paths, each once: its text split at every character that no path
-/// has. The policy pages where it says which ones it applied are left out, for it changes none of
-/// them by that.
+/// The words that may be paths. The policy pages where the plan says which ones it applied are left
+/// out, for it changes none of them by that.
 fn words(plan: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     let (mut applied, mut after_blank) = (false, false);
@@ -91,7 +77,7 @@ fn words(plan: &str) -> Vec<String> {
             after_blank = true;
             continue;
         }
-        // It goes on to the end of its paragraph, or of the list below it.
+        // The paragraph that says so goes on to its end, or to that of the list below it.
         let in_list = line.starts_with(char::is_whitespace) || line.starts_with(['-', '*', '+']);
         applied = line.starts_with(policies::APPLIED)
             || (applied && !line.starts_with('#') && (in_list || !after_blank));
@@ -113,14 +99,11 @@ fn words(plan: &str) -> Vec<String> {
     found
 }
 
-/// Whether `path` is under the directory of the policies, and does not lead out of it.
 fn is_policy_page(path: &str) -> bool {
     path.strip_prefix(policies::DIR)
         .is_some_and(|rest| rest.starts_with('/') && !rest.split('/').any(|part| part == ".."))
 }
 
-/// The files in `list`, paths separated by commas or `and`, each as code or as plain text and with
-/// `(new)` after one that the change adds.
 fn files_parse(list: &str) -> Result<Vec<Touched>, String> {
     list.replace(", and ", ",")
         .replace(" and ", ",")
@@ -149,11 +132,9 @@ fn files_parse(list: &str) -> Result<Vec<Touched>, String> {
         .collect()
 }
 
-/// Whether a person must read `text`, which a change to the files `named` is to be built from, before
-/// it goes on. A file with an owner that is only mentioned holds it too, since a plan can name what it
-/// changes in more ways than can be told apart. It holds the change whatever `[merge] risk` says,
-/// which is about merges. An error is one of the forge, the version control or the harness, and no
-/// answer.
+/// A file with an owner that is only mentioned holds the change too, since a plan can name what it
+/// changes in more ways than can be told apart. So does a risk, whatever `[merge] risk` says, which
+/// is about merges.
 pub fn judge(
     vcs: &dyn Vcs,
     harness: &dyn Harness,
@@ -207,7 +188,7 @@ pub fn judge(
             return mentioned(why);
         }
         // A link or a variable can stand before the path of a file there. Not in a word that is
-        // the path of another file.
+        // itself the path of another file.
         for (slash, _) in word.match_indices('/') {
             let end = &word[slash + 1..];
             let why = owners.reasons(&[end.to_string()]);
