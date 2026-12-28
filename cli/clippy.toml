@@ -1,7 +1,6 @@
 # A test that makes a file executable itself, by setting its mode or by copying one that is, has it
 # open for writing in the test process, where a process another test starts can inherit it and keep
-# it busy. Tests use their crate's program writer instead, which writes the file from a child
-# process.
+# it busy. The test crate's program writer writes the file from a child process.
 disallowed-methods = [
     { path = "std::fs::set_permissions", reason = "write a program with the test crate's program writer" },
     { path = "std::os::unix::fs::PermissionsExt::from_mode", reason = "write a program with the test crate's program writer" },

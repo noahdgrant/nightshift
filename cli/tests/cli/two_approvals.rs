@@ -1,6 +1,3 @@
-//! `[merge] two_approvals`: `ship` merges a change to a path it names only once two people have
-//! approved, on the forge, the commit it merges.
-
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
@@ -18,8 +15,6 @@ fn bin(repo: &Repo) -> PathBuf {
     repo.path.parent().unwrap().join("bin")
 }
 
-/// A repository in which no path the unit changes has an owner, with `manifest` as its settings on the
-/// base branch, and its tools: a forge that `ns` acts on as `me`, where `people` may write besides.
 fn repository(manifest: &str, people: &[&str]) -> (Repo, String) {
     let repo = Repo::new();
     codeowners_set(&repo, "/.github/ @owner\n");
@@ -53,7 +48,6 @@ exec "{bin}/gh.kept" "$@""#,
     (repo, path)
 }
 
-/// Gives `people`, and `ns` itself, write access.
 fn writers_set(repo: &Repo, people: &[&str]) {
     let mut writers = vec!["me"];
     writers.extend(people);
@@ -64,13 +58,12 @@ fn writers_set(repo: &Repo, people: &[&str]) {
     std::fs::write(bin(repo).join("writers"), json!([writers]).to_string()).unwrap();
 }
 
-/// The commit the unit's change request is at on the forge.
 fn head(repo: &Repo) -> String {
     let head = git(&origin(repo), &["rev-parse", "ns/5"]);
     head.trim().to_string()
 }
 
-/// Has the forge hold these approvals, each by a login of a commit.
+/// Each is a login and the commit it approved.
 fn reviewed(repo: &Repo, by: &[(&str, &str)]) {
     let reviews: Vec<Value> = by
         .iter()
@@ -79,7 +72,6 @@ fn reviewed(repo: &Repo, by: &[(&str, &str)]) {
     std::fs::write(bin(repo).join("reviews"), json!([reviews]).to_string()).unwrap();
 }
 
-/// Runs the unit with `--merge` and returns what the run says of the approvals it waits for.
 fn waits(repo: &Repo, path: &str) -> Option<String> {
     let out = run_with(repo, path, &["--merge"]).success();
     lines(&out.get_output().stdout)
@@ -91,7 +83,6 @@ fn merges(repo: &Repo) -> usize {
     gh_log(repo).matches("pr merge 9 --squash").count()
 }
 
-/// Asserts that the description says `said` of the approvals, and nothing before or after it.
 fn shows(repo: &Repo, said: &str) {
     let body = body(repo);
     // The body is kept as JSON, and the paragraph ends there: an older one may go on.
@@ -104,8 +95,6 @@ fn body(repo: &Repo) -> String {
     std::fs::read_to_string(bin(repo).join("pr-body")).unwrap()
 }
 
-/// What two runs print of a unit whose merge is approved and that two people have not approved: the
-/// run that opens its change request, and the next.
 pub fn waited() -> Vec<u8> {
     let (repo, path) = repository(NAMED, &["ann", "bob"]);
     approve(&repo, &["5"]);
@@ -125,7 +114,6 @@ fn a_change_waits_for_two_people_and_one_who_approves_the_merge_does_not_stand_i
         format!("it waits for 2 more of 2 approvals of commit {at}: 0 counted so far")
     );
     assert_eq!(merges(&repo), 0);
-    // Nothing is asked of the risk classifier about a change that waits for a person anyway.
     assert!(models_used(&repo, "risk").is_empty());
     let body = body(&repo);
     assert!(body.contains("## Two people must approve this"), "{body}");
@@ -136,7 +124,6 @@ fn a_change_waits_for_two_people_and_one_who_approves_the_merge_does_not_stand_i
     assert!(body.contains("waits for 2 more of 2 approvals"), "{body}");
     assert!(bin(&repo).join("label-needs-human-merge").exists());
 
-    // The account `ns` works as is no second person.
     reviewed(&repo, &[("ann", &at), ("me", &at)]);
     let said = waits(&repo, &path).unwrap();
     assert!(said.ends_with("1 counted so far (ann)"), "{said}");
@@ -245,7 +232,6 @@ fn a_push_whose_checks_then_fail_leaves_a_description_that_names_the_new_commit(
     run_with(&repo, &path, &[]).success();
     let first = head(&repo);
     base_advanced(&repo, "other", "x");
-    // The unit goes back to `build`, so nothing counts the approvals after the push.
     script(
         &bin(&repo),
         "checks-answer",
@@ -310,8 +296,6 @@ fn without_the_queue_an_approval_is_counted_before_the_merge_is_approved() {
 #[test]
 fn an_approval_withdrawn_while_the_unit_waits_for_the_merge_lock_does_not_count() {
     let (repo, path) = repository(NAMED, &["ann", "bob"]);
-    // While the checks run, two people approve the change and a person its merge. The first count
-    // finds both, and the one after the lock is taken finds that `bob` withdrew.
     let approval =
         |by: &str| json!({"user": {"login": by}, "state": "APPROVED", "commit_id": "AT"});
     let (ann, bob) = (approval("ann"), approval("bob"));

@@ -1,5 +1,3 @@
-//! Several units at once in a repository, up to `[run] max_running`, and those that wait.
-
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdout, ExitStatus};
 
@@ -11,7 +9,6 @@ use crate::run::{lines, manifest_set, run_args, run_log, tools, Fakes};
 use crate::session::{ns_out, offer_run};
 use crate::stop::{spawn, spawn_env};
 
-/// An `ns` in the background, whose lines are read as it prints them.
 pub struct Running {
     child: Child,
     out: BufReader<ChildStdout>,
@@ -32,7 +29,6 @@ impl Running {
         }
     }
 
-    /// Reads on until a line `found` takes. Each line must be whole JSON.
     fn until(&mut self, found: impl Fn(&Value) -> bool) -> Value {
         loop {
             let mut line = String::new();
@@ -46,7 +42,6 @@ impl Running {
         }
     }
 
-    /// Reads to the end, and returns every line, what it said on stderr and how it exited.
     pub fn ended(mut self) -> (Vec<Value>, String, ExitStatus) {
         let mut rest = Vec::new();
         self.out.read_to_end(&mut rest).unwrap();
@@ -58,7 +53,6 @@ impl Running {
     }
 }
 
-/// Tools for the ready `units`, whose builds each wait for [`go`], in a repository with `settings`.
 fn units(repo: &Repo, units: &'static [u64], settings: &str) -> String {
     manifest_set(repo, settings);
     let fakes = Fakes {
@@ -72,7 +66,6 @@ fn units(repo: &Repo, units: &'static [u64], settings: &str) -> String {
     path
 }
 
-/// Has the build of each unit wait for [`go`].
 pub fn builds_gate(repo: &Repo) {
     let bin = repo.path.parent().unwrap().join("bin");
     script(
@@ -85,7 +78,6 @@ pub fn builds_gate(repo: &Repo) {
     );
 }
 
-/// Lets the build of `unit` go on.
 pub fn go(repo: &Repo, unit: u64) {
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::write(bin.join(format!("go-{unit}")), "").unwrap();
@@ -96,7 +88,7 @@ pub fn builds(repo: &Repo, unit: u64) -> bool {
     bin.join(format!("building-{unit}")).exists()
 }
 
-/// Waits until `unit` builds. The test binary's own timeout is the hang guard.
+/// The test binary's own timeout is the hang guard.
 pub fn building(repo: &Repo, unit: u64) {
     while !builds(repo, unit) {
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -146,13 +138,10 @@ fn a_unit_past_the_limit_names_those_that_run_and_starts_when_one_dies() {
         let (seen, stderr, status) = run.ended();
         assert!(status.success(), "{seen:?} {stderr}");
     }
-    // The run log has it too, for `ns event list`.
     let logged = run_log(&repo);
     assert!(logged.iter().any(|e| e["unit"] == "7" && waits(e)));
 }
 
-/// Starts unit 6 while unit 5 has the one place, and stops it while it waits. Returns what it
-/// printed.
 pub fn waited_for_place() -> Vec<Value> {
     let repo = Repo::new();
     let path = units(&repo, &[5, 6], "");
@@ -186,8 +175,6 @@ fn a_unit_stopped_while_it_waits_ends_and_is_left_as_it_was() {
     assert_eq!(waited_for_place(), [wait]);
 }
 
-/// Runs unit 5 below the free space it needs until it says so, and stops it. Returns what it
-/// printed.
 pub fn waited_for_disk() -> Vec<Value> {
     let repo = Repo::new();
     let path = units(&repo, &[5], "[run]\nmin_free_disk = \"999999T\"\n");
@@ -243,7 +230,6 @@ fn a_night_runs_two_units_at_once_and_a_stop_lets_both_finish() {
     ended.sort();
     assert_eq!(ended, [5, 6], "{seen:?}");
     assert_eq!(seen.last().unwrap()["stopped"], "runner_stop");
-    // Every line but the last is of one unit, and says which.
     let (_, of_units) = seen.split_last().unwrap();
     assert!(of_units.iter().all(|l| l["unit"].is_u64()), "{seen:?}");
     assert!(!builds(&repo, 7));
@@ -269,7 +255,6 @@ fn a_stop_of_one_unit_leaves_the_other_that_the_night_runs_alone() {
         .all(|l| l["unit"] != 5 || l.get("stopped").is_none()));
 }
 
-/// The night's summary file.
 fn summary(repo: &Repo) -> String {
     let file = std::fs::read_dir(repo.path.join(".git/ns"))
         .unwrap()
@@ -311,7 +296,6 @@ fn a_stop_now_stops_every_unit_and_the_one_started_by_hand_too() {
         summary.contains("Stopped early: the runner was stopped at once"),
         "{summary}"
     );
-    // Each resumes where it was stopped.
     for unit in [5, 6, 7] {
         go(&repo, unit);
         let (seen, stderr, status) = unit_run(&repo, &path, &unit.to_string()).ended();
@@ -347,7 +331,6 @@ fn a_stop_now_without_a_night_stops_every_unit_and_a_plain_stop_only_names_them(
     }
 }
 
-/// The end of a unit that was stopped while it waited to start.
 fn stopped_in_wait(repo: &Repo, run: Running, unit: u64) {
     let (seen, stderr, status) = run.ended();
     assert_eq!(status.code(), Some(1));
@@ -416,8 +399,7 @@ fn a_stop_now_with_a_night_stops_a_unit_that_waits_for_its_place() {
     stopped_in_wait(&repo, six, 6);
 }
 
-/// Holds the lock `name` with the record of a process that is gone, as when it ends just after
-/// `ns` found it.
+/// As when a process ends just after `ns` found that it holds the lock.
 fn lock_of_a_process_gone(repo: &Repo, name: &str) -> std::fs::File {
     let mut lock = std::fs::File::create(repo.path.join(".git/ns").join(name)).unwrap();
     lock.lock().unwrap();
@@ -474,8 +456,6 @@ fn a_stop_now_without_a_night_stops_the_others_when_one_unit_ended_meanwhile() {
     );
 }
 
-/// Starts a night into a repository whose one place a unit started by hand has, and lets that unit
-/// end once the night waits. Returns what the night printed.
 pub fn night_waited_for_a_place() -> Vec<Value> {
     let repo = Repo::new();
     let path = units(&repo, &[5, 6], "");
@@ -500,8 +480,6 @@ fn a_night_leaves_a_place_to_a_unit_started_by_hand_and_takes_it_once_that_ends(
     assert_eq!((&ended["unit"], &ended["ok"]), (&json!(5), &json!(true)));
 }
 
-/// Starts a night below the free space a unit needs and stops it once it waits. Returns what it
-/// printed.
 pub fn night_waited_for_disk() -> Vec<Value> {
     let repo = Repo::new();
     let path = units(&repo, &[5], "[run]\nmin_free_disk = \"999999T\"\n");
@@ -568,13 +546,11 @@ fn an_unclaimed_offer_leaves_the_session_of_another_unit_to_end() {
         day_pass(&repo);
         let six = night.until(|l| l.get("ok").is_some());
         assert_eq!(six["unit"], 6, "{six}");
-        // The session of unit 5 ends well after that, or `offer_run` fails.
         go(&repo, 5);
     });
     let (seen, stderr, status) = night.ended();
     assert!(status.success(), "{stderr}");
     assert!(seen.iter().all(|l| l["unit"] != 7), "{seen:?}");
-    // Unit 5 goes on from the session it ended to its next, which no one claims.
     let unclaimed: Vec<&Value> = seen
         .iter()
         .filter(|l| l["stopped"] == "until" && l.get("unit").is_some())

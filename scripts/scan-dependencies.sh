@@ -1,11 +1,8 @@
 #!/bin/sh
-# Fails when a locked dependency has a known vulnerability. An advisory that does not apply
-# is accepted in cli/osv-scanner.toml, with a reason and a date to look again.
 # --revision <rev> reads the dependencies that commit locks, and not those in the checkout.
 # --changed <ref> scans nothing: it prints whether HEAD, or the commit --revision names, changes,
 # since it left <ref>, what this scan reads (true or false). An advisory published today must not
 # stop a change that touches no dependency; the daily scan finds it.
-# --if-installed is for the hooks: with no scanner it says so and passes.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -41,8 +38,7 @@ fi
 dir=cli
 if [ -n "$revision" ]; then
   git rev-parse --quiet --verify "$revision^{commit}" >/dev/null || { echo "scan-dependencies.sh: there is no commit $revision" >&2; exit 1; }
-  # Lists those the commit has, and fails when git cannot read it. The scanner reads the accepted
-  # advisories beside the lockfile.
+  # The scanner reads the accepted advisories beside the lockfile.
   files=$(git ls-tree --name-only "$revision" -- cli/Cargo.lock cli/osv-scanner.toml)
   case "$files" in
     *cli/Cargo.lock*) ;;

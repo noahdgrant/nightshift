@@ -4,8 +4,6 @@ use crate::plan::{
     status_changes_in_session, unit_labels, PLAN, WRITTEN,
 };
 
-/// A fake `claude`. In a session with the user it writes `spec` to the file the prompt names,
-/// unless `spec` is empty; headless it answers with `plan`, or fails when that is empty.
 fn claude(repo: &Repo, spec: &str, plan: &str) {
     let bin = repo.path.parent().unwrap().join("bin");
     let write = if spec.is_empty() {
@@ -36,8 +34,6 @@ fi"#,
     );
 }
 
-/// Runs `ns unit define 4` on a terminal, where the person types `answer`. The output has what `ns`
-/// wrote to stdout and stderr.
 fn define_on_a_terminal(repo: &Repo, answer: &str) -> (bool, String) {
     let ns = ns_command(repo, &[]);
     let define = format!("'{}' unit define 4", ns.get_program().to_string_lossy());
@@ -52,7 +48,6 @@ fn define_on_a_terminal(repo: &Repo, answer: &str) -> (bool, String) {
     (out.status.success(), text)
 }
 
-/// The JSON line in `text`.
 fn event_in(text: &str) -> serde_json::Value {
     let line = text.lines().find_map(|l| l.find('{').map(|at| &l[at..]));
     serde_json::from_str(line.unwrap_or_else(|| panic!("no event: {text}"))).unwrap()
@@ -141,7 +136,6 @@ fn a_spec_left_by_an_earlier_session_is_not_used() {
     let stale = repo.path.join(".git/ns/define/4.md");
     std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
     std::fs::write(&stale, "Stale spec.").unwrap();
-    // This fake session ends without writing anything.
     script(
         &repo.path.parent().unwrap().join("bin"),
         "claude",

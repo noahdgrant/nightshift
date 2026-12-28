@@ -13,16 +13,12 @@ fn unit(number: u64, labels: &[&str], association: &str) -> String {
     )
 }
 
-/// How the fake `claude` starts: it passes the risk of every change, and goes on for a triage.
 const RISK: &str = r#"case "$(cat)" in *"The risk of one change"*) echo 'RISK: PASS it is only text'; exit;; esac"#;
 
-/// Runs `ns unit triage 4` with `extra` arguments. The fake `gh` knows unit 4, which
-/// needs triage, and the fake `claude` answers `reply`.
 fn triage(repo: &Repo, reply: &str, extra: &[&str]) -> assert_cmd::assert::Assert {
     triage_by(repo, reply, "OWNER", extra)
 }
 
-/// Like [`triage`], with the unit's author known to the forge as `association` when it is read.
 fn triage_by(
     repo: &Repo,
     reply: &str,
@@ -68,7 +64,6 @@ esac"#,
         .assert()
 }
 
-/// Gives the repository the native types in `json`, as the forge lists them for an organization.
 fn native_types(repo: &Repo, json: &str) {
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -261,9 +256,6 @@ fn a_unit_whose_author_turns_out_not_to_be_on_the_team_is_not_triaged() {
     );
 }
 
-/// Runs `ns unit triage` with `extra` arguments against a fake `gh` that lists units 7 and 8 as
-/// untriaged, 9 as ready and 6 as the one a stranger filed, and a fake `claude` that answers
-/// `reply` to every unit.
 fn triage_many(repo: &Repo, reply: &str, extra: &[&str]) -> assert_cmd::assert::Assert {
     crate::run::codeowners_set(repo, "/owned/ @ann\n");
     let bin = repo.path.parent().unwrap().join("bin");
@@ -397,9 +389,8 @@ fn all_and_a_count_exclude_each_other() {
     .failure();
 }
 
-/// Runs `ns unit triage 4` against a fake `gh` where units 4, 3 and 5 are open and issue 6 is closed,
-/// and a fake `claude` that answers `reply`. `list` and `post` are shell commands that stand for
-/// the forge's answer to listing the open units and to recording a blocker.
+/// `list` and `post` are shell commands that stand for the forge's answer to listing the open units
+/// and to recording a blocker.
 fn triage_blocked(repo: &Repo, reply: &str, list: &str, post: &str) -> assert_cmd::assert::Assert {
     crate::run::codeowners_set(repo, "/owned/ @ann\n");
     let bin = repo.path.parent().unwrap().join("bin");
@@ -618,7 +609,6 @@ fn triage_with_a_bad_model_table_names_the_key_and_runs_nothing() {
     assert!(!repo.path.parent().unwrap().join("bin/claude.args").exists());
 }
 
-/// The body of the comment `ns unit triage` posted on unit 4, from the fake `gh`'s log.
 fn comment(repo: &Repo) -> String {
     let log = gh_log(repo);
     let start = log
@@ -784,7 +774,6 @@ fn a_risky_unit_or_one_whose_files_are_not_named_cannot_skip_the_spec() {
     }
 }
 
-/// One comment as the forge's API gives it, posted `minute` minutes into the thread.
 fn said(minute: u32, login: &str, association: &str, body: &str) -> serde_json::Value {
     let at = format!("2026-11-05T10:{minute:02}:00Z");
     serde_json::json!({
@@ -793,7 +782,6 @@ fn said(minute: u32, login: &str, association: &str, body: &str) -> serde_json::
     })
 }
 
-/// The comment with which `ns` asked `question`.
 fn asked(minute: u32, question: &str) -> serde_json::Value {
     said(
         minute,
@@ -806,8 +794,6 @@ fn asked(minute: u32, question: &str) -> serde_json::Value {
     )
 }
 
-/// Runs `ns unit triage 4` on a unit with `label` and `comments`. The fake `claude` keeps the
-/// prompt of each triage session in `prompt.<n>` and answers `reply`.
 fn triage_thread(
     repo: &Repo,
     label: &str,
@@ -860,7 +846,6 @@ EOF"#,
         .assert()
 }
 
-/// What the fake `claude` of [`triage_thread`] was given: `prompt.<n>`, or `risk`.
 fn given(repo: &Repo, name: &str) -> Option<String> {
     std::fs::read_to_string(repo.path.parent().unwrap().join("bin").join(name)).ok()
 }

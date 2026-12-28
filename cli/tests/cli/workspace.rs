@@ -68,8 +68,6 @@ mod prune {
         finished_then, forge_ahead_during_retrospective, forge_mark, grades, lines, run_args,
     };
 
-    /// A file of a million bytes the workspace keeps out of its changes, so its size is known to
-    /// be at least that.
     fn big_file_put(repo: &Repo) {
         std::fs::write(repo.workspace("5").join(".ns/big"), vec![b'x'; 1_000_000]).unwrap();
     }
@@ -130,7 +128,6 @@ mod prune {
         assert_eq!(grades(&repo).len(), 4);
         assert!(!repo.workspace("5").exists());
         assert!(!repo.branches().contains(&"ns/5".to_string()));
-        // Nothing is left to prune the second time.
         assert_eq!(
             prune(&repo, &path, &[]),
             [serde_json::json!({"workspaces": 0, "bytes": 0, "dry_run": false})]

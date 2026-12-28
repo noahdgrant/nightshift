@@ -249,7 +249,6 @@ fn upgrade_to_another_version_adds_no_hook_the_settings_lacked() {
     assert_eq!(hook_commands(&repo), Vec::<String>::new());
 }
 
-/// `ns pin set` in `repo`, which must succeed: what it printed, and what it said beside that.
 fn said(repo: &Repo, extra: &[&str]) -> (serde_json::Value, String) {
     let out = Command::cargo_bin("ns")
         .unwrap()
@@ -417,7 +416,6 @@ fn a_move_says_what_the_new_version_asks_of_the_repository() {
     const NOTE: &str = "only a run of `ns check` counts";
     assert!(err.contains(NOTE), "{err}");
 
-    // The fault is said until it is mended, the news only on the move.
     write("docs/agents/deploy.md", "# Deploy\n\n```guarded\n```\n");
     let (report, err) = said(&repo, &[]);
     assert_eq!(report["doctor_failed"], serde_json::json!([]));

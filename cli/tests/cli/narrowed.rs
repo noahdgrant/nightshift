@@ -1,5 +1,3 @@
-//! How much of a unit a review proves again once one has failed, and when it proves all of it.
-
 use serde_json::Value;
 
 use crate::common::{git, script, Repo};
@@ -13,7 +11,6 @@ const FIXED: &str = "\n# A review's findings were fixed";
 const WHOLE: &str = "\n# Prove every requirement again";
 const PREVIOUS: &str = "\n# The evidence of the last review";
 
-/// Has each build after the first run `edit` and amend the unit's commit.
 fn rebuild_with(repo: &Repo, edit: &str) {
     script(
         &repo.path.parent().unwrap().join("bin"),
@@ -24,7 +21,6 @@ fn rebuild_with(repo: &Repo, edit: &str) {
     );
 }
 
-/// What each proof says of its requirements before its verdict, one command for each.
 fn proof_says(repo: &Repo, said: &[&str]) {
     let bin = repo.path.parent().unwrap().join("bin");
     let cases: String = said
@@ -42,7 +38,6 @@ fn proof_says(repo: &Repo, said: &[&str]) {
     );
 }
 
-/// The reviews of the first `rounds` builds fail with one finding.
 fn review_fails(rounds: usize) -> Fakes {
     Fakes {
         review_fails_in: "Maintainability",
@@ -52,7 +47,6 @@ fn review_fails(rounds: usize) -> Fakes {
     }
 }
 
-/// The scope the run log gives each proof, with why.
 fn scopes(repo: &Repo) -> Vec<(String, String)> {
     run_log(repo)
         .iter()
@@ -68,7 +62,6 @@ fn scope_names(repo: &Repo) -> Vec<String> {
     scopes(repo).into_iter().map(|(scope, _)| scope).collect()
 }
 
-/// Runs unit 5 to its end and returns its moves between `review`, `build` and `ship`.
 fn moves_of(repo: &Repo, path: &str) -> Vec<String> {
     let out = run(repo, path).success().get_output().stdout.clone();
     moves(out)
@@ -175,7 +168,6 @@ fn no_change_ships_on_two_narrowed_proofs_in_a_row() {
 fn a_full_proof_that_fails_sends_the_unit_back_to_build_and_is_run_again() {
     let repo = Repo::new();
     let path = tools(&repo, &review_fails(2));
-    // The third rebuild, after the full proof, changes nothing.
     let bin = repo.path.parent().unwrap().join("bin");
     rebuild_with(
         &repo,
@@ -230,7 +222,6 @@ fn a_narrowed_proof_of_a_ui_change_takes_its_screenshots_again() {
     rebuild_with(&repo, "echo fixed >> thing.txt");
     let shot = "mkdir -p .ns/5/screenshots; printf png > .ns/5/screenshots/home.png";
     let bin = repo.path.parent().unwrap().join("bin");
-    // The second proof, the first narrowed one, takes none.
     script(
         &bin,
         "on-prove",
@@ -290,7 +281,6 @@ fn a_proof_after_one_that_failed_is_narrowed_and_shown_it_as_before() {
     assert_eq!(git(&repo.workspace("5"), &["status", "--porcelain"]), "");
 }
 
-/// Has the `n`th proof, and no other, end in `line`.
 fn proof_ends(repo: &Repo, n: usize, line: &str) {
     let bin = repo.path.parent().unwrap().join("bin");
     let text = std::fs::read_to_string(bin.join("claude")).unwrap();
@@ -301,7 +291,6 @@ fn proof_ends(repo: &Repo, n: usize, line: &str) {
     script(&bin, "claude", &text.replace(says, &ends));
 }
 
-/// What a person does to a stuck unit: puts it on the newest base and adds a line to `file`.
 fn person_edits(repo: &Repo, file: &str) {
     let workspace = repo.workspace("5");
     git(&workspace, &["fetch", "-q", "origin", "main"]);
@@ -322,7 +311,6 @@ fn a_base_that_moves_after_the_fix_is_built_is_in_what_the_narrowed_proof_is_sho
     let repo = Repo::new();
     main_published(&repo);
     let path = tools(&repo, &review_fails(1));
-    // The base moves once the build has committed, and `ns` rebases the branch before `review`.
     let bin = repo.path.parent().unwrap().join("bin");
     script(
         &bin,
@@ -356,7 +344,6 @@ fn a_persons_edit_while_review_is_stuck_is_in_what_the_narrowed_proof_is_shown()
     main_published(&repo);
     let path = tools(&repo, &review_fails(1));
     rebuild_with(&repo, "echo fixed >> thing.txt");
-    // Every proof after the first goes wrong, until the person has looked.
     proof_ends(&repo, 2, "EVIDENCE: ERROR");
     run_with(&repo, &path, &["--max-attempts", "1"]).failure();
     base_advanced(&repo, "merged.txt", "merged by another unit");
@@ -368,12 +355,10 @@ fn a_persons_edit_while_review_is_stuck_is_in_what_the_narrowed_proof_is_shown()
     assert!(section.contains("\n- `merged.txt`\n"), "{section}");
 }
 
-/// The scope of the proof of the last review fix, with why.
 fn scope_last(repo: &Repo) -> (String, String) {
     scopes(repo).pop().unwrap()
 }
 
-/// Runs unit 5 up to the gate before the review of its review fix.
 fn fix_waits_for_review(repo: &Repo, path: &str) {
     for _ in 0..4 {
         let args = ["unit", "run", "5", "--ci-poll-seconds", "0"];
@@ -390,7 +375,6 @@ const REFUSED: &str = "the unit's recorded base was refused, so nothing is carri
 
 #[test]
 fn a_recorded_base_moved_between_a_review_fix_and_review_narrows_nothing() {
-    // By the build, over a commit of the fix.
     let repo = Repo::new();
     let path = tools(&repo, &review_fails(1));
     script(
@@ -407,7 +391,6 @@ echo fixed >> thing.txt; ci 'feat: a thing'",
     assert!(!prompt.contains(FIXED), "{prompt}");
     assert_eq!(scope_last(&repo), ("full".into(), REFUSED.into()));
 
-    // Once the build has ended, onto the fix itself.
     let repo = Repo::new();
     let path = tools(&repo, &review_fails(1));
     rebuild_with(&repo, "echo fixed >> thing.txt");

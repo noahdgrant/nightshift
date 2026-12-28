@@ -19,7 +19,6 @@ fn runs(log: &std::path::Path) -> usize {
     std::fs::read_to_string(log).map_or(0, |t| t.lines().count())
 }
 
-/// A repository whose checks append to a log, and the workspace of unit 1.
 fn with_logging_checks(command_tail: &str) -> (Repo, std::path::PathBuf, std::path::PathBuf) {
     let repo = Repo::new();
     let log = repo.path.parent().unwrap().join("checks.log");
@@ -94,7 +93,6 @@ fn a_repository_with_no_checks_passes_them() {
 fn a_subdirectory_runs_the_checks_of_its_checkout_from_the_top() {
     let repo = Repo::new();
     let log = repo.path.parent().unwrap().join("checks.log");
-    // Fails anywhere but at the top, where the file it reads is.
     repo.set_check(&format!("cat .nightshift/check >> {}", log.display()));
     let sub = repo.path.join("docs/deep");
     std::fs::create_dir_all(&sub).unwrap();
@@ -127,7 +125,6 @@ fn a_pass_is_remembered_between_the_top_and_a_subdirectory() {
     let cached = |dir| report(ns(dir, &["check"]).success())["cached"].as_bool();
     assert_eq!(cached(&ws), Some(false));
     assert_eq!(cached(&sub), Some(true));
-    // A change outside the subdirectory counts there as well.
     std::fs::write(ws.join("new.txt"), "changed").unwrap();
     assert_eq!(cached(&sub), Some(false));
     assert_eq!(cached(&ws), Some(true));
@@ -192,7 +189,6 @@ fn a_work_tree_in_the_environment_does_not_choose_the_checks_or_the_files() {
     };
     check().success();
     assert_eq!((runs(&log), runs(&others_log)), (1, 0));
-    // The pass was for the files that are here, not for the other repository's.
     std::fs::write(repo.path.join("broken"), "x").unwrap();
     check().failure();
     assert_eq!((runs(&log), runs(&others_log)), (2, 0));
@@ -228,11 +224,9 @@ fn checks_that_run_out_of_time_fail_and_are_not_remembered() {
     let (_repo, ws, _log) = with_logging_checks("sleep 30");
     let out = report(ns(&ws, &["check", "--timeout-seconds", "0"]).failure());
     assert_eq!(out["ok"].as_bool(), Some(false));
-    // A remembered pass would make this succeed.
     ns(&ws, &["check", "--timeout-seconds", "0"]).failure();
 }
 
-/// A repository whose checks pass, holding `files` in the workspace of unit 1.
 fn with_files(files: &[(&str, &[u8])]) -> (Repo, std::path::PathBuf) {
     let repo = Repo::new();
     repo.set_check("exit 0");

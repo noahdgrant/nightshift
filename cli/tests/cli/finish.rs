@@ -1,6 +1,3 @@
-//! The hooks that hold a session a person drives to the checks: `ns hook run prompt` as a prompt
-//! comes in and `ns hook run finish` as the session is about to finish.
-
 use std::path::{Path, PathBuf};
 
 use crate::common::{git, Repo};
@@ -17,12 +14,10 @@ fn ns(dir: &Path, args: &[&str], input: &Value) -> Command {
     cmd
 }
 
-/// Where the harness of [`prompt`] saves the session.
 fn transcript(repo: &Repo) -> PathBuf {
     repo.path.parent().unwrap().join("transcript.jsonl")
 }
 
-/// A prompt comes in to the session in `dir`.
 fn prompt(repo: &Repo, dir: &Path) {
     let input = json!({ "session_id": "s-1", "cwd": dir, "transcript_path": transcript(repo) });
     ns(dir, &["hook", "run", "prompt"], &input)
@@ -31,8 +26,6 @@ fn prompt(repo: &Repo, dir: &Path) {
         .stdout("");
 }
 
-/// What the hook prints as the session in `dir` is about to finish with `background` at work, and
-/// null when it prints nothing.
 fn finish_with(dir: &Path, background: Value) -> Value {
     let input = json!({ "session_id": "s-1", "cwd": dir, "background_tasks": background });
     let out = ns(dir, &["hook", "run", "finish"], &input)
@@ -62,7 +55,6 @@ fn told(ending: Value) {
     assert!(text.contains("the checks have not passed"), "{text}");
 }
 
-/// A repository with only the framework, whose checks pass until a file `bad` is there.
 fn repo() -> Repo {
     let repo = Repo::bare();
     std::fs::create_dir(repo.path.join(".nightshift")).unwrap();
@@ -163,8 +155,6 @@ fn a_session_that_only_answered_is_not_held_whatever_was_changed_before() {
     assert_eq!(finish(&repo.path), Value::Null, "staged, and nothing more");
 }
 
-/// A repository with a remote that another clone, `theirs`, pushes to, and an untracked file and a
-/// changed one of the person's.
 fn with_remote() -> (Repo, PathBuf) {
     let repo = repo();
     write(&repo.path, "tracked");
@@ -187,7 +177,7 @@ fn a_pull_of_commits_made_before_or_after_the_prompt_holds_nobody() {
     write(&theirs, "two");
     commit(&theirs, "two");
     git(&theirs, &["push", "-q"]);
-    // Git puts the changed file aside and writes it again.
+    // `--autostash` puts the changed file aside and writes it again.
     git(&repo.path, &["pull", "-q", "--ff-only", "--autostash"]);
     assert!(repo.path.join("two").exists());
     assert_eq!(finish(&repo.path), Value::Null);
@@ -343,7 +333,6 @@ fn work_in_a_repository_made_inside_the_checkout_holds_the_session_until_the_che
     prompt(&repo, &repo.path);
     assert_eq!(finish(&repo.path), Value::Null, "it was there before");
 
-    // The checks have not passed on this, though they passed before.
     prompt(&repo, &repo.path);
     write_text(&web, "new", "other");
     held(finish(&repo.path));
@@ -434,7 +423,6 @@ fn a_file_a_person_removed_before_the_prompt_holds_nobody() {
     let (repo, _) = with_remote();
     std::fs::remove_file(repo.path.join("tracked")).unwrap();
     prompt(&repo, &repo.path);
-    // Something comes and goes beside it.
     write(&repo.path, "scratch");
     std::fs::remove_file(repo.path.join("scratch")).unwrap();
     assert_eq!(finish(&repo.path), Value::Null);
@@ -492,7 +480,6 @@ fn a_session_that_does_not_run_the_checks_is_held_once_after_a_prompt_whatever_i
     held(finish(&repo.path));
     write(&repo.path, "someone else's");
     told(finish(&repo.path));
-    // Nothing is written after this one, and what is there is committed.
     prompt(&repo, &repo.path);
     assert_eq!(finish(&repo.path), Value::Null);
     prompt(&repo, &repo.path);
@@ -525,7 +512,6 @@ fn a_session_whose_checks_keep_failing_finishes_after_three_holds() {
     told(finish(&repo.path));
 }
 
-/// Adds what the harness saves of the session.
 fn save(repo: &Repo, event: Value) {
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new()
@@ -548,7 +534,6 @@ fn after_a_person_interrupted_the_work_a_question_holds_nobody() {
     );
     prompt(&repo, &repo.path);
     assert_eq!(finish(&repo.path), Value::Null);
-    // The mark is of the prompt before.
     prompt(&repo, &repo.path);
     write(&repo.path, "newer");
     prompt(&repo, &repo.path);
@@ -579,7 +564,7 @@ fn a_session_that_waits_for_its_checks_or_a_subagent_is_held_only_once_they_ende
         json!({ "type": "shell", "command": "cd x && ns check" }),
     ] {
         assert_eq!(finish_with(&repo.path, json!([waited])), Value::Null);
-        // It is woken by a prompt of the harness's own.
+        // The harness wakes the session with a prompt of its own.
         prompt(&repo, &repo.path);
     }
     let server = json!([{ "type": "shell", "command": "npm start" }]);
@@ -597,7 +582,6 @@ fn it_works_in_a_subdirectory_and_in_a_linked_worktree() {
     check(&sub).success();
     assert_eq!(finish(&sub), Value::Null);
 
-    // The session makes a worktree and goes on there.
     prompt(&repo, &repo.path);
     let linked = repo.path.parent().unwrap().join("linked");
     git(
@@ -611,7 +595,6 @@ fn it_works_in_a_subdirectory_and_in_a_linked_worktree() {
     check(&linked).success();
     assert_eq!(finish(&linked), Value::Null);
 
-    // It changes the main checkout and ends in the worktree.
     prompt(&repo, &repo.path);
     write(&repo.path, "main");
     held(finish(&linked));
@@ -659,7 +642,6 @@ fn a_session_ns_started_or_that_no_prompt_was_kept_of_is_left_alone() {
         .stdout("");
 }
 
-/// Runs the hook of the harness's settings as the harness does, with `path` as `PATH`.
 fn hook_command(repo: &Repo, event: &str, path: &str) -> std::process::Output {
     let settings: Value = serde_json::from_str(
         &std::fs::read_to_string(repo.path.join(".claude/settings.json")).unwrap(),

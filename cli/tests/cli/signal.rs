@@ -1,5 +1,3 @@
-//! `ns signal run`, and the signals of a night, against a fake `gh` and a fake `claude`.
-
 use crate::auto::{auto, events};
 use crate::common::{script, Repo};
 use crate::night::night_summary;
@@ -34,13 +32,10 @@ src/parse.rs:12 takes the first byte, seen with password=hunter2.
 
 Unknown";
 
-/// A signal that crossed and prints text of an outsider with a secret.
 const CROSSED: &str = "[signals]\nerrors = 'echo \"12 errors @ann\"; echo api_key=s3cr3t; echo noise >&2; exit 110'\n";
 
-/// The part of a unit that shows what `CROSSED` prints.
 const SHOWN: &str = "\n\n>     12 errors @ann\n>     api_key=[removed]\n\n";
 
-/// A signal that crossed and prints nothing that is taken out, and the part of a unit that shows it.
 const PLAIN: &str = "[signals]\nerrors = 'echo 12 errors; exit 110'\n";
 const PLAIN_SHOWN: &str = "\n\n>     12 errors\n\n";
 
@@ -50,7 +45,6 @@ fn bin(repo: &Repo) -> std::path::PathBuf {
     bin
 }
 
-/// A unit as the forge lists it.
 fn issue(number: u64, body: &str, association: &str, reason: &str) -> serde_json::Value {
     serde_json::json!({
         "number": number, "title": format!("unit {number}"), "body": body, "labels": [],
@@ -58,8 +52,6 @@ fn issue(number: u64, body: &str, association: &str, reason: &str) -> serde_json
     })
 }
 
-/// Sets up a `gh` with the units `open` and `closed`, whose every comment is by the owner and says
-/// `not worth it`, and a `claude` that answers `reply` and keeps its prompt and its arguments.
 fn fakes(repo: &Repo, reply: &str, open: &[serde_json::Value], closed: &[serde_json::Value]) {
     let bin = bin(repo);
     // An empty list is asked for again, so there is always one that has nothing to do with it.
@@ -126,7 +118,6 @@ fn prompt(repo: &Repo) -> Option<String> {
     std::fs::read_to_string(bin(repo).join("claude.prompt")).ok()
 }
 
-/// A repository whose signals gave every result `ns signal run` prints, with what it printed.
 pub fn every_result() -> Vec<Assert> {
     let mut all = Vec::new();
     let marked = format!("<!-- ns:signal errors -->{PLAIN_SHOWN}## Since when");
@@ -208,7 +199,6 @@ fn a_signal_with_an_open_unit_starts_no_session_and_files_nothing() {
 #[test]
 fn a_dismissed_finding_does_not_come_back_and_another_is_judged_with_the_reason() {
     let shown = |text: &str| format!("<!-- ns:signal errors -->{text}## Since when");
-    // The same output: known without a session.
     let repo = Repo::new();
     set_manifest(&repo, PLAIN);
     let same = issue(8, &shown(PLAIN_SHOWN), "OWNER", "not_planned");
@@ -218,7 +208,6 @@ fn a_dismissed_finding_does_not_come_back_and_another_is_judged_with_the_reason(
     assert_eq!(stdout(&out), dismissed);
     assert_eq!(prompt(&repo), None);
 
-    // Another output: the session is given the dismissal and its reason, and says it is the same.
     let other = [
         issue(8, &shown("\n\n>     9 errors\n\n"), "OWNER", "not_planned"),
         issue(9, &shown(SHOWN), "OWNER", "completed"),
@@ -232,7 +221,6 @@ fn a_dismissed_finding_does_not_come_back_and_another_is_judged_with_the_reason(
     assert!(!prompt.contains("#9: unit 9"), "{prompt}");
     assert!(!log(&repo).contains("issue create"));
 
-    // One that was fixed and is back is filed.
     fakes(&repo, INTENT, &[], &other);
     let out = signal(&repo, &[]).success();
     assert!(stdout(&out).contains("\"filed\""));
@@ -327,7 +315,6 @@ fn a_night_runs_the_signals_and_its_summary_says_what_came_of_them() {
     let events = events(&out);
     assert_eq!(events[0]["signal"], "ok");
     assert_eq!(events[1]["result"], "could_not_run");
-    // The night's units run all the same.
     assert!(events.iter().any(|e| e["ok"] == true), "{events:?}");
     let summary = night_summary(&repo);
     assert!(

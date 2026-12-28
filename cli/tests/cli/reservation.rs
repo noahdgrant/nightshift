@@ -1,6 +1,3 @@
-//! A unit a rebase conflict sends from `ship` back to `build` reserves the next merge, and the
-//! others wait for it in `ship`.
-
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::Duration;
@@ -15,9 +12,7 @@ use crate::run::{
 use crate::stop::{gone, spawn, spawn_env};
 
 const MERGES: &str = "[run]\nmax_running = 3\n";
-/// The `CODEOWNERS` of a repository in which `ns` may merge every change.
 const NOBODY: &str = "*\n";
-/// One that leaves the change of each unit here for a person.
 const TEXT: &str = "*.txt @owner\n";
 const OFF: &str = "[run]\nmax_running = 3\n[merge]\nreserve_after_conflict = false\n";
 
@@ -29,7 +24,6 @@ fn ns_dir(repo: &Repo) -> PathBuf {
     repo.path.join(".git/ns")
 }
 
-/// The whole lines of the run log so far.
 fn log(repo: &Repo) -> Vec<Value> {
     std::fs::read_to_string(ns_dir(repo).join("runs.jsonl"))
         .unwrap_or_default()
@@ -45,12 +39,10 @@ fn unit_args(unit: &str) -> Vec<&str> {
     args
 }
 
-/// Starts `ns unit run <unit> --merge`.
 fn start(repo: &Repo, path: &str, unit: &str) -> Child {
     spawn(repo, path, &unit_args(unit))
 }
 
-/// What the run `child` printed, which must have ended well.
 fn succeeded(child: Child) -> Vec<Value> {
     let out = output_wait(child);
     let err = String::from_utf8_lossy(&out.stderr);
@@ -70,7 +62,6 @@ fn waits_for(repo: &Repo, unit: &str, other: u64) -> bool {
     waits(repo, unit).last() == Some(&json!(other))
 }
 
-/// The units whose change is on the origin's `main`, in the order they merged.
 fn merged(repo: &Repo) -> Vec<String> {
     git(
         &origin(repo),
@@ -91,9 +82,9 @@ fn reservation(repo: &Repo, unit: &str) -> PathBuf {
     ns_dir(repo).join(format!("merge-reservations/{unit}.json"))
 }
 
-/// Tools for units 5, 6 and 7, whose merges reach the origin's `main`. Units 5 and 6 both write
-/// `shared.txt`, so the second of them to merge conflicts. Its build of the resolution writes
-/// its process id to `rebuilding`, waits for `go`, and resolves the conflict unless `gives-up` is there.
+/// Units 5 and 6 both write `shared.txt`, so the second of them to merge conflicts. Its build of
+/// the resolution writes its process id to `rebuilding`, waits for `go`, and resolves the conflict
+/// unless `gives-up` is there.
 fn three_units(repo: &Repo, fakes: Fakes) -> String {
     manifest_set(repo, MERGES);
     codeowners_set(repo, NOBODY);
@@ -133,9 +124,8 @@ fn mark(repo: &Repo, name: &str) {
     std::fs::write(bin(repo).join(name), "").unwrap();
 }
 
-/// Takes unit 5 through its review, merges unit 6 over it, and runs unit 5 on into the conflict
-/// and the build that resolves it, which waits for `go`. Then starts unit 7, which passes its
-/// review and waits for unit 5. Returns the runs of units 5 and 7.
+/// The build of unit 5 that resolves its conflict with unit 6 waits for `go`, and unit 7 waits for
+/// unit 5. Returns the runs of units 5 and 7.
 fn overtaken(repo: &Repo, path: &str) -> (Child, Child) {
     // Three gates: before build, review and ship.
     for _ in 0..3 {
@@ -165,7 +155,6 @@ fn a_unit_that_passed_review_and_met_a_conflict_merges_before_one_that_came_to_s
     let (five, seven) = overtaken(&repo, &path);
     assert_eq!(merged(&repo), ["6"]);
 
-    // Anyone who asks is told which unit is waited for.
     let show = shown(&repo, &path, "7");
     assert_eq!(show["waits_for"], 5);
     assert_eq!(show["state"], "ship");
@@ -190,7 +179,6 @@ fn a_unit_that_passed_review_and_met_a_conflict_merges_before_one_that_came_to_s
     lock.lock().unwrap();
     lock.unlock().unwrap();
 
-    // Unit 7 merges while unit 5 is still looked back at.
     script(
         &bin(&repo),
         "on-retro",
@@ -215,7 +203,6 @@ fn a_unit_that_passed_review_and_met_a_conflict_merges_before_one_that_came_to_s
             &json!({"unit": 7, "state": "ship", "waits_for": null}),
         ]
     );
-    // It went through `ship` once.
     let ships = seven.iter().filter(|e| e["from"] == "ship").count();
     assert_eq!(ships, 1);
     assert!(!reservation(&repo, "5").exists());
@@ -226,8 +213,7 @@ fn a_risk_session_that_hangs_on_a_reserving_unit_holds_the_others_up_only_for_it
     let repo = Repo::new();
     let path = three_units(&repo, Fakes::passing());
     let (five, seven) = overtaken(&repo, &path);
-    // Only the session on the resolved change hangs, while unit 5 holds the reservation. The harness
-    // timeout is the default, an hour.
+    // Only the session on the resolved change hangs. The harness timeout is the default, an hour.
     let kept = bin(&repo).join("claude.plain");
     std::fs::rename(bin(&repo).join("claude"), &kept).unwrap();
     script(
@@ -281,7 +267,7 @@ fn a_reserving_unit_that_is_stopped_lets_the_others_merge() {
     assert!(!reservation(&repo, "5").exists());
 }
 
-/// Kills the run `five` of unit 5, and the build it would leave behind to work beside the next one.
+/// Kills also the build that the run would leave behind to work beside the next one.
 fn killed(repo: &Repo, five: &mut Child) {
     five.kill().unwrap();
     five.wait().unwrap();
@@ -313,7 +299,6 @@ fn a_reserving_unit_whose_process_is_killed_lets_the_others_merge_and_merges_whe
     assert!(!reservation(&repo, "5").exists());
 }
 
-/// The last rebase on resume of unit 5, as the run log says it went.
 fn rebase_on_resume(repo: &Repo) -> Option<Value> {
     log(repo)
         .into_iter()
@@ -459,7 +444,7 @@ fn a_unit_alone_merges_after_its_conflict_without_waiting_and_lets_go_once_merge
     assert!(!bin(&repo).join("kept").exists(), "still reserved");
 }
 
-/// Unit 6 as a process runs it that holds the reservation `kept`, for as long as it lives.
+/// Unit 6 holds its reservation for as long as this lives.
 struct Reserving {
     _lock: std::fs::File,
 }
@@ -610,7 +595,6 @@ fn a_unit_stopped_while_it_waits_ends_at_once_and_stays_in_ship() {
         printed.last().unwrap(),
         &json!({"unit": 5, "stopped": "by_request", "state": "ship"})
     );
-    // It waits no longer, for no process runs it.
     assert!(shown(&repo, &path, "5").get("waits_for").is_none());
     assert!(reservation(&repo, "6").exists());
 }
@@ -676,7 +660,6 @@ fn a_reservation_left_by_a_crash_ends_when_the_unit_is_run_without_merging() {
     let file = reservation(&repo, "5");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "{\"order\":1}").unwrap();
-    // At a gate the unit may still merge next.
     run_args(&repo, &path, &["unit", "run", "5", "--merge"]).success();
     assert!(file.exists());
     run_args(&repo, &path, &["unit", "run", "5"]).success();

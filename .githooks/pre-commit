@@ -1,5 +1,4 @@
 #!/bin/sh
-# Enable with: git config core.hooksPath .githooks
 set -eu
 root=$(git rev-parse --show-toplevel)
 "$root/scripts/scan-secrets.sh" --staged --if-installed

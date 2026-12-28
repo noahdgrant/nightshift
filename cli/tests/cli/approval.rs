@@ -1,5 +1,3 @@
-//! The approval of a spec and of a plan: how a person gives it, and that nothing is built without.
-
 use serde_json::{json, Value};
 
 use crate::auto::{auto, events as auto_events};
@@ -13,7 +11,6 @@ fn planned() -> String {
     format!("<!-- ns:plan -->\n{PLAN}")
 }
 
-/// The fingerprint in the line a comment that approves `texts` opens with.
 fn fingerprint(subject: &str, texts: &[&str]) -> String {
     let line = approval_line("approved", subject, texts);
     line.split(' ').nth(3).unwrap().to_string()
@@ -27,7 +24,6 @@ fn stderr(out: &assert_cmd::assert::Assert) -> String {
     String::from_utf8(out.get_output().stderr.clone()).unwrap()
 }
 
-/// What `ns unit show` prints of a unit whose spec no person has approved.
 pub fn waiting_shown() -> Value {
     let repo = Repo::new();
     forge(&repo, "Vague.", &["status:needs-define"]);
@@ -74,7 +70,6 @@ fn a_person_reads_the_spec_approves_that_text_and_the_unit_says_who_and_when() {
         .contains("> Yes, go on."));
     assert!(shown.get("waits_for_approval").is_none(), "{shown}");
 
-    // A second time adds nothing.
     ns(&repo, &approve).success();
     assert_eq!(gh_log(&repo).matches("ns:approved").count(), 1);
 }
@@ -165,7 +160,6 @@ fn a_session_that_ns_started_approves_nothing() {
     assert!(!gh_log(&repo).contains("issue comment"));
 }
 
-/// Pages of comments by the team for the fakes of `run`, oldest first.
 fn page(bodies: &[&str]) -> &'static str {
     let page: Vec<Value> = bodies
         .iter()
@@ -182,7 +176,6 @@ fn page(bodies: &[&str]) -> &'static str {
     Box::leak(page.into_boxed_str())
 }
 
-/// A unit that is ready and waits, as its comments say it, and what the wait is about.
 fn waiting() -> Vec<(Fakes, &'static str)> {
     let with = |bodies: &[&str], cleared| Fakes {
         comments: page(bodies),

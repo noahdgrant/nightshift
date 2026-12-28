@@ -36,8 +36,6 @@ fn an_account_that_is_not_a_name_is_refused() {
     assert!(!file.exists());
 }
 
-/// Runs `ns runner start --dry-run`, which asks the forge for the open units, with a `gh` that logs the
-/// `GH_TOKEN` each call has, and answers `auth token` with `tok-<account>`.
 fn dry_run(config_text: Option<&str>, token_in_env: Option<&str>) -> String {
     let repo = Repo::new();
     let tmp = repo.path.parent().unwrap().to_path_buf();

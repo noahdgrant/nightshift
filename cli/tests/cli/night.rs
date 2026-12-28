@@ -1,6 +1,3 @@
-//! `ns runner start --supervised`, driven by a fake supervisor that runs each offer with the fake
-//! `claude` of `run.rs`.
-
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::Child;
@@ -15,7 +12,6 @@ use crate::run::{
 };
 use crate::session::{ns, ns_out, offer_run};
 
-/// The fakes of a night of units 5 and 6, which stay ready however `ns` labels them.
 pub fn two_units() -> Fakes {
     Fakes {
         labels_follow_edits: false,
@@ -24,7 +20,6 @@ pub fn two_units() -> Fakes {
     }
 }
 
-/// Starts `ns runner start --supervised` with `extra` arguments in the background.
 fn night_spawn(repo: &Repo, path: &str, extra: &[&str]) -> Child {
     let mut args = vec![
         "runner",
@@ -39,38 +34,33 @@ fn night_spawn(repo: &Repo, path: &str, extra: &[&str]) -> Child {
     ns(repo, path, &args).spawn().unwrap()
 }
 
-/// A time of day `minutes` from now, for `--until`.
 pub fn in_minutes(minutes: i64) -> String {
     (chrono::Local::now() + chrono::Duration::minutes(minutes))
         .format("%H:%M")
         .to_string()
 }
 
-/// A time of day for an `--until` that no test reaches: as far from passed as from a day away.
+/// As far from passed as from a day away, so no test reaches it.
 pub fn in_half_a_day() -> String {
     in_minutes(720)
 }
 
-/// The file that says how far ahead of the real time `ns` reads the clock, for
-/// `NS_CLOCK_AHEAD_FILE`. Until [`day_pass`] the clock is the real one.
+/// The file says how far ahead of the real time `ns` reads the clock.
 pub fn clock_file(repo: &Repo) -> PathBuf {
     repo.path.parent().unwrap().join("clock-ahead")
 }
 
-/// Moves the clock of an `ns` started with [`clock_file`] a day on, past any `--until`.
 pub fn day_pass(repo: &Repo) {
     std::fs::write(clock_file(repo), "86400").unwrap();
 }
 
-/// Sets the clock of an `ns` started with [`clock_file`] to noon, so that the date stays the same
-/// from one command to the next.
+/// Noon, so that the date stays the same from one command to the next.
 pub fn noon_set(repo: &Repo) {
     let now = chrono::Local::now().naive_local();
     let noon = now.date().and_hms_opt(12, 0, 0).unwrap();
     std::fs::write(clock_file(repo), (noon - now).num_seconds().to_string()).unwrap();
 }
 
-/// What the night wrote for a person to read in the morning.
 pub fn night_summary(repo: &Repo) -> String {
     let file = std::fs::read_dir(repo.path.join(".git/ns"))
         .unwrap()
@@ -85,12 +75,10 @@ pub fn night_summary(repo: &Repo) -> String {
     std::fs::read_to_string(file).unwrap()
 }
 
-/// The ids of the offers that a supervisor could still claim or end.
 fn offers_left(repo: &Repo, path: &str) -> Vec<Value> {
     lines(&ns_out(repo, path, &["session", "list"]).stdout)
 }
 
-/// Reads the night's lines until one `found` takes, and returns it with every line read.
 fn night_until(
     out: &mut BufReader<std::process::ChildStdout>,
     seen: &mut Vec<Value>,
@@ -107,8 +95,6 @@ fn night_until(
     }
 }
 
-/// Reads the night's lines until it ends, running each offer it makes, running each offer it makes, and returns every line and
-/// whether the night succeeded.
 fn night_supervise(repo: &Repo, path: &str, mut night: Child) -> (Vec<Value>, bool) {
     let mut seen = Vec::new();
     for line in BufReader::new(night.stdout.take().unwrap()).lines() {
@@ -142,7 +128,6 @@ fn a_supervised_night_runs_two_units_through_offers_and_starts_no_harness() {
     let offers: Vec<&str> = seen.iter().filter_map(|l| l["offer"].as_str()).collect();
     assert_eq!(offers.first(), Some(&"5-build-1"));
     assert!(offers.contains(&"6-build-1"), "{offers:?}");
-    // Every session ran in the fake supervisor, none under `ns`: `claude` was never given `-p`.
     let calls =
         std::fs::read_to_string(repo.path.parent().unwrap().join("bin/claude.calls")).unwrap();
     assert!(!calls.contains("-p"), "{calls}");
@@ -176,7 +161,6 @@ fn a_usage_limit_that_resets_after_until_ends_the_night_and_removes_the_offer() 
         "{stop}"
     );
     assert!(night.wait().unwrap().success());
-    // The unit keeps its state and no attempt was spent; unit 6 was not started.
     assert!(
         seen.iter()
             .all(|l| l.get("attempt").is_none() && l["unit"] != 6),
@@ -192,7 +176,6 @@ fn a_usage_limit_that_resets_after_until_ends_the_night_and_removes_the_offer() 
     );
 }
 
-/// Runs a night under `--supervised` that no supervisor serves, until its time to stop comes.
 pub fn unclaimed_night(repo: &Repo, path: &str) -> std::process::Output {
     // Each read of the clock by `ns` is an hour later than the last, so a time 14 hours and a half
     // away passes while the first offer waits, and not before the night starts its first unit.
@@ -238,7 +221,6 @@ fn an_offer_no_one_claims_by_until_is_removed_and_the_night_names_it() {
         seen.last().unwrap(),
         &json!({"stopped": "until", "offer": "5-build-1"})
     );
-    // The unit was not run to the end, nor was the next one started, nor was the streak touched.
     assert!(
         seen.iter()
             .all(|l| l["unit"] != 6 && l["stopped"] != "went_wrong"),
@@ -252,9 +234,6 @@ fn an_offer_no_one_claims_by_until_is_removed_and_the_night_names_it() {
     );
 }
 
-/// Stops a night whose first offer `before` was done to, with `stop`, and checks that the night
-/// ended on the runner's stop, no offer is left and the first offer can be neither started nor
-/// ended. Returns what the night printed.
 fn stopped_while_offered(
     stop: &[&str],
     before: &dyn Fn(&Repo, &str, &str),
@@ -272,11 +251,9 @@ fn stopped_while_offered(
     args.extend(stop);
     let asked = ns_out(&repo, &path, &args);
     assert!(asked.status.success(), "{asked:?}");
-    // A stop that waits for the unit leaves the offer for the supervisor to run.
     if first_runs {
         offer_run(&repo, &path, &first, Some("sub-model"));
     }
-    // What a supervisor does on: run every offer the night still makes, as it does until it ends.
     for line in out.lines() {
         let line: Value = serde_json::from_str(&line.unwrap()).unwrap();
         if let Some(id) = line["offer"].as_str() {
@@ -314,7 +291,6 @@ fn a_stop_now_ends_a_night_with_a_claimed_offer_and_removes_it() {
 #[test]
 fn a_stop_ends_a_night_once_the_unit_it_runs_has_ended_and_leaves_no_offer() {
     let seen = stopped_while_offered(&[], &|_, _, _| {}, true);
-    // Unit 5 went on to its end, and no other unit was started.
     assert!(
         seen.iter().any(|l| l["unit"] == 5 && l["ok"] == true),
         "{seen:?}"
@@ -373,7 +349,6 @@ fn a_night_of_two_units_waits_out_a_usage_limit_and_ends_on_an_offer_no_one_clai
     let repo = Repo::new();
     codeowners_set(&repo, "*\n");
     let path = tools(&repo, &two_units());
-    // The time to stop comes when the test moves the clock, once unit 6 is offered.
     let mut night = ns(
         &repo,
         &path,
@@ -396,8 +371,6 @@ fn a_night_of_two_units_waits_out_a_usage_limit_and_ends_on_an_offer_no_one_clai
         .unwrap();
     let mut out = BufReader::new(night.stdout.take().unwrap());
     let mut seen = Vec::new();
-    // The first build meets a usage limit that resets at once, and is offered again after the
-    // shortest wait `ns` makes for one.
     let first = night_until(&mut out, &mut seen, |l| l.get("offer").is_some());
     assert_eq!(first["offer"], "5-build-1");
     assert!(ns_out(&repo, &path, &["session", "start", "5-build-1"])
@@ -416,7 +389,6 @@ fn a_night_of_two_units_waits_out_a_usage_limit_and_ends_on_an_offer_no_one_clai
     let again = night_until(&mut out, &mut seen, |l| l.get("offer").is_some());
     assert_eq!(again["offer"], "5-build-1");
     offer_run(&repo, &path, "5-build-1", Some("sub-model"));
-    // Every other offer of unit 5 is run; those of unit 6 are left alone.
     for line in out.lines() {
         let line: Value = serde_json::from_str(&line.unwrap()).unwrap();
         match line["offer"].as_str() {
@@ -427,7 +399,6 @@ fn a_night_of_two_units_waits_out_a_usage_limit_and_ends_on_an_offer_no_one_clai
         seen.push(line);
     }
     assert!(night.wait().unwrap().success(), "{seen:?}");
-    // No attempt was spent on the limit, and unit 5 merged.
     assert!(seen.iter().all(|l| l.get("attempt").is_none()), "{seen:?}");
     assert!(
         seen.iter().any(|l| l["unit"] == 5 && l["ok"] == true),
@@ -446,7 +417,6 @@ fn a_night_of_two_units_waits_out_a_usage_limit_and_ends_on_an_offer_no_one_clai
     );
 }
 
-/// A night of units 5 and 6, which 6 waits for, where only 5's change request needs a person.
 fn chained_units() -> Fakes {
     Fakes {
         units: &[5, 6],
@@ -531,7 +501,6 @@ fn the_next_night_with_merge_merges_a_waiting_unit_approved_since_and_runs_what_
     auto(&repo, &chained_units(), &["--merge"]).success();
     assert!(!gh_log(&repo).contains("pr merge"));
     approve(&repo, &["5"]);
-    // Without `--merge` the night leaves it be.
     auto(&repo, &chained_units(), &[]).success();
     assert!(!gh_log(&repo).contains("pr merge"));
     let out = auto(&repo, &chained_units(), &["--merge"]).success();
@@ -579,7 +548,6 @@ fn a_night_with_a_filter_leaves_what_is_outside_it_and_its_summary_names_the_fil
     let repo = Repo::new();
     auto(&repo, &Fakes::passing(), &[]).success();
     approve(&repo, &["5", "--note", "5 is good"]);
-    // Unit 5 waits for a person, is approved, and is in no milestone.
     let out = auto(&repo, &Fakes::passing(), &["--merge", "--milestone", "v1"]).success();
     let ran: Vec<_> = events(&out)
         .into_iter()
@@ -589,7 +557,6 @@ fn a_night_with_a_filter_leaves_what_is_outside_it_and_its_summary_names_the_fil
     assert!(approved_merges(&repo).is_empty());
     let summary = night_summary(&repo);
     assert!(summary.contains("\nFilter: milestone v1\n"), "{summary}");
-    // The same night without the filter merges it.
     auto(&repo, &Fakes::passing(), &["--merge"]).success();
     assert_eq!(approved_merges(&repo).len(), 1);
 }

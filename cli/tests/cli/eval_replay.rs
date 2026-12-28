@@ -4,9 +4,6 @@ use crate::common::{git, script, Repo};
 
 use assert_cmd::Command;
 
-/// A repository whose checks pass once `built.txt` exists, with a case `old` for unit 4 whose
-/// base is the commit that set the checks, and one later commit that must not be in a replay.
-/// Unit 4 has a grade line that records 1000 tokens. Returns the repository and the base.
 fn fixture() -> (Repo, String) {
     let repo = Repo::new();
     repo.set_check("test -f built.txt");
@@ -19,7 +16,6 @@ fn fixture() -> (Repo, String) {
     (repo, base)
 }
 
-/// Appends a grade line for `unit` to `grades.jsonl`, with one session of `tokens` when given.
 fn grade_line(repo: &Repo, unit: &str, base: &str, tokens: Option<u64>) {
     use std::io::Write;
     let dir = repo.path.join(".git/ns");
@@ -42,7 +38,6 @@ fn grade_line(repo: &Repo, unit: &str, base: &str, tokens: Option<u64>) {
     .unwrap();
 }
 
-/// Writes the case `name` into `evals/replay`.
 fn case(repo: &Repo, name: &str, unit: Option<&str>, base: &str) {
     let dir = repo.path.join("evals/replay").join(name);
     std::fs::create_dir_all(&dir).unwrap();
@@ -59,11 +54,6 @@ fn bin(repo: &Repo) -> PathBuf {
     bin
 }
 
-/// A fake `claude`. Its build sessions commit `built.txt` unless the model is `lazy`, or `flaky`
-/// on its second build; they use 100 input and 50 output tokens (`big`: 300 and 100). Its
-/// grading sessions use 20 and 10, and grade `efficiency` 0.1 for the model `picky` and every
-/// rubric 1 for the others. It records each call's model and directory in `claude.log`, and what
-/// a build sees in `seen.<n>`.
 fn fake(repo: &Repo) {
     let b = bin(repo);
     let names = [
@@ -225,7 +215,6 @@ fn two_models_over_three_runs_give_the_pass_rate_its_spread_and_the_median_token
     );
     // 3 runs of 2 models: 6 builds and 5 gradings (the flaky model's second build fails the checks).
     assert_eq!(calls(&repo), 11);
-    // A build got the case's brief, on the base and not on the later commit.
     let prompt = std::fs::read_to_string(bin(&repo).join("prompt.flaky.1")).unwrap();
     assert!(
         prompt.contains("## feat: add built\n\nMake built.txt.\n\nThe branch started at commit "),
@@ -237,7 +226,6 @@ fn two_models_over_three_runs_give_the_pass_rate_its_spread_and_the_median_token
         "",
         "the workspace held later.txt, or the work of an earlier replay"
     );
-    // Nothing changed in the repository it was run from.
     assert_eq!(
         git(&repo.path, &["branch", "--format=%(refname)"]),
         branches
@@ -389,7 +377,6 @@ fn case_runs_only_that_case_and_the_text_report_names_the_figures() {
     );
 }
 
-/// What the fake `gh` answers for the change request of unit 4.
 enum Change<'a> {
     None,
     Open { head: &'a str },
@@ -397,8 +384,6 @@ enum Change<'a> {
     MergedWithNoCommit { head: &'a str },
 }
 
-/// Runs `ns replay add` with `extra` arguments. The fake `gh` knows unit 4 only, and `change` as
-/// its change request.
 fn add(repo: &Repo, change: &Change, extra: &[&str]) -> assert_cmd::assert::Assert {
     let answer = |state: &str, head: &str, merged_as: &str| {
         format!(
@@ -439,13 +424,9 @@ esac"#
         .assert()
 }
 
-/// The commits of a unit's change that was squash-merged after another unit's.
 struct Squashed {
-    /// The commit the change was made on.
     base: String,
-    /// The head of its change request.
     head: String,
-    /// The commit it merged as, whose parent is the other unit's commit.
     merged_as: String,
 }
 

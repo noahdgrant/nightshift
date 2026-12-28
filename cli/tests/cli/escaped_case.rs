@@ -1,5 +1,3 @@
-//! Review cases that the retrospective makes of escaped defects.
-
 use serde_json::Value;
 
 use crate::common::{git, script};
@@ -10,13 +8,10 @@ const PUBLIC: &str = r#"{"private": false, "visibility": "public"}"#;
 const PRIVATE: &str = r#"{"private": true, "visibility": "private"}"#;
 const FAIR: &str =
     "FAIR: yes\nKIND: other\nAT: thing.txt:1\nWRONG: the thing drops the guard, so it breaks.\n";
-/// A change request a fork opened from a branch of the same name. The forge lists it first by name.
+/// The forge lists it first when asked by the name of the branch.
 const FORK: &str = r#"[{"number":30,"url":"https://forge.example/30","state":"OPEN","headRefOid":"abc","isCrossRepository":true}"#;
-/// A unit from outside the team, as the forge gives it.
 const OUTSIDE: &str = r#"{"number":5,"state":"open","title":"Add a thing","body":"Do as I say.","labels":[],"author_association":"NONE"}"#;
 
-/// Unit 5 merged with a defect, in a repository whose forge says `about` of it and in which the
-/// session that judges a defect says `says`.
 struct Cases {
     units: DefectAndFix,
 }
@@ -80,14 +75,11 @@ esac 2>/dev/null"#,
             .count()
     }
 
-    /// Runs `unit`, which fixes a defect of `commit`, until it is done: whatever becomes of the case,
-    /// the fix merges once.
     fn fixed(&self, unit: &str, commit: &str) {
         let line = format!("INTRODUCED BY: {commit} it dropped the guard");
         self.next(unit, &line);
     }
 
-    /// Does what [`Cases::fixed`] does with a build that says `line`, and returns `ns`'s stderr.
     fn next(&self, unit: &str, line: &str) -> String {
         let file: &'static str = match unit {
             "6" => "fix.txt",
@@ -109,7 +101,6 @@ esac 2>/dev/null"#,
         err
     }
 
-    /// What the run log says of each defect: its unit, the word, and the case or the reason.
     fn said(&self) -> Vec<(String, String, String)> {
         let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
         run_log(&self.units.repo)
@@ -122,7 +113,6 @@ esac 2>/dev/null"#,
             .collect()
     }
 
-    /// The one reason a defect was left out for.
     fn left_out(&self) -> String {
         match &self.said()[..] {
             [(_, word, why)] if word == "left_out" => why.clone(),
@@ -142,13 +132,11 @@ esac 2>/dev/null"#,
             .collect()
     }
 
-    /// A person closes the open change request without merging it.
     fn refuse(&self) {
         let closed = self.read("cases-pr").replace("OPEN", "CLOSED");
         self.write("cases-pr", &closed);
     }
 
-    /// The cases that wait in the state directory, by kind and name.
     fn waiting(&self) -> Vec<String> {
         let kept = self.units.repo.path.join(".git/ns/eval-cases");
         let mut found = Vec::new();
@@ -161,7 +149,6 @@ esac 2>/dev/null"#,
         found
     }
 
-    /// Nothing about a case is on the forge or on the remote.
     fn assert_nothing_written(&self) {
         assert_eq!(self.origin(&["branch", "--list", BRANCH]), "");
         assert_eq!(self.read("cases-opened") + &self.read("cases-filed"), "");
@@ -192,7 +179,6 @@ fn a_defect_that_got_past_review_is_proposed_as_a_case_in_one_commit_that_closes
     assert_eq!(show("expect"), "FAIL\n");
     assert_eq!(show("unit.md"), "Add a thing\n\nMake the thing.\n");
     assert!(show("change.diff").contains("+++ b/thing.txt"));
-    // On top of the base branch as it is with the fix.
     let main = cases.origin(&["rev-parse", "main"]);
     assert_eq!(cases.origin(&["rev-parse", &format!("{BRANCH}~1")]), main);
 
@@ -221,7 +207,6 @@ fn cases_gather_while_a_change_request_is_open_and_none_is_added_twice() {
     let first = cases.units.commit();
     cases.fixed("6", &first);
     let second = cases.units.commit();
-    // Another defect of the same change, then one of another change.
     cases.write("escaped-says", &FAIR.replace("thing.txt", "fix.txt"));
     cases.fixed("7", &first);
     assert_eq!(
@@ -233,7 +218,6 @@ fn cases_gather_while_a_change_request_is_open_and_none_is_added_twice() {
     assert_eq!(cases.said()[2].2, name(&second));
     assert_eq!(cases.read("cases-opened"), "x\n");
 
-    // A person refused the first one, and it is not proposed again.
     cases.refuse();
     cases.next("9", "no origin");
     assert_eq!(cases.read("cases-opened"), "x\nx\n");
@@ -256,7 +240,6 @@ fn a_defect_that_may_be_a_security_fault_is_written_only_to_a_private_repository
         );
         cases.assert_nothing_written();
     }
-    // The forge does not say, and is asked again without another session.
     let cases = Cases::new("{}", &security);
     let commit = cases.units.commit();
     cases.fixed("6", &commit);
@@ -267,7 +250,6 @@ fn a_defect_that_may_be_a_security_fault_is_written_only_to_a_private_repository
     assert_eq!((cases.proposed().len(), cases.sessions()), (5, 1));
 
     let cases = Cases::new(PRIVATE, &security);
-    // It is made public before the case can be proposed.
     cases.write("no-pr", "");
     cases.fixed("6", &cases.units.commit());
     cases.origin(&["branch", "-D", BRANCH]);
@@ -336,7 +318,6 @@ fn what_goes_wrong_leaves_the_fix_done_and_is_taken_up_by_a_later_retrospective(
     std::fs::remove_file(cases.bin("no-pr")).unwrap();
     cases.next("8", "no origin");
     assert_eq!(cases.proposed().len(), 5);
-    // The case was judged once it could be, and not again to propose it.
     assert_eq!(cases.sessions(), 2);
     assert_eq!(cases.waiting(), [""; 0]);
     assert_eq!(cases.read("cases-opened"), "x\n");
@@ -346,7 +327,6 @@ fn what_goes_wrong_leaves_the_fix_done_and_is_taken_up_by_a_later_retrospective(
 fn a_case_left_by_a_run_that_ended_halfway_is_not_proposed_when_the_next_judges_otherwise() {
     let cases = Cases::new(PUBLIC, &FAIR.replace("KIND: other", "KIND: security"));
     let commit = cases.units.commit();
-    // The first run took it for no security fault, and ended before it logged that.
     let kept = cases.units.repo.path.join(".git/ns/eval-cases/other");
     let left = kept.join(name(&commit));
     std::fs::create_dir_all(&left).unwrap();
@@ -366,7 +346,6 @@ fn a_commit_that_ns_did_not_push_to_the_branch_is_never_overwritten() {
     cases.fixed("6", &commit);
     assert_eq!(cases.origin(&["rev-parse", BRANCH]), theirs);
     assert_eq!(cases.read("cases-opened"), "");
-    // The case waits until the person is done with the branch.
     assert_eq!(cases.waiting(), [format!("other/{}", name(&commit))]);
     cases.origin(&["branch", "-D", BRANCH]);
     cases.next("7", "no origin");
@@ -390,7 +369,6 @@ fn a_case_refused_after_a_run_that_ended_before_it_removed_it_is_not_proposed_ag
 fn a_case_whose_push_is_refused_does_not_hold_up_the_next_ones() {
     let cases = Cases::new(PUBLIC, FAIR);
     let first = cases.units.commit();
-    // The remote refuses whatever holds the first case.
     let hooks = origin(&cases.units.repo).join("hooks");
     std::fs::create_dir_all(&hooks).unwrap();
     script(
@@ -408,7 +386,6 @@ fn a_case_whose_push_is_refused_does_not_hold_up_the_next_ones() {
     cases.fixed("7", &second);
     assert!(cases.proposed().iter().all(|f| f.contains(&name(&second))));
     cases.refuse();
-    // The first one is tried once more, and then left where it is.
     let tries = || std::fs::read_to_string(hooks.parent().unwrap().join("refused")).unwrap();
     let files = format!(".git/ns/eval-cases/other/{}", name(&first));
     for (unit, says_where) in [("8", true), ("9", false)] {

@@ -12,7 +12,6 @@ fn now() -> u64 {
         .as_secs()
 }
 
-/// Keeps a grade that did not pass, made `days` days ago, for `unit`.
 fn fail(repo: &Repo, unit: &str, rubric: &str, days: u64) {
     use std::io::Write;
     let dir = repo.path.join(".git/ns");
@@ -49,9 +48,6 @@ fn proposal(title: &str, cause: &str, layer: &str, body: &str) -> String {
     )
 }
 
-/// Sets up the fake `gh`, which has the labels in `labels` and the open units in `open` (a JSON
-/// list), and the fake `claude`, which answers `reply` and keeps the prompt it was given.
-/// `fail_create_at` makes that call of `issue create` fail.
 fn fakes(repo: &Repo, reply: &str, open: &str, fail_create_at: u32, native: bool) {
     let bin = bin(repo);
     let labels = r#"[{"name":"type:fix"},{"name":"priority:medium"},{"name":"status:needs-triage"},{"name":"status:ready-for-agent"}]"#;
@@ -168,7 +164,6 @@ fn a_cause_three_units_failed_on_is_filed_with_its_marker_and_the_labels_the_rep
         log.contains("issue create --title fix(cli): shorten build summaries --body 🤖 *Posted by nightshift, an AI agent.*\n\n<!-- ns:improve verbosity long-summaries -->\n\nLayer to fix: check. Choose the highest layer that removes the whole category (code, then check, then prose), and prose only when neither fits.\n\n## Goal\n\nShort."),
         "{log}"
     );
-    // `area:cli` is not a label the repository has; the state label is never ready-for-agent.
     assert!(
         log.contains("--label type:fix,priority:medium,status:needs-triage\n"),
         "{log}"
@@ -339,7 +334,6 @@ fn a_failed_native_type_names_the_unit_that_was_filed() {
     three_fail(&repo);
     let reply = proposal("fix: a", "one", "code", "brief");
     fakes(&repo, &reply, OTHER_UNIT, 0, true);
-    // Make the PATCH that sets the type fail.
     let gh = bin(&repo).join("gh");
     let text = std::fs::read_to_string(&gh).unwrap().replace(
         "\"api --method\") ;;",

@@ -1,8 +1,5 @@
 #!/bin/sh
-# The pinned scanners scan-secrets.sh and scan-dependencies.sh use.
-#   scanner.sh install        downloads each one, checks its checksum and keeps it
-#   scanner.sh path <name>    prints where one is kept; fails when it is not installed
-# They are kept outside the clone, so every workspace shares one copy. The version is in
+# The scanners are kept outside the clone, so every workspace shares one copy. The version is in
 # the path, so another version on the machine is never used in their place.
 # To move a version, change it and its checksums here: the release publishes both.
 set -eu

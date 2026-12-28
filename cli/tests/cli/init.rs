@@ -2,7 +2,6 @@ use crate::common::{labels_json, script, Repo, LABEL_DESCRIPTIONS};
 
 use assert_cmd::Command;
 
-/// A `gh` that has the labels listed in `labels.json` next to it, and logs every call.
 fn gh(repo: &Repo) -> std::path::PathBuf {
     let tmp = repo.path.parent().unwrap();
     let bin = tmp.join("bin");
@@ -41,7 +40,6 @@ fn init_cmd(repo: &Repo, dir: &std::path::Path) -> Command {
     cmd
 }
 
-/// Has the remote of `repo`, if it has one, be at `address`.
 fn remote_move(repo: &Repo, address: &str) {
     // `git remote` also lists one that only the settings of the user running the tests name.
     let get = ["config", "--local", "--default", "", "remote.origin.url"];
@@ -50,8 +48,6 @@ fn remote_move(repo: &Repo, address: &str) {
     }
 }
 
-/// `ns init` for the framework alone in a repository on GitHub, with a `gh` that logs any call made
-/// to it.
 fn framework_cmd(repo: &Repo) -> Command {
     let bin = gh(repo);
     remote_move(repo, "https://github.com/o/r.git");
@@ -70,7 +66,6 @@ fn framework_in(repo: &Repo) -> serde_json::Value {
     serde_json::from_slice(&out.get_output().stdout).unwrap()
 }
 
-/// The paths of the files `git` sees as changes.
 fn changes(repo: &Repo) -> Vec<String> {
     crate::common::git(&repo.path, &["status", "--porcelain", "-uall"])
         .lines()
@@ -401,12 +396,10 @@ fn the_flags_choose_the_conventions_and_what_the_project_is_without_a_terminal()
     ] {
         assert!(settings.contains(line), "{settings}");
     }
-    // Run again, it takes the saved answers and changes nothing.
     let again = framework_in(&repo);
     assert_eq!(again["conventions"]["closes_issue"]["source"], "saved");
     assert_eq!(agents(&repo), written);
     assert_eq!(manifest(&repo), settings);
-    // The factory adds the one that was turned down and, for its `CODEOWNERS`, the owned files.
     let factory = init_in(&repo);
     assert_eq!(factory["conventions"]["closes_issue"]["source"], "factory");
     assert_eq!(agents(&repo), format!("{written}{OWNED}{ISSUES}"));
@@ -438,7 +431,6 @@ fn a_repository_with_owners_is_told_to_wait_for_their_approval_unless_it_says_so
     );
 }
 
-/// Runs `cmd`, which must succeed, and returns its report and what it said on stderr.
 fn said(cmd: &mut Command) -> (serde_json::Value, String) {
     let out = cmd.assert().success();
     let out = out.get_output();
@@ -774,7 +766,6 @@ fn init_writes_the_check_of_each_chosen_convention_and_no_other() {
         assert_eq!(workflows(&repo), written);
         assert_eq!(report["workflows_written"], written.len());
         assert_eq!(framework_in(&repo)["workflows_written"], 0);
-        // Nobody was there to ask, so only the labels for the issue forms were read, once.
         assert_eq!(gh_log(&repo), FORMS_READ);
     }
 }
@@ -840,7 +831,6 @@ fn init_writes_a_change_request_template_where_the_forge_of_the_repository_reads
         let sections: Vec<_> = text.lines().filter(|l| l.starts_with('#')).collect();
         assert_eq!(sections, ["## Testing", "## Risk", "## How to revert"]);
 
-        // The repository's from now on: an edit stays, and so does its removal once committed.
         std::fs::write(repo.path.join(path), "mine\n").unwrap();
         assert_eq!(init(), false, "{address}");
         assert_eq!(
@@ -906,7 +896,6 @@ fn a_repository_that_wants_no_templates_says_so_once() {
     );
     assert_eq!(templates(&told), [""; 0]);
 
-    // One that got them, and deleted them before a commit, says so in the settings.
     let later = Repo::bare();
     let (report, err) = said(&mut framework_cmd(&later));
     assert_eq!(report["templates"]["source"], "default");
@@ -965,7 +954,6 @@ fn init_names_each_file_it_wrote_or_changed() {
     assert_eq!(files, sorted(changes(&factory)));
     assert!(files.contains(&".github/CODEOWNERS".to_string()));
 
-    // Only what differs, whoever the file belongs to.
     let again = Repo::bare();
     std::fs::write(again.path.join("AGENTS.md"), "# Mine\n").unwrap();
     std::fs::write(again.path.join("CLAUDE.md"), "# Mine too\n").unwrap();
@@ -983,7 +971,6 @@ fn init_names_each_file_it_wrote_or_changed() {
 #[test]
 fn init_tells_a_repository_with_rules_of_its_own_once_that_only_ns_check_counts() {
     const NOTE: &str = "only a run of `ns check` counts";
-    // The AGENTS.md that `ns` writes names `ns check`.
     let (_, err) = said(&mut framework_cmd(&Repo::bare()));
     assert!(!err.contains(NOTE), "{err}");
     let own = || {
@@ -1001,7 +988,6 @@ fn init_tells_a_repository_with_rules_of_its_own_once_that_only_ns_check_counts(
     assert!(!err.contains(NOTE), "{err}");
 }
 
-/// What `ns init` asks the forge for before it writes the issue forms.
 const FORMS_READ: &str =
     "label list --limit 1000 --json name,description\napi orgs/{owner}/issue-types\n";
 
@@ -1015,7 +1001,7 @@ fn on_github_init_writes_two_issue_forms_with_the_labels_the_repository_has() {
     let factory = Repo::bare();
     let report = init_in(&factory);
     assert_eq!(report["issue_forms_written"], 2);
-    // The label it has just made, which the forge's list does not show yet, and no type.
+    // The factory has just made the label, so the forge's list does not show it yet.
     for name in ["feature", "bug"] {
         assert!(form(&factory, name).contains("\nlabels: [\"status:needs-triage\"]\nbody:\n"));
     }
@@ -1044,7 +1030,6 @@ fn init_leaves_a_repository_with_a_template_of_its_own_as_it_is() {
     assert!(!dir.join("feature.yml").exists());
     assert_eq!(gh_log(&repo), "");
 
-    // One it wrote and a person then deleted stays deleted, and so do both once committed.
     let repo = Repo::bare();
     framework_in(&repo);
     std::fs::remove_file(repo.path.join(".github/ISSUE_TEMPLATE/feature.yml")).unwrap();
@@ -1070,13 +1055,11 @@ fn init_says_that_a_workflow_it_leaves_alone_does_not_read_the_commit() {
     assert!(!err.contains("pr-title.yml does not call"), "{err}");
 }
 
-/// A `gh` whose repository, `o/r`, has the default branch `main` with no rule, which logs what it is
-/// sent.
 fn unruled_gh(repo: &Repo) {
     unruled_gh_of(repo, "o/r", "o/r");
 }
 
-/// The same, which takes the checkout for `changed` and answers for `o/r` with `origin`.
+/// The forge takes the checkout for `changed`, and knows `o/r` by the name `origin`.
 fn unruled_gh_of(repo: &Repo, changed: &str, origin: &str) {
     let tmp = repo.path.parent().unwrap();
     script(
@@ -1126,7 +1109,6 @@ fn init_has_the_forge_require_the_checks_once_when_told_yes_and_never_when_told_
     assert_eq!(gh_log(&repo).matches("--method").count(), 1);
 }
 
-/// Nobody is asked, so only the repository that `origin` points at is changed.
 #[test]
 fn the_flag_leaves_the_rules_of_another_repository_than_origin_alone() {
     let repo = Repo::bare();
@@ -1155,13 +1137,12 @@ fn the_flag_changes_a_repository_that_was_renamed_since_it_was_cloned() {
     assert!(err.contains("on main of github.com/O/New."), "{err}");
 }
 
-/// `script` gives `ns` a terminal, so a person's answer can be typed.
+/// `script` gives `ns` a terminal, so an answer can be typed.
 #[test]
 fn on_a_terminal_only_a_typed_yes_makes_the_rule() {
     for (typed, result) in [("", "declined"), ("no", "declined"), ("yes", "created")] {
         let repo = Repo::bare();
         framework_in(&repo);
-        // A fork, whose question names the repository it would change.
         unruled_gh_of(&repo, "up/stream", "o/r");
         let ns = assert_cmd::cargo::cargo_bin("ns");
         let bin = repo.path.parent().unwrap().join("bin");
@@ -1204,7 +1185,6 @@ fn a_check_whose_workflow_does_not_report_it_is_not_required() {
     );
 }
 
-/// The forge has a merge queue, which would wait for a check of a workflow that never runs in it.
 #[test]
 fn a_check_that_does_not_report_in_the_merge_queue_there_is_is_not_required() {
     let repo = Repo::bare();
@@ -1250,7 +1230,6 @@ fn an_existing_closes_unit_workflow_is_left_alone() {
     std::fs::write(dir.join("closes-unit.yml"), "mine\n").unwrap();
     std::fs::write(dir.join("pr-title.yml"), "mine\n").unwrap();
     std::fs::write(dir.join("one-commit.yml"), "mine\n").unwrap();
-    // The script.
     assert_eq!(init_in(&repo)["workflows_written"], 1);
     assert_eq!(
         std::fs::read_to_string(dir.join("closes-unit.yml")).unwrap(),
@@ -1258,8 +1237,6 @@ fn an_existing_closes_unit_workflow_is_left_alone() {
     );
 }
 
-/// A repository whose settings name `closes-issue.yml`, which it has, as its own check that a change
-/// closes an issue.
 fn with_own_check() -> Repo {
     let repo = Repo::bare();
     let dir = repo.path.join(".github/workflows");
@@ -1405,7 +1382,6 @@ fn a_project_that_deploys_gets_the_page_once_with_a_line_that_leads_to_it() {
         assert!(text.contains(part), "{part}: {text}");
     }
     assert!(agents(&repo).ends_with(DEPLOY), "{}", agents(&repo));
-    // The same run gives it the skill, and the hook that asks before a guarded command.
     let skill = ".claude/skills/ns-sdlc-release/SKILL.md";
     assert!(repo.path.join(skill).is_file());
     let settings = std::fs::read_to_string(repo.path.join(".claude/settings.json")).unwrap();
@@ -1420,7 +1396,6 @@ fn a_project_that_deploys_gets_the_page_once_with_a_line_that_leads_to_it() {
     }
 }
 
-/// A page of a person's own is named in `AGENTS.md` only when somebody says that the project deploys.
 #[test]
 fn a_deploy_page_that_is_there_is_linked_only_on_a_yes() {
     let repo = Repo::bare();
@@ -1447,7 +1422,7 @@ fn with_nobody_to_say_whether_the_project_deploys_nothing_is_written_and_the_fla
     assert!(!repo.path.join("docs/agents/deploy.md").exists());
 }
 
-/// `script` gives `ns` a terminal. The questions before this one are answered with their defaults.
+/// The questions before this one are answered with their defaults.
 #[test]
 fn on_a_terminal_only_a_typed_yes_writes_the_deploy_page() {
     for (typed, result) in [("", "declined"), ("yes", "written")] {
@@ -1473,7 +1448,6 @@ fn on_a_terminal_only_a_typed_yes_writes_the_deploy_page() {
         );
         let page = repo.path.join("docs/agents/deploy.md");
         assert_eq!(page.exists(), result == "written");
-        // Like what the project is, it is asked once.
         assert!(!run("").contains(question));
     }
 }

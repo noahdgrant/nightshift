@@ -26,7 +26,6 @@ fn pin(repo: &Repo, version: &str) {
     .unwrap();
 }
 
-/// A fake installed `ns` of `version` that says it ran, and what it was run with.
 fn installed(home: &Path, version: &str) {
     let dir = home.join("versions").join(version);
     std::fs::create_dir_all(&dir).unwrap();
@@ -247,7 +246,7 @@ fn outside_a_repository_there_is_no_pin() {
         .success();
 }
 
-/// `ns args` in `dir` as if another user owned every repository there, which git refuses.
+/// Git refuses a repository that another user owns.
 fn refused(dir: &Path, home: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::cargo_bin("ns").unwrap();
     cmd.args(args)
@@ -263,8 +262,7 @@ fn refused(dir: &Path, home: &Path, args: &[&str]) -> Command {
     cmd
 }
 
-/// What this machine's git, whose words differ by version, says when `ns` asks it for the checkout
-/// `dir` is in.
+/// The words of git differ by version.
 fn git_says(dir: &Path, ns: &Command) -> String {
     let mut git = std::process::Command::new("git");
     git.args(["rev-parse", "--show-toplevel"]).current_dir(dir);
@@ -279,7 +277,6 @@ fn git_says(dir: &Path, ns: &Command) -> String {
     said.trim().to_string()
 }
 
-/// Asserts that `ns` in `dir` stops, saying that it cannot tell the pin and then all that git says.
 fn stops_with_what_git_says(dir: &Path, home: &Path, args: &[&str]) {
     let mut ns = refused(dir, home, args);
     let said = git_says(dir, &ns);
@@ -428,13 +425,10 @@ fn with_no_checkout_or_no_git_this_version_runs() {
     runs(&mut refused(&bare, empty.path(), &["--version"]));
     runs(&mut version(&repo.path.join(".git/refs")));
     runs(&mut version(hollow.path()));
-    // Git is told not to look as far up as the checkout.
     runs(version(&sub).env("GIT_CEILING_DIRECTORIES", &repo.path));
     runs(version(empty.path()).env("PATH", empty.path()));
 }
 
-/// A `bin` with a `gh` that serves release 9.9.9: a tarball holding a fake `ns`, and the checksum
-/// it is published with, which `checksum` can spoil. It logs its arguments.
 fn gh_serving_release(bin: &Path, checksum: &str) -> PathBuf {
     std::fs::create_dir_all(bin).unwrap();
     let stage = bin.parent().unwrap().join("stage");
@@ -538,7 +532,6 @@ fn a_version_that_is_installed_is_not_downloaded_again() {
     assert!(!log.exists());
 }
 
-/// Runs `ns self install` with no version for a user whose home is `user`.
 fn skill_install(user: &Path) -> serde_json::Value {
     let out = Command::cargo_bin("ns")
         .unwrap()
@@ -587,7 +580,6 @@ fn a_skill_that_cannot_be_written_fails_only_an_install_of_the_skill_alone() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     installed(&home, "9.9.9");
-    // A file where the directory should be.
     std::fs::write(home.join("claude"), "").unwrap();
     let out = self_install(&repo, &home, &tmp.path().join("bin")).success();
     let said: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();

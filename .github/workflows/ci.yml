@@ -30,14 +30,12 @@ jobs:
         with:
           workspaces: cli
       # A release PR changes only versions and the changelog, and its code
-      # was checked on main, so it needs only the lock to agree with the
-      # manifest. The job still runs so the required check reports.
+      # was checked on main. The job still runs so the required check reports.
       - name: Check the lock agrees with the manifest
         if: github.head_ref == 'release-please--branches--main'
         run: cargo metadata --locked --format-version 1 --manifest-path cli/Cargo.toml > /dev/null
-      # ns check runs .nightshift/check, which is scripts/ci-local.sh. NS_DEV=1
-      # keeps the build from handing over to a pinned release, which CI does
-      # not have.
+      # NS_DEV=1 keeps the build from handing over to a pinned release, which
+      # CI does not have.
       - name: Run ns check
         if: github.head_ref != 'release-please--branches--main'
         env:

@@ -1,8 +1,7 @@
 #!/bin/sh
-# Enable with: git config core.hooksPath .githooks
 set -eu
 root=$(git rev-parse --show-toplevel)
-# git names each ref it pushes on stdin. What is pushed need not be HEAD. A deleted ref is all zeros.
+# What is pushed need not be HEAD. git gives a deleted ref as all zeros.
 while read -r _ commit _ _; do
   case "$commit" in
     *[!0]*) ;;

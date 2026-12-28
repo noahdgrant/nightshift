@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
-/// Every label `ns` owns with the description this version gives it, as literals.
 #[allow(dead_code)]
 pub const LABEL_DESCRIPTIONS: [(&str, &str); 28] = [
     ("status:needs-triage", "Nobody has looked at this yet"),
@@ -64,9 +63,8 @@ pub const LABEL_DESCRIPTIONS: [(&str, &str); 28] = [
     ),
 ];
 
-/// The line that opens a comment with which a person approved (`word` is `approved`) or `ns` cleared
-/// (`cleared`) the `subject` of a unit, whose text is `texts`: the spec, the spec or else the title
-/// and the description and then the plan, or the title and the description.
+/// `word` is `approved` or `cleared`. For a plan, `texts` holds the spec (or else the title and the
+/// description) and then the plan.
 #[allow(dead_code)]
 pub fn approval_line(word: &str, subject: &str, texts: &[&str]) -> String {
     use sha2::{Digest, Sha256};
@@ -82,8 +80,6 @@ pub fn approval_line(word: &str, subject: &str, texts: &[&str]) -> String {
     format!("<!-- ns:{word} {subject} {of} -->")
 }
 
-/// The arms of a `case` over the arguments of a fake `gh` that give each of `issues`, units as the
-/// forge lists them, the comment that lets it skip its spec.
 #[allow(dead_code)]
 pub fn cleared_arms(issues: &str) -> String {
     let issues: Vec<serde_json::Value> = serde_json::from_str(&format!("[{issues}]")).unwrap();
@@ -102,7 +98,6 @@ pub fn cleared_arms(issues: &str) -> String {
         .collect()
 }
 
-/// The JSON `gh label list` prints for `labels`, each with this version's description.
 #[allow(dead_code)]
 pub fn labels_json(labels: &[&str]) -> String {
     let items: Vec<String> = labels
@@ -118,22 +113,18 @@ pub fn labels_json(labels: &[&str]) -> String {
     format!("[{}]", items.join(","))
 }
 
-/// How long a test waits for what must come. It is only a hang guard, far longer than a loaded
-/// machine needs.
-const HANG: Duration = Duration::from_secs(600);
+const HANG_GUARD: Duration = Duration::from_secs(600);
 
-/// Waits until `there`, failing once every one of `running` has ended without it.
 pub fn wait_until(running: &mut [&mut Child], what: &str, mut there: impl FnMut() -> bool) {
     let started = Instant::now();
     while !there() {
         let ended = running.iter_mut().all(|c| c.try_wait().unwrap().is_some());
         assert!(!ended || there(), "ns ended before {what}");
-        assert!(started.elapsed() < HANG, "never {what}");
+        assert!(started.elapsed() < HANG_GUARD, "never {what}");
         std::thread::sleep(Duration::from_millis(20));
     }
 }
 
-/// What a child has written so far to a pipe that a thread reads until it closes.
 struct Written {
     bytes: Arc<Mutex<Vec<u8>>>,
     reader: JoinHandle<()>,
@@ -156,8 +147,8 @@ impl Written {
         self.bytes.lock().unwrap().clone()
     }
 
-    /// All of it, once the pipe closed. `None` when that is not before `until`, as when a process
-    /// the child left behind holds it open.
+    /// `None` when the pipe did not close before `until`, as when a process the child left behind
+    /// holds it open.
     fn all(&self, until: Instant) -> Option<Vec<u8>> {
         while !self.reader.is_finished() {
             if Instant::now() >= until {
@@ -169,11 +160,10 @@ impl Written {
     }
 }
 
-/// Waits for `child`, whose stdout and stderr are piped, to end and both to close. One that hangs is
-/// killed, and the test fails with what it printed. What the child started is not killed: a harness
-/// has a process group of its own, which only `ns` knows.
+/// What the child started is not killed: a harness has a process group of its own, which only `ns`
+/// knows.
 pub fn output_wait(child: Child) -> Output {
-    output_wait_for(child, HANG)
+    output_wait_for(child, HANG_GUARD)
 }
 
 fn output_wait_for(mut child: Child, limit: Duration) -> Output {
@@ -181,7 +171,6 @@ fn output_wait_for(mut child: Child, limit: Duration) -> Output {
     let stderr = Written::of(child.stderr.take().unwrap());
     let until = Instant::now() + limit;
     let hung = |why: &str| -> ! {
-        // Not read to the end: a process the child started may still hold the pipes open.
         panic!(
             "{why}\nstdout: {}\nstderr: {}",
             String::from_utf8_lossy(&stdout.so_far()),
@@ -209,7 +198,6 @@ fn output_wait_for(mut child: Child, limit: Duration) -> Output {
     }
 }
 
-/// Waits until `ns` waits for a lock another process or the test holds.
 pub fn lock_wait_seen(ns: &mut Child) {
     let pid = format!(" {} ", ns.id());
     // The kernel lists a process that waits for a lock after an arrow.
@@ -221,14 +209,12 @@ pub fn lock_wait_seen(ns: &mut Child) {
     });
 }
 
-/// A git repository with one commit, in a temp dir that also holds its `.workspaces` sibling.
 pub struct Repo {
     _tmp: TempDir,
     pub path: PathBuf,
 }
 
 impl Repo {
-    /// A repository that has the factory, as every command that works on units needs.
     pub fn new() -> Repo {
         let repo = Repo::bare();
         std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
@@ -261,8 +247,8 @@ impl Repo {
         Repo { _tmp: tmp, path }
     }
 
-    /// Publishes `main` as a repository on a forge has it, before the first unit runs. Not once a
-    /// unit has a workspace, so a test may leave the remote without it from then on.
+    /// Does nothing once a unit has a workspace, so a test may leave the remote without `main` from
+    /// then on.
     pub fn main_publish_first(&self) {
         let dir = self.path.parent().unwrap();
         let published = dir.join("origin.git/refs/heads/main").exists();
@@ -279,7 +265,6 @@ impl Repo {
             .join(unit)
     }
 
-    /// Commits the command that runs the repository's checks. Units started after this use it.
     pub fn set_check(&self, command: &str) {
         std::fs::create_dir_all(self.path.join(".nightshift")).unwrap();
         std::fs::write(self.path.join(".nightshift/check"), command).unwrap();
@@ -287,8 +272,7 @@ impl Repo {
         git(&self.path, &["commit", "-q", "-m", "set the checks"]);
     }
 
-    /// Commits the settings holding the hooks `ns repository sync` installs for a session that supervises
-    /// `ns`, as a pinned repository has them, so that a sync leaves the working tree as it was.
+    /// As a pinned repository has them, so that a sync leaves the working tree as it was.
     #[allow(dead_code)]
     pub fn hooks_commit(&self) {
         std::fs::create_dir_all(self.path.join(".claude")).unwrap();
@@ -363,14 +347,12 @@ impl Repo {
     }
 }
 
-/// Puts a script named `name` in `bin`.
+/// A child process writes the file, so this process never has it open for writing. If it did, a
+/// process another test thread started meanwhile would inherit that descriptor and keep the file
+/// busy until it execs, and running the script then fails with "text file busy".
 ///
-/// A child process writes the file, so this process never has it open for writing. If it did,
-/// a process another test thread started meanwhile would inherit that descriptor and keep the
-/// file busy until it execs, and running the script then fails with "text file busy".
-///
-/// The file is left read-only, so a test cannot open it for writing itself: a script is
-/// changed by writing it again with this function, which renames a new file over the old one.
+/// The file is left read-only, so a test cannot open it for writing itself: call this again to
+/// change it, which renames a new file over the old one.
 pub fn script(bin: &Path, name: &str, body: &str) {
     use std::io::Write;
     let path = bin.join(name);
@@ -416,7 +398,7 @@ fn a_child_that_hangs_is_killed_and_what_it_printed_is_told() {
     let mut limit = Duration::from_millis(100);
     // A slow machine may reach the limit before the child printed, so it gets longer.
     loop {
-        // What the child started holds its pipes open past the kill, as a fake harness does.
+        // What the child started holds its pipes open past the kill.
         let child = Command::new("sh")
             .args(["-c", "echo said; sleep 20 & wait"])
             .stdout(std::process::Stdio::piped())
@@ -446,7 +428,6 @@ fn a_child_that_leaves_its_output_open_does_not_hang_the_test() {
     assert!(failed.unwrap_err().downcast::<String>().is_ok());
 }
 
-/// A `PATH` on which `git` is the only program, for a machine that lacks the others.
 pub fn path_with_git_alone(repo: &Repo) -> PathBuf {
     let dir = repo.path.parent().unwrap().join("git-alone");
     std::fs::create_dir_all(&dir).unwrap();

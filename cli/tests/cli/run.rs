@@ -4,36 +4,24 @@ use crate::night::in_half_a_day;
 use assert_cmd::Command;
 use common::{git, lock_wait_seen, output_wait, script, Repo};
 
-/// How the fake `claude` behaves. It builds, and when asked to review it proves, reads and ends with a
-/// verdict.
 pub struct Fakes {
-    /// The verdict the first check ends with.
     pub first_verdict: &'static str,
-    /// The verdict every later check ends with.
     pub verdict: &'static str,
     pub check_edits: CheckEdits,
-    /// The exit code of `claude`.
     pub exit: i32,
-    /// Whether the fake dies without a word in a check, as a crashed harness would.
     pub crash_in_first_check: bool,
     pub build_commits: BuildCommits,
     pub ci: Ci,
-    /// Whether the build runs the checks itself, the way its prompt tells it to.
     pub agent_runs_checks: bool,
-    /// Whether the first build session ends with an overloaded service, as one the service dropped.
     pub first_build_dropped: bool,
-    /// The verdict the first review session ends with, of those that only read when there are others.
     pub first_review: &'static str,
-    /// The verdict every later review ends with.
     pub review: &'static str,
-    /// The name of the review session that always ends FAIL, whatever the other reviews say. Empty
-    /// for none.
+    /// The name of a review session. Empty for none.
     pub review_fails_in: &'static str,
-    /// How many rounds, counted by the builds before them, the session `review_fails_in` names
+    /// In how many rounds, counted by the builds before them, the session `review_fails_in` names
     /// fails. `0` fails it in every round.
     pub review_fails_rounds: usize,
-    /// The name of the review session that dies without a word the first time it runs. Empty for
-    /// none.
+    /// The name of the review session that dies the first time it runs. Empty for none.
     pub review_dies_in: &'static str,
     /// Whether the session `review_fails_in` names writes a finding before its FAIL.
     pub finding: bool,
@@ -50,38 +38,28 @@ pub struct Fakes {
     /// does not confirm, `x` ends without an answer, `e` exits non-zero, `w` writes a file into the
     /// workspace and confirms, `c` confirms. Verifiers past its end confirm.
     pub verifiers: &'static str,
-    /// The labels the unit has before anything is done to it.
     pub labels: &'static str,
-    /// The labels of the units that do not begin with `labels`, by number.
     pub labels_of: &'static [(u64, &'static str)],
-    /// Whether the unit's labels change when `ns` edits them. Without it the unit stays as it began.
     pub labels_follow_edits: bool,
-    /// The units the forge lists, all with `labels`. With more than one, `labels_follow_edits`
-    /// should be off, for the fake cannot tell whose labels an edit changed.
+    /// With more than one, `labels_follow_edits` should be off, for the fake cannot tell whose
+    /// labels an edit changed.
     pub units: &'static [u64],
-    /// Whether unit 6 is blocked by unit 5 until a change request is merged.
+    /// Unit 6 is blocked by unit 5 until a change request is merged.
     pub chain: bool,
-    /// Whether the forge refuses to assign anyone.
     pub refuses_assignee: bool,
-    /// Whether the forge refuses to add a comment to a unit.
     pub refuses_comment: bool,
-    /// Whether the forge answers nothing while the unit that moved last is in `retrospective`.
     pub down_in_retrospective: bool,
     /// The file the build writes, relative to the workspace.
     pub builds: &'static str,
-    /// The text the build writes to that file.
     pub content: &'static str,
     /// How each triage or troubleshoot session ends, one letter per session in the order they run:
     /// `s` answers, `f` fails as a harness that is down, `b` exits cleanly with an answer `ns`
     /// cannot use, `w` writes its pid to `session.pid` and answers once `go` exists. Sessions past
     /// its end answer.
     pub sessions: &'static str,
-    /// What the forge answers when asked which units block a unit, as the pages of its list.
-    /// `None` is a forge that cannot say.
+    /// The pages of the forge's list. `None` is a forge that cannot say.
     pub blocked_by: Option<&'static str>,
-    /// What the forge answers when asked for the unit's comments, as the pages of its list.
     pub comments: &'static str,
-    /// Whether the unit has a comment with which `ns` let it skip the spec.
     pub cleared: bool,
     /// How the retrospective session ends: `""` grades well, `"fail"` exits non-zero, `"bad"`
     /// answers with no grade line, `"limit"` ends on a usage limit with no reset, `"hang"` never finishes and writes its pid to `retro.pid`, `"line:<text>"` answers `<text>`.
@@ -104,18 +82,13 @@ pub struct Fakes {
     pub resume_marks: bool,
 }
 
-/// Where the first build session puts its build summary.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Summary {
-    /// In its final message.
     Final,
     /// In a message before the remark it ends on, as when a background task reports late.
     ThenRemark,
-    /// Nowhere until the session is resumed and asked for it.
     WhenAsked,
-    /// Nowhere, however it is asked.
     Never,
-    /// Nowhere, in a session that prints no id to resume it by.
     NeverWithoutSession,
 }
 
@@ -128,49 +101,35 @@ pub enum Ci {
     /// As `FailsOnce`, and the look `ship` makes to read the output of the failed checks finds
     /// them failed too.
     FailsOnceWithOutput,
-    /// The checks fail for the code every time.
     Fails,
-    /// The checks fail for the code once and pass when `ship` runs them again.
     FlakyOnce,
     /// CI itself fails the checks, so `ship` is tried again; then the code fails them, with the
     /// look that reads their output; once the unit is built again they pass.
     CancelledThenFailsWithOutput,
-    /// CI itself fails the checks every time: they are cancelled.
     Cancelled,
     /// CI itself fails the checks for three looks, the first of a recheck and both of its rerun's
     /// first failure, and they pass when run again.
     CancelledOnce,
-    /// The first look finds them pending; later looks find them passed.
     PendingOnce,
     NeverFinishes,
-    /// No check is reported, as before any has started.
     NoneReported,
-    /// `ci` passes and `e2e` is skipped, as a job whose steps did not run.
+    /// `ci` passes and `e2e` is skipped.
     Skipped,
-    /// A Conventional Commit title check: it fails while the change request's title has no
-    /// `type: ` prefix, and passes once it has.
+    /// A check that fails while the change request's title has no `type: ` prefix.
     Title,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum BuildCommits {
     Always,
-    /// The first build leaves its work uncommitted; the next one, told so, commits it.
     OnlyWhenTold,
     Never,
-    /// The first build leaves two commits; the next one, told so, squashes them.
     TwoUntilTold,
-    /// Every build leaves two commits.
     TwoAlways,
-    /// The first build leaves two commits and its session prints no id to resume it by.
     TwoWithoutSession,
-    /// Every build leaves one commit, and its session prints an id to resume it by.
     OneWithSession,
-    /// The first build leaves two commits, and resuming its session fails.
     TwoResumeFails,
-    /// The first build leaves two commits, and resuming its session ends on a usage limit.
     TwoResumeLimited,
-    /// The first build ends on a usage limit that resets in the year 2100.
     LimitedFarAhead,
     /// Every build's session opens with this event, and would then build as `Always` does.
     Opens(&'static str),
@@ -181,9 +140,7 @@ pub enum CheckEdits {
     Never,
     /// The first check writes a file into the workspace; later checks remove it again.
     FirstThenFixes,
-    /// Every check writes to the workspace.
     Always,
-    /// Only the checks after the first write to the workspace.
     AfterFirst,
 }
 
@@ -238,8 +195,6 @@ impl Fakes {
     }
 }
 
-/// `comments`, a list of pages, with the comment before them that lets the unit [`tools`] serves skip
-/// its spec.
 fn with_clearance(comments: &str) -> String {
     let line = common::approval_line("cleared", "intent", &["Add a thing", "Make the thing."]);
     let clearance = format!(
@@ -252,8 +207,7 @@ fn with_clearance(comments: &str) -> String {
     }
 }
 
-/// A `bin` directory holding a `gh` that serves one unit and the fake `claude`. Returns the
-/// `PATH` to start `ns` with, that directory first.
+/// Returns the `PATH` to start `ns` with.
 pub fn tools(repo: &Repo, fakes: &Fakes) -> String {
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -264,9 +218,7 @@ pub fn tools(repo: &Repo, fakes: &Fakes) -> String {
             bin = bin.display()
         )
     };
-    // A failed check of GitHub Actions, which `ship` runs again with `gh run rerun 7 --failed`.
     let lint_fails = r#"echo '[{"name":"lint","bucket":"fail","state":"FAILURE","link":"https://github.com/o/r/actions/runs/7/job/1"}]'; exit 1"#;
-    // Fails the first `looks` looks at the checks since these tools were made, then passes.
     // Running the checks again looks at them once to find their runs.
     let _ = std::fs::remove_file(bin.join("ci-looks"));
     let cancelled = r#"echo '[{"name":"e2e","bucket":"cancel","state":"CANCELLED","link":"https://github.com/o/r/actions/runs/7/job/2"}]'; exit 1"#;
@@ -452,7 +404,6 @@ esac"#,
         BuildCommits::OnlyWhenTold => r#"git add -A; git commit -q -m "feat: add a thing"; "#,
         _ => "",
     };
-    // A remark as a session that can be resumed ends on it, after `said` in the same session.
     let remark = |said: &str| {
         format!(
             r#"printf '%s\n' '{said}{{"type":"result","result":"Noted, nothing to do.","session_id":"sess-1"}}'"#
@@ -629,8 +580,6 @@ pub fn run(repo: &Repo, path: &str) -> assert_cmd::assert::Assert {
     run_with(repo, path, &[])
 }
 
-/// Runs `ns unit run 5` with `extra` arguments, two attempts a state unless `extra` says otherwise. It
-/// looks at the checks without waiting between looks.
 pub fn run_with(repo: &Repo, path: &str, extra: &[&str]) -> assert_cmd::assert::Assert {
     let mut args = vec![
         "unit",
@@ -648,7 +597,6 @@ pub fn run_with(repo: &Repo, path: &str, extra: &[&str]) -> assert_cmd::assert::
     run_args(repo, path, &args)
 }
 
-/// Runs `ns unit run 5` as it is by default, with no option for the attempts.
 fn run_unset(repo: &Repo, path: &str) -> assert_cmd::assert::Assert {
     run_args(
         repo,
@@ -665,7 +613,6 @@ fn run_unset(repo: &Repo, path: &str) -> assert_cmd::assert::Assert {
     )
 }
 
-/// How many times review ran, as `ns unit run` left it in the log.
 fn review_runs(repo: &Repo) -> usize {
     run_log(repo)
         .iter()
@@ -673,7 +620,6 @@ fn review_runs(repo: &Repo) -> usize {
         .count()
 }
 
-/// A unit whose every proof fails.
 fn unmet_always() -> Fakes {
     Fakes {
         first_verdict: FAIL,
@@ -729,13 +675,12 @@ fn a_bad_setting_is_an_error_that_names_the_key_and_nothing_runs() {
     }
 }
 
-/// Writes the repository's `.nightshift/nightshift.toml`.
 pub fn set_manifest(repo: &Repo, text: &str) {
     std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
     std::fs::write(repo.path.join(".nightshift/nightshift.toml"), text).unwrap();
 }
 
-/// Saves a transcript of unit 9, which no run here touches, last modified `days` days ago.
+/// Of unit 9, which no run here touches.
 pub fn transcript_keep(repo: &Repo, name: &str, days: u64) -> std::path::PathBuf {
     let dir = repo.path.join(".git/ns/transcripts/9");
     std::fs::create_dir_all(&dir).unwrap();
@@ -882,7 +827,6 @@ fn a_bad_ci_timeout_setting_is_an_error_that_names_the_key_and_nothing_runs() {
     }
 }
 
-/// Runs `ns` with exactly `args`.
 pub fn run_args(repo: &Repo, path: &str, args: &[&str]) -> assert_cmd::assert::Assert {
     repo.main_publish_first();
     Command::cargo_bin("ns")
@@ -902,7 +846,6 @@ pub fn moves(out: Vec<u8>) -> Vec<String> {
         .unwrap()
         .lines()
         .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
-        // A harness session's own lines are not moves or states.
         .filter(|v| v.get("session").is_none() && v.get("heartbeat").is_none())
         .map(|v| match (v.get("to"), v.get("waiting")) {
             (Some(to), _) => format!("{}>{}", v["from"].as_str().unwrap(), to.as_str().unwrap()),
@@ -912,8 +855,7 @@ pub fn moves(out: Vec<u8>) -> Vec<String> {
         .collect()
 }
 
-/// The model each session of `kind` (build, review, triage or troubleshoot) was started
-/// with, in order: the name after `--model`, or `-` when the session was given none.
+/// `-` is a session that was given no model.
 pub fn models_used(repo: &Repo, kind: &str) -> Vec<String> {
     std::fs::read_to_string(repo.path.parent().unwrap().join("bin/claude.calls"))
         .unwrap_or_default()
@@ -926,8 +868,7 @@ pub fn models_used(repo: &Repo, kind: &str) -> Vec<String> {
         .collect()
 }
 
-/// What each session of `kind` was given from `--model` on, in order; empty when it got neither a
-/// model nor an effort.
+/// What each session was given from `--model` on, empty when it got neither a model nor an effort.
 pub fn runs_on(repo: &Repo, kind: &str) -> Vec<String> {
     std::fs::read_to_string(repo.path.parent().unwrap().join("bin/claude.calls"))
         .unwrap_or_default()
@@ -988,8 +929,6 @@ fn heartbeats_of(out: &[u8]) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// Makes the fake `claude` hold its build and retrospective sessions until the run log holds a heartbeat line, so a
-/// test waits on the event and not on the clock.
 pub fn gate_on_heartbeat(repo: &Repo) {
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::write(
@@ -1062,7 +1001,6 @@ fn a_reader_that_goes_away_mid_session_does_not_stop_the_session_or_its_log() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    // Read up to the build session's start line, then close the read end while the session runs.
     let mut reader = BufReader::new(child.stdout.take().unwrap());
     loop {
         let mut line = String::new();
@@ -1297,7 +1235,6 @@ fn a_refused_assignment_is_said_on_stderr_and_does_not_stop_the_unit() {
     assert_eq!(read(&repo, "ship.md"), "https://forge.example/9\n");
 }
 
-/// A proof that proves R1 by the change request's check `check`, and passes.
 fn left_to(check: &str) -> &'static str {
     Box::leak(
         format!("### R1\nCHECK `{check}`: only the forge runs the workflow\n\n## Workarounds\nNone\nVERDICT: PASS")
@@ -1601,7 +1538,6 @@ fn a_failed_check_a_requirement_was_left_to_sends_the_unit_back_to_build_with_it
     assert!(!gh_log(&repo).contains("pr merge"));
 }
 
-/// What the fake `gh` was asked, empty when it was not called at all.
 pub fn gh_log(repo: &Repo) -> String {
     std::fs::read_to_string(repo.path.parent().unwrap().join("bin/gh.log")).unwrap_or_default()
 }
@@ -1630,8 +1566,8 @@ fn build_and_review_are_shown_the_teams_comments_after_the_body() {
     }
 }
 
-/// A thread whose spec and plan are older than an answer that alone fills what a session is shown
-/// of comments, with a plan an outsider wrote after them.
+/// The spec and the plan are older than an answer that alone fills what a session is shown of
+/// comments, and an outsider wrote a plan after them.
 fn long_thread() -> &'static str {
     let spec = common::approval_line("approved", "spec", &["The goal."]);
     let plan = common::approval_line("cleared", "plan", &["The goal.", "The order."]);
@@ -1738,8 +1674,6 @@ fn a_failed_review_sends_the_unit_back_to_build_and_review_looks_again() {
     assert_eq!(read(&repo, "build.md"), "rebuilt with the evidence\n");
 }
 
-/// The review the three default sessions keep when they end with `verdicts`, the reviewed diff
-/// their findings.
 fn merged_review(verdicts: [&str; 3]) -> String {
     let names = ["Behavior", "Requirements and tests", "Maintainability"];
     let mut text = String::new();
@@ -1777,8 +1711,6 @@ fn prompt_of(repo: &Repo, kind: &str, n: usize) -> String {
 
 const PREVIOUS: &str = "\n# Findings from the previous review";
 
-/// The review lines of the run log: each round, how it read the change, and the sessions that ran
-/// and that kept their earlier verdict.
 fn review_rounds(repo: &Repo) -> Vec<serde_json::Value> {
     run_log(repo)
         .into_iter()
@@ -1815,16 +1747,12 @@ fn a_first_review_has_no_previous_findings_and_a_review_after_a_failure_has_them
                 "ran": ["Behavior", "Requirements and tests"], "kept": ["Maintainability"]}),
         ]
     );
-    // Only the session that failed is shown its findings, and not the verdict of the review.
     assert!(review_prompt(&repo, 5).contains(&format!(
         "{PREVIOUS}\n\nreviewed the diff\nVERDICT: FAIL\n\nGive each finding named below its status"
     )));
-    // A session that kept its verdict keeps its section in the kept review.
     assert_eq!(read(&repo, "review-2.md"), settled_review());
 }
 
-/// Has a later review of `repo`, whose fake `claude` [`tools`] made, reply that all is fine with no
-/// status, and any session say `told` when it is asked for one.
 pub fn status_leave_out(repo: &Repo, told: &str) {
     let bin = repo.path.parent().unwrap().join("bin");
     let reply = r#"{"type":"result","result":"Looks fine.\nVERDICT: PASS","session_id":"sess-s"}"#;
@@ -1832,8 +1760,6 @@ pub fn status_leave_out(repo: &Repo, told: &str) {
     std::fs::write(bin.join("status-says"), told).unwrap();
 }
 
-/// What a session was asked for the statuses it left out must hold: the finding, the change and what
-/// the session said.
 pub fn status_ask_check(asked: &str, needed: &[&str]) {
     for needed in [
         "# Give the missing statuses",
@@ -1847,8 +1773,6 @@ pub fn status_ask_check(asked: &str, needed: &[&str]) {
     }
 }
 
-/// A unit whose first review fails and whose next one passes without a status for what it left open,
-/// and says `told` when it is asked for one.
 fn status_left_out(told: &str) -> (Repo, String) {
     let repo = Repo::new();
     set_manifest(&repo, "[review]\nmax_rounds = 2\n");
@@ -1902,9 +1826,6 @@ fn a_review_does_not_pass_while_an_earlier_finding_has_no_status() {
     assert!(kept.contains("> reviewed the diff\n"), "{kept}");
 }
 
-/// The last move out of review of a unit whose first review fails, and whose second, the last it may
-/// have, settles that and raises a finding titled `title` in the code and then `second`. The verifiers
-/// confirm the first and answer `votes` on the second.
 fn second_review_raises(title: &str, second: &str, votes: &str) -> (Repo, serde_json::Value) {
     let repo = Repo::new();
     set_manifest(&repo, "[review]\nmax_rounds = 2\n");
@@ -1949,10 +1870,6 @@ fn a_new_finding_fails_the_review_whatever_the_session_calls_it() {
     }
 }
 
-/// The move out of the third review, the last it may have, of a unit whose second one leaves the finding
-/// of the first open and raises two titled `titles`, which are confirmed. The third gives the
-/// `statuses`, raises a guess the verifiers reject, and says that the two are fixed when it is asked
-/// for a status it left out.
 fn third_review_says(titles: [&str; 2], statuses: &str) -> serde_json::Value {
     let repo = Repo::new();
     set_manifest(&repo, "[review]\nmax_rounds = 3\n");
@@ -1989,7 +1906,6 @@ fn third_review_says(titles: [&str; 2], statuses: &str) -> serde_json::Value {
     ])
 }
 
-/// Titles a session gives its own findings, in the form of a name.
 const OWN_TITLES: [&str; 2] = ["F2-1: the lock", "F2-2: the leak"];
 
 #[test]
@@ -2025,8 +1941,6 @@ fn a_review_does_not_pass_on_a_finding_still_open_under_the_name_it_was_given() 
     );
 }
 
-/// The move out of the only review of a unit whose first session ends in `reply`, and says `told` when
-/// it is asked for the findings it left out of the form. The verifiers answer `votes`.
 fn review_with_unread(
     reply: &'static str,
     told: &str,
@@ -2054,11 +1968,9 @@ fn review_with_unread(
     (repo, move_)
 }
 
-/// A review with a finding that has no `Fix level:` line beside a guess that has one.
 const MIXED: &str = "### 1. the lock is never released\n- `thing.txt:1` it stays held\n\n\
     ### 2. a guess\n- `thing.txt:2` a guess\n- Fix level: none\n\nVERDICT: FAIL";
 
-/// The finding of [`MIXED`] that misses the form, in it.
 const LOCK: &str = "### 1. the lock is never released\n- `thing.txt:1` it stays held\n\
     - Fix level: code\n";
 
@@ -2067,9 +1979,7 @@ fn a_finding_with_no_fix_level_is_asked_for_and_judged_before_the_review_can_pas
     for (told, votes, expected) in [
         (LOCK, "nncc", serde_json::json!(["stuck", "FAIL", 1, 1])),
         (LOCK, "nnnn", serde_json::json!(["ship", "PASS", 0, 2])),
-        // It raised nothing else, whatever `ns` took for a finding.
         ("None.\n", "nn", serde_json::json!(["ship", "PASS", 0, 1])),
-        // Still not in the form, so `ns` cannot tell.
         (
             "The lock is real.\n",
             "nn",
@@ -2332,7 +2242,6 @@ fn every_review_is_kept_as_review_n() {
     assert_eq!(read(&repo, "review-2.md"), settled_review());
 }
 
-/// The review that passes after one whose first session failed with no finding to tell apart.
 fn settled_review() -> String {
     merged_review([PASS; 3]).replacen(
         "reviewed the diff\n",
@@ -2411,7 +2320,6 @@ fn every_proof_is_kept_as_proof_n() {
         .ends_with("\n\nchecked it\n### R1\nPASS: ran it\nVERDICT: PASS\n"));
 }
 
-/// The commit a proof names as the one it judged.
 fn judged(report: &str) -> String {
     report
         .lines()
@@ -2483,8 +2391,6 @@ fn a_review_that_keeps_failing_sticks_the_unit() {
     assert!(!moves.iter().any(|m| m.starts_with("ship")), "{moves:?}");
 }
 
-/// Runs unit 5 until its review fails its second and last round, the Maintainability session
-/// raising one finding each time and every verifier confirming it.
 pub fn out_of_rounds(repo: &Repo) -> String {
     set_manifest(repo, "[review]\nmax_rounds = 2\n");
     let fakes = Fakes {
@@ -2532,7 +2438,6 @@ fn a_review_that_fails_its_last_round_stops_the_unit_and_comments_the_open_findi
     assert!(comment.contains("`ns unit run 5 --decide accept`"), "{gh}");
 }
 
-/// The moves of `ns unit run` that stopped in a state, or went back, as `from>to reason`.
 fn stops(repo: &Repo) -> Vec<String> {
     run_log(repo)
         .iter()
@@ -2706,7 +2611,6 @@ fn accepting_the_open_findings_ships_the_change_labeled_accepted_with_findings()
         (&"stuck".into(), &"ship".into(), &"accept".into())
     );
     assert!(gh_log(&repo).contains("pr edit 9 --add-label accepted-with-findings"));
-    // No build or review ran.
     assert_eq!(claude_calls(&repo), calls);
 }
 
@@ -2721,7 +2625,6 @@ fn a_change_whose_last_review_passed_is_not_labeled_accepted_with_findings() {
 fn sending_the_findings_back_to_build_tells_build_the_note_and_reviews_once_more() {
     let repo = Repo::new();
     out_of_rounds(&repo);
-    // The review passes from now on.
     let path = tools(&repo, &Fakes::passing());
     let out = run_with(
         &repo,
@@ -2794,8 +2697,6 @@ fn a_unit_out_of_rounds_with_a_closed_change_request_takes_the_decision_not_the_
     takes_the_decision_not_the_takeover(Some("closed"));
 }
 
-/// A unit out of rounds whose change request is open, or marked `state`, at the workspace's head
-/// and then at another commit: neither is taken over, and `--decide close` closes the unit.
 fn takes_the_decision_not_the_takeover(state: Option<&str>) {
     for head in [None, Some("0123456789abcdef0123456789abcdef01234567")] {
         let repo = Repo::new();
@@ -2858,7 +2759,6 @@ fn a_unit_out_of_rounds_whose_change_request_a_person_merged_goes_to_retrospecti
     assert!(!gh_log(&repo).contains("pr merge"));
     assert!(!gh_log(&repo).contains("--add-label accepted-with-findings"));
     assert!(run_log(&repo).iter().all(|e| e.get("decided").is_none()));
-    // The retrospective's session is the only one: no build or review ran.
     assert_eq!(claude_calls(&repo), calls + 1);
 }
 
@@ -2933,8 +2833,6 @@ fn accepting_the_open_findings_of_a_unit_with_an_open_change_request_ships_that_
     );
 }
 
-/// A unit whose first review fails and whose every proof after the first fails, so it is
-/// stuck in `review` after a failed review.
 fn review_then_unmet() -> Fakes {
     Fakes {
         first_review: FAIL,
@@ -2952,7 +2850,6 @@ fn a_change_request_a_person_opened_after_a_failed_review_is_not_labeled_accepte
     forge_mark(&repo, "opened", "");
     run(&repo, &tools(&repo, &Fakes::passing())).success();
     let gh = gh_log(&repo);
-    // `ship` published the change request a person opened.
     assert!(gh.contains("pr edit 9 --add-assignee"), "{gh}");
     assert!(!gh.contains("accepted-with-findings"), "{gh}");
 }
@@ -3048,8 +2945,6 @@ fn a_note_goes_only_with_build_and_build_needs_one() {
     }
 }
 
-/// Makes the repository's checks log each run to `bin/checks.log`, and pass once `bin/fixed` exists
-/// when `needs_fix`.
 fn set_checks(repo: &Repo, needs_fix: bool) -> std::path::PathBuf {
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -3170,7 +3065,6 @@ fn failing_checks_a_build_session_cannot_be_resumed_for_send_the_build_around_ag
     assert!(log.contains(r#""checks_fix":"unresumable""#), "{log}");
 }
 
-/// The section a proof's prompt has when the repository's checks passed on the commit it judges.
 const CHECKS_PASSED: &str = "\n# The repository's checks\n";
 
 #[test]
@@ -3280,15 +3174,12 @@ fn ship_merges_once_the_checks_pass_when_asked() {
     assert_eq!(gh_log(&repo).matches("pr merge 9 --squash").count(), 1);
 }
 
-/// A `CODEOWNERS` that lets `ns` merge a change to the source.
 pub const SOURCE_FREE: &str = "/.github/ @owner\n";
 
-/// Commits `text` as the repository's `.github/CODEOWNERS`, before a unit starts.
 pub fn codeowners_set(repo: &Repo, text: &str) {
     codeowners_at(repo, ".github/CODEOWNERS", text);
 }
 
-/// Commits `text` as the `CODEOWNERS` at `place`, also to the origin's `main` when it has one.
 fn codeowners_at(repo: &Repo, place: &str, text: &str) {
     let file = repo.path.join(place);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -3306,7 +3197,6 @@ fn codeowners_at(repo: &Repo, place: &str, text: &str) {
     }
 }
 
-/// Commits `.nightshift/nightshift.toml` with `text` to the repository, before a unit starts.
 pub fn manifest_set(repo: &Repo, text: &str) {
     std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
     std::fs::write(repo.path.join(".nightshift/nightshift.toml"), text).unwrap();
@@ -3376,7 +3266,6 @@ fn a_base_that_gives_the_change_an_owner_while_it_is_rebased_holds_it() {
     let repo = Repo::new();
     codeowners_set(&repo, "/.github/ @owner\n");
     main_published(&repo);
-    // Another unit's change gives every text file an owner after this one started.
     base_advanced_for_ship(&repo, ".github/CODEOWNERS", "*.txt @owner");
     let out = run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"])
         .success()
@@ -3613,8 +3502,6 @@ fn clean_up_brings_the_main_checkout_up_to_date() {
     );
 }
 
-/// Makes the retrospective pin the change request's head where the workspace is, then commit in
-/// the workspace, as a person might while the unit is graded.
 pub fn commit_during_retrospective(repo: &Repo) {
     let bin = repo.path.parent().unwrap().join("bin");
     script(
@@ -3628,8 +3515,7 @@ pub fn commit_during_retrospective(repo: &Repo) {
     );
 }
 
-/// Makes the retrospective move the change request's branch one commit past the workspace on
-/// the forge alone, as its "Update branch" does, so the workspace does not have that commit.
+/// As "Update branch" on the change request does, so the workspace does not have that commit.
 pub fn forge_ahead_during_retrospective(repo: &Repo) {
     let tmp = repo.path.parent().unwrap();
     let bin = tmp.join("bin");
@@ -3828,7 +3714,6 @@ fn checks_ci_itself_keeps_failing_keep_the_unit_in_ship_and_never_send_it_to_bui
         .clone();
     let moves: Vec<_> = moves(out).into_iter().filter(|m| m.contains('>')).collect();
     assert!(!moves.contains(&"ship>build".to_string()), "{moves:?}");
-    // Two attempts a state, each with its own rerun.
     assert_eq!(
         &moves[moves.len() - 3..],
         ["review>ship", "ship>ship", "ship>stuck"]
@@ -3856,7 +3741,6 @@ fn failed_checks_send_the_unit_back_to_build_with_their_names() {
     let moves = moves(out);
     assert!(moves.contains(&"ship>build".to_string()), "{moves:?}");
     assert_eq!(moves.last().unwrap(), "waiting merge");
-    // The rebuild left the code as it was, so its summary gives way to the one the review read.
     assert_eq!(read(&repo, "build.md"), "built the thing\n");
     let log = gh_log(&repo);
     assert_eq!(
@@ -4000,7 +3884,6 @@ pub fn run_log(repo: &Repo) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// The moves of the run log, without the lines that say where a run starts, waits or stops.
 fn run_log_moves(repo: &Repo) -> Vec<serde_json::Value> {
     run_log(repo)
         .into_iter()
@@ -4008,7 +3891,7 @@ fn run_log_moves(repo: &Repo) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// The run log with the lines a harness session writes to it.
+/// With the lines a harness session writes to the log.
 pub fn run_log_all(repo: &Repo) -> Vec<serde_json::Value> {
     let path = repo.path.join(".git/ns/runs.jsonl");
     lines(&std::fs::read(path).unwrap_or_default())
@@ -4074,8 +3957,6 @@ fn a_stuck_unit_resumes_at_the_state_it_stuck_in_with_fresh_attempts() {
     assert_eq!(events.last().unwrap()["waiting"], "merge");
 }
 
-/// Sticks unit 5 in build with its work done, then has a person open its change request: the
-/// forge now answers for `ns/5`. Returns the `PATH` of fakes that pass.
 pub fn stuck_with_person_opened_change_request(repo: &Repo) -> String {
     let broken = Fakes {
         exit: 1,
@@ -4212,10 +4093,8 @@ fn a_stuck_unit_is_not_taken_over_when_the_workspace_is_not_the_change_requests_
     assert!(repo.workspace("5").is_dir());
 }
 
-/// Ships unit 5 into a conflict the base caused, so its change request is open at the commit `ship`
-/// pushed, then lets the build that resolves it commit, and the check after it fail: the unit is
-/// stuck in `review` with a workspace ahead of its own change request. Returns the commit the change
-/// request is at and the `PATH` of fakes that pass.
+/// Unit 5 is stuck in `review` with a workspace ahead of its own change request. Returns the commit
+/// the change request is at and the `PATH` of fakes that pass.
 fn stuck_after_a_conflict_build(repo: &Repo) -> (String, String) {
     codeowners_set(repo, "*\n");
     manifest_set(repo, "[merge]\nqueue = false\n");
@@ -4389,9 +4268,8 @@ fn a_stuck_unit_with_no_change_request_resumes_as_before() {
     assert!(events.iter().all(|e| e.get("took_over").is_none()));
 }
 
-/// Runs unit 5 on `path` until it is stuck in `review` with the reason `failed`, as an `ns` older
-/// than `[review] max_rounds` left a unit whose review ran out of attempts. This `ns` never does, so
-/// the review runs out of rounds and the run log's last reason is written as an older one wrote it.
+/// An `ns` older than `[review] max_rounds` left a unit whose review ran out of attempts like this.
+/// This `ns` never does, so the run log's last reason is written as an older one wrote it.
 fn stuck_in_review_as_before(repo: &Repo, path: &str) {
     set_manifest(repo, "[review]\nmax_rounds = 1\n");
     run(repo, path).failure();
@@ -4406,7 +4284,6 @@ fn stuck_in_review_as_before(repo: &Repo, path: &str) {
     .unwrap();
 }
 
-/// Sticks unit 5 in `state` by failing every one, then returns the `PATH` of fakes that pass.
 pub fn stuck_in(repo: &Repo, state: &str) -> String {
     let failing = Fakes {
         first_review: FAIL,
@@ -4417,8 +4294,6 @@ pub fn stuck_in(repo: &Repo, state: &str) -> String {
     stuck_check(repo, state)
 }
 
-/// Sticks unit 5 in `review` with a requirement that is never met, then returns the `PATH` of fakes
-/// that pass.
 pub fn stuck_unmet(repo: &Repo) -> String {
     run(repo, &tools(repo, &unmet_always())).failure();
     stuck_check(repo, "review")
@@ -4545,7 +4420,6 @@ fn a_finished_unit_is_not_run_again() {
     assert_eq!(added[0]["state"], "done");
 }
 
-/// Ends a run with the change request open, then marks it as `how` on the forge.
 pub fn finished_then(repo: &Repo, how: &str) -> String {
     let path = tools(repo, &Fakes::passing());
     run(repo, &path).success();
@@ -4628,7 +4502,6 @@ fn a_change_request_left_for_a_person_ends_the_run_waiting_and_the_unit_is_not_s
     let shown: serde_json::Value = serde_json::from_slice(&shown).unwrap();
     assert_eq!(shown["state"], "clean_up");
     assert_eq!(shown["change_request"]["state"], "open");
-    // Run again while it is still open, it still waits and moves nowhere.
     let before = run_log(&repo).len();
     let again = run_stdout(&repo, &path);
     assert_eq!(again.last().unwrap()["waiting"], "merge");
@@ -4691,7 +4564,6 @@ fn retro_grades_a_finished_unit_whose_change_request_a_person_merged_once() {
         lines(&out),
         [serde_json::json!({"unit": 5, "retrospective": "already_graded"})]
     );
-    // `ns unit run` finds the grades there and only cleans up.
     run(&repo, &path).success();
     assert_eq!(bin_file(&repo, "claude.calls"), calls);
     assert_eq!(grades(&repo).len(), 4);
@@ -4778,7 +4650,6 @@ fn retro_harness_timeout_skips_a_session_that_hangs() {
     );
 }
 
-/// The `cycle` lines of `ns grade list --json`, one for each week with a merged unit.
 fn merged_weeks(repo: &Repo, path: &str) -> Vec<serde_json::Value> {
     let out = run_args(repo, path, &["grade", "list", "--json", "--weeks", "520"])
         .success()
@@ -5369,8 +5240,6 @@ fn a_check_that_keeps_changing_the_workspace_sticks_the_unit_without_going_back_
     assert!(evidence.ends_with("VERDICT: ERROR\n"), "{evidence}");
 }
 
-/// Has the session that proves the requirements undo what the build did not leave, when its prompt
-/// says so.
 pub fn proof_undoes_when_told(repo: &Repo) {
     let bin = repo.path.parent().unwrap().join("bin");
     let undo = format!(
@@ -5438,7 +5307,6 @@ fn a_repair_of_a_unit_stuck_in_review_is_refused_until_it_is_built_on_and_is_nev
             GO_ON
         );
 
-        // The session commits what is in the workspace, as it is told to.
         script(
             &repo.path.parent().unwrap().join("bin"),
             "on-rebuild",
@@ -5463,7 +5331,6 @@ fn a_run_that_got_stuck_on_an_edit_made_at_a_gate_does_not_take_it_for_what_it_l
     assert_eq!(last["waiting"], "review");
     let edit = repo.workspace("5").join("repair.txt");
     std::fs::write(&edit, "repaired\n").unwrap();
-    // This prover undoes nothing, so the edit is still there when the unit gets stuck.
     run_with(&repo, &path, &["--max-attempts", "1"]).failure();
     assert!(edit.exists());
     let show = run_args(&repo, &path, &["unit", "show", "5"]).success();
@@ -5550,7 +5417,6 @@ fn files_a_check_left_before_the_unit_got_stuck_are_no_repair_and_its_next_sessi
     assert!(!repo.workspace("5").join("touched.txt").exists());
 }
 
-/// Sticks unit 5 in `ship`, its change request open, then returns the `PATH` of fakes that pass.
 fn stuck_in_ship(repo: &Repo) -> String {
     let never = Fakes {
         ci: Ci::NeverFinishes,
@@ -5679,7 +5545,6 @@ fn each_session_of_a_state_leaves_a_numbered_transcript_in_the_state_directory()
     };
     run(&repo, &tools(&repo, &fakes)).success();
     let dir = transcripts(&repo);
-    // The fake prints plain text, which is all a session that never printed a result leaves.
     assert_eq!(
         std::fs::read_to_string(dir.join("build-1.jsonl")).unwrap(),
         "<!-- ns:summary -->\nbuilt the thing\n"
@@ -5728,7 +5593,6 @@ fn a_session_killed_on_timeout_still_leaves_a_transcript() {
     assert!(dir.join("build-2.jsonl").is_file());
 }
 
-/// The last label change the fake `gh` was asked for.
 fn last_label_edit(repo: &Repo) -> String {
     gh_log(repo)
         .lines()
@@ -5812,7 +5676,6 @@ fn a_human_resuming_a_unit_marks_it_in_progress_again() {
     );
 }
 
-/// Holds the lock `ns unit run` takes for unit 5, as another `ns unit run` of it would.
 fn unit_lock_held(repo: &Repo, unit: &str) -> std::fs::File {
     let path = repo.path.join(format!(".git/ns/unit-{unit}.lock"));
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -5842,7 +5705,6 @@ fn another_unit_being_run_does_not_block_this_one() {
     run(&repo, &tools(&repo, &Fakes::passing())).success();
 }
 
-/// A proof that proved R1 and could not prove R2.
 const UNPROVEN: &str = "### R1\nPASS: ran it\n\n### R2\nINCONCLUSIVE: needs a live service; \
                         run it against staging\nVERDICT: INCONCLUSIVE";
 
@@ -6041,7 +5903,6 @@ fn evidence_with_two_verdicts_is_a_broken_check_and_neither_counts() {
 fn a_push_a_hook_stops_prints_and_records_what_the_hook_printed() {
     let repo = Repo::new();
     let path = tools(&repo, &Fakes::passing());
-    // It stops the first push of the unit's branch only, so the second attempt of `ship` goes through.
     let hooks = repo.path.join(".git/hooks");
     std::fs::create_dir_all(&hooks).unwrap();
     script(
@@ -6143,9 +6004,6 @@ fn a_unit_stuck_unproven_resumes_at_review_not_build_though_nothing_changed() {
     assert_eq!(events.last().unwrap()["waiting"], "merge");
 }
 
-/// A unit stuck as `inconclusive` whose team has since commented, once before it got stuck and
-/// once after, with a newer comment from outside the team and one `ns` posted, and whose older spec
-/// has been edited since. The `PATH` that resumes it.
 pub fn stuck_unproven_then_answered(repo: &Repo) -> String {
     run_with(
         repo,
@@ -6322,8 +6180,6 @@ fn a_unit_the_forge_does_not_list_as_open_is_not_refused() {
     run_with(&repo, &tools(&repo, &fakes), &[]).success();
 }
 
-/// Sets `[review] sessions` in the repository's `nightshift.toml`, as committed before the unit
-/// starts.
 fn review_sessions_set(repo: &Repo, value: &str) {
     std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
     std::fs::write(
@@ -6413,7 +6269,6 @@ fn the_review_prompt_carries_agents_md_and_the_files_it_names() {
     );
 }
 
-/// The review page the first review prompt carries, for a unit that writes its own page.
 fn review_page_shown(repo: &Repo) -> String {
     let fakes = Fakes {
         builds: "REVIEW.md",
@@ -6511,7 +6366,6 @@ fn one_failing_session_fails_the_review_and_the_kept_review_names_it() {
         ..Fakes::passing()
     };
     run(&repo, &tools(&repo, &fakes)).failure();
-    // All three ran, then the review failed; it is not the failing session alone that is kept.
     assert_eq!(
         read(&repo, "review-1.md"),
         merged_review([PASS, FAIL, PASS])
@@ -6550,7 +6404,6 @@ fn a_session_that_goes_wrong_makes_the_review_go_wrong_and_the_next_run_repeats_
         .clone();
     let moves = moves(out);
     let at = moves.iter().position(|m| m == "review>review").unwrap();
-    // Neither PASS nor FAIL: the review runs again and then the unit ships.
     assert_eq!(&moves[at..at + 2], ["review>review", "review>ship"]);
     // Requirements and tests runs first and died, then all three ran.
     assert_eq!(review_prompts(&repo), 4);
@@ -6571,8 +6424,6 @@ fn a_review_sessions_setting_that_is_not_1_3_or_6_stops_ns_run_before_anything_r
     }
 }
 
-/// Sets `[review] verifiers` in the repository's `nightshift.toml`, as committed before the unit
-/// starts.
 fn review_verifiers_set(repo: &Repo, value: &str) {
     std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
     std::fs::write(
@@ -6596,7 +6447,6 @@ fn verifier_prompts(repo: &Repo) -> usize {
         .count()
 }
 
-/// A review whose Maintainability session raises one finding, each time it runs.
 fn one_finding(verifiers: &'static str) -> Fakes {
     Fakes {
         review_fails_in: "Maintainability",
@@ -6671,7 +6521,6 @@ fn a_finding_a_majority_confirms_fails_the_review_and_goes_to_the_build() {
         (&review["findings"], &review["not_confirmed"]),
         (&1.into(), &0.into())
     );
-    // `evidence.md` is what the next build is told.
     let build = read(&repo, "evidence.md");
     assert!(
         build.contains(
@@ -6897,7 +6746,6 @@ fn a_bad_effort_stops_ns_run_before_anything_runs() {
             "claude-opus-4-6",
         ),
         ("[effort]\ntriage = \"hgih\"\n", &[], "effort.triage"),
-        // A key of the version before.
         ("[effort]\nverify = \"high\"\n", &[], "with `effort.review`"),
         ("[model]\nverify = \"opus\"\n", &[], "with `model.review`"),
     ] {
@@ -6955,13 +6803,10 @@ pub fn origin(repo: &Repo) -> std::path::PathBuf {
     repo.path.parent().unwrap().join("origin.git")
 }
 
-/// Publishes the repository's `main` to its origin, as a repository that has one.
 pub fn main_published(repo: &Repo) {
     git(&repo.path, &["push", "-q", "origin", "main"]);
 }
 
-/// A shell snippet that adds a commit with the file `name` to the origin's `main`, as another
-/// unit merging would, through a clone of its own.
 pub fn base_advance_script(repo: &Repo, name: &str, text: &str) -> String {
     let other = repo.path.parent().unwrap().join("other");
     format!(
@@ -6973,7 +6818,6 @@ echo "{text}" > '{name}' && git add -A && git -c user.name=t -c user.email=t@t c
     )
 }
 
-/// Moves the origin's `main` once now and returns its new tip.
 pub fn base_advanced(repo: &Repo, name: &str, text: &str) -> String {
     let out = std::process::Command::new("sh")
         .arg("-c")
@@ -6990,9 +6834,7 @@ pub fn base_advanced(repo: &Repo, name: &str, text: &str) -> String {
         .to_string()
 }
 
-/// Moves the origin's `main` as [`base_advanced`] does, for a test of how `ship` meets the base:
-/// no state before it looks at the base branch, with `[run] rebase_on_resume` off. Only the first
-/// call turns it off.
+/// Turns `[run] rebase_on_resume` off, so that no state before `ship` looks at the base branch.
 pub fn base_advanced_for_ship(repo: &Repo, name: &str, text: &str) -> String {
     let file = repo.path.join(".nightshift/nightshift.toml");
     let manifest = std::fs::read_to_string(file).unwrap_or_default();
@@ -7006,8 +6848,6 @@ pub fn base_advanced_for_ship(repo: &Repo, name: &str, text: &str) -> String {
     base_advanced(repo, name, text)
 }
 
-/// Has the base branch move, by a new file each time, on each look at the change request's
-/// checks, up to `times` times.
 pub fn base_moves_on_checks(repo: &Repo, times: u32) {
     let bin = repo.path.parent().unwrap().join("bin");
     script(
@@ -7024,8 +6864,6 @@ echo $((n+1)) > "{bin}/moved"
     );
 }
 
-/// Has the repository's checks append a line to a log, and fail while `other.txt` is present when
-/// `fail_with_other` is set.
 pub fn counted_check(repo: &Repo, fail_with_other: bool) {
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -7174,7 +7012,6 @@ fn a_base_that_moved_in_other_files_is_rebased_onto_and_the_result_checked() {
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
     let tip = {
-        // The unit starts from the old main; the origin moves on before it ships.
         let moved = base_advanced_for_ship(&repo, "other.txt", "other");
         assert_ne!(moved, git(&repo.path, &["rev-parse", "main"]).trim());
         moved
@@ -7190,7 +7027,6 @@ fn a_base_that_moved_in_other_files_is_rebased_onto_and_the_result_checked() {
         git(&repo.path, &["rev-parse", "refs/ns/base/ns/5"]).trim(),
         tip
     );
-    // The unit's change is only its own file, so what is read from the recorded base is.
     assert_eq!(
         git(
             &repo.workspace("5"),
@@ -7200,7 +7036,6 @@ fn a_base_that_moved_in_other_files_is_rebased_onto_and_the_result_checked() {
         "thing.txt"
     );
     assert_eq!(git(&origin(&repo), &["rev-parse", "ns/5~1"]).trim(), tip);
-    // The build named no unit, so `ns` did, and the rebase kept it.
     assert_eq!(
         git(&origin(&repo), &["log", "-1", "--format=%B", "ns/5"]).trim(),
         "feat: add a thing\n\nCloses #5"
@@ -7397,9 +7232,7 @@ fn without_a_local_recheck_a_rebase_moves_the_commit_the_review_saw() {
     );
 }
 
-/// Ships a unit onto a base that moved, without a local recheck and with failing CI whose output
-/// `gh run view` does not give because of `file` in the fake tools' directory. Returns what `ns`
-/// printed on stderr and the evidence for `build`.
+/// Returns what `ns` printed on stderr and the evidence for `build`.
 fn ci_failure_without_output(file: &str) -> (String, String) {
     let repo = Repo::new();
     set_manifest(&repo, "[ship]\nrecheck_locally = false\n");
@@ -7505,7 +7338,6 @@ echo resolved > thing.txt
 git add -A
 GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/null"#,
     );
-    // One attempt a state: a conflict that spent one would leave the unit stuck.
     let out = run_with(&repo, &path, &["--max-attempts", "1"])
         .success()
         .get_output()
@@ -7558,10 +7390,7 @@ GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/nul
     assert!(!build_prompt(&repo).contains(EARLIER));
 }
 
-/// Ships unit 5, with three review sessions, into a conflict in `thing.txt` that the base caused,
-/// and has the build resolve it, also writing `extra`, when not empty, as a file the conflict did
-/// not name. The fake harness behaves as `fakes` says. Returns what the run printed, whether it
-/// succeeded or not.
+/// `extra`, when not empty, is a file the build also writes that the conflict did not name.
 pub fn conflict_resolved(repo: &Repo, extra: &str, fakes: &Fakes) -> Vec<u8> {
     counted_check(repo, false);
     set_manifest(repo, "[review]\nsessions = 3\n");
@@ -7595,7 +7424,6 @@ fn a_conflict_build_that_changes_only_the_conflicting_files_gets_a_short_lap_and
     let repo = Repo::new();
     let out = conflict_resolved(&repo, "", &Fakes::passing());
     assert_eq!(moves(out).last().unwrap(), "waiting merge");
-    // The checks ran on the first build, and again on the resolution.
     assert_eq!(check_runs(&repo), 2);
     let proof = proof_prompt(&repo, 2);
     assert!(proof.contains(RESOLVED), "{proof}");
@@ -7646,7 +7474,6 @@ fn a_conflict_build_that_changes_another_file_gets_a_full_review() {
 #[test]
 fn a_short_lap_proof_run_again_is_shown_only_the_last_one() {
     let repo = Repo::new();
-    // The first proof passes; every one after the rebase is inconclusive.
     let fakes = Fakes {
         verdict: "could not run it\nVERDICT: INCONCLUSIVE",
         ..Fakes::passing()
@@ -7655,7 +7482,6 @@ fn a_short_lap_proof_run_again_is_shown_only_the_last_one() {
     let first = proof_prompt(&repo, 2);
     assert!(!first.contains(PREVIOUS_EVIDENCE), "{first}");
     assert!(first.contains("## The evidence that passed"), "{first}");
-    // The second judges the same commit, so it may carry forward only what the first showed.
     let again = proof_prompt(&repo, 3);
     let (_, earlier) = again.split_once(PREVIOUS_EVIDENCE).unwrap();
     assert!(earlier.starts_with("\n\nJudged commit: "), "{earlier}");
@@ -7680,7 +7506,6 @@ fn a_failed_short_lap_review_has_its_findings_checked_by_the_next_full_review() 
     assert_eq!(moves(out).last().unwrap(), "waiting merge");
     assert!(read(&repo, "review-2.md").starts_with("Path: short"));
     assert_eq!(review_prompts(&repo), 7);
-    // One of the three answers for the finding of the session that does not run any more.
     let shown = |n: usize| {
         review_prompt(&repo, n).contains(
             "# Findings from the previous review\n\nreviewed the diff\n\n\
@@ -7726,11 +7551,9 @@ fn with_the_queue_off_nothing_is_rebased_no_lock_is_taken_and_the_merge_names_th
     assert!(gh_log(&repo).contains(&format!("pr merge 9 --squash --match-head-commit {head}")));
 }
 
-/// What the forge says when it refuses to merge a change request that conflicts with its base.
 const CONFLICTING: &str =
     "X Pull request o/r#9 is not mergeable: the merge commit cannot be cleanly created.";
 
-/// Has the forge refuse the first `times` merges, saying `why`.
 fn merge_refused(repo: &Repo, times: u32, why: &str) {
     let bin = repo.path.parent().unwrap().join("bin");
     script(
@@ -7746,8 +7569,6 @@ exit 1"#,
     );
 }
 
-/// A repository with the merge queue off whose forge refuses the first merge, saying `why`, and
-/// the `PATH` to run it with.
 fn queue_off_refused(repo: &Repo, why: &str) -> String {
     codeowners_set(repo, "*\n");
     manifest_set(repo, "[merge]\nqueue = false\n");
@@ -7810,7 +7631,6 @@ fn with_the_queue_off_a_change_request_that_rebases_cleanly_is_pushed_checked_an
     }
 }
 
-/// The first move out of `ship` of a run whose merge the forge refuses.
 fn refused_move(repo: &Repo, path: &str) -> serde_json::Value {
     let out = run_with(repo, path, &["--merge"])
         .get_output()
@@ -7826,7 +7646,6 @@ fn refused_move(repo: &Repo, path: &str) -> serde_json::Value {
 fn a_refused_merge_that_a_rebase_cannot_fix_goes_wrong() {
     let policy =
         "X Pull request o/r#9 is not mergeable: the base branch policy prohibits the merge.";
-    // Whether the base branch has moved, and what the forge says.
     for (moved, why) in [(false, CONFLICTING), (true, policy)] {
         let repo = Repo::new();
         let path = queue_off_refused(&repo, why);
@@ -7839,8 +7658,6 @@ fn a_refused_merge_that_a_rebase_cannot_fix_goes_wrong() {
     }
 }
 
-/// A repository whose review leaves a requirement to the check `e2e`, with the merge queue as
-/// `queue` says, and the `PATH` to run it with. The forge reports only `ci` until a test says more.
 fn left_to_e2e(repo: &Repo, queue: bool) -> String {
     manifest_set(repo, &format!("[merge]\nqueue = {queue}\n"));
     codeowners_set(repo, "*\n");
@@ -7853,7 +7670,6 @@ fn left_to_e2e(repo: &Repo, queue: bool) -> String {
     tools(repo, &fakes)
 }
 
-/// The first move out of `ship` of a run that gives a check no time to start.
 fn unstarted_move(repo: &Repo, path: &str, args: &[&str]) -> serde_json::Value {
     let args = [args, &["--ci-start-seconds", "0", "--max-attempts", "1"]].concat();
     let out = run_with(repo, path, &args).get_output().stdout.clone();
@@ -7866,7 +7682,6 @@ fn unstarted_move(repo: &Repo, path: &str, args: &[&str]) -> serde_json::Value {
 #[test]
 fn with_the_queue_off_a_conflicting_change_request_missing_a_check_goes_back_to_build_naming_the_files(
 ) {
-    // A conflict is found whether or not the run merges.
     for args in [&["--merge"][..], &[]] {
         let repo = Repo::new();
         let path = left_to_e2e(&repo, false);
@@ -7886,7 +7701,6 @@ fn with_the_queue_off_a_check_that_runs_once_the_branch_is_rebased_lets_it_merge
     let repo = Repo::new();
     let path = left_to_e2e(&repo, false);
     let tip = base_advanced_for_ship(&repo, "other.txt", "other");
-    // The forge reports `e2e` only for a branch that holds the base's newest commit.
     script(
         &repo.path.parent().unwrap().join("bin"),
         "checks-answer",
@@ -7903,7 +7717,6 @@ echo '[{{"name":"e2e","bucket":"pass"}}]'"#,
 
 #[test]
 fn a_missing_check_that_a_rebase_cannot_bring_goes_back_to_build_saying_so() {
-    // Whether the queue is on, and whether the base branch moves while the checks are looked at.
     for (queue, moves) in [(false, false), (true, true)] {
         let repo = Repo::new();
         let path = left_to_e2e(&repo, queue);
@@ -7945,7 +7758,6 @@ fn a_refresh_whose_change_request_misses_a_check_puts_the_unit_back_at_build_nam
         r#"echo '[{"name":"e2e","bucket":"pass"}]'"#,
     );
     run(&repo, &path).success();
-    // From here the forge reports only `ci`.
     std::fs::remove_file(answer).unwrap();
     base_advanced_for_ship(&repo, "other.txt", "other");
     let out = lines(
@@ -7969,7 +7781,6 @@ fn with_the_queue_on_a_merge_refused_as_conflicting_goes_wrong() {
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
     merge_refused(&repo, 1, CONFLICTING);
-    // The base branch gains a commit as the forge is asked to merge.
     script(
         &repo.path.parent().unwrap().join("bin"),
         "on-pr-merge",
@@ -7988,7 +7799,6 @@ fn with_the_queue_off_a_base_that_keeps_conflicting_sticks_the_unit_saying_so() 
     main_published(&repo);
     let path = tools(&repo, &Fakes::passing());
     merge_refused(&repo, 9, CONFLICTING);
-    // The base branch gains a commit as the forge is asked to merge.
     script(
         &repo.path.parent().unwrap().join("bin"),
         "on-pr-merge",
@@ -8087,7 +7897,6 @@ fn a_unit_left_for_a_person_is_also_brought_up_to_date_and_checked() {
     assert_eq!(check_runs(&repo), 2);
 }
 
-/// Starts `ns unit run 5 --merge` in the background.
 fn merge_spawn(repo: &Repo, path: &str) -> std::process::Child {
     let mut args = vec!["unit", "run", "5", "--gates", "auto", "--merge"];
     args.extend(["--ci-poll-seconds", "0", "--max-attempts", "2"]);
@@ -8116,8 +7925,6 @@ fn the_merge_waits_for_the_lock_another_unit_holds() {
     assert!(gh_log(&repo).contains("pr merge"));
 }
 
-/// Has the repository's checks and a build that is sent back to `build` log, on each run, whether
-/// the merge lock was held. The checks fail while `other.txt` is present when `fail_with_other`.
 fn lock_watching_check(repo: &Repo, fail_with_other: bool) {
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -8159,7 +7966,6 @@ fn a_unit_to_be_merged_does_not_rebase_until_the_lock_is_free_and_then_rebases_o
     lock_wait_seen(&mut unit);
     let checks_while_held = check_runs(&repo);
     let pushed_while_held = origin(&repo).join("refs/heads/ns/5").exists();
-    // The unit ahead merges into the base before it lets go of the lock.
     let tip = base_advanced(&repo, "first.txt", "first");
     drop(held);
     let out = output_wait(unit);
@@ -8179,8 +7985,7 @@ fn a_unit_sent_back_to_build_by_a_conflict_lets_go_of_the_lock() {
     let path = tools(&repo, &Fakes::passing());
     base_advanced_for_ship(&repo, "thing.txt", "theirs");
     run_with(&repo, &path, &["--merge"]).failure();
-    // The conflict is found under the lock; the build it sends the unit back to has let go. The
-    // conflict spent no attempt, so that build, which never resolves it, has both of its own.
+    // The conflict spent no attempt, so the build, which never resolves it, has both of its own.
     assert_eq!(
         lock_log(&repo),
         ["check-free", "rebuild-free", "rebuild-free"]
@@ -8197,7 +8002,6 @@ fn a_failing_check_on_the_rebase_lets_go_of_the_lock() {
     base_advanced_for_ship(&repo, "other.txt", "other");
     run_with(&repo, &path, &["--merge"]).failure();
     let log = lock_log(&repo);
-    // The build's, the rebase's under the lock, then the build the unit went back to.
     assert_eq!(
         &log[..3],
         ["check-free", "check-held", "rebuild-free"],
@@ -8271,8 +8075,7 @@ fn a_bad_merge_setting_is_an_error_that_names_the_key_and_nothing_runs() {
     }
 }
 
-/// Ends a run with the change request open and the base branch published, then moves the base
-/// branch on. Returns the `PATH` and the base's new tip.
+/// Returns the `PATH` and the base's new tip.
 pub fn open_behind(repo: &Repo, name: &str) -> (String, String) {
     counted_check(repo, name == "other.txt-fails");
     main_published(repo);
@@ -8355,7 +8158,6 @@ fn a_second_run_against_the_same_base_tip_does_nothing() {
     let out = run_stdout(&repo, &path);
     assert_eq!(out[0]["refresh"], "current");
     assert_eq!(check_runs(&repo), 2);
-    // One look, to find whether CI itself failed the checks.
     assert_eq!(pr_checks_looks(&repo), looks + 1);
 }
 
@@ -8392,8 +8194,6 @@ fn a_refresh_that_conflicts_puts_the_unit_back_at_build_with_the_evidence_in_the
     assert_eq!(evidence, read(&repo, "evidence.md"));
     let last = run_log(&repo).into_iter().rfind(|e| e.get("to").is_some());
     assert_eq!(last.unwrap()["to"], "build");
-    // The next run picks up at build. The fake build does not resolve the conflict, so the unit
-    // is stuck again at the end.
     let next = lines(&run(&repo, &path).failure().get_output().stdout);
     assert_eq!(next[0]["state"], "build");
 }
@@ -8501,7 +8301,6 @@ fn a_refresh_whose_change_request_checks_fail_puts_the_unit_back_at_build() {
         ..Fakes::passing()
     };
     let out = run_stdout(&repo, &tools(&repo, &failing));
-    // The failed checks ran again first, and failed again.
     assert_eq!(out[1]["result"], "failed", "{out:?}");
     assert_eq!(out[2]["to"], "build", "{out:?}");
     let evidence = out[2]["evidence"].as_str().unwrap();
@@ -8558,7 +8357,6 @@ fn a_refresh_whose_change_request_checks_ci_fails_leaves_the_unit_waiting() {
     assert!(err.contains("CI itself failed"), "{err}");
     let last = run_log(&repo).into_iter().rfind(|e| e.get("to").is_some());
     assert_eq!(last.unwrap()["to"], "clean_up");
-    // The branch is current, but the next run runs the checks CI failed again.
     let again = Fakes {
         ci: Ci::CancelledOnce,
         ..Fakes::passing()
@@ -8592,8 +8390,6 @@ fn a_refresh_whose_change_request_checks_never_finish_goes_wrong_and_leaves_the_
     assert_eq!(last.unwrap()["to"], "clean_up");
 }
 
-/// Leaves a unit waiting for a merge whose refresh pushed the rebased branch and then gave up
-/// waiting for its checks, with `[ship] recheck_locally` as given.
 fn refresh_timed_out(repo: &Repo, recheck_locally: bool) {
     open_behind(repo, "other.txt");
     set_manifest(
@@ -8687,7 +8483,6 @@ fn a_done_unit_whose_open_change_request_has_lost_its_workspace_is_reported() {
     assert!(String::from_utf8_lossy(&err).contains("workspace of unit 5 is gone"));
 }
 
-/// Runs `ns unit run 5 --merge` for a unit whose change may merge.
 pub fn run_merged(repo: &Repo, fakes: &Fakes, extra: &[&str]) -> assert_cmd::assert::Assert {
     codeowners_set(repo, SOURCE_FREE);
     let mut args = vec!["--merge"];
@@ -8695,7 +8490,6 @@ pub fn run_merged(repo: &Repo, fakes: &Fakes, extra: &[&str]) -> assert_cmd::ass
     run_with(repo, &tools(repo, fakes), &args)
 }
 
-/// The one line of `findings.jsonl`, whose file nobody else may read.
 fn findings_kept(repo: &Repo) -> serde_json::Value {
     use std::os::unix::fs::PermissionsExt;
     let file = repo.path.join(".git/ns/findings.jsonl");
@@ -8777,7 +8571,6 @@ fn a_finding_open_when_a_person_accepts_the_change_is_accepted_once_it_merged() 
     let path = out_of_rounds(&repo);
     run_with(&repo, &path, &["--decide", "accept", "--merge"]).success();
     let found = findings_kept(&repo)["findings"].clone();
-    // The second round left the one of the first open and raised its own.
     let outcomes: Vec<_> = found
         .as_array()
         .unwrap()
@@ -8787,7 +8580,6 @@ fn a_finding_open_when_a_person_accepts_the_change_is_accepted_once_it_merged() 
     assert_eq!(outcomes, ["accepted", "accepted"], "{found}");
 }
 
-/// Adds `text` to the repository's manifest.
 pub fn manifest_append(repo: &Repo, text: &str) {
     let file = repo.path.join(".nightshift/nightshift.toml");
     let old = std::fs::read_to_string(&file).unwrap_or_default();
@@ -8853,7 +8645,7 @@ fn a_grade_line_is_kept_in_grades_jsonl_with_every_field() {
         &repo.path,
         &["push", "-q", "--set-upstream", "origin", "main"],
     );
-    // Now, so that it is part of the commit the unit starts from.
+    // Set now, so that it is part of the commit the unit starts from.
     codeowners_set(&repo, SOURCE_FREE);
     let main = git(&repo.path, &["rev-parse", "main"]).trim().to_string();
     run_merged(&repo, &Fakes::passing(), &["--model", "opus"]).success();
@@ -8883,9 +8675,8 @@ fn a_grade_line_is_kept_in_grades_jsonl_with_every_field() {
     }
 }
 
-/// Has the forge's merge do what a squash merge does: another unit's commit lands on the origin's
-/// `main`, then one commit with the change of `ns/5`. The forge names that commit and still knows
-/// the head of the change request once its branch is gone.
+/// The forge names the commit the change merged as, and still knows the head of the change request
+/// once its branch is gone.
 fn squash_merges(repo: &Repo) {
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -8914,12 +8705,11 @@ fn a_unit_graded_after_its_merge_gives_a_replay_case_without_its_change() {
         &repo.path,
         &["push", "-q", "--set-upstream", "origin", "main"],
     );
-    // Now, so that it is part of the commit the unit starts from.
+    // Set now, so that it is part of the commit the unit starts from.
     codeowners_set(&repo, SOURCE_FREE);
     let before = git(&repo.path, &["rev-parse", "main"]).trim().to_string();
     squash_merges(&repo);
     run_merged(&repo, &Fakes::passing(), &[]).success();
-    // The merge really is on the base branch, two commits on, when the unit is graded.
     let files = |rev: &str| git(&origin(&repo), &["ls-tree", "--name-only", rev]);
     assert!(files("main").contains("thing.txt"), "{}", files("main"));
     assert_eq!(grades(&repo).len(), 4);
@@ -8932,7 +8722,6 @@ fn a_unit_graded_after_its_merge_gives_a_replay_case_without_its_change() {
     assert!(!files(base.trim()).contains("thing.txt"));
 }
 
-/// Commits a change to the repository's `main` with `message` and pushes it; returns its id.
 fn main_commit(repo: &Repo, message: &str) -> String {
     git(
         &repo.path,
@@ -8945,7 +8734,6 @@ fn main_commit(repo: &Repo, message: &str) -> String {
     git(&repo.path, &["rev-parse", "main"]).trim().to_string()
 }
 
-/// Has the build commit as a build does, and end its summary on `line`.
 fn build_says(repo: &Repo, path: &str, line: &str) {
     let bin = repo.path.parent().unwrap().join("bin");
     let claude = std::fs::read_to_string(bin.join("claude")).unwrap();
@@ -8958,8 +8746,6 @@ fn build_says(repo: &Repo, path: &str, line: &str) {
     assert!(path.starts_with(&*bin.to_string_lossy()));
 }
 
-/// Runs unit 5 to its merge with a build that says `line`, and gives what is kept of the origin of
-/// the defect it fixed.
 fn origins_after(repo: &Repo, fakes: &Fakes, line: &str) -> Vec<serde_json::Value> {
     codeowners_set(repo, SOURCE_FREE);
     squash_merges(repo);
@@ -8985,24 +8771,20 @@ fn the_change_that_introduced_the_defect_is_kept_with_the_unit_its_commit_closes
     assert_eq!(kept[0]["commit"], commit.as_str());
     assert_eq!(kept[0]["introduced_in"], "3");
     assert_eq!(kept[0]["why"], "it dropped the guard");
-    // It is no grade, so the unit was still graded.
     assert_eq!(grades(&repo).len(), 5);
 }
 
-/// Who merges the change request of the unit that introduces the defect.
 #[derive(Clone, Copy, PartialEq)]
 pub enum MergedBy {
     Ns,
     APerson,
 }
 
-/// Two units on the fake forge: unit 5 merges with a defect, and unit 6 fixes it later.
 pub struct DefectAndFix {
     pub repo: Repo,
 }
 
 impl DefectAndFix {
-    /// Runs unit 5 until it merged and is cleaned up.
     pub fn introduced(fakes: &Fakes, manifest: &str, by: MergedBy) -> DefectAndFix {
         let repo = Repo::new();
         codeowners_set(&repo, SOURCE_FREE);
@@ -9051,7 +8833,6 @@ git rev-parse HEAD > "{bin}/merged-as""#,
         units
     }
 
-    /// Runs `unit`, and returns what `ns` wrote to stderr.
     fn unit_run(&self, path: &str, unit: &str, extra: &[&str]) -> String {
         let mut args = vec!["unit", "run", unit, "--gates", "auto"];
         args.extend(["--ci-poll-seconds", "0"]);
@@ -9060,12 +8841,10 @@ git rev-parse HEAD > "{bin}/merged-as""#,
         String::from_utf8(out.get_output().stderr.clone()).unwrap()
     }
 
-    /// The commit unit 5 merged as.
     pub fn commit(&self) -> String {
         bin_file(&self.repo, "merged-as").trim().to_string()
     }
 
-    /// Takes from the run log what an `ns` from before the merged commit was kept did not write.
     pub fn as_an_older_ns_left_it(&self) {
         let log = self.repo.path.join(".git/ns/runs.jsonl");
         let text = std::fs::read_to_string(&log).unwrap();
@@ -9078,7 +8857,6 @@ git rev-parse HEAD > "{bin}/merged-as""#,
         std::fs::write(&log, older).unwrap();
     }
 
-    /// Has the forge say that unit 5's commit came from its change request.
     fn forge_says(&self) {
         let bin = self.repo.path.parent().unwrap().join("bin");
         std::fs::write(
@@ -9088,7 +8866,6 @@ git rev-parse HEAD > "{bin}/merged-as""#,
         .unwrap();
     }
 
-    /// Runs unit 6, whose build names unit 5's commit, until it merged. Returns the origin kept.
     pub fn fixed(&self) -> serde_json::Value {
         let commit = self.commit();
         let line = format!("INTRODUCED BY: {commit} it dropped the guard");
@@ -9107,7 +8884,6 @@ git rev-parse HEAD > "{bin}/merged-as""#,
             .collect()
     }
 
-    /// Runs `unit`, whose build writes the file `builds` and says `line`, until it merged.
     pub fn merged_next(
         &self,
         unit: &str,
@@ -9213,7 +8989,6 @@ fn a_forge_that_does_not_answer_leaves_the_defect_out_and_says_so() {
     assert!(!list.contains("of no unit the run log saw merge"), "{list}");
 }
 
-/// The run log's lines that hold the commit `unit` merged as.
 fn merge_records(repo: &Repo, unit: &str) -> usize {
     run_log(repo)
         .iter()
@@ -9285,8 +9060,6 @@ fn a_later_retrospective_asks_a_forge_that_was_down_which_unit_introduced_the_de
     }
 }
 
-/// Runs units 6 and 7 after `bad` and then unit 5's commit were each kept as one the forge did not
-/// say the unit of. Gives the origins of the defects of `bad`, and checks unit 5's was answered.
 fn asked_after(bad: &[String], units: &DefectAndFix) -> Vec<serde_json::Value> {
     units.as_an_older_ns_left_it();
     units.forge_says();
@@ -9328,8 +9101,7 @@ fn a_commit_the_forge_never_answers_for_does_not_keep_a_later_one_from_being_ask
     assert_eq!(left[0]["forge_silent"], true, "{left:?}");
 }
 
-/// A commit that closes unit 5 and is on the remote only, on no branch, so that nothing fetches it
-/// but a fetch of the commit itself.
+/// On no branch, so that nothing fetches it but a fetch of the commit itself.
 fn remote_only_commit(units: &DefectAndFix) -> String {
     let other = units.repo.path.parent().unwrap().join("other");
     let message = "feat: old\n\nCloses #5";
@@ -9361,9 +9133,7 @@ fn a_commit_only_the_remote_has_is_not_settled_while_the_fetch_fails_and_is_foun
     let units = DefectAndFix::introduced(&Fakes::passing(), "", MergedBy::Ns);
     let bad = remote_only_commit(&units);
     let bin = units.repo.path.parent().unwrap().join("bin");
-    // The forge has no change request for it, so only its own message names the unit.
     std::fs::write(bin.join("unknown-commit"), &bad).unwrap();
-    // The remote is away for the first retrospective, which asks for the change request first.
     script(
         &bin,
         "on-pr-list",
@@ -9381,7 +9151,6 @@ fi"#,
     let left = asked_after(std::slice::from_ref(&bad), &units);
     assert!(bin.join("was-away").exists());
     assert_eq!(left[0]["forge_silent"], true, "{left:?}");
-    // The second retrospective fetched it, and the third reads its closing line.
     units.merged_next("8", "other-thing.txt", "no origin", Fakes::passing());
     let last = units.origins().into_iter().rfind(|o| o["unit"] == "100");
     assert_eq!(last.unwrap()["introduced_in"], "5");
@@ -9559,7 +9328,6 @@ fn the_retrospective_reads_the_unit_the_change_the_notes_and_the_sessions() {
     );
 }
 
-/// Commits the rubric file `name` with `text` to the repository, before a unit starts.
 fn rubric_commit(repo: &Repo, name: &str, text: &str) {
     let dir = repo.path.join("docs/agents/rubrics");
     std::fs::create_dir_all(&dir).unwrap();
@@ -9859,7 +9627,6 @@ fn ns_log_shows_the_retrospectives_session() {
     assert!(text.starts_with("== retrospective 1 ("), "{text}");
 }
 
-/// Every event `ns unit run` printed, parsed.
 fn events(out: Vec<u8>) -> Vec<serde_json::Value> {
     String::from_utf8(out)
         .unwrap()
@@ -9868,7 +9635,6 @@ fn events(out: Vec<u8>) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// The event of the move out of `from`, the first time.
 fn move_out_of(events: &[serde_json::Value], from: &str) -> serde_json::Value {
     events
         .iter()
@@ -9900,7 +9666,6 @@ fn the_move_out_of_review_carries_the_verdict_of_the_whole_review_and_that_of_th
         let event = move_out_of(&events(out), "review");
         assert_eq!(event["verdict"], verdict);
         assert_eq!(event["requirements"], verdict);
-        // A requirement is no finding.
         assert_eq!(event["findings"], 0);
         assert_eq!(
             event["artifact"].as_str().unwrap(),
@@ -9914,7 +9679,6 @@ fn the_move_out_of_review_carries_the_verdict_of_the_whole_review_and_that_of_th
 
 const MUSTS: &str = "### Must\n\n- It greets.\n- It counts.\n\n### Should\n\n- It sings.";
 
-/// The comments of a unit whose spec, which a person approved, has [`MUSTS`].
 pub fn with_musts() -> &'static str {
     let approved = common::approval_line("approved", "spec", &[MUSTS]);
     let page = serde_json::json!([[
@@ -10096,7 +9860,6 @@ fn the_move_out_of_review_names_each_session_and_its_verdict() {
         review_fails_in: "Maintainability",
         ..Fakes::passing()
     };
-    // The review fails every time, so the unit ends stuck and `ns` exits 1.
     let out = run(&repo, &tools(&repo, &fakes))
         .code(1)
         .get_output()
@@ -10153,7 +9916,6 @@ fn the_waiting_event_at_a_gate_repeats_the_facts_of_the_move_before_it() {
     }
 }
 
-/// How many sessions of `kind` the fake `claude` kept a prompt of.
 fn prompts_of(repo: &Repo, kind: &str) -> usize {
     (1..)
         .take_while(|n| {
@@ -10166,7 +9928,6 @@ fn prompts_of(repo: &Repo, kind: &str) -> usize {
         .count()
 }
 
-/// How many sessions of `kind` the fake `claude` was started for.
 fn sessions_of(repo: &Repo, kind: &str) -> usize {
     std::fs::read_to_string(repo.path.parent().unwrap().join("bin/claude.calls"))
         .unwrap_or_default()
@@ -10175,7 +9936,6 @@ fn sessions_of(repo: &Repo, kind: &str) -> usize {
         .count()
 }
 
-/// A review whose Maintainability session raises one finding whose fix is in the build summary.
 fn summary_finding() -> Fakes {
     Fakes {
         fix_in: "summary",
@@ -10210,7 +9970,6 @@ fn a_finding_only_the_summary_must_change_for_is_fixed_without_a_build_attempt_o
     );
     assert_eq!(sessions_of(&repo, "build"), 1);
     assert_eq!(prompts_of(&repo, "proof"), 1);
-    // The three sessions ran once, and only the one that raised the finding was asked again.
     assert_eq!(prompts_of(&repo, "review"), 3);
     assert_eq!(prompts_of(&repo, "summary"), 1);
     assert_eq!(prompts_of(&repo, "recheck"), 1);
@@ -10430,14 +10189,12 @@ fn a_finding_fixed_in_the_repository_goes_back_to_build_with_no_summary_fix() {
     assert_eq!(prompts_of(&repo, "summary"), 0);
 }
 
-/// Runs `ns unit approve` with `args` in `repo`.
 pub fn approve(repo: &Repo, args: &[&str]) {
     let mut all = vec!["unit", "approve"];
     all.extend(args);
     run_args(repo, "/usr/bin:/bin", &all).success();
 }
 
-/// The merges an approval allowed, as the run log keeps them.
 pub fn approved_merges(repo: &Repo) -> Vec<serde_json::Value> {
     run_log_all(repo)
         .into_iter()
@@ -10525,8 +10282,6 @@ fn an_all_units_approval_stays_after_a_merge_it_allowed() {
     assert!(approvals.contains("\"all\""), "{approvals}");
 }
 
-/// Makes the first look at the checks run `ns unit approve` with `args`, so the approval is
-/// recorded while `ship` waits on the checks.
 pub fn approve_while_checks_pending(repo: &Repo, args: &str) {
     let bin = repo.path.parent().unwrap().join("bin");
     script(
@@ -10593,7 +10348,6 @@ fn a_waiting_unit_whose_change_request_is_approved_later_merges_on_its_next_run_
     assert_eq!(moves(again).last().unwrap(), "waiting merge");
     assert!(!gh_log(&repo).contains("pr merge"));
     approve(&repo, &["5"]);
-    // Without `--merge` the approval still changes nothing.
     let without = run_with(&repo, &path, &[])
         .success()
         .get_output()
@@ -10607,7 +10361,6 @@ fn a_waiting_unit_whose_change_request_is_approved_later_merges_on_its_next_run_
     assert_eq!(run_log_moves(&repo).last().unwrap()["to"], "done");
 }
 
-/// The settings of a repository whose UI is `paths`, which the review shows by starting the app.
 pub fn ui_set(repo: &Repo, paths: &str) {
     manifest_set(
         repo,
@@ -10617,7 +10370,6 @@ pub fn ui_set(repo: &Repo, paths: &str) {
     );
 }
 
-/// Makes every proof save a screenshot of the home page, as one that drives the UI does.
 fn proof_screenshots(repo: &Repo) {
     script(
         &repo.path.parent().unwrap().join("bin"),
@@ -10681,7 +10433,6 @@ fn a_change_that_touches_no_ui_path_takes_and_shows_no_screenshot() {
     let repo = Repo::new();
     ui_set(&repo, "[\"web/**\"]");
     let path = tools(&repo, &Fakes::passing());
-    // A screenshot an earlier proof left is not shown.
     let shots = repo.workspace("5").join(".ns/5/screenshots");
     run_args(&repo, &path, &["unit", "run", "5"]).success();
     std::fs::create_dir_all(&shots).unwrap();
@@ -10718,8 +10469,6 @@ fn a_ui_change_proven_with_no_screenshot_goes_wrong_and_is_reviewed_again() {
     assert!(!gh_log(&repo).contains("pr create"));
 }
 
-/// The settings of a repository whose UI is `paths`, which the review shows with the repository's own
-/// browser tests.
 fn ui_tests_set(repo: &Repo, paths: &str) {
     manifest_set(
         repo,
@@ -10851,7 +10600,6 @@ fn a_page_that_does_not_load_goes_back_to_build_though_it_has_no_screenshot() {
             ..Fakes::passing()
         },
     );
-    // Only the proof after the rebuild sees a page it can take a screenshot of.
     let bin = repo.path.parent().unwrap().join("bin");
     script(
         &bin,
@@ -10936,11 +10684,9 @@ fn a_merged_change_request_keeps_the_screenshots_its_description_shows() {
     assert!(!gh_log(&repo).contains("--body"), "{}", gh_log(&repo));
 }
 
-/// A proof that passes with `R2` left to be checked once the change has merged.
 pub const OUTSTANDING: &str = "### R1\nPASS: ran it\n\n### R2\nPASS: the file is there\n\
     AFTER MERGE: only the forge lists it\nVERDICT: PASS";
 
-/// Fakes of a unit with an outstanding requirement, whose after-merge check answers `reply`.
 pub fn outstanding(reply: &'static str) -> Fakes {
     Fakes {
         first_verdict: OUTSTANDING,
@@ -10988,7 +10734,6 @@ fn a_requirement_only_a_merge_can_show_passes_review_and_is_listed_as_outstandin
     assert_eq!(review["verdict"], "PASS");
     assert_eq!(review["findings"], 0);
     assert_eq!(review["outstanding"], serde_json::json!(["R2"]));
-    // The change request has not merged, so there is nothing to check yet.
     assert_eq!(after_merge_sessions(&repo), 0);
 }
 
@@ -11035,7 +10780,6 @@ fn after_the_merge_a_requirement_that_does_not_hold_becomes_a_new_unit() {
         gh.contains("issue create --title fix: R2 of unit 5 does not hold after merge --body"),
         "{gh}"
     );
-    // The sections of a bug's intent, in their order.
     let filed = gh.split_once("issue create").unwrap().1;
     let mut rest = filed.split_once("--label status:needs-triage").unwrap().0;
     for section in [
@@ -11121,7 +10865,6 @@ fn an_item_left_unchecked_is_checked_by_the_next_night_and_reported_without_a_un
         "{}",
         gh_log(&repo)
     );
-    // Reported once: the next night has nothing to check.
     crate::auto::auto(&repo, &outstanding("OUTSTANDING: R2 FAILED nope"), &[]).success();
     assert_eq!(after_merge_results(&repo).len(), 2);
 }
@@ -11398,7 +11141,6 @@ fn a_build_with_no_summary_is_asked_for_one_before_review() {
 fn a_build_that_never_writes_a_summary_is_never_reviewed() {
     for (summary, asked) in [(Summary::Never, 2), (Summary::NeverWithoutSession, 0)] {
         let repo = Repo::new();
-        // Each attempt starts from the base, so each leaves the one commit it must.
         let fakes = Fakes {
             summary,
             ..Fakes::passing()
@@ -11497,14 +11239,11 @@ fn a_failed_build_that_marked_no_summary_leaves_the_earlier_one() {
     assert_eq!(read(&repo, "build.md"), "the earlier summary\n");
 }
 
-/// Runs `ns unit run 5` with `OUTER_X=outer` in its environment, behind a `claude` that first
-/// writes the `SEEN` it was started with to `sessions-saw`, under checks that write theirs to
-/// `checks-saw`. Returns what the sessions and the checks saw, a line each.
+/// Returns what the sessions and the checks saw, a line each.
 fn env_seen(repo: &Repo, fakes: &Fakes) -> (Vec<String>, Vec<String>) {
     env_seen_after(repo, fakes, |_| {})
 }
 
-/// [`env_seen`], with `before` done to the repository once its tools are made.
 fn env_seen_after(
     repo: &Repo,
     fakes: &Fakes,
@@ -11565,7 +11304,6 @@ fn a_units_sessions_and_checks_get_its_workspace_and_ns_own_environment_from_run
     );
     let (sessions, checks) = env_seen(&repo, &Fakes::passing());
     let seen = format!("5 {} outer", repo.workspace("5").display());
-    // The build is the first session, and the checks run after it.
     assert_eq!(sessions.first(), Some(&seen), "{sessions:?}");
     assert!(!checks.is_empty());
     assert!(checks.iter().all(|c| *c == seen), "{checks:?}");
@@ -11601,6 +11339,5 @@ fn ships_local_recheck_gets_the_units_run_env() {
         base_advanced_for_ship(repo, "other.txt", "other");
     });
     let seen = repo.workspace("5").display().to_string();
-    // The build's checks, then ship's recheck of the rebased result.
     assert_eq!(checks, [seen.clone(), seen], "{checks:?}");
 }

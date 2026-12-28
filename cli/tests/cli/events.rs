@@ -1,7 +1,6 @@
-//! `docs/EVENTS.md` is the contract of the JSON `ns` prints. These tests drive the commands through
-//! the fakes of `run.rs` and `auto.rs`, and fail when the output and the document disagree in
-//! either direction: a line or field the document does not list, or one it lists that no scenario
-//! printed.
+//! `docs/EVENTS.md` is the contract of the JSON `ns` prints. These tests fail when the output and
+//! the document disagree in either direction: a line or field the document does not list, or one it
+//! lists that no scenario printed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -36,18 +35,15 @@ use crate::stop::{runner_stopped_now, stopped_in_build};
 use crate::two_approvals;
 use crate::wait::{stuck, wait};
 
-/// A line `ns` printed, and the command that printed it.
 type Seen = (&'static str, Value);
 
-/// What the document says of one event: each field and the JSON types it may have.
 #[derive(Default)]
 struct Documented {
     fields: BTreeMap<String, BTreeSet<String>>,
 }
 
-/// The events of `docs/EVENTS.md`: a `###` heading names an event, `ns unit run: move` for example, and
-/// the table under it has one row for each field: `| `field` | type | meaning |`, the type being
-/// JSON types joined by ` or `.
+/// A `###` heading names an event, `ns unit run: move` for example, and the table under it has one
+/// row for each field: `| `field` | type | meaning |`, the type being JSON types joined by ` or `.
 fn document_parse(text: &str) -> BTreeMap<String, Documented> {
     let mut events: BTreeMap<String, Documented> = BTreeMap::new();
     let mut current: Option<String> = None;
@@ -77,7 +73,6 @@ fn document_parse(text: &str) -> BTreeMap<String, Documented> {
     events
 }
 
-/// The event of the document that a printed line is. `None` for a line that is none of them.
 fn event_of(command: &str, line: &Value) -> Option<String> {
     let has = |key: &str| line.get(key).is_some();
     let name = match command {
@@ -157,8 +152,6 @@ fn type_of(value: &Value) -> &'static str {
     }
 }
 
-/// What is wrong between the document and the lines `ns` printed, one sentence each. Empty when
-/// the document lists exactly what was printed.
 fn problems(document: &str, seen: &[Seen]) -> Vec<String> {
     let documented = document_parse(document);
     let mut problems = Vec::new();
@@ -224,13 +217,11 @@ fn auto_seen(out: &assert_cmd::assert::Assert) -> Vec<Seen> {
     auto_events(out).into_iter().map(|l| ("auto", l)).collect()
 }
 
-/// `ns unit run` through a unit: its states, moves with a model, a failed state, then the gates.
 fn run_scenarios() -> Vec<Vec<Seen>> {
     let mut all = Vec::new();
     let repo = Repo::new();
     let path = tools(&repo, &Fakes::passing());
     all.push(run_out("run", run(&repo, &path)));
-    // A build session held until a heartbeat is printed.
     let repo = Repo::new();
     let path = tools(&repo, &Fakes::passing());
     gate_on_heartbeat(&repo);
@@ -248,7 +239,6 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
         "run",
         run_with(&repo, &tools(&repo, &failing), &[]),
     ));
-    // Stopped at a gate.
     let repo = Repo::new();
     let path = tools(&repo, &Fakes::passing());
     all.push(run_out(
@@ -259,7 +249,6 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
             &["unit", "run", "5", "--ci-poll-seconds", "0"],
         ),
     ));
-    // Each run goes one state further: the gates after build and review.
     for _ in 0..2 {
         all.push(run_out(
             "run",
@@ -271,8 +260,6 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
         ));
     }
     all.push(run_out("run", moved_before_ship()));
-    // A requirement only the merge can show: listed at the gate after the review, and checked once
-    // the change has merged, where it fails and a unit is filed.
     let repo = Repo::new();
     let fakes = outstanding("OUTSTANDING: R2 FAILED nothing listed");
     let path = tools(&repo, &fakes);
@@ -292,7 +279,6 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
         "run",
         run_with(&repo, &tools(&repo, &fakes), &["--merge"]),
     ));
-    // A requirement that depends on a later change request is left unchecked, with its section.
     let repo = Repo::new();
     codeowners_set(&repo, "/.github/ @owner\n");
     let unchecked = outstanding("OUTSTANDING: R2 UNCHECKED the next change request restores them");
@@ -300,7 +286,6 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
         "run",
         run_with(&repo, &tools(&repo, &unchecked), &["--merge"]),
     ));
-    // Taken over once a person has opened the change request; and once it has merged.
     let repo = Repo::new();
     codeowners_set(&repo, "/.github/ @owner\n");
     let path = stuck_with_person_opened_change_request(&repo);
@@ -309,12 +294,9 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
     let path = stuck_with_person_opened_change_request(&repo);
     forge_mark(&repo, "merged", "");
     all.push(run_out("run", run(&repo, &path)));
-    // Resumed after the team answered a unit stuck unproven.
     let repo = Repo::new();
     let path = stuck_unproven_then_answered(&repo);
     all.push(run_out("run", run(&repo, &path)));
-    // A person decides on the findings a review left open after its last round: back to `build`
-    // with a note, and closed.
     let repo = Repo::new();
     let path = out_of_rounds(&repo);
     all.push(run_out(
@@ -327,15 +309,11 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
         "run",
         run_with(&repo, &path, &["--decide", "close"]),
     ));
-    // Resumed on a base branch that moved.
     for out in resumed_on_a_moved_base() {
         all.push(tagged("run", &out));
     }
-    // A build that moved the unit's recorded base.
     all.push(tagged("run", &base_refused()));
-    // A base refused, pushed, and refused again.
     all.extend(base_rechecked().iter().map(|out| tagged("run", out)));
-    // Blocked by an open unit.
     let repo = Repo::new();
     let blocked = Fakes {
         blocked_by: Some(OPEN_BLOCKER),
@@ -345,7 +323,6 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
         "run",
         run_with(&repo, &tools(&repo, &blocked), &[]),
     ));
-    // A unit that nothing says may skip its spec, run by hand and passed over by a night.
     let uncleared = Fakes {
         cleared: false,
         ..Fakes::passing()
@@ -353,32 +330,27 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
     let repo = Repo::new();
     all.push(run_out("run", run(&repo, &tools(&repo, &uncleared))));
     all.push(auto_seen(&auto(&Repo::new(), &uncleared, &[])));
-    // A usage limit stops the run.
     let repo = Repo::new();
     let limited = Fakes {
         build_commits: BuildCommits::TwoResumeLimited,
         ..Fakes::passing()
     };
     all.push(run_out("run", run(&repo, &tools(&repo, &limited))));
-    // Checks that fail once and pass when run again.
     let repo = Repo::new();
     let flaky = Fakes {
         ci: Ci::FlakyOnce,
         ..Fakes::passing()
     };
     all.push(run_out("run", run(&repo, &tools(&repo, &flaky))));
-    // A change a person must merge.
     let repo = Repo::new();
     codeowners_set(&repo, "*.txt @owner\n");
     all.push(run_out(
         "run",
         run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"]),
     ));
-    // A finished unit whose change request is open: current, refreshed, and sent back with the evidence.
     let repo = Repo::new();
     let path = finished_then(&repo, "opened");
     all.push(run_out("run", run(&repo, &path)));
-    // A finished unit whose change request a person merged since: it is graded, then cleaned up.
     let repo = Repo::new();
     let path = finished_then(&repo, "merged");
     all.push(run_out("run", run(&repo, &path)));
@@ -391,8 +363,6 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
     all
 }
 
-/// `ns runner start`: a dry run, a night that runs a unit, one that stops on a harness that went wrong,
-/// one that stops on a usage limit, and one that stops at its time.
 fn auto_scenarios() -> Vec<Vec<Seen>> {
     let mut all = Vec::new();
     let plan = dry_run(
@@ -426,7 +396,6 @@ fn auto_scenarios() -> Vec<Vec<Seen>> {
         .success(),
     ));
     all.push(until_stop());
-    // A night that runs a signal first.
     let repo = Repo::new();
     set_manifest(&repo, "[signals]\nok = \"true\"\n");
     all.push(auto_seen(&auto(&repo, &Fakes::passing(), &[]).success()));
@@ -438,7 +407,6 @@ fn auto_scenarios() -> Vec<Vec<Seen>> {
     );
     let repo = Repo::new();
     all.push(auto_seen(&units_then_idle(&repo).success()));
-    // A supervised night whose first offer no one claims before its time to stop.
     let repo = Repo::new();
     let path = tools(&repo, &two_units());
     let out = unclaimed_night(&repo, &path);
@@ -451,8 +419,8 @@ fn auto_scenarios() -> Vec<Vec<Seen>> {
     all
 }
 
-/// A night whose time to stop comes while it runs. Each read of the clock by `ns` is an hour
-/// later than the last, so a deadline three and a half hours ahead passes after the first unit.
+/// Each read of the clock by `ns` is an hour later than the last, so a deadline three and a half
+/// hours ahead passes after the first unit.
 fn until_stop() -> Vec<Seen> {
     let deadline = (chrono::Local::now() + chrono::Duration::minutes(210)).format("%H:%M");
     let repo = Repo::new();
@@ -470,7 +438,6 @@ fn until_stop() -> Vec<Seen> {
     auto_seen(&out)
 }
 
-/// `ns unit grade` on a unit a person merged: graded, then already graded.
 fn retro_scenario() -> Vec<Seen> {
     let repo = Repo::new();
     let path = finished_then(&repo, "merged");
@@ -485,20 +452,17 @@ fn retro_scenario() -> Vec<Seen> {
     seen
 }
 
-/// What `ns unit wait` prints of the first `mv` in the run log so far.
 fn wait_out(repo: &Repo, mv: &str) -> Vec<Seen> {
     let args = ["--since", "0", "--timeout", "0", "--on", mv];
     run_out("wait", wait(repo, &args).success())
 }
 
-/// `ns unit wait` on a unit that got stuck.
 fn wait_scenario() -> Vec<Seen> {
     let repo = Repo::new();
     stuck(&repo);
     wait_out(&repo, "stuck")
 }
 
-/// A unit that waits in `ship` for one that merges next, and what `ns unit wait` prints of it.
 fn waits_for_scenario() -> Vec<Seen> {
     let (run, told) = waited();
     let mut seen = tagged("run", &run);
@@ -506,7 +470,6 @@ fn waits_for_scenario() -> Vec<Seen> {
     seen
 }
 
-/// `ns unit stop` on a unit whose build session hangs, and what its run prints.
 fn stop_scenario() -> Vec<Seen> {
     let (run, stop) = stopped_in_build();
     let mut seen = tagged("run", &run);
@@ -514,7 +477,6 @@ fn stop_scenario() -> Vec<Seen> {
     seen
 }
 
-/// `ns runner stop --now` on a night whose unit's build session hangs, and what the night prints.
 fn runner_stop_scenario() -> Vec<Seen> {
     let (night, stop) = runner_stopped_now();
     let mut seen = tagged("auto", &night);
@@ -522,8 +484,6 @@ fn runner_stop_scenario() -> Vec<Seen> {
     seen
 }
 
-/// A supervised run up to its first offer, with what `ns unit wait`, `ns session list`,
-/// `ns session show`, `ns unit list` and `ns unit show` print of the offer.
 fn supervised_scenario() -> Vec<Seen> {
     let offered = offered();
     let mut seen: Vec<Seen> = offered.run.into_iter().map(|l| ("run", l)).collect();
@@ -538,7 +498,6 @@ fn supervised_scenario() -> Vec<Seen> {
     seen
 }
 
-/// Units as `ns unit list`, its `--attention --json` and `ns unit show` describe them.
 fn described_scenario() -> Vec<Seen> {
     let described = described();
     let list = described.list.into_iter().map(|l| ("unit_list", l));
@@ -549,7 +508,6 @@ fn described_scenario() -> Vec<Seen> {
         .collect()
 }
 
-/// Units and nights that wait to start, for a place and for free disk space.
 fn waits_to_start_scenario() -> Vec<Seen> {
     let runs = [waited_for_place(), waited_for_disk()].concat();
     let nights = [night_waited_for_a_place(), night_waited_for_disk()].concat();
@@ -558,14 +516,12 @@ fn waits_to_start_scenario() -> Vec<Seen> {
         .collect()
 }
 
-/// A unit that shares an area with one that has taken it, run by hand and passed over by a night.
 fn areas_scenario() -> Vec<Seen> {
     let (run, night) = refused_and_passed_over();
     let run = run.into_iter().map(|l| ("run", l));
     run.chain(night.into_iter().map(|l| ("auto", l))).collect()
 }
 
-/// `ns unit log --json` on a unit with three sessions.
 fn log_scenario() -> Vec<Seen> {
     let out = log(&kept(), &["5", "--json"]).success();
     tagged("log", &out.get_output().stdout)

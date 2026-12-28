@@ -1,6 +1,3 @@
-//! What `ns unit run` does with a unit whose base branch moved before `build` or `review`
-//! starts: when it resumes there, and between the states of a run that goes on.
-
 use std::path::PathBuf;
 
 use assert_cmd::Command;
@@ -16,8 +13,6 @@ use crate::run::{
     tools, Ci, Fakes, SOURCE_FREE,
 };
 
-/// Runs unit 5 one state at a time until it waits before `state`, in a repository whose checks
-/// pass unless `other.txt` is there and `fail_with_other` is set. Returns the `PATH` of the fakes.
 fn waiting_before(repo: &Repo, state: &str, fail_with_other: bool) -> String {
     counted_check(repo, fail_with_other);
     main_published(repo);
@@ -26,7 +21,6 @@ fn waiting_before(repo: &Repo, state: &str, fail_with_other: bool) -> String {
     path
 }
 
-/// Runs unit 5 one gate at a time until it waits before `state`.
 fn gates_to(repo: &Repo, path: &str, state: &str) {
     for _ in 0..4 {
         let out = run_args(repo, path, &["unit", "run", "5", "--ci-poll-seconds", "0"]).success();
@@ -48,7 +42,6 @@ fn rebases(events: &[Value]) -> Vec<&Value> {
         .collect()
 }
 
-/// The first move in `events`.
 fn first_move(events: &[Value]) -> &Value {
     events.iter().find(|e| e.get("to").is_some()).unwrap()
 }
@@ -63,7 +56,6 @@ fn bin(repo: &Repo) -> PathBuf {
     repo.path.parent().unwrap().join("bin")
 }
 
-/// What a build runs to resolve a conflict in `thing.txt` by hand.
 const RESOLVE: &str = r#"git fetch -q origin main
 git rebase origin/main >/dev/null 2>&1
 echo resolved > thing.txt
@@ -101,8 +93,6 @@ fn a_unit_resumed_in_review_on_a_base_that_moved_is_rebased_and_checked_first() 
     assert!(rebased < at(&|e| e["from"] == "review"), "{logged:?}");
 }
 
-/// Leaves unit 5 stuck in `build` with a commit on its branch and, when `left` is not empty, after
-/// the shell commands `left`. Returns the `PATH` of fakes that pass.
 fn stuck_in_build(repo: &Repo, left: &str) -> String {
     counted_check(repo, false);
     main_published(repo);
@@ -129,7 +119,6 @@ fn a_unit_resumed_in_build_on_a_base_that_moved_is_rebased_before_its_session() 
     let path = stuck_in_build(&repo, "");
     let before = recorded_base(&repo);
     let tip = base_advanced(&repo, "other.txt", "other");
-    // The session finds the new base's file in its workspace, and writes a change to commit.
     script(
         &bin(&repo),
         "on-build",
@@ -162,7 +151,6 @@ fn a_change_that_breaks_only_on_the_new_base_goes_back_to_build_before_it_is_jud
     let repo = Repo::new();
     let path = waiting_before(&repo, "review", true);
     let tip = base_advanced(&repo, "other.txt", "other");
-    // The base's file is what breaks the checks; the build puts it right.
     script(
         &bin(&repo),
         "on-rebuild",
@@ -213,7 +201,6 @@ fn a_conflict_on_resume_goes_to_build_as_ships_does_and_spends_no_attempt() {
         let before = recorded_base(&repo);
         let tip = base_advanced(&repo, "thing.txt", "theirs");
         script(&bin(&repo), "on-rebuild", RESOLVE);
-        // One attempt a state: a conflict that spent one would leave the unit stuck.
         let events = out_of(run_with(&repo, &path, &["--max-attempts", "1"]).success());
         assert_eq!(
             rebases(&events),
@@ -246,7 +233,6 @@ fn a_conflict_on_resume_goes_to_build_as_ships_does_and_spends_no_attempt() {
     }
 }
 
-/// How the last build's lap was decided: `short` or `full`.
 fn laps(repo: &Repo) -> Vec<Value> {
     run_log(repo)
         .into_iter()
@@ -254,9 +240,6 @@ fn laps(repo: &Repo) -> Vec<Value> {
         .collect()
 }
 
-/// Takes unit 5 through `verify` and `review` and into a failed check of its change request, and
-/// leaves it stuck in the build that follows, whose session runs `work` and dies. Returns the
-/// `PATH` of fakes that pass.
 fn stuck_after_review_passed(repo: &Repo, work: &str) -> String {
     counted_check(repo, false);
     main_published(repo);
@@ -287,7 +270,6 @@ fn a_build_that_only_resolves_a_conflict_met_on_resume_gets_the_short_lap() {
     script(&bin(&repo), "on-rebuild", RESOLVE);
     let events = out_of(run(&repo, &path).success());
     assert_eq!(first_move(&events)["reason"], "conflict");
-    // What the build was told before the conflict is not lost to it.
     let told = rebuild_prompt(&repo);
     assert!(told.contains("conflicts with it in: thing.txt"), "{told}");
     assert!(told.contains("# What the build was already told"), "{told}");
@@ -307,7 +289,6 @@ fn a_build_that_only_resolves_a_conflict_met_on_resume_gets_the_short_lap() {
 #[test]
 fn a_conflict_on_resume_over_work_no_review_has_seen_gets_a_full_lap() {
     let repo = Repo::new();
-    // The build adds a file and commits it, and dies before anything judges it.
     let path = stuck_after_review_passed(
         &repo,
         "echo unseen > unseen.txt; git add -A; git commit -q --amend --no-edit",
@@ -358,7 +339,6 @@ fn a_base_that_has_not_moved_changes_nothing_on_resume() {
     let repo = Repo::new();
     let path = waiting_before(&repo, "review", false);
     let base = recorded_base(&repo);
-    // A commit only the main checkout has is not a move of the base branch.
     git(
         &repo.path,
         &["commit", "-q", "--allow-empty", "-m", "not pushed"],
@@ -404,9 +384,6 @@ fn a_bad_rebase_on_resume_stops_ns_run_before_anything_runs() {
     assert!(!repo.workspace("5").exists());
 }
 
-/// Runs unit 5 from the start in a repository whose checks are counted, with the base branch
-/// moved by `file` in its first session. Returns what the run printed, whether it passed, and the
-/// base branch before and after.
 fn moved_during_build(repo: &Repo, file: &str) -> Moved {
     counted_check(repo, false);
     main_published(repo);
@@ -437,8 +414,6 @@ fn moved_during_build(repo: &Repo, file: &str) -> Moved {
     }
 }
 
-/// What a run whose base branch moved while it ran printed, whether it passed, and the base
-/// branch's commit before and after.
 struct Moved {
     events: Vec<Value>,
     passed: bool,
@@ -471,7 +446,6 @@ fn a_base_that_moves_while_the_unit_runs_is_met_before_the_review() {
 #[test]
 fn a_conflict_with_a_base_that_moved_while_the_unit_ran_goes_to_build_and_spends_no_attempt() {
     let repo = Repo::new();
-    // One attempt a state: a conflict that spent one would leave the unit stuck.
     let Moved {
         events,
         passed,
@@ -509,14 +483,10 @@ fn with_rebase_on_resume_off_a_base_that_moves_while_the_unit_runs_is_left_to_sh
     assert_eq!(branch_parent(&repo), tip, "`ship` rebased it");
 }
 
-/// Work a session that died leaves in the workspace: a change staged, one not, a new file and an
-/// ignored build directory.
 const LEFT: &str = "echo staged > staged.txt; git add staged.txt; echo edited > thing.txt
 echo new > new.txt; mkdir -p target; echo built > target/out
 echo target/ >> \"$(git rev-parse --git-common-dir)/info/exclude\"";
 
-/// What the runs print that resume unit 5 on a base that moved: with its work committed, not
-/// committed, and not committed in the middle of a merge, which `ns` does not touch.
 pub fn resumed_on_a_moved_base() -> Vec<Vec<u8>> {
     let merging =
         format!("{LEFT}\ngit rev-parse HEAD > \"$(git rev-parse --git-path MERGE_HEAD)\"");
@@ -537,8 +507,6 @@ fn uncommitted_work_is_rebased_with_the_branch_and_left_uncommitted_as_it_was() 
     let path = stuck_in_build(&repo, LEFT);
     let before = recorded_base(&repo);
     let tip = base_advanced(&repo, "other.txt", "other");
-    // The session finds the work as it was left, on the new base, and commits it with the commit
-    // there is.
     script(
         &bin(&repo),
         "on-build",
@@ -597,8 +565,6 @@ fn uncommitted_work_in_the_middle_of_a_merge_is_left_as_it_is_and_the_new_base_t
     assert_eq!(left, "A  staged.txt\n M thing.txt\n?? new.txt\n");
 }
 
-/// Uncommitted work that collides with the base, and a session that resolves each conflict the
-/// rebase stops at and squashes the branch into one commit.
 const COLLIDES: &str = "echo mine > thing.txt";
 const RESOLVE_ALL: &str = r#"git -c user.name=t -c user.email=t@t status --porcelain > "$(dirname "$0")/found"
 for i in 1 2 3 4; do
@@ -672,13 +638,12 @@ fn a_build_that_leaves_the_rebase_unfinished_does_not_finish() {
     assert!(problem.contains("rebase unfinished"), "{problem}");
 }
 
-/// Leaves unit 5 stuck in a build that was to resolve a conflict in `thing.txt`, whose session ran
-/// `work` and died. Returns the `PATH` of fakes that pass, and the base's commit it conflicts with.
+/// Returns the `PATH` of fakes that pass, and the base's commit it conflicts with.
 fn stuck_resolving(repo: &Repo, work: &str) -> (String, String) {
     counted_check(repo, false);
     main_published(repo);
     let path = tools(repo, &Fakes::passing());
-    // Met in `ship`, after a review passed, and not before it.
+    // So the conflict is met in `ship`, after a review passed, and not before it.
     set_manifest(repo, "[run]\nrebase_on_resume = false\n");
     let theirs = base_advanced(repo, "thing.txt", "theirs");
     script(&bin(repo), "on-rebuild", &format!("{work}\nkill $PPID"));
@@ -696,7 +661,6 @@ fn a_rebase_a_stopped_build_left_unfinished_goes_back_to_build_with_its_conflict
         "cat thing.txt > \"$(dirname \"$0\")/half\"\n{}",
         RESOLVE.split_once("2>&1\n").unwrap().1
     );
-    // The base has not moved since the conflict, and then it has.
     for moves_again in [false, true] {
         let repo = Repo::new();
         let (path, theirs) = stuck_resolving(&repo, STARTED);
@@ -707,8 +671,6 @@ fn a_rebase_a_stopped_build_left_unfinished_goes_back_to_build_with_its_conflict
         };
         script(&bin(&repo), "on-rebuild", &finish);
         let events = out_of(run(&repo, &path).success());
-        // The build finishes the rebase onto the base it was started onto, and the review meets the
-        // newer one.
         let mut expected = vec![json!({
             "unit": 5, "state": "build", "rebase": "conflict", "onto": theirs, "base": theirs,
         })];
@@ -764,7 +726,6 @@ fn a_base_that_conflicts_again_before_the_first_conflict_is_resolved_still_gets_
     let events = out_of(run(&repo, &path).success());
     assert_eq!(rebases(&events)[0]["rebase"], "conflict");
     assert!(rebuild_prompt(&repo).contains(&format!("thing.txt (changed by {tip})")));
-    // The lap compares the resolution with the change as it was before the first conflict.
     assert_eq!(laps(&repo), ["short"]);
     let prompt = proof_prompt(&repo, 2);
     assert!(
@@ -848,8 +809,8 @@ fn uncommitted_work_in_a_unit_resumed_in_review_is_rebased_and_held_to_the_rebas
     );
     assert_eq!(branch_parent(&repo), tip);
 
-    // Held to the rebased commit: without the stray file the workspace is as the build left
-    // it, so the failed check has nothing new to judge.
+    // Without the stray file the workspace is as the build left it, so the failed check has nothing
+    // new to judge.
     std::fs::remove_file(ws.join("stray.txt")).unwrap();
     let events = out_of(run_with(&repo, &path, &["--max-attempts", "1"]));
     assert_eq!(
@@ -875,15 +836,11 @@ fn uncommitted_work_over_a_commit_the_build_did_not_leave_does_not_pass_after_a_
     assert!(read(&repo, "evidence.md").contains("not as the build left it"));
     assert_eq!(git(&ws, &["status", "--porcelain"]), "?? stray.txt\n");
 
-    // Not even the commit is the build's, so the check goes wrong again without the stray file.
     std::fs::remove_file(ws.join("stray.txt")).unwrap();
     let events = out_of(run_with(&repo, &path, &["--max-attempts", "1"]).failure());
     assert_eq!(first_move(&events)["reason"], "went_wrong", "{events:?}");
 }
 
-/// A repository with the settings `manifest` and a review page on its base branch, and the `PATH` of
-/// fakes whose first build commits a loosened review page and `hidden.txt`, moves the recorded base onto
-/// that commit and runs `more`, before it commits its own file on top.
 fn base_moved_by_the_build(more: &str, manifest: &str) -> (Repo, String) {
     let repo = Repo::new();
     std::fs::write(repo.path.join("REVIEW.md"), "the page on main").unwrap();
@@ -906,10 +863,9 @@ git update-ref refs/ns/base/ns/5 HEAD
     (repo, path)
 }
 
-/// The settings with which nothing rebases the unit and so puts its recorded base right.
+/// A rebase would put the unit's recorded base right.
 const REBASES_NOTHING: &str = "[merge]\nqueue = false\n[run]\nrebase_on_resume = false\n";
 
-/// Each reason `ns unit show` gives for a person to merge the unit, none when it needs nobody to.
 fn review_needs(repo: &Repo, path: &str) -> Vec<String> {
     let out = run_args(repo, path, &["unit", "show", "5"]).success();
     let shown: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
@@ -1020,15 +976,14 @@ fn a_unit_whose_base_was_refused_merges_only_on_an_approval_of_it_given_after() 
 
 #[test]
 fn a_recorded_base_moved_past_a_change_to_an_owned_path_does_not_free_it() {
-    // Onto the build's own commit, which is refused.
     let (repo, path) = base_moved_by_the_build("", REBASES_NOTHING);
     codeowners_set(&repo, "hidden.txt @owner\n");
     run_with(&repo, &path, &["--merge"]).success();
     assert!(!gh_log(&repo).contains("pr merge"));
     assert!(held(&repo).contains("recorded base was"));
 
-    // Onto a commit of the base branch, which is not. The same change is in it, so a comparison
-    // with the recorded base does not show the path.
+    // The base branch's commit has the same change in it, so a comparison with the recorded base
+    // does not show the path.
     let repo = Repo::new();
     main_published(&repo);
     codeowners_set(&repo, "thing.txt @owner\n");
@@ -1108,15 +1063,13 @@ fn a_refresh_onto_a_base_that_frees_the_path_ends_its_reason() {
     assert_eq!(review_needs(&repo, &path), [""; 0]);
 }
 
-/// Why `ship` left the change request for a person.
 fn held(repo: &Repo) -> String {
     let log = run_log(repo);
     let why = log.iter().find_map(|e| e["not_merged"].as_str());
     why.unwrap_or_else(|| panic!("{log:?}")).to_string()
 }
 
-/// Puts the refusals in the run log an hour back, for it keeps whole seconds and a test does not
-/// wait for the next.
+/// The run log keeps whole seconds, and a test does not wait for the next.
 fn refusals_backdate(repo: &Repo) {
     let log = repo.path.join(".git/ns/runs.jsonl");
     let lines: String = std::fs::read_to_string(&log)
@@ -1141,7 +1094,6 @@ fn a_unit_with_no_base_branch_to_check_against_is_left_for_a_person() {
     let delete = |repo: &Repo| {
         git(&origin(repo), &["update-ref", "-d", "refs/heads/main"]);
     };
-    // Gone for good, and back by the time `ship` looks, with the ref put right too.
     for (gone, back, manifest) in [
         (&detach as &dyn Fn(&Repo), false, ""),
         (&detach, false, REBASES_NOTHING),
@@ -1176,7 +1128,6 @@ fn a_build_that_resolves_a_conflict_and_moves_the_base_over_more_work_gets_a_ful
     let repo = Repo::new();
     let path = stuck_after_review_passed(&repo, "");
     base_advanced(&repo, "thing.txt", "theirs");
-    // The unit's commit is the base's own file resolved, on a commit no review has seen.
     script(
         &bin(&repo),
         "on-rebuild",
@@ -1194,8 +1145,6 @@ echo resolved > thing.txt; git add -A; git commit -q -m 'feat: a thing'",
     );
 }
 
-/// A repository with the `CODEOWNERS` `owners` and the settings `manifest` whose `main` has a commit
-/// that is not pushed, and the `PATH` of fakes that pass.
 fn main_not_pushed(owners: &str, manifest: &str) -> (Repo, String) {
     let repo = Repo::new();
     main_published(&repo);
@@ -1208,13 +1157,11 @@ fn main_not_pushed(owners: &str, manifest: &str) -> (Repo, String) {
     (repo, path)
 }
 
-/// What `ns unit list --attention` prints.
 fn attention(repo: &Repo, path: &str) -> String {
     let out = run_args(repo, path, &["unit", "list", "--attention"]).success();
     String::from_utf8(out.get_output().stdout.clone()).unwrap()
 }
 
-/// Rewrites the remote's `main` to not hold its newest commit.
 fn main_taken_back(repo: &Repo) {
     git(
         &origin(repo),
@@ -1247,7 +1194,6 @@ fn a_unit_started_from_commits_not_pushed_is_reviewed_with_them_and_merges_unatt
     }
 }
 
-/// What a run prints whose build moved the recorded base.
 pub fn base_refused() -> Vec<u8> {
     let (repo, path) = base_moved_by_the_build("", "");
     run_with(&repo, &path, &["--merge"])
@@ -1274,7 +1220,6 @@ fn a_refused_base_that_is_pushed_before_a_later_check_is_not_shown_as_a_reason()
 
 #[test]
 fn a_base_refused_again_after_a_check_passed_or_a_hold_for_another_reason_is_shown() {
-    // Held for another reason in between, and not.
     for (owners, between) in [(SOURCE_FREE, false), ("* @owner\n", true)] {
         let (repo, path) = main_not_pushed(owners, "");
         gates_to(&repo, &path, "ship");
@@ -1304,7 +1249,6 @@ fn a_base_refused_again_after_a_check_passed_or_a_hold_for_another_reason_is_sho
     }
 }
 
-/// What two runs print: one whose check of a refused base passes, and one that refuses it again.
 pub fn base_rechecked() -> [Vec<u8>; 2] {
     let (repo, path) = main_not_pushed(SOURCE_FREE, "");
     gates_to(&repo, &path, "ship");

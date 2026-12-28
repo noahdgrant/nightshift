@@ -34,10 +34,8 @@ const ALL_LABELS: [&str; 28] = [
     "needs-human-merge",
 ];
 
-/// The check of each convention, which the factory has.
 const CHECKS: [&str; 3] = ["Conventional Commit title", "Closes a unit", "One commit"];
 
-/// Every setting at its default, as `ns repository sync` writes it.
 fn every_setting() -> &'static str {
     static WRITTEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     WRITTEN.get_or_init(|| {
@@ -60,8 +58,6 @@ fn every_setting() -> &'static str {
     })
 }
 
-/// A repository whose setup is complete, with a `gh` that is logged in as `octo`, a `claude` that
-/// starts, and a config that names no account. Each test breaks one thing.
 struct Setup {
     repo: Repo,
 }
@@ -85,7 +81,6 @@ impl Setup {
         setup
     }
 
-    /// The hooks a repository with only the framework has, and no other.
     fn framework_hooks(&self) {
         let hook = |name: &str| {
             let command = format!("command -v ns >/dev/null 2>&1 && ns hook run {name} || true");
@@ -118,7 +113,6 @@ impl Setup {
         bin
     }
 
-    /// The pin, with every setting at its default.
     fn pin(&self, version: &str) {
         std::fs::write(
             self.repo.path.join(".nightshift/nightshift.toml"),
@@ -130,7 +124,6 @@ impl Setup {
         .unwrap();
     }
 
-    /// Replaces `from` with `to` in `.nightshift/nightshift.toml`, which must hold `from`.
     fn manifest_edit(&self, from: &str, to: &str) {
         let file = self.repo.path.join(".nightshift/nightshift.toml");
         let text = std::fs::read_to_string(&file).unwrap();
@@ -142,7 +135,6 @@ impl Setup {
         std::fs::write(self.tmp().join("labels.json"), labels_json(names)).unwrap();
     }
 
-    /// The default branch's protection: none, or the status checks it requires.
     fn protection(&self, required: Option<&[&str]>) {
         let path = self.tmp().join("protection.json");
         match required {
@@ -163,7 +155,6 @@ impl Setup {
         }
     }
 
-    /// The active rules that apply to the default branch: none, or a rule requiring these checks.
     fn ruleset(&self, required: Option<&[&str]>) {
         let path = self.tmp().join("rules.json");
         match required {
@@ -187,7 +178,6 @@ impl Setup {
         }
     }
 
-    /// The workflow of each convention, or none.
     fn workflow(&self, present: bool) {
         let dir = self.repo.path.join(".github/workflows");
         for (file, check) in ["pr-title", "closes-unit", "one-commit"].iter().zip(CHECKS) {
@@ -252,7 +242,6 @@ impl Setup {
         .unwrap();
     }
 
-    /// Commits the whole setup and checks it out a second time, on a branch of its own.
     fn checkout_add(&self) -> std::path::PathBuf {
         let (main, dir) = (&self.repo.path, self.tmp().join("elsewhere"));
         crate::common::git(main, &["add", "-A"]);
@@ -298,7 +287,6 @@ fn check<'a>(report: &'a Value, name: &str) -> &'a Value {
         .unwrap()
 }
 
-/// The names of the checks that failed.
 fn failed(report: &Value) -> Vec<&str> {
     let checks = report["checks"].as_array().unwrap().iter();
     checks
@@ -307,7 +295,6 @@ fn failed(report: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// Asserts that only the check `name` failed, and that its detail contains `fix`.
 fn only_fails(setup: &Setup, name: &str, fix: &str) {
     let (ok, report) = setup.doctor();
     assert!(!ok, "{report}");
@@ -662,7 +649,6 @@ fn a_harness_that_cannot_be_started_fails() {
     only_fails(&setup, "harness", "claude cannot be started");
 }
 
-/// A `claude` that opens each session with `tools` and `memory`.
 fn claude_opening(setup: &Setup, tools: &str, memory: &str) {
     setup.claude(&format!(
         r#"[ "$1" = --version ] && echo 2.0.0 && exit
@@ -1119,7 +1105,6 @@ fn the_framework_alone_is_checked_for_the_conventions_it_chose() {
     setup.workflow(true);
     setup.protection(None);
     only_fails(&setup, "protection", "the checks One commit, so");
-    // A machine that cannot call the forge is no fault of the repository's; a forge that fails is.
     script(&setup.bin(), "gh", "echo 'run gh auth login' >&2; exit 4");
     let (ok, report) = setup.doctor();
     assert!(ok, "{report}");
@@ -1127,7 +1112,6 @@ fn the_framework_alone_is_checked_for_the_conventions_it_chose() {
     assert!(detail.contains("run gh auth login"), "{detail}");
     setup.gh_down();
     only_fails(&setup, "protection", "reach the forge first");
-    // With no forge there is nothing to require them, and it is not called.
     let called = setup.tmp().join("called");
     script(
         &setup.bin(),
@@ -1280,7 +1264,6 @@ fn instructions_linked_out_of_the_repository_fail_when_init_wrote_no_convention(
     }
     std::os::unix::fs::symlink(&theirs, setup.repo.path.join("CLAUDE.md")).unwrap();
     only_fails(&setup, "instructions", "outside the repository");
-    // One who answered has decided what holds here.
     setup.manifest_edit("# one_commit = true", "one_commit = false");
     assert!(setup.doctor().0);
 }
@@ -1343,7 +1326,6 @@ fn a_deploy_page_fails_only_while_it_has_text_to_fill_in() {
     only_fails(&setup, "pages", "write `*` for a part that changes");
     std::fs::write(&page, guarded("make a") + &guarded("make b")).unwrap();
     only_fails(&setup, "pages", "only the first is read");
-    // A command that nobody has run is no fault.
     std::fs::write(&page, guarded("make ship") + "`make ship` (not proven)\n").unwrap();
     let (ok, report) = setup.doctor();
     assert!(ok, "{report}");
@@ -1356,7 +1338,6 @@ fn a_tracked_review_page_named_in_another_case_fails_and_says_to_rename_it() {
     std::fs::write(setup.repo.path.join("review.md"), "# Review\n").unwrap();
     crate::common::git(&setup.repo.path, &["add", "review.md"]);
     only_fails(&setup, "review", "rename it to REVIEW.md");
-    // With both there is nothing to rename it to.
     std::fs::write(setup.repo.path.join("REVIEW.md"), "# Review\n").unwrap();
     crate::common::git(&setup.repo.path, &["add", "REVIEW.md"]);
     only_fails(
@@ -1582,7 +1563,7 @@ fn a_tools_timeout_that_is_not_a_whole_number_above_0_fails_naming_the_key() {
 fn a_failing_tool_that_leaves_a_process_running_is_still_reported() {
     let setup = Setup::new();
     let pid = setup.tmp().join("left-running.pid");
-    // The background sleep inherits the pipe the tool writes to and keeps it open.
+    // The `sleep` inherits the pipe the tool writes to and keeps it open.
     script(
         &setup.bin(),
         "tool",
@@ -1617,7 +1598,6 @@ fn a_missing_or_unreadable_codeowners_fails_and_says_that_every_change_waits() {
         &["rm", "-q", "--cached", ".github/CODEOWNERS"],
     );
     crate::common::git(&setup.repo.path, &["commit", "-q", "-m", "drop the owners"]);
-    // The file is still there, but nothing reads one that is not committed.
     only_fails(&setup, "codeowners", "run `ns init --factory`");
 }
 
@@ -1702,7 +1682,6 @@ fn a_policy_page_fails_until_it_is_filled_in_and_names_only_stages_that_exist() 
     );
     std::fs::remove_file(&link).unwrap();
 
-    // `review` finds no page behind a link to the directory.
     let policies = page.parent().unwrap();
     let elsewhere = setup.repo.path.join("docs/rules");
     std::fs::rename(policies, &elsewhere).unwrap();
@@ -1783,7 +1762,6 @@ fn two_approvals_are_checked_only_when_set_and_against_the_people_who_can_give_t
         "{report}"
     );
     setup.manifest_edit("[merge]\n", "[merge]\ntwo_approvals = [\"/billing/\"]\n");
-    // The forge lists the account `ns` works as, one other person and a bot.
     let writer = |login: &str, kind: &str| serde_json::json!({"login": login, "type": kind, "permissions": {"push": true}});
     let people = |others: &[&str]| {
         let mut all = vec![writer("octo", "User"), writer("robot[bot]", "Bot")];
@@ -1812,7 +1790,6 @@ fn two_approvals_are_checked_only_when_set_and_against_the_people_who_can_give_t
     people(&["ann", "bob"]);
     let (ok, report) = setup.doctor();
     assert!(ok, "{report}");
-    // No file is there yet, which may be meant or be a mistake.
     assert_eq!(
         check(&report, "two_approvals")["detail"],
         "2 people can approve; `/billing/` in `merge.two_approvals` matches no file, so it holds no change of one that is there; correct it if it is misspelled"

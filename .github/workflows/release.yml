@@ -1,11 +1,7 @@
 name: Release
 
-# Each push to main opens or updates the release PR: the next version and changelog, worked out
-# from the Conventional Commits since the last release. Merging that PR tags vX.Y.Z and creates the
-# GitHub release; the build job then attaches the Linux binary to it, and the pin job opens a PR that
-# pins the repository to the new release and sets it to merge once its checks pass. The build is a
-# job of this workflow because a tag made with the default token starts no other workflow.
-# Config: release-please-config.json and .release-please-manifest.json.
+# The build is a job of this workflow because a tag made with the default token starts no other
+# workflow.
 
 on:
   push:
@@ -70,11 +66,11 @@ jobs:
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
           gh release upload "$TAG" "$name.tar.gz" "$name.tar.gz.sha256"
 
-  # The repository pins the last release (docs/VERSIONING.md). The PR is pushed with
-  # RELEASE_PLEASE_TOKEN because a push with the default token starts no workflow, and the PR needs
-  # its required checks. Its branch name is what .github/scripts/check-conventions.sh exempts it by. The pin is
-  # moved by the released `ns pin set`, not by editing the file, so the hooks in
-  # .claude/settings.json are respelled for that version in the same commit.
+  # The PR is pushed with RELEASE_PLEASE_TOKEN because a push with the default token starts no
+  # workflow, and the PR needs its required checks. Its branch name is what
+  # .github/scripts/check-conventions.sh exempts it by. The pin is moved by the released `ns pin
+  # set`, not by editing the file, so the hooks in .claude/settings.json are respelled for that
+  # version in the same commit.
   pin:
     name: Pin the repository to the release
     needs: [release-please, build]
