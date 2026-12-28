@@ -19,7 +19,6 @@ use crate::state::{Outcome, State};
 use crate::ui::{self, Screenshots};
 use crate::vcs::Before;
 
-/// One part of the change a review judges. The skill has a section for each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Area {
     Correctness,
@@ -31,7 +30,6 @@ pub enum Area {
 }
 
 impl Area {
-    /// The area's name, as the skill's section for it and a session's prompt call it.
     pub fn name(self) -> &'static str {
         match self {
             Area::Correctness => "correctness",
@@ -43,7 +41,6 @@ impl Area {
         }
     }
 
-    /// Whether a change to a doc, and not only to code, is something the area judges.
     fn judges_docs(self) -> bool {
         match self {
             Area::Spec | Area::DocsAndComments => true,
@@ -52,7 +49,6 @@ impl Area {
     }
 }
 
-/// What one review session looks at: a name for it, and the review areas it covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Focus {
     pub name: &'static str,
@@ -60,8 +56,8 @@ pub struct Focus {
 }
 
 impl Focus {
-    /// Whether its session runs the change and proves the requirements, which are what the area spec
-    /// judges. One session of each review does.
+    /// Its session runs the change and proves the requirements, which are what the area spec
+    /// judges.
     pub fn proves(&self) -> bool {
         self.areas.contains(&Area::Spec)
     }
@@ -123,7 +119,7 @@ const EACH: [Focus; 6] = [
     },
 ];
 
-/// The sessions a review of `sessions` (1, 3 or 6, as `[review] sessions` allows) runs, in order.
+/// `[review] sessions` allows 1, 3 or 6.
 pub fn focuses(sessions: u32) -> &'static [Focus] {
     match sessions {
         1 => &ALL,
@@ -132,22 +128,19 @@ pub fn focuses(sessions: u32) -> &'static [Focus] {
     }
 }
 
-/// What one session of a review said: its whole section, verdict included.
 #[derive(Clone)]
 struct Section<'a> {
     focus: &'a Focus,
     text: String,
 }
 
-/// A session of a failed review whose findings that stand are all fixed only in the build summary,
-/// and those findings.
+/// A session of a failed review whose findings that stand are all fixed only in the build summary.
 struct Raised<'a> {
     focus: &'a Focus,
     findings: Vec<String>,
 }
 
 impl Raised<'_> {
-    /// Its findings, which [`names_give`] named.
     fn open(&self) -> Vec<Open> {
         self.findings
             .iter()
@@ -163,18 +156,14 @@ impl Raised<'_> {
     }
 }
 
-/// A finding the last review left open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Open {
-    /// The session whose section holds it.
     pub session: String,
     pub name: String,
-    /// The finding as the review keeps it, its name included.
     pub text: String,
     part: Part,
 }
 
-/// What of a session's section an [`Open`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Part {
     Finding,
@@ -184,14 +173,12 @@ enum Part {
 
 /// The last review, which did not pass.
 pub struct Previous {
-    /// Its text, with a name under each finding.
+    /// With a name under each finding.
     pub text: String,
     pub open: Vec<Open>,
 }
 
 impl Previous {
-    /// Reads the review `text`, which `names` are for. A review by an `ns` that gave no names gets
-    /// the same ones each time it is read.
     pub fn read(text: &str, mut names: Names) -> Previous {
         let named = findings::named(text, &mut names);
         let mut open = Vec::new();
@@ -243,9 +230,6 @@ impl Previous {
         Previous { text: named, open }
     }
 
-    /// The open findings each of `focuses` is asked about. One goes to the session that has it, or,
-    /// when no session of that name runs, as after the one session of a short lap or a change to
-    /// `[review] sessions`, to the first that shares an area with it, so one session answers for each.
     fn shared_out(&self, focuses: &[Focus]) -> Vec<Vec<&Open>> {
         let mut asked = vec![Vec::new(); focuses.len()];
         for open in &self.open {
@@ -263,9 +247,6 @@ impl Previous {
         asked
     }
 
-    /// What the session of `focus` is told of the `asked` findings: its own section without what its
-    /// verifiers did not confirm, each finding that is not in it, and how to give their statuses.
-    /// `None` when it is asked about none.
     fn shown(&self, focus: &Focus, asked: &[&Open]) -> Option<String> {
         if asked.is_empty() {
             return None;
@@ -302,7 +283,6 @@ impl Previous {
     }
 }
 
-/// The areas of the session named `name`, none when this `ns` has no such session.
 pub fn areas_of(name: &str) -> &'static [Area] {
     ALL.iter()
         .chain(&GROUPS)
@@ -311,16 +291,12 @@ pub fn areas_of(name: &str) -> &'static [Area] {
         .map_or(&[], |focus| focus.areas)
 }
 
-/// How a session is told to give the status of each earlier finding, before the list of their names.
-/// [`findings::status_said`] reads it.
+/// [`findings::status_said`] reads the lines this asks for.
 const STATUS_RULES: &str =
     "Give each finding named below its status on a line of its own, exactly \
     `<name>: Fixed`, `<name>: Still open` or `<name>: Withdrawn`, with the reason under it. Only \
     these lines are read, and a finding without one stays open. Do not write the finding again.";
 
-/// The prompt that asks for the status of the findings `names`, which a session left out of `said`
-/// after it was `told` to give them. It stands on its own: a supervised run offers a resumed turn to
-/// a new agent, which knows only what this says.
 fn status_ask(names: &[&str], told: &str, said: &str) -> String {
     let list: String = names.iter().map(|name| format!("- `{name}`\n")).collect();
     format!(
@@ -337,9 +313,6 @@ fn status_ask(names: &[&str], told: &str, said: &str) -> String {
     )
 }
 
-/// The prompt that asks for the findings a session left out of the form, given the lines of `said` that
-/// may raise one, `unread`, after it was `told` its prompt. It stands on its own, as [`status_ask`]
-/// does.
 fn finding_ask(unread: &[&str], told: &str, said: &str) -> String {
     let lines: String = unread.iter().map(|line| format!("> {line}\n")).collect();
     format!(
@@ -356,11 +329,8 @@ fn finding_ask(unread: &[&str], told: &str, said: &str) -> String {
     )
 }
 
-/// The prompt that asks a session which said `text`, checked by the verifiers, for the findings it left
-/// out of the form. `None` when it left no line that may raise one, or when the answer cannot change how
-/// the review ends: only when every finding was rejected or is fixed in the build summary would the
-/// code not go back to the build. `still_open` is each earlier finding the session left open, and `told`
-/// its prompt.
+/// `None` also when the answer cannot change how the review ends: only when every finding was
+/// rejected or is fixed in the build summary would the code not go back to the build.
 pub fn raising_ask(text: &str, told: &str, still_open: &[&str]) -> Option<String> {
     let unread = findings::unread(text);
     let has_finding = !still_open.is_empty() || !findings::split(text).is_empty();
@@ -376,9 +346,7 @@ pub fn raising_ask(text: &str, told: &str, still_open: &[&str]) -> Option<String
     is_asked.then(|| finding_ask(&unread, told, text))
 }
 
-/// `text` with what its session said in `answer` to [`raising_ask`], and the lines that still may raise
-/// a finding no verifier was shown. The verifiers judge each finding of the answer as [`findings_verify`]
-/// says, and a session with none left passes.
+/// Also returns the lines that still may raise a finding no verifier was shown.
 pub fn raising_read(
     verifiers: u32,
     checked: Checked,
@@ -387,7 +355,6 @@ pub fn raising_read(
     ask: impl FnMut(Vec<String>) -> Result<Vec<Reply>>,
 ) -> Result<(String, Vec<String>)> {
     let mut answer = findings::answer_read(&findings::own_lines_removed(answer));
-    // One it only wrote again is in `text` with its votes.
     let judged = findings::split(&findings::own_lines_removed(&text));
     answer.found.retain(|finding| !judged.contains(finding));
     let mut left = Vec::new();
@@ -410,13 +377,11 @@ pub fn raising_read(
     Ok((text, left))
 }
 
-/// `text`, what a session said, with `more` before its verdict line.
 fn before_verdict(text: &str, more: &str) -> String {
     let (body, line) = text.trim_end().rsplit_once('\n').unwrap_or(("", text));
     format!("{}\n\n{more}\n\n{line}\n", body.trim_end())
 }
 
-/// An earlier finding with the status a session gave it.
 struct Settled {
     open: Open,
     status: Status,
@@ -431,7 +396,6 @@ impl Settled {
     }
 }
 
-/// What a session of a review said, once `ns` has read the statuses in it.
 struct Answered {
     text: String,
     settled: Vec<Settled>,
@@ -440,13 +404,13 @@ struct Answered {
 }
 
 impl Answered {
-    /// Whether it leaves anything open that no verifier judges.
     fn leaves_open(&self) -> bool {
         !self.left.is_empty() || self.settled.iter().any(Settled::is_open)
     }
 
-    /// Leaves open what may raise a finding and is only in one the verifiers rejected, for the build and
-    /// the next review are not shown that one. They read all else of a session that failed.
+    /// Leaves open what may raise a finding and is only in one the verifiers rejected, for the
+    /// build and the next review are not shown that one. They read all else of a session that
+    /// failed.
     fn unread_keep(&mut self) {
         let shown = findings::unconfirmed_removed(&self.text);
         let lost = findings::unread(&self.text)
@@ -455,9 +419,6 @@ impl Answered {
         self.left.extend(lost.map(str::to_string));
     }
 
-    /// The section to keep of the session: the status of each earlier finding it was asked about,
-    /// those still open in full and what else it leaves open as one finding, for the build and the
-    /// next review, and then its text.
     fn kept(&self) -> String {
         let lines: Vec<String> = self
             .settled
@@ -480,10 +441,6 @@ impl Answered {
     }
 }
 
-/// Reads from what a session said, after it was `told` its prompt, the status of each finding it was
-/// `asked` about. The session is asked once more for those it left out, so a slip in the form costs no
-/// round. A finding still without a status, or with two that differ, is still open. A session that
-/// passes with one open fails, and so does one that says a name nobody asked about is still open.
 fn statuses_settle(
     ctx: &mut Context,
     told: &str,
@@ -508,8 +465,6 @@ fn statuses_settle(
     Ok(settle(text, &answer, asked))
 }
 
-/// The status of each `asked` finding from what its session said, `text`, and from its `answer` when
-/// it was asked again for those it left out, with the text the review goes on with.
 fn settle(text: String, answer: &str, asked: &[&Open]) -> Answered {
     let settled: Vec<Settled> = asked
         .iter()
@@ -562,7 +517,6 @@ fn settle(text: String, answer: &str, asked: &[&Open]) -> Answered {
     }
 }
 
-/// `text`, what a session said, with `why` and `line` in place of its verdict line.
 fn verdict_replace(text: &str, why: &str, line: &str) -> String {
     let body = text
         .trim_end()
@@ -571,8 +525,6 @@ fn verdict_replace(text: &str, why: &str, line: &str) -> String {
     format!("{body}\n\n{why}\n{line}\n")
 }
 
-/// Gives each finding of `kept`, the sections of review `round`, that has no name its own, which is not
-/// in them or in `before`, what the reviews before it said.
 fn names_give(kept: &mut [Section], round: usize, before: &str) {
     let said: Vec<&str> = kept.iter().map(|section| section.text.as_str()).collect();
     let mut names = Names::new(round, format!("{before}\n{}", said.join("\n")));
@@ -581,7 +533,6 @@ fn names_give(kept: &mut [Section], round: usize, before: &str) {
     }
 }
 
-/// All that the `reviews` of a unit said.
 fn said_before(reviews: &Rounds) -> String {
     let texts: Vec<String> = (1..=reviews.so_far())
         .filter_map(|n| reviews.nth(n))
@@ -589,16 +540,8 @@ fn said_before(reviews: &Rounds) -> String {
     texts.join("\n")
 }
 
-/// The heading that starts a session's section in the kept review.
 pub(super) const SECTION: &str = "# Review session: ";
 
-/// Has the harness review the unit's changes, in one, three or six sessions. The one that covers the
-/// area spec runs first and alone in the workspace, and proves the requirements there (see [`proof`]);
-/// the others run once it has ended, and run code only in copies of their own. See [`check::batch`] for
-/// how a session ends; a review fails when any session fails or a requirement does, and goes wrong when
-/// any session does. When every finding that stands is fixed only in the build summary (see
-/// [`summary_fixable`]), the summary is rewritten and the sessions that raised the findings judge it
-/// again, so the review can still pass.
 pub fn run(ctx: &mut Context) -> Result<Done> {
     let dir = ctx
         .workspace
@@ -620,7 +563,6 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let diff = ctx.vcs.change_diff(&dir, &base, &head)?;
     let skill = skill::load_for_unit(skill::REVIEW)?;
     let verifier = skill::load_for_unit(skill::VERIFY_REVIEW)?;
-    // From the base, not the workspace, whose copy the unit may have changed.
     let page = ctx
         .vcs
         .workspace_file_read(&dir, &base, review_page::PATH)?;
@@ -640,7 +582,6 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         head: &head,
         base: &base,
     };
-    // After a build that only resolved a rebase conflict, one session reads the resolution alone.
     let lap = resolution::lap_read(ctx.vcs.as_ref(), &dir, &id, &base);
     let resolved = match &lap {
         Some(Lap::Short {
@@ -658,7 +599,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             diff.as_str(),
         ),
     };
-    let path = lap.as_ref().map(Lap::path_line).unwrap_or_default();
+    let path_line = lap.as_ref().map(Lap::path_line).unwrap_or_default();
     let previous = reviews
         .last_unmet()
         .map(|text| Previous::read(&text, Names::new(round - 1, said_before(&reviews))));
@@ -721,7 +662,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         body: &unit.body,
         at: &at,
         lap: lap.as_ref(),
-        since: since
+        since_last_review: since
             .as_deref()
             .filter(|_| judged(last.as_deref(), &focuses[first])),
         base_refused,
@@ -748,7 +689,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     }
     let (proof, rest) = proof::keep(&log, &to_prove, &wanted, &prover.text)?;
     prover.text = rest;
-    // What a session before it did wrong is put right, and is not told to the next ones.
+    // What an earlier session did wrong is put right, and is not told to the next ones.
     artifact::remove(&dir, &id, "evidence.md")?;
     let shown = screenshots_section(&ui::screenshots_list(&dir, &id)?);
     // The other sessions of the round run in one batch, which a supervised run offers at once.
@@ -799,7 +740,6 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         answers.push((focus, answered));
     }
     let ran: Vec<usize> = (0..answers.len()).filter(|&i| !held[i]).collect();
-    // Only a FAIL is checked: an ERROR or any other verdict stays as it is.
     let checked_with = |(focus, answered): &(&'static Focus, Answered)| Checked {
         told: &verifier,
         focus,
@@ -869,12 +809,12 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let passed = kept
         .iter()
         .all(|s| verdict::parse(&s.text) == Some(Verdict::Pass));
-    // Before the round is kept, which is what says that the review passed.
+    // Before the round is kept, for the kept round is what says that the review passed.
     if passed && proof.verdict == Verdict::Pass {
         BuildSummary::reviewed_keep(&dir, &id, &build)?;
     }
     let done = conclude(
-        &dir, &id, &log, &reviews, seen, &path, &kept, &proof, max_rounds,
+        &dir, &id, &log, &reviews, seen, &path_line, &kept, &proof, max_rounds,
     )?;
     let raised = summary_fixable(&kept).filter(|_| !passed && proof.verdict != Verdict::Fail);
     let Some(raised) = raised else {
@@ -915,18 +855,15 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         BuildSummary::reviewed_keep(&dir, &id, summary.as_str())?;
     }
     conclude(
-        &dir, &id, &log, &reviews, seen, &path, &kept, &proof, max_rounds,
+        &dir, &id, &log, &reviews, seen, &path_line, &kept, &proof, max_rounds,
     )
 }
 
-/// What the sessions that prove nothing are told of running code, for they run side by side.
 const COPY_RULES: &str = "\n# Running code\n\nAnother session has proven the requirements, so write \
     no evidence and no `EVIDENCE:` line. Other sessions read this workspace at the same moment: run \
     code only in a temporary copy of the repository, with the build's output inside the copy, and \
     remove the copy after.\n";
 
-/// What the sessions after the first are told of the screenshots it took of the pages the change
-/// touches, so a session judges what a person will see as well as the diff. Nothing when it took none.
 fn screenshots_section(shots: &Screenshots) -> String {
     if shots.is_empty() {
         return String::new();
@@ -954,9 +891,6 @@ fn screenshots_section(shots: &Screenshots) -> String {
     )
 }
 
-/// Keeps the review that merges `kept`, what each session said, as the next round, after `path`,
-/// the line that says which path a review after a rebase conflict took. Tells the build what of the
-/// `proof` is not met and the findings that stand, notes what the review saw, and returns how it ended.
 #[allow(clippy::too_many_arguments)]
 fn conclude(
     dir: &std::path::Path,
@@ -964,12 +898,11 @@ fn conclude(
     log: &RunLog,
     reviews: &Rounds,
     seen: Seen,
-    path: &str,
+    path_line: &str,
     kept: &[Section],
     proof: &Proof,
     max_rounds: u32,
 ) -> Result<Done> {
-    // A review asks for only PASS and FAIL; any other verdict does not let the unit ship.
     let found = if kept
         .iter()
         .all(|s| verdict::parse(&s.text) == Some(Verdict::Pass))
@@ -982,7 +915,7 @@ fn conclude(
         (Verdict::Pass, proven) => proven.clone(),
         (Verdict::Fail | Verdict::Inconclusive | Verdict::Error, _) => Verdict::Fail,
     };
-    let text = format!("{path}{}", merge(kept, &verdict));
+    let text = format!("{path_line}{}", merge(kept, &verdict));
     // A review that rewrote the build summary kept a round of its own, so it counts toward the cap.
     let round = reviews.so_far() + 1;
     // The build is told only the findings that stand; the kept review has them all.
@@ -1021,11 +954,8 @@ fn conclude(
     })
 }
 
-/// The line under which a review lists where the change departs from the plan, as its prompt says.
 pub(super) const DEPARTURES: &str = "Departures from the plan";
 
-/// Whether the review `text` lists a departure from the plan under [`DEPARTURES`], or says that there
-/// is none. `None` when it says neither.
 fn departed(text: &str) -> Option<bool> {
     let markup = |c: char| c.is_whitespace() || "*_#`:.-".contains(c);
     let mut lines = text.lines();
@@ -1046,11 +976,7 @@ fn departed(text: &str) -> Option<bool> {
     Some(!none && !nothing && !said.starts_with("no departure"))
 }
 
-/// How a review in `round` ends whose findings came to `found`. A requirement that failed sends the
-/// unit back to `build` whatever the findings say, for no person may accept that. Findings do too, or
-/// stop the unit for a person in round `max_rounds` or later. With nothing else wrong, a Must that is
-/// not proven has the review run again, and the second time in a row it stops the unit. Only a pass of
-/// both lets it ship.
+/// No person may accept a requirement that failed.
 fn outcome(found: &Verdict, proof: &Proof, round: usize, max_rounds: u32) -> Outcome {
     match (&proof.verdict, found) {
         (Verdict::Fail | Verdict::Error, _) => Outcome::Unmet,
@@ -1070,8 +996,6 @@ fn outcome(found: &Verdict, proof: &Proof, round: usize, max_rounds: u32) -> Out
     }
 }
 
-/// What the session that rewrites the build summary is told, before the findings, the summary and
-/// the change.
 pub(super) const SUMMARY_RULES: &str = "# Rewrite the build summary\n\n\
     A review of this change found the build summary below wrong, and nothing else: the code, the \
     tests and the docs passed. Rewrite the summary so that each finding below is fixed and every \
@@ -1081,10 +1005,6 @@ pub(super) const SUMMARY_RULES: &str = "# Rewrite the build summary\n\n\
     Your whole reply is the new build summary, in full, and nothing else, after a first line that \
     is exactly `<!-- ns:summary -->`.";
 
-/// Has a session rewrite the build summary `build` to fix the findings of each session that
-/// `raised` them, keeps the summary it marks as `build.md` and returns it. A session that marks none
-/// is asked for it once. The session must leave the workspace as the build left it; when it does
-/// not, it does not finish or it writes no summary, the review goes wrong.
 fn summary_rewrite(
     ctx: &mut Context,
     dir: &std::path::Path,
@@ -1125,7 +1045,6 @@ fn summary_rewrite(
     Ok(summary)
 }
 
-/// What a session that raised findings against the build summary is told when it is asked again.
 const RECHECK_RULES: &str = "# Check the rewritten build summary\n\n\
     You reviewed this change and raised the findings below against its build summary. The \
     summary has been rewritten to fix them, and the change has not. Judge only whether the \
@@ -1136,8 +1055,6 @@ const RECHECK_RULES: &str = "# Check the rewritten build summary\n\n\
     End with a last line that is exactly `VERDICT: FAIL` when any \
     finding is still open, and exactly `VERDICT: PASS` when none is.";
 
-/// The prompt that asks the session that `raised` findings whether the rewritten `summary` fixes
-/// them.
 fn recheck_prompt(raised: &Raised, summary: &str, diff: &str) -> String {
     let names: String = raised
         .open()
@@ -1152,9 +1069,6 @@ fn recheck_prompt(raised: &Raised, summary: &str, diff: &str) -> String {
     )
 }
 
-/// The facts of a review: the merged `verdict`, the `findings` of every session that stand added
-/// up, those its verifiers did not confirm as `not_confirmed`, the `artifact` and a `sessions`
-/// entry with the name and verdict of each session.
 fn facts(sessions: &[Section], merged: &str, artifact: &std::path::Path) -> Facts {
     let each = findings::review(merged);
     let found = each.iter().map(|s| s.findings.len()).sum();
@@ -1172,9 +1086,6 @@ fn facts(sessions: &[Section], merged: &str, artifact: &std::path::Path) -> Fact
     facts
 }
 
-/// What a person is told when the unit's review failed in its last round: the findings of the last
-/// review that stand, under the name of the session that raised them, and the three ways to go
-/// on. The whole review when no finding can be told apart; an error when the unit has no review.
 pub fn open_findings_note(dir: &std::path::Path, unit: &str) -> Result<String> {
     let text = Rounds::new(dir, unit, "review")
         .last()
@@ -1222,8 +1133,6 @@ pub fn open_findings_note(dir: &std::path::Path, unit: &str) -> Result<String> {
     ))
 }
 
-/// What a verifier is given besides the finding: what it is told to do, the session that raised the
-/// finding, the unit, the build summary, the change and the coding standards.
 #[derive(Clone, Copy)]
 pub struct Checked<'a> {
     /// The text of the skill that checks findings, with what holds only for a unit.
@@ -1234,15 +1143,11 @@ pub struct Checked<'a> {
     pub build: &'a str,
     pub diff: &'a str,
     pub standards: &'a str,
-    /// Whether the session leaves something open that no verifier judges.
+    /// The session leaves something open that no verifier judges.
     pub leaves_open: bool,
 }
 
-/// Has up to `verifiers` sessions, none of them the one that raised it, check each finding of each
-/// of `failed`, what a review session said with the `Checked` it raised it under, and returns each
-/// marked. `ask` runs one read-only session for each prompt it is given and returns their replies in
-/// that order. `ns eval run review` checks its findings with this too. See [`votes_collect`] and
-/// [`verified`].
+/// No verifier is the session that raised the finding.
 pub fn findings_verify(
     verifiers: u32,
     failed: &[(Checked, String)],
@@ -1286,9 +1191,8 @@ pub fn findings_verify(
         .collect())
 }
 
-/// The votes on each of `findings` findings, by up to `verifiers` verifiers each. `ask` is given
-/// the finding of each verifier to run, by its index, and returns their votes in that order. It is
-/// called with the next verifiers of every finding at once, until no finding needs another.
+/// `ask` is given the finding of each verifier to run, by its index, and returns their votes in
+/// that order.
 fn votes_collect(
     findings: usize,
     verifiers: u32,
@@ -1310,28 +1214,21 @@ fn votes_collect(
     }
 }
 
-/// How many more of `verifiers` verifiers to run on a finding with these `votes`: the fewest that
-/// could settle it, and none once the votes left cannot change what the majority of all
-/// `verifiers` says. A verifier that gave no answer settles nothing, so another runs in its place
-/// while there is one.
 fn verifiers_next(votes: &[Vote], verifiers: u32) -> usize {
     let all = verifiers as usize;
     let confirming = votes.iter().filter(|v| matches!(v, Vote::Confirmed(_)));
     let rejecting = votes.iter().filter(|v| matches!(v, Vote::NotConfirmed(_)));
     let to_confirm = (all / 2 + 1).saturating_sub(confirming.count());
-    // A tie does not confirm, so half is enough.
     let to_reject = all.div_ceil(2).saturating_sub(rejecting.count());
     to_confirm
         .min(to_reject)
         .min(all.saturating_sub(votes.len()))
 }
 
-/// How a verifier is told to answer, which [`vote_parse`] reads.
+/// [`vote_parse`] reads the lines this asks for.
 pub const VERIFIER_ANSWER: &str =
     "End with two lines: `REASON: <one sentence>`, then exactly `CONFIRMED` or `NOT CONFIRMED`.";
 
-/// The prompt that has a verifier check one finding: what it is told, then the finding and what it
-/// needs to judge it.
 fn verifier_prompt(checked: &Checked, finding: &str) -> String {
     format!(
         "{}\n\n# The finding, from the {} session\n\n{finding}\n\n\
@@ -1347,13 +1244,10 @@ fn verifier_prompt(checked: &Checked, finding: &str) -> String {
     )
 }
 
-/// How one verifier answered, with its reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Vote {
     Confirmed(String),
     NotConfirmed(String),
-    /// It gave no answer, so it counts as confirming: the finding stands, as it would with no
-    /// check.
     Unanswered,
 }
 
@@ -1376,8 +1270,6 @@ impl std::fmt::Display for Vote {
     }
 }
 
-/// The vote in a verifier's `reply`: its last line `CONFIRMED` or `NOT CONFIRMED`, and its reason
-/// on one line. A reply that ends in neither is [`Vote::Unanswered`].
 pub fn vote_parse(reply: &str) -> Vote {
     let vote = match reply
         .lines()
@@ -1399,14 +1291,10 @@ pub fn vote_parse(reply: &str) -> Vote {
     vote(reason)
 }
 
-/// Whether a majority of `votes` confirms the finding; a tie does not. The votes
-/// [`verifiers_next`] stops at give the same answer as those of every verifier would.
 fn majority_confirms(votes: &[Vote]) -> bool {
     votes.iter().filter(|v| v.confirms()).count() * 2 > votes.len()
 }
 
-/// `found`, what one review session said, with a `Verification:` line under each finding that
-/// says whether a majority of its `votes` confirmed it, and how each verifier voted and why.
 fn verified(found: &str, votes: &[Vec<Vote>]) -> String {
     let mut marks = Vec::new();
     for each in votes {
@@ -1418,8 +1306,6 @@ fn verified(found: &str, votes: &[Vec<Vote>]) -> String {
     findings::mark(found, &marks)
 }
 
-/// `text`, what a session said, passed when it failed and its `votes` confirmed none of its findings.
-/// Any other verdict, such as ERROR, stays, and so does a FAIL with no finding to vote on.
 fn unconfirmed_passed(text: String, votes: &[Vec<Vote>]) -> String {
     let any = votes.iter().any(|each| majority_confirms(each));
     if votes.is_empty() || any || verdict::parse(&text) != Some(Verdict::Fail) {
@@ -1428,7 +1314,6 @@ fn unconfirmed_passed(text: String, votes: &[Vec<Vote>]) -> String {
     passed_unconfirmed(&text)
 }
 
-/// `text`, what a session said, passed because none of its findings was confirmed.
 fn passed_unconfirmed(text: &str) -> String {
     verdict_replace(
         text,
@@ -1437,11 +1322,7 @@ fn passed_unconfirmed(text: &str) -> String {
     )
 }
 
-/// The sessions of a failed review, `kept`, that raised its findings, each with the findings that
-/// stand, when every one of them is fixed only in the build summary. `None` when a session that did
-/// not pass ended in anything but FAIL, holds a finding fixed in the repository, or no finding at
-/// all: the unit goes back to build, as for any failed review. An earlier finding still open counts
-/// as any other, for its section holds it in full.
+/// An earlier finding still open counts as any other, for its section holds it in full.
 fn summary_fixable<'a>(kept: &[Section<'a>]) -> Option<Vec<Raised<'a>>> {
     let mut raised = Vec::new();
     for section in kept {
@@ -1462,13 +1343,10 @@ fn summary_fixable<'a>(kept: &[Section<'a>]) -> Option<Vec<Raised<'a>>> {
     (!raised.is_empty()).then_some(raised)
 }
 
-/// The commit the last review saw, kept with the unit's other notes.
 const HEAD_FILE: &str = "review.head";
 
-/// The base the unit's branch was on when the last review saw [`HEAD_FILE`].
 const BASE_FILE: &str = "review.base";
 
-/// What a review saw: the head of the unit's branch, and the base under it.
 #[derive(Clone, Copy)]
 struct Seen<'a> {
     head: &'a str,
@@ -1483,11 +1361,8 @@ impl Seen<'_> {
     }
 }
 
-/// The diff from the commit the previous review saw to the head, for a review after the first.
-/// `None` for the first review, when no commit was kept, when the head is no longer on the base
-/// that commit was on, for the diff between them then holds everything merged in between, and when the diff to that commit cannot
-/// be made (any `git diff` error, such as a commit that is gone); the review then reads the whole
-/// change.
+/// `None` when the review is to read the whole change, as when the head is no longer on the base
+/// the last review saw, for the diff would then hold everything merged in between.
 fn since_read(
     ctx: &Context,
     dir: &std::path::Path,
@@ -1507,13 +1382,11 @@ fn since_read(
     }
     let seen = seen.trim();
     // The rework rewrites the unit's one commit, so `seen` is rarely an ancestor of the head; the
-    // diff still reads between any two commits. Any failure to make it falls back to `whole`.
+    // diff still reads between any two commits.
     Ok(ctx.vcs.change_diff(dir, seen, "HEAD").ok())
 }
 
-/// The commit the last review saw, when that review passed and the code at the head is still the
-/// code it passed: the diff from that commit reaches no review area. `None` when the last review
-/// did not pass, when no review or no commit was kept, and when the diff cannot be made.
+/// The commit the last review passed, when the code at the head is still the code it passed.
 pub(crate) fn passed_unchanged(
     ctx: &Context,
     dir: &std::path::Path,
@@ -1533,7 +1406,6 @@ pub(crate) fn passed_unchanged(
     Ok((!AREAS.iter().any(|&area| reaches(&diff, area))).then(|| seen.to_string()))
 }
 
-/// Where the unit's branch was when the last review saw it, when that review passed and kept it.
 pub(crate) fn passed_seen(dir: &std::path::Path, id: &str) -> Option<crate::vcs::Before> {
     let last = Rounds::new(dir, id, "review").last()?;
     if verdict::parse(&last) != Some(Verdict::Pass) {
@@ -1546,13 +1418,11 @@ pub(crate) fn passed_seen(dir: &std::path::Path, id: &str) -> Option<crate::vcs:
     })
 }
 
-/// Whether `head` is the commit the last review saw.
 pub(crate) fn saw(dir: &std::path::Path, id: &str, head: &str) -> bool {
     artifact::read(dir, id, HEAD_FILE).is_ok_and(|seen| seen.trim() == head)
 }
 
-/// Moves what the last review saw to `head` and the base under it, after a clean rebase that left
-/// the unit's own change as the review saw it. Nothing when no review kept a commit.
+/// Called after a clean rebase that left the unit's own change as the review saw it.
 pub(crate) fn seen_rebased(
     vcs: &dyn crate::vcs::Vcs,
     dir: &std::path::Path,
@@ -1569,8 +1439,6 @@ pub(crate) fn seen_rebased(
     Ok(())
 }
 
-/// The review that merges what each session found: a section for each session, then the verdict
-/// line the CLI reads.
 fn merge(sessions: &[Section], verdict: &Verdict) -> String {
     let mut text = String::new();
     for s in sessions {
@@ -1585,9 +1453,6 @@ fn merge(sessions: &[Section], verdict: &Verdict) -> String {
     text
 }
 
-/// Whether the session of `focus` judged the change in the last review `last`: its section ended
-/// PASS, FAIL or INCONCLUSIVE. Only such a session is given the diff since that review; one that
-/// ended ERROR, or had no section, never read the change, so it reads the whole of it.
 fn judged(last: Option<&str>, focus: &Focus) -> bool {
     matches!(
         last.and_then(|text| section(text, focus))
@@ -1596,10 +1461,6 @@ fn judged(last: Option<&str>, focus: &Focus) -> bool {
     )
 }
 
-/// The section the session of `focus` keeps from the last review `last`, instead of running again:
-/// only when that section passed, and `since`, the diff since that review, reaches none of the
-/// session's areas. `None` when the session runs: on a first review, when the whole change is
-/// read, or when the last review has no section for it.
 fn kept<'a>(last: Option<&'a str>, since: Option<&str>, focus: &Focus) -> Option<&'a str> {
     let since = since?;
     let section = section(last?, focus)?;
@@ -1607,11 +1468,10 @@ fn kept<'a>(last: Option<&'a str>, since: Option<&str>, focus: &Focus) -> Option
     (passed && !focus.areas.iter().any(|&area| reaches(since, area))).then_some(section)
 }
 
-/// The extensions of files that are docs, not code. A `.txt` file is left out: it is as often a
-/// build file (`CMakeLists.txt`), a dependency list (`requirements.txt`) or test data.
+/// A `.txt` file is left out: it is as often a build file (`CMakeLists.txt`), a dependency list
+/// (`requirements.txt`) or test data.
 const DOCS: [&str; 4] = ["md", "markdown", "rst", "adoc"];
 
-/// Whether the file at `path` is a doc, by its extension.
 pub fn is_doc(path: &str) -> bool {
     std::path::Path::new(path)
         .extension()
@@ -1619,15 +1479,10 @@ pub fn is_doc(path: &str) -> bool {
         .is_some_and(|e| DOCS.contains(&e))
 }
 
-/// Whether `diff`, a unified diff as `git diff` makes it, changes anything `area` judges. Every
-/// area judges a change to code, any file that is not a doc under its old or new name, and spec
-/// and docs and comments a change to a doc as well. A diff with text but no file header it can read (coloured, say)
-/// reaches every area, so a session runs rather than keeps a verdict on a guess.
 fn reaches(diff: &str, area: Area) -> bool {
     let mut files = diff
         .lines()
         .filter_map(|line| line.strip_prefix("diff --git "))
-        // Both names, so a rename from code to a doc still counts as a change to code.
         .flat_map(|names| match names.rsplit_once(" b/") {
             Some((a, b)) => [a, b],
             None => [names, names],
@@ -1639,12 +1494,10 @@ fn reaches(diff: &str, area: Area) -> bool {
     files.any(|file| !is_doc(file) || area.judges_docs())
 }
 
-/// The section the session of `focus` wrote in the kept review `text`, without its heading.
 fn section<'a>(text: &'a str, focus: &Focus) -> Option<&'a str> {
     section_named(text, focus.name)
 }
 
-/// The section the session named `name` wrote in the kept review `text`, without its heading.
 fn section_named<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let heading = format!("{SECTION}{name}\n");
     let from = if text.starts_with(&heading) {
@@ -1664,14 +1517,12 @@ fn section_named<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     Some(section.trim())
 }
 
-/// What one session said in a kept review.
 #[derive(Debug)]
 pub struct SessionText {
     pub session: String,
     pub text: String,
 }
 
-/// What each session said in the kept review `text`, in its order.
 pub fn sections(text: &str) -> Vec<SessionText> {
     text.lines()
         .filter_map(|line| line.strip_prefix(SECTION))
@@ -1684,8 +1535,6 @@ pub fn sections(text: &str) -> Vec<SessionText> {
         .collect()
 }
 
-/// The one verdict a set of sessions comes to, when each gave `verdicts`: `None` when a session
-/// gave none, ERROR when one said so, FAIL when any gave anything else but PASS, PASS otherwise.
 pub fn verdicts_merge(verdicts: &[Option<Verdict>]) -> Option<Verdict> {
     let mut merged = Verdict::Pass;
     for verdict in verdicts {
@@ -1700,15 +1549,12 @@ pub fn verdicts_merge(verdicts: &[Option<Verdict>]) -> Option<Verdict> {
     Some(merged)
 }
 
-/// What a review session is told about the reviews before it: its own findings that were not met,
-/// and the diff since the commit the last review saw.
 #[derive(Default, Clone, Copy)]
 pub struct Earlier<'a> {
     pub findings: Option<&'a str>,
     pub since: Option<&'a str>,
 }
 
-/// What a review after the first is told about the diff since the last review.
 const SINCE_RULES: &str = "# Changed since the last review\n\n\
     Review this diff. The change above is for reference. Raise a new Important finding only for a \
     defect this diff introduced: a defect that was already there when the last review read that \
@@ -1716,8 +1562,6 @@ const SINCE_RULES: &str = "# Changed since the last review\n\n\
     is. Do not raise again a finding the previous review marked Fixed or Withdrawn, unless this \
     diff undid the fix. An earlier finding still open stays open.";
 
-/// The prompt that has the harness review a change with one session. `ns eval run review` builds the
-/// same one.
 pub fn prompt(
     skill: &str,
     focus: &Focus,
@@ -2183,15 +2027,12 @@ mod tests {
             &Verdict::Fail,
         );
         let last = Some(last.as_str());
-        // A diff of a doc reaches neither security nor anything else that judges code only.
         assert_eq!(
             kept(last, Some(DOC_EDIT), &EACH[1]),
             Some("safe\nVERDICT: PASS")
         );
-        // A session whose areas the diff reaches runs, even after a pass.
         assert_eq!(kept(last, Some(DOC_EDIT), &EACH[2]), None);
         assert_eq!(kept(last, Some(CODE_EDIT), &EACH[1]), None);
-        // A session that failed runs, whatever the diff reaches.
         assert_eq!(kept(last, Some(""), &EACH[0]), None);
         assert_eq!(kept(last, Some(""), &EACH[2]), Some("met\nVERDICT: PASS"));
     }
@@ -2218,7 +2059,6 @@ mod tests {
         assert!(!judged(Some(&last), &GROUPS[0]));
         assert!(judged(Some(&last), &GROUPS[1]));
         assert!(judged(Some(&last), &GROUPS[2]));
-        // A session with no section in the last review, or with no last review, never read it.
         assert!(!judged(Some(&last), &EACH[0]));
         assert!(!judged(None, &GROUPS[1]));
         let passed = merge(
@@ -2274,7 +2114,6 @@ mod tests {
         );
     }
 
-    /// The review of `sections`, each a session's focus and what it said, as round 1 keeps it.
     fn first_round(sections: &[(&'static Focus, &str)]) -> String {
         let kept: Vec<Section> = sections
             .iter()
@@ -2286,12 +2125,10 @@ mod tests {
         merge(&kept, &Verdict::Fail)
     }
 
-    /// The review `text`, kept as `round`.
     fn previous_read(text: &str, round: usize) -> Previous {
         Previous::read(text, Names::new(round, text.to_string()))
     }
 
-    /// The names of the findings each of `focuses` is asked about after `text`, kept as `round`.
     fn asked_of(text: &str, round: usize, focuses: &[Focus]) -> Vec<Vec<String>> {
         previous_read(text, round)
             .shared_out(focuses)
@@ -2300,7 +2137,6 @@ mod tests {
             .collect()
     }
 
-    /// What the `i`th of `focuses` is shown after `text`, kept as round 1.
     fn shown(text: &str, focuses: &[Focus], i: usize) -> Option<String> {
         let previous = previous_read(text, 1);
         previous.shown(&focuses[i], &previous.shared_out(focuses)[i])
@@ -2380,7 +2216,7 @@ mod tests {
             &format!("**Finding 1: Still open.** Half.\n\n{RACE}\n\nVERDICT: FAIL"),
         )]);
         assert_eq!(asked_of(&text, 2, &GROUPS)[0], ["F2-xpc", "F2-kbx"]);
-        // One such an `ns` passed all the same.
+        // An older `ns` passed a session that left a finding open.
         let passed = first_round(&[
             (
                 &GROUPS[0],
@@ -2398,8 +2234,7 @@ mod tests {
         assert_eq!(asked_of(&text, 2, &GROUPS), asked_of(&text, 2, &GROUPS));
     }
 
-    /// What the only session of the next round, `round`, keeps when it says `reply`, and `told` when
-    /// asked again.
+    /// `told` is what the session says when it is asked again.
     fn next(text: &str, round: usize, reply: &str, told: &str) -> String {
         let previous = previous_read(text, round - 1);
         let asked = &previous.shared_out(&ALL)[0];
@@ -2474,7 +2309,6 @@ mod tests {
                 "F1-mgt: Fixed",
                 Verdict::Fail,
             ),
-            // Two that differ, whatever it says when asked for another.
             (
                 "F1-shs: Fixed\nF1-mgt: Fixed\nF1-mgt: Withdrawn",
                 "F1-mgt: Fixed",
@@ -2522,7 +2356,7 @@ mod tests {
         assert_eq!(asked_of(&second, 2, &ALL), [["F2-xpc", "F2-kbx"]]);
         let open = &previous_read(&second, 2).open[0].text;
         assert!(open.contains("\n> F2-1: Still open\n"), "{open}");
-        // It may be in the code, so the summary is not rewritten.
+        // What is still open may be in the code, so the summary is not rewritten.
         let kept = [Section {
             focus: &ALL[0],
             text: section(&second, &ALL[0]).unwrap().to_string(),
@@ -2608,7 +2442,6 @@ mod tests {
         }
     }
 
-    /// The reply of a verifier that rejects its finding.
     fn rejects() -> Reply {
         Reply {
             text: "REASON: no\nNOT CONFIRMED".into(),
@@ -2655,7 +2488,6 @@ mod tests {
         "- `build.md` the defence is wrong\n- Fix level: prose\n- Fix in: summary";
     const CODE: &str = "- `a.rs:3` wrong\n- Fix level: code\n- Fix in: repository";
 
-    /// What the session of `focus` said: `findings`, one after another, then `verdict`.
     fn said(focus: &'static Focus, findings: &[&str], verdict: &str) -> Section<'static> {
         Section {
             focus,
@@ -2750,8 +2582,7 @@ mod tests {
         }
     }
 
-    /// The votes on one finding when its verifiers would answer `answers`, in order, and how many
-    /// verifiers ran in each batch.
+    /// Also returns how many verifiers ran in each batch.
     fn asked(answers: &[Vote]) -> (Vec<Vote>, Vec<usize>) {
         let mut answers_left = answers.iter().cloned();
         let mut batches = Vec::new();
@@ -2772,7 +2603,6 @@ mod tests {
                     .map(|i| kinds[pattern / 3_usize.pow(i) % 3].clone())
                     .collect();
                 let (votes, _) = asked(&answers);
-                // What the votes of every verifier say, counted here on its own.
                 let yes = answers.iter().filter(|v| **v != kinds[1]).count();
                 assert_eq!(
                     majority_confirms(&votes),
@@ -2826,7 +2656,6 @@ mod tests {
         );
     }
 
-    /// `found` as [`findings_verify`] leaves it after `votes`, for a session with no earlier finding.
     fn judged_by(found: &str, votes: &[Vec<Vote>]) -> String {
         unconfirmed_passed(verified(found, votes), votes)
     }

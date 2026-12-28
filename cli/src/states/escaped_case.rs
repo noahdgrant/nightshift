@@ -1,13 +1,9 @@
 //! An escaped defect as a review case: the change that introduced it passed its review, so the
-//! review is to be tested on it. `retrospective` does this last, once the fix has merged and is
-//! graded, and nothing here fails the unit: what goes wrong is said, and a later retrospective goes
-//! on with it.
+//! review is to be tested on it. Nothing here fails the unit: what goes wrong is said, and a later
+//! retrospective goes on with it.
 //!
-//! One session judges each defect and says where in the change it is. A fair one is kept as the
-//! files of a case in the `ns` state directory, and all that are kept there go into one change
-//! request that a person merges or refuses. While one is open the next cases gather. Everyone who
-//! can read the repository can read a case, so one about a security fault goes only where that is
-//! nobody else.
+//! Everyone who can read the repository can read a case, so one about a security fault goes only
+//! where that is nobody else.
 
 use std::path::{Path, PathBuf};
 
@@ -29,51 +25,39 @@ use crate::{finding, lock, os, redact};
 
 const PROMPT: &str = include_str!("../../prompts/escaped-case.md");
 
-/// The branch every such change request comes from, so that the forge can say whether one is open,
-/// whichever machine opened it. It is no unit's branch, so nothing of `ns` builds or merges it.
+/// The same on every machine, so that the forge can say whether such a change request is open. It
+/// is no unit's branch, so nothing of `ns` builds or merges it.
 const BRANCH: &str = "ns-eval-cases";
 
-/// The title of the unit, the commit and the change request alike.
 const TITLE: &str = "test(evals): add review cases of defects that got past review";
 
-/// The directory in the state directory that holds the cases not proposed yet.
 const KEPT_DIR: &str = "eval-cases";
 
-/// The most defects one retrospective looks at, each with at most one session.
 const JUDGED_MAX: usize = 3;
 
-/// How many sessions about one defect may go wrong before it is left alone, and how many pushes of
-/// one case may be refused.
+/// How many sessions about one defect may go wrong, and how many pushes of one case may be refused.
 const TRIES_MAX: usize = 2;
 
-/// The largest change that makes a case, in bytes of its diff: a reader is to see it whole.
+/// A reader is to see the whole diff of a case.
 const CHANGE_BYTES_MAX: usize = 40 * 1024;
 
-/// How much of the fix the session is shown, in bytes.
 const FIX_BYTES_MAX: usize = 40 * 1024;
 
-/// The most lines one place may have. In a longer one a finding of anything would count.
+/// In a longer place a finding of anything would count.
 const PLACE_LINES_MAX: u32 = 40;
 
-/// A defect that no case was made of yet and none was refused.
 #[derive(Debug, PartialEq, Eq)]
 struct Pending {
-    /// The unit that fixed it, and the commit that merged as.
     fixed_by: String,
     fix: String,
-    /// The commit that introduced it, and its unit.
-    commit: String,
-    unit: Option<String>,
+    introducing_commit: String,
+    introduced_in: Option<String>,
 }
 
-/// What became of a defect.
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {
-    /// Kept as the case of this name.
     Kept(String),
-    /// It makes no fair case, for this reason, and is not looked at again.
     LeftOut(String),
-    /// Its session went wrong, for this reason.
     Failed(String),
 }
 
@@ -84,7 +68,6 @@ enum Kind {
 }
 
 impl Kind {
-    /// The directory in [`KEPT_DIR`] with its cases.
     fn dir(self) -> &'static str {
         match self {
             Kind::Security => "security",
@@ -93,9 +76,6 @@ impl Kind {
     }
 }
 
-/// Judges the newest escaped defects nobody has judged, keeps those that make a fair case, and
-/// proposes what is kept. It does nothing in a repository that has no review cases, or whose
-/// retrospective is disabled.
 pub fn run(ctx: &Context, root: &Path) -> Result<()> {
     if !root.join(review_case::DIR).is_dir() || !manifest::retrospective_read(root)?.enabled {
         return Ok(());
@@ -117,7 +97,7 @@ pub fn run(ctx: &Context, root: &Path) -> Result<()> {
         let outcome = match judge(ctx, root, &log, &kept, &pending) {
             Ok(outcome) => outcome,
             Err(e) if halt_of(&e).is_some() || unclaimed_of(&e).is_some() => return Err(e),
-            // Such as a forge that is down. It cost no session.
+            // Such as a forge that is down. It cost no session, so it counts as no failed one.
             Err(e) => {
                 eprintln!(
                     "ns: cannot judge yet whether the defect unit {} fixed makes a review case: {e:#}",
@@ -145,7 +125,6 @@ pub fn run(ctx: &Context, root: &Path) -> Result<()> {
     propose(ctx, root, &log, &kept)
 }
 
-/// The run log's line about a defect.
 fn outcome_line(pending: &Pending, outcome: &Outcome) -> Value {
     let (word, key, said) = match outcome {
         Outcome::Kept(name) => ("kept", "case", name),
@@ -155,15 +134,15 @@ fn outcome_line(pending: &Pending, outcome: &Outcome) -> Value {
     json!({
         "unit": pending.fixed_by,
         "eval_case": word,
-        "commit": pending.commit,
-        "introduced_in": pending.unit,
+        "commit": pending.introducing_commit,
+        "introduced_in": pending.introduced_in,
         key: said.replace('\n', " "),
     })
 }
 
-/// The defects to judge, the one fixed last first, so that one that cannot be judged for long does
-/// not hold up the next. `events` are the run log's. A defect waits while the forge has not said
-/// which unit introduced it, or what the fix merged as.
+/// The one fixed last comes first, so that one that cannot be judged for long does not hold up the
+/// next. A defect waits while the forge has not said which unit introduced it, or what the fix
+/// merged as.
 fn pending_find(defects: &[Defect], events: &[Value]) -> Vec<Pending> {
     let merges = escapes::merges(events);
     let judged = |unit: &str| {
@@ -180,7 +159,7 @@ fn pending_find(defects: &[Defect], events: &[Value]) -> Vec<Pending> {
             let Origin::Commit { commit, made_for } = &defect.origin else {
                 return None;
             };
-            let unit = match made_for {
+            let introduced_in = match made_for {
                 MadeFor::Unit(unit) => Some(unit.clone()),
                 MadeFor::NoUnit => None,
                 MadeFor::NotSaid => return None,
@@ -188,8 +167,8 @@ fn pending_find(defects: &[Defect], events: &[Value]) -> Vec<Pending> {
             let pending = Pending {
                 fixed_by: defect.fixed_by.clone(),
                 fix: merges.get(defect.fixed_by.as_str())?.commit?.to_string(),
-                commit: commit.clone(),
-                unit,
+                introducing_commit: commit.clone(),
+                introduced_in,
             };
             Some((defect.at, pending))
         })
@@ -198,8 +177,6 @@ fn pending_find(defects: &[Defect], events: &[Value]) -> Vec<Pending> {
     pending.into_iter().map(|(_, pending)| pending).collect()
 }
 
-/// Whether a review of `ns` passed the change of `unit` that merged as `commit`, as the run log's
-/// `events` say. One a person let through though its review failed did not get past the review.
 fn review_passed(events: &[Value], unit: &str, commit: &str) -> bool {
     let merged = escapes::merges(events)
         .get(unit)
@@ -210,8 +187,7 @@ fn review_passed(events: &[Value], unit: &str, commit: &str) -> bool {
     merged && last.is_some_and(|e| e["verdict"] == "PASS")
 }
 
-/// Judges one defect, and keeps its case in the directory `kept` when it is fair. What needs no
-/// session is looked at first. An error is for what may answer later, and for a halt.
+/// An error is for what may answer later, and for a halt.
 fn judge(
     ctx: &Context,
     root: &Path,
@@ -221,9 +197,9 @@ fn judge(
 ) -> Result<Outcome> {
     let left_out = |why: &str| Ok(Outcome::LeftOut(why.to_string()));
     let events = log.events()?;
-    let commit = pending.commit.as_str();
+    let commit = pending.introducing_commit.as_str();
     let unit = pending
-        .unit
+        .introduced_in
         .as_ref()
         .filter(|u| review_passed(&events, u, commit));
     let Some(number) = unit.and_then(|unit| unit.parse::<u64>().ok()) else {
@@ -271,7 +247,7 @@ fn judge(
     };
     let said = match answer {
         Answer::Fair(said) => said,
-        // Its words may tell of a fault, and this log is on this machine alone.
+        // The session's words may tell of a fault, and this log is on this machine alone.
         Answer::Unfair(why) => return Ok(Outcome::LeftOut(clean(&why))),
         Answer::Unread(why) => return Ok(Outcome::Failed(why.to_string())),
     };
@@ -287,7 +263,6 @@ fn judge(
     Ok(Outcome::Kept(name))
 }
 
-/// Writes the case `name` into the directory `dir`, whole or not at all.
 fn case_keep(
     dir: &Path,
     name: &str,
@@ -302,8 +277,6 @@ fn case_keep(
     std::fs::rename(made.path(), &to).with_context(|| format!("cannot keep {}", to.display()))
 }
 
-/// Whether a review case of the repository at `root` has the change `diff`, as one that a person
-/// added.
 fn is_case(root: &Path, diff: &str) -> Result<bool> {
     Ok(dirs_list(&root.join(review_case::DIR))?.iter().any(|case| {
         std::fs::read_to_string(case.join("change.diff"))
@@ -311,7 +284,7 @@ fn is_case(root: &Path, diff: &str) -> Result<bool> {
     }))
 }
 
-/// The directories in `dir`, by name, without those being written. None when it does not exist.
+/// Leaves out a hidden directory, which is a case still being written.
 fn dirs_list(dir: &Path) -> Result<Vec<PathBuf>> {
     let read = || -> std::io::Result<Vec<PathBuf>> {
         let mut found = Vec::new();
@@ -331,7 +304,6 @@ fn dirs_list(dir: &Path) -> Result<Vec<PathBuf>> {
     }
 }
 
-/// What the session is given.
 fn prompt(unit: &Unit, change: &CommitChange, fix: &CommitChange) -> String {
     format!(
         "{}\n\n# The unit\n\n{}\n\n{}\n\n# What the commit said\n\n{}\n\n# The change\n\n```diff\n{}\n```\n\n\
@@ -347,7 +319,8 @@ fn prompt(unit: &Unit, change: &CommitChange, fix: &CommitChange) -> String {
     )
 }
 
-/// What the session says, or why it said nothing. The error is a halt or an offer no one claimed.
+/// The outer error is a halt or an offer no one claimed, and the inner one says why the session
+/// said nothing.
 fn session(ctx: &Context, prompt: String) -> Result<Result<String, String>> {
     let workspace = ctx
         .workspace
@@ -378,27 +351,20 @@ fn session(ctx: &Context, prompt: String) -> Result<Result<String, String>> {
     }
 }
 
-/// What the session answered.
 #[derive(Debug, PartialEq, Eq)]
 enum Answer {
     Fair(Said),
-    /// Why it is not fair.
     Unfair(String),
-    /// Why its answer cannot be read.
     Unread(&'static str),
 }
 
-/// What it says of a fair case.
 #[derive(Debug, PartialEq, Eq)]
 struct Said {
     kind: Kind,
-    /// Places that the diff shows; at least one.
     at: Vec<Location>,
     wrong: String,
 }
 
-/// Reads the answer of a session about the change `diff`. A place the diff does not show whole is
-/// none, and whatever does not clearly say another kind is security.
 fn answer_parse(text: &str, diff: &str) -> Answer {
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     let all = |name: &'static str| {
@@ -416,7 +382,7 @@ fn answer_parse(text: &str, diff: &str) -> Answer {
             why => why.to_string(),
         });
     }
-    // In any other form it is unclear too, such as in bold.
+    // In any other form the kind is unclear too, such as in bold.
     let mut kinds = lines
         .iter()
         .filter(|line| line.contains("KIND:"))
@@ -442,7 +408,6 @@ fn answer_parse(text: &str, diff: &str) -> Answer {
     })
 }
 
-/// Whether `diff` shows every line of `at`, and they are few enough to be a place.
 fn is_shown(at: &Location, diff: &str) -> bool {
     match at.lines {
         // Any finding in the file would count.
@@ -456,9 +421,8 @@ fn is_shown(at: &Location, diff: &str) -> bool {
     }
 }
 
-/// Removes from the directory `kept` what a run that ended halfway left there: a case the run log
-/// `events` do not say was kept. The defect is judged again, and may then make no case, or one about
-/// a security fault.
+/// Removes each case the run log does not say was kept, which a run that ended halfway left. Its
+/// defect is judged again, and may then make no case, or one about a security fault.
 fn leftovers_remove(kept: &Path, events: &[Value]) -> Result<()> {
     for kind in [Kind::Other, Kind::Security] {
         for case in dirs_list(&kept.join(kind.dir()))? {
@@ -472,7 +436,6 @@ fn leftovers_remove(kept: &Path, events: &[Value]) -> Result<()> {
     Ok(())
 }
 
-/// The name of the case in the directory `case`.
 fn name_of(case: &Path) -> String {
     let name = case.file_name().unwrap_or_default();
     name.to_string_lossy().into_owned()
@@ -482,9 +445,6 @@ fn case_remove(case: &Path) -> Result<()> {
     std::fs::remove_dir_all(case).with_context(|| format!("cannot remove {}", case.display()))
 }
 
-/// Opens one change request with the cases in the directory `kept`, unless one is open already.
-/// Those about a security fault stay there while the repository is not known to be private, and so
-/// does one that was in [`TRIES_MAX`] refused pushes.
 fn propose(ctx: &Context, root: &Path, log: &RunLog, kept: &Path) -> Result<()> {
     let mut cases = dirs_list(&kept.join(Kind::Other.dir()))?;
     let mut security = dirs_list(&kept.join(Kind::Security.dir()))?;
@@ -511,7 +471,7 @@ fn propose(ctx: &Context, root: &Path, log: &RunLog, kept: &Path) -> Result<()> 
     if own.iter().any(|cr| cr.state == ChangeState::Open) {
         return Ok(());
     }
-    // Asked again: it may have been made public since the case was kept.
+    // Asked again: the repository may have been made public since the case was kept.
     if !security.is_empty() {
         match ctx.forge.repository_is_private(root) {
             Ok(true) => cases.extend(security),
@@ -635,15 +595,12 @@ fn propose(ctx: &Context, root: &Path, log: &RunLog, kept: &Path) -> Result<()> 
     Ok(())
 }
 
-/// Why the cases are added.
 const WHY: &str = "Each case is a change whose review passed it and that a later unit found a defect in,\nso the review is tested against what it really missed.";
 
 const UNIT_TEXT: &str = "Reviews passed changes that a later unit found a defect in. `ns` keeps such changes as \
      review cases and proposes them in the change request that closes this unit.\n\nA person merges or \
      refuses that change request: nothing builds this unit. To refuse it, close both.";
 
-/// The description of the change request with the cases `names`, which the run log's `events` tell
-/// the units of.
 fn body(names: &[String], events: &[Value]) -> String {
     let list: String = names
         .iter()
@@ -778,7 +735,10 @@ mod tests {
         let found = pending_find(&defects, &events);
         let units: Vec<_> = found.iter().map(|p| p.fixed_by.as_str()).collect();
         assert_eq!(units, ["7", "3", "2"]);
-        assert_eq!((&found[0].fix[..], &found[1].unit), ("fix7", &None));
+        assert_eq!(
+            (&found[0].fix[..], &found[1].introduced_in),
+            ("fix7", &None)
+        );
     }
 
     #[test]

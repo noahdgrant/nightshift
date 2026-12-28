@@ -1,26 +1,21 @@
-//! The requirements of a unit that it marks with a priority, read from its spec or, without one, from its
-//! description, so that a proof can be held to having judged each Must.
+//! The requirements a unit marks with a priority, read so that a proof can be held to having judged
+//! each Must.
 
 use super::markdown;
 
-/// A Must requirement, under the name its section of a proof has.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Must {
     pub id: String,
     pub text: String,
 }
 
-/// What a unit marks of its requirements.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Marked {
     pub musts: Vec<Must>,
-    /// The names of its Should and Could requirements.
     optional: Vec<String>,
 }
 
 impl Marked {
-    /// Whether the unit marks `id` as a Should or Could. In a unit with no Must that can be read, the way
-    /// it marks them is not understood, so every requirement is taken for one.
     pub fn is_optional(&self, id: &str) -> bool {
         !self.musts.is_empty()
             && !self.musts.iter().any(|must| must.id == id)
@@ -28,7 +23,6 @@ impl Marked {
     }
 }
 
-/// Whether the requirement `id` is `whole` or a part of it, as `R1.2` is of `R1`.
 pub(super) fn is_within(id: &str, whole: &str) -> bool {
     id.strip_prefix(whole)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
@@ -46,7 +40,6 @@ enum Priority {
     Wont,
 }
 
-/// The priority `text` starts with, in any case, and what follows it.
 fn priority(text: &str) -> Option<(Priority, &str)> {
     [
         ("must", Priority::Must),
@@ -66,7 +59,6 @@ fn priority(text: &str) -> Option<(Priority, &str)> {
     })
 }
 
-/// The id a requirement gives itself, such as `R2` or `R2.1`, and what follows it.
 pub(super) fn own_id(text: &str) -> Option<(&str, &str)> {
     let mut rest = after_number(text, 'R')?;
     while let Some(after) = after_number(rest, '.') {
@@ -75,7 +67,6 @@ pub(super) fn own_id(text: &str) -> Option<(&str, &str)> {
     Some((&text[..text.len() - rest.len()], rest))
 }
 
-/// What follows `mark` and a number at the start of `text`.
 fn after_number(text: &str, mark: char) -> Option<&str> {
     let digits = text.strip_prefix(mark)?;
     let rest = digits.trim_start_matches(|c: char| c.is_ascii_digit());
@@ -83,7 +74,7 @@ fn after_number(text: &str, mark: char) -> Option<&str> {
     is_number.then_some(rest)
 }
 
-/// The text of a list item that is in no other.
+/// `None` for an item within another.
 fn item(line: &str) -> Option<&str> {
     if line.starts_with("  ") || line.starts_with('\t') {
         return None;
@@ -98,8 +89,7 @@ fn item(line: &str) -> Option<&str> {
     rest?.strip_prefix(' ').map(str::trim)
 }
 
-/// The priority the list item or heading `said` gives itself, after its `id` when it has one: `Must: a`,
-/// `(Must) a`, `Must - a` or `**Must** a`. In `Must be quick` the word is part of the sentence.
+/// In `Must be quick` the word is part of the sentence, and no priority.
 fn own_priority(said: &str) -> Option<Priority> {
     const MARKS: [char; 3] = ['*', '_', '`'];
     let start = said.trim_start_matches(MARKS);
@@ -116,8 +106,8 @@ fn own_priority(said: &str) -> Option<Priority> {
     (is_emphasized || is_apart).then_some(found)
 }
 
-/// What `body`, a unit's description with its records after it, marks of its requirements. One with no
-/// name of its own has its number among all but the Won't ones, as the review skill counts.
+/// A requirement with no name of its own has its number among all but the Won't ones, as the review
+/// skill counts.
 pub fn read(body: &str) -> Marked {
     let body = body.split("\n# The plan\n").next().unwrap_or(body);
     let body = body
@@ -127,8 +117,8 @@ pub fn read(body: &str) -> Marked {
     let text = body
         .split_once("\n# The spec\n")
         .map_or(body, |(_, spec)| spec);
-    // The priority of what follows, with the level of its heading. A line that is no heading ends at
-    // any.
+    // The priority of what follows, with the level of its heading. One from a line that is no
+    // heading ends at any heading.
     let mut group: Option<(Priority, usize)> = None;
     // Whether the list items here say more of the requirement in the heading above them.
     let mut is_detail = false;

@@ -21,14 +21,10 @@ use crate::transcripts::Transcripts;
 use crate::vcs::Vcs;
 use crate::workspace;
 
-/// The most a session's text may be in the retrospective's prompt, in bytes. A longer one is cut
-/// from the middle.
-const SESSION_TEXT_LIMIT: usize = 40_000;
+const SESSION_BYTES_MAX: usize = 40_000;
 
-/// The file in the repository's `ns` state directory that keeps every grade, one JSON line each.
 pub const GRADES_FILE: &str = "grades.jsonl";
 
-/// What the retrospective's session is told before it is shown the unit.
 const INSTRUCTIONS: &str = "You grade how one unit went. Its change has merged, and what follows \
 is what happened: the unit, the build summary, the change, the notes the states left and the \
 sessions that worked on it. You only read; change nothing in the workspace.\n\nGrade the unit by \
@@ -37,15 +33,10 @@ its scale that fits best.\n\nEnd your reply with one line for each rubric, and n
 them:\n\nGRADE: <rubric> <score> <reason>\n\n`<rubric>` is the rubric's name, `<score>` a number \
 from 0 to 1, and `<reason>` one line.";
 
-/// Grades the merged unit once, by each rubric in force, with one read-only harness session, and
-/// keeps each grade in `grades.jsonl`. A unit that already has grades is not graded again. It never
-/// fails the unit: when it is disabled, or the session fails, times out or gives no valid grade
-/// line, the run log says `skipped` with the reason and the unit goes on, for the change has merged.
+/// Never fails the unit, for the change has merged: a unit that gets no grade is logged as
+/// `skipped`.
 ///
-/// Before that, whether or not it grades, it keeps the commit the change merged as, checks what only
-/// the merge could show (see [`after_merge`]) and keeps which change introduced the defect the unit
-/// fixed (see [`escapes`]). What the forge does not say here, `clean_up` or a later retrospective
-/// asks it again. Last, it turns escaped defects into review cases (see [`escaped_case`]).
+/// What the forge does not say here, `clean_up` or a later retrospective asks it again.
 pub fn run(ctx: &mut Context) -> Result<Outcome> {
     let root = ctx.vcs.root_find(&ctx.from)?;
     let id = ctx.unit.to_string();
@@ -86,7 +77,7 @@ pub fn run(ctx: &mut Context) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// Grades unit `id`, or logs why it has no grade. The error is a halt or an offer no one claimed.
+/// The error is a halt or an offer no one claimed.
 fn grade_or_skip(ctx: &mut Context, root: &Path, id: &str) -> Result<()> {
     let setting = manifest::retrospective_read(root)?;
     let log = RunLog::open(ctx.vcs.as_ref(), root)?;
@@ -94,9 +85,8 @@ fn grade_or_skip(ctx: &mut Context, root: &Path, id: &str) -> Result<()> {
     if !setting.enabled {
         skips.push("disabled".to_string());
     } else if let Err(e) = grade(ctx, root, &setting, &mut skips) {
-        // A halt is not the retrospective's failure: the run stops and the grading runs again once
-        // sessions can, for the grades cannot be had later. An offer no one
-        // claimed is the same: the night ended, and the grading runs again the next one.
+        // The run stops and the grading runs again once sessions can, for the grades cannot be had
+        // later.
         if halt_of(&e).is_some() || unclaimed_of(&e).is_some() {
             return Err(e);
         }
@@ -110,7 +100,6 @@ fn grade_or_skip(ctx: &mut Context, root: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Whether `grades.jsonl` holds a grade of `unit`.
 fn graded(ctx: &Context, root: &Path, unit: &str) -> Result<bool> {
     let store = RunLog::sibling_open(&*ctx.vcs, root, GRADES_FILE)?;
     // The file also says where the defect a unit fixed came from, which is no grade.
@@ -120,25 +109,15 @@ fn graded(ctx: &Context, root: &Path, unit: &str) -> Result<bool> {
         .any(|e| e["unit"] == unit && e.get("rubric").is_some()))
 }
 
-/// What became of grading a unit whose change request merged after `ship` left it.
 #[derive(Debug, PartialEq)]
 pub enum Late {
-    /// The retrospective ran and kept grades of the unit.
     Graded,
-    /// The retrospective ran and kept no grade: it is disabled, or its session failed, timed out or
-    /// gave no valid grade line. The run log says why.
     Skipped,
-    /// The unit has grades already, so nothing ran.
     AlreadyGraded,
-    /// The unit has no change request, or it has not merged.
     NotMerged,
-    /// The change request merged but the workspace to grade from is gone.
     NoWorkspace,
 }
 
-/// Grades a unit whose change request a person merged after `ship` left it for them, once. The
-/// merge is logged with its `merged_at` first, so `ns grade list` counts the unit as merged, and then
-/// the retrospective runs from the unit's workspace as if the unit had come from `ship`.
 pub fn merged_grade(ctx: &mut Context) -> Result<Late> {
     let root = ctx.vcs.root_find(&ctx.from)?;
     let id = ctx.unit.to_string();
@@ -179,8 +158,7 @@ pub fn merged_grade(ctx: &mut Context) -> Result<Late> {
     })
 }
 
-/// Prints and logs that a person merged `cr`, the change request of `unit`, with its `merged_at`,
-/// so `ns grade list` counts the unit as merged. The merge ends the unit's approval.
+/// `ns grade list` counts a unit as merged by the `merged_at` logged here.
 pub fn merged_note(
     log: &RunLog,
     approvals: &dyn Approvals,
@@ -198,8 +176,6 @@ pub fn merged_note(
     log.append(&event)
 }
 
-/// Grades the unit. What is left out on the way, a rubric file that is not valid or a rubric the
-/// reply did not grade, goes to `skips`, one reason each.
 fn grade(
     ctx: &mut Context,
     root: &Path,
@@ -228,7 +204,7 @@ fn grade(
             .transcript_render(&String::from_utf8_lossy(&raw));
         sessions.push((
             format!("{} {}", session.state, session.n),
-            cut_middle(&text, SESSION_TEXT_LIMIT),
+            cut_middle(&text, SESSION_BYTES_MAX),
         ));
     }
     let prompt = prompt(
@@ -240,7 +216,6 @@ fn grade(
         &notes_read(&dir, &id),
         &sessions,
     );
-    // What the person asked for beats the repository's setting.
     let model = ctx.model.clone().or_else(|| setting.model.clone());
     let reply = session_run(
         ctx,
@@ -301,8 +276,8 @@ fn grade(
     Ok(())
 }
 
-/// The commit the merged change of `unit` was made on, which does not hold the change. Read from the
-/// change request on the forge, so it does not matter what happened to the base branch since.
+/// Read from the change request on the forge, so it does not matter what happened to the base
+/// branch since.
 pub fn change_base_find(
     vcs: &dyn Vcs,
     forge: &dyn Forge,
@@ -326,8 +301,6 @@ pub fn change_base_find(
         .with_context(|| format!("cannot find the commit the change of unit {unit} was made on"))
 }
 
-/// The notes the states left under `.ns/<unit>/`, other than the build summary, its copy and the snapshots,
-/// each under its file name, in name order.
 fn notes_read(dir: &Path, unit: &str) -> Vec<(String, String)> {
     let Ok(entries) = std::fs::read_dir(dir.join(DIR).join(unit)) else {
         return Vec::new();
@@ -344,7 +317,6 @@ fn notes_read(dir: &Path, unit: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// `text` as it is when it passes `limit` bytes: its start and its end, with the cut marked.
 pub(super) fn cut_middle(text: &str, limit: usize) -> String {
     if text.len() <= limit {
         return text.to_string();
@@ -365,7 +337,6 @@ pub(super) fn cut_middle(text: &str, limit: usize) -> String {
     )
 }
 
-/// What the retrospective's session is given.
 pub(crate) fn prompt(
     rubrics: &[Rubric],
     title: &str,

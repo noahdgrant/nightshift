@@ -1,5 +1,5 @@
-//! The commit a unit's last proof and review passed, the only one `ship` publishes. The run
-//! log keeps it, and not the unit's branch, which any session in the repository can move.
+//! The commit a unit's last proof and review passed, the only one `ship` publishes. The run log
+//! keeps it, and not the unit's branch, which any session in the repository can move.
 
 use std::path::Path;
 
@@ -13,32 +13,25 @@ use crate::runlog::{self, RunLog};
 use crate::state::State;
 use crate::vcs::{Before, Compared, Vcs};
 
-/// What `ship` finds on the unit's branch.
 pub(super) enum Passed {
-    /// This commit, which the last review passed and proved the requirements on.
     Commit(String),
     Not(Unreviewed),
 }
 
-/// A commit on the unit's branch that no review both passed and proved the requirements on.
 pub(super) struct Unreviewed {
     pub head: String,
-    /// The commit the last review passed, when the run log holds one.
     pub reviewed: Option<String>,
-    /// Whether `ns` just made it by a rebase of `reviewed`, which it did not publish.
+    /// `ns` just made it by a rebase of `reviewed`, and did not publish it.
     pub by_rebase: bool,
     pub why: String,
 }
 
-/// Who looks at a commit that did not pass.
 pub(super) enum Next {
-    /// `review`.
     Judge,
-    /// A person, for the unit has no build summary, without which `review` cannot.
+    /// The unit has no build summary, without which `review` cannot judge it.
     Person,
 }
 
-/// Whether the commit the unit's branch is at is the one the last proof and review passed.
 pub(super) fn commit_find(ctx: &Context, root: &Path, dir: &Path, id: &str) -> Result<Passed> {
     let head = ctx.vcs.workspace_head_find(dir)?;
     let judged = RunLog::open(ctx.vcs.as_ref(), root)?.judged(id)?;
@@ -67,10 +60,9 @@ pub(super) fn commit_find(ctx: &Context, root: &Path, dir: &Path, id: &str) -> R
     }))
 }
 
-/// Prints and logs that `ship` publishes nothing of what the unit's branch holds, and why, and
-/// makes the workspace ready for whoever looks at it next, which it returns. For `review`, because a
-/// check is held to what the last build left, which the branch is no longer at. For a person, a
-/// rebase by `ns` is undone, so that the unit can be run again once what changed it is gone.
+/// Makes the workspace ready for whoever looks at the commit next. A check is held to what the last
+/// build left, so for `review` that becomes this commit. For a person, a rebase by `ns` is undone,
+/// so that the unit can be run again once what changed it is gone.
 pub(super) fn unreviewed_note(
     ctx: &Context,
     root: &Path,
@@ -97,15 +89,16 @@ pub(super) fn unreviewed_note(
     }
     println!("{}", runlog::event_printed(&event));
     RunLog::open(ctx.vcs.as_ref(), root)?.append(&event)?;
-    // The rebase before `review` finishes it, and takes its result for the build's.
+    // The rebase before `review` finishes one that is unfinished, and takes its result for the
+    // build's.
     if matches!(next, Next::Person) || vcs.workspace_rebasing(dir)?.is_some() {
         return Ok(next);
     }
     let head = vcs.commit_snapshot(dir, &found.head)?;
     let files = vcs.workspace_snapshot(dir)?;
     if files != head {
-        // The branch moved and the files did not. They are lost only when `ns` knows them: as the
-        // build left them, or as the commit that passed has them.
+        // The branch moved and the files did not. Replacing them loses nothing only when they are
+        // as the build left them, or as the commit that passed has them.
         let mut known = vec![artifact::read(dir, id, BUILT_SNAPSHOT).unwrap_or_default()];
         if let Some(reviewed) = &found.reviewed {
             known.push(vcs.commit_snapshot(dir, reviewed)?);
@@ -123,8 +116,6 @@ pub(super) fn unreviewed_note(
     Ok(next)
 }
 
-/// Undoes the rebase that made what was `found`, if one did and nothing is in the way, and says what a
-/// person can do with a unit that has no build summary.
 fn person_ready(vcs: &dyn Vcs, dir: &Path, found: &Unreviewed) -> Result<String> {
     let unjudged = ". Nothing was pushed. The unit has no build summary, which `review` \
                     needs, so ns cannot have that commit judged.";
@@ -155,29 +146,23 @@ fn person_ready(vcs: &dyn Vcs, dir: &Path, found: &Unreviewed) -> Result<String>
     ))
 }
 
-/// Who made a commit that may stand for the one that passed.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Made {
-    /// A rebase by `ns`, which keeps the message.
     ByRebase,
-    /// A build, which may have been asked for another message.
+    /// A build may have been asked for another message.
     ByBuild,
 }
 
-/// Whether what a commit passed holds for the one made from it.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Carried {
     Yes,
-    /// It does not, for this reason, said of the new commit.
     No(String),
 }
 
-/// Notes that the unit's change is on the commit `to`, which was on `from`, when what `from` passed
-/// holds for `to`: it is what a rebase makes of `from` onto `onto`, a commit `ns` itself read from
-/// the remote, with the same message unless a build made it. `onto` is `None` when nothing rebased
-/// the branch, so that both start from the same commit. The one `from` starts from is what its diff
-/// was taken from when it was judged, as the run log says, and is not worked out again: a session
-/// can change what the repository says of its history.
+/// `onto` is a commit `ns` itself read from the remote, or `None` when nothing rebased the branch.
+/// The commit `from` starts from is the one its diff was taken from when it was judged, as the run
+/// log says, and is not worked out again: a session can change what the repository says of its
+/// history.
 pub(super) fn carry(
     ctx: &Context,
     root: &Path,
@@ -231,9 +216,8 @@ pub(super) fn carry(
     Ok(Carried::No(why))
 }
 
-/// Makes a check that is about to judge `commit` go wrong when the unit's branch is not at it any
-/// more, or the files its sessions would look at are not those of it: what they said would then be
-/// kept as said of a commit they did not see.
+/// Fails when the sessions of a check would not look at `commit`: what they said would be kept as
+/// said of a commit they did not see.
 pub(super) fn as_built_check(ctx: &Context, dir: &Path, id: &str, commit: &str) -> Result<()> {
     let vcs = ctx.vcs.as_ref();
     let built = artifact::read(dir, id, BUILT_SNAPSHOT)?;

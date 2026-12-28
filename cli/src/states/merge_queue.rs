@@ -1,10 +1,6 @@
-//! The merge queue: units merge one at a time under a lock, and a unit that lost its merge to a
-//! rebase conflict holds a reservation, so that it merges next.
-//!
-//! One reservation is one file, `merge-reservations/<unit>.json` in the repository's `ns` state
-//! directory. It is written under the merge lock and looked for under it too, so no unit merges
-//! past a reservation it did not see. It counts only while a process runs its unit: one a crash
-//! left behind stops no one, and counts again once the unit is resumed.
+//! A unit that lost its merge to a rebase conflict holds a reservation, so that it merges next. It
+//! is written under the merge lock and looked for under it too, so no unit merges past a
+//! reservation it did not see.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -19,31 +15,25 @@ use crate::notify::{self, Move};
 use crate::runlog::{self, RunLog};
 use crate::workspace;
 
-/// The lock that lets one unit at a time merge into the base branch.
 const MERGE_LOCK: &str = "merge.lock";
 
-/// How often a waiting unit looks whether the reservation has ended. It reads only local files;
-/// the forge is asked as often as `ship` looks at checks, and never more often than this.
+/// Each look reads only local files; the forge is asked as often as `ship` looks at checks.
 const LOOK: Duration = Duration::from_millis(500);
 
-/// A unit's reservation of the next merge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reservation {
     pub unit: u64,
-    /// Its place among the reservations: the lowest merges first.
     order: u64,
     /// The change request of the unit's branch that had already ended when the reservation was
     /// made, as an earlier run of the unit leaves one. It does not end the reservation.
     ended_before: Option<u64>,
 }
 
-/// The reservations of a repository.
 pub struct Reservations {
     state_dir: PathBuf,
 }
 
 impl Reservations {
-    /// The reservations kept in `state_dir`, the repository's `ns` state directory.
     pub fn of(state_dir: &Path) -> Reservations {
         Reservations {
             state_dir: state_dir.to_path_buf(),
@@ -58,8 +48,7 @@ impl Reservations {
         self.dir().join(format!("{unit}.json"))
     }
 
-    /// Reserves the next merge for `unit`, after the reservations already there. One it holds
-    /// keeps its place. The caller holds the merge lock.
+    /// The caller holds the merge lock.
     fn add(&self, unit: u64, ended_before: Option<u64>) -> Result<()> {
         let held = self.list()?;
         if held.iter().any(|r| r.unit == unit) {
@@ -78,7 +67,6 @@ impl Reservations {
         std::fs::rename(&tmp, &path).with_context(|| format!("cannot write {}", path.display()))
     }
 
-    /// Ends the reservation of `unit`, if it has one.
     pub fn remove(&self, unit: u64) -> Result<()> {
         let path = self.path(unit);
         match std::fs::remove_file(&path) {
@@ -89,8 +77,6 @@ impl Reservations {
         }
     }
 
-    /// Every reservation, also of units no process runs. A file that cannot be read as one is left
-    /// out: it must not stop every merge.
     fn list(&self) -> Result<Vec<Reservation>> {
         let entries = match std::fs::read_dir(self.dir()) {
             Ok(entries) => entries,
@@ -104,9 +90,6 @@ impl Reservations {
             .collect())
     }
 
-    /// The reservation `unit` waits for: the first in order, of those ahead of its own, whose unit
-    /// a process runs. The order is total and a unit never waits for itself, so units that all
-    /// hold one cannot wait for each other.
     fn ahead_of(&self, unit: u64) -> Result<Option<Reservation>> {
         let place = |r: &Reservation| (r.order, r.unit);
         let all = self.list()?;
@@ -123,7 +106,6 @@ impl Reservations {
     }
 }
 
-/// The reservation kept in the file `path`, when it is one.
 fn reservation_read(path: &Path) -> Option<Reservation> {
     if path.extension()? != "json" {
         return None;
@@ -136,9 +118,7 @@ fn reservation_read(path: &Path) -> Option<Reservation> {
     })
 }
 
-/// Reserves the next merge for the unit, which a rebase conflict sends from `ship` back to `build`
-/// while it holds the merge lock. One that cannot be made is said on stderr and not raised: the
-/// conflict is to be resolved either way.
+/// A failure is not raised: the conflict is to be resolved either way.
 pub(super) fn reserve(ctx: &Context, root: &Path) {
     let reserved = || -> Result<()> {
         let branch = workspace::locate(root, &ctx.unit.to_string())?.branch;
@@ -153,8 +133,7 @@ pub(super) fn reserve(ctx: &Context, root: &Path) {
     }
 }
 
-/// Ends the unit's reservation, if it has one, for its change has merged. A failure is said on
-/// stderr and not raised, for the merge is made; the end of the run tries again.
+/// A failure is not raised, for the merge is made; the end of the run tries again.
 pub(super) fn release(ctx: &Context, root: &Path) {
     let released = || Reservations::of(&ctx.vcs.state_dir_find(root)?).remove(ctx.unit);
     if let Err(e) = released() {
@@ -162,10 +141,6 @@ pub(super) fn release(ctx: &Context, root: &Path) {
     }
 }
 
-/// Takes the merge lock for the unit, once no other unit holds a reservation ahead of it. Each
-/// unit it waits for is printed and logged as a `waits_for` event, and `null` once the wait is
-/// over. The lock is not held during the wait. Without `[merge] reserve_after_conflict` it waits for
-/// the lock alone.
 pub(super) fn lock_take(ctx: &Context, root: &Path) -> Result<Lock> {
     let state_dir = ctx.vcs.state_dir_find(root)?;
     if !ctx.ship.reserve_after_conflict {
@@ -177,8 +152,6 @@ pub(super) fn lock_take(ctx: &Context, root: &Path) -> Result<Lock> {
     loop {
         let Some(ahead) = reservations.ahead_of(ctx.unit)? else {
             let lock = lock::lock_wait(&state_dir, MERGE_LOCK)?;
-            // Looked for again under the lock: the unit that held it may have reserved the next
-            // merge before it let go.
             if reservations.ahead_of(ctx.unit)?.is_some() {
                 continue;
             }
@@ -211,8 +184,6 @@ pub(super) fn lock_take(ctx: &Context, root: &Path) -> Result<Lock> {
     }
 }
 
-/// Whether the unit of `reservation`, or the change request it had or made since, was closed or
-/// merged, by `ns` or by a person.
 fn closed(ctx: &Context, root: &Path, reservation: &Reservation) -> Result<bool> {
     if ctx.forge.unit_get(root, reservation.unit)?.closed {
         return Ok(true);
@@ -226,7 +197,6 @@ fn closed(ctx: &Context, root: &Path, reservation: &Reservation) -> Result<bool>
         }))
 }
 
-/// Prints and logs the unit the unit waits for, or that it waits no longer.
 fn waits_for_note(ctx: &Context, root: &Path, other: Option<u64>) -> Result<()> {
     let event = json!({
         "unit": ctx.unit.to_string(),
@@ -237,7 +207,6 @@ fn waits_for_note(ctx: &Context, root: &Path, other: Option<u64>) -> Result<()> 
     RunLog::open(ctx.vcs.as_ref(), root)?.append(&event)
 }
 
-/// Logs the wait as the move `ns unit wait` reports.
 fn waits_for_tell(ctx: &Context, root: &Path, other: u64) -> Result<()> {
     let log = RunLog::open(ctx.vcs.as_ref(), root)?;
     let found = notify::unit_find(ctx.forge.as_ref(), root, ctx.unit);
@@ -259,7 +228,6 @@ fn waits_for_tell(ctx: &Context, root: &Path, other: u64) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// The state directory of a test, with a process running each of `units` as long as it lives.
     struct Running {
         tmp: tempfile::TempDir,
         _locks: Vec<Lock>,

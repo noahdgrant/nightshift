@@ -30,54 +30,25 @@ use crate::workspace;
 /// The default waits for nothing and merges nothing: for a command that never ships.
 #[derive(Default)]
 pub struct Options {
-    /// Merge the change request once its checks pass.
     pub merge: bool,
-    /// How often to look at the checks.
     pub poll: Duration,
-    /// How long to wait for the checks before the state goes wrong.
     pub timeout: Duration,
     /// How long to wait for the first check to be reported. A repository with no checks has
     /// none to wait for after that.
     pub start: Duration,
-    /// Serialize merges: bring the branch up to date with the base branch before it is pushed, and
-    /// merge under a lock only a head that was tested on the base branch's newest commit.
+    /// Bring the branch up to date with the base branch before it is pushed, and merge under a lock
+    /// only a head that was tested on the base branch's newest commit.
     pub queue: bool,
-    /// With `queue`, let a unit that a rebase conflict sends back to `build` reserve the next
-    /// merge, and wait for the units that did.
     pub reserve_after_conflict: bool,
-    /// How many times the base branch may move while one change request is merged before the
-    /// unit is stuck.
     pub max_base_moves: u32,
-    /// Run the repository's checks on a branch rebased onto the base branch before it is pushed.
-    /// Without it the change request's checks are the only ones the rebased branch gets.
+    /// Without it the change request's checks are the only ones a rebased branch gets.
     pub recheck_locally: bool,
-    /// Whether the risk classifier's answer holds a change or is only recorded, or it is not asked.
     pub risk: risk::Mode,
 }
 
-/// Publishes the unit's branch, opens a change request for it, waits for its checks and, when
-/// asked, merges it. With `queue`, the branch is first rebased onto the base branch when that has
-/// moved and, with `recheck_locally`, the repository's checks run on the result. A unit that is to be merged takes the
-/// merge lock before that and holds it until it is merged or leaves `ship`, so the units that
-/// merge go one at a time, each onto a base branch that holds the one before. One a conflict then
-/// sends back to `build` reserves the next merge with `reserve_after_conflict`, and the others wait
-/// for it before they take the lock. The lock does not
-/// keep out a merge from outside `ns`: the base branch is fetched again before the merge, and
-/// the unit goes round again if it moved. Without `queue` the branch is rebased in the same way
-/// only once the forge refuses the merge because the change request conflicts, or once a check a
-/// requirement was left to did not run and the base branch has moved: a forge may run no check on
-/// a change request that conflicts. The address of the change request is kept as `ship.md`. The
-/// work is already committed: `build` is the only state that commits.
-///
-/// Only the commit the last proof and review passed is published and merged, by its id, or
-/// one `ns` made of it by a rebase that left the same change and message. A branch at any other
-/// commit goes back to `review`. One that moves while `ship` waits changes nothing of what is
-/// merged.
-///
-/// Failed checks run again once before `ship` decides. Checks that fail again find the build
-/// wrong: the evidence names them, ends in a failing verdict, and the unit goes back to `build`.
-/// Checks that CI itself failed again, cancelled, timed out or never started, do not: `ship` is
-/// tried again. A change request left for a person to merge is named in the facts.
+/// The merge lock does not keep out a merge from outside `ns`, so the base branch is fetched again
+/// before the merge. Without `queue` the branch is also rebased once a check a requirement was left
+/// to did not run, for a forge may run no check on a change request that conflicts.
 pub fn run(ctx: &mut Context) -> Result<Done> {
     let workspace = ctx
         .workspace
@@ -98,7 +69,6 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             );
         }
     };
-    // Whether a person must merge the unit, as far as the commit before any rebase says.
     let judged = hold_find(ctx, &root, &dir, &id, &commit)?;
     // Asked before the lock is taken, so only the units that wait for a reservation of this one wait
     // for the session too, which is why it is a short one. Not asked for a unit that waits for a
@@ -111,8 +81,8 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         Some(reason) => Some(risk::held_say(reason)),
         None => judged.held(),
     };
-    // A person's approval of a merge that waits for a person, as it stands now. It is read again
-    // once the checks pass, for a person may give one while `ship` waits on them.
+    // Read again once the checks pass, for a person may give an approval while `ship` waits on
+    // them.
     let approval = approval_for(ctx, &root, &human);
     // Held from before the rebase until this function returns, whichever way it does. An approved
     // merge is one `ns` makes, so it goes in line too; one approved only later takes the lock then.
@@ -182,8 +152,6 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             holds_note(ctx, &root, &dir, &commit, None, tip)?;
             return Ok(unmerged(url));
         }
-        // The base branch may have moved and given a path the change touches an owner: decide again
-        // on what is to be merged.
         if human.is_none() {
             human = hold_find(ctx, &root, &dir, &id, &commit)?.held();
         }
@@ -196,7 +164,6 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         } else {
             approvals_show(ctx, &dir, &cr, None)?;
         }
-        // One person's approval does not stand in for the two the change needs.
         let mut approval = approval_for(ctx, &root, &human).filter(|_| short.is_none());
         // An approval given while the checks ran: the merge goes in line, and the base branch is
         // looked at below under the lock.
@@ -232,7 +199,6 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             holds_note(ctx, &root, &dir, &commit, Some(why), tip)?;
             return Ok(unmerged(url));
         }
-        // With the queue, a base branch that has moved is not merged onto: the unit goes round.
         if !(ctx.ship.queue && base_moved(ctx, &root, &dir, &commit)?) {
             match ctx.forge.change_request_merge(&dir, number, &commit)? {
                 Merge::Merged => {
@@ -257,8 +223,6 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     }
 }
 
-/// The approval that covers the unit when its change request waits for a person (`human`) and the
-/// run merges. One that cannot be read is said on stderr and is none: the change request waits.
 fn approval_for(ctx: &Context, root: &Path, human: &Option<String>) -> Option<Approval> {
     if human.is_none() {
         return None;
@@ -269,16 +233,14 @@ fn approval_for(ctx: &Context, root: &Path, human: &Option<String>) -> Option<Ap
     })
 }
 
-/// The approval that covers the unit now, whether or not its change request waits for a person.
 pub fn approval_find(ctx: &Context, root: &Path) -> Result<Option<Approval>> {
     let approvals = FileApprovals::open(ctx.vcs.as_ref(), root)?;
     let log = RunLog::open(ctx.vcs.as_ref(), root)?;
     approval_in_force(&approvals, &log, ctx.unit, ctx.os.time_now())
 }
 
-/// Writes the merge `approval` allowed to the run log as the `attention` entry the supervisor hook
-/// writes, and uses the approval up. A failure to log is said and not raised: the change request
-/// is already merged, and running `ship` again would only look at it.
+/// Writes the `attention` entry the supervisor hook writes. A failure to log is said and not
+/// raised: the change request is already merged, and running `ship` again would only look at it.
 fn approved_merge_note(
     ctx: &Context,
     root: &Path,
@@ -299,8 +261,7 @@ fn approved_merge_note(
     FileApprovals::open(ctx.vcs.as_ref(), root)?.approval_use(ctx.unit, approval)
 }
 
-/// Says in the description of the unit's change request that the risk classifier held it, and why. The
-/// description is read again first, for `publish` may just have written it.
+/// The description is read again first, for `publish` may just have written it.
 fn risk_describe(
     ctx: &Context,
     dir: &Path,
@@ -313,8 +274,6 @@ fn risk_describe(
     section_set(ctx, dir, branch, lines, Some(&shown))
 }
 
-/// Puts `shown` in the description of the unit's change request between `lines`, the first and the last
-/// of its section, or takes the section out when there is none.
 fn section_set(
     ctx: &Context,
     dir: &Path,
@@ -332,8 +291,6 @@ fn section_set(
     Ok(())
 }
 
-/// Takes off what the classifier's hold put on the unit's change request, now that nothing holds the
-/// change: the section, and the label when the run log says it came with the hold.
 fn risk_undescribe(ctx: &Context, root: &Path, dir: &Path, branch: &str) -> Result<()> {
     if !risk_held_before(ctx, root)? {
         return Ok(());
@@ -362,20 +319,17 @@ fn risk_undescribe(ctx: &Context, root: &Path, dir: &Path, branch: &str) -> Resu
     Ok(())
 }
 
-/// Whether the run log says that the risk classifier held a change of the unit.
 fn risk_held_before(ctx: &Context, root: &Path) -> Result<bool> {
     let log = RunLog::open(ctx.vcs.as_ref(), root)?;
     Ok(risk::held_before(&log.events()?, &ctx.unit.to_string()))
 }
 
-/// Whether change request `number` has the label of one that waits for a person.
 fn labeled(ctx: &Context, dir: &Path, number: u64) -> Result<bool> {
     let name = ChangeRequestName::Given(number.to_string());
     let labels = ctx.forge.change_request_find(dir, &name)?.labels;
     Ok(labels.iter().any(|l| l == labels::NEEDS_HUMAN_MERGE))
 }
 
-/// `ship`'s end when the change request at `url` is left for a person to merge.
 fn unmerged(url: String) -> Done {
     Done {
         outcome: Outcome::Unmerged,
@@ -386,15 +340,15 @@ fn unmerged(url: String) -> Done {
     }
 }
 
-/// Whether a person must merge the unit's change, as far as its base and its paths say.
 enum Judged {
-    /// The run does not merge it, so nobody asks.
     NotMerging,
-    /// One must, for this reason.
     Held(String),
-    /// None must. The change is what the branch has since `base`, which is on the base branch, and
-    /// `tip` is that branch's newest commit.
-    Free { base: String, tip: String },
+    /// `base` is the commit of the base branch the change starts from, and `tip` that branch's
+    /// newest.
+    Free {
+        base: String,
+        tip: String,
+    },
 }
 
 impl Judged {
@@ -406,9 +360,6 @@ impl Judged {
     }
 }
 
-/// Why a person must merge `commit`, the unit's change, when it is to be merged: a recorded base of
-/// the unit was refused, there is no base branch to check it against, or the change touches a path
-/// that has an owner on the base branch, as the remote has that branch now.
 fn hold_find(ctx: &Context, root: &Path, dir: &Path, id: &str, commit: &str) -> Result<Judged> {
     if !ctx.ship.merge {
         return Ok(Judged::NotMerging);
@@ -430,10 +381,9 @@ fn hold_find(ctx: &Context, root: &Path, dir: &Path, id: &str, commit: &str) -> 
     })
 }
 
-/// Counts the approvals of two people that `commit`, which the change request `cr` is at, needs, and
-/// has the description say what is missing. `tip` is the base branch's newest commit, as the remote
-/// just said, or none when there is no such branch. `None` when it needs none or has them. Whoever
-/// counts them, or pushes another commit, does it here, so that the description stays true.
+/// `tip` is the base branch's newest commit, as the remote just said, or `None` when there is no
+/// such branch. Whoever counts the approvals, or pushes another commit, does it here, so that the
+/// description stays true.
 pub fn approvals_look(
     ctx: &Context,
     root: &Path,
@@ -447,8 +397,6 @@ pub fn approvals_look(
     Ok(short)
 }
 
-/// Has the description of `cr` say what is missing in `short`, or nothing of it. A section that cannot
-/// be taken out is said on stderr and not raised: nothing is missing, so it holds up no merge.
 fn approvals_show(
     ctx: &Context,
     dir: &Path,
@@ -474,8 +422,6 @@ fn approvals_show(
     }
 }
 
-/// What is missing of the two approvals that `commit`, which change request `number` is at, needs by
-/// `tip`. `None` when it needs none or has them.
 fn approvals_short(
     ctx: &Context,
     root: &Path,
@@ -507,10 +453,8 @@ fn approvals_short(
     Ok(Short::find(hold, commit, given))
 }
 
-/// Writes to the run log every reason a person must merge `commit`, the unit's change, which
-/// `hold_find` gives the first of, by `tip`, the base branch as the remote just said: [`holds_list`] then
-/// shows them whatever a session does to the recorded base. `given` is the reason `ship` gave, if
-/// any.
+/// Logs every reason a person must merge `commit`, for [`holds_list`] then shows them whatever a
+/// session does to the recorded base. `tip` is the base branch as the remote just said.
 pub fn holds_note(
     ctx: &Context,
     root: &Path,
@@ -545,9 +489,7 @@ pub fn holds_note(
     log.holds_append(id, &holds)
 }
 
-/// Every reason a person must merge the change of the unit `id` in `dir`: those `ship` found when it
-/// left the change request, or, when it has not since the last build, what the recorded base says.
-/// It asks nothing of the remote and moves nothing, so `ns unit list` may call it.
+/// Asks nothing of the remote and moves nothing, so `ns unit list` may call it.
 pub fn holds_list(vcs: &dyn Vcs, root: &Path, dir: &Path, id: &str) -> Result<Vec<String>> {
     match RunLog::open(vcs, root)?.holds_last(id)? {
         Some(holds) => Ok(holds),
@@ -555,9 +497,6 @@ pub fn holds_list(vcs: &dyn Vcs, root: &Path, dir: &Path, id: &str) -> Result<Ve
     }
 }
 
-/// Each recorded base of the unit that was refused or could not be checked, as the run log says,
-/// then each path `commit` changes that has an owner and the risk classifier's hold, as the
-/// recorded base says.
 fn holds_recorded(
     vcs: &dyn Vcs,
     root: &Path,
@@ -573,36 +512,21 @@ fn holds_recorded(
     Ok(holds)
 }
 
-/// What bringing a branch up to date with the base branch did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refresh {
-    /// The branch already held the base branch's newest commit, so nothing ran.
     Current,
-    /// The branch was rebased onto the base branch and the repository's checks passed on it, or,
-    /// without `recheck_locally`, were left to the change request's.
     Refreshed,
-    /// The branch already held the base branch's newest commit, and the change request's checks,
-    /// which `open_recheck` found had not passed, now have.
+    /// The branch was current, and the change request's checks, which had not passed, now have.
     Rechecked,
-    /// The checks failed on the rebased branch, and the evidence says so: the unit must go back
-    /// to `build`.
     Failed,
-    /// The rebase conflicted with what another merge brought into the base branch in these
-    /// files, and the evidence names them: the unit must go back to `build` to resolve them. The
-    /// build always leaves the branch on the base it was given, so a conflict is always with a
+    /// The build always leaves the branch on the base it was given, so a conflict is always with a
     /// commit merged since.
     Conflicted(Vec<Conflict>),
-    /// The branch is not at the commit the last proof and review passed, or the rebase left
-    /// another change or message than that commit's, and nothing was pushed: the unit must go back
-    /// to `review`.
     Unreviewed,
-    /// As `Unreviewed`, for a unit with no build summary, which `review` cannot judge: a
-    /// person must look at it.
+    /// As `Unreviewed`, for a unit with no build summary, which `review` cannot judge.
     Unjudgeable,
 }
 
-/// The files of `conflicts`, each with the commit on the base it conflicts with, as the build
-/// that resolves them reads them: `a.txt (changed by abc123), b.txt`.
 fn conflicts_named(conflicts: &[Conflict]) -> String {
     conflicts
         .iter()
@@ -614,13 +538,8 @@ fn conflicts_named(conflicts: &[Conflict]) -> String {
         .join(", ")
 }
 
-/// Brings the branch up to date with the base branch, whose newest commit is `tip`, when `commit`,
-/// the one that passed, lacks it, and runs the repository's checks on the result unless
-/// `recheck_locally` is off: then the change request's checks are left to judge it. `review`
-/// does not run again after a clean rebase, for the unit's own change is as it was,
-/// and the commit the last review saw moves to the rebased head. `commit` is then that head, which
-/// holds the same change: the branch is read once before the rebase and once after it, for
-/// something else may move it.
+/// `review` does not run again after a clean rebase, for the unit's own change is as it was.
+/// The branch is read once before the rebase and once after it, for something else may move it.
 fn refresh(
     ctx: &Context,
     root: &Path,
@@ -630,7 +549,6 @@ fn refresh(
     commit: &mut String,
 ) -> Result<Refresh> {
     if ctx.vcs.commit_contains(dir, commit, tip)? {
-        // A run stopped between the rebase and the move of the recorded base leaves it stale.
         ctx.vcs.workspace_base_set(dir, tip)?;
         return Ok(Refresh::Current);
     }
@@ -675,15 +593,11 @@ fn refresh(
     if !rebased_check(ctx, root, dir, id)? {
         return Ok(Refresh::Failed);
     }
-    // The change is the one the review passed, so a later build that leaves it so is not judged
-    // again for the commits the rebase brought in.
     super::review::seen_rebased(ctx.vcs.as_ref(), dir, id, commit)?;
     Ok(Refresh::Refreshed)
 }
 
-/// Leaves the unit in `dir`, whose branch was at `head`, for `build` to resolve the `conflicts` its
-/// rebase onto `tip` met: the evidence names them and says what the rebase left, and the recorded
-/// base moves to `tip`, for the build is judged against it.
+/// The recorded base moves to `tip`, for the build is judged against it.
 pub(super) fn conflict_leave(
     ctx: &Context,
     dir: &Path,
@@ -717,8 +631,6 @@ pub(super) fn conflict_leave(
     Ok(())
 }
 
-/// Runs the repository's checks on the branch in `dir` once it was rebased onto a base branch that
-/// moved, and returns whether they passed. When they did not, the evidence holds what they said.
 pub(super) fn rebased_check(ctx: &Context, root: &Path, dir: &Path, id: &str) -> Result<bool> {
     let report = checks::run(
         ctx.vcs.as_ref(),
@@ -742,8 +654,7 @@ pub(super) fn rebased_check(ctx: &Context, root: &Path, dir: &Path, id: &str) ->
     Ok(false)
 }
 
-/// The base branch's newest commit when the open change request of the unit in `dir` lacks it and
-/// no refresh has already tested it, and `None` when the change request is current.
+/// The base branch's newest commit, when the change request lacks it and no refresh has tested it.
 pub fn base_behind(
     vcs: &dyn Vcs,
     log: &RunLog,
@@ -762,9 +673,6 @@ pub fn base_behind(
     Ok(Some(tip))
 }
 
-/// Brings the change request of a unit that is done, and still open, up to date with the base
-/// branch, whose newest commit is `tip`: the refresh `run` makes, then the push and the wait for
-/// the change request's checks. `review` does not run again.
 pub fn open_refresh(ctx: &Context, tip: &str) -> Result<Refresh> {
     let workspace = ctx
         .workspace
@@ -793,10 +701,9 @@ pub fn open_refresh(ctx: &Context, tip: &str) -> Result<Refresh> {
     open_checks_wait(ctx, &dir, number, &id, Refresh::Refreshed)
 }
 
-/// Looks again at the checks on change request `number` of a unit that is done and already holds
-/// the base branch's newest commit, for a refresh that did not see them pass: waits for them, and
-/// runs failed ones again, when CI itself failed them or, without `recheck_locally`, when they
-/// failed or still run, for then nothing else has judged the rebased branch. `Current` otherwise.
+/// For a refresh that did not see the checks pass. Without `recheck_locally` it also waits for
+/// checks that still run and runs failed ones again, for then nothing else has judged the rebased
+/// branch.
 pub fn open_recheck(ctx: &Context, number: u64) -> Result<Refresh> {
     let dir = &ctx
         .workspace
@@ -813,19 +720,14 @@ pub fn open_recheck(ctx: &Context, number: u64) -> Result<Refresh> {
     open_checks_wait(ctx, dir, number, &ctx.unit.to_string(), Refresh::Rechecked)
 }
 
-/// The branch that holds the screenshots of a unit's change request.
 fn screenshots_branch(id: &str) -> String {
     format!("ns-screenshots/{id}")
 }
 
-/// `body`, the description of a change request already open, with its screenshots' section
-/// replaced by `shown`, or removed when there is none. A description with no such section is
-/// given `shown` ahead of the line that closes the unit.
 fn body_splice(body: &str, shown: Option<&str>) -> String {
     section_splice(body, SCREENSHOTS_START, SCREENSHOTS_END, shown)
 }
 
-/// [`body_splice`] for the section between the lines `start_line` and `end_line`.
 fn section_splice(body: &str, start_line: &str, end_line: &str, shown: Option<&str>) -> String {
     // The last one: the build summary above the section may quote the line.
     let section = body.rfind(start_line).and_then(|start| {
@@ -849,8 +751,6 @@ fn section_splice(body: &str, start_line: &str, end_line: &str, shown: Option<&s
     spliced
 }
 
-/// The description of a unit's change request: the disclosure, the build summary and, when the
-/// change touches the UI, the section that shows its screenshots.
 fn body_write(build: &str, shown: Option<&str>) -> String {
     // A session named the files the screenshots' section shows.
     let shown = shown
@@ -859,9 +759,8 @@ fn body_write(build: &str, shown: Option<&str>) -> String {
     format!("{DISCLOSURE}\n\n{}{shown}", summary_section::section(build))
 }
 
-/// The build summary of what `ship` publishes. `None` when the unit has none, and when a person
-/// opened its change request and the unit was taken over: what is published is then their change, and
-/// a summary an earlier build left may not be true of it.
+/// `None` also when a person opened the change request and the unit was taken over: what is
+/// published is then their change, and a summary an earlier build left may not be true of it.
 fn summary_find(ctx: &Context, dir: &Path, id: &str) -> Result<Option<String>> {
     let log = RunLog::open(ctx.vcs.as_ref(), &ctx.vcs.root_find(&ctx.from)?)?;
     if log.judged(id)?.taken_over {
@@ -870,16 +769,9 @@ fn summary_find(ctx: &Context, dir: &Path, id: &str) -> Result<Option<String>> {
     Ok(artifact::read(dir, id, "build.md").ok())
 }
 
-/// Publishes the screenshots the last review took, and returns the section of the change
-/// request's description that shows them. `None` when it took none, as for a change that touches
-/// no UI.
-///
-/// The forge takes no image uploaded with a description, so the images go on a branch of their
-/// own, `ns-screenshots/<unit>`, and the description links to them there at the commit that holds
-/// them. A branch, not a CI artifact: a description can show an image from a branch where it
-/// stands, and a branch needs no workflow in the repository and does not expire. It is replaced
-/// each time `ship` publishes, and kept after the unit is done so the description goes on showing
-/// them.
+/// On a branch of their own: the forge takes no image uploaded with a description, and a CI artifact
+/// expires, needs a workflow and cannot be shown in place. The branch is kept after the unit is
+/// done, so that the description goes on showing them.
 fn screenshots_publish(ctx: &Context, dir: &Path, id: &str) -> Result<Option<String>> {
     let shots = ui::screenshots_list(dir, id)?;
     if shots.images.is_empty() {
@@ -905,7 +797,6 @@ fn screenshots_publish(ctx: &Context, dir: &Path, id: &str) -> Result<Option<Str
     Ok(Some(screenshots_section(&branch, &shown)))
 }
 
-/// The section of the description that shows the screenshots, each `### <name>` with its image.
 fn screenshots_section(branch: &str, shown: &[String]) -> String {
     format!(
         "{SCREENSHOTS_START}\n## Screenshots\n\nThe review took these of the pages this change touches. They \
@@ -915,8 +806,6 @@ fn screenshots_section(branch: &str, shown: &[String]) -> String {
     )
 }
 
-/// Waits for the checks on change request `number` of a unit that is done: `passed` when they
-/// pass.
 fn open_checks_wait(
     ctx: &Context,
     dir: &Path,
@@ -938,7 +827,6 @@ fn open_checks_wait(
     })
 }
 
-/// Whether the base branch has a commit that `commit`, about to be merged, lacks.
 fn base_moved(ctx: &Context, root: &Path, dir: &Path, commit: &str) -> Result<bool> {
     match ctx.vcs.base_fetch(root)? {
         Some(tip) => Ok(!ctx.vcs.commit_contains(dir, commit, &tip)?),
@@ -946,7 +834,6 @@ fn base_moved(ctx: &Context, root: &Path, dir: &Path, commit: &str) -> Result<bo
     }
 }
 
-/// The unit's branch, for a look at the one on the remote.
 pub struct Branch<'a> {
     pub id: &'a str,
     pub name: &'a str,
@@ -954,9 +841,8 @@ pub struct Branch<'a> {
     pub dir: &'a Path,
 }
 
-/// Looks at the unit's branch on the remote before a run starts in `state`, so that one `ship` would
-/// refuse to replace stops the run before anything rewrites the workspace's branch or costs a
-/// session. `ship` looks for itself.
+/// Called before a run starts, so that a branch `ship` would refuse to replace stops the run before
+/// anything rewrites the workspace's branch or costs a session.
 pub fn remote_start_check(
     vcs: &dyn Vcs,
     log: &RunLog,
@@ -977,7 +863,6 @@ pub fn remote_start_check(
     Ok(())
 }
 
-/// [`remote_look`] in `ship`, which is about to push `commit` or what a rebase makes of it.
 fn remote_check(
     ctx: &Context,
     dir: &Path,
@@ -991,7 +876,6 @@ fn remote_check(
     remote_look(vcs, &log, &branch, commit, commit, Checkout::Workspace)
 }
 
-/// The checkout a look at the remote is made from.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Checkout {
     /// The main one, for the unit has no workspace or is about to lose it.
@@ -999,11 +883,12 @@ enum Checkout {
     Workspace,
 }
 
-/// The commit `branch` is at on the remote, if any, when `ours`, the unit's commit, may replace it: `ns`
-/// put it there, took it over or told a person to put it there, or it is in the history of `keeps`, which
-/// is `ours` or the part of it that will not be made anew. Any other may be work
-/// that a push would lose. Nothing here tells whether a commit made anew still has that work, so it is an
-/// error, until a person puts the branch back, which is their word that nothing more is needed of it.
+/// The commit `branch` is at on the remote, if any, when `ours`, the unit's commit, may replace it:
+/// `ns` put it there, took it over or told a person to put it there, or it is in the history of
+/// `keeps`, which is `ours` or the part of it that will not be made anew. Any other may be work
+/// that a push would lose. Nothing here tells whether a commit made anew still has that work, so it
+/// is an error, until a person puts the branch back, which is their word that nothing more is
+/// needed of it.
 fn remote_look(
     vcs: &dyn Vcs,
     log: &RunLog,
@@ -1032,7 +917,8 @@ fn remote_look(
     };
     let back = known.first().map_or(start, String::as_str);
     if back == held {
-        // Before a build, a commit the workspace is at: there is nothing to put back until it is made anew.
+        // Before a build, `held` is a commit the workspace is at: there is nothing to put back
+        // until it is made anew.
         return Ok(Some(held));
     }
     if known.is_empty() {
@@ -1045,7 +931,7 @@ fn remote_look(
     let only = vcs.commits_only_list(dir, &held, &others)?;
     let listed = only_say(&only);
     let them = if only.len() == 1 { "it" } else { "them" };
-    // Nobody's work is in such a merge, so to drop it is the usual thing to do.
+    // Nobody's work is in a merge of the base branch, so to drop it is the usual thing to do.
     let updated = !only.is_empty()
         && base
             .as_deref()
@@ -1107,10 +993,8 @@ fn remote_look(
     )
 }
 
-/// The most commits a refusal lists.
 const ONLY_SHOWN: usize = 20;
 
-/// Lists `only`, the commits that a branch put back would lose, for the person who decides on them.
 fn only_say(only: &[OnlyCommit]) -> String {
     if only.is_empty() {
         return "It has no commit that is not in the workspace or on the base branch too."
@@ -1128,11 +1012,8 @@ fn only_say(only: &[OnlyCommit]) -> String {
     said
 }
 
-/// Points the branch on the remote at `commit` and returns its change request, opened if it has
-/// none or only one that was closed without merging. The change request is titled with the subject
-/// of the build's commit, a Conventional Commit title that becomes the commit on the base branch
-/// when it is squash-merged; one already open is retitled when its title differs, and a merged one
-/// never is.
+/// The title is the subject of the build's commit, a Conventional Commit title that becomes the
+/// commit on the base branch when the change request is squash-merged.
 fn publish(
     ctx: &Context,
     dir: &Path,
@@ -1147,15 +1028,14 @@ fn publish(
         .branch_push(dir, commit, branch, expected.as_deref())?;
     log.published_append(id, Published::Pushed, commit)?;
     let subject = ctx.vcs.commit_show(dir, commit)?.subject;
-    // One closed without merging is passed over: it cannot be merged, and the forge will not
-    // reopen it once the branch was force-pushed.
+    // A change request closed without merging is passed over: it cannot be merged, and the forge
+    // will not reopen it once the branch was force-pushed.
     let existing = ctx
         .forge
         .change_request_get(dir, branch)?
         .filter(|cr| cr.state != ChangeState::Closed);
     let change_request = match existing {
         Some(existing) => {
-            // A merged one is left alone: its title is already the commit on the base branch.
             let open = match existing.state {
                 ChangeState::Open => true,
                 ChangeState::Merged | ChangeState::Closed => false,
@@ -1165,8 +1045,7 @@ fn publish(
                     .change_request_title_set(dir, existing.number, &subject)?;
             }
             // The review since the change request opened took its own screenshots, and any
-            // the description shows are of pages as an earlier build left them. A merged one's
-            // are not published again: that would drop the commit its description shows.
+            // the description shows are of pages as an earlier build left them.
             if open {
                 let shown = screenshots_publish(ctx, dir, id)?.map(|s| risk::markers_off(&s));
                 let body = match summary_find(ctx, dir, id)? {
@@ -1178,7 +1057,7 @@ fn publish(
                     ctx.forge
                         .change_request_body_set(dir, existing.number, &body)?;
                 }
-                // It names the commit that was pushed before, and its count.
+                // The section names the commit that was pushed before, and its count.
                 if existing.body.contains(APPROVALS_START) {
                     let root = ctx.vcs.root_find(&ctx.from)?;
                     let tip = ctx.vcs.base_fetch(&root)?;
@@ -1215,8 +1094,6 @@ fn publish(
     {
         eprintln!("ns: cannot assign the change request: {e:#}");
     }
-    // A change shipped though its last review failed is one a person let through, but only when a
-    // person said so: a change request someone opened by hand after a failed review is not one.
     let accepted = RunLog::open(ctx.vcs.as_ref(), &ctx.vcs.root_find(&ctx.from)?)?
         .decision_last(id)?
         == Some(Decision::Accept);
@@ -1231,18 +1108,16 @@ fn publish(
     Ok(change_request)
 }
 
-/// How the wait for a change request's checks ended.
 enum Waited {
     Passed,
     /// `Fail` when the code failed them, and the evidence says so; `ChecksInfra` when CI itself
-    /// failed them and `ship` is to be tried again.
+    /// did.
     Failed(Outcome),
-    /// A check a requirement was left to did not run. This is the evidence for `build`, not yet
-    /// written, for `ship` may rebase and look again.
+    /// A check a requirement was left to did not run. The evidence for `build` is not written yet,
+    /// for `ship` may rebase and look again.
     NotRun(String),
 }
 
-/// Writes `evidence`, ending in a failing verdict, for `build` to read.
 fn evidence_fail_write(dir: &Path, id: &str, evidence: &str) -> Result<()> {
     artifact::write(
         dir,
@@ -1253,12 +1128,10 @@ fn evidence_fail_write(dir: &Path, id: &str, evidence: &str) -> Result<()> {
     Ok(())
 }
 
-/// Waits for the checks on change request `number`, running the failed ones again once, and for
-/// every check the last proof left a requirement to to have passed. One that has not passed
-/// once the others have finished (or none is reported) after the first check had time to start did
-/// not run. Each rerun and how it ended is kept in the run log. Without
-/// `recheck_locally` these are the only checks a rebased branch gets, so the evidence of a failure
-/// holds their output, as a failing local check's would. That goes by the setting and not by
+/// A check the last proof left a requirement to did not run when it has not passed once the others
+/// have finished, or none is reported, after the first check had time to start.
+///
+/// Whether the evidence of a failure holds the checks' output goes by `recheck_locally` and not by
 /// whether this call rebased: an earlier `ship` may have, before CI itself failed.
 fn checks_wait(ctx: &Context, dir: &Path, number: u64, id: &str) -> Result<Waited> {
     let deferred = super::proof::deferred_list(dir, id)?;
@@ -1323,7 +1196,6 @@ fn checks_wait(ctx: &Context, dir: &Path, number: u64, id: &str) -> Result<Waite
             evidence_fail_write(dir, id, &evidence)?;
             Ok(Waited::Failed(Outcome::Fail))
         }
-        // The code is not to blame, so nothing is written for `build`.
         Ended::Infra(names) => {
             eprintln!(
                 "ns: CI itself failed the checks on the change request, and again when they ran \
@@ -1335,9 +1207,8 @@ fn checks_wait(ctx: &Context, dir: &Path, number: u64, id: &str) -> Result<Waite
     }
 }
 
-/// The end of the output of the failed checks on change request `number`, as evidence takes it,
-/// or nothing when the forge keeps none or cannot give it, which is said on stderr: the names of
-/// the checks are evidence enough to go on.
+/// Empty when the forge keeps no output or cannot give it: the names of the checks are evidence
+/// enough to go on.
 fn checks_output(ctx: &Context, dir: &Path, number: u64) -> String {
     match ctx.forge.change_request_checks_output(dir, number) {
         Ok(output) if output.trim().is_empty() => String::new(),
@@ -1349,26 +1220,13 @@ fn checks_output(ctx: &Context, dir: &Path, number: u64) -> String {
     }
 }
 
-/// How the checks on a change request ended.
 #[derive(Debug, PartialEq, Eq)]
 enum Ended {
-    /// The names of the checks that passed.
     Passed(Vec<String>),
-    /// The names of the checks that failed, one of them for the code.
     Failed(Vec<String>),
-    /// The names of the checks that failed, every one for CI itself.
     Infra(Vec<String>),
 }
 
-/// Looks at the checks with `get` until they end, and runs the failed ones again with `rerun`
-/// once before it decides: a check that passes when run again did not fail. Checks that pass
-/// without every one of `required` have not ended until `[ship] start` has passed, so a required
-/// check the forge reports late is waited for. `note` is given the rerun once the forge has
-/// started it, with the names of the checks it runs again, and then how it ended: `passed`,
-/// `failed`, `checks_infra`, or `unfinished` when the rerun did not finish in time or its checks
-/// could not be read. When the forge refuses the rerun or has nothing to run again, `note` is
-/// given `not_rerun` alone and the first failure stands. Each wait between looks is `sleep`, so a
-/// stop ends it.
 fn checks_settle(
     options: &Options,
     required: &[String],
@@ -1408,18 +1266,13 @@ fn checks_settle(
     again
 }
 
-/// What checks that no one reports mean once `[ship] start` has passed.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NoneReported {
-    /// The repository has no checks, so they passed.
+    /// The repository has no checks.
     Passes,
-    /// A rerun the forge has not reported yet, so they are waited for.
     Waits,
 }
 
-/// Looks at the checks with `get` until they end or `[ship] timeout` passes. Checks that passed
-/// without one of `required` end once `[ship] start` has passed. Each wait between looks is
-/// `sleep`.
 fn checks_end(
     options: &Options,
     required: &[String],
@@ -1479,7 +1332,6 @@ mod tests {
         assert_eq!(cut, format!("{all}\n- and 3 more"));
     }
 
-    /// Options that give the checks `start` to be reported and `timeout` to finish.
     fn waiting(start: u64, timeout: u64) -> Options {
         Options {
             merge: false,
@@ -1494,8 +1346,7 @@ mod tests {
         }
     }
 
-    /// How checks that the forge reports as `reported`, one answer per look, end under `options`,
-    /// with the reruns asked for and the notes made. A rerun ends as `rerun` says.
+    /// Also returns how many reruns were asked for, and the notes made.
     fn settled_with(
         options: &Options,
         reported: Vec<Checks>,
@@ -1504,7 +1355,6 @@ mod tests {
         settled_requiring(options, &[], reported, rerun)
     }
 
-    /// `settled_with`, waiting for each check in `required` to pass.
     fn settled_requiring(
         options: &Options,
         required: &[String],
@@ -1536,7 +1386,6 @@ mod tests {
         (ended, reruns.into_inner(), notes)
     }
 
-    /// `settled_with` given an hour for everything, for checks that end.
     fn settled(reported: Vec<Checks>, rerun: fn() -> Result<Rerun>) -> (Ended, usize, Vec<Value>) {
         let (ended, reruns, notes) = settled_with(&waiting(3600, 3600), reported, rerun);
         (ended.unwrap(), reruns, notes)

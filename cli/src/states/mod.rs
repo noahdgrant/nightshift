@@ -1,5 +1,3 @@
-//! What each state does. A state passes by returning `Ok` and fails by returning `Err`.
-
 pub mod after_merge;
 mod base;
 pub mod build;
@@ -30,7 +28,6 @@ pub mod verdict;
 
 pub use proof::{unproven_list, unproven_note};
 
-/// How many runs of the check called `kind` (`proof`, `review`) the unit has kept in `dir`.
 pub fn rounds_so_far(dir: &std::path::Path, unit: &str, kind: &str) -> usize {
     rounds::Rounds::new(dir, unit, kind).so_far()
 }
@@ -55,10 +52,8 @@ use crate::transcripts::Transcripts;
 use crate::vcs::Vcs;
 use crate::workspace::Workspace;
 
-/// The artifact `build` leaves with a snapshot of the workspace as it ended the build.
 pub(crate) const BUILT_SNAPSHOT: &str = "built.snapshot";
 
-/// Everything a state works with.
 pub struct Context {
     pub vcs: Box<dyn Vcs>,
     pub forge: Box<dyn Forge>,
@@ -67,26 +62,20 @@ pub struct Context {
     /// Where `ns` was started, inside the repository.
     pub from: PathBuf,
     pub unit: u64,
-    /// Set by `setup`.
     pub workspace: Option<Workspace>,
     pub ship: ship::Options,
-    /// How long a harness session may take.
     pub harness_timeout: Duration,
-    /// How long the repository's checks may take.
     pub checks_timeout: Duration,
     /// The model the person asked for, which beats every key of `[model]`.
     pub model: Option<String>,
-    /// The moment `ns runner start` stops, when it was told one. A usage limit that resets after it is
-    /// not waited for.
+    /// When `ns runner start` stops. A usage limit that resets after it is not waited for.
     pub until: Option<DateTime<Local>>,
-    /// How often a running session says it is alive. Zero says nothing until it ends.
+    /// Zero says nothing until the session ends.
     pub heartbeat: Duration,
 }
 
 impl Context {
-    /// The context of `unit` with the real forge, harness and operating system, no workspace yet,
-    /// and nothing to wait for: it does not ship, gives sessions and checks no time and beats no
-    /// heartbeat. A command sets on top what it uses.
+    /// Gives sessions and checks no time: a command sets on top what it uses.
     pub fn new(vcs: Box<dyn Vcs>, from: PathBuf, unit: u64) -> Self {
         Context {
             vcs,
@@ -105,21 +94,18 @@ impl Context {
         }
     }
 
-    /// The model a session at `place` uses.
     pub(crate) fn model_find(&self, place: Place) -> Result<Option<String>> {
         let root = self.vcs.root_find(&self.from)?;
         manifest::model_read(&root, place, self.model.as_deref())
     }
 
-    /// The effort a session at `place` uses.
     pub(crate) fn effort_find(&self, place: Place) -> Result<Option<String>> {
         let root = self.vcs.root_find(&self.from)?;
         let model = self.model_find(place)?;
         manifest::effort_read(&root, place, None, &*self.harness, model.as_deref())
     }
 
-    /// The variables the unit's sessions and checks get in its workspace: `[run.env]` of the main
-    /// checkout, never of the workspace, so a unit cannot change its own. Empty before `setup`.
+    /// `[run.env]` of the main checkout, never of the workspace, so a unit cannot change its own.
     pub(crate) fn unit_env(&self) -> Result<BTreeMap<String, String>> {
         let Some(workspace) = &self.workspace else {
             return Ok(BTreeMap::new());
@@ -133,49 +119,35 @@ impl Context {
     }
 }
 
-/// What a state produced besides its outcome, as fields of the event of the move out of it. A
-/// state sets only the facts it has, and only these fields can ride on an event.
+/// What a state produced besides its outcome, as fields of the event of the move out of it.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Facts {
-    /// How a check ended.
     pub verdict: Option<verdict::Verdict>,
-    /// How many findings a check made.
     pub findings: Option<usize>,
-    /// The path in the workspace of the notes the state kept.
     pub artifact: Option<std::path::PathBuf>,
-    /// The name and verdict of each review session.
     pub sessions: Option<Vec<SessionVerdict>>,
-    /// How many findings of a review its verifiers did not confirm. They are not in `findings`.
+    /// Not counted in `findings`.
     pub not_confirmed: Option<usize>,
-    /// How the proof of the requirements ended.
     pub requirements: Option<verdict::Verdict>,
-    /// The requirements a review left to be checked once the change has merged.
     pub outstanding: Option<Vec<String>>,
-    /// The address of the change request `ship` left for a person to merge.
+    /// The address, when `ship` left it for a person to merge.
     pub change_request: Option<String>,
-    /// The files the unit's commit could not be rebased onto the base branch in, by `ship` or
-    /// before a state.
     pub conflicts: Option<Vec<crate::vcs::Conflict>>,
-    /// What a state that went wrong failed with, as it was printed.
     pub error: Option<String>,
 }
 
-/// How one review session ended.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionVerdict {
     pub name: String,
     pub verdict: Option<verdict::Verdict>,
 }
 
-/// The verdict an event may carry: `PASS`, `FAIL` or `INCONCLUSIVE`. A harness can write
-/// `VERDICT: ERROR` itself, and that word never reaches an event.
+/// A harness can write `VERDICT: ERROR` itself, and that word never reaches an event.
 pub(crate) fn reported(verdict: Option<verdict::Verdict>) -> Option<verdict::Verdict> {
     verdict.filter(|v| *v != verdict::Verdict::Error)
 }
 
 impl Facts {
-    /// The facts of a check: its `verdict` when the evidence has one, its `findings` count and
-    /// the path of the `artifact` it kept.
     pub(crate) fn check(
         verdict: Option<verdict::Verdict>,
         findings: usize,
@@ -195,8 +167,6 @@ impl Facts {
         }
     }
 
-    /// Adds the facts that are set to `event`, an object, as fields. The one place the names of
-    /// the fields are spelled, and no other field of the event is touched.
     pub fn onto(&self, event: &mut serde_json::Value) {
         if let Some(v) = &self.verdict {
             event["verdict"] = v.word().into();
@@ -251,7 +221,6 @@ impl Facts {
     }
 }
 
-/// How a state ended and the facts it left.
 pub struct Done {
     pub outcome: Outcome,
     pub facts: Facts,
@@ -266,7 +235,7 @@ impl From<Outcome> for Done {
     }
 }
 
-/// Runs one state. `Err` means the state itself went wrong, which `Outcome::Redo` repeats.
+/// `Err` means the state itself went wrong, which `Outcome::Redo` repeats.
 pub fn run(ctx: &mut Context, state: State) -> Result<Done> {
     match state {
         State::Setup => setup::run(ctx).map(Done::from),
@@ -279,11 +248,8 @@ pub fn run(ctx: &mut Context, state: State) -> Result<Done> {
     }
 }
 
-/// The unit as the sessions that work on it read it: its body is followed by its spec, its plan and
-/// its other comments from the team, as [`forge::described`] shows them. An error that holds a
-/// [`Waits`](crate::record_approval::Waits) when no person approved the spec or the plan as it is
-/// now: no session works from a text that waits. The run log is told which spec and plan they are,
-/// when they are not those it was told last.
+/// The error holds a [`Waits`](crate::record_approval::Waits) when no person approved the spec or
+/// the plan as it is now: no session works from a text that waits.
 pub(crate) fn unit_described_get(ctx: &Context) -> Result<Unit> {
     let root = ctx.vcs.root_find(&ctx.from)?;
     let mut unit = ctx.forge.unit_get(&root, ctx.unit)?;
@@ -301,19 +267,17 @@ pub(crate) fn unit_described_get(ctx: &Context) -> Result<Unit> {
     Ok(unit)
 }
 
-/// Runs a session of `state` and keeps its transcript, also when the session ran out of time,
-/// which is when it is most wanted.
 pub(crate) fn session_run(ctx: &Context, state: State, task: &Task) -> Result<Reply> {
     sessions_run(ctx, state, std::slice::from_ref(task))?
         .pop()
         .context("the harness returned no result for a session")?
 }
 
-/// [`session_run`] for a batch of `tasks`, which the harness may run side by side: the result of
-/// each, in order, and the transcript of each kept. The numbers `n..n+k` of the sessions are
-/// reserved before any starts, so each is named and kept under its own whatever order they end in.
-/// A usage limit on some of them is waited out once every other has ended, and only those are run
-/// again, under the same numbers. An `Err` is for what stopped the batch as a whole.
+/// The numbers of the sessions are reserved before any starts, so each is named and kept under its
+/// own whatever order they end in. A usage limit on some of them is waited out once every other has
+/// ended, and only those are run again, under the same numbers.
+///
+/// An `Err` is for what stopped the batch as a whole.
 pub(crate) fn sessions_run(
     ctx: &Context,
     state: State,
@@ -322,7 +286,6 @@ pub(crate) fn sessions_run(
     let root = ctx.vcs.root_find(&ctx.from)?;
     let kept = Transcripts::open(ctx.vcs.as_ref(), &root)?;
     let unit = ctx.unit.to_string();
-    // What a session says is printed as it happens and kept in the run log like a move.
     let log = RunLog::open(ctx.vcs.as_ref(), &root)?;
     let first = kept.next(&unit, state)?;
     let emit: Rc<dyn Fn(serde_json::Value)> = Rc::new(move |event| {
@@ -358,7 +321,6 @@ pub(crate) fn sessions_run(
         .collect();
     let mut results: Vec<Option<Result<Reply>>> = tasks.iter().map(|_| None).collect();
     let mut pending: Vec<usize> = (0..tasks.len()).collect();
-    // A usage limit that says when it resets is waited out here, so the state goes on in place.
     let ran = harness::usage_limit_wait(
         ctx.until,
         &|| ctx.os.time_now(),
@@ -384,7 +346,7 @@ pub(crate) fn sessions_run(
             if limited.is_empty() {
                 return Ok(());
             }
-            // One that does not say when it resets is the one the run cannot wait for.
+            // A limit that does not say when it resets is the one the run cannot wait for.
             let resets = limited.iter().copied().collect::<Option<Vec<_>>>();
             Err(harness::UsageLimit {
                 resets: resets.and_then(|all| all.into_iter().max()),
@@ -471,7 +433,6 @@ mod tests {
             .unwrap()
     }
 
-    /// An operating system at 10:00 that records how long it was asked to sleep.
     struct Clock(Rc<RefCell<Vec<Duration>>>);
 
     impl Os for Clock {
@@ -533,11 +494,9 @@ mod tests {
         }
     }
 
-    /// The directory of a task a harness was called with, and the `SEEN` it was given.
+    /// The directory of each task a harness was called with, and the `SEEN` it was given.
     type Seen = Rc<RefCell<Vec<(PathBuf, Option<String>)>>>;
 
-    /// A harness that hits a usage limit resetting at 13:00 once, then passes. It records what
-    /// each call was given in its [`Seen`].
     struct Limited(Rc<Cell<u32>>, Rc<RefCell<Vec<usize>>>, Seen);
 
     impl Harness for Limited {
@@ -635,7 +594,6 @@ mod tests {
             (ev.emit)(
                 serde_json::json!({"unit": ev.unit, "session": "start", "state": ev.state, "n": ev.first}),
             );
-            // What the run log holds while the session is still running.
             let log = RunLog::open(crate::vcs::get().as_ref(), &task.dir).unwrap();
             self.1.borrow_mut().push(log.events().unwrap().len());
             if self.0.get() == 1 {
@@ -778,7 +736,6 @@ mod tests {
             .map(|e| e["n"].as_u64().unwrap())
             .collect();
         assert_eq!(started, [1, 1, 2, 3]);
-        // Each transcript is kept under its own number.
         let kept = Transcripts::open(ctx.vcs.as_ref(), repo.path()).unwrap();
         let numbers: Vec<_> = kept.sessions("7").unwrap().iter().map(|s| s.n).collect();
         assert_eq!(numbers, [1, 2, 3]);
@@ -830,7 +787,6 @@ mod tests {
         )
         .unwrap();
         let in_workspace = Some(format!("7 {}", workspace.display()));
-        // The first call hits the usage limit and is made again once it resets.
         assert_eq!(
             *seen.borrow(),
             [

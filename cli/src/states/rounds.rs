@@ -1,12 +1,8 @@
-//! The numbered files a checking state keeps, `<kind>-<n>.md` with `n` counting from 1, one per
-//! run of the check. The next run reads the last one back when it failed or was inconclusive.
-
 use std::path::Path;
 
 use super::verdict::{self, Verdict};
 use crate::artifact;
 
-/// The numbered files of one kind (`review`, `proof`) for one unit.
 pub struct Rounds<'a> {
     dir: &'a Path,
     unit: &'a str,
@@ -22,7 +18,6 @@ impl<'a> Rounds<'a> {
         format!("{}-{n}.md", self.kind)
     }
 
-    /// How many runs the unit has had: the highest `n` with a file.
     pub fn so_far(&self) -> usize {
         let mut n = 0;
         while artifact::read(self.dir, self.unit, &self.file(n + 1)).is_ok() {
@@ -31,12 +26,10 @@ impl<'a> Rounds<'a> {
         n
     }
 
-    /// The text of the last run, whatever its verdict.
     pub fn last(&self) -> Option<String> {
         self.nth(self.so_far())
     }
 
-    /// The text of run `n`, counting from 1.
     pub fn nth(&self, n: usize) -> Option<String> {
         if n == 0 {
             return None;
@@ -44,7 +37,6 @@ impl<'a> Rounds<'a> {
         artifact::read(self.dir, self.unit, &self.file(n)).ok()
     }
 
-    /// The text of the last run, when it ended in a failing or inconclusive verdict.
     pub fn last_unmet(&self) -> Option<String> {
         self.last().filter(|text| {
             matches!(
@@ -54,7 +46,6 @@ impl<'a> Rounds<'a> {
         })
     }
 
-    /// Keeps `text` as the next run and returns the path of the file.
     pub fn keep(&self, text: &str) -> anyhow::Result<std::path::PathBuf> {
         artifact::write(self.dir, self.unit, &self.file(self.so_far() + 1), text)
     }

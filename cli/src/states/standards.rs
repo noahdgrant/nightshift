@@ -1,11 +1,8 @@
-//! The coding standards every session that writes or judges code is given: `build`, `review` and
-//! the review's verifiers, so a rule the review enforces is a rule the build has read.
+//! `build`, `review` and the review's verifiers are all given these standards, so a rule the review
+//! enforces is a rule the build has read.
 
 use crate::instructions;
 
-/// The coding standards a session works to, all of them files of the repository: its `AGENTS.md`
-/// (or its `CLAUDE.md`), then each file that names in backticks and that exists in `root`. A
-/// session `ns` starts so works to what a session started by hand reads.
 pub fn read(root: &std::path::Path) -> String {
     let Ok(Some((file, pointers))) = instructions::read(root) else {
         return "The repository has no `AGENTS.md`, so it names none.\n".to_string();
@@ -29,7 +26,6 @@ pub fn read(root: &std::path::Path) -> String {
     text
 }
 
-/// What a session starts with: its `skill`, then the coding `standards` it works to.
 pub fn instructions(skill: &str, standards: &str) -> String {
     format!("{skill}\n\n# The coding standards\n\n{standards}")
 }

@@ -1,15 +1,10 @@
-//! The repository's review page: what failure means there, and what a review checks and skips.
-//! Claude Code's `/code-review` reads the same file. A review is handed the page's text as it was
-//! before the unit's change, so a unit cannot loosen the review that judges it.
+//! Claude Code's `/code-review` reads the review page too. A review is handed the page's text as it
+//! was before the unit's change, so a unit cannot loosen the review that judges it.
 
-/// Where the page is, from the repository root.
 pub const PATH: &str = "REVIEW.md";
 
-/// Where the page was before it moved to `PATH`. Nothing reads it there.
 pub const OLD_PATH: &str = "docs/agents/review.md";
 
-/// The first version `ns init` writes. A review can use it as it is, and `ns doctor` fails until a
-/// person has made it specific. How to review is in `ns-sdlc-review` and not here.
 pub const TEMPLATE: &str = "# Review
 
 What a review of a change here must know. Read by `ns-sdlc-review`, by the risk classifier that says whether a person must look at a change before it merges, and by Claude Code's `/code-review`.
@@ -46,8 +41,7 @@ Every finding names a file and a line, or the screenshot that shows it, and says
 At most five, after everything else.
 ";
 
-/// The part of a review's instructions that holds the page. A repository without one is said to
-/// have none, so the session does not take a page the change adds for it.
+/// Says so when there is no page, so that the session does not take one the change adds for it.
 pub fn section(page: Option<&str>) -> String {
     let page = page.map_or("The repository has none.", str::trim_end);
     format!("# The review page\n\n{page}")

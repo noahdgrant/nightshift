@@ -9,25 +9,11 @@ use crate::harness::{Needs, Reply, Task};
 use crate::manifest::Place;
 use crate::state::State;
 
-/// What one check of a [`batch`] said, verdict included.
 pub struct Evidence {
     pub text: String,
-    /// The id to resume its session by. `None` when the harness gave none.
     pub session: Option<String>,
 }
 
-/// Has the harness check the build with a session for each of `prompts`, which it may run side by side,
-/// and returns what each said, in their order. A check must leave the workspace as the build left it.
-///
-/// - A reply that does not end with a verdict line is followed, once, by its own session resumed
-///   and told to end with one; that costs no attempt, and the evidence is both replies.
-/// - A check that goes wrong (the harness did not finish, the workspace changed, no verdict) says
-///   nothing about the build: the first that did, in the order of `prompts`, is the error, its
-///   evidence is kept ending in an error verdict, and the state's next run is told what happened and
-///   must put it right.
-///
-/// `needs` is what each reply must hold for a supervisor to end its session with it. `state` is the checking state, which names the session's transcript, and `place` is where its model
-/// and effort come from. `write` is whether the harness may change files, which running code needs.
 pub fn batch(
     ctx: &mut Context,
     state: State,
@@ -82,8 +68,8 @@ pub fn batch(
     Ok(evidence)
 }
 
-/// Why a check whose session did not finish went wrong, with the last line the session said: a
-/// refusal, such as of a prompt too long for the model, is then in the reason itself.
+/// Names the last line the session said, which holds a refusal, such as of a prompt too long for
+/// the model.
 fn unfinished_problem(said: &str) -> String {
     let problem = "the harness did not finish the check";
     match said.lines().map(str::trim).rev().find(|l| !l.is_empty()) {
@@ -93,14 +79,12 @@ fn unfinished_problem(said: &str) -> String {
     }
 }
 
-/// What a check's own session, resumed, is told when its reply did not end with a verdict line.
 const TELL_VERDICT: &str = "Your reply did not end with a verdict line. Answer with only the \
      verdict you reached, as one plain line with no other marks: `VERDICT: PASS`, \
      `VERDICT: FAIL`, `VERDICT: INCONCLUSIVE` or `VERDICT: ERROR`. Change no file.";
 
-/// Runs a session that must leave the workspace as the build left it, and returns its reply. When
-/// the workspace changed, the check went wrong: the evidence is the reply ending in an error
-/// verdict, and the error says so. `write` is whether the harness may change files while it runs.
+/// `write` lets the session change files while it runs, which running code needs. It must still
+/// leave the workspace as the build left it.
 pub fn session_look(
     ctx: &mut Context,
     state: State,
@@ -111,7 +95,6 @@ pub fn session_look(
     look(ctx, state, place, write, prompt, None, Needs::Anything)
 }
 
-/// [`session_look`] in the session `resume` names.
 pub fn session_resume_look(
     ctx: &mut Context,
     state: State,
@@ -131,7 +114,6 @@ pub fn session_resume_look(
     )
 }
 
-/// [`session_look`] for several sessions at once, in the order of `prompts`.
 pub fn sessions_look(
     ctx: &mut Context,
     state: State,
@@ -142,7 +124,6 @@ pub fn sessions_look(
     looks(ctx, state, place, write, prompts, Needs::Anything)
 }
 
-/// [`session_look`], in the session `resume` names when there is one, for a reply that `needs`.
 fn look(
     ctx: &mut Context,
     state: State,
@@ -195,12 +176,9 @@ fn task_of(
     })
 }
 
-/// Runs `tasks` and returns the replies in order. A harness that runs them side by side gets them
-/// as one batch, and a workspace that is not as the build left it is noticed once all have ended;
-/// any other runs them one at a time and notices it after each, before the next starts. Either
-/// way, such a workspace makes the check go wrong, with the reply that ended just before as its
-/// evidence. A session that did not end is the error, and a check session that did not finish is
-/// the last reply, for the caller to judge.
+/// A harness that runs sessions side by side gets them as one batch, so a changed workspace is
+/// noticed only once all have ended; any other starts none on a changed one. A check session that
+/// did not finish is the last reply, for the caller to judge.
 fn looks_run(ctx: &mut Context, state: State, tasks: Vec<Task>) -> Result<Vec<Reply>> {
     let dir = workspace(ctx)?;
     let id = ctx.unit.to_string();
@@ -230,8 +208,6 @@ fn looks_run(ctx: &mut Context, state: State, tasks: Vec<Task>) -> Result<Vec<Re
     Ok(replies)
 }
 
-/// Keeps `text` as the evidence of a check that went wrong for `problem`, ending in an error
-/// verdict, and returns the error that says so.
 pub(super) fn went_wrong(dir: &Path, id: &str, text: &str, problem: &str) -> Result<anyhow::Error> {
     let evidence = format!(
         "{}\n\nThe check itself went wrong: {problem}.\n{ERROR_LINE}\n",
@@ -241,7 +217,6 @@ pub(super) fn went_wrong(dir: &Path, id: &str, text: &str, problem: &str) -> Res
     Ok(anyhow!("{problem}"))
 }
 
-/// The unit's workspace, which setup made before any check runs.
 fn workspace(ctx: &Context) -> Result<PathBuf> {
     Ok(ctx
         .workspace
