@@ -70,16 +70,57 @@ impl Skill {
         }
     }
 
-    /// The `text` of the skill `name` as its cases' sessions are given it: with the `rules` that hold
-    /// only for a unit where the sessions `ns` starts are what is measured, and alone where a
-    /// conversation is.
+    /// The session whose text its cases get, `asked` or its own default. An error when the skill
+    /// cannot be measured with it.
+    fn session(self, asked: Option<Session>) -> Result<Session> {
+        match (self, asked) {
+            (Skill::Intent, Some(Session::Unit)) => bail!(
+                "`ns` starts no session for an intent, so `--session unit` has no text to measure"
+            ),
+            (Skill::Review, Some(Session::Ordinary)) => bail!(
+                "a review is scored by the verdict line that only the text for a unit asks for, so \
+                 `--session ordinary` cannot be measured"
+            ),
+            (Skill::Intent | Skill::Spec | Skill::Plan, None | Some(Session::Ordinary)) => {
+                Ok(Session::Ordinary)
+            }
+            (Skill::Spec | Skill::Plan, Some(Session::Unit))
+            | (Skill::Review, None | Some(Session::Unit)) => Ok(Session::Unit),
+        }
+    }
+}
+
+/// The session whose text the cases are run on.
+#[derive(Clone, Copy, ValueEnum)]
+enum Session {
+    /// One a person starts: the skill alone.
+    Ordinary,
+    /// One `ns` starts for a unit: the skill with the rules that hold only for a unit.
+    Unit,
+}
+
+impl Session {
+    fn word(self) -> &'static str {
+        match self {
+            Session::Ordinary => "ordinary",
+            Session::Unit => "unit",
+        }
+    }
+
+    /// What it is told by the skill `name` this `ns` carries.
+    fn carried(self, name: &str) -> Result<String> {
+        match self {
+            Session::Ordinary => skill::load(name),
+            Session::Unit => skill::load_for_unit(name),
+        }
+    }
+
+    /// What it is told by a version of the skill `name` with this `text` and these `rules`.
     fn told(self, name: &str, text: &str, rules: Option<&str>) -> String {
         match (self, rules) {
-            (Skill::Review, Some(rules)) => skill::for_unit(name, text, rules),
+            (Session::Unit, Some(rules)) => skill::for_unit(name, text, rules),
             // A version with no such file is from before the skill was split, and says it all itself.
-            (Skill::Review, None) | (Skill::Intent | Skill::Spec | Skill::Plan, _) => {
-                text.to_string()
-            }
+            (Session::Unit, None) | (Session::Ordinary, _) => text.to_string(),
         }
     }
 }
@@ -133,6 +174,11 @@ pub struct RunArgs {
     /// Run only this case.
     #[arg(long)]
     case: Option<String>,
+    /// The session whose text the cases are run on; the report names it. Without it, `unit` for
+    /// `review` and `ordinary` for the others. `intent` has no text for `unit`, and `review` cannot
+    /// be scored on the one for `ordinary`.
+    #[arg(long)]
+    session: Option<Session>,
     /// How long one harness call may take before it is killed and its run counts under `errors`.
     #[arg(long, default_value_t = 1800)]
     harness_timeout_seconds: u64,
@@ -207,6 +253,7 @@ pub fn replay_add(args: AddReplayArgs) -> Result<()> {
 }
 
 pub fn run(args: RunArgs) -> Result<()> {
+    let session = args.skill.session(args.session)?;
     let vcs = vcs::get();
     let root = vcs.workspace_find(&std::env::current_dir()?)?;
     let dir = root.join(EVALS).join(args.skill.word());
@@ -246,7 +293,8 @@ pub fn run(args: RunArgs) -> Result<()> {
     let mut report = match args.skill {
         Skill::Intent | Skill::Spec | Skill::Plan => {
             let cases = conversation::cases_load(&dir, only)?;
-            let versions = Versions::read(&*vcs, &root, args.skill, args.against.as_deref())?;
+            let versions =
+                Versions::read(&*vcs, &root, args.skill, session, args.against.as_deref())?;
             // The skills of `ns` are not in a case's repository, and these two start with this one.
             let beside = match args.skill {
                 Skill::Intent | Skill::Spec => skill::load(skill::GRILLING)? + "\n\n",
@@ -270,7 +318,8 @@ pub fn run(args: RunArgs) -> Result<()> {
             let policies = policies::read(&root)?;
             let page = std::fs::read_to_string(root.join(review_page::PATH)).ok();
             let page = review_page::section(page.as_deref());
-            let versions = Versions::read(&*vcs, &root, args.skill, args.against.as_deref())?;
+            let versions =
+                Versions::read(&*vcs, &root, args.skill, session, args.against.as_deref())?;
             let copy = repository_copy(&*vcs, &*harness, &root, args.skill)?;
             let run = |texts: &Texts, case: &Case| {
                 // A case with a repository of its own is held to the policies there alone.
@@ -302,6 +351,7 @@ pub fn run(args: RunArgs) -> Result<()> {
             measure(args.skill, &versions, &cases, args.runs, &run)
         }
     };
+    report["session"] = session.word().into();
     // As asked for: `null` is the harness's own.
     report["model"] = model.as_deref().into();
     report["effort"] = effort.as_deref().into();
@@ -347,30 +397,32 @@ enum Versions {
 impl Versions {
     /// An error when `against` names no commit, when either text of the skill is missing, and when
     /// both versions are the same, since the runs would then cost subscription time and show nothing.
-    fn read(vcs: &dyn Vcs, root: &Path, skill: Skill, against: Option<&str>) -> Result<Versions> {
-        let carried = |name: &str| match skill {
-            Skill::Intent | Skill::Spec | Skill::Plan => skill::load(name),
-            Skill::Review => skill::load_for_unit(name),
-        };
+    fn read(
+        vcs: &dyn Vcs,
+        root: &Path,
+        skill: Skill,
+        session: Session,
+        against: Option<&str>,
+    ) -> Result<Versions> {
         let verifier = match skill {
-            Skill::Review => carried(skill::VERIFY_REVIEW)?,
+            Skill::Review => session.carried(skill::VERIFY_REVIEW)?,
             Skill::Intent | Skill::Spec | Skill::Plan => String::new(),
         };
         let Some(rev) = against else {
             return Ok(Versions::Now(Texts {
-                skill: carried(skill.name())?,
+                skill: session.carried(skill.name())?,
                 verifier,
             }));
         };
         let commit = vcs.commit_find(root, rev)?;
         let file = format!("skills/{}/SKILL.md", skill.name());
-        let before = told_at(vcs, root, &commit, skill, skill.name())?
+        let before = told_at(vcs, root, &commit, session, skill.name())?
             .with_context(|| format!("the commit {rev} has no {file}"))?;
-        let now = told_now(root, skill, skill.name())
+        let now = told_now(root, session, skill.name())
             .with_context(|| format!("cannot read {}", root.join(&file).display()))?;
         let (verifier_before, verifier_now) = match skill {
             Skill::Review => {
-                let now = told_now(root, skill, skill::VERIFY_REVIEW).unwrap_or_else(|e| {
+                let now = told_now(root, session, skill::VERIFY_REVIEW).unwrap_or_else(|e| {
                     eprintln!(
                         "ns: cannot read {} in the workspace ({e}), so the newer version is told \
                          what this ns carries",
@@ -378,7 +430,7 @@ impl Versions {
                     );
                     verifier
                 });
-                let before = told_at(vcs, root, &commit, skill, skill::VERIFY_REVIEW)?;
+                let before = told_at(vcs, root, &commit, session, skill::VERIFY_REVIEW)?;
                 if before.is_none() {
                     eprintln!(
                         "ns: the commit {rev} has no {}, so the verifiers of both versions are told \
@@ -409,13 +461,12 @@ impl Versions {
     }
 }
 
-/// What the skill `name` told the sessions of `skill`'s cases at `commit`. `None` when it was not
-/// there.
+/// What the skill `name` told `session` at `commit`. `None` when it was not there.
 fn told_at(
     vcs: &dyn Vcs,
     root: &Path,
     commit: &str,
-    skill: Skill,
+    session: Session,
     name: &str,
 ) -> Result<Option<String>> {
     let read = |file: &str| vcs.workspace_file_read(root, commit, file);
@@ -423,14 +474,18 @@ fn told_at(
         return Ok(None);
     };
     let rules = read(&skill::unit_rules_path(name))?;
-    Ok(Some(skill.told(name, skill::body(&text), rules.as_deref())))
+    Ok(Some(session.told(
+        name,
+        skill::body(&text),
+        rules.as_deref(),
+    )))
 }
 
 /// [`told_at`] for the files as they are in the workspace at `root`.
-fn told_now(root: &Path, skill: Skill, name: &str) -> std::io::Result<String> {
+fn told_now(root: &Path, session: Session, name: &str) -> std::io::Result<String> {
     let text = std::fs::read_to_string(root.join(format!("skills/{name}/SKILL.md")))?;
     let rules = std::fs::read_to_string(root.join(skill::unit_rules_path(name))).ok();
-    Ok(skill.told(name, skill::body(&text), rules.as_deref()))
+    Ok(session.told(name, skill::body(&text), rules.as_deref()))
 }
 
 /// A case of either skill, as far as scoring it goes.
