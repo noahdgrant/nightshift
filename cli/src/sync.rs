@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 
 use crate::harness::Kind;
-use crate::skill::{Checkout, Deploys, Watched};
+use crate::skill::{Deploys, Watched};
 use crate::{deploy_page, harness, layer, manifest, retired_skill, skill, vcs, workspace};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -95,7 +95,7 @@ fn one(root: &Path, kind: Kind) -> Result<Synced> {
         let at = base.join(name);
         let is_link = at.symlink_metadata().is_ok_and(|m| m.is_symlink());
         // A link cannot carry the line that keeps the skill from starting by itself in a unit.
-        let held = checkout == Checkout::Unit && skill::typed_only(name, checkout);
+        let held = skill::typed_only(name, checkout);
         if linked && !held && source.join(name).is_dir() {
             if is_link && std::fs::read_link(&at)? == source_link(name) {
                 continue;

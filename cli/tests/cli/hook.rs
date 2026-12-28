@@ -799,6 +799,7 @@ fn a_session_starts_with_the_open_units_and_the_skill_to_load() {
         "{text}"
     );
     assert!(text.contains("load the ns-supervise skill"), "{text}");
+    assert!(text.contains("load ns-triage instead"), "{text}");
 }
 
 #[test]
@@ -808,6 +809,7 @@ fn a_session_still_hears_of_the_skill_when_the_units_cannot_be_read() {
     let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
     assert!(text.contains("`ns unit list` failed"), "{text}");
     assert!(text.contains("load the ns-supervise skill"), "{text}");
+    assert!(text.contains("load ns-triage instead"), "{text}");
 }
 
 #[test]

@@ -1,6 +1,6 @@
 ---
 name: ns-supervise
-description: How a session drives `ns` for a user without the mistakes made by hand. Use when driving `ns` from a session, to start units, read their progress or decide what to do with one that is stuck.
+description: How a session drives `ns` for a user without the mistakes made by hand. Use when driving `ns` from a session, to start units, read their progress or decide what to do with one that is stuck. Not for what is next for an issue or whether it is ready to build, which `ns-triage` says.
 ---
 
 # Supervising ns

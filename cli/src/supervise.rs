@@ -417,7 +417,7 @@ pub fn orientation(units: Result<Vec<Value>>) -> String {
             }
         }
     };
-    format!("{listed}\nWhen you start, resume or check on units with `ns`, load the ns-supervise skill first and follow it.\n")
+    format!("{listed}\nWhen you start, resume or check on units with `ns`, load the ns-supervise skill first and follow it. When the user asks what is next for an issue or whether it is ready to build, load ns-triage instead and change nothing: `ns unit triage` sets labels.\n")
 }
 
 /// One unit as a line, or `None` when it has no status.

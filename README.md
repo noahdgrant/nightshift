@@ -32,7 +32,7 @@ flowchart LR
 | release | Publish or deploy it, in a project with a `docs/agents/deploy.md`. |
 | maintain | Look into a problem in what is running, in a project that names a signal to watch. |
 
-In a session, ask for what you want, such as "plan issue 12" or "review this branch", or type the stage's skill, such as `/ns-sdlc-plan`. A small change can start at build. A project gets the skills of release and maintain only when it has the page or the signal.
+In a session, ask for what you want, such as "plan issue 12" or "review this branch", or type the stage's skill, such as `/ns-sdlc-plan`. "What is the next step for issue 12?" gets the step, the reason and what it needs from you. A small change can start at build. A project gets the skills of release and maintain only when it has the page or the signal.
 
 ## Install
 

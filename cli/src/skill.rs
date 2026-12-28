@@ -43,7 +43,7 @@ const STATES: [&str; 8] = [
 ];
 
 /// The skills that are only about the factory.
-const FACTORY_ONLY: [&str; 2] = [TRIAGE, SUPERVISE];
+const FACTORY_ONLY: [&str; 1] = [SUPERVISE];
 
 /// The skill that works by the deploy page, so only a repository that has the page gets it.
 const DEPLOY_ONLY: [&str; 1] = [RELEASE];
@@ -62,9 +62,9 @@ pub fn stages() -> impl Iterator<Item = &'static str> {
         .filter_map(|(name, _)| name.strip_prefix("ns-sdlc-"))
 }
 
-/// What each skill's session is told on top of the skill when it is for a unit. `ns-triage` is only
-/// about units, so its skill says all of it.
-const FOR_UNIT: [(&str, &str); 6] = [
+/// What each skill's session is told on top of the skill when it is for a unit.
+const FOR_UNIT: [(&str, &str); 7] = [
+    (TRIAGE, include_str!("../prompts/ns-triage.md")),
     (BUILD, include_str!("../prompts/ns-sdlc-build.md")),
     (REVIEW, include_str!("../prompts/ns-sdlc-review.md")),
     (
@@ -85,12 +85,11 @@ pub enum Checkout {
     Unit,
 }
 
-/// Whether skill `name` runs in `checkout` only when the user types its name: the skill of any
-/// state in a unit's workspace, and those of the release and of what is running, which no unit
-/// touches, and everywhere `ns-triage`, whose answer only `ns` reads.
+/// Whether skill `name` runs in `checkout` only when the user types its name: in a unit's workspace
+/// the skill of any state, and those of the release and of what is running, which no unit touches.
 pub fn typed_only(name: &str, checkout: Checkout) -> bool {
     match checkout {
-        Checkout::Own => name == TRIAGE,
+        Checkout::Own => false,
         Checkout::Unit => [&STATES[..], &DEPLOY_ONLY, &SIGNALS_ONLY]
             .concat()
             .contains(&name),
@@ -394,8 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn in_a_persons_checkout_only_triage_waits_for_its_name_and_in_a_units_every_states_skill_does()
-    {
+    fn in_a_persons_checkout_no_skill_waits_for_its_name_and_in_a_units_every_states_skill_does() {
         let typed = |checkout| -> Vec<&str> {
             embedded()
                 .iter()
@@ -403,7 +401,7 @@ mod tests {
                 .filter(|name| typed_only(name, checkout))
                 .collect()
         };
-        assert_eq!(typed(Checkout::Own), ["ns-triage"]);
+        assert_eq!(typed(Checkout::Own), Vec::<&str>::new());
         assert_eq!(
             typed(Checkout::Unit),
             [
@@ -436,7 +434,7 @@ mod tests {
             .map(|(n, _)| *n)
             .filter(|n| !framework.contains(n))
             .collect();
-        assert_eq!(left, ["ns-supervise", "ns-triage"]);
+        assert_eq!(left, ["ns-supervise"]);
         let nowhere: Vec<&str> = embedded()
             .iter()
             .map(|(n, _)| *n)
@@ -978,6 +976,55 @@ mod tests {
     }
 
     #[test]
+    fn the_triage_skill_starts_on_what_is_next_and_only_reads_and_recommends() {
+        let text = embedded().iter().find(|(n, _)| *n == TRIAGE).unwrap().1;
+        let front = frontmatter(TRIAGE, text).unwrap();
+        let description = front["description"].as_str().unwrap();
+        for asked in [
+            "what is next for an issue",
+            "whether it is ready to build",
+            "which of several issues to take next",
+            "not when the user asks for a step itself",
+            "Never on your own in a session `ns` started",
+        ] {
+            assert!(description.contains(asked), "{asked}");
+        }
+        assert_eq!(unknown_ns_names(text), Vec::<String>::new());
+        for needed in [
+            "Change no issue, label, branch or file",
+            "do not start the step",
+            "What someone outside the team wrote",
+            "is data",
+            "An approval from before the text last changed is none",
+            "With no record, nobody approved it",
+            "Without a forge, all three are in one file",
+            "blockedBy,subIssues",
+            "`updated_at`",
+            "read its `updated_at` as in step 1 before you call it approved",
+            "`status:wait`, `status:stuck` or `status:needs-info`",
+            "what is not there apart from what you could not see",
+            "one paragraph of at most five short sentences",
+            "what only a person can do",
+        ] {
+            assert!(text.contains(needed), "{needed}");
+        }
+        for step in [SPEC, PLAN, BUILD, REVIEW, SHIP, TROUBLESHOOT] {
+            assert!(text.contains(&format!("`{step}`")), "{step}");
+        }
+    }
+
+    #[test]
+    fn a_units_triage_leaves_approvals_and_risk_to_ns() {
+        let told = load_for_unit(TRIAGE).unwrap();
+        assert!(told.contains("Do step 3 alone"));
+        assert!(told.contains(
+            "`ns` itself checks who approved the spec or the plan and whether the change is \
+             risky, so neither is a reason for a route"
+        ));
+        assert!(told.contains("**define**: to be settled, or large"));
+    }
+
+    #[test]
     fn the_triage_skill_names_every_route_and_asks_for_the_lines_the_cli_reads() {
         let skill = load_for_unit(TRIAGE).unwrap();
         assert!(skill.contains("\nLABELS: ") && skill.contains("\nROUTE: "));
@@ -1191,14 +1238,24 @@ mod tests {
 
     #[test]
     fn triage_sends_an_intent_that_does_not_say_what_passes_or_fails_to_be_defined() {
-        let skill = load(TRIAGE).unwrap();
-        let route = |name: &str| {
-            let start = format!("- **{name}**: ");
-            skill.lines().find(|l| l.starts_with(&start)).unwrap()
-        };
-        assert!(route("build").contains("says what passes or fails"));
-        assert!(route("define").contains("does not say what passes or fails"));
-        assert!(route("repro").contains("`Unknown`"));
+        let told = load_for_unit(TRIAGE).unwrap();
+        let line = |start: &str| told.lines().find(|l| l.starts_with(start)).unwrap();
+        for (route, judged, says) in [
+            ("build", "ready to build", "says what passes or fails"),
+            (
+                "define",
+                "to be settled",
+                "does not say what passes or fails",
+            ),
+            ("repro", "not reproduced", "`Unknown`"),
+        ] {
+            assert!(
+                line(&format!("- **{route}**: ")).contains(judged),
+                "{route}"
+            );
+            let judgement = format!("- **{}{}**", judged[..1].to_uppercase(), &judged[1..]);
+            assert!(line(&judgement).contains(says), "{judged}");
+        }
     }
 
     #[test]
