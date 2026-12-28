@@ -51,24 +51,46 @@ pub enum CommitNamed {
     Missing,
 }
 
+/// Whether a call of a tool, as it is written, is known to merge the very change that was looked up:
+/// it names the repository, merges now, and asks nothing else of the tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolCall {
+    Sure,
+    /// Only its repository is missing: the tool may look in another than the hook did.
+    RepositoryMissing,
+    Unsure,
+}
+
+pub struct HeldUnit {
+    pub number: u64,
+    /// Whether the commit is the one `ship` left here. A call of a tool is then known to merge this
+    /// very change, however it is written.
+    pub left_here: bool,
+}
+
 pub enum Held {
     Untold(String),
     For {
         /// The change request as the command names it, or its branch when that names none.
         name: String,
         /// The unit, when its own branch is the head.
-        unit: Option<u64>,
+        unit: Option<HeldUnit>,
         seen: Box<ChangeRequestSeen>,
-        /// Whether a call of a tool is known to merge this very change: a unit's is the one `ship`
-        /// left here, by its commit, and any other was named with its repository, is merged now, and
-        /// nothing else is asked of the tool.
-        tool_sure: bool,
+        tool: ToolCall,
         named: CommitNamed,
+        /// Empty when nothing holds it for a person.
         reasons: Vec<String>,
     },
 }
 
 impl Held {
+    pub fn for_a_person(&self) -> bool {
+        match self {
+            Held::Untold(_) => true,
+            Held::For { reasons, .. } => !reasons.is_empty(),
+        }
+    }
+
     pub fn needs_two(&self) -> bool {
         match self {
             Held::Untold(_) => false,
@@ -113,14 +135,14 @@ pub struct Look<'a> {
 }
 
 impl Look<'_> {
-    pub fn held_find(&self, merge: &Merge) -> Option<Held> {
+    pub fn merge_see(&self, merge: &Merge) -> Held {
         let MergeTarget::Known(place) = &merge.asked.target else {
-            return Some(Held::Untold(UNKNOWN.to_string()));
+            return Held::Untold(UNKNOWN.to_string());
         };
         let at = match &merge.at {
             Some(at) => at,
             None if place.anywhere() => self.dir,
-            None => return Some(Held::Untold(UNKNOWN.to_string())),
+            None => return Held::Untold(UNKNOWN.to_string()),
         };
         let looked = self
             .forge
@@ -129,10 +151,10 @@ impl Look<'_> {
         let (paths, seen) = match looked {
             Ok(looked) => looked,
             Err(e) => {
-                return Some(Held::Untold(format!(
+                return Held::Untold(format!(
                 "The forge cannot be asked whether a person must merge this change request ({}).",
                 reason_show(&format!("{e:#}"))
-            )))
+            ))
             }
         };
         let mut reasons = Vec::new();
@@ -145,36 +167,39 @@ impl Look<'_> {
             reasons.push(format!("it is labeled `{}`", labels::NEEDS_HUMAN_MERGE));
         }
         reasons.extend(paths);
-        let unit = unit_of(&seen);
         let named = match &merge.asked.commit {
             Some(commit) if *commit == seen.commit => CommitNamed::Seen,
             Some(_) => CommitNamed::Another,
             None => CommitNamed::Missing,
         };
-        let mut tool_sure = place.anywhere()
-            && merge.asked.when == MergeWhen::Now
-            && merge.asked.read == MergeRead::Whole;
-        if let Some(unit) = unit {
-            let (left, holds) = self.unit_holds(&unit.to_string(), &seen.commit);
-            tool_sure = left;
+        let tool = match (merge.asked.when, merge.asked.read, &place.name) {
+            (MergeWhen::Now, MergeRead::Whole, _) if place.anywhere() => ToolCall::Sure,
+            (MergeWhen::Now, MergeRead::Whole, ChangeRequestName::Given(_)) => {
+                ToolCall::RepositoryMissing
+            }
+            (MergeWhen::Now | MergeWhen::RequirementsMet, _, _) => ToolCall::Unsure,
+        };
+        let unit = unit_of(&seen).map(|number| {
+            let (left_here, holds) = self.unit_holds(&number.to_string(), &seen.commit);
             for hold in holds {
                 if !reasons.contains(&hold) {
                     reasons.push(hold);
                 }
             }
-        }
+            HeldUnit { number, left_here }
+        });
         let name = match &place.name {
             ChangeRequestName::Given(name) => name.clone(),
             ChangeRequestName::CurrentBranch => seen.head.branch.clone(),
         };
-        (!reasons.is_empty()).then_some(Held::For {
+        Held::For {
             name,
             unit,
             seen: Box::new(seen),
-            tool_sure,
+            tool,
             named,
             reasons,
-        })
+        }
     }
 
     /// With no `CODEOWNERS` file `ship` leaves every unit for a person. Of any other change request

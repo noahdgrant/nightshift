@@ -1049,6 +1049,10 @@ impl Forge for GitHub {
         let url = said("url")?;
         let at = PullAddress::parse(&url)?;
         Ok(ChangeRequestSeen {
+            number: at
+                .number
+                .parse()
+                .context("gh did not give the change request's number")?,
             repository: format!("{}/{}/{}", at.host, at.owner, at.name),
             url,
             head: head_and_labels(&v),

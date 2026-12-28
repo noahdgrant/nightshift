@@ -1049,7 +1049,11 @@ fn an_approval_of_other_changes_covers_no_other_repository_fork_auto_merge_or_st
             json!({ "environmentId": "elsewhere" }),
             // The change request of a branch, which the tool may look up from another directory.
             json!({ "number": null, "repository": null }),
-            json!({ "repository": null }),
+            json!({ "repository": null, "auto": true }),
+            json!({ "repository": null, "stack": true }),
+            json!({ "repository": null, "admin": true }),
+            json!({ "repository": null, "environmentId": "elsewhere" }),
+            json!({ "repository": null, "expectedHeadSha": "4567def" }),
             json!({ "admin": true }),
             json!({ "mergeWhenReady": true }),
             json!({ "auto": "true" }),
@@ -1269,6 +1273,270 @@ fn a_session_that_approves_other_changes_has_a_person_asked_in_every_mode() {
     }
 }
 
+const TOOL_FIELDS: &str = "`number`: `34`, `repository`: `o/r` and `expectedHeadSha`: `0123abc`";
+
+#[test]
+fn an_approved_merge_by_a_tool_that_names_no_repository_is_refused_with_the_fields_to_give() {
+    for approval in [&ALL_OTHER[..], &["--change-request", "34"]] {
+        let repo = other_change();
+        let unnamed = json!({ "repository": null });
+        let (decision, reason) = t3_merge(&repo, unnamed.clone());
+        assert_eq!(decision, "ask");
+        assert!(
+            reason.contains("without `repository` no approval covers"),
+            "{reason}"
+        );
+        approve(&repo, approval).success();
+        for (more, lacks) in [
+            (unnamed.clone(), "does not name its repository."),
+            (
+                json!({ "repository": null, "expectedHeadSha": null }),
+                "does not name its repository and its commit.",
+            ),
+        ] {
+            let (decision, reason) = t3_merge(&repo, more);
+            assert_eq!(decision, "deny");
+            for says in [
+                "A person approved the merge of https://github.com/o/r/pull/34 beforehand",
+                "Nobody needs to be asked",
+                lacks,
+                TOOL_FIELDS,
+            ] {
+                assert!(reason.contains(says), "{says}: {reason}");
+            }
+        }
+        assert!(merges_logged(&repo).is_empty());
+        assert_eq!(t3_merge(&repo, json!({})).0, "allow");
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum HeldAs {
+    Nothing,
+    Owned,
+    Unit,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Page {
+    GuardsReleases,
+    GuardsNothing,
+}
+
+fn merge_repo(held: HeldAs, page: Page) -> Repo {
+    let repo = Repo::new();
+    match held {
+        HeldAs::Nothing => change_request(&repo, "fix-typo", &[]),
+        HeldAs::Owned => {
+            change_request(&repo, "fix-typo", &[]);
+            owners(&repo, "/src/ @me\n");
+        }
+        HeldAs::Unit => {
+            change_request(&repo, "ns/12", &["needs-human-merge"]);
+            shipped(&repo, "12", "0123abc", &[]);
+        }
+    }
+    match page {
+        Page::GuardsReleases => {
+            let manifest = repo.path.join(".nightshift/nightshift.toml");
+            let factory = std::fs::read_to_string(&manifest).unwrap();
+            guard(&repo, "merge: release-please--*");
+            std::fs::write(&manifest, factory).unwrap();
+        }
+        Page::GuardsNothing => {}
+    }
+    repo
+}
+
+#[test]
+fn every_merge_by_a_tool_is_let_through_told_what_it_lacks_or_asked_by_what_covers_it() {
+    use HeldAs::{Nothing, Owned, Unit};
+    use Page::{GuardsNothing, GuardsReleases};
+    const REPOSITORY: &str = "does not name its repository.";
+    const COMMIT: &str = "does not name its commit.";
+    const BOTH: &str = "does not name its repository and its commit.";
+    let full = json!({ "number": 34, "repository": "o/r", "expectedHeadSha": "0123abc" });
+    let no_repository = json!({ "number": 34, "expectedHeadSha": "0123abc" });
+    let no_commit = json!({ "number": 34, "repository": "o/r" });
+    let neither = json!({ "number": 34 });
+    // The answers with an approval and with none.
+    let table = [
+        (Owned, GuardsReleases, &full, "allow", "person"),
+        (Owned, GuardsReleases, &no_repository, REPOSITORY, "person"),
+        (Owned, GuardsReleases, &no_commit, COMMIT, "person"),
+        (Owned, GuardsReleases, &neither, BOTH, "person"),
+        (Owned, GuardsNothing, &full, "allow", "person"),
+        (Owned, GuardsNothing, &no_repository, REPOSITORY, "person"),
+        (Owned, GuardsNothing, &no_commit, COMMIT, "person"),
+        (Owned, GuardsNothing, &neither, BOTH, "person"),
+        (Nothing, GuardsReleases, &full, "nothing", "nothing"),
+        (
+            Nothing,
+            GuardsReleases,
+            &no_repository,
+            "nothing",
+            "nothing",
+        ),
+        (Nothing, GuardsReleases, &no_commit, "nothing", "nothing"),
+        (Nothing, GuardsReleases, &neither, BOTH, "person"),
+        (Nothing, GuardsNothing, &full, "nothing", "nothing"),
+        (Nothing, GuardsNothing, &no_repository, "nothing", "nothing"),
+        (Nothing, GuardsNothing, &no_commit, "nothing", "nothing"),
+        (Nothing, GuardsNothing, &neither, "nothing", "nothing"),
+        (Unit, GuardsReleases, &full, "allow", "person"),
+        (Unit, GuardsReleases, &no_repository, "allow", "person"),
+        (Unit, GuardsReleases, &no_commit, "allow", "person"),
+        (Unit, GuardsReleases, &neither, BOTH, "person"),
+        (Unit, GuardsNothing, &full, "allow", "person"),
+        (Unit, GuardsNothing, &no_repository, "allow", "person"),
+        (Unit, GuardsNothing, &no_commit, "allow", "person"),
+        (Unit, GuardsNothing, &neither, "allow", "person"),
+    ];
+    for (held, page, input, approved, unapproved) in table {
+        let one = match held {
+            Unit => &["12"][..],
+            Nothing | Owned => &["--change-request", "34"],
+        };
+        for approval in [&ALL_OTHER[..], one, &[]] {
+            let repo = merge_repo(held, page);
+            let expected = if approval.is_empty() {
+                unapproved
+            } else {
+                approve(&repo, approval).success();
+                approved
+            };
+            for (mode, person) in [("default", "ask"), ("bypassPermissions", "deny")] {
+                let input = tool_input(&repo, "mcp__t3-code__pull_request_merge", input, mode);
+                let answer = decided(&mut hook(&repo, "pre-tool", &input.to_string()));
+                let answer = answer.as_ref().map(|(d, r)| (d.as_str(), r.as_str()));
+                let is = match answer {
+                    None => "nothing",
+                    Some(("allow", _)) => "allow",
+                    Some(("deny", r)) if r.contains(TOOL_FIELDS) => [REPOSITORY, COMMIT, BOTH]
+                        .into_iter()
+                        .find(|lacks| r.contains(lacks))
+                        .unwrap_or("another"),
+                    Some((d, r)) if d == person && !r.contains("Nobody needs") => "person",
+                    Some(_) => "another",
+                };
+                let cell = format!("{held:?} {page:?} {approval:?} {input} {mode}: {answer:?}");
+                assert_eq!(is, expected, "{cell}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_approved_unit_beside_a_guarded_merge_is_asked_where_its_approval_does_not_cover_the_call() {
+    for approval in [&["12"][..], &["--all", "--until", "06:30"]] {
+        let repo = merge_repo(HeldAs::Unit, Page::GuardsReleases);
+        approve(&repo, approval).success();
+        let asks = |more: Value| {
+            let mut input = json!({ "repository": null, "expectedHeadSha": null });
+            let fields = input.as_object_mut().unwrap();
+            fields.extend(more.as_object().unwrap().clone());
+            let (decision, reason) = t3_merge(&repo, input);
+            assert_eq!(decision, "ask", "{more}");
+            assert!(!reason.contains("Nobody needs"), "{more}: {reason}");
+        };
+        asks(json!({ "auto": true }));
+        asks(json!({ "number": null }));
+        asks(json!({ "expectedHeadSha": "4567def" }));
+        shipped(&repo, "12", "4567def", &[]);
+        asks(json!({}));
+        shipped(&repo, "12", "0123abc", &[]);
+        let two = "[merge]\ntwo_approvals = [\"/src/\"]\n";
+        let base = base_files(&[(".nightshift/nightshift.toml", PLAIN, two)]);
+        forge_says(&repo, "base.json", &base);
+        asks(json!({}));
+        assert!(merges_logged(&repo).is_empty());
+    }
+}
+
+#[test]
+fn an_approved_merge_by_a_tool_that_names_too_little_is_refused_beside_a_guarded_merge() {
+    let neither = json!({ "repository": null, "expectedHeadSha": null });
+    let approved = "A person approved the merge";
+    let guards = "guards `merge: release-please--*`";
+    let release = "release-please--branches--main";
+    let one = ["--change-request", "34"];
+    for (approval, held) in [
+        (&ALL_OTHER[..], HeldAs::Owned),
+        (&ALL_OTHER[..], HeldAs::Nothing),
+        (&one, HeldAs::Owned),
+        (&one, HeldAs::Nothing),
+    ] {
+        let repo = merge_repo(held, Page::GuardsReleases);
+        let asks = |more: &Value| {
+            let (decision, reason) = t3_merge(&repo, more.clone());
+            assert_eq!(decision, "ask", "{more}");
+            assert!(reason.contains(guards), "{more}: {reason}");
+            assert!(!reason.contains(approved), "{more}: {reason}");
+        };
+        asks(&neither);
+        approve(&repo, approval).success();
+        let (decision, reason) = t3_merge(&repo, neither.clone());
+        assert_eq!(decision, "deny");
+        assert!(reason.contains(approved), "{reason}");
+        assert!(reason.contains(TOOL_FIELDS), "{reason}");
+        for unsure in [
+            json!({ "repository": null, "expectedHeadSha": null, "admin": true }),
+            json!({ "repository": null, "expectedHeadSha": null, "number": null }),
+            json!({ "repository": null, "expectedHeadSha": null, "stack": true }),
+            json!({ "repository": null, "expectedHeadSha": "4567def" }),
+        ] {
+            asks(&unsure);
+        }
+        assert!(merges_logged(&repo).is_empty());
+        change_request(&repo, release, &[]);
+        approve(&repo, approval).success();
+        for more in [
+            neither.clone(),
+            json!({ "repository": null }),
+            json!({ "expectedHeadSha": null }),
+            json!({}),
+        ] {
+            asks(&more);
+        }
+        change_request(&repo, "fix-typo", &[]);
+        forge_says(&repo, "view.json", "not said");
+        asks(&neither);
+    }
+}
+
+#[test]
+fn a_merge_that_names_no_repository_or_commit_asks_where_no_approval_covers_it() {
+    let unnamed = [
+        json!({ "repository": null }),
+        json!({ "expectedHeadSha": null }),
+        json!({ "repository": null, "expectedHeadSha": null }),
+    ];
+    let asks = |repo: &Repo| {
+        for more in &unnamed {
+            let (decision, reason) = t3_merge(repo, more.clone());
+            assert_eq!(decision, "ask", "{more}");
+            assert!(!reason.contains("Nobody needs to be asked"), "{reason}");
+        }
+    };
+    let repo = other_change();
+    approve(&repo, &["--change-request", "34"]).success();
+    let moved = json!({
+        "headRefName": "fix-typo", "labels": [], "isCrossRepository": false,
+        "headRefOid": "4567def",
+    });
+    view(&repo, &moved);
+    asks(&repo);
+    approve(&repo, &ALL_OTHER).success();
+    let fork = json!({ "headRefName": "fix-typo", "labels": [], "isCrossRepository": true });
+    view(&repo, &fork);
+    asks(&repo);
+    change_request(&repo, "fix-typo", &[]);
+    let two = "[merge]\ntwo_approvals = [\"/src/\"]\n";
+    let base = base_files(&[(".nightshift/nightshift.toml", PLAIN, two)]);
+    forge_says(&repo, "base.json", &base);
+    asks(&repo);
+}
+
 #[test]
 fn an_approved_merge_that_names_no_commit_tells_the_session_what_to_run_and_another_commit_asks() {
     for approval in [&ALL_OTHER[..], &["--change-request", "34"]] {
@@ -1281,14 +1549,12 @@ fn an_approved_merge_that_names_no_commit_tells_the_session_what_to_run_and_anot
             // The harness gives a session the reason of a refusal, and not that of a question.
             assert_eq!(decision, "deny");
             assert!(reason.contains("Nobody needs to be asked"), "{reason}");
+            assert!(reason.contains("does not name its commit."), "{reason}");
             assert!(
-                reason.contains("`gh pr merge <number> --squash --match-head-commit <commit>`"),
+                reason.contains("`gh pr merge 34 --squash --match-head-commit 0123abc`"),
                 "{reason}"
             );
-            assert!(
-                reason.contains("a merge tool that takes `expectedHeadSha`"),
-                "{reason}"
-            );
+            assert!(reason.contains(TOOL_FIELDS), "{reason}");
         }
         let told = "gh pr merge 34 --squash --match-head-commit 0123abc";
         assert_eq!(verdict(&repo, told).as_deref(), Some("allow"));

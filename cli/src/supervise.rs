@@ -16,7 +16,7 @@ use crate::harness::{self, Decision, Hook, HookEvent, Kind, Prompts};
 use crate::layer::{self, Layer, Recorded};
 use crate::manifest::{self, CheckBeforeFinish, CheckBeforeMerge, SuperviseHooks};
 use crate::merge_guard::YES;
-use crate::merge_holds::{CommitNamed, Held};
+use crate::merge_holds::{CommitNamed, Held, ToolCall};
 use crate::os::{self, Os};
 use crate::record::Record;
 use crate::record_approval::{by_hand, MARKERS};
@@ -246,9 +246,7 @@ pub enum OtherApprovals {
 
 const MERGE_OTHER: &str = "To let sessions merge without this question, a person runs `ns unit approve --change-request <number>` for this one at its present commit, or `ns unit approve --all --until <time> --other-changes` for all until then. After that a session merges without anyone being asked, when it names the commit:";
 
-const MERGE_OTHER_FORM: &str = "`gh pr merge <number> --squash --match-head-commit <commit>`, with nothing before or after it, or a merge tool that takes `expectedHeadSha`, given only that, `number`, `repository` and `method`. The commit is the full one that was reviewed, and the newest of the change request.";
-
-const MERGE_OTHER_UNNAMED: &str = "A person approved this merge beforehand, but the approval covers only a merge that names its commit, and this one names none. Nobody needs to be asked. Run it again as";
+const MERGE_OTHER_FORM: &str = "`gh pr merge <number> --squash --match-head-commit <commit>`, with nothing before or after it, or a merge tool that takes `expectedHeadSha`, given only that, `number`, `repository` as `<owner>/<name>`, and `method`: without `repository` no approval covers a merge by a tool. The commit is the full one that was reviewed, and the newest of the change request.";
 
 const MERGE_CHECKS_OFF: &str = "No approval given beforehand answers this while `before_merge` under `[check]` in .nightshift/nightshift.toml is false, for then nothing looks at the checks.";
 
@@ -352,10 +350,8 @@ impl Merging<'_> {
                 ));
             }
         }
-        if self.commit_unnamed(by, held) {
-            return Some(Decision::Refuse(format!(
-                "{MERGE_OTHER_UNNAMED} {MERGE_OTHER_FORM}"
-            )));
+        if let Some(refused) = self.approved_unnamed_refuse(by, held) {
+            return Some(refused);
         }
         let held: Vec<&Held> = held.iter().flatten().collect();
         let mut found: Vec<String> = Vec::new();
@@ -401,30 +397,77 @@ impl Merging<'_> {
                     && script_is_sure(self.forge, script, &commands, self.dir)
             }
             MergeBy::Tool => held.iter().flatten().all(|held| match held {
-                Held::For { tool_sure, .. } => *tool_sure,
+                Held::For {
+                    unit: Some(unit), ..
+                } => unit.left_here,
+                Held::For {
+                    unit: None, tool, ..
+                } => *tool == ToolCall::Sure,
                 Held::Untold(_) => false,
             }),
         }
     }
 
-    /// Whether an approval would cover these merges if they named their commits. A question about
-    /// them would reach only a person, and the session could not learn from it what to write.
-    fn commit_unnamed(&self, by: MergeBy, held: &[Option<Held>]) -> bool {
-        let unnamed = |held: &Held| match held {
-            Held::For { seen, named, .. } => {
-                *named == CommitNamed::Missing && self.other_approval_find(held, seen).is_some()
-            }
-            Held::Untold(_) => false,
+    /// What to run instead, when an approval would cover these merges if they named their commits
+    /// and, by a tool, their repository. A question about them would reach only a person, and the
+    /// session could not learn from it what to write.
+    pub fn approved_unnamed_refuse(&self, by: MergeBy, held: &[Option<Held>]) -> Option<Decision> {
+        let found: Vec<String> = held
+            .iter()
+            .map(|held| {
+                let held = held.as_ref()?;
+                let Held::For {
+                    unit,
+                    seen,
+                    named,
+                    tool,
+                    ..
+                } = held
+                else {
+                    return None;
+                };
+                if matches!(by, MergeBy::Tool) && unit.as_ref().is_some_and(|u| !u.left_here) {
+                    return None;
+                }
+                let lacks = match (by, tool, named) {
+                    (MergeBy::Tool, ToolCall::RepositoryMissing, CommitNamed::Seen) => {
+                        "its repository"
+                    }
+                    (MergeBy::Tool, ToolCall::RepositoryMissing, CommitNamed::Missing) => {
+                        "its repository and its commit"
+                    }
+                    (MergeBy::Tool, ToolCall::Sure, CommitNamed::Missing)
+                    | (MergeBy::Script(_), _, CommitNamed::Missing) => "its commit",
+                    (MergeBy::Tool, ToolCall::Unsure, _)
+                    | (_, _, CommitNamed::Seen | CommitNamed::Another) => return None,
+                };
+                self.held_approval_find(held)?;
+                Some(merge_unnamed_say(seen, lacks))
+            })
+            .collect::<Option<_>>()?;
+        let sure = match by {
+            MergeBy::Script(_) => self.form_sure(by, held),
+            MergeBy::Tool => true,
         };
-        held.iter().all(|held| held.as_ref().is_some_and(unnamed)) && self.form_sure(by, held)
+        sure.then(|| Decision::Refuse(found.join(" ")))
     }
 
-    fn other_approval_find(&self, held: &Held, seen: &ChangeRequestSeen) -> Option<Approval> {
-        if self.others != OtherApprovals::Answer || !held.other_coverable() {
+    /// The approval that covers this change request at the commit it has now.
+    fn held_approval_find(&self, held: &Held) -> Option<Approval> {
+        let Held::For { unit, seen, .. } = held else {
+            return None;
+        };
+        if held.needs_two() {
             return None;
         }
         let now = self.os.time_now();
-        approval_or_ask(self.approvals.approval_change_request_find(seen, now))
+        match unit {
+            Some(unit) => approval_find(self.approvals, self.log, now, unit.number),
+            None if self.others == OtherApprovals::Answer && held.other_coverable() => {
+                approval_or_ask(self.approvals.approval_change_request_find(seen, now))
+            }
+            None => None,
+        }
     }
 
     fn approval_entry(&self, held: &Held) -> Option<Value> {
@@ -438,14 +481,11 @@ impl Merging<'_> {
         else {
             return None;
         };
-        if held.needs_two() {
+        if unit.is_none() && *named != CommitNamed::Seen {
             return None;
         }
+        let approval = self.held_approval_find(held)?;
         let Some(unit) = unit else {
-            if *named != CommitNamed::Seen {
-                return None;
-            }
-            let approval = self.other_approval_find(held, seen)?;
             return Some(json!({
                 "attention": MERGE_APPROVED,
                 "change_request": seen.url,
@@ -454,15 +494,30 @@ impl Merging<'_> {
                 "note": approval.note,
             }));
         };
-        let approval = approval_find(self.approvals, self.log, self.os.time_now(), *unit)?;
         Some(json!({
             "attention": MERGE_APPROVED,
-            "unit": unit.to_string(),
+            "unit": unit.number.to_string(),
             "change_request": name,
             "approval": approval.covers.name(),
             "note": approval.note,
         }))
     }
+}
+
+fn merge_unnamed_say(seen: &ChangeRequestSeen, lacks: &str) -> String {
+    let ChangeRequestSeen {
+        number,
+        url,
+        commit,
+        repository,
+        ..
+    } = seen;
+    let repository = repository
+        .split_once('/')
+        .map_or(repository.as_str(), |(_, name)| name);
+    format!(
+        "A person approved the merge of {url} beforehand, but the approval does not cover a merge written like this one, which does not name {lacks}. Nobody needs to be asked. Run it again as `gh pr merge {number} --squash --match-head-commit {commit}`, with `--merge` or `--rebase` in place of `--squash` when that is the method you asked for and nothing before or after it, or with a merge tool that takes `expectedHeadSha`, given `number`: `{number}`, `repository`: `{repository}` and `expectedHeadSha`: `{commit}`, and nothing else but `method`. That commit is the newest of the change request: merge it only when it is the one that was reviewed."
+    )
 }
 
 /// Conservative: a quoted `$` or `>` also makes the script not plain.
@@ -907,6 +962,7 @@ mod tests {
             place: &ChangeRequestPlace,
         ) -> Result<ChangeRequestSeen> {
             Ok(ChangeRequestSeen {
+                number: 1,
                 url: "https://f/o/r/pull/1".into(),
                 repository: "f/o/r".into(),
                 head: self.change_request_find(dir, &place.name)?,
@@ -1225,10 +1281,11 @@ mod tests {
         let found: Vec<_> = merges
             .filter_map(|words| Named.change_request_merge_read(&words))
             .map(|asked| {
-                look.held_find(&Merge {
+                let merge = Merge {
                     asked,
                     at: Some(dir.to_path_buf()),
-                })
+                };
+                Some(look.merge_see(&merge)).filter(|held| held.for_a_person())
             })
             .collect();
         let merging = Merging {
