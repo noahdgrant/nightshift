@@ -1,4 +1,5 @@
 use crate::common::{cleared_arms, script, wait_until, Repo};
+use crate::night::in_half_a_day;
 use crate::run::{
     base_advanced, check_runs, codeowners_set, counted_check, gate_on_heartbeat, gh_log,
     main_published, models_used, origin, run_with, runs_on, set_manifest, tools, transcript_keep,
@@ -740,7 +741,7 @@ fn a_usage_limit_that_resets_after_until_stops_ns_auto_at_once() {
     let out = auto_by(
         &repo,
         &fakes,
-        &["--until", "06:30"],
+        &["--until", &in_half_a_day()],
         Some(Duration::from_secs(120)),
     )
     .success();

@@ -1,4 +1,5 @@
 use crate::common;
+use crate::night::in_half_a_day;
 
 use assert_cmd::Command;
 use common::{git, lock_wait_seen, output_wait, script, Repo};
@@ -323,7 +324,7 @@ labels() {{
 [ -e "{bin}/fails-$1-$2" ] && {{ echo "the forge is down" >&2; exit 1; }}
 case "$1 $2" in "pr create"|"pr edit") prev=; for a in "$@"; do [ "$prev" = --title ] && printf %s "$a" > "{bin}/pr-title"; prev=$a; done;; esac
 case "$*" in *issues/6/dependencies/blocked_by*) [ "{chain}" = yes ] && {{ if [ -e "{bin}/merged" ]; then echo '[[]]'; else echo '[[{{"number":5,"state":"open"}}]]'; fi; exit 0; }};; esac
-case "$*" in */commits/0000*) echo "gh: No commit found for SHA (HTTP 422)" >&2; exit 1;; esac
+case "$*" in */commits/0000000000000000*) echo "gh: No commit found for SHA (HTTP 422)" >&2; exit 1;; esac
 [ -e "{bin}/silent-commit" ] && case "$*" in */commits/"$(cat "{bin}/silent-commit")"/*) echo "the forge is down" >&2; exit 1;; esac
 [ -e "{bin}/unknown-commit" ] && case "$*" in */commits/"$(cat "{bin}/unknown-commit")"/*) echo '[]'; exit 0;; esac
 case "$*" in */commits/*/pulls*) cat "{bin}/commit-pulls" 2>/dev/null && exit 0; echo "the forge is down" >&2; exit 1;; esac
@@ -10225,7 +10226,7 @@ fn an_approval_changes_nothing_without_merge() {
 fn a_change_request_failing_its_checks_is_not_merged_whatever_the_approval() {
     let repo = Repo::new();
     codeowners_set(&repo, "*.txt @owner\n");
-    approve(&repo, &["--all", "--until", "23:59"]);
+    approve(&repo, &["--all", "--until", &in_half_a_day()]);
     let fakes = Fakes {
         ci: Ci::Cancelled,
         ..Fakes::passing()
@@ -10249,7 +10250,7 @@ fn a_unit_approval_is_used_up_by_its_merge() {
 fn an_all_units_approval_stays_after_a_merge_it_allowed() {
     let repo = Repo::new();
     codeowners_set(&repo, "*.txt @owner\n");
-    approve(&repo, &["--all", "--until", "23:59"]);
+    approve(&repo, &["--all", "--until", &in_half_a_day()]);
     run_with(&repo, &tools(&repo, &Fakes::passing()), &["--merge"]).success();
     let merges = approved_merges(&repo);
     assert_eq!(merges.len(), 1, "{merges:?}");
@@ -10303,7 +10304,7 @@ fn an_all_units_approval_given_while_the_checks_are_pending_merges_with_merge() 
         ..Fakes::passing()
     };
     let path = tools(&repo, &fakes);
-    approve_while_checks_pending(&repo, "--all --until 23:59");
+    approve_while_checks_pending(&repo, &format!("--all --until {}", in_half_a_day()));
     run_with(&repo, &path, &["--merge"]).success();
     let log = gh_log(&repo);
     assert!(log.contains("pr merge"), "{log}");

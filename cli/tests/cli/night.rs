@@ -46,6 +46,11 @@ pub fn in_minutes(minutes: i64) -> String {
         .to_string()
 }
 
+/// A time of day for an `--until` that no test reaches: as far from passed as from a day away.
+pub fn in_half_a_day() -> String {
+    in_minutes(720)
+}
+
 /// The file that says how far ahead of the real time `ns` reads the clock, for
 /// `NS_CLOCK_AHEAD_FILE`. Until [`day_pass`] the clock is the real one.
 pub fn clock_file(repo: &Repo) -> PathBuf {
@@ -55,6 +60,14 @@ pub fn clock_file(repo: &Repo) -> PathBuf {
 /// Moves the clock of an `ns` started with [`clock_file`] a day on, past any `--until`.
 pub fn day_pass(repo: &Repo) {
     std::fs::write(clock_file(repo), "86400").unwrap();
+}
+
+/// Sets the clock of an `ns` started with [`clock_file`] to noon, so that the date stays the same
+/// from one command to the next.
+pub fn noon_set(repo: &Repo) {
+    let now = chrono::Local::now().naive_local();
+    let noon = now.date().and_hms_opt(12, 0, 0).unwrap();
+    std::fs::write(clock_file(repo), (noon - now).num_seconds().to_string()).unwrap();
 }
 
 /// What the night wrote for a person to read in the morning.
