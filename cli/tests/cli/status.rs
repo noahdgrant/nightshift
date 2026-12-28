@@ -812,6 +812,69 @@ fn attention(issues: &[String], crs: &[(u64, &str)], runs: &str, checks: &str) -
         .collect()
 }
 
+/// What `ns unit list`, `ns unit list --attention --json` and `ns unit show` print of units that
+/// have between them each field but those of an offer and of an approval that is waited for.
+pub struct Described {
+    pub list: Vec<Value>,
+    pub attention: Vec<Value>,
+    pub show: Vec<Value>,
+}
+
+pub fn described() -> Described {
+    let repo = workspace_with(&[
+        (
+            ".ns/7/proof-1.md",
+            "### R1\nINCONCLUSIVE: needs staging\n\nVERDICT: INCONCLUSIVE\n",
+        ),
+        (".ns/7/review-1.md", "VERDICT: INCONCLUSIVE\n"),
+    ]);
+    let _held = lock_held(&repo, 7, "4242 1700000000\n");
+    std::fs::write(
+        repo.path.join(".git/ns/approvals.json"),
+        json!({"units": {"7": {"note": "go"}}}).to_string(),
+    )
+    .unwrap();
+    let issues = [
+        unit_at(7, &["status:stuck"], ""),
+        unit_at(8, &["status:in-progress", "area:x"], ""),
+        unit_at(
+            9,
+            &["status:ready-for-agent", "area:x"],
+            "Why.\n\nBlocked by #8",
+        ),
+        unit_at(10, &["status:waiting-for-human"], ""),
+        unit_at(11, &["status:waiting-for-human"], ""),
+    ];
+    let runs = [
+        r#"{"unit":"7","from":"review","to":"stuck","reason":"inconclusive","at":1700000001}"#,
+        r#"{"unit":"7","unreviewed":"abc","why":"moved","at":1700000002}"#,
+        r#"{"unit":"7","after_merge":"R2","result":"unchecked","item":"i","reason":"r","at":1700000003}"#,
+        r#"{"unit":"7","state":"ship","waits_for":8,"at":1700000004}"#,
+        r#"{"unit":"8","areas":["area:x"],"at":1}"#,
+        r#"{"unit":"8","from":"setup","to":"build","at":2}"#,
+        r#"{"unit":"11","from":"build","to":"review","at":2}"#,
+    ]
+    .join("\n");
+    let print = |args: &[&str]| -> Vec<Value> {
+        let crs = [(7, "OPEN"), (10, "OPEN")];
+        let out = run_ns(&repo, &issues, &crs, &runs, "[]", args).success();
+        serde_json::Deserializer::from_slice(&out.get_output().stdout)
+            .into_iter()
+            .map(Result::unwrap)
+            .collect()
+    };
+    Described {
+        list: print(&["unit", "list"])[0]["units"]
+            .as_array()
+            .unwrap()
+            .clone(),
+        attention: print(&["unit", "list", "--attention", "--json"]),
+        show: ["7", "8", "9"]
+            .map(|unit| print(&["unit", "show", unit]))
+            .concat(),
+    }
+}
+
 #[test]
 fn a_change_request_waiting_for_a_merge_says_merge_it_with_its_checks() {
     let runs = r#"{"unit":"7","from":"ship","to":"clean_up","reason":"waiting_for_human","at":1}"#;

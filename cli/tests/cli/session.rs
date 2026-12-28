@@ -615,13 +615,15 @@ fn gates_stop_a_supervised_run_between_states_with_no_offer_open() {
     assert!(list.status.success() && list.stdout.is_empty(), "{list:?}");
 }
 
-/// What a supervised run printed up to its first offer, and what `ns unit wait`, `ns session list`
-/// and `ns session show` then print of it.
+/// What a supervised run printed up to its first offer, and what `ns unit wait`, `ns session list`,
+/// `ns session show`, `ns unit list` and `ns unit show` then print of it.
 pub struct Offered {
     pub run: Vec<Value>,
     pub wait: Vec<u8>,
     pub list: Vec<u8>,
     pub show: Vec<u8>,
+    pub unit_list: Vec<u8>,
+    pub unit_show: Vec<u8>,
 }
 
 pub fn offered() -> Offered {
@@ -649,6 +651,8 @@ pub fn offered() -> Offered {
         wait,
         list: ns_out(&repo, &path, &["session", "list"]).stdout,
         show: ns_out(&repo, &path, &["session", "show", &id]).stdout,
+        unit_list: ns_out(&repo, &path, &["unit", "list"]).stdout,
+        unit_show: ns_out(&repo, &path, &["unit", "show", "5"]).stdout,
     }
 }
 

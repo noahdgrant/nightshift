@@ -18,7 +18,7 @@ Most other things are cheap. Wrong wording, a doc, a test, a report that prints 
 
 ## What failure means here
 
-`ns` takes units to merged changes on a person's own machine, often overnight with nobody watching. A change fails here when it lets one of these happen:
+A change fails here when it lets one of these happen:
 
 - A change merges that was not reviewed, was not proven, or was to wait for a person.
 - A unit loosens what judges it: its checks, its review, a policy, or `CODEOWNERS`, which lists the files a person must merge.
