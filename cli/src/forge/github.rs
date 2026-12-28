@@ -12,11 +12,12 @@ use yaml_rust2::{Yaml, YamlLoader};
 
 use super::{
     Address, ApprovalsGiven, CameFrom, ChangeRequest, ChangeRequestAction, ChangeRequestName,
-    ChangeRequestPlace, ChangeRequestVerb, ChangeState, Checks, ChecksRequired, ChecksStand,
-    Closed, Comment, Filed, Forge, HeadAndLabels, Label, Merge, MergeAsked, MergeTarget, MergeWhen,
-    NotSetUp, Rerun, Unit,
+    ChangeRequestPlace, ChangeRequestSeen, ChangeRequestVerb, ChangeState, Checks, ChecksRequired,
+    ChecksStand, Closed, Comment, Filed, Forge, HeadAndLabels, Label, Merge, MergeAsked,
+    MergeTarget, MergeWhen, NotSetUp, Rerun, Unit,
 };
 use crate::containment::Guarded;
+use crate::vcs::Committed;
 use crate::{config, retry};
 
 /// What `gh`, or the forge through it, says when it will not merge a change request because it
@@ -1059,16 +1060,122 @@ impl Forge for GitHub {
         args.extend(["--json", "headRefName,labels,isCrossRepository"]);
         let json = self.gh(dir, &args)?;
         let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        Ok(HeadAndLabels {
-            branch: text(&v["headRefName"]),
-            own: v["isCrossRepository"] == false,
-            labels: v["labels"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|l| text(&l["name"]))
-                .collect(),
+        Ok(head_and_labels(&v))
+    }
+
+    fn change_request_see(
+        &self,
+        dir: &Path,
+        place: &ChangeRequestPlace,
+    ) -> Result<ChangeRequestSeen> {
+        let mut args = place_args("view", place);
+        args.extend([
+            "--json",
+            "headRefName,labels,isCrossRepository,headRefOid,baseRefName,changedFiles,url",
+        ]);
+        let v: Value =
+            serde_json::from_str(&self.gh(dir, &args)?).context("gh printed invalid JSON")?;
+        let said = |key: &str| {
+            let text = v[key].as_str().filter(|text| !text.is_empty());
+            text.map(str::to_string)
+                .with_context(|| format!("gh did not give the change request's {key}"))
+        };
+        Ok(ChangeRequestSeen {
+            url: said("url")?,
+            head: head_and_labels(&v),
+            commit: said("headRefOid")?,
+            base: said("baseRefName")?,
+            files: v["changedFiles"]
+                .as_u64()
+                .context("gh did not say how many files the change request changes")?,
         })
+    }
+
+    fn base_files_read(
+        &self,
+        dir: &Path,
+        seen: &ChangeRequestSeen,
+        files: &[&str],
+    ) -> Result<Vec<Committed>> {
+        let at = PullAddress::parse(&seen.url)?;
+        let base = format!("refs/heads/{}", seen.base);
+        let mut args: Vec<String> = ["api", "--hostname", at.host, "graphql"]
+            .map(String::from)
+            .into();
+        let mut field = |name: &str, value: &str| {
+            args.extend(["-f".to_string(), format!("{name}={value}")]);
+        };
+        field("owner", at.owner);
+        field("name", at.name);
+        field("base", &base);
+        // `file(path:)` would give the mode too, but fails the whole query when there is no such file.
+        let mut declared = String::new();
+        let mut asked = String::new();
+        for (i, file) in files.iter().enumerate() {
+            let (parent, _) = file.rsplit_once('/').unwrap_or(("", file));
+            field(&format!("d{i}"), &format!("{base}:{parent}"));
+            field(&format!("f{i}"), &format!("{base}:{file}"));
+            declared += &format!(",$d{i}:String!,$f{i}:String!");
+            asked += &format!(
+                " d{i}:object(expression:$d{i}){{...on Tree{{entries{{name mode}}}}}} f{i}:object(expression:$f{i}){{...on Blob{{text isTruncated}}}}"
+            );
+        }
+        field("query", &format!(
+            "query($owner:String!,$name:String!,$base:String!{declared}){{repository(owner:$owner,name:$name){{base:ref(qualifiedName:$base){{name}}{asked}}}}}"
+        ));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let v: Value =
+            serde_json::from_str(&self.gh(dir, &args)?).context("gh printed invalid JSON")?;
+        let found = &v["data"]["repository"];
+        anyhow::ensure!(
+            found["base"]["name"].is_string(),
+            "the forge does not have the base branch"
+        );
+        files
+            .iter()
+            .enumerate()
+            .map(|(i, file)| committed_from(file, &found[format!("d{i}")], &found[format!("f{i}")]))
+            .collect()
+    }
+
+    fn change_request_files_list(
+        &self,
+        dir: &Path,
+        seen: &ChangeRequestSeen,
+    ) -> Result<Vec<String>> {
+        let at = PullAddress::parse(&seen.url)?;
+        let endpoint = format!(
+            "repos/{}/{}/pulls/{}/files?per_page=100",
+            at.owner, at.name, at.number
+        );
+        let args = [
+            "api",
+            "--hostname",
+            at.host,
+            "--paginate",
+            "--slurp",
+            &endpoint,
+        ];
+        let pages: Vec<Vec<Value>> = serde_json::from_str(&self.gh(dir, &args)?)
+            .context("gh printed something that is not a list of pages")?;
+        let files: Vec<Value> = pages.into_iter().flatten().collect();
+        // The forge lists no more than 3000.
+        anyhow::ensure!(
+            files.len() as u64 == seen.files,
+            "the forge lists {} of the {} files the change request changes",
+            files.len(),
+            seen.files
+        );
+        let mut paths = Vec::new();
+        for file in &files {
+            let path = file["filename"].as_str();
+            paths.push(
+                path.context("the forge did not name a changed file")?
+                    .to_string(),
+            );
+            paths.extend(file["previous_filename"].as_str().map(str::to_string));
+        }
+        Ok(paths)
     }
 
     fn change_request_own_list(&self, repo: &Path, branch: &str) -> Result<Vec<ChangeRequest>> {
@@ -1651,6 +1758,65 @@ impl GitHub {
     }
 }
 
+/// The parts of a change request's address, `https://<host>/<owner>/<name>/pull/<number>`.
+struct PullAddress<'a> {
+    host: &'a str,
+    owner: &'a str,
+    name: &'a str,
+    number: &'a str,
+}
+
+impl<'a> PullAddress<'a> {
+    fn parse(url: &'a str) -> Result<Self> {
+        let parts: Vec<&str> = url
+            .strip_prefix("https://")
+            .unwrap_or_default()
+            .split('/')
+            .collect();
+        let [host, owner, name, "pull", number] = parts[..] else {
+            bail!("gh did not give the change request's address");
+        };
+        Ok(PullAddress {
+            host,
+            owner,
+            name,
+            number,
+        })
+    }
+}
+
+fn head_and_labels(v: &Value) -> HeadAndLabels {
+    HeadAndLabels {
+        branch: text(&v["headRefName"]),
+        own: v["isCrossRepository"] == false,
+        labels: v["labels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|l| text(&l["name"]))
+            .collect(),
+    }
+}
+
+/// What a commit has at `file`, given the entries of the `directory` it is in and its `blob`, as the
+/// forge printed them.
+fn committed_from(file: &str, directory: &Value, blob: &Value) -> Result<Committed> {
+    const PLAIN: [u64; 2] = [0o100644, 0o100755];
+    let name = file.rsplit('/').next().unwrap_or(file);
+    let mut entries = directory["entries"].as_array().into_iter().flatten();
+    let Some(entry) = entries.find(|entry| entry["name"] == name) else {
+        return Ok(Committed::Missing);
+    };
+    if !entry["mode"].as_u64().is_some_and(|m| PLAIN.contains(&m)) {
+        return Ok(Committed::Other);
+    }
+    let text = blob["text"]
+        .as_str()
+        .filter(|_| blob["isTruncated"] == false);
+    text.map(|text| Committed::Plain(text.to_string()))
+        .with_context(|| format!("the forge did not give the whole text of {file}"))
+}
+
 /// What `gh pr checks` printed.
 enum Reported {
     /// No check is reported.
@@ -1987,8 +2153,20 @@ impl<'a> MergeWords<'a> {
     }
 }
 
-/// The merge a PUT of the merge API asks for, in the repository its path names.
+/// The merge a PUT of the merge API asks for, in the repository its path names, or one of the GraphQL
+/// API, which names a change request by an id only the forge can read.
 fn api_merge_asked(words: &[String]) -> Option<MergeAsked> {
+    const MUTATIONS: [&str; 2] = ["mergePullRequest", "enablePullRequestAutoMerge"];
+    if words.iter().any(|w| w == "graphql")
+        && words
+            .iter()
+            .any(|w| MUTATIONS.iter().any(|m| w.contains(m)))
+    {
+        return Some(MergeAsked {
+            target: MergeTarget::Unknown,
+            when: MergeWhen::Now,
+        });
+    }
     let action = action_read(words)?;
     let path = words.iter().find(|w| w.contains("/pulls/"));
     let repository = path

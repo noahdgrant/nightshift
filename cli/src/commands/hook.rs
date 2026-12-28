@@ -1,15 +1,19 @@
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::{Args as ClapArgs, ValueEnum};
 
 use crate::approvals::{Approvals, FileApprovals, NoApprovals};
 use crate::containment::{place_find, Place};
-use crate::harness::{Decision, ShellCommand, ToolMerge};
+use crate::harness::{Decision, Prompts, ShellCommand, ToolMerge};
 use crate::manifest::SuperviseHooks;
 use crate::runlog::RunLog;
-use crate::{deploy_guard, finish, forge, harness, merge_guard, os, supervise, vcs};
+use crate::states::risk;
+use crate::supervise::MergeBy;
+use crate::{
+    deploy_guard, finish, forge, harness, manifest, merge_guard, merge_holds, os, supervise, vcs,
+};
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -99,45 +103,38 @@ fn pre_tool(input: String, place: Place) -> Result<Option<Decision>> {
     let dir = dir_or_here(said)?;
     // Outside a repository there is no page and no setting.
     let checkout = vcs::get().workspace_find(&dir).ok();
-    let held = checkout.clone().filter(|root| {
-        merge_guard::wanted(root)
-            && match &call {
-                Call::Shell(call) => {
-                    merge_guard::merges(os::get().as_ref(), forge::get().as_ref(), &call.script)
-                }
-                Call::Merge(_) => true,
-            }
-    });
-    let Some(root) = held else {
+    let checks = checkout.as_deref().is_some_and(merge_guard::wanted);
+    let rules = match (place, &checkout) {
+        (Place::Session, _) => SuperviseHooks::Off,
+        (Place::Outside, Some(root)) => supervise::rules_wanted(root),
+        (Place::Outside, None) => SuperviseHooks::On,
+    };
+    let merges = match &call {
+        Call::Shell(call) => {
+            merge_guard::merges(os::get().as_ref(), forge::get().as_ref(), &call.script)
+        }
+        Call::Merge(_) => true,
+    };
+    let held = (checks || rules == SuperviseHooks::On) && merges;
+    let session = Session {
+        harness_input: input,
+        dir,
+        checkout,
+        place,
+        prompts,
+        checks,
+        rules,
+    };
+    if !held {
         return Ok(match &call {
-            Call::Shell(call) => shell_decide(call, &dir, checkout.as_deref(), place, None),
+            Call::Shell(call) => session.shell_decide(call),
             Call::Merge(_) => None,
         });
-    };
+    }
     let (tell, told) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let (os, vcs, forge, harness) = (os::get(), vcs::get(), forge::get(), harness::get());
-        let session = harness.hook_session_read(&input);
-        let merging = merge_guard::Merging {
-            os: os.as_ref(),
-            vcs: vcs.as_ref(),
-            forge: forge.as_ref(),
-            session: session.as_ref(),
-            harness: harness.as_ref(),
-            prompts,
-            place,
-            root: &root,
-            dir: &dir,
-        };
-        let decision = match &call {
-            Call::Merge(call) => merging.tool_decide(&call.asked),
-            Call::Shell(call) => {
-                let held = merging.script_decide(&call.script);
-                shell_decide(call, &dir, Some(&root), place, held)
-            }
-        };
         // Nobody listens after the time is up.
-        let _ = tell.send(decision);
+        let _ = tell.send(session.merge_decide(&call));
     });
     // The thread may also have ended badly.
     Ok(told
@@ -145,54 +142,127 @@ fn pre_tool(input: String, place: Place) -> Result<Option<Decision>> {
         .unwrap_or_else(|_| Some(merge_guard::unanswered(place, prompts))))
 }
 
-/// What the deploy page of `checkout` and the rules of `ns-supervise` say of `call`, with what was
-/// said of the merges in it.
-fn shell_decide(
-    call: &ShellCommand,
-    dir: &Path,
-    checkout: Option<&Path>,
+/// The session a tool call is from, and what holds it there.
+struct Session {
+    /// What the harness gave the hook.
+    harness_input: String,
+    dir: PathBuf,
+    /// The top of the checkout it is in.
+    checkout: Option<PathBuf>,
     place: Place,
-    held: Option<Decision>,
-) -> Option<Decision> {
-    if matches!(held, Some(Decision::Refuse(_))) {
-        return held;
+    prompts: Prompts,
+    /// Whether its merges wait for their checks.
+    checks: bool,
+    rules: SuperviseHooks,
+}
+
+impl Session {
+    /// What the deploy page and the rules of `ns-supervise` say of `call`, but for its merges.
+    fn shell_decide(&self, call: &ShellCommand) -> Option<Decision> {
+        let (os, forge) = (os::get(), forge::get());
+        let guarded = self.checkout.as_ref().and_then(|root| {
+            deploy_guard::decide(
+                os.as_ref(),
+                forge.as_ref(),
+                call,
+                &self.dir,
+                root,
+                self.place,
+            )
+        });
+        if self.rules == SuperviseHooks::Off || matches!(guarded, Some(Decision::Refuse(_))) {
+            return guarded;
+        }
+        let ruled = supervise::shell_command_decide(
+            os.as_ref(),
+            vcs::get().as_ref(),
+            forge.as_ref(),
+            &call.script,
+            &self.dir,
+        );
+        stronger(guarded, ruled)
     }
-    let vcs = vcs::get();
-    let os = os::get();
-    let forge = forge::get();
-    let guarded = checkout
-        .and_then(|root| deploy_guard::decide(os.as_ref(), forge.as_ref(), call, dir, root, place));
-    let guarded = stronger(guarded, held);
-    let rules = match (place, checkout) {
-        (Place::Session, _) => SuperviseHooks::Off,
-        (Place::Outside, Some(root)) => supervise::rules_wanted(root),
-        (Place::Outside, None) => SuperviseHooks::On,
-    };
-    if rules == SuperviseHooks::Off || matches!(guarded, Some(Decision::Refuse(_))) {
-        return guarded;
+
+    /// What is said of `call`, which merges: whether its checks have passed, then what else holds it,
+    /// then whether a person must merge.
+    fn merge_decide(&self, call: &Call) -> Option<Decision> {
+        let (os, vcs, forge, harness) = (os::get(), vcs::get(), forge::get(), harness::get());
+        let session = harness.hook_session_read(&self.harness_input);
+        let guard = merge_guard::Merging {
+            os: os.as_ref(),
+            vcs: vcs.as_ref(),
+            forge: forge.as_ref(),
+            session: session.as_ref(),
+            harness: harness.as_ref(),
+            prompts: self.prompts,
+            place: self.place,
+            root: self.checkout.as_deref().unwrap_or(&self.dir),
+            dir: &self.dir,
+        };
+        let checked = match call {
+            _ if !self.checks => None,
+            Call::Shell(call) => guard.script_decide(&call.script),
+            Call::Merge(call) => guard.tool_decide(&call.asked),
+        };
+        if matches!(checked, Some(Decision::Refuse(_))) {
+            return checked;
+        }
+        let ruled = match call {
+            Call::Shell(call) => self.shell_decide(call),
+            Call::Merge(_) => None,
+        };
+        let asked = stronger(checked, ruled);
+        if matches!(asked, Some(Decision::Refuse(_))) {
+            return asked;
+        }
+        let merges = match call {
+            Call::Shell(call) => guard.merges_find(&call.script),
+            Call::Merge(call) => vec![merge_guard::Merge {
+                asked: call.asked.clone(),
+                at: Some(self.dir.clone()),
+            }],
+        };
+        // Outside a repository there is nothing to approve or log: no merge is allowed.
+        let root = vcs.root_find(&self.dir);
+        let state = root.and_then(|root| {
+            Ok((
+                FileApprovals::open(vcs.as_ref(), &root)?,
+                RunLog::open(vcs.as_ref(), &root)?,
+                // A setting that cannot be read turns nothing off.
+                manifest::risk_mode_read(&root).unwrap_or(risk::Mode::Hold),
+            ))
+        });
+        let (log, risk) = match &state {
+            Ok((_, log, risk)) => (Some(log), *risk),
+            Err(_) => (None, risk::Mode::Hold),
+        };
+        let look = merge_holds::Look {
+            forge: forge.as_ref(),
+            log,
+            risk,
+            dir: &self.dir,
+        };
+        let held: Vec<_> = merges.iter().map(|merge| look.held_find(merge)).collect();
+        // An approval is for a unit's merge, not for what else is asked about here.
+        let approvals: &dyn Approvals = match (&state, &asked, self.place) {
+            (Ok((approvals, ..)), None, Place::Outside) => approvals,
+            (Ok(_), _, _) | (Err(_), _, _) => &NoApprovals,
+        };
+        let merging = supervise::Merging {
+            os: os.as_ref(),
+            forge: forge.as_ref(),
+            approvals,
+            log,
+            place: self.place,
+            prompts: self.prompts,
+            dir: &self.dir,
+        };
+        let by = match call {
+            Call::Shell(call) => MergeBy::Script(&call.script),
+            Call::Merge(_) => MergeBy::Tool,
+        };
+        stronger(asked, merging.merge_decide(by, &held))
     }
-    // Outside a repository there is nothing to approve or log: no merge is allowed.
-    let state = vcs.root_find(dir).and_then(|root| {
-        Ok((
-            FileApprovals::open(vcs.as_ref(), &root)?,
-            RunLog::open(vcs.as_ref(), &root)?,
-        ))
-    });
-    // An approval is for a unit's merge, not for what is asked about here.
-    let (approvals, log): (&dyn Approvals, Option<&RunLog>) = match (&state, &guarded) {
-        (Ok((approvals, log)), None) => (approvals, Some(log)),
-        (Ok(_), Some(_)) | (Err(_), _) => (&NoApprovals, None),
-    };
-    let ruled = supervise::shell_command_decide(
-        os.as_ref(),
-        vcs.as_ref(),
-        forge.as_ref(),
-        approvals,
-        log,
-        &call.script,
-        dir,
-    );
-    stronger(guarded, ruled)
 }
 
 /// The decision that holds when both are given: a refusal wins over a question, and a question over
@@ -202,7 +272,7 @@ fn stronger(first: Option<Decision>, second: Option<Decision>) -> Option<Decisio
         (Some(Decision::Refuse(why)), _) | (_, Some(Decision::Refuse(why))) => {
             Some(Decision::Refuse(why))
         }
-        (Some(Decision::Ask(first)), Some(Decision::Ask(second))) => {
+        (Some(Decision::Ask(first)), Some(Decision::Ask(second))) if first != second => {
             Some(Decision::Ask(format!("{first}\n\n{second}")))
         }
         (Some(Decision::Ask(why)), _) | (_, Some(Decision::Ask(why))) => Some(Decision::Ask(why)),

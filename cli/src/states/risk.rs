@@ -259,6 +259,25 @@ pub fn hold_recorded(
     })
 }
 
+/// Why a person merges the change of `unit` at `commit` while `[merge] risk` is `mode`, as the run
+/// log's `events` say of that very commit. `None` when its answer lets the change go. It reads no
+/// commit, so an answer given before a rebase counts for nothing here.
+pub fn hold_of_commit(events: &[Value], unit: &str, commit: &str, mode: Mode) -> Option<String> {
+    match mode {
+        Mode::Off | Mode::Record => return None,
+        Mode::Hold => {}
+    }
+    let said = recorded(events, unit, |asked| Ok(asked.head == commit));
+    match said {
+        Ok(Some(Recorded::Said(Risk::Pass(_)))) => None,
+        Ok(Some(Recorded::Said(Risk::Hold(reason)))) => Some(held_say(&reason)),
+        Ok(Some(Recorded::Failed) | None) | Err(_) => Some(
+            "the risk classifier has given no answer on this commit, and `[merge] risk` is `hold`"
+                .to_string(),
+        ),
+    }
+}
+
 /// How [`held_say`] starts.
 const HELD: &str = "the risk classifier wants a person to look, so a person merges it: ";
 

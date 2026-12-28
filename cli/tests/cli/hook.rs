@@ -6,7 +6,8 @@ use serde_json::{json, Value};
 /// A `gh` whose `pr view` prints `view.json` beside it, or `view-<name>.json` for a change request
 /// that has one, or fails when there is neither, and that logs every call. The change request's
 /// checks are those of `checks.json`, or one that passed, and the runs of its commit those of
-/// `runs.json`, or none.
+/// `runs.json`, or none. It changes the files of `files.json`, or `src/a.rs`, and the base branch
+/// has the files of `base.json`, or none that says who merges what.
 fn gh(repo: &Repo) -> std::path::PathBuf {
     let tmp = repo.path.parent().unwrap();
     let bin = tmp.join("bin");
@@ -16,6 +17,8 @@ fn gh(repo: &Repo) -> std::path::PathBuf {
         ("checks.sh", checks(&[("ci", "pass", "SUCCESS")])),
         ("runs.json", "[]".to_string()),
         ("recent.json", "[]".to_string()),
+        ("files.json", files(&[("src/a.rs", None)])),
+        ("base.json", base_files(&[])),
     ] {
         if !tmp.join(file).exists() {
             std::fs::write(tmp.join(file), default).unwrap();
@@ -25,13 +28,15 @@ fn gh(repo: &Repo) -> std::path::PathBuf {
         &bin,
         "gh",
         &format!(
-            "echo \"$@\" >> \"{log}\"\ncase \"$1 $2\" in\n  \"pr view\" | \"pr checks\") if [ ! -f \"{view}\" ] && [ ! -f \"{named}-$3.json\" ]; then echo 'no pull requests found' >&2; exit 1; fi;;\nesac\ncase \"$*\" in\n  \"pr view\"*headRefOid*) cat \"{head}\"; exit;;\nesac\ncase \"$1 $2\" in\n  \"pr checks\") eval \"$(cat \"{checks}\")\";;\n  \"run list\") cat \"{runs}\";;\n  \"workflow list\") echo '[]';;\n  \"pr view\") if [ -f \"{named}-$3.json\" ]; then cat \"{named}-$3.json\"; elif [ -f \"{view}\" ]; then cat \"{view}\"; else echo 'no pull requests found' >&2; exit 1; fi;;\n  \"api --paginate\") cat \"{units}\";;\n  \"pr list\") case \"$*\" in *\"--limit 10 \"*) cat \"{recent}\";; *) echo '[]';; esac;;\n  \"api repos/{{owner}}/{{repo}}\") echo '{{\"html_url\":\"https://github.com/o/r\"}}';;\nesac",
+            "echo \"$@\" >> \"{log}\"\ncase \"$1 $2\" in\n  \"pr view\" | \"pr checks\") if [ ! -f \"{view}\" ] && [ ! -f \"{named}-$3.json\" ]; then echo 'no pull requests found' >&2; exit 1; fi;;\nesac\ncase \"$*\" in\n  \"pr view\"*baseRefName*) ;;\n  *\" graphql \"*) cat \"{base}\"; exit;;\n  *\"/files?per_page\"*) cat \"{files}\"; exit;;\n  \"pr view\"*headRefOid*) cat \"{head}\"; exit;;\nesac\ncase \"$1 $2\" in\n  \"pr checks\") eval \"$(cat \"{checks}\")\";;\n  \"run list\") cat \"{runs}\";;\n  \"workflow list\") echo '[]';;\n  \"pr view\") if [ -f \"{named}-$3.json\" ]; then cat \"{named}-$3.json\"; elif [ -f \"{view}\" ]; then cat \"{view}\"; else echo 'no pull requests found' >&2; exit 1; fi;;\n  \"api --paginate\") cat \"{units}\";;\n  \"pr list\") case \"$*\" in *\"--limit 10 \"*) cat \"{recent}\";; *) echo '[]';; esac;;\n  \"api repos/{{owner}}/{{repo}}\") echo '{{\"html_url\":\"https://github.com/o/r\"}}';;\nesac",
             log = tmp.join("gh.log").display(),
             view = tmp.join("view.json").display(),
             head = tmp.join("head.json").display(),
             checks = tmp.join("checks.sh").display(),
             runs = tmp.join("runs.json").display(),
             recent = tmp.join("recent.json").display(),
+            base = tmp.join("base.json").display(),
+            files = tmp.join("files.json").display(),
             named = tmp.join("view").display(),
             units = tmp.join("units.json").display(),
         ),
@@ -77,8 +82,65 @@ fn change_request(repo: &Repo, branch: &str, labels: &[&str]) {
 }
 
 fn view(repo: &Repo, says: &Value) {
-    let file = repo.path.parent().unwrap().join("view.json");
-    std::fs::write(file, says.to_string()).unwrap();
+    forge_says(repo, "view.json", &seen(says));
+}
+
+/// What `gh pr view` prints of a change request of which `says` is known.
+fn seen(says: &Value) -> String {
+    let mut seen = json!({
+        "headRefOid": "0123abc",
+        "baseRefName": "main",
+        "changedFiles": 1,
+        "url": "https://github.com/o/r/pull/34",
+    });
+    let all = seen.as_object_mut().unwrap();
+    all.extend(says.as_object().unwrap().clone());
+    seen.to_string()
+}
+
+/// What the forge lists of a change to `files`, each with the name it had before when it was renamed.
+fn files(files: &[(&str, Option<&str>)]) -> String {
+    let files: Vec<_> = files
+        .iter()
+        .map(|(name, before)| json!({ "filename": name, "previous_filename": before }))
+        .collect();
+    json!([files]).to_string()
+}
+
+/// What the forge says of a base branch that has `files`, each with its mode and its text.
+fn base_files(files: &[(&str, u32, &str)]) -> String {
+    let mut base = json!({ "base": { "name": "main" } });
+    let asked = [
+        ".github/CODEOWNERS",
+        "CODEOWNERS",
+        "docs/CODEOWNERS",
+        ".nightshift/nightshift.toml",
+    ];
+    for (i, path) in asked.iter().enumerate() {
+        if let Some((_, mode, text)) = files.iter().find(|(name, ..)| name == path) {
+            let name = path.rsplit('/').next();
+            base[format!("d{i}")] = json!({ "entries": [{ "name": name, "mode": mode }] });
+            base[format!("f{i}")] = json!({ "text": text, "isTruncated": false });
+        }
+    }
+    json!({ "data": { "repository": base } }).to_string()
+}
+
+const PLAIN: u32 = 0o100644;
+
+/// Gives the base branch a `CODEOWNERS` that holds `text`.
+fn owners(repo: &Repo, text: &str) {
+    let file = base_files(&[(".github/CODEOWNERS", PLAIN, text)]);
+    forge_says(repo, "base.json", &file);
+}
+
+/// Writes to the run log that `ship` left `unit` at `commit`, with `holds`.
+fn shipped(repo: &Repo, unit: &str, commit: &str, holds: &[&str]) {
+    let dir = repo.path.join(".git/ns");
+    std::fs::create_dir_all(&dir).unwrap();
+    let pushed = json!({ "unit": unit, "state": "ship", "pushed": commit });
+    let held = json!({ "unit": unit, "state": "ship", "holds": holds });
+    std::fs::write(dir.join("runs.jsonl"), format!("{pushed}\n{held}\n")).unwrap();
 }
 
 /// The change request `name` alone.
@@ -89,7 +151,7 @@ fn change_request_named(repo: &Repo, name: &str, branch: &str, labels: &[&str]) 
             .parent()
             .unwrap()
             .join(format!("view-{name}.json")),
-        json!({ "headRefName": branch, "labels": labels, "isCrossRepository": false }).to_string(),
+        seen(&json!({ "headRefName": branch, "labels": labels, "isCrossRepository": false })),
     )
     .unwrap();
 }
@@ -531,8 +593,10 @@ fn a_merge_or_a_close_in_a_loop_a_condition_or_a_group_is_held_to_the_rules() {
         reason.contains("cannot be told which change request this merges"),
         "{reason}"
     );
-    // The forge says nothing of a merge that is read whole.
-    assert_eq!(verdict(&repo, "if gh pr merge 36; then echo; fi"), None);
+    // The forge says nothing of it, so nobody knows who merges it.
+    let (decision, reason) = decide(&repo, "if gh pr merge 36; then echo; fi").unwrap();
+    assert_eq!(decision, "ask");
+    assert!(reason.contains("whether a person must merge"), "{reason}");
 }
 
 #[test]
@@ -721,7 +785,243 @@ fn a_merge_through_the_api_asks_approved_or_not() {
 fn merging_a_change_request_not_held_runs() {
     let repo = Repo::new();
     change_request(&repo, "ns/12", &["type:feat"]);
+    owners(&repo, "/scripts/ @me\n");
+    shipped(&repo, "12", "0123abc", &[]);
     assert_eq!(verdict(&repo, "gh pr merge 34 --squash"), None);
+    assert!(merges_logged(&repo).is_empty());
+}
+
+#[test]
+fn a_merge_of_a_path_with_an_owner_asks_with_no_label_in_every_layer() {
+    for repo in [Repo::new(), framework()] {
+        change_request(&repo, "fix-typo", &[]);
+        owners(&repo, "/src/ @me\n");
+        for command in [
+            "gh pr merge 34 --squash",
+            "timeout 60 gh pr merge --auto 34",
+        ] {
+            let (decision, reason) = decide(&repo, command).unwrap();
+            assert_eq!(decision, "ask", "{command}");
+            assert!(
+                reason.contains("src/a.rs has an owner in .github/CODEOWNERS (line 1: /src/)"),
+                "{reason}"
+            );
+        }
+        owners(&repo, "/docs/ @me\n");
+        assert_eq!(decide(&repo, "gh pr merge 34"), None);
+        // The old name of a file is a path the change touches too.
+        forge_says(&repo, "files.json", &files(&[("b.rs", Some("docs/b.rs"))]));
+        let (decision, reason) = decide(&repo, "gh pr merge 34").unwrap();
+        assert_eq!(decision, "ask");
+        assert!(reason.contains("docs/b.rs has an owner"), "{reason}");
+    }
+}
+
+#[test]
+fn with_no_owners_file_only_the_merge_of_a_unit_asks() {
+    for repo in [Repo::new(), framework()] {
+        change_request(&repo, "fix-typo", &[]);
+        assert_eq!(decide(&repo, "gh pr merge 34"), None);
+        assert!(!gh_log(&repo).contains("/files"), "{}", gh_log(&repo));
+    }
+    let repo = Repo::new();
+    change_request(&repo, "ns/12", &[]);
+    shipped(&repo, "12", "0123abc", &[]);
+    let (decision, reason) = decide(&repo, "gh pr merge 34").unwrap();
+    assert_eq!(decision, "ask");
+    assert!(reason.contains("has no CODEOWNERS file"), "{reason}");
+}
+
+#[test]
+fn a_merge_asks_when_the_owners_or_the_files_cannot_be_told() {
+    let repo = framework();
+    let truncated = base_files(&[("CODEOWNERS", PLAIN, "/docs/ @me\n")])
+        .replace("\"isTruncated\":false", "\"isTruncated\":true");
+    let gone = json!({ "data": { "repository": { "base": null } } }).to_string();
+    for base in [
+        "{}".to_string(),
+        gone,
+        truncated,
+        base_files(&[("CODEOWNERS", 0o120000, "x")]),
+        base_files(&[("CODEOWNERS", PLAIN, "/docs/ me\n")]),
+    ] {
+        forge_says(&repo, "base.json", &base);
+        assert_eq!(
+            verdict(&repo, "gh pr merge 34").as_deref(),
+            Some("ask"),
+            "{base}"
+        );
+    }
+    owners(&repo, "/docs/ @me\n");
+    // One of two files is listed.
+    view(
+        &repo,
+        &json!({ "headRefName": "x", "labels": [], "isCrossRepository": false, "changedFiles": 2 }),
+    );
+    let (decision, reason) = decide(&repo, "gh pr merge 34").unwrap();
+    assert_eq!(decision, "ask");
+    assert!(reason.contains("lists 1 of the 2 files"), "{reason}");
+}
+
+#[test]
+fn a_merge_that_two_people_must_approve_asks_and_an_approval_does_not_cover_it() {
+    let repo = Repo::new();
+    let two = "[merge]\ntwo_approvals = [\"/src/\"]\n";
+    forge_says(
+        &repo,
+        "base.json",
+        &base_files(&[
+            (".github/CODEOWNERS", PLAIN, "/docs/ @me\n"),
+            (".nightshift/nightshift.toml", PLAIN, two),
+        ]),
+    );
+    change_request(&repo, "fix-typo", &[]);
+    let (decision, reason) = decide(&repo, "gh pr merge 34").unwrap();
+    assert_eq!(decision, "ask");
+    assert!(reason.contains("src/a.rs matches `/src/`"), "{reason}");
+    change_request(&repo, "ns/12", &[]);
+    shipped(&repo, "12", "0123abc", &[]);
+    approve(&repo, &["12"]).success();
+    let (decision, reason) = decide(&repo, "gh pr merge 34").unwrap();
+    assert_eq!(decision, "ask");
+    assert!(
+        reason.contains("does not look whether they have"),
+        "{reason}"
+    );
+    assert!(merges_logged(&repo).is_empty());
+}
+
+#[test]
+fn a_merge_of_a_unit_asks_for_what_ship_found_and_when_it_found_nothing_of_this_commit() {
+    let repo = Repo::new();
+    change_request(&repo, "ns/12", &[]);
+    owners(&repo, "/docs/ @me\n");
+    let asks = |why: &str| {
+        let (decision, reason) = decide(&repo, "gh pr merge 34").unwrap();
+        assert_eq!(decision, "ask");
+        assert!(reason.contains(why), "{reason}");
+    };
+    asks("what it found is not known");
+    shipped(&repo, "12", "4567def", &[]);
+    asks("what it found is not known");
+    shipped(&repo, "12", "0123abc", &["the recorded base was refused"]);
+    asks("the recorded base was refused");
+    approve(&repo, &["12"]).success();
+    assert_eq!(verdict(&repo, "gh pr merge 34").as_deref(), Some("allow"));
+    assert_eq!(merges_logged(&repo).len(), 1);
+}
+
+#[test]
+fn a_merge_of_a_unit_asks_unless_a_classifier_that_holds_passed_this_commit() {
+    let repo = Repo::new();
+    std::fs::write(
+        repo.path.join(".nightshift/nightshift.toml"),
+        "layer = \"factory\"\n[merge]\nrisk = \"hold\"\n",
+    )
+    .unwrap();
+    change_request(&repo, "ns/12", &[]);
+    owners(&repo, "/docs/ @me\n");
+    let answered = |commit: &str, risk: &str| {
+        shipped(&repo, "12", "0123abc", &[]);
+        let log = repo.path.join(".git/ns/runs.jsonl");
+        let answer = json!({ "unit": "12", "commit": commit, "base": "b", "risk": risk, "reason": "it drops a table" });
+        let before = std::fs::read_to_string(&log).unwrap();
+        std::fs::write(&log, format!("{before}{answer}\n")).unwrap();
+        decide(&repo, "gh pr merge 34").map(|(_, reason)| reason)
+    };
+    assert_eq!(answered("0123abc", "pass"), None);
+    let held = answered("0123abc", "hold").unwrap();
+    assert!(held.contains("it drops a table"), "{held}");
+    for (commit, risk) in [("4567def", "pass"), ("0123abc", "failed")] {
+        let held = answered(commit, risk).unwrap();
+        assert!(
+            held.contains("has given no answer on this commit"),
+            "{held}"
+        );
+    }
+}
+
+#[test]
+fn a_merge_of_an_owned_path_is_refused_where_a_question_reaches_nobody() {
+    let repo = framework();
+    owners(&repo, "/src/ @me\n");
+    let merge = json!({ "command": "gh pr merge 34" });
+    let bypass = tool_input(&repo, "Bash", &merge, "bypassPermissions").to_string();
+    assert_eq!(
+        decided(&mut hook(&repo, "pre-tool", &bypass)).unwrap().0,
+        "deny"
+    );
+    let default = tool_input(&repo, "Bash", &merge, "default").to_string();
+    let mut unattended = hook(&repo, "pre-tool", &default);
+    unattended.env("NS_SESSION", "1");
+    assert_eq!(decided(&mut unattended).unwrap().0, "deny");
+}
+
+#[test]
+fn an_approval_given_ahead_answers_for_an_owned_path_of_a_unit_and_of_nothing_else() {
+    for approval in [&["12"][..], &["--all", "--until", "06:30"]] {
+        let repo = Repo::new();
+        owners(&repo, "/src/ @me\n");
+        change_request(&repo, "ns/12", &[]);
+        shipped(&repo, "12", "0123abc", &["src/a.rs has an owner"]);
+        assert_eq!(verdict(&repo, "gh pr merge 34").as_deref(), Some("ask"));
+        approve(&repo, approval).success();
+        for mode in ["default", "bypassPermissions"] {
+            let merge = json!({ "command": "gh pr merge 34 --squash" });
+            let input = tool_input(&repo, "Bash", &merge, mode).to_string();
+            let (decision, _) = decided(&mut hook(&repo, "pre-tool", &input)).unwrap();
+            assert_eq!(decision, "allow", "{mode}");
+        }
+        assert_eq!(merges_logged(&repo).len(), 2);
+        change_request(&repo, "fix-typo", &[]);
+        assert_eq!(verdict(&repo, "gh pr merge 34").as_deref(), Some("ask"));
+    }
+}
+
+#[test]
+fn a_merge_by_a_tool_asks_for_an_owned_path_until_the_unit_is_approved() {
+    let repo = Repo::new();
+    change_request(&repo, "ns/12", &[]);
+    owners(&repo, "/src/ @me\n");
+    let merge = || {
+        let input = json!({ "repository": "o/r", "number": 34 });
+        let input = tool_input(&repo, "mcp__t3-code__pull_request_merge", &input, "default");
+        decided(&mut hook(&repo, "pre-tool", &input.to_string())).unwrap()
+    };
+    let (decision, reason) = merge();
+    assert_eq!(decision, "ask");
+    assert!(reason.contains("src/a.rs has an owner"), "{reason}");
+    approve(&repo, &["12"]).success();
+    // It may be the unit 12 of another repository.
+    assert_eq!(merge().0, "ask");
+    shipped(&repo, "12", "0123abc", &[]);
+    assert_eq!(merge().0, "allow");
+    assert_eq!(merges_logged(&repo).len(), 1);
+}
+
+#[test]
+fn the_owners_hold_a_merge_when_its_checks_do_not_and_no_other_command() {
+    let repo = Repo::new();
+    checks_aside(&repo);
+    change_request(&repo, "fix-typo", &[]);
+    owners(&repo, "/src/ @me\n");
+    assert_eq!(verdict(&repo, "gh pr merge 34").as_deref(), Some("ask"));
+    // A forge that says nothing in time has a person asked here too.
+    let merge = tool_input(
+        &repo,
+        "Bash",
+        &json!({ "command": "gh pr merge 34" }),
+        "default",
+    );
+    let mut late = hook(&repo, "pre-tool", &merge.to_string());
+    late.env("NS_MERGE_GUARD_LIMIT_SECONDS", "0");
+    let (_, reason) = decided(&mut late).unwrap();
+    assert!(reason.contains("did not say in time"), "{reason}");
+    forge_says(&repo, "gh.log", "");
+    for command in ["ls", "git push", "gh pr view 34", "gh pr merge --help"] {
+        assert_eq!(decide(&repo, command), None, "{command}");
+    }
+    assert_eq!(gh_log(&repo), "");
 }
 
 #[test]
@@ -1665,6 +1965,8 @@ fn a_merge_whose_change_request_or_checks_cannot_be_told_asks_a_person() {
         "cd \"$OTHER\" && gh pr merge 34",
         "cd ~/other && gh pr merge 34",
         "gh api -X PUT repositories/1/pulls/34/merge",
+        "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
+        "gh api graphql -f id=x -f query='mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId } }'",
     ] {
         let (decision, reason) = decide(&repo, command).unwrap_or_else(|| panic!("{command}"));
         assert_eq!(decision, "ask", "{command}");

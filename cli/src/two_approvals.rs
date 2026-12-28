@@ -11,13 +11,13 @@ use toml_edit::DocumentMut;
 use crate::forge::codeowners::{self, Pattern};
 use crate::forge::ApprovalsGiven;
 use crate::marker::{APPROVALS_END, APPROVALS_START};
-use crate::vcs::{FileKind, Vcs};
+use crate::vcs::{Committed, Vcs};
 
 /// How many people approve such a change.
 pub const NEEDED: usize = 2;
 
 /// Where the setting is, relative to the repository's top.
-const FILE: &str = ".nightshift/nightshift.toml";
+pub const FILE: &str = ".nightshift/nightshift.toml";
 
 /// How each hold ends, by which [`is_hold`] knows it in the run log.
 const SO: &str = "so two people approve it on the forge before a person lets it merge";
@@ -45,16 +45,18 @@ pub struct Named {
 /// The paths `commit` names, which the workspace or checkout at `dir` can read. `ship` asks for the
 /// base branch's newest commit, so a change cannot free itself.
 pub fn read(vcs: &dyn Vcs, dir: &Path, commit: &str) -> Result<Paths> {
-    Ok(match vcs.workspace_file_kind(dir, commit, FILE)? {
-        FileKind::Missing => Paths::Unset,
-        FileKind::Plain => {
-            let text = vcs.workspace_file_read(dir, commit, FILE)?;
-            parse(&text.unwrap_or_default())
-        }
-        FileKind::Other => Paths::Unreadable {
+    Ok(of(codeowners::committed_get(vcs, dir, commit, FILE)?))
+}
+
+/// The paths a commit names when it has `found` at [`FILE`].
+pub fn of(found: Committed) -> Paths {
+    match found {
+        Committed::Missing => Paths::Unset,
+        Committed::Plain(text) => parse(&text),
+        Committed::Other => Paths::Unreadable {
             why: format!("{FILE} is not a plain file"),
         },
-    })
+    }
 }
 
 /// The paths in `text`, a settings file.

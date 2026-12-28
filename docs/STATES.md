@@ -57,7 +57,9 @@ When your sessions use your account on the forge, nothing on the unit tells your
 
 ## What merges without you
 
-Without `--merge`, nothing: the change request waits for you. The nights of `ns runner install` run without it. Such a run puts no `needs-human-merge` on a change that a person has to merge, and the hook that asks you before a session you drive merges one looks for that label. So it does not ask then: read `needs` in `ns unit show <unit>` before you let a session merge.
+Without `--merge`, nothing: the change request waits for you. The nights of `ns runner install` run without it. Such a run puts no `needs-human-merge` on a change that a person has to merge, and does not ask the risk classifier, so `needs` in `ns unit show <unit>` lacks its answer.
+
+A hook asks you before a session you drive merges a change request that a person has to merge, with the label or without it, and also when it cannot tell, such as for a unit whose run log is on another machine or, with `[merge] risk = "hold"`, one the classifier gave no answer on. It judges a change request `ns` did not make by its paths and its label alone, and there a missing `CODEOWNERS` holds nothing. `ns unit approve` answers it for a unit beforehand, but not where two people must approve.
 
 With `--merge`, `ns` merges a change request when all of this is true:
 
@@ -149,7 +151,7 @@ A run that is killed leaves its unit `status:in-progress`, and no night takes it
 
 ## What is no barrier
 
-A session runs as you, with no sandbox. What it is refused, such as a push, a merge or `ns unit approve`, is matched on the text of the command and judged by the harness's classifier. `cli/src/containment.rs` has the list. That stops mistakes, and not a session that sets out to get past it.
+A session runs as you, with no sandbox. What it is refused, such as a push, a merge or `ns unit approve`, is matched on the text of the command and judged by the harness's classifier. `cli/src/containment.rs` has the list. The hook that asks before a session you drive merges knows a merge by the text of a command or the name of a tool too, so it misses one inside a script file or by `curl`. That stops mistakes, and not a session that sets out to get past it.
 
 `ns` does guard against a session that moves the unit's branch or its recorded start: it takes both from the remote and the run log. All workspaces share one repository, though, and `ns` trusts these, which a session could change:
 

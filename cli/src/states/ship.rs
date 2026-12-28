@@ -14,12 +14,12 @@ use super::{Context, Done, Facts};
 use crate::approvals::{approval_in_force, Approval, Approvals, FileApprovals};
 use crate::artifact;
 use crate::checks;
-use crate::forge::codeowners;
 use crate::forge::{
     ChangeRequest, ChangeRequestName, ChangeState, Checks, Merge, Rerun, DISCLOSURE,
 };
 use crate::labels;
 use crate::marker::{APPROVALS_END, APPROVALS_START, SCREENSHOTS_END, SCREENSHOTS_START};
+use crate::merge_holds::PathRules;
 use crate::runlog::{self, Decision, Published, RiskLabel, RunLog};
 use crate::state::{Outcome, State};
 use crate::two_approvals::{self, Short};
@@ -423,19 +423,11 @@ fn hold_find(ctx: &Context, root: &Path, dir: &Path, id: &str, commit: &str) -> 
         return Ok(Judged::Held(why));
     }
     let files = vcs.files_changed(dir, &base, commit)?;
-    let holds = path_holds(vcs, dir, &tip, &files)?;
+    let holds = PathRules::read(vcs, dir, &tip)?.holds(&files);
     Ok(match holds.into_iter().next() {
         Some(why) => Judged::Held(why),
         None => Judged::Free { base, tip },
     })
-}
-
-/// Why a person must merge a change to `files`, as `commit` of the base branch says of their paths:
-/// first those that need two people's approval, then those that have an owner.
-fn path_holds(vcs: &dyn Vcs, dir: &Path, commit: &str, files: &[String]) -> Result<Vec<String>> {
-    let mut holds = two_approvals::read(vcs, dir, commit)?.holds(files);
-    holds.extend(codeowners::read(vcs, dir, commit)?.holds(files));
-    Ok(holds)
 }
 
 /// Counts the approvals of two people that `commit`, which the change request `cr` is at, needs, and
@@ -534,7 +526,7 @@ pub fn holds_note(
             let fork = vcs.fork_find(dir, commit, &tip)?;
             let files = vcs.files_changed(dir, &fork, commit)?;
             let mut holds = base::refusals_list(vcs, root, dir, id, &fork)?;
-            holds.extend(path_holds(vcs, dir, &tip, &files)?);
+            holds.extend(PathRules::read(vcs, dir, &tip)?.holds(&files));
             holds.extend(risk::hold_recorded(vcs, root, dir, id, &fork, commit)?);
             (holds, given)
         }
@@ -576,7 +568,7 @@ fn holds_recorded(
     let base = vcs.workspace_base_find(dir)?;
     let files = vcs.files_changed(dir, &base, commit)?;
     let mut holds = base::refusals_logged(vcs, root, dir, id, &base)?;
-    holds.extend(path_holds(vcs, dir, &base, &files)?);
+    holds.extend(PathRules::read(vcs, dir, &base)?.holds(&files));
     holds.extend(risk::hold_recorded(vcs, root, dir, id, &base, commit)?);
     Ok(holds)
 }
