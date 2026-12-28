@@ -1746,6 +1746,11 @@ fn a_command_that_needs_the_factory_says_so_and_how_to_add_it() {
         for words in [
             &["unit", "list"][..],
             &["unit", "run", "5"],
+            &["unit", "approve", "5"],
+            &["unit", "approve", "5", "--spec", "0123"],
+            &["unit", "approve", "5", "--plan", "0123"],
+            &["unit", "approve", "5", "--revoke"],
+            &["unit", "approve", "--all", "--until", "06:30"],
             &["session", "list"],
             &["workspace", "new", "5"],
             &["runner", "start"],
@@ -1772,6 +1777,37 @@ fn a_command_that_needs_the_factory_says_so_and_how_to_add_it() {
             .current_dir(&repo.path)
             .assert()
             .success();
+    }
+}
+
+#[test]
+fn an_approval_of_other_changes_needs_a_repository_that_is_set_up_and_a_layer_that_is_read() {
+    let never = Repo::bare();
+    let unreadable = Repo::new();
+    std::fs::write(
+        unreadable.path.join(".nightshift/nightshift.toml"),
+        "layer = \"all\"\n",
+    )
+    .unwrap();
+    for (repo, says) in [
+        (&never, "needs the framework"),
+        (&unreadable, "is not \"framework\" or \"factory\""),
+    ] {
+        for words in [
+            &["--change-request", "34"][..],
+            &["--all", "--until", "06:30", "--other-changes"],
+        ] {
+            let out = Command::cargo_bin("ns")
+                .unwrap()
+                .args(["unit", "approve"])
+                .args(words)
+                .current_dir(&repo.path)
+                .assert()
+                .failure();
+            let err = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+            assert!(err.contains(says), "{words:?}: {err}");
+            assert!(!repo.path.join(".git/ns/approvals.json").exists());
+        }
     }
 }
 

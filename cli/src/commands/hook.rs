@@ -10,7 +10,7 @@ use crate::containment::{place_find, Place};
 use crate::deploy_guard::ToolGuarded;
 use crate::forge::MergeAsked;
 use crate::harness::{Decision, Prompts, ShellCommand, ToolMerge};
-use crate::layer::{self, Layer, Recorded};
+use crate::layer::{self, Recorded};
 use crate::manifest::SuperviseHooks;
 use crate::merge_holds::Held;
 use crate::runlog::RunLog;
@@ -275,12 +275,13 @@ impl Session {
                 RunLog::open(vcs.as_ref(), &root)?,
                 // A setting that cannot be read turns nothing off.
                 manifest::risk_mode_read(&root).unwrap_or(risk::Mode::Hold),
-                layer::read(&root).map_or(Layer::Framework, Recorded::layer),
+                // Where the layer cannot be read, no approval of another change counts.
+                layer::read(&root).unwrap_or(Recorded::NotSetUp),
             ))
         });
         let (log, risk, layer) = match &state {
             Ok((_, log, risk, layer)) => (Some(log), *risk, *layer),
-            Err(_) => (None, risk::Mode::Hold, Layer::Framework),
+            Err(_) => (None, risk::Mode::Hold, Recorded::NotSetUp),
         };
         let look = merge_holds::Look {
             forge: forge.as_ref(),
@@ -291,9 +292,15 @@ impl Session {
         let seen: Vec<_> = merges.iter().map(|m| Some(look.merge_see(m))).collect();
         let merging = |asked: Option<&Decision>| {
             let others = match (layer, asked, self.place) {
-                (Layer::Factory, None, Place::Outside) if self.checks => OtherApprovals::Answer,
-                (Layer::Factory, None, Place::Outside) => OtherApprovals::ChecksOff,
-                (Layer::Factory | Layer::Framework, _, _) => OtherApprovals::None,
+                (Recorded::NotSetUp, _, _) | (_, Some(_), _) | (_, _, Place::Session) => {
+                    OtherApprovals::None
+                }
+                (Recorded::Unnamed | Recorded::Named(_), None, Place::Outside) if self.checks => {
+                    OtherApprovals::Answer
+                }
+                (Recorded::Unnamed | Recorded::Named(_), None, Place::Outside) => {
+                    OtherApprovals::ChecksOff
+                }
             };
             // An approval is for a merge a person must make, not for what else is asked about here.
             let approvals: &dyn Approvals = match (&state, asked, self.place) {

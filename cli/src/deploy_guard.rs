@@ -198,6 +198,11 @@ fn merge_found(branches: &[&str], branch: &str) -> Option<String> {
     ))
 }
 
+/// Why a person is asked before any merge of the change request of `branch`.
+pub fn branch_guarded(os: &dyn Os, root: &Path, branch: &str) -> Option<String> {
+    merge_found(&branches_guarded(&guards_read(os, root)), branch)
+}
+
 fn merge_unknown(branches: &[&str], form: &str) -> String {
     format!(
         "{} guards `{MERGE} {}`, and it is not known which branch this merges. {form}",

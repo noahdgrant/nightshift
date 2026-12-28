@@ -61,7 +61,7 @@ fn checks(checks: &[(&str, &str, &str)]) -> String {
     format!("echo '{}'", json!(checks))
 }
 
-fn forge_says(repo: &Repo, file: &str, text: &str) {
+pub fn forge_says(repo: &Repo, file: &str, text: &str) {
     std::fs::write(repo.path.parent().unwrap().join(file), text).unwrap();
 }
 
@@ -116,6 +116,12 @@ fn base_files(files: &[(&str, u32, &str)]) -> String {
 }
 
 const PLAIN: u32 = 0o100644;
+
+pub fn two_people(repo: &Repo) {
+    let two = "[merge]\ntwo_approvals = [\"/src/\"]\n";
+    let base = base_files(&[(".nightshift/nightshift.toml", PLAIN, two)]);
+    forge_says(repo, "base.json", &base);
+}
 
 fn owners(repo: &Repo, text: &str) {
     let file = base_files(&[(".github/CODEOWNERS", PLAIN, text)]);
@@ -1095,89 +1101,105 @@ fn an_approval_of_other_changes_covers_no_other_repository_fork_auto_merge_or_st
 
 #[test]
 fn an_approval_of_one_change_request_holds_for_its_commit_and_base_and_for_no_other() {
-    let repo = other_change();
-    approve(&repo, &["--change-request", "34"]).success();
-    for changed in [
-        json!({ "headRefOid": "4567def" }),
-        json!({ "baseRefName": "release" }),
-        json!({ "url": "https://github.com/o/r/pull/35" }),
-    ] {
-        let mut says =
-            json!({ "headRefName": "fix-typo", "labels": [], "isCrossRepository": false });
-        let fields = says.as_object_mut().unwrap();
-        fields.extend(changed.as_object().unwrap().clone());
-        view(&repo, &says);
-        assert_eq!(verdict(&repo, MERGE).as_deref(), Some("ask"), "{changed}");
-        let moved = "gh pr merge 34 --match-head-commit 4567def";
-        assert_eq!(verdict(&repo, moved).as_deref(), Some("ask"), "{changed}");
+    for layer in [Layer::Factory, Layer::Framework] {
+        let repo = other_change();
+        layer_set(&repo, layer);
+        approve(&repo, &["--change-request", "34"]).success();
+        for changed in [
+            json!({ "headRefOid": "4567def" }),
+            json!({ "baseRefName": "release" }),
+            json!({ "url": "https://github.com/o/r/pull/35" }),
+        ] {
+            let mut says =
+                json!({ "headRefName": "fix-typo", "labels": [], "isCrossRepository": false });
+            let fields = says.as_object_mut().unwrap();
+            fields.extend(changed.as_object().unwrap().clone());
+            view(&repo, &says);
+            assert_eq!(verdict(&repo, MERGE).as_deref(), Some("ask"), "{changed}");
+            let moved = "gh pr merge 34 --match-head-commit 4567def";
+            assert_eq!(verdict(&repo, moved).as_deref(), Some("ask"), "{changed}");
+        }
+        change_request(&repo, "fix-typo", &[]);
+        assert_eq!(verdict(&repo, MERGE).as_deref(), Some("allow"));
+        change_request_named(&repo, "33", "below", &[]);
+        let below = repo.path.parent().unwrap().join("view-33.json");
+        let text = std::fs::read_to_string(&below).unwrap();
+        std::fs::write(&below, text.replace("pull/34", "pull/33")).unwrap();
+        assert_eq!(
+            verdict(&repo, &format!("{} && {MERGE}", MERGE.replace("34", "33"))).as_deref(),
+            Some("ask")
+        );
+        assert_eq!(merges_logged(&repo).len(), 1);
     }
-    change_request(&repo, "fix-typo", &[]);
-    assert_eq!(verdict(&repo, MERGE).as_deref(), Some("allow"));
-    change_request_named(&repo, "33", "below", &[]);
-    let below = repo.path.parent().unwrap().join("view-33.json");
-    let text = std::fs::read_to_string(&below).unwrap();
-    std::fs::write(&below, text.replace("pull/34", "pull/33")).unwrap();
-    assert_eq!(
-        verdict(&repo, &format!("{} && {MERGE}", MERGE.replace("34", "33"))).as_deref(),
-        Some("ask")
-    );
-    assert_eq!(merges_logged(&repo).len(), 1);
 }
 
 #[test]
 fn an_approval_of_other_changes_ends_when_it_lapses_is_revoked_or_is_replaced() {
-    let repo = other_change();
-    let asks = || assert_eq!(verdict(&repo, MERGE).as_deref(), Some("ask"));
-    approve(&repo, &["--change-request", "34"]).success();
-    approve(&repo, &["--revoke", "--change-request", "34"]).success();
-    asks();
-    for ends in [
-        &["--revoke", "--all"][..],
-        // An approval for units alone.
-        &["--all", "--until", "06:30"],
-    ] {
+    for layer in [Layer::Factory, Layer::Framework] {
+        let repo = other_change();
+        layer_set(&repo, layer);
+        let asks = || assert_eq!(verdict(&repo, MERGE).as_deref(), Some("ask"));
+        approve(&repo, &["--change-request", "34"]).success();
+        approve(&repo, &["--revoke", "--change-request", "34"]).success();
+        asks();
+        for ends in [
+            &["--revoke", "--all"][..],
+            // An approval for units alone.
+            &["--all", "--until", "06:30"],
+        ] {
+            approve(&repo, &ALL_OTHER).success();
+            assert_eq!(verdict(&repo, MERGE).as_deref(), Some("allow"));
+            if layer == Layer::Framework && !ends.contains(&"--revoke") {
+                let refused = approve(&repo, ends).failure();
+                let said = String::from_utf8_lossy(&refused.get_output().stderr).into_owned();
+                assert!(said.contains("needs the factory"), "{said}");
+                continue;
+            }
+            approve(&repo, ends).success();
+            asks();
+        }
+        approve(&repo, &["--change-request", "34"]).success();
+        approve(&repo, &["--revoke", "--all"]).success();
+        asks();
         approve(&repo, &ALL_OTHER).success();
-        assert_eq!(verdict(&repo, MERGE).as_deref(), Some("allow"));
-        approve(&repo, ends).success();
+        let file = repo.path.join(".git/ns/approvals.json");
+        let mut kept: Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        kept["all"]["until"] = json!("2000-01-01T00:00:00+00:00");
+        std::fs::write(&file, kept.to_string()).unwrap();
         asks();
     }
-    approve(&repo, &["--change-request", "34"]).success();
-    approve(&repo, &["--revoke", "--all"]).success();
-    asks();
-    approve(&repo, &ALL_OTHER).success();
-    let file = repo.path.join(".git/ns/approvals.json");
-    let mut kept: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    kept["all"]["until"] = json!("2000-01-01T00:00:00+00:00");
-    std::fs::write(&file, kept.to_string()).unwrap();
-    asks();
 }
 
 #[test]
 fn an_approval_of_other_changes_passes_no_check_no_second_person_and_nothing_untold() {
-    let repo = other_change();
-    approve(&repo, &ALL_OTHER).success();
-    approve(&repo, &["--change-request", "34"]).success();
-    for state in [
-        ("test", "pending", "IN_PROGRESS"),
-        ("test", "fail", "FAILURE"),
-    ] {
-        forge_says(&repo, "checks.sh", &checks(&[state]));
-        refusal(&repo, MERGE);
-        assert_eq!(t3_merge(&repo, json!({})).0, "deny");
+    for layer in [Layer::Factory, Layer::Framework] {
+        let repo = other_change();
+        layer_set(&repo, layer);
+        approve(&repo, &ALL_OTHER).success();
+        approve(&repo, &["--change-request", "34"]).success();
+        for state in [
+            ("test", "pending", "IN_PROGRESS"),
+            ("test", "fail", "FAILURE"),
+        ] {
+            forge_says(&repo, "checks.sh", &checks(&[state]));
+            refusal(&repo, MERGE);
+            assert_eq!(t3_merge(&repo, json!({})).0, "deny");
+        }
+        forge_says(&repo, "checks.sh", "exit 1");
+        assert_eq!(verdict(&repo, MERGE).as_deref(), Some("ask"));
+        forge_says(&repo, "checks.sh", &checks(&[("ci", "pass", "SUCCESS")]));
+        let two = "[merge]\ntwo_approvals = [\"/src/\"]\n";
+        let base = base_files(&[(".nightshift/nightshift.toml", PLAIN, two)]);
+        forge_says(&repo, "base.json", &base);
+        let (decision, reason) = decide(&repo, MERGE).unwrap();
+        assert_eq!(decision, "ask");
+        assert!(!reason.contains("ns unit approve"), "{reason}");
+        assert_eq!(t3_merge(&repo, json!({})).0, "ask");
+        forge_says(&repo, "base.json", "{}");
+        assert_eq!(verdict(&repo, MERGE).as_deref(), Some("ask"));
+        assert!(merges_logged(&repo).is_empty());
     }
-    forge_says(&repo, "checks.sh", "exit 1");
-    assert_eq!(verdict(&repo, MERGE).as_deref(), Some("ask"));
-    forge_says(&repo, "checks.sh", &checks(&[("ci", "pass", "SUCCESS")]));
-    let two = "[merge]\ntwo_approvals = [\"/src/\"]\n";
-    let base = base_files(&[(".nightshift/nightshift.toml", PLAIN, two)]);
-    forge_says(&repo, "base.json", &base);
-    let (decision, reason) = decide(&repo, MERGE).unwrap();
-    assert_eq!(decision, "ask");
-    assert!(!reason.contains("ns unit approve"), "{reason}");
-    assert_eq!(t3_merge(&repo, json!({})).0, "ask");
-    forge_says(&repo, "base.json", "{}");
-    assert_eq!(verdict(&repo, MERGE).as_deref(), Some("ask"));
-    assert!(merges_logged(&repo).is_empty());
 }
 
 #[test]
@@ -1216,17 +1238,19 @@ fn a_change_request_of_a_unit_or_a_fork_is_not_approved_by_its_number() {
 #[test]
 fn the_question_of_a_merge_names_the_approval_that_avoids_it_where_there_is_one() {
     let repo = other_change();
-    let (_, reason) = decide(&repo, MERGE).unwrap();
-    for names in [
-        "`ns unit approve --change-request <number>`",
-        "`ns unit approve --all --until <time> --other-changes`",
-        "`gh pr merge <number> --squash --match-head-commit <commit>`",
-        "`expectedHeadSha`",
-    ] {
-        assert!(reason.contains(names), "{reason}");
+    for layer in [Layer::Factory, Layer::Framework] {
+        layer_set(&repo, layer);
+        let (_, reason) = decide(&repo, MERGE).unwrap();
+        for names in [
+            "`ns unit approve --change-request <number>`",
+            "`ns unit approve --all --until <time> --other-changes`",
+            "`gh pr merge <number> --squash --match-head-commit <commit>`",
+            "`expectedHeadSha`",
+        ] {
+            assert!(reason.contains(names), "{reason}");
+        }
     }
-    let repo = framework();
-    owners(&repo, "/src/ @me\n");
+    layer_set(&repo, Layer::Unreadable);
     let (_, reason) = decide(&repo, MERGE).unwrap();
     assert!(!reason.contains("ns unit approve"), "{reason}");
 }
@@ -1235,7 +1259,8 @@ fn the_question_of_a_merge_names_the_approval_that_avoids_it_where_there_is_one(
 fn a_session_that_approves_other_changes_has_a_person_asked_in_every_mode() {
     let repo = Repo::new();
     let rules_off = "layer = \"factory\"\n[supervise]\nhooks = false\n";
-    for rules in ["layer = \"factory\"\n", rules_off] {
+    let framework = "layer = \"framework\"\n";
+    for rules in ["layer = \"factory\"\n", rules_off, framework] {
         std::fs::write(repo.path.join(".nightshift/nightshift.toml"), rules).unwrap();
         for command in [
             "ns unit approve --all --until 06:30 --other-changes",
@@ -1320,6 +1345,25 @@ enum HeldAs {
     Unit,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layer {
+    Factory,
+    Framework,
+    Unreadable,
+    NotSetUp,
+}
+
+pub fn layer_set(repo: &Repo, layer: Layer) {
+    let manifest = repo.path.join(".nightshift/nightshift.toml");
+    let text = match layer {
+        Layer::Factory => "layer = \"factory\"\n",
+        Layer::Framework => "layer = \"framework\"\n",
+        Layer::Unreadable => "layer = \"all\"\n",
+        Layer::NotSetUp => return std::fs::remove_file(manifest).unwrap(),
+    };
+    std::fs::write(manifest, text).unwrap();
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Page {
     GuardsReleases,
@@ -1354,6 +1398,7 @@ fn merge_repo(held: HeldAs, page: Page) -> Repo {
 #[test]
 fn every_merge_by_a_tool_is_let_through_told_what_it_lacks_or_asked_by_what_covers_it() {
     use HeldAs::{Nothing, Owned, Unit};
+    use Layer::{Factory, Framework, NotSetUp, Unreadable};
     use Page::{GuardsNothing, GuardsReleases};
     const REPOSITORY: &str = "does not name its repository.";
     const COMMIT: &str = "does not name its commit.";
@@ -1395,19 +1440,43 @@ fn every_merge_by_a_tool_is_let_through_told_what_it_lacks_or_asked_by_what_cove
         (Unit, GuardsNothing, &no_commit, "allow", "person"),
         (Unit, GuardsNothing, &neither, "allow", "person"),
     ];
-    for (held, page, input, approved, unapproved) in table {
+    let table = table.iter().flat_map(|row| {
+        [Factory, Framework, Unreadable, NotSetUp]
+            .into_iter()
+            .map(move |layer| (layer, row))
+    });
+    for (layer, &(held, page, input, approved, unapproved)) in table {
         let one = match held {
             Unit => &["12"][..],
             Nothing | Owned => &["--change-request", "34"],
         };
         for approval in [&ALL_OTHER[..], one, &[]] {
             let repo = merge_repo(held, page);
-            let expected = if approval.is_empty() {
-                unapproved
-            } else {
-                approve(&repo, approval).success();
-                approved
+            let expected = match (layer, held) {
+                _ if approval.is_empty() => unapproved,
+                (Factory, _) | (Framework, Nothing | Owned) => approved,
+                (Framework, Unit) if approval == ALL_OTHER => approved,
+                (Framework, Unit) => unapproved,
+                // Given while the repository had the factory.
+                (Unreadable | NotSetUp, Unit) => approved,
+                (Unreadable | NotSetUp, Nothing | Owned) => unapproved,
             };
+            if layer == Framework {
+                layer_set(&repo, layer);
+            }
+            if !approval.is_empty() {
+                let given = approve(&repo, approval);
+                if (layer, approval) == (Framework, &["12"]) {
+                    let refused = given.failure();
+                    let said = String::from_utf8_lossy(&refused.get_output().stderr).into_owned();
+                    assert!(said.contains("needs the factory"), "{said}");
+                } else {
+                    given.success();
+                }
+            }
+            if matches!(layer, Unreadable | NotSetUp) {
+                layer_set(&repo, layer);
+            }
             for (mode, person) in [("default", "ask"), ("bypassPermissions", "deny")] {
                 let input = tool_input(&repo, "mcp__t3-code__pull_request_merge", input, mode);
                 let answer = decided(&mut hook(&repo, "pre-tool", &input.to_string()));
@@ -1422,7 +1491,8 @@ fn every_merge_by_a_tool_is_let_through_told_what_it_lacks_or_asked_by_what_cove
                     Some((d, r)) if d == person && !r.contains("Nobody needs") => "person",
                     Some(_) => "another",
                 };
-                let cell = format!("{held:?} {page:?} {approval:?} {input} {mode}: {answer:?}");
+                let cell =
+                    format!("{layer:?} {held:?} {page:?} {approval:?} {input} {mode}: {answer:?}");
                 assert_eq!(is, expected, "{cell}");
             }
         }
@@ -1492,7 +1562,12 @@ fn an_approved_merge_by_a_tool_that_names_too_little_is_refused_beside_a_guarded
         }
         assert!(merges_logged(&repo).is_empty());
         change_request(&repo, release, &[]);
+        // One given before the page guarded the merge.
+        let page = repo.path.join("docs/agents/deploy.md");
+        let guarded = std::fs::read_to_string(&page).unwrap();
+        std::fs::remove_file(&page).unwrap();
         approve(&repo, approval).success();
+        std::fs::write(&page, guarded).unwrap();
         for more in [
             neither.clone(),
             json!({ "repository": null }),
@@ -1597,7 +1672,7 @@ fn with_the_checks_off_an_approval_of_other_changes_does_not_answer_and_says_so(
         let repo = other_change();
         let warned = |out: &assert_cmd::assert::Assert| {
             let said = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
-            said.contains("sessions are still asked") && said.contains("before_merge")
+            said.contains("no approval answers for") && said.contains("before_merge")
         };
         assert!(!warned(&approve(&repo, approval).success()));
         checks_aside(&repo);
@@ -1617,33 +1692,34 @@ fn with_the_checks_off_an_approval_of_other_changes_does_not_answer_and_says_so(
 
 #[test]
 fn an_approval_of_other_changes_covers_a_release_unless_the_deploy_page_guards_it() {
-    let repo = Repo::new();
-    change_request(&repo, "release-please--branches--main", &[]);
-    owners(&repo, "/src/ @me\n");
-    let out = approve(&repo, &ALL_OTHER).success();
-    let printed: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
-    assert_eq!(
-        printed["beware"],
-        "This covers a release's change request too, unless the deploy page guards its merge."
-    );
-    assert_eq!(verdict(&repo, MERGE).as_deref(), Some("allow"));
-    let manifest = repo.path.join(".nightshift/nightshift.toml");
-    let factory = std::fs::read_to_string(&manifest).unwrap();
-    guard(&repo, "merge: release-please--*");
-    std::fs::write(&manifest, factory).unwrap();
-    for (decision, reason) in [
-        decide(&repo, MERGE).unwrap(),
-        decide(&repo, "gh pr merge 34").unwrap(),
-        t3_merge(&repo, json!({})),
-    ] {
-        assert_eq!(decision, "ask");
-        assert!(
-            reason.contains("guards `merge: release-please--*`"),
-            "{reason}"
+    for layer in [Layer::Factory, Layer::Framework] {
+        let repo = Repo::new();
+        layer_set(&repo, layer);
+        change_request(&repo, "release-please--branches--main", &[]);
+        owners(&repo, "/src/ @me\n");
+        let out = approve(&repo, &ALL_OTHER).success();
+        let printed: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        assert_eq!(
+            printed["beware"],
+            "Of the change requests ns did not make, this covers a release's too, but none whose merge the deploy page guards or that two people must approve."
         );
-        assert!(!reason.contains("ns unit approve"), "{reason}");
+        assert_eq!(verdict(&repo, MERGE).as_deref(), Some("allow"));
+        guard(&repo, "merge: release-please--*");
+        layer_set(&repo, layer);
+        for (decision, reason) in [
+            decide(&repo, MERGE).unwrap(),
+            decide(&repo, "gh pr merge 34").unwrap(),
+            t3_merge(&repo, json!({})),
+        ] {
+            assert_eq!(decision, "ask");
+            assert!(
+                reason.contains("guards `merge: release-please--*`"),
+                "{reason}"
+            );
+            assert!(!reason.contains("ns unit approve"), "{reason}");
+        }
+        assert_eq!(merges_logged(&repo).len(), 1);
     }
-    assert_eq!(merges_logged(&repo).len(), 1);
 }
 
 #[test]
@@ -1771,7 +1847,7 @@ fn ns_supervise_tells_a_session_to_record_an_approval_and_not_to_work_round_the_
     assert!(glossary.contains("`approve`"));
 }
 
-fn guard(repo: &Repo, lines: &str) {
+pub fn guard(repo: &Repo, lines: &str) {
     framework_settings(repo, CHECKS_ASIDE);
     std::fs::create_dir_all(repo.path.join("docs/agents")).unwrap();
     std::fs::write(

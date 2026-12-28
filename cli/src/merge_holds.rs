@@ -94,7 +94,7 @@ impl Held {
     pub fn needs_two(&self) -> bool {
         match self {
             Held::Untold(_) => false,
-            Held::For { reasons, .. } => reasons.iter().any(|r| two_approvals::is_hold(r)),
+            Held::For { reasons, .. } => two_people_find(reasons).is_some(),
         }
     }
 
@@ -147,7 +147,7 @@ impl Look<'_> {
         let looked = self
             .forge
             .change_request_see(at, place)
-            .and_then(|seen| Ok((self.path_holds(at, &seen)?, seen)));
+            .and_then(|seen| Ok((path_holds(self.forge, at, &seen)?, seen)));
         let (paths, seen) = match looked {
             Ok(looked) => looked,
             Err(e) => {
@@ -202,34 +202,6 @@ impl Look<'_> {
         }
     }
 
-    /// With no `CODEOWNERS` file `ship` leaves every unit for a person. Of any other change request
-    /// that says only that nobody claimed a path: a session would otherwise be asked about each
-    /// merge.
-    fn path_holds(&self, at: &Path, seen: &ChangeRequestSeen) -> Result<Vec<String>> {
-        let [first, second, third] = codeowners::PLACES;
-        let files = [first, second, third, two_approvals::FILE];
-        let found = self.forge.base_files_read(at, seen, &files)?;
-        let found: [Committed; 4] = found
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("the forge did not give every file asked for"))?;
-        let [first, second, third, settings] = found;
-        let rules = PathRules {
-            two: two_approvals::of(settings),
-            owners: codeowners::of([first, second, third]),
-        };
-        let files = if rules.names_paths() {
-            self.forge.change_request_files_list(at, seen)?
-        } else {
-            Vec::new()
-        };
-        Ok(match (&rules.owners, unit_of(seen)) {
-            (Owners::Missing, None) => rules.two.holds(&files),
-            (Owners::Missing | Owners::Unreadable { .. } | Owners::Read { .. }, _) => {
-                rules.holds(&files)
-            }
-        })
-    }
-
     /// Whether `commit` is the one `ship` left, and why a person must merge it for what only the
     /// run log says.
     fn unit_holds(&self, unit: &str, commit: &str) -> (bool, Vec<String>) {
@@ -261,6 +233,39 @@ impl Look<'_> {
         }
         (left_here, holds)
     }
+}
+
+/// Why two people must approve on the forge, which no approval given beforehand answers.
+pub fn two_people_find(reasons: &[String]) -> Option<&String> {
+    reasons.iter().find(|r| two_approvals::is_hold(r))
+}
+
+/// With no `CODEOWNERS` file `ship` leaves every unit for a person. Of any other change request
+/// that says only that nobody claimed a path: a session would otherwise be asked about each
+/// merge.
+pub fn path_holds(forge: &dyn Forge, at: &Path, seen: &ChangeRequestSeen) -> Result<Vec<String>> {
+    let [first, second, third] = codeowners::PLACES;
+    let files = [first, second, third, two_approvals::FILE];
+    let found = forge.base_files_read(at, seen, &files)?;
+    let found: [Committed; 4] = found
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("the forge did not give every file asked for"))?;
+    let [first, second, third, settings] = found;
+    let rules = PathRules {
+        two: two_approvals::of(settings),
+        owners: codeowners::of([first, second, third]),
+    };
+    let files = if rules.names_paths() {
+        forge.change_request_files_list(at, seen)?
+    } else {
+        Vec::new()
+    };
+    Ok(match (&rules.owners, unit_of(seen)) {
+        (Owners::Missing, None) => rules.two.holds(&files),
+        (Owners::Missing | Owners::Unreadable { .. } | Owners::Read { .. }, _) => {
+            rules.holds(&files)
+        }
+    })
 }
 
 pub fn unit_of(seen: &ChangeRequestSeen) -> Option<u64> {
