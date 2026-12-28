@@ -1,4 +1,4 @@
-version = "0.20.1"
+version = "0.21.0"
 # What ns set up here: "framework" for the checks, standards, pages and skills alone, or "factory" to also take units to a merged change; `ns init --factory` adds the factory.
 layer = "factory"
 # The harnesses that run the sessions: a list of harness names; only "claude" is supported.
@@ -53,6 +53,8 @@ recheck_locally = true
 tools_timeout_seconds = 30
 # Whether a session a person drives that changed files is told to run the checks before it finishes, by hooks `ns init` and `ns repository sync` install: true or false.
 before_finish = true
+# Whether a session is kept from merging a change request while a check on it, required or not, is unfinished, failed or cancelled, and told once to load `ns-sdlc-ship` first, by a hook `ns init` and `ns repository sync` install: true or false; with false a session can merge what CI has not passed, unless the forge requires the check. The hook also asks a person before a session merges a change to a path with an owner; with false it does so only where the hooks of `[supervise]` are on.
+before_merge = true
 
 [ui]
 # Globs of the files of the repository's web UI, whose change the review shows in screenshots: a list of globs.
