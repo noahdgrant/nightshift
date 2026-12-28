@@ -1,13 +1,12 @@
-//! Writes changed JSON with its keys in the order a file had them. `serde_json` sorts the keys of
-//! what it reads, so a file people read and compare would come back with every line moved. Its
-//! feature that keeps the order would change that of all that `ns` prints and logs, too.
+//! `serde_json` sorts the keys of what it reads, so a file people read and compare would come back
+//! with every line moved. Its feature that keeps the order would change that of all that `ns`
+//! prints and logs, too.
 
 use anyhow::Result;
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 use serde_json::Value;
 
-/// The keys of some JSON, as they stand in its text.
 enum Order {
     Scalar,
     List(Vec<Order>),
@@ -72,7 +71,7 @@ impl<'de> Visitor<'de> for OrderVisitor {
     }
 }
 
-/// `value`, to be written in the order of `was`: what stood in its place, and the order of that.
+/// `was` is what stood in the place of `value`, and the order of that.
 struct Ordered<'a> {
     value: &'a Value,
     was: Option<(&'a Value, &'a Order)>,
@@ -109,8 +108,6 @@ impl Serialize for Ordered<'_> {
     }
 }
 
-/// `value` as indented JSON with each key where `text`, the JSON it was made from, has it. A key
-/// that is new comes after those.
 pub(super) fn write(value: &Value, text: &str) -> Result<String> {
     let (old, order): (Value, Order) = (serde_json::from_str(text)?, serde_json::from_str(text)?);
     let ordered = Ordered {

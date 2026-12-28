@@ -1,4 +1,5 @@
-//! The event stream a headless `claude` session prints, one JSON event per line.
+//! The events of a `claude` session, one JSON object per line, as a headless one prints them and as
+//! Claude Code saves them.
 
 use std::path::PathBuf;
 
@@ -6,11 +7,8 @@ use serde_json::Value;
 
 use crate::harness::{Kinds, Message, Tokens, Usage};
 
-/// The longest a tool call's input or a tool result is shown.
-const SHORT: usize = 200;
+const SHOWN_CHARS_MAX: usize = 200;
 
-/// The text of the stream's final `result` event. `None` when the stream has none: the session
-/// died before it finished.
 pub fn result_find(raw: &str) -> Option<String> {
     raw.lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -18,8 +16,7 @@ pub fn result_find(raw: &str) -> Option<String> {
         .and_then(|event| event["result"].as_str().map(String::from))
 }
 
-/// Whether the stream's result says the session ended in an error, such as a prompt the model
-/// refuses for its length. `claude` can exit cleanly after one.
+/// `claude` can exit cleanly after an error, such as a prompt the model refuses for its length.
 pub fn result_errored(raw: &str) -> bool {
     raw.lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -27,9 +24,8 @@ pub fn result_errored(raw: &str) -> bool {
         .is_some_and(|event| event["is_error"] == true)
 }
 
-/// Whether the saved session in `raw` holds the mark `claude` leaves where a person interrupted it,
-/// as a message of its own. No hook runs then that every version has. The text of a mark within
-/// another message, as when a session reads this file, is not one.
+/// By the mark `claude` leaves, for no hook that every version has runs then. The text of a mark
+/// within another message, as when a session reads this file, is not one.
 pub fn interrupted(raw: &str) -> bool {
     const MARK: &str = "[Request interrupted by user";
     raw.lines()
@@ -44,8 +40,7 @@ pub fn interrupted(raw: &str) -> bool {
         })
 }
 
-/// Whether the saved session in `raw` called the skill `skill`, read its file or was given it by a
-/// person who typed its name. `None` when `raw` holds no event, for then nothing is known.
+/// `None` when `raw` holds no event, for then nothing is known.
 pub fn skill_loaded(raw: &str, skill: &str) -> Option<bool> {
     let is_event = |line: &str| {
         serde_json::from_str::<Value>(line).is_ok_and(|event| event["type"].is_string())
@@ -84,22 +79,15 @@ pub fn skill_loaded(raw: &str, skill: &str) -> Option<bool> {
     }))
 }
 
-/// What the event that opens a session says of it.
 pub struct Opening {
-    /// The permission mode it started in, `None` when the event does not say.
     pub mode: Option<String>,
-    /// The tools it was given, `None` when the event does not say.
     pub tools: Option<Vec<String>>,
-    /// Whether it has the auto memory of the repository.
     pub remembers: bool,
-    /// Where that memory is, when the event says.
     pub memory: Option<PathBuf>,
-    /// The session's id.
     pub session: Option<String>,
 }
 
-/// The opening of the session, when `line` is the event that says it. Events of the hooks that run
-/// as a session starts come before it.
+/// Events of the hooks that run as a session starts come before it.
 pub fn opening_find(line: &[u8]) -> Option<Opening> {
     let event: Value = serde_json::from_slice(line).ok()?;
     (event["type"] == "system" && event["subtype"] == "init").then(|| Opening {
@@ -116,7 +104,6 @@ pub fn opening_find(line: &[u8]) -> Option<Opening> {
     })
 }
 
-/// The id of the session the stream belongs to. `None` when no event names one.
 pub fn session_find(raw: &str) -> Option<String> {
     raw.lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -124,7 +111,6 @@ pub fn session_find(raw: &str) -> Option<String> {
         .and_then(|event| event["session_id"].as_str().map(String::from))
 }
 
-/// The four kinds of tokens one `usage` object reports, `None` for a kind it leaves out.
 fn usage_kinds(usage: &serde_json::Map<String, Value>) -> Kinds {
     let n = |key: &str| usage.get(key).and_then(Value::as_u64);
     Kinds {
@@ -135,28 +121,22 @@ fn usage_kinds(usage: &serde_json::Map<String, Value>) -> Kinds {
     }
 }
 
-/// The model of a stream and its tokens.
 struct Totals {
-    /// The first model an assistant message names, `None` when none does.
     model: Option<String>,
-    /// The session's tokens, `None` when nothing in the stream reports usage.
     tokens: Option<Kinds>,
 }
 
-/// The usage of one assistant message, by the message's id.
 struct Counted {
     id: Option<String>,
     kinds: Kinds,
 }
 
-/// The model of the stream, and its tokens.
+/// The usage of the final `result` event is the session's total. An `assistant` event carries its
+/// message's usage from before the message was generated, so its output tokens are a handful; it is
+/// counted only for a stream that ends without a `result`. A message is printed once for each
+/// content block it holds, all with its id, so the last copy of an id is the one counted.
 ///
-/// The final `result` event's usage is the session's total. An `assistant` event carries its
-/// message's usage from before the message was generated, so its output tokens are a handful; it
-/// is counted only for a stream that ends without a `result` usage (killed or out of time). Then
-/// a message is printed once for each content block it holds, all with its id, so the last copy
-/// of an id is the one counted, and each kind is summed on its own: `None` for a kind that no
-/// message reports, which is not the same as a total of 0.
+/// The model `<synthetic>` stands for none.
 fn totals(raw: &str) -> Totals {
     let events: Vec<Value> = raw
         .lines()
@@ -211,13 +191,10 @@ fn totals(raw: &str) -> Totals {
     Totals { model, tokens }
 }
 
-/// The tokens of the stream, each kind `None` when nothing reports it.
 pub fn kinds(raw: &str) -> Kinds {
     totals(raw).tokens.unwrap_or_default()
 }
 
-/// The model and the tokens of the stream. The model is the first one an assistant message
-/// names (`<synthetic>` stands for no model); `None` for what the stream does not say.
 pub fn usage(raw: &str) -> Usage {
     let Totals { model, tokens } = totals(raw);
     let tokens = tokens.map(|k| Tokens {
@@ -229,8 +206,6 @@ pub fn usage(raw: &str) -> Usage {
     Usage { model, tokens }
 }
 
-/// Whether `raw` is a session `ns` can read: one JSON event a line, each with a `type`, as both
-/// the stream of a headless session and the file Claude Code saves a session in are.
 pub fn readable(raw: &str) -> bool {
     let mut lines = raw.lines().filter(|l| !l.trim().is_empty()).peekable();
     lines.peek().is_some()
@@ -238,8 +213,7 @@ pub fn readable(raw: &str) -> bool {
             .all(|l| serde_json::from_str::<Value>(l).is_ok_and(|event| event["type"].is_string()))
 }
 
-/// What the sandbox of the session's commands printed when it could not run one, such as where the
-/// system lets no program make one. The session goes on then, with every command failing.
+/// The session goes on when the sandbox cannot run a command, with every command failing.
 pub fn sandbox_failed(raw: &str) -> Option<String> {
     const FAILED: [&str; 3] = ["bwrap: ", "apply-seccomp: ", "Sandbox is required"];
     let failed = |line: &str| FAILED.iter().any(|start| line.starts_with(start));
@@ -257,8 +231,6 @@ pub fn sandbox_failed(raw: &str) -> Option<String> {
         })
 }
 
-/// The name of the last tool the assistant calls in one line of the stream, `None` for a line
-/// that calls none or is not an event.
 pub fn tool_name(line: &[u8]) -> Option<String> {
     let event: Value = serde_json::from_slice(line).ok()?;
     if event["type"] != "assistant" {
@@ -271,8 +243,6 @@ pub fn tool_name(line: &[u8]) -> Option<String> {
         .and_then(|block| block["name"].as_str().map(String::from))
 }
 
-/// The stream's messages, in order: what the agent said, each tool call and each tool result. A
-/// line that is not an event, such as the cut-off end of a killed session, is skipped.
 pub fn messages(raw: &str) -> Vec<Message> {
     let mut out = Vec::new();
     for event in raw
@@ -304,8 +274,7 @@ pub fn messages(raw: &str) -> Vec<Message> {
     out
 }
 
-/// The texts of the session's own assistant messages, in order. A `user` event holds what the
-/// session was told, and an event with a parent tool call is a subagent's.
+/// An event with a parent tool call is a subagent's.
 pub fn said_list(raw: &str) -> Vec<String> {
     raw.lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
@@ -321,8 +290,6 @@ pub fn said_list(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// The stream as plain text, in order: what the agent said, one line per tool call and the start
-/// of each tool result.
 pub fn render(raw: &str) -> String {
     let mut out = String::new();
     for message in messages(raw) {
@@ -337,7 +304,6 @@ pub fn render(raw: &str) -> String {
     out
 }
 
-/// What a tool call is about: the field that names it when there is one, else the whole input.
 fn input_short(input: &Value) -> String {
     [
         "command",
@@ -353,7 +319,6 @@ fn input_short(input: &Value) -> String {
     .unwrap_or_else(|| short(&input.to_string()))
 }
 
-/// A tool result is a string, or a list of blocks of which the text ones count.
 fn result_text(content: &Value) -> String {
     match content {
         Value::String(text) => text.clone(),
@@ -366,10 +331,9 @@ fn result_text(content: &Value) -> String {
     }
 }
 
-/// `text` on one line, cut to [`SHORT`] characters.
 fn short(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match line.char_indices().nth(SHORT) {
+    match line.char_indices().nth(SHOWN_CHARS_MAX) {
         Some((end, _)) => format!("{}…", &line[..end]),
         None => line,
     }
@@ -584,7 +548,10 @@ mod tests {
         let raw = format!(
             r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","content":"{long}"}}]}}}}"#
         );
-        assert_eq!(render(&raw), format!("  = {}…\n", "x".repeat(SHORT)));
+        assert_eq!(
+            render(&raw),
+            format!("  = {}…\n", "x".repeat(SHOWN_CHARS_MAX))
+        );
     }
 
     #[test]

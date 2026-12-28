@@ -1,5 +1,3 @@
-//! Merges a session makes with a tool of an MCP server.
-
 use serde_json::Value;
 
 use crate::forge::{
@@ -32,14 +30,11 @@ const HOWS: [&str; 6] = [
     "stack",
 ];
 
-/// The merge that the tool `name` makes with `input`, when the name says that it merges a pull
-/// request.
 pub fn read(name: &str, input: &Value) -> Option<MergeAsked> {
     let (_, tool) = name.strip_prefix("mcp__")?.rsplit_once("__")?;
     let words = words_split(tool);
     let has = |word: &str| words.iter().any(|w| w == word);
-    // Those that read something of a merge, or take an automatic one back.
-    const OTHERS: [&str; 10] = [
+    const NOT_MERGING: [&str; 10] = [
         "can",
         "cancel",
         "check",
@@ -52,7 +47,7 @@ pub fn read(name: &str, input: &Value) -> Option<MergeAsked> {
         "status",
     ];
     let of_change = has("pr") || has("pullrequest") || (has("pull") && has("request"));
-    if !has("merge") || !of_change || OTHERS.iter().any(|other| has(other)) {
+    if !has("merge") || !of_change || NOT_MERGING.iter().any(|other| has(other)) {
         return None;
     }
     Some(MergeAsked {
@@ -67,7 +62,6 @@ pub fn read(name: &str, input: &Value) -> Option<MergeAsked> {
     })
 }
 
-/// Whether every field of `input` is known, says one thing and has a value that is understood.
 fn extent_read(input: &Value) -> MergeRead {
     let given: Vec<&str> = input
         .as_object()
@@ -91,8 +85,6 @@ fn extent_read(input: &Value) -> MergeRead {
     }
 }
 
-/// The one pull request `input` names, or that of the current branch when it has only fields that
-/// say how to merge. `None` when it does not say for certain.
 fn target_read(input: &Value) -> Option<ChangeRequestPlace> {
     // Words of a field that may say where the pull request is.
     const PLACES: [&str; 9] = [
@@ -154,7 +146,6 @@ fn target_read(input: &Value) -> Option<ChangeRequestPlace> {
     })
 }
 
-/// The words of `mergePullRequest`, `merge_pull_request` or `merge-pull-request`, in small letters.
 fn words_split(name: &str) -> Vec<String> {
     let mut words = vec![String::new()];
     let mut small = false;
@@ -231,7 +222,6 @@ mod tests {
                     MergeWhen::Now,
                 )),
             ),
-            // What it merges is not said, or in a way that is not known.
             ("mcp__x__merge_pr", json!({ "title": "x" }), unknown()),
             ("mcp__x__merge_pr", json!({ "repo": "o/r" }), unknown()),
             (

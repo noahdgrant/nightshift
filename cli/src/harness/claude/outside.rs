@@ -1,16 +1,13 @@
-//! What a session read outside the directories it was given, by the tool calls in its transcript. It
-//! is the second line behind what the harness refuses its own tools. A shell command is not among
-//! them: the sandbox holds it, and its text does not tell a path it reads from any other word.
+//! The second line behind what the harness refuses its own tools. A shell command is not looked at:
+//! the sandbox holds it, and its text does not tell a path it reads from any other word.
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
-/// The tools that read what is in no directory of the session, wherever they are pointed.
 const ELSEWHERE: [&str; 3] = ["Skill", "WebFetch", "WebSearch"];
 
-/// The tools that show what is in a file or a directory.
 const READERS: [&str; 7] = [
     "Edit",
     "Glob",
@@ -21,17 +18,12 @@ const READERS: [&str; 7] = [
     "Read",
 ];
 
-/// What a session was given.
 pub struct Bounds<'a> {
-    /// Where it started.
     pub dir: &'a Path,
-    /// The other directories it may read with any tool.
     pub given: Vec<PathBuf>,
     pub home: Option<PathBuf>,
 }
 
-/// Each read of the stream `raw` that went outside `bounds`, as the tool and what it read. A call that
-/// failed or was refused read nothing.
 pub fn reads(raw: &str, bounds: &Bounds) -> Vec<String> {
     let events: Vec<Value> = raw
         .lines()
@@ -99,12 +91,10 @@ fn within(path: &Path, dirs: &[PathBuf]) -> bool {
     dirs.iter().any(|dir| path.starts_with(real(dir)))
 }
 
-/// `path` with its links followed, as it is when it cannot be.
 fn real(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Where `path` leads from `cwd`, links followed. Of one that is not there, as far as it is.
 fn resolved(path: &Path, cwd: &Path) -> PathBuf {
     let mut plain = PathBuf::new();
     for part in cwd.join(path).components() {
@@ -133,8 +123,6 @@ mod tests {
 
     use super::*;
 
-    /// A machine with a session's directory `case`, its temporary directory `scratch`, and `home`
-    /// with a skill in it.
     struct Machine {
         tmp: tempfile::TempDir,
     }
@@ -150,8 +138,6 @@ mod tests {
             Machine { tmp }
         }
 
-        /// How many reads outside there are in a session that made the calls in `text`, one event a
-        /// line, with `$M` for the machine's directory.
         fn count(&self, text: &str) -> usize {
             let at = |name: &str| self.tmp.path().join(name);
             let bounds = Bounds {
@@ -164,7 +150,6 @@ mod tests {
         }
     }
 
-    /// The two events of one call and its result.
     fn called(tool: &str, input: Value, failed: bool, said: &str) -> String {
         let call = json!({ "type": "assistant", "message": { "content": [
             { "type": "tool_use", "id": "t", "name": tool, "input": input } ] } });

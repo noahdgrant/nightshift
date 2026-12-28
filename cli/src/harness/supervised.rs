@@ -1,7 +1,3 @@
-//! The harness of `ns unit run --supervised`: it starts no session itself. Each session a state
-//! needs becomes an offer that a supervisor runs, and the run waits until the offer ends. What a
-//! session saved is read by the harness the supervisor's sessions run in.
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -17,21 +13,16 @@ use crate::offers::{Offer, Offers, Status};
 use crate::os::Os;
 use crate::vcs::Vcs;
 
-/// How often the run looks whether its offer ended.
 const POLL: Duration = Duration::from_secs(1);
 
-/// How long a supervisor's usage limit is taken to last when it did not say when it resets.
 const USAGE_LIMIT_HOLD: chrono::TimeDelta = chrono::TimeDelta::hours(1);
 
 pub struct Supervised {
-    /// The harness the supervisor's sessions run in, for everything but running a session.
+    /// What the supervisor's sessions run in, for everything but running a session.
     inner: Box<dyn Harness>,
     offers: Offers,
     os: Box<dyn Os>,
-    /// Puts back the workspace of a session that timed out after changing what it must not.
     vcs: Box<dyn Vcs>,
-    /// The moment the night ends, when it was told one: an offer no one has claimed by then is
-    /// removed.
     until: Option<DateTime<Local>>,
 }
 
@@ -52,8 +43,6 @@ impl Supervised {
         }
     }
 
-    /// Waits until the offer `id` ends and returns its session's reply, with the transcript
-    /// `ns session end` found. See [`Supervised::offer_step`] for how each way it can end is told.
     fn offer_wait(&self, id: &str, task: &Task, events: &Events) -> Result<Reply> {
         let mut waiting = Waiting::new(id);
         loop {
@@ -67,13 +56,8 @@ impl Supervised {
         }
     }
 
-    /// Looks once at the offer `waiting` waits on: `None` while it is open or claimed, and its
-    /// result once it ended. A session that failed is a reply that did not succeed, as one `ns`
-    /// started that failed. A session claimed for longer than `task.timeout` is counted as timed
-    /// out, as one `ns` started would be; one no one claims is waited for for ever, or until the night
-    /// ends, when it is removed and is the `Unclaimed` error. The offer is removed once read, but
-    /// one that timed out is kept, so a late end is told why. Its session is said to start once
-    /// the claim is seen, and to end however it ends.
+    /// `None` while the offer is open or claimed. One that timed out is kept, so that a late end is
+    /// told why; any other is removed once read.
     fn offer_step(
         &self,
         waiting: &mut Waiting,
@@ -184,8 +168,6 @@ impl Supervised {
         }
     }
 
-    /// Removes the offer `waiting` waits on, as a stopped wait leaves nothing behind, and says its
-    /// session ended when it had started.
     fn offer_abandon(&self, waiting: &Waiting, events: &Events) {
         let id = &waiting.id;
         if let Err(r) = self.offers.remove(id) {
@@ -200,9 +182,7 @@ impl Supervised {
         }
     }
 
-    /// Makes the offer of `task`, `<unit>-<state>-<n>`, and says so. A turn that resumes a session
-    /// is offered as a new session with its prompt, and the reply names its offer as the session
-    /// to resume.
+    /// A turn that resumes a session is offered as a new session with its prompt.
     fn offer_make<'a>(&self, task: &'a Task) -> Result<(String, &'a Events)> {
         let events = task
             .events
@@ -241,12 +221,9 @@ impl Supervised {
     }
 }
 
-/// Where the wait on one offer stands.
 struct Waiting {
     id: String,
-    /// When the claim was first seen; `None` while the offer is open.
     claimed_at: Option<DateTime<Local>>,
-    /// Whether the session was said to start.
     started: bool,
 }
 
@@ -260,7 +237,6 @@ impl Waiting {
     }
 }
 
-/// Each kind of `tokens`, all `None` when they are not known.
 fn kinds_of(tokens: Option<Tokens>) -> Kinds {
     match tokens {
         Some(t) => Kinds {
@@ -362,8 +338,6 @@ impl Harness for Supervised {
         self.inner.transcript_interrupted(transcript)
     }
 
-    /// Makes the offer `<unit>-<state>-<n>`, says so, and waits until it ends. Its transcript is
-    /// the one `ns session end` found, and empty when it found none.
     fn task_run(&self, task: &Task) -> Result<Reply> {
         let (id, events) = self.offer_make(task)?;
         self.offer_wait(&id, task, events)
@@ -377,10 +351,7 @@ impl Harness for Supervised {
         true
     }
 
-    /// Makes every offer before it waits on any, so a supervisor can run them at once, and waits
-    /// until each has ended. One that fails, times out or is stopped is its own error, and does not
-    /// end the wait for the others; the results are in the order of `tasks`, whatever order the
-    /// offers ended in.
+    /// Makes every offer before it waits on any, so a supervisor can run them at once.
     fn tasks_run(&self, tasks: &[Task]) -> Vec<Result<Reply>> {
         let mut results: Vec<Option<Result<Reply>>> = tasks.iter().map(|_| None).collect();
         let mut waits: Vec<Option<Waiting>> = Vec::new();
@@ -467,10 +438,8 @@ mod tests {
     use crate::offers::Stop;
     use crate::os::Finished;
 
-    /// What the fake supervisor does to the offers while the run sleeps, one step a sleep.
     type Step = Box<dyn Fn(&Offers)>;
 
-    /// The clock and the sleeps of a run, and the supervisor acting while it sleeps.
     struct World {
         now: Cell<DateTime<Local>>,
         slept: RefCell<Vec<Duration>>,
@@ -478,7 +447,6 @@ mod tests {
         offers: PathBuf,
     }
 
-    /// An operating system whose clock moves only by what the run sleeps.
     #[derive(Clone)]
     struct Fake(Rc<World>);
 
@@ -573,8 +541,6 @@ mod tests {
         Box::new(move |o| o.stop(ID, how, |_| Ok(false)).unwrap())
     }
 
-    /// A supervised run of one review session that may take `timeout`, with the supervisor taking
-    /// `steps`, and what it offered and slept.
     struct Run {
         _tmp: tempfile::TempDir,
         harness: Supervised,
@@ -582,7 +548,6 @@ mod tests {
         until: Option<DateTime<Local>>,
         task: Task,
         offered: Rc<RefCell<Vec<String>>>,
-        /// Every line the run printed but its offers.
         said: Rc<RefCell<Vec<serde_json::Value>>>,
     }
 
@@ -590,7 +555,6 @@ mod tests {
         run_until(timeout, steps, None)
     }
 
-    /// As `run`, in a night that stops at `until`.
     fn run_until(timeout: Duration, steps: Vec<Step>, until: Option<DateTime<Local>>) -> Run {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("sessions");
@@ -649,7 +613,6 @@ mod tests {
             self.os.0.slept.borrow().clone()
         }
 
-        /// Runs the session as a state does, waiting out a usage limit.
         fn session(&self) -> Result<Reply> {
             usage_limit_wait(
                 self.until,
@@ -718,7 +681,6 @@ mod tests {
         let run = run(Duration::from_secs(3), vec![wait(), claim()]);
         let error = run.session().unwrap_err();
         assert_eq!(error.downcast_ref::<TimedOut>().unwrap().seconds, 3);
-        // Seen claimed after the second sleep, and timed out three seconds later.
         assert_eq!(run.slept(), [SECOND; 5]);
         assert_eq!(
             run.harness.offers.get(ID).unwrap().unwrap().status,
@@ -779,8 +741,6 @@ mod tests {
         );
     }
 
-    /// Reports a usage limit that `resets`, and checks that the run waited `waited` and then
-    /// offered the same session again, which ended.
     fn usage_limit_check(resets: Option<DateTime<Local>>, waited: Duration) {
         let steps = vec![
             claim(),
@@ -798,7 +758,6 @@ mod tests {
 
     #[test]
     fn a_usage_limit_with_a_reset_is_waited_out_and_the_same_session_offered_again() {
-        // The limit is reported at 10:00:02 and resets at 13:00.
         usage_limit_check(Some(at(13)), Duration::from_secs(3 * 3600 - 2));
     }
 
@@ -858,7 +817,6 @@ mod tests {
 
     #[test]
     fn a_batch_is_offered_whole_and_each_result_is_its_own_whatever_order_they_end_in() {
-        // Offer 3 ends first, 2 is given up, 1 ends last, and the run still waits for each.
         let step = |ends: &'static [(&'static str, Option<Stop>)]| -> Step {
             Box::new(move |o| {
                 for (id, stop) in ends {
@@ -894,7 +852,6 @@ mod tests {
             })
             .collect();
         let results = run.harness.tasks_run(&tasks);
-        // All three were offered before the first sleep.
         assert_eq!(
             *run.offered.borrow(),
             ["5-review-1", "5-review-2", "5-review-3"]
@@ -922,7 +879,6 @@ mod tests {
     #[test]
     fn a_usage_limit_on_one_offer_of_a_batch_offers_only_that_one_again_after_the_reset() {
         let none_open: Step = Box::new(|o| {
-            // The reset has not come yet when the run starts to wait for it.
             assert!(o.list().unwrap().is_empty());
         });
         let limit_one: Step = Box::new(|o| {
@@ -977,7 +933,6 @@ mod tests {
             offered,
             ["5-review-1", "5-review-2", "5-review-3", "5-review-2"]
         );
-        // The limit was reported at 10:00:01 and resets at 13:00.
         assert_eq!(
             run.slept(),
             [SECOND, Duration::from_secs(3 * 3600 - 1), SECOND]

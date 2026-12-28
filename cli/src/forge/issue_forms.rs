@@ -1,5 +1,4 @@
-//! GitHub's issue forms: what a person fills in to file a unit on the web. They ask for the two
-//! templates of `ns-sdlc-intent`. GitHub says where they go and what they hold:
+//! Where GitHub looks for issue forms and what they hold:
 //! https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/syntax-for-issue-forms.
 
 use std::io::ErrorKind;
@@ -13,7 +12,6 @@ use crate::labels;
 struct Form {
     path: &'static str,
     text: &'static str,
-    /// The kind of change it files, as one of the `type:` labels.
     kind: &'static str,
     /// The label GitHub gives a new repository for that kind.
     default_label: &'static str,
@@ -34,25 +32,19 @@ const FORMS: [Form; 2] = [
     },
 ];
 
-/// The directories GitHub looks for templates in.
 const PLACES: [&str; 3] = ["", ".github", "docs"];
 
-/// A file, as its path from the repository root and its text.
 #[derive(Debug, PartialEq, Eq)]
 pub struct File {
     pub path: &'static str,
     pub text: String,
 }
 
-/// Whether the repository at `root` has templates of its own, of any kind and in any of their
-/// places. A `config.yml` alone counts: it says how the repository wants its issues filed.
 pub fn exist(root: &Path) -> Result<bool> {
     template_exists(root, "issue_template")
 }
 
-/// Whether the repository at `root` has a file or a directory `name`, in small letters, with any
-/// ending and in any of the places GitHub looks for a template: `issue_template/`,
-/// `ISSUE_TEMPLATE.md`, or one with no ending.
+/// `name` is in small letters.
 pub(super) fn template_exists(root: &Path, name: &str) -> Result<bool> {
     for place in PLACES {
         let dir = root.join(place);
@@ -71,15 +63,12 @@ pub(super) fn template_exists(root: &Path, name: &str) -> Result<bool> {
     Ok(false)
 }
 
-/// The paths of the forms from the repository root.
 pub fn paths() -> impl Iterator<Item = &'static str> {
     FORMS.iter().map(|form| form.path)
 }
 
-/// The forms for a repository that has the labels `have` and the native types `native`. Each names
-/// only those, and none when it has none that fits. None names a `type:` label: triage gives a unit
-/// its type and takes no other away, so a chore filed as a feature would end up with two. A native
-/// type is replaced instead.
+/// None names a `type:` label: triage gives a unit its type and takes no other away, so a chore
+/// filed as a feature would end up with two. A native type is replaced instead.
 pub fn files(have: &[String], native: &[String]) -> Vec<File> {
     let has = |label: &str| have.iter().any(|h| h == label);
     FORMS

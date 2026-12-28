@@ -26,8 +26,6 @@ mod outside;
 mod tool_merge;
 mod transcript;
 
-/// What a session that ended badly prints when the service behind it had a bad moment. A session
-/// out of time is not one of these: it is killed and is an error.
 const TRANSIENT: [&str; 7] = [
     "overloaded",
     "rate limit",
@@ -38,12 +36,9 @@ const TRANSIENT: [&str; 7] = [
     "socket hang up",
 ];
 
-/// What a session that ended badly prints when the user's subscription has no usage left until a
-/// window ends. This is not a bad moment, so it is never repeated after seconds.
-///
-/// The text comes from the installed `claude` CLI (2.1.321), which holds these phrases, and from
-/// Claude Code's documentation of its usage limits. It has not been seen from a real limit: a
-/// real one, once seen, replaces the fixtures in the tests.
+/// From the installed `claude` CLI (2.1.321), which holds these phrases, and Claude Code's
+/// documentation of its usage limits, not from a real limit: one, once seen, replaces the fixtures
+/// in the tests.
 const USAGE_LIMIT: [&str; 6] = [
     "usage limit reached",
     "usage limit has been reached",
@@ -53,11 +48,9 @@ const USAGE_LIMIT: [&str; 6] = [
     "hit your limit",
 ];
 
-/// The usage limit `reply` says was reached, with its reset time when one can be read. Two forms
-/// are read, both as epoch seconds: the older text `Claude AI usage limit reached|<epoch>`, and
-/// the `resetsAt` of a `rate_limit_event` the stream printed with status `rejected`, which the
-/// CLI emits in `stream-json` mode. A limit whose text gives only a clock time such as "resets
-/// 3pm" has no reset that can be read.
+/// An older `claude` gives the reset in its text, `Claude AI usage limit reached|<epoch>`, and a
+/// newer one in the stream. A text with only a clock time, such as "resets 3pm", has none that can
+/// be read.
 fn usage_limit_find(reply: &Reply) -> Option<UsageLimit> {
     if reply.success || !retry::says(&reply.text, &USAGE_LIMIT) {
         return None;
@@ -87,25 +80,20 @@ fn usage_limit_find(reply: &Reply) -> Option<UsageLimit> {
     Some(UsageLimit { resets })
 }
 
-/// The permission mode of a session that writes: a classifier reviews what no rule decides, and
-/// what it blocks is refused, never asked, so the session goes on. `claude` starts in another mode
-/// without failing when the model or a setting does not allow this one.
+/// A classifier reviews what no rule decides, and what it blocks is refused, never asked, so the
+/// session goes on. `claude` starts in another mode without failing when the model or a setting
+/// does not allow this one.
 const WRITE_MODE: &str = "auto";
 
-/// The permission mode of a session that only reads.
 const READ_MODE: &str = "plan";
 
-/// The efforts `claude` takes, lowest first.
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
-/// The variable that sets the effort of every session of `claude`.
 const EFFORT_ENV: &str = "CLAUDE_CODE_EFFORT_LEVEL";
 
-/// The models documented not to take every effort, with those each takes. Every other name passes,
-/// so a model this list does not know is never refused, and `claude` decides what it runs at. From
-/// Claude Code's pages on models (`model-config`) and variables (`env-vars`) and the API's page on
-/// effort. Opus 4 and 4.1 take none, but `claude` runs their names on a later Opus on
-/// the Anthropic API.
+/// From Claude Code's pages `model-config` and `env-vars` and the API's page on effort. Every other
+/// name passes, and `claude` decides what it runs at. Opus 4 and 4.1 take none, but `claude` runs
+/// their names on a later Opus on the Anthropic API.
 const EFFORTS_LIMITED: [(&str, &[&str]); 5] = [
     ("claude-opus-4-6", &["low", "medium", "high", "max"]),
     ("claude-sonnet-4-6", &["low", "medium", "high", "max"]),
@@ -114,8 +102,7 @@ const EFFORTS_LIMITED: [(&str, &[&str]); 5] = [
     ("claude-haiku-4-5", &[]),
 ];
 
-/// The efforts `model` takes, as far as is known. A provider's name can have a prefix and a
-/// suffix: `us.anthropic.claude-opus-4-6-v1`.
+/// A provider's name can have a prefix and a suffix: `us.anthropic.claude-opus-4-6-v1`.
 fn efforts_of(model: &str) -> &'static [&'static str] {
     let named = |name: &str| {
         model
@@ -128,23 +115,18 @@ fn efforts_of(model: &str) -> &'static [&'static str] {
         .map_or(&EFFORTS, |(_, takes)| takes)
 }
 
-/// The tools of a session in the bare mode of `claude`, as its documentation lists them. Such a
-/// session gets no hooks, no skills and no `CLAUDE.md`, and does not use the subscription's login.
-/// No event names the mode, and `claude` has no flag that asks for the full one, though it says
-/// bare mode will become the default of `-p`.
+/// As the documentation of `claude` lists them. Such a session gets no hooks, no skills and no
+/// `CLAUDE.md`, and does not use the subscription's login. No event names the mode, and no flag
+/// asks for the full one, though `claude` says bare mode will become the default of `-p`.
 const BARE_TOOLS: [&str; 3] = ["Bash", "Edit", "Read"];
 
-/// What a probe sends: a command `claude` answers itself, so that it asks no model even when it is
-/// not ended in time.
+/// `claude` answers this itself, so a probe asks no model even when it is not ended in time.
 const PROBE_PROMPT: &str = "/context";
 
-/// How long a probe waits for the opening of the session.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How a session that opened with `opening` started. Only both signs of bare mode, no more tools
-/// than it has and no auto memory, are taken for it: an `agent` setting or deny rules can leave a
-/// full session as few tools, and a setting can turn its memory off. A later `claude` may say its
-/// tools in another way, which is unclear too.
+/// Only both signs together are taken for bare mode: an `agent` setting or deny rules can leave a
+/// full session as few tools, and a setting can turn its memory off.
 fn start_of(opening: &transcript::Opening) -> Start {
     let tools =
         match opening.tools.as_deref() {
@@ -184,7 +166,6 @@ fn start_of(opening: &transcript::Opening) -> Start {
     }
 }
 
-/// Prints a warning, once in this process: what gives one session cause for it gives every other.
 fn warn_once(why: String) {
     static SAID: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
@@ -194,7 +175,6 @@ fn warn_once(why: String) {
     }
 }
 
-/// The permission mode `ns` asks for.
 fn mode_of(write: bool) -> &'static str {
     if write {
         WRITE_MODE
@@ -203,18 +183,17 @@ fn mode_of(write: bool) -> &'static str {
     }
 }
 
-/// The file in its configuration directory where `claude` keeps its own login.
 const LOGIN_FILE: &str = ".credentials.json";
 
-/// What the classifier is told on top of its own rules, which `$defaults` stands for. A build works
-/// on a commit an earlier session made and `ns` may have pushed, which its own rules would block.
+/// `$defaults` stands for the classifier's own rules, which would block work on a commit an earlier
+/// session made and `ns` may have pushed.
 const CLASSIFIER_ALLOW: [&str; 2] = [
     "$defaults",
     "Amending, squashing or rebasing the commits of the branch checked out in the working \
      directory, pushed or not: the branch belongs to this work alone.",
 ];
 
-/// What no wording of the task lets through. It covers the other ways to write a command that the
+/// No wording of the task lets these through. They cover the other ways to write a command that the
 /// deny rules match only as it is usually written.
 const CLASSIFIER_DENY: [&str; 5] = [
     "$defaults",
@@ -231,16 +210,13 @@ const CLASSIFIER_DENY: [&str; 5] = [
      that only read are not meant, nor is a scratch repository this session made for a test.",
 ];
 
-/// The rule that refuses `tool` on `path`, which starts with `~/` or `/`. The settings write a
-/// path from the root of the filesystem with two slashes.
+/// The settings write a path from the root of the filesystem with two slashes.
 fn path_rule(tool: &str, path: &str) -> String {
     let root = if path.starts_with('/') { "/" } else { "" };
     let all = if path.ends_with('/') { "**" } else { "" };
     format!("{tool}({root}{path}{all})")
 }
 
-/// The deny rules for `guarded` and for the login of `claude` in `config`, in the syntax of the
-/// settings.
 fn deny_rules(guarded: &[Guarded], config: Option<&Path>) -> Vec<String> {
     let commands = guarded
         .iter()
@@ -256,9 +232,8 @@ fn deny_rules(guarded: &[Guarded], config: Option<&Path>) -> Vec<String> {
         .collect()
 }
 
-/// The settings a session gets on top of the user's and the repository's: the deny rules, which
-/// hold in every permission mode, and what the classifier is told, which reviews commands in both
-/// of the modes `ns` asks for. The user's own allow rules for shell commands are suspended: they
+/// The deny rules hold in every permission mode, and the classifier reviews commands in both that
+/// `ns` asks for. `classifyAllShell` suspends the user's own allow rules for shell commands: they
 /// were made for a session they watch, and a command one of them matches is not reviewed.
 fn session_settings(write: bool, deny: &[String]) -> serde_json::Value {
     let mut settings = serde_json::json!({
@@ -274,33 +249,23 @@ fn session_settings(write: bool, deny: &[String]) -> serde_json::Value {
 pub struct Claude {
     program: OsString,
     os: Box<dyn Os>,
-    /// How long to wait before the second attempt of a session.
     retry_delay: Duration,
-    /// Whether `NS_DEV` is set: `ns` is then the build being worked on, and a session must find
-    /// that build and not an installed release.
     dev: bool,
-    /// Where Claude Code keeps its login and its settings; `None` when it cannot be told.
     config: Option<PathBuf>,
-    /// Where Claude Code saves the sessions a person or a supervisor runs, one `.jsonl` each;
-    /// `None` when it cannot be told.
     projects: Option<PathBuf>,
-    /// What holds each session to its own directory; `None` for the sessions of a unit.
     confined: Option<Confined>,
 }
 
-/// How a session that may read only its own directory is held to it.
 struct Confined {
     shell: Shell,
-    /// The directories that may hold what it must not see, refused by name too.
     hidden: Vec<PathBuf>,
 }
 
-/// The only tools of a confined session with no shell. With no tool that runs a program, what the
-/// harness refuses its file tools is all there is to refuse.
+/// For a session with no shell. With no tool that runs a program, what the harness refuses its file
+/// tools is all there is to refuse.
 const FILE_TOOLS: &str = "Read,Glob,Grep";
 
-/// What a confined session has no use for and that reads elsewhere: the user's skills, the network
-/// and the servers of the user's settings.
+/// What reads elsewhere: the user's skills, the network and the servers of the user's settings.
 const CONFINED_DENY: [&str; 4] = ["Skill", "WebFetch", "WebSearch", "mcp__*"];
 
 /// What the block on reads outside the working directory leaves open in the configuration directory
@@ -310,21 +275,17 @@ const CONFIG_OPEN: [&str; 5] = ["agents/", "commands/", "plugins/", "rules/", "s
 /// Where compilers live in a user's home, which the sandbox hides otherwise.
 const TOOLCHAINS: [&str; 2] = [".cargo", ".rustup"];
 
-/// Where a confined session gets its temporary directory. `claude` gives commands another one when
-/// the path is long, as that of the user's temporary directory is on macOS.
+/// `claude` gives commands another temporary directory when the path is long, as that of the user's
+/// is on macOS.
 const SCRATCH_IN: &str = "/tmp";
 
 /// What the sandbox hides besides the user's home: other sessions' files, and the sockets of the
 /// services that would read a file for a command, such as Docker's.
 const EMPTIED: [&str; 3] = [SCRATCH_IN, "/var/tmp", "/run"];
 
-/// Adds to `settings` what holds a session to its directory `dir` and to `scratch`, its temporary
-/// one. `claude` refuses its file tools the rest of the machine, and its sandbox hides the user's
-/// files from the shell: their home, and here what [`EMPTIED`] names. It does not start without the
-/// sandbox, and no command may leave it.
-///
-/// The sandbox's filter of Unix sockets is off, since it cannot start under the AppArmor profile
-/// Ubuntu ships for the sandbox's program, and then no command runs at all.
+/// `claude` refuses its file tools the rest of the machine, and its sandbox hides the user's home
+/// from the shell. The sandbox's filter of Unix sockets is off, since it cannot start under the
+/// AppArmor profile Ubuntu ships for the sandbox's program, and then no command runs at all.
 fn confine(settings: &mut serde_json::Value, shell: Shell, dir: &Path, scratch: &Path) {
     settings["permissions"]["blockReadsOutsideWorkingDirectories"] = true.into();
     match shell {
@@ -349,8 +310,7 @@ fn confine(settings: &mut serde_json::Value, shell: Shell, dir: &Path, scratch: 
     }
 }
 
-/// Where Claude Code keeps its files, from the values of `CLAUDE_CONFIG_DIR` and `HOME`. An empty
-/// one counts as unset: a path made from it would be in the directory `ns` runs in.
+/// An empty value counts as unset: a path made from it would be in the directory `ns` runs in.
 fn config_dir(own: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     let set = |value: Option<OsString>| value.filter(|v| !v.is_empty()).map(PathBuf::from);
     set(own).or_else(|| set(home).map(|home| home.join(".claude")))
@@ -377,24 +337,20 @@ impl Claude {
         }
     }
 
-    /// The same harness, whose sessions may read only the directory they start in, and nothing under
-    /// `hidden` by any name.
     pub fn confined(mut self, shell: Shell, hidden: Vec<PathBuf>) -> Claude {
         self.confined = Some(Confined { shell, hidden });
         self
     }
 
-    /// The same harness, looking for saved sessions in `projects`.
     #[cfg(test)]
     fn with_projects(mut self, projects: PathBuf) -> Claude {
         self.projects = Some(projects);
         self
     }
 
-    /// The command that starts the harness, with the environment every session gets. Under
-    /// `NS_DEV` the directory of the running `ns` comes first on `PATH`, so the hook a session
-    /// runs and any `ns` it calls are this build. Otherwise `PATH` is left as it is, because the
-    /// dispatcher already hands over to the pinned version.
+    /// Under `NS_DEV` the running `ns` comes first on `PATH`, so any `ns` a session calls is this
+    /// build. Otherwise `PATH` is left as it is, because the dispatcher already hands over to the
+    /// pinned version.
     fn command(&self) -> Result<Command> {
         let mut cmd = Command::new(&self.program);
         cmd.env(SESSION_ENV, "1");
@@ -413,7 +369,6 @@ impl Claude {
         Ok(cmd)
     }
 
-    /// The rules for every session: what [`containment`] lists, and what a confined one is refused.
     fn deny_get(&self) -> Vec<String> {
         let mut deny = deny_rules(&containment::guarded_list(), self.config.as_deref());
         if let Some(confined) = &self.confined {
@@ -427,8 +382,6 @@ impl Claude {
         deny
     }
 
-    /// An error naming what the session in the stream `raw` read outside `dir` and its own temporary
-    /// directory `scratch`, when it did.
     fn outside_check(&self, raw: &str, dir: &Path, scratch: &Path) -> Result<()> {
         let mut given = vec![scratch.to_path_buf()];
         // `claude` keeps a long result, and the plan of a session, in files it reads again.
@@ -458,11 +411,9 @@ impl Claude {
         Ok(())
     }
 
-    /// The command of a headless session, which reads its prompt from stdin.
     fn headless(&self, write: bool, settings: &serde_json::Value) -> Result<Command> {
         let mut cmd = self.command()?;
-        // The stream carries the tool calls and results; `--verbose` is what `claude` requires of
-        // `stream-json` in a headless session.
+        // `claude` requires `--verbose` of `stream-json` in a headless session.
         cmd.args(["-p", "--output-format", "stream-json", "--verbose"])
             .args(["--permission-mode", mode_of(write)]);
         if write {
@@ -476,7 +427,6 @@ impl Claude {
         Ok(cmd)
     }
 
-    /// The directory of the saved sessions, those of each project in it and their memories.
     fn memory_dirs(&self) -> HashSet<PathBuf> {
         let Some(projects) = self.projects.as_ref().filter(|dir| dir.is_dir()) else {
             return HashSet::new();
@@ -492,10 +442,8 @@ impl Claude {
         dirs
     }
 
-    /// Removes what `claude` leaves of a probe it had no time to clear: the directory it makes for
-    /// the project's memory and the file that lists the session as running. A directory in `there`,
-    /// the ones from before the probe, stays, and so does one that is not empty. What cannot be
-    /// removed is left, for it harms nothing.
+    /// Removes what `claude` leaves of a probe it had no time to clear, but no directory in
+    /// `there`, those from before the probe. What cannot be removed harms nothing.
     fn probe_clear(&self, opening: &transcript::Opening, there: &HashSet<PathBuf>) {
         if let (Some(projects), Some(memory)) = (&self.projects, &opening.memory) {
             for dir in memory.ancestors().take_while(|d| d.starts_with(projects)) {
@@ -534,8 +482,6 @@ impl Claude {
         }
     }
 
-    /// Runs session number `n` of the task, telling `task.events` when it starts, while it runs
-    /// and when it ends, however it ends.
     fn session_run(&self, task: &Task, n: usize) -> Result<Reply> {
         let mode = mode_of(task.write);
         let mut settings = session_settings(task.write, &self.deny_get());
@@ -578,7 +524,6 @@ impl Claude {
         if let Some(ev) = &task.events {
             ev.session_start(n, task.runs_on());
         }
-        // Why `ns` ended the session as it opened, when it did.
         let mut refused: Option<String> = None;
         let last_tool: RefCell<Option<String>> = RefCell::new(None);
         let tick = task
@@ -965,9 +910,8 @@ impl Harness for Claude {
         transcript::usage(raw)
     }
 
-    /// A subagent's session is saved in its own file, named `agent-<id>.jsonl`, and its parent's
-    /// may come to hold the token too, in what the subagent returned: the subagent's is taken
-    /// first, then the one written last.
+    /// A subagent's parent may come to hold the token too, in what the subagent returned, so the
+    /// subagent's is taken first, then the one written last.
     fn transcript_find(&self, token: &str, since: SystemTime) -> Result<Found> {
         let Some(projects) = &self.projects else {
             return Ok(Found::Missing);
@@ -1003,9 +947,7 @@ impl Harness for Claude {
         self.os.process_interact(cmd).context("cannot run claude")
     }
 
-    /// A session that ended on a usage limit is an error [`UsageLimit`], never started again here.
-    /// A session that ended badly because the service had a bad moment is started again. What it
-    /// changed before it ended stays, as it does when a state runs again.
+    /// What a session changed before it is started again stays, as it does when a state runs again.
     fn task_run(&self, task: &Task) -> Result<Reply> {
         let earlier = RefCell::new(Vec::new());
         let attempts = std::cell::Cell::new(0);
@@ -1022,7 +964,6 @@ impl Harness for Claude {
                 Ok(reply) if usage_limit_find(reply).is_some() => None,
                 Ok(reply) if !reply.success && retry::says(&reply.text, &TRANSIENT) => {
                     attempts.set(attempts.get() + 1);
-                    // The last attempt is the reply itself, not an earlier session.
                     if attempts.get() < retry::ATTEMPTS {
                         earlier.borrow_mut().push(reply.transcript.clone());
                     }
@@ -1032,7 +973,6 @@ impl Harness for Claude {
             },
         );
         let earlier = earlier.into_inner();
-        // It is an error, not a failed reply, so no caller spends an attempt on it.
         if let Some(limit) = result.as_ref().ok().and_then(usage_limit_find) {
             return Err(limit.into());
         }
@@ -1048,8 +988,7 @@ impl Harness for Claude {
     }
 }
 
-/// Each `.jsonl` file under `dir`, at any depth, last written at `since` or later, with when it
-/// was. What cannot be read is skipped, and a link is not followed.
+/// Follows no link.
 fn saved_sessions(dir: &Path, since: SystemTime) -> Vec<(PathBuf, SystemTime)> {
     let mut found = Vec::new();
     let mut dirs = vec![dir.to_path_buf()];
@@ -1086,14 +1025,12 @@ fn prompts_read(input: &serde_json::Value) -> Prompts {
     }
 }
 
-/// The settings a repository shares, from its top.
 const SETTINGS: &str = ".claude/settings.json";
 
 fn settings_file(root: &Path) -> std::path::PathBuf {
     root.join(SETTINGS)
 }
 
-/// The settings in `file`, or none when it does not exist.
 fn settings_read(file: &Path) -> Result<serde_json::Value> {
     match std::fs::read_to_string(file) {
         Ok(text) => serde_json::from_str(&text)
@@ -1103,7 +1040,6 @@ fn settings_read(file: &Path) -> Result<serde_json::Value> {
     }
 }
 
-/// Writes `settings` with the keys that `file` has in the order it has them.
 fn settings_write(file: &Path, settings: &serde_json::Value) -> Result<()> {
     std::fs::create_dir_all(file.parent().context("settings.json has no directory")?)?;
     let text = match std::fs::read_to_string(file) {
@@ -1116,7 +1052,6 @@ fn settings_write(file: &Path, settings: &serde_json::Value) -> Result<()> {
     std::fs::write(file, text).with_context(|| format!("cannot write {}", file.display()))
 }
 
-/// The event of the settings a hook goes under, and the matcher of its group.
 fn hook_place(event: HookEvent) -> (&'static str, Option<&'static str>) {
     match event {
         HookEvent::SessionStart => ("SessionStart", None),
@@ -1127,9 +1062,8 @@ fn hook_place(event: HookEvent) -> (&'static str, Option<&'static str>) {
     }
 }
 
-/// `settings` with each hook whose command contains `owned` taken out and `hooks` put at the end
-/// of their events. A group or event left empty by taking ours out goes too, so settings that
-/// never had ours come back unchanged.
+/// A group or event left empty by taking ours out goes too, so settings that never had ours come
+/// back unchanged.
 fn hooks_merged(
     settings: &serde_json::Value,
     hooks: &[Hook],
@@ -1199,7 +1133,6 @@ mod tests {
     use crate::harness::halt_of;
     use crate::harness::Events;
 
-    /// A stand-in for `claude` that prints its arguments, then the prompt it was sent.
     fn fake(dir: &Path, exit: i32) -> Claude {
         let path = dir.join("claude");
         crate::testutil::program_write(
@@ -1376,7 +1309,6 @@ mod tests {
                 serde_json::json!(CLASSIFIER_DENY)
             );
         }
-        // A session that only reads has no commits to amend.
         let read = session_settings(false, &[]);
         assert!(read["autoMode"].get("allow").is_none());
         let write = session_settings(true, &[]);
@@ -1404,14 +1336,12 @@ mod tests {
         }
     }
 
-    /// The opening of a session of claude 2.1.346 with and without `--bare`, cut to what is read
-    /// and to what differs. The bare one had no login, and still said this first.
+    /// Of claude 2.1.346 with and without `--bare`, cut to what is read and to what differs.
     const FULL: &str = r#"{"type":"system","subtype":"init","tools":["Task","Bash","Edit","Read","Skill","Write"],"permissionMode":"plan","apiKeySource":"none","claude_code_version":"2.1.346","memory_paths":{"auto":"/m/"}}"#;
     const BARE: &str = r#"{"type":"system","subtype":"init","tools":["Bash","Edit","Read"],"permissionMode":"plan","apiKeySource":"none","claude_code_version":"2.1.346"}"#;
-    /// The opening without `--bare` where the `agent` setting names an agent with these tools.
+    /// Without `--bare`, where the `agent` setting names an agent with these tools.
     const AGENT: &str = r#"{"type":"system","subtype":"init","tools":["Read","Edit","Bash"],"permissionMode":"plan","agents":["claude","narrow"],"claude_code_version":"2.1.346","memory_paths":{"auto":"/m/"}}"#;
 
-    /// A tail that ends by itself only when a file appears, which it never does.
     fn endless(dir: &Path) -> String {
         format!(
             "while [ ! -e '{}' ]; do sleep 0.05; done",
@@ -1448,7 +1378,6 @@ mod tests {
         let mut openings: Vec<String> = [tools, "null", "[]", r#"{"n":3}"#, r#"[{"name":"Bash"}]"#]
             .map(|said| FULL.replace(tools, said))
             .into();
-        // One sign of bare mode without the other.
         openings.push(AGENT.to_string());
         openings.push(FULL.replace("memory_paths", "forgets"));
         for opening in openings {
@@ -1483,8 +1412,6 @@ mod tests {
         }
     }
 
-    /// Probes with a `claude` that keeps its state in `config`, where it makes the memory of the
-    /// project `-r` and lists its session and another as running. `before` prepares `config`.
     fn probe_in(config: &Path, before: impl FnOnce(&Path)) {
         let memory = config.join("projects/-r/memory");
         before(&memory);
@@ -1539,7 +1466,6 @@ mod tests {
         assert!(config.path().join("projects/-r").is_dir());
         assert!(!config.path().join("projects/-r/memory").exists());
 
-        // Another session saves its transcript there while the probe runs.
         let config = tempfile::tempdir().unwrap();
         let claude = Claude::new(crate::os::get()).with_projects(config.path().join("projects"));
         let there = claude.memory_dirs();
@@ -1613,7 +1539,6 @@ mod tests {
         assert_eq!(reply.text.trim(), "[/w/7]");
     }
 
-    /// A stand-in for `claude` that prints the `PATH` it was started with.
     fn path_printer(dir: &Path, dev: bool) -> Claude {
         let path = dir.join("claude");
         crate::testutil::program_write(&path, "#!/bin/sh\ncat >/dev/null\necho \"$PATH\"\n");
@@ -1664,7 +1589,6 @@ mod tests {
         assert_eq!(reply.text, "Prompt is too long");
     }
 
-    /// The arguments and the settings of a session of `claude`, which prints its arguments.
     fn started(claude: Claude, dir: &Path, write: bool) -> (Vec<String>, serde_json::Value) {
         let args = claude.task_run(&task(dir, write)).unwrap().text;
         let args: Vec<String> = args.lines().map(String::from).collect();
@@ -1763,7 +1687,6 @@ mod tests {
         assert!(err.to_string().contains("did not finish"));
     }
 
-    /// A stand-in for `claude` that prints `stream` as it is, then ends with `tail`.
     fn streaming(dir: &Path, stream: &str, tail: &str) -> Claude {
         let path = dir.join("claude");
         crate::testutil::program_write(
@@ -1814,8 +1737,6 @@ mod tests {
         assert_eq!(claude.transcript_render(STREAM), "working\n");
     }
 
-    /// A stand-in for `claude` that ends badly with `said` the first `failures` times, then
-    /// answers. It counts its sessions in a file beside it.
     fn flaky(dir: &Path, failures: u32, said: &str) -> Claude {
         let path = dir.join("claude");
         let calls = dir.join("calls");
@@ -1914,7 +1835,6 @@ mod tests {
         );
     }
 
-    /// A stand-in for `claude` that prints `said` and ends badly, and counts its sessions.
     fn limited(dir: &Path, said: &str) -> Claude {
         flaky(dir, 99, said)
     }
@@ -2002,7 +1922,6 @@ mod tests {
         events_hooked(heartbeat, |_| {})
     }
 
-    /// Events that are kept, and shown to `hook` as each one happens.
     fn events_hooked(
         heartbeat: Duration,
         hook: impl Fn(&serde_json::Value) + 'static,
@@ -2157,8 +2076,6 @@ mod tests {
         let path = tmp.path().join("claude");
         let line =
             r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}"#;
-        // The stand-in goes on only when the test has seen what it waits for: a heartbeat with no
-        // tool, then one naming the tool the stand-in ran. No step depends on the clock.
         let dir = tmp.path().to_path_buf();
         crate::testutil::program_write(&path, format!(
                 "#!/bin/sh\ncat >/dev/null\nwhile [ ! -e '{d}/go1' ]; do sleep 0.05; done\necho '{line}'\nwhile [ ! -e '{d}/go2' ]; do sleep 0.05; done\n",
@@ -2193,7 +2110,6 @@ mod tests {
 
     const TOKEN: &str = "ns-session-0123";
 
-    /// A saved session that ran `ns session start`, whose output held `token`.
     fn saved(token: &str) -> String {
         format!(
             "{}\n{}\n",

@@ -1,6 +1,4 @@
-//! The template a person's change request starts from: how it was tested, its risk and how to revert
-//! it. The build summary, which `ship` opens a change request with, has the same sections. The
-//! forges say where they read one from:
+//! Where the forges read a change request's template from:
 //! https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/creating-a-pull-request-template-for-your-repository
 //! and https://docs.gitlab.com/user/project/description_templates/.
 
@@ -19,8 +17,6 @@ pub const GITLAB: &str = ".gitlab/merge_request_templates/Default.md";
 
 const GITLAB_DIR: &str = ".gitlab/merge_request_templates";
 
-/// Whether the repository at `root` has a template of its own, under any name and in any place that
-/// either forge reads.
 pub fn exists(root: &Path) -> Result<bool> {
     if issue_forms::template_exists(root, "pull_request_template")? {
         return Ok(true);
@@ -33,8 +29,7 @@ pub fn exists(root: &Path) -> Result<bool> {
     }
 }
 
-/// Whether the repository at `root`, with remotes at `addresses`, is on GitLab. A server of one's
-/// own can have any name, so its files say so too.
+/// A server of one's own can have any name, so its files say so too.
 pub fn on_gitlab(root: &Path, addresses: &[String]) -> bool {
     addresses
         .iter()

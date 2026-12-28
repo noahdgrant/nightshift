@@ -1,6 +1,5 @@
-//! `CODEOWNERS`, the file that gives paths of a repository an owner. A person merges a change to a
-//! path that has one, whoever the owner is. The file is looked for, and its lines matched, as GitHub
-//! does it: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners.
+//! The file is looked for, and its lines matched, as GitHub does it:
+//! https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners.
 //! GitHub skips a line it cannot read, which would free the paths the line was to hold. Here such a
 //! line holds every change instead.
 
@@ -12,37 +11,32 @@ use crate::vcs::{Committed, FileKind, Vcs};
 
 pub const NAME: &str = "CODEOWNERS";
 
-/// Where the file may be, in the order it is looked for. The first one there is the only one read.
+/// In the order GitHub looks. The first one there is the only one read.
 pub const PLACES: [&str; 3] = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"];
 
-/// The file must be smaller than this, which is 3 MB, for GitHub to load it.
+/// GitHub loads only a file smaller than this.
 const TOO_LARGE: usize = 3_000_000;
 
-/// What the repository says a person must merge.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Owners {
-    /// There is no file, so a person merges every change.
     Missing,
-    /// The file, or a line of it, cannot be read, so a person merges every change.
-    Unreadable { why: String },
+    Unreadable {
+        why: String,
+    },
     Read {
         place: &'static str,
         rules: Vec<Rule>,
     },
 }
 
-/// One line of the file that is not a comment.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Rule {
-    /// The 1-based number of the line.
     line: usize,
-    /// The pattern as it is written.
     text: String,
     pattern: Pattern,
     has_owner: bool,
 }
 
-/// What `commit` has at `file`, for a commit the workspace or checkout at `dir` can read.
 pub fn committed_get(vcs: &dyn Vcs, dir: &Path, commit: &str, file: &str) -> Result<Committed> {
     Ok(match vcs.workspace_file_kind(dir, commit, file)? {
         FileKind::Missing => Committed::Missing,
@@ -54,14 +48,12 @@ pub fn committed_get(vcs: &dyn Vcs, dir: &Path, commit: &str, file: &str) -> Res
     })
 }
 
-/// The owners in `commit`, which the workspace or checkout at `dir` can read.
 pub fn read(vcs: &dyn Vcs, dir: &Path, commit: &str) -> Result<Owners> {
     let found = PLACES.map(|place| committed_get(vcs, dir, commit, place));
     let [first, second, third] = found;
     Ok(of([first?, second?, third?]))
 }
 
-/// The owners when a commit has `found` at each of [`PLACES`].
 pub fn of(found: [Committed; 3]) -> Owners {
     for (place, found) in PLACES.into_iter().zip(found) {
         match found {
@@ -77,7 +69,6 @@ pub fn of(found: [Committed; 3]) -> Owners {
     Owners::Missing
 }
 
-/// The owners in `text`, the file at `place`.
 pub fn parse(place: &'static str, text: &str) -> Owners {
     if text.len() >= TOO_LARGE {
         return Owners::Unreadable {
@@ -106,9 +97,6 @@ pub fn parse(place: &'static str, text: &str) -> Owners {
 }
 
 impl Owners {
-    /// Why a person must merge a change to `files`, whose paths are relative to the repository's
-    /// top: one sentence for each file that has an owner, or one for all of them when the file that
-    /// names the owners is missing or cannot be read. Empty when nobody has to.
     pub fn holds(&self, files: &[String]) -> Vec<String> {
         let so = match self {
             Owners::Missing => {
@@ -121,8 +109,6 @@ impl Owners {
         reasons.map(|why| format!("{why}, {so}")).collect()
     }
 
-    /// What makes `files` a person's to decide on, before a merge as well as at one: what
-    /// [`Owners::holds`] says, without the merge.
     pub fn reasons(&self, files: &[String]) -> Vec<String> {
         match self {
             Owners::Missing => vec![format!("the base branch has no {NAME} file")],
@@ -135,7 +121,6 @@ impl Owners {
     }
 }
 
-/// Why a change to `file` is a person's to decide on: the last rule that matches it names an owner.
 fn reason_find(place: &str, rules: &[Rule], file: &str) -> Option<String> {
     let last = rules.iter().rev().find(|r| r.pattern.matches(file));
     if let Some(rule) = last.filter(|r| r.has_owner) {
@@ -151,8 +136,6 @@ fn reason_find(place: &str, rules: &[Rule], file: &str) -> Option<String> {
         .then(|| format!("{file} says what a person must merge"))
 }
 
-/// The rule in `content`, the text of line `line`, or `None` when it is empty or a comment. The
-/// error says why the line cannot be read.
 fn rule_parse(line: usize, content: &str) -> Result<Option<Rule>, String> {
     let content = content.trim_matches([' ', '\t']);
     if content.is_empty() || content.starts_with('#') {
@@ -207,8 +190,6 @@ fn rule_parse(line: usize, content: &str) -> Result<Option<Rule>, String> {
     }))
 }
 
-/// The pattern `text`, written as a line of the file would and with no owner after it, for a setting
-/// that names paths in the same way. The error says why it cannot be read.
 pub fn pattern_read(text: &str) -> Result<Pattern, String> {
     match rule_parse(1, text)? {
         None => Err("it names no path".into()),
@@ -217,7 +198,7 @@ pub fn pattern_read(text: &str) -> Result<Pattern, String> {
     }
 }
 
-/// Whether `c` is one of the characters Unicode says to show nothing for, such as a zero width space.
+/// The characters Unicode says to show nothing for.
 fn is_invisible(c: char) -> bool {
     matches!(c,
         '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
@@ -227,7 +208,6 @@ fn is_invisible(c: char) -> bool {
         | '\u{e0000}'..='\u{e0fff}')
 }
 
-/// Whether `word` has the shape of an owner: `@user`, `@org/team` or an email address.
 fn is_owner(word: &str) -> bool {
     let name = |part: &str| {
         !part.is_empty()
@@ -250,30 +230,23 @@ fn is_owner(word: &str) -> bool {
     }
 }
 
-/// A pattern of the file, which is a gitignore pattern with less allowed in it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Pattern {
     parts: Vec<Part>,
     end: End,
 }
 
-/// What one part of a pattern, between two slashes, matches.
 #[derive(Debug, PartialEq, Eq)]
 enum Part {
-    /// `**`: any number of directories, also none.
     Directories,
-    /// One name, in which `*` is any text and `?` any one character.
     Name(String),
 }
 
 /// What may follow, in a path, what the parts of a pattern matched.
 #[derive(Debug, PartialEq, Eq)]
 enum End {
-    /// Nothing: `docs/*` matches no file further down.
     Nothing,
-    /// Something must: the parts name a directory.
     Something,
-    /// Either: the parts name a file, or a directory with all it holds.
     Anything,
 }
 
@@ -318,8 +291,7 @@ impl Pattern {
         parts_match(&self.parts, &self.end, &names)
     }
 
-    /// Whether the pattern matches every path in the directory `dir`, at any depth.
-    fn covers(&self, dir: &[&str]) -> bool {
+    fn matches_all_in(&self, dir: &[&str]) -> bool {
         let parts = match (self.parts.as_slice(), &self.end) {
             // Any one name at any depth, as `*` alone or `docs/**/*`, is every path.
             ([parts @ .., Part::Directories, Part::Name(name)], End::Nothing) if name == "*" => {
@@ -328,17 +300,15 @@ impl Pattern {
             (_, End::Nothing) => return false,
             (parts, End::Something | End::Anything) => parts,
         };
-        // It matches `dir` or a directory above it as a whole.
         (0..=dir.len()).any(|depth| parts_match(parts, &End::Nothing, &dir[..depth]))
     }
 
-    /// Whether some path in the directory `dir` could match the pattern.
-    fn reaches(&self, dir: &[&str]) -> bool {
-        parts_reach(&self.parts, &self.end, dir)
+    fn matches_some_in(&self, dir: &[&str]) -> bool {
+        parts_match_some_in(&self.parts, &self.end, dir)
     }
 }
 
-fn parts_reach(parts: &[Part], end: &End, dir: &[&str]) -> bool {
+fn parts_match_some_in(parts: &[Part], end: &End, dir: &[&str]) -> bool {
     match (parts.split_first(), dir.split_first()) {
         // `/*` can match `dir` itself, and then no path in it.
         (None, _) => *end != End::Nothing,
@@ -347,7 +317,7 @@ fn parts_reach(parts: &[Part], end: &End, dir: &[&str]) -> bool {
             name_matches(
                 &pattern.chars().collect::<Vec<_>>(),
                 &name.chars().collect::<Vec<_>>(),
-            ) && parts_reach(rest, end, below)
+            ) && parts_match_some_in(rest, end, below)
         }
     }
 }
@@ -381,8 +351,6 @@ fn name_matches(pattern: &[char], name: &[char]) -> bool {
     }
 }
 
-/// What the first version of the file gives an owner, whatever the repository holds: what decides
-/// that a change passes, and what a session acts on.
 const FIRST: [&str; 14] = [
     "/.github/",
     "/.nightshift/",
@@ -400,8 +368,6 @@ const FIRST: [&str; 14] = [
     "osv-scanner.toml",
 ];
 
-/// The first version of the file, in which `owner` owns [`FIRST`] and `scripts`, the files that the
-/// checks command runs.
 pub fn first_version(owner: &str, scripts: &[String]) -> String {
     let mut text = String::from(
         "# What a person must merge: `ns` leaves a change to a path that has an owner here for a person.
@@ -423,16 +389,12 @@ pub fn first_version(owner: &str, scripts: &[String]) -> String {
     text
 }
 
-/// What the file `text` at `place` leaves without an owner of [`FIRST`], of `scripts` and of the
-/// files of `tracked` that [`FIRST`] matches. A directory is left out only when every path that could
-/// be in it has an owner, not only the files there now.
 pub fn first_unowned(
     place: &'static str,
     text: &str,
     scripts: &[String],
     tracked: &[String],
 ) -> Vec<String> {
-    // One that cannot be read holds every change.
     let owners = parse(place, text);
     let Owners::Read { rules, .. } = &owners else {
         return Vec::new();
@@ -457,15 +419,13 @@ pub fn first_unowned(
     free
 }
 
-/// Whether every path that could be in `dir` has an owner: a line with one covers the directory, and
-/// no line after it that has none could match a path in it.
 fn directory_owned(rules: &[Rule], dir: &str) -> bool {
     let names: Vec<&str> = dir.split('/').collect();
     rules
         .iter()
         .rev()
-        .take_while(|r| r.has_owner || !r.pattern.reaches(&names))
-        .any(|r| r.has_owner && r.pattern.covers(&names))
+        .take_while(|r| r.has_owner || !r.pattern.matches_some_in(&names))
+        .any(|r| r.has_owner && r.pattern.matches_all_in(&names))
 }
 
 #[cfg(test)]
@@ -487,7 +447,6 @@ mod tests {
         }
     }
 
-    /// The example file of GitHub's page, up to where it sets `/apps/` a first time.
     const EXAMPLE: &str = "\
 # This is a comment.
 *       @global-owner1 @global-owner2
@@ -541,7 +500,6 @@ apps/ @octocat
         }
         assert!(!held(EXAMPLE, "apps/github/x"));
         assert!(held(EXAMPLE, "apps/x"));
-        // The page's other version of the last line, where the directory has its own owner.
         let owned = EXAMPLE.replace("/apps/github\n", "/apps/github @doctocat\n");
         assert!(held(&owned, "apps/github/x"));
     }
@@ -612,25 +570,21 @@ apps/ @octocat
         assert!(!held(text, "docs/a"));
         assert!(held(text, "docs/keep.md"));
         assert!(held("/docs/\n* @me\n", "docs/a"));
-        // The page: with one owner a line, the last mentioned one counts.
         assert!(!held("/a @me\n/a\n", "a"));
     }
 
     #[test]
     fn a_line_that_cannot_be_read_holds_every_change_and_is_named() {
         for bad in [
-            // What the page says does not work.
             r"\#file @me",
             "!keep.md @me",
             "[ab].rs @me",
-            // An owner that is none, which would be skipped and leave the line before it in force.
             "/scripts/ me",
             "/scripts/ @",
             "/scripts/ @org/",
             "/scripts/ @me#comment",
             "/my dir/ @me",
             "@me /scripts/",
-            // A pattern that matches nothing, though its author meant something.
             "/ @me",
             "./scripts @me",
             "../x @me",
@@ -775,7 +729,6 @@ apps/ @octocat
         ] {
             let free = first_unowned(PLACE, text, &[], &[]);
             assert_eq!(!free.contains(&".github/".into()), owned, "{text}");
-            // Paths made up at several depths: a directory that counts as owned holds each.
             if owned {
                 assert!(probes.iter().all(|file| held(text, file)), "{text}");
             } else {
@@ -799,7 +752,6 @@ apps/ @octocat
         assert!(first_unowned(PLACE, "* @me\n", &[], &tracked).is_empty());
     }
 
-    /// Every path the repository holds for a person: a change that frees one must show here.
     #[test]
     fn this_repository_holds_what_judges_a_unit_for_a_person() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");

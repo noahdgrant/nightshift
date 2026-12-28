@@ -1,6 +1,5 @@
-//! Which instruction files a Claude Code session a person starts reads, as its documentation of
-//! `CLAUDE.md` and `AGENTS.md` says: `AGENTS.md` only when there is no `CLAUDE.md`, and otherwise
-//! only what a `CLAUDE.md` imports.
+//! As Claude Code's documentation says, a session reads `AGENTS.md` only when there is no
+//! `CLAUDE.md`, and otherwise only what a `CLAUDE.md` imports.
 
 use std::path::{Path, PathBuf};
 
@@ -8,15 +7,12 @@ use anyhow::{Context, Result};
 
 use crate::harness::Link;
 
-/// The files a repository shares that Claude Code reads in place of `AGENTS.md`, with the import
-/// that leads from each to a file at the top of the repository.
 pub(super) const SHARED: [(&str, &str); 2] = [("CLAUDE.md", "@"), (".claude/CLAUDE.md", "@../")];
-/// The file a person keeps to themselves, which also stops Claude Code from reading `AGENTS.md`.
+/// A person's own, which also stops Claude Code from reading `AGENTS.md`.
 const OWN: &str = "CLAUDE.local.md";
 /// How many imports Claude Code follows from one file to the next.
 const HOPS: u32 = 4;
 
-/// Whether a session started at `root` reads `file`, a file at the top of the repository.
 pub(super) fn read(root: &Path, file: &Path) -> bool {
     let present = |path: &PathBuf| path.symlink_metadata().is_ok();
     let shared = |dir: &Path| SHARED.map(|(name, _)| dir.join(name));
@@ -41,8 +37,6 @@ pub(super) fn read(root: &Path, file: &Path) -> bool {
     files.is_empty() || files.iter().any(|path| leads(path, file, HOPS))
 }
 
-/// Makes a session started at `root` read `file`, by an import at the end of the `CLAUDE.md` the
-/// repository has, or in a new one when it has none.
 pub(super) fn link(root: &Path, file: &Path) -> Result<Link> {
     if read(root, file) {
         return Ok(Link::Already);
@@ -76,7 +70,6 @@ pub(super) fn link(root: &Path, file: &Path) -> Result<Link> {
     }
 }
 
-/// Whether `from` is `to`, or imports it within `hops` imports.
 fn leads(from: &Path, to: &Path, hops: u32) -> bool {
     let (Ok(real), Ok(wanted)) = (from.canonicalize(), to.canonicalize()) else {
         return false;
@@ -101,7 +94,6 @@ fn leads(from: &Path, to: &Path, hops: u32) -> bool {
         .any(|path| dirs.iter().any(|dir| leads(&dir.join(path), to, hops)))
 }
 
-/// The paths `text` imports: each word that starts with `@`, outside code and comments.
 fn imports(text: &str) -> Vec<String> {
     let mut shown = String::new();
     let mut rest = text;
@@ -136,7 +128,6 @@ fn imports(text: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
-    /// A repository that holds `files`, each a path and its text.
     fn repository(files: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         for (path, text) in files {
@@ -172,7 +163,6 @@ mod tests {
                 ][..],
                 true,
             ),
-            // An import that goes round ends.
             (
                 &[("CLAUDE.md", "@CLAUDE.md @b.md"), ("b.md", "@CLAUDE.md")][..],
                 false,
@@ -187,7 +177,6 @@ mod tests {
                 true,
             ),
             (&[("CLAUDE.local.md", "mine\n")][..], false),
-            // One person's own file does not lead the others there.
             (
                 &[("CLAUDE.md", "mine\n"), ("CLAUDE.local.md", "@AGENTS.md\n")][..],
                 false,
