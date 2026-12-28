@@ -2,9 +2,9 @@
 //! question is the authorization: the session cannot answer it, and needs nothing kept that it
 //! could write itself.
 //!
-//! It reads the text of a shell command and no more. It cannot see what a script or an alias runs,
-//! what a variable or a substitution stands for, another spelling of the same command, or a tool
-//! that is no shell. A session can also edit the page or the harness's settings. So it catches a
+//! It reads the text of a shell command, and what a tool that merges a change request is given, and
+//! no more. It cannot see what a script or an alias runs, what a variable or a substitution stands
+//! for, another spelling of the same command, or any other tool that is no shell. A session can also edit the page or the harness's settings. So it catches a
 //! mistake, and is no replacement for branch rules and for keeping credentials from sessions.
 
 use std::path::Path;
@@ -13,7 +13,9 @@ use globset::GlobBuilder;
 
 use crate::containment::Place;
 use crate::deploy_page;
-use crate::forge::{ChangeRequestName, ChangeRequestVerb, Forge};
+use crate::forge::{
+    ChangeRequestName, ChangeRequestVerb, Forge, MergeAsked, MergeRead, MergeTarget,
+};
 use crate::harness::{Decision, Prompts, ShellCommand};
 use crate::os::{shell_named, Os, COMPOUND_WORDS, RUNNERS};
 
@@ -85,12 +87,7 @@ pub fn decide(
     root: &Path,
     place: Place,
 ) -> Option<Decision> {
-    let page = page_read(root)?;
-    let lines = deploy_page::guarded_lines(&page)?;
-    let guards: Vec<(&str, Guarded)> = lines
-        .iter()
-        .filter_map(|line| Some((*line, guarded_read(os, line)?)))
-        .collect();
+    let guards = guards_read(os, root);
     let mut merges = Merges::default();
     let found = commands_find(os, &call.script).iter().find_map(|words| {
         let found = guard_find(forge, dir, &guards, words, &mut merges);
@@ -118,31 +115,91 @@ fn page_read(root: &Path) -> Option<String> {
     }
 }
 
-/// What the page of the checkout at `root` says about merging the change request of `branch`, by
-/// whatever means: `None` when it does not guard that.
-pub fn branch_decide(
+/// The guards of the page of the checkout at `root`, each with its line, or none.
+fn guards_read(os: &dyn Os, root: &Path) -> Vec<(String, Guarded)> {
+    let page = page_read(root).unwrap_or_default();
+    let lines = deploy_page::guarded_lines(&page).unwrap_or_default();
+    lines
+        .into_iter()
+        .filter_map(|line| Some((line.to_string(), guarded_read(os, line)?)))
+        .collect()
+}
+
+/// The branches whose merge `guards` hold.
+fn branches_guarded(guards: &[(String, Guarded)]) -> Vec<&str> {
+    guards
+        .iter()
+        .filter_map(|(_, guard)| match guard {
+            Guarded::Merge(branch) => Some(branch.as_str()),
+            Guarded::Command(_) => None,
+        })
+        .collect()
+}
+
+/// What the page of the checkout at `root` says about a merge a session in `dir` has `asked` of a
+/// tool that is no shell: `None` when it does not guard that. It asks the forge only when the page
+/// guards a merge.
+pub fn tool_decide(
     os: &dyn Os,
+    forge: &dyn Forge,
+    asked: &MergeAsked,
+    dir: &Path,
     root: &Path,
-    branch: &str,
     place: Place,
     prompts: Prompts,
 ) -> Option<Decision> {
-    let page = page_read(root)?;
-    let lines = deploy_page::guarded_lines(&page)?;
-    let guard = lines
-        .iter()
-        .find_map(|line| match guarded_read(os, line)? {
-            Guarded::Merge(guard) => like(&guard, branch).then_some(guard),
-            Guarded::Command(_) => None,
-        })?;
-    let found = merge_found(&guard, branch);
+    let guards = guards_read(os, root);
+    let branches = branches_guarded(&guards);
+    if branches.is_empty() {
+        return None;
+    }
+    let seen = match &asked.target {
+        MergeTarget::Known(at) => forge.change_request_see(dir, at).ok().map(|seen| {
+            // The tool may look from another directory than this hook does.
+            let same = at.anywhere() || asked.commit.as_ref() == Some(&seen.commit);
+            (seen.head.branch, same && asked.read == MergeRead::Whole)
+        }),
+        MergeTarget::Unknown => None,
+    };
+    let found = match seen {
+        Some((branch, sure)) => match merge_found(&branches, &branch) {
+            Some(found) => found,
+            None if sure => return None,
+            None => merge_unknown(&branches, TOOL_FORM),
+        },
+        None => merge_unknown(&branches, TOOL_FORM),
+    };
     Some(person_ask(place, prompts, &found, YES))
 }
 
-fn merge_found(guard: &str, branch: &str) -> String {
-    format!(
+/// What is said of a merge by a tool when the forge gave no answer in time.
+pub fn unanswered(place: Place, prompts: Prompts) -> Decision {
+    let found = format!(
+        "{} guards a merge, and the forge did not say in time which branch this merges.",
+        deploy_page::PATH
+    );
+    person_ask(place, prompts, &found, YES)
+}
+
+const COMMAND_FORM: &str = "Written as `gh pr merge <number>`, with no option but `--squash`, `--merge`, `--rebase`, `--delete-branch` or `--match-head-commit <commit>`, it can be looked up.";
+
+const TOOL_FORM: &str = "Asked with the number and the repository of one change request, and nothing else but how to merge it and its newest commit, it can be looked up.";
+
+/// What is said of the merge of `branch` when one of `branches` guards it.
+fn merge_found(branches: &[&str], branch: &str) -> Option<String> {
+    let guard = branches.iter().find(|guard| like(guard, branch))?;
+    Some(format!(
         "{} guards `{MERGE} {guard}`, and this merges the change request of `{branch}`.",
         deploy_page::PATH
+    ))
+}
+
+/// What is said of a merge of which the branch cannot be told. `form` says how it could be.
+fn merge_unknown(branches: &[&str], form: &str) -> String {
+    format!(
+        "{} guards `{MERGE} {}`, and it is not known which branch this merges. {form}",
+        deploy_page::PATH,
+        branches.join("`, `")
     )
 }
 
@@ -211,7 +268,7 @@ struct Merges {
 fn guard_find(
     forge: &dyn Forge,
     dir: &Path,
-    guards: &[(&str, Guarded)],
+    guards: &[(String, Guarded)],
     words: &[String],
     merges: &mut Merges,
 ) -> Option<String> {
@@ -224,13 +281,7 @@ fn guard_find(
             Guarded::Command(_) | Guarded::Merge(_) => {}
         }
     }
-    let branches: Vec<&str> = guards
-        .iter()
-        .filter_map(|(_, guard)| match guard {
-            Guarded::Merge(branch) => Some(branch.as_str()),
-            Guarded::Command(_) => None,
-        })
-        .collect();
+    let branches = branches_guarded(guards);
     if branches.is_empty() {
         return None;
     }
@@ -254,18 +305,15 @@ fn guard_find(
         }
     };
     if let Some(branch) = &branch {
-        if let Some(guard) = branches.iter().find(|guard| like(guard, branch)) {
-            return Some(merge_found(guard, branch));
+        if let Some(found) = merge_found(&branches, branch) {
+            return Some(found);
         }
         // One that is not read whole may merge another than the one that was looked up.
         if forge.change_request_action_sure(dir, words) {
             return None;
         }
     }
-    Some(format!(
-        "{page} guards `{MERGE} {}`, and it is not known which branch this merges. Written as `gh pr merge <number>`, with no option but `--squash`, `--merge`, `--rebase`, `--delete-branch` or `--match-head-commit <commit>`, it can be looked up.",
-        branches.join("`, `")
-    ))
+    Some(merge_unknown(&branches, COMMAND_FORM))
 }
 
 /// Whether `words` start with the words of `guard`: the same program, wherever it is, then each word

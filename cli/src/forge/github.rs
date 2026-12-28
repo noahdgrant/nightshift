@@ -1934,7 +1934,7 @@ enum Named<'a> {
 }
 
 /// Reads `gh pr merge` and `gh pr close` in the forms an approval covers and a refusal can rely on:
-/// only the options here, each a word of its own, and at most one change request. `None` is any other
+/// only the options here, none joined with another, and at most one change request. `None` is any other
 /// form, for `gh` has more ways to write a command than are worth following.
 fn sure_read(words: &[String]) -> Option<Named<'_>> {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
@@ -1944,6 +1944,7 @@ fn sure_read(words: &[String]) -> Option<Named<'_>> {
         _ => return None,
     };
     let digits = |word: &str| !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit());
+    let commit = |word: &str| word.bytes().all(|b| b.is_ascii_hexdigit());
     let mut name = None;
     let mut rest = rest.iter();
     while let Some(word) = rest.next() {
@@ -1951,9 +1952,12 @@ fn sure_read(words: &[String]) -> Option<Named<'_>> {
             "-d" | "--delete-branch" => {}
             "-s" | "--squash" | "-m" | "--merge" | "-r" | "--rebase" if merges => {}
             "--match-head-commit" if merges => {
-                rest.next()
-                    .filter(|commit| commit.bytes().all(|b| b.is_ascii_hexdigit()))?;
+                rest.next().filter(|word| commit(word))?;
             }
+            word if merges
+                && word
+                    .strip_prefix("--match-head-commit=")
+                    .is_some_and(commit) => {}
             "-c" | "--comment" if !merges => {
                 rest.next()?;
             }

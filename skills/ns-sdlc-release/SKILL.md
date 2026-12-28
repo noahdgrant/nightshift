@@ -17,7 +17,7 @@ Read `docs/agents/deploy.md`. When it is missing, still has a line that starts `
 
 Settle with the user which channel of the page this release goes to.
 
-The page's block of guarded commands is what a hook of `ns` holds you to. `ns doctor` says in its `pages` and `hooks` checks whether that works here. When it does not, or `ns` is missing, say so: nothing but you then stops a command. The hook knows a command by its text. A script, a tool that is no shell or another spelling passes it, and what it does not see still needs the word of step 3.
+The page's block of guarded commands is what a hook of `ns` holds you to. `ns doctor` says in its `pages` and `hooks` checks whether that works here. When it does not, or `ns` is missing, say so: nothing but you then stops a command. The hook knows a command by its text, and a tool that merges a change request. A script, any other tool that is no shell or another spelling passes it, and what it does not see still needs the word of step 3.
 
 ## 2. Prepare
 

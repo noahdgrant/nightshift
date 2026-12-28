@@ -572,6 +572,24 @@ fn a_missing_hook_that_holds_merges_fails_and_says_so() {
 }
 
 #[test]
+fn a_missing_hook_for_the_deploy_page_fails_and_says_so() {
+    let setup = Setup::new();
+    hooks_off(&setup);
+    before_finish_off(&setup);
+    before_merge_off(&setup);
+    let page = setup.repo.path.join("docs/agents/deploy.md");
+    std::fs::create_dir_all(page.parent().unwrap()).unwrap();
+    std::fs::write(page, "# Deploy\n\n```guarded\nmerge: release\n```\n").unwrap();
+    std::fs::remove_file(setup.repo.path.join(".claude/settings.json")).unwrap();
+    let (_, report) = setup.doctor();
+    let detail = check(&report, "hooks")["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("ask before what the deploy page guards are missing"),
+        "{detail}"
+    );
+}
+
+#[test]
 fn a_missing_hook_that_holds_a_session_to_the_checks_fails_and_says_so() {
     let setup = Setup::new();
     hooks_off(&setup);
