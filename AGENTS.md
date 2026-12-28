@@ -10,6 +10,6 @@
 - **Issues**: each change closes an issue, with the line `Closes #<number>` in its commit's body and at the end of its change request's. With no issue for the work, open one first. Only a release closes none.
 - **One commit**: a change request holds exactly one commit. Amend it for a later change, and rebase onto the base branch instead of merging it in.
 - **Checks of these three**: `.github/scripts/check-conventions.sh`, which a workflow runs for each.
-- **Releases**: release-please reads the titles to cut `vX.Y.Z` releases, and its change request and the pin update after it close no issue.
+- **Releases**: release-please reads the titles to cut `vX.Y.Z` releases, and its change request and the pin update after it close no issue. `docs/agents/deploy.md` says who authorizes a release, how it is checked and what can be undone, and the skill `ns-sdlc-release` makes one by it.
 - **Project pages**: `docs/agents/` says what the repository is built with and how to run it.
 - **Stages**: a change goes from intent to spec, plan, build, review and ship. Each stage has a skill, `ns-sdlc-<stage>`, and a small change can start at build. Load `ns-sdlc-ship` before you open or merge a change request (a pull request).

@@ -7,5 +7,5 @@ What the repository is built with. Read by `ns-triage` and `ns-sdlc-plan`.
 - **Skills**: `skills/ns-*/SKILL.md`. They hold in any session; `cli/prompts/<skill>.md` holds what `ns` adds for a unit, such as the format of the reply it reads. `cli/prompts/risk.md` has no skill: it is all the risk classifier is told. Both are embedded in the binary, so a release pins them.
 - **Evals**: `evals/` holds the cases `ns eval run <skill>` measures the skills `review`, `intent`, `spec` and `plan` on. Each run is real harness calls.
 - **Standards**: `standards/CODING_STANDARDS.md` is what `ns init` writes into another repository. `docs/CODING_STANDARDS.md` is this repository's own.
-- **Release**: release-please reads Conventional Commit titles and opens the release change request; a Linux binary is attached to each GitHub release.
+- **Release**: release-please opens the release change request, and `docs/agents/deploy.md` says what its merge publishes.
 - **Where to look first**: a state is in `cli/src/states/`, a command in `cli/src/commands/`, the forge calls in `cli/src/forge/`.
