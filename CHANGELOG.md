@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.22.0](https://github.com/noahdgrant/nightshift/compare/v0.21.0...v0.22.0) (2026-12-28)
+
+
+### Features
+
+* **cli:** a person approves a merge from the chat ([#1508](https://github.com/noahdgrant/nightshift/issues/1508)) ([683bf7d](https://github.com/noahdgrant/nightshift/commit/683bf7d8acf2cd9b1ed48d947fb9f93849a6fe14)), refs [#1507](https://github.com/noahdgrant/nightshift/issues/1507)
+
+
+### Bug Fixes
+
+* **cli:** an approved merge by a tool says that it lacks the repository ([#1506](https://github.com/noahdgrant/nightshift/issues/1506)) ([e9b8c7b](https://github.com/noahdgrant/nightshift/commit/e9b8c7b8f46a8ca57cee04cb50e56cef814bc364)), refs [#1504](https://github.com/noahdgrant/nightshift/issues/1504)
+
+
+### Documentation
+
+* **repo:** a deploy page guards the merge of a release ([#1503](https://github.com/noahdgrant/nightshift/issues/1503)) ([d81df4d](https://github.com/noahdgrant/nightshift/commit/d81df4d9b11ff5ae5d3a193431356ed68e9ad94b)), refs [#1501](https://github.com/noahdgrant/nightshift/issues/1501)
+
 ## [0.21.0](https://github.com/noahdgrant/nightshift/compare/v0.20.1...v0.21.0) (2026-12-28)
 
 
