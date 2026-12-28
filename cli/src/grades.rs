@@ -1453,6 +1453,12 @@ mod tests {
         fn hook_ending_write(&self, _: &crate::harness::Ending) -> String {
             unreachable!()
         }
+        fn hook_tool_texts_read(&self, _: &str) -> Vec<String> {
+            unreachable!()
+        }
+        fn hook_prompt_note_write(&self, _: &str) -> String {
+            unreachable!()
+        }
         fn transcript_interrupted(&self, _: &str) -> bool {
             unreachable!()
         }

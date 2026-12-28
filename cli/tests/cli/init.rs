@@ -279,15 +279,15 @@ fn init_installs_the_hooks_that_hold_a_supervising_session_to_the_rules() {
     );
     assert_eq!(
         settings["hooks"]["PreToolUse"],
-        serde_json::json!(
-            ["Bash", "mcp__.*[Mm]erge.*"].map(|matcher| serde_json::json!({
+        serde_json::json!(["Bash", "^(?!(Bash|Read|Glob|Grep)$)"].map(
+            |matcher| serde_json::json!({
                 "matcher": matcher,
                 "hooks": [{
                     "type": "command",
                     "command": "command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true"
                 }]
-            }))
-        )
+            })
+        ))
     );
 }
 

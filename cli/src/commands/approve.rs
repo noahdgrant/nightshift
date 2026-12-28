@@ -1,17 +1,17 @@
 use std::path::Path;
 
 use anyhow::{bail, Result};
-use chrono::NaiveTime;
+use chrono::{DateTime, Duration, Local, NaiveTime};
 use clap::Args as ClapArgs;
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::approvals::{Approvals, FileApprovals, Reach};
 use crate::forge::{ChangeRequestName, ChangeRequestPlace, Forge};
 use crate::merge_holds::unit_of;
 use crate::record::Record;
-use crate::{forge, merge_guard, os, record_approval, until, vcs};
+use crate::{forge, merge_guard, os, record_approval, supervise, until, vcs};
 
-#[derive(ClapArgs)]
+#[derive(ClapArgs, Default)]
 pub struct Args {
     /// The units whose change requests may be merged, or with `--spec` or `--plan` the one unit it is
     /// of: their numbers on the forge.
@@ -67,23 +67,128 @@ pub fn run(args: Args) -> Result<()> {
         println!("{event}");
         return Ok(());
     }
-    let approvals = FileApprovals::open(vcs.as_ref(), &root)?;
-    if args.other_changes || !args.change_request.is_empty() && !args.revoke {
-        let checkout = vcs.workspace_find(&std::env::current_dir()?)?;
-        if !merge_guard::wanted(&checkout) {
-            eprintln!("ns: {CHECKS_OFF}");
-        }
+    let dir = std::env::current_dir()?;
+    if let Some(warning) = warning_find(&args, &dir)? {
+        eprintln!("ns: {warning}");
     }
+    let now = os::get().time_now();
+    merges_approve(&args, &dir, now, &mut |event| println!("{event}"))
+}
+
+/// Why sessions would still be asked after this approval.
+fn warning_find(args: &Args, dir: &Path) -> Result<Option<&'static str>> {
+    if !args.other_changes && (args.change_request.is_empty() || args.revoke) {
+        return Ok(None);
+    }
+    let checkout = vcs::get().workspace_find(dir)?;
+    Ok((!merge_guard::wanted(&checkout)).then_some(CHECKS_OFF))
+}
+
+fn merges_approve(
+    args: &Args,
+    dir: &Path,
+    now: DateTime<Local>,
+    say: &mut dyn FnMut(Value),
+) -> Result<()> {
+    let vcs = vcs::get();
+    let root = vcs.root_find(dir)?;
+    let approvals = FileApprovals::open(vcs.as_ref(), &root)?;
     if !args.change_request.is_empty() {
-        return change_requests_approve(forge::get().as_ref(), &approvals, &root, &args);
+        return change_requests_approve(forge::get().as_ref(), &approvals, &root, args, say);
     }
     let reach = if args.other_changes {
         Reach::Repository(forge::get().repository_name_get(&root)?)
     } else {
         Reach::Units
     };
-    approve(&approvals, &args, &reach, os::get().time_now())
+    approve(&approvals, args, &reach, now, say)
 }
+
+/// An approval that is the whole message of a person to a session. A harness does not say who wrote
+/// a message, so the hook on tool calls refuses a session every text that this reads as one.
+pub struct Message {
+    args: Args,
+    /// What gives the same approval in a terminal.
+    command: String,
+}
+
+impl Message {
+    pub fn read(text: &str) -> Option<Message> {
+        // A program between two sessions may take a byte order mark for white space.
+        let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+        let words: Vec<&str> = text.split(' ').collect();
+        // A phone writes the first letter of a message large.
+        match words[..] {
+            ["approve" | "Approve", given] => {
+                let number: u64 = given.parse().ok()?;
+                if number.to_string() != given {
+                    return None;
+                }
+                Some(Message {
+                    args: Args {
+                        change_request: vec![number],
+                        ..Args::default()
+                    },
+                    command: format!("ns unit approve --change-request {number}"),
+                })
+            }
+            ["approve" | "Approve", "all", "until", time] => Some(Message {
+                args: Args {
+                    all: true,
+                    other_changes: true,
+                    until: Some(until::time_parse(time).ok()?),
+                    ..Args::default()
+                },
+                command: format!("ns unit approve --all --until {time} --other-changes"),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Returns what to tell the person and the session.
+    pub fn answer(&self, dir: &Path) -> String {
+        let (command, shown) = (&self.command, dir.display());
+        match self.record(dir) {
+            Ok(said) => format!(
+                "ns: the message is recorded in {shown}, as `{command}` in a terminal would: {said}"
+            ),
+            Err(why) => format!(
+                "ns: the message approved nothing: {why:#}. A person can run `{command}` in a terminal instead, in {shown}. A session does not: tell the person."
+            ),
+        }
+    }
+
+    /// A message can wait for the session until its time is past, which would then mean tomorrow.
+    fn time_check(&self, now: DateTime<Local>) -> Result<()> {
+        let ahead = |time| until::deadline_find(now, time) - now;
+        if self.args.until.is_some_and(|time| ahead(time) > FARTHEST) {
+            bail!(
+                "its time has probably passed, for the next one is more than {} hours ahead",
+                FARTHEST.num_hours()
+            );
+        }
+        Ok(())
+    }
+
+    fn record(&self, dir: &Path) -> Result<String> {
+        if !supervise::tool_calls_held(&vcs::get().workspace_find(dir)?)? {
+            bail!("the hook that keeps a session from sending such a message itself is not installed as this ns has it, and `ns repository sync` installs it unless .nightshift/nightshift.toml turns it off");
+        }
+        // The same time decides whether the message is late and when its approval ends.
+        let now = os::get().time_now();
+        self.time_check(now)?;
+        let warning = warning_find(&self.args, dir)?;
+        let mut said = Vec::new();
+        merges_approve(&self.args, dir, now, &mut |event| {
+            said.push(event.to_string())
+        })?;
+        said.extend(warning.map(|warning| format!("But {warning}")));
+        Ok(said.join(" "))
+    }
+}
+
+/// Lets an evening's message name the next morning, and finds one that waited up to six hours.
+const FARTHEST: Duration = Duration::hours(18);
 
 const CHECKS_OFF: &str = "sessions are still asked about the change requests ns did not make, for `before_merge` under `[check]` in .nightshift/nightshift.toml is false and nothing looks at their checks";
 
@@ -96,11 +201,12 @@ fn change_requests_approve(
     approvals: &dyn Approvals,
     root: &Path,
     args: &Args,
+    say: &mut dyn FnMut(Value),
 ) -> Result<()> {
     if args.revoke {
         for number in &args.change_request {
             approvals.approval_change_request_revoke(*number)?;
-            println!("{}", json!({ "change_request": number, "revoked": true }));
+            say(json!({ "change_request": number, "revoked": true }));
         }
         return Ok(());
     }
@@ -122,9 +228,8 @@ fn change_requests_approve(
     let note = args.note.as_deref();
     for (number, seen) in &found {
         approvals.approval_change_request_add(**number, seen, note)?;
-        println!(
-            "{}",
-            json!({ "change_request": number, "approved": "change_request", "commit": seen.commit, "note": note })
+        say(
+            json!({ "change_request": number, "approved": "change_request", "commit": seen.commit, "note": note }),
         );
     }
     Ok(())
@@ -134,18 +239,19 @@ fn approve(
     approvals: &dyn Approvals,
     args: &Args,
     reach: &Reach,
-    now: chrono::DateTime<chrono::Local>,
+    now: DateTime<Local>,
+    say: &mut dyn FnMut(Value),
 ) -> Result<()> {
     let note = args.note.as_deref();
     match (args.revoke, args.all, args.units.as_slice()) {
         (true, true, _) => {
             approvals.approval_revoke_all()?;
-            println!("{}", json!({ "revoked": "all" }));
+            say(json!({ "revoked": "all" }));
         }
         (true, false, units) if !units.is_empty() => {
             for unit in units {
                 approvals.approval_unit_revoke(*unit)?;
-                println!("{}", json!({ "unit": unit, "revoked": true }));
+                say(json!({ "unit": unit, "revoked": true }));
             }
         }
         (false, true, _) => {
@@ -162,7 +268,7 @@ fn approve(
                     event["beware"] = json!(RELEASE);
                 }
             }
-            println!("{event}");
+            say(event);
         }
         (false, false, units) if !units.is_empty() => {
             if args.until.is_some() {
@@ -170,10 +276,7 @@ fn approve(
             }
             for unit in units {
                 approvals.approval_unit_add(*unit, note, now)?;
-                println!(
-                    "{}",
-                    json!({ "unit": unit, "approved": "unit", "note": note })
-                );
+                say(json!({ "unit": unit, "approved": "unit", "note": note }));
             }
         }
         (_, false, _) => bail!("name the units to approve, or use --all or --change-request"),
@@ -201,7 +304,14 @@ mod tests {
     fn all_without_until_is_an_error_and_approves_nothing() {
         let tmp = tempfile::tempdir().unwrap();
         let s = store(tmp.path());
-        let err = approve(&s, &parse(&["--all"]).unwrap(), &Reach::Units, at(1, 9)).unwrap_err();
+        let err = approve(
+            &s,
+            &parse(&["--all"]).unwrap(),
+            &Reach::Units,
+            at(1, 9),
+            &mut |_| (),
+        )
+        .unwrap_err();
         assert!(
             format!("{err:#}").contains("--all needs --until"),
             "{err:#}"
@@ -218,12 +328,30 @@ mod tests {
             &parse(&["--all", "--until", "06:30"]).unwrap(),
             &Reach::Units,
             at(1, 22),
+            &mut |_| (),
         )
         .unwrap();
         let found = s.approval_find(7, at(1, 23)).unwrap().unwrap();
         let tomorrow = at(2, 6) + chrono::Duration::minutes(30);
         assert_eq!(found.until, Some(tomorrow));
         assert_eq!(s.approval_find(7, tomorrow).unwrap(), None);
+    }
+
+    #[test]
+    fn a_message_whose_time_is_more_than_18_hours_ahead_came_too_late() {
+        let late = |text: &str, now| Message::read(text).unwrap().time_check(now).is_err();
+        let minute = Duration::minutes(1);
+        for (text, now, expected) in [
+            ("approve all until 18:00", at(1, 18) - minute, false),
+            ("approve all until 18:00", at(1, 18), true),
+            ("approve all until 18:00", at(1, 18) + minute, true),
+            ("approve all until 18:00", at(2, 0) - minute, true),
+            ("approve all until 18:00", at(2, 0), false),
+            ("approve all until 06:30", at(1, 22), false),
+            ("approve 34", at(1, 18), false),
+        ] {
+            assert_eq!(late(text, now), expected, "{text} at {now}");
+        }
     }
 
     #[test]
@@ -237,12 +365,20 @@ mod tests {
         assert!(parse(&["--all", "--change-request", "34"]).is_err());
         let tmp = tempfile::tempdir().unwrap();
         let args = parse(&["7", "--until", "06:30"]).unwrap();
-        assert!(approve(&store(tmp.path()), &args, &Reach::Units, at(1, 9)).is_err());
+        assert!(approve(
+            &store(tmp.path()),
+            &args,
+            &Reach::Units,
+            at(1, 9),
+            &mut |_| ()
+        )
+        .is_err());
         assert!(approve(
             &store(tmp.path()),
             &parse(&[]).unwrap(),
             &Reach::Units,
-            at(1, 9)
+            at(1, 9),
+            &mut |_| (),
         )
         .is_err());
     }

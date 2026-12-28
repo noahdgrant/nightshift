@@ -205,8 +205,8 @@ fn upgrade_to_a_version_before_noun_verb_drops_the_hooks_it_does_not_have() {
     assert_eq!(hook_commands(&framework), Vec::<String>::new());
     let merges = Repo::bare();
     let hook = serde_json::json!([{ "type": "command", "command": "command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true" }]);
-    let groups =
-        ["Bash", "mcp__.*[Mm]erge.*"].map(|m| serde_json::json!({ "matcher": m, "hooks": hook }));
+    let groups = ["Bash", "^(?!(Bash|Read|Glob|Grep)$)"]
+        .map(|m| serde_json::json!({ "matcher": m, "hooks": hook }));
     settings_write(
         &merges,
         &finish(&serde_json::json!({ "hooks": { "PreToolUse": groups } }).to_string()),
@@ -349,7 +349,7 @@ fn a_move_keeps_the_order_of_the_keys_in_the_settings() {
             "type": "command"
           }
         ],
-        "matcher": "mcp__.*[Mm]erge.*"
+        "matcher": "^(?!(Bash|Read|Glob|Grep)$)"
       }
     ],
     "SessionStart""#;

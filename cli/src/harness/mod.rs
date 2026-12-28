@@ -197,6 +197,12 @@ pub trait Harness {
 
     fn hook_ending_write(&self, ending: &Ending) -> String;
 
+    /// Every text in the input of a tool call, however deep.
+    fn hook_tool_texts_read(&self, input: &str) -> Vec<String>;
+
+    /// Shows `text` to the person and gives it to the session, beside the prompt.
+    fn hook_prompt_note_write(&self, text: &str) -> String;
+
     fn transcript_interrupted(&self, transcript: &str) -> bool;
 
     fn task_run(&self, task: &Task) -> Result<Reply>;
@@ -266,7 +272,7 @@ pub enum HookEvent {
     /// Also when it resumes, is cleared or has its context summarised.
     SessionStart,
     ShellCommand,
-    ToolMerge,
+    ToolCall,
     /// A person's or the harness's own.
     Prompt,
     Finish,
@@ -310,6 +316,8 @@ pub enum Prompts {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prompt {
+    /// Empty when the harness does not give it, or when it is a subagent's prompt.
+    pub text: String,
     pub session: String,
     pub dir: Option<PathBuf>,
     pub transcript: Option<PathBuf>,
@@ -850,6 +858,12 @@ mod tests {
             unreachable!()
         }
         fn hook_ending_write(&self, _: &Ending) -> String {
+            unreachable!()
+        }
+        fn hook_tool_texts_read(&self, _: &str) -> Vec<String> {
+            unreachable!()
+        }
+        fn hook_prompt_note_write(&self, _: &str) -> String {
             unreachable!()
         }
         fn transcript_interrupted(&self, _: &str) -> bool {

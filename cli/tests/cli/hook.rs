@@ -65,7 +65,7 @@ fn forge_says(repo: &Repo, file: &str, text: &str) {
     std::fs::write(repo.path.parent().unwrap().join(file), text).unwrap();
 }
 
-fn change_request(repo: &Repo, branch: &str, labels: &[&str]) {
+pub fn change_request(repo: &Repo, branch: &str, labels: &[&str]) {
     let labels: Vec<_> = labels.iter().map(|l| json!({ "name": l })).collect();
     view(
         repo,
@@ -144,7 +144,7 @@ fn change_request_named(repo: &Repo, name: &str, branch: &str, labels: &[&str]) 
 
 const CHECKS_ASIDE: &str = "[check]\nbefore_merge = false\n";
 
-fn checks_aside(repo: &Repo) {
+pub fn checks_aside(repo: &Repo) {
     let file = repo.path.join(".nightshift/nightshift.toml");
     std::fs::write(file, format!("layer = \"factory\"\n{CHECKS_ASIDE}")).unwrap();
 }
@@ -153,7 +153,7 @@ fn gh_log(repo: &Repo) -> String {
     std::fs::read_to_string(repo.path.parent().unwrap().join("gh.log")).unwrap_or_default()
 }
 
-fn hook(repo: &Repo, event: &str, input: &str) -> Command {
+pub fn hook(repo: &Repo, event: &str, input: &str) -> Command {
     let bin = gh(repo);
     let mut cmd = Command::cargo_bin("ns").unwrap();
     cmd.args(["hook", "run", event])
@@ -322,7 +322,7 @@ fn merging_a_change_request_held_for_a_person_asks_first() {
     assert!(gh_log(&repo).contains("pr view 34 --json headRefName,labels,isCrossRepository"));
 }
 
-fn approve(repo: &Repo, args: &[&str]) -> assert_cmd::assert::Assert {
+pub fn approve(repo: &Repo, args: &[&str]) -> assert_cmd::assert::Assert {
     let path = format!("{}:{}", gh(repo).display(), std::env::var("PATH").unwrap());
     Command::cargo_bin("ns")
         .unwrap()
@@ -991,14 +991,14 @@ const ALL_OTHER: [&str; 6] = [
 
 const MERGE: &str = "gh pr merge 34 --match-head-commit 0123abc";
 
-fn other_change() -> Repo {
+pub fn other_change() -> Repo {
     let repo = Repo::new();
     change_request(&repo, "fix-typo", &[]);
     owners(&repo, "/src/ @me\n");
     repo
 }
 
-fn t3_merge(repo: &Repo, more: Value) -> (String, String) {
+pub fn t3_merge(repo: &Repo, more: Value) -> (String, String) {
     let mut input = json!({ "number": 34, "repository": "o/r", "expectedHeadSha": "0123abc" });
     let fields = input.as_object_mut().unwrap();
     fields.extend(more.as_object().unwrap().clone());
@@ -1241,6 +1241,9 @@ fn a_session_that_approves_other_changes_has_a_person_asked_in_every_mode() {
             "bash -c 'ns unit approve --change-request 34'",
             "find . -exec ns unit approve --change-request 34 \\; -name --revoke",
             "if true; then ns unit approve --change-request 34; fi",
+            "echo '{}' | ns hook run prompt",
+            "echo '{}' | ns hook run -- prompt",
+            "echo '{}' | NS_DEV=1 /opt/ns hook --any run --other x -- prompt",
         ] {
             for (mode, session, expected) in [
                 ("default", None, "ask"),
@@ -2462,7 +2465,7 @@ fn a_merge_whose_change_request_or_checks_cannot_be_told_asks_a_person() {
     }
 }
 
-fn tool_input(repo: &Repo, tool: &str, input: &Value, mode: &str) -> Value {
+pub fn tool_input(repo: &Repo, tool: &str, input: &Value, mode: &str) -> Value {
     json!({
         "hook_event_name": "PreToolUse",
         "session_id": "s-1",
@@ -2473,7 +2476,7 @@ fn tool_input(repo: &Repo, tool: &str, input: &Value, mode: &str) -> Value {
     })
 }
 
-fn decided(cmd: &mut Command) -> Option<(String, String)> {
+pub fn decided(cmd: &mut Command) -> Option<(String, String)> {
     let out = cmd.assert().success().get_output().stdout.clone();
     let v: Value = serde_json::from_slice(&out).ok()?;
     let out = &v["hookSpecificOutput"];

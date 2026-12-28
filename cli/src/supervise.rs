@@ -33,8 +33,8 @@ const PRE_TOOL: Hook = Hook {
     command: "command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true",
 };
 
-const TOOL_MERGE: Hook = Hook {
-    event: HookEvent::ToolMerge,
+const TOOL_CALL: Hook = Hook {
+    event: HookEvent::ToolCall,
     command: PRE_TOOL.command,
 };
 
@@ -71,10 +71,10 @@ pub fn hooks_wanted(root: &Path) -> Result<Vec<Hook>> {
     match supervised {
         SuperviseHooks::On => {
             wanted.extend(HOOKS);
-            wanted.push(TOOL_MERGE);
+            wanted.push(TOOL_CALL);
         }
         SuperviseHooks::Off if merges == CheckBeforeMerge::On || deploy_page::exists(root) => {
-            wanted.extend([PRE_TOOL, TOOL_MERGE]);
+            wanted.extend([PRE_TOOL, TOOL_CALL]);
         }
         SuperviseHooks::Off => {}
     }
@@ -85,6 +85,12 @@ pub fn hooks_wanted(root: &Path) -> Result<Vec<Hook>> {
     Ok(wanted)
 }
 
+/// Whether the hooks that `ns` wants are there and look at what a session gives a tool.
+pub fn tool_calls_held(root: &Path) -> Result<bool> {
+    let wanted = hooks_wanted(root)?;
+    Ok(wanted.contains(&TOOL_CALL) && harness::get().hooks_current(root, &wanted, OWNED)?)
+}
+
 /// Returns words that end a sentence begun with "the hooks that".
 pub fn hooks_describe(root: &Path, hooks: &[Hook]) -> String {
     let holds = |these: &[Hook]| these.iter().all(|h| hooks.contains(h));
@@ -93,7 +99,7 @@ pub fn hooks_describe(root: &Path, hooks: &[Hook]) -> String {
             holds(&HOOKS),
             "hold a session supervising ns to ns-supervise",
         ),
-        (holds(&[TOOL_MERGE]), "hold a merge that must wait"),
+        (holds(&[TOOL_CALL]), "hold a merge that must wait"),
         (
             holds(&[PRE_TOOL]) && deploy_page::exists(root),
             "ask before what the deploy page guards",
@@ -141,14 +147,14 @@ pub fn install(root: &Path, kinds: &[Kind]) -> Result<Vec<Installed>> {
 
 /// Settings that hold other hooks, or none, are left as they are.
 ///
-/// An old version has neither the hooks of `finish` nor [`TOOL_MERGE`], so they go. It knows no
+/// An old version has neither the hooks of `finish` nor [`TOOL_CALL`], so they go. It knows no
 /// deploy page either, so a [`PRE_TOOL`] without the rest of [`HOOKS`] goes too: it would hold the
 /// session to the rules of `ns-supervise`.
 pub fn respell(root: &Path, kinds: &[Kind], version: &str) -> Result<()> {
     let mut respelled: Vec<(Vec<Hook>, &[Hook])> = Vec::new();
     if crate::dispatch::spelled_old(version) {
         for (shared, to) in [(&HOOKS[..], &HOOKS_OLD[..]), (&[PRE_TOOL], &[]), (&[], &[])] {
-            for merges in [&[][..], &[TOOL_MERGE]] {
+            for merges in [&[][..], &[TOOL_CALL]] {
                 for finish in [&[][..], &finish::HOOKS] {
                     respelled.push(([shared, merges, finish].concat(), to));
                 }
@@ -220,6 +226,14 @@ pub fn other_approval_decide(
     let gives = commands_find(os, script).iter().any(|words| {
         let after = words.windows(2).position(|w| w == ["unit", "approve"]);
         let revokes = is_ns(words) && words.iter().any(|w| w == "--revoke");
+        // It records an approval from the message it is given.
+        let mut rest = words.iter();
+        if ["hook", "run", "prompt"]
+            .iter()
+            .all(|w| rest.any(|r| r == w))
+        {
+            return true;
+        }
         !revokes
             && after.is_some_and(|at| {
                 words[at..]
@@ -244,7 +258,7 @@ pub enum OtherApprovals {
     None,
 }
 
-const MERGE_OTHER: &str = "To let sessions merge without this question, a person runs `ns unit approve --change-request <number>` for this one at its present commit, or `ns unit approve --all --until <time> --other-changes` for all until then. After that a session merges without anyone being asked, when it names the commit:";
+const MERGE_OTHER: &str = "To let sessions merge without this question, a person sends the whole message `approve <number>` in this chat, or runs `ns unit approve --change-request <number>` for this one at its present commit, or `ns unit approve --all --until <time> --other-changes` for all until then. After that a session merges without anyone being asked, when it names the commit:";
 
 const MERGE_OTHER_FORM: &str = "`gh pr merge <number> --squash --match-head-commit <commit>`, with nothing before or after it, or a merge tool that takes `expectedHeadSha`, given only that, `number`, `repository` and `method`. The commit is the full one that was reviewed, and the newest of the change request.";
 

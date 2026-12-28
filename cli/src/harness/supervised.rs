@@ -334,6 +334,14 @@ impl Harness for Supervised {
         self.inner.hook_ending_write(ending)
     }
 
+    fn hook_tool_texts_read(&self, input: &str) -> Vec<String> {
+        self.inner.hook_tool_texts_read(input)
+    }
+
+    fn hook_prompt_note_write(&self, text: &str) -> String {
+        self.inner.hook_prompt_note_write(text)
+    }
+
     fn transcript_interrupted(&self, transcript: &str) -> bool {
         self.inner.transcript_interrupted(transcript)
     }

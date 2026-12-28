@@ -1,6 +1,7 @@
 mod approval;
 pub mod areas;
 pub mod auto;
+mod chat;
 mod check;
 mod code_scan;
 mod common;

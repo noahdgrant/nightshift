@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::{Args as ClapArgs, ValueEnum};
 
+use super::approve;
 use crate::approvals::{Approvals, FileApprovals, NoApprovals};
 use crate::containment::{place_find, Place};
 use crate::harness::{Decision, Prompts, ShellCommand, ToolMerge};
@@ -28,7 +29,8 @@ enum Event {
     SessionStart,
     /// Read the harness's description of a tool call on stdin and print whether it may run.
     PreTool,
-    /// Read the harness's description of a prompt on stdin and keep where the workspace stands.
+    /// Read the harness's description of a prompt on stdin, keep where the workspace stands, and
+    /// record the approval that a person's whole message gives.
     Prompt,
     /// Read the harness's description of a session that is about to finish on stdin, and tell it to
     /// run the checks when they have not passed on what it changed.
@@ -58,6 +60,10 @@ pub fn run(args: Args) -> Result<()> {
                 return Ok(());
             };
             let dir = dir_or_here(prompt.dir.clone())?;
+            if let Some(message) = approve::Message::read(&prompt.text) {
+                let note = message.answer(&dir);
+                println!("{}", harness.hook_prompt_note_write(&note));
+            }
             finish::prompt_keep(
                 os::get().as_ref(),
                 vcs::get().as_ref(),
@@ -82,6 +88,8 @@ pub fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
+const APPROVES: &str = "This holds a text that, as a whole message to a session, is a person's approval of a merge. Only a person sends that: ask them to, and do not write it for them. Within a longer text it is no approval and is not refused.";
+
 enum Call {
     Shell(ShellCommand),
     Merge(ToolMerge),
@@ -89,10 +97,27 @@ enum Call {
 
 fn pre_tool(input: String, place: Place) -> Result<Option<Decision>> {
     let harness = harness::get();
+    if harness
+        .hook_tool_texts_read(&input)
+        .iter()
+        .any(|t| approve::Message::read(t).is_some())
+    {
+        return Ok(Some(Decision::Refuse(APPROVES.into())));
+    }
     let shell = harness.hook_shell_command_read(&input).map(Call::Shell);
     let Some(call) = shell.or_else(|| harness.hook_merge_read(&input).map(Call::Merge)) else {
         return Ok(None);
     };
+    if let Call::Shell(call) = &call {
+        let commands = deploy_guard::commands_find(os::get().as_ref(), &call.script);
+        if commands
+            .iter()
+            .flatten()
+            .any(|word| approve::Message::read(word).is_some())
+        {
+            return Ok(Some(Decision::Refuse(APPROVES.into())));
+        }
+    }
     let (said, prompts) = match &call {
         Call::Shell(call) => (call.dir.clone(), call.prompts),
         Call::Merge(call) => (call.dir.clone(), call.prompts),
