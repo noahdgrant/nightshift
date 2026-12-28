@@ -864,7 +864,8 @@ fn a_repository_has_the_release_skill_and_its_hook_only_while_it_has_a_deploy_pa
     assert_eq!(
         settings(&repo)["hooks"]["PreToolUse"],
         serde_json::json!([
-            { "matcher": "Bash", "hooks": [{ "type": "command", "command": PRE_TOOL }] }
+            { "matcher": "Bash", "hooks": [{ "type": "command", "command": PRE_TOOL }] },
+            { "matcher": MERGES, "hooks": [{ "type": "command", "command": PRE_TOOL }] }
         ])
     );
     let skill = skill_file(&repo, "ns-sdlc-release");

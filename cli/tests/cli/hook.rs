@@ -1320,13 +1320,33 @@ fn an_approved_merge_that_names_no_commit_tells_the_session_what_to_run_and_anot
                 reason.contains("`gh pr merge <number> --squash --match-head-commit <commit>`"),
                 "{reason}"
             );
-            assert!(reason.contains("`expectedHeadSha`"), "{reason}");
+            assert!(
+                reason.contains("a merge tool that takes `expectedHeadSha`"),
+                "{reason}"
+            );
         }
         // The form it is told goes through.
         let told = "gh pr merge 34 --squash --match-head-commit 0123abc";
         assert_eq!(verdict(&repo, told).as_deref(), Some("allow"));
         assert_eq!(merges_logged(&repo).len(), 1);
+        let joined = "gh pr merge 34 --squash --match-head-commit=0123abc";
+        assert_eq!(verdict(&repo, joined).as_deref(), Some("allow"));
+        for unsure in ["0123abc --admin", "$(cat f)", "0123abc*", "HEAD"] {
+            let command = format!("gh pr merge 34 --match-head-commit={unsure}");
+            assert_ne!(
+                verdict(&repo, &command).as_deref(),
+                Some("allow"),
+                "{command}"
+            );
+        }
+        assert_eq!(merges_logged(&repo).len(), 2);
         for another in ["4567def", "0123"] {
+            let command = format!("gh pr merge 34 --squash --match-head-commit={another}");
+            assert_eq!(
+                verdict(&repo, &command).as_deref(),
+                Some("ask"),
+                "{command}"
+            );
             let command = format!("gh pr merge 34 --squash --match-head-commit {another}");
             assert_eq!(verdict(&repo, &command).as_deref(), Some("ask"));
             let twice = format!("{MERGE} --match-head-commit {another}");
@@ -1334,7 +1354,7 @@ fn an_approved_merge_that_names_no_commit_tells_the_session_what_to_run_and_anot
             let named = json!({ "expectedHeadSha": another });
             assert_eq!(t3_merge(&repo, named).0, "ask");
         }
-        assert_eq!(merges_logged(&repo).len(), 1);
+        assert_eq!(merges_logged(&repo).len(), 2);
     }
 }
 
@@ -1812,6 +1832,119 @@ fn merging_the_release_change_request_asks_and_merging_another_does_not() {
         verdict(&repo, "git checkout main && gh pr merge 34 && git switch x"),
         None
     );
+}
+
+/// What the hook says of a merge by T3 Code's tool given `input`.
+fn tool_merge(repo: &Repo, input: &Value) -> Option<(String, String)> {
+    let input = tool_input(repo, "mcp__t3-code__pull_request_merge", input, "default");
+    decided(&mut hook(repo, "pre-tool", &input.to_string()))
+}
+
+/// The settings that turn on none, one or each of the hooks that hold merges.
+const HOLDS: [&str; 5] = [
+    "layer = \"framework\"\n[check]\nbefore_merge = false\n",
+    "layer = \"framework\"\n",
+    "layer = \"factory\"\n[supervise]\nhooks = false\n[check]\nbefore_merge = false\n",
+    "layer = \"factory\"\n[check]\nbefore_merge = false\n",
+    "layer = \"factory\"\n",
+];
+
+#[test]
+fn a_merge_by_a_tool_is_held_to_the_deploy_page_whatever_else_holds_merges() {
+    let repo = Repo::new();
+    guard(&repo, "cargo publish\nmerge: release-please--*");
+    let named = json!({ "number": 34, "repository": "o/r", "expectedHeadSha": "0123abc" });
+    let own = json!({ "expectedHeadSha": "0123abc", "method": "squash" });
+    for settings in HOLDS {
+        std::fs::write(repo.path.join(".nightshift/nightshift.toml"), settings).unwrap();
+        change_request(&repo, "release-please--branches--main", &[]);
+        for input in [&named, &own] {
+            let (decision, reason) = tool_merge(&repo, input).unwrap();
+            assert_eq!(decision, "ask", "{settings}");
+            assert!(
+                reason.contains("the change request of `release-please--branches--main`"),
+                "{reason}"
+            );
+        }
+        change_request(&repo, "fix-typo", &[]);
+        for input in [&named, &own] {
+            assert_eq!(tool_merge(&repo, input), None, "{settings}");
+        }
+    }
+}
+
+#[test]
+fn a_merge_by_a_tool_whose_branch_cannot_be_told_asks_when_a_merge_is_guarded() {
+    let repo = Repo::new();
+    guard(&repo, "merge: release-please--*");
+    let asks = |input: Value| {
+        let (decision, reason) = tool_merge(&repo, &input).unwrap_or_else(|| panic!("{input}"));
+        assert_eq!(decision, "ask", "{input}");
+        assert!(
+            reason.contains("not known which branch this merges"),
+            "{input}: {reason}"
+        );
+    };
+    asks(json!({ "number": 34, "repository": "o/r" }));
+    change_request(&repo, "fix-typo", &[]);
+    for input in [
+        json!({ "number": 34, "repository": "o/r", "stack": true }),
+        json!({ "number": 34, "repository": "o/r", "environmentId": "elsewhere" }),
+        json!({ "number": 34, "repository": "o/r", "mergeWhenReady": true }),
+        // The tool may take another repository or branch than the one it was looked up in.
+        json!({ "number": 34 }),
+        json!({ "expectedHeadSha": "4567def" }),
+    ] {
+        asks(input);
+    }
+}
+
+#[test]
+fn a_merge_by_a_tool_is_refused_or_asked_where_its_question_or_the_forges_answer_is_missing() {
+    let repo = Repo::new();
+    guard(&repo, "merge: release-please--*");
+    change_request(&repo, "release-please--branches--main", &[]);
+    let named = json!({ "number": 34, "repository": "o/r" });
+    let run = |mode: &str, name: &str, value: &str| {
+        let input = tool_input(&repo, "mcp__t3-code__pull_request_merge", &named, mode);
+        decided(hook(&repo, "pre-tool", &input.to_string()).env(name, value)).unwrap()
+    };
+    assert_eq!(run("bypassPermissions", "X", "1").0, "deny");
+    assert_eq!(run("default", "NS_SESSION", "1").0, "deny");
+    let (decision, reason) = run("default", "NS_MERGE_GUARD_LIMIT_SECONDS", "0");
+    assert_eq!(decision, "ask");
+    assert!(
+        reason.contains("did not say in time which branch"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn without_a_guarded_merge_a_merge_by_a_tool_gets_no_question_of_the_deploy_page() {
+    let repo = Repo::new();
+    change_request(&repo, "release-please--branches--main", &[]);
+    let unsure = json!({ "number": 34, "stack": true });
+    let named = json!({ "number": 34, "repository": "o/r" });
+    let page = repo.path.join("docs/agents/deploy.md");
+    for lines in [None, Some(""), Some("cargo publish")] {
+        guard(&repo, lines.unwrap_or_default());
+        if lines.is_none() {
+            std::fs::remove_file(&page).unwrap();
+        }
+        for settings in HOLDS {
+            std::fs::write(repo.path.join(".nightshift/nightshift.toml"), settings).unwrap();
+            assert_eq!(tool_merge(&repo, &named), None, "{lines:?} {settings}");
+        }
+        for settings in [HOLDS[0], HOLDS[2]] {
+            std::fs::write(repo.path.join(".nightshift/nightshift.toml"), settings).unwrap();
+            forge_says(&repo, "gh.log", "");
+            assert_eq!(tool_merge(&repo, &unsure), None, "{lines:?} {settings}");
+            assert_eq!(gh_log(&repo), "");
+        }
+        std::fs::write(repo.path.join(".nightshift/nightshift.toml"), HOLDS[4]).unwrap();
+        let (_, reason) = tool_merge(&repo, &unsure).unwrap();
+        assert!(!reason.contains("deploy.md"), "{reason}");
+    }
 }
 
 #[test]

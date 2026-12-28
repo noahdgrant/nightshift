@@ -12,7 +12,7 @@ pub struct Args {}
 /// makes their settings hold this version's hooks: those that hold a session to the checks, unless
 /// `[check] before_finish` turns them off, and those for a session that supervises `ns`, unless
 /// `[supervise] hooks` does, and those that hold a merge that must wait for its checks or for a
-/// person, unless both settings are off, and ask before a command the deploy page guards. It adds to
+/// person, unless both settings are off, and ask before what the deploy page guards. It adds to
 /// `.nightshift/nightshift.toml`, when there is one, the settings it lacks and removes those `ns`
 /// no longer reads. Run again, it changes only what differs. A repository with only the framework
 /// gets neither those for a session that supervises `ns` nor the factory's settings. In a unit's

@@ -64,8 +64,8 @@ const HOOKS_OLD: [Hook; 2] = [
 
 /// The hooks with [`OWNED`] in their command that the repository at `root` wants: [`HOOKS`], when
 /// it has the factory and did not turn them off, those of `finish`, unless it turned those off,
-/// [`PRE_TOOL`] when merges are held or it has a deploy page, and [`TOOL_MERGE`] with the first of
-/// these or when merges are held. One that was never set up wants none.
+/// and [`PRE_TOOL`] when merges are held or it has a deploy page. [`TOOL_MERGE`] goes wherever
+/// [`PRE_TOOL`] does. One that was never set up wants none.
 pub fn hooks_wanted(root: &Path) -> Result<Vec<Hook>> {
     let supervised = match layer::read(root)? {
         Recorded::NotSetUp => return Ok(Vec::new()),
@@ -77,14 +77,14 @@ pub fn hooks_wanted(root: &Path) -> Result<Vec<Hook>> {
     let merges = manifest::check_before_merge_read(root)?;
     let mut wanted = Vec::new();
     match supervised {
-        SuperviseHooks::On => wanted.extend(HOOKS),
+        SuperviseHooks::On => {
+            wanted.extend(HOOKS);
+            wanted.push(TOOL_MERGE);
+        }
         SuperviseHooks::Off if merges == CheckBeforeMerge::On || deploy_page::exists(root) => {
-            wanted.push(PRE_TOOL);
+            wanted.extend([PRE_TOOL, TOOL_MERGE]);
         }
         SuperviseHooks::Off => {}
-    }
-    if supervised == SuperviseHooks::On || merges == CheckBeforeMerge::On {
-        wanted.push(TOOL_MERGE);
     }
     match manifest::check_before_finish_read(root)? {
         CheckBeforeFinish::On => wanted.extend(finish::HOOKS),
@@ -93,8 +93,8 @@ pub fn hooks_wanted(root: &Path) -> Result<Vec<Hook>> {
     Ok(wanted)
 }
 
-/// What `hooks`, of [`hooks_wanted`], are for, as the end of "the hooks that".
-pub fn hooks_describe(hooks: &[Hook]) -> String {
+/// What `hooks`, of [`hooks_wanted`] for `root`, are for, as the end of "the hooks that".
+pub fn hooks_describe(root: &Path, hooks: &[Hook]) -> String {
     let holds = |these: &[Hook]| these.iter().all(|h| hooks.contains(h));
     [
         (
@@ -103,8 +103,8 @@ pub fn hooks_describe(hooks: &[Hook]) -> String {
         ),
         (holds(&[TOOL_MERGE]), "hold a merge that must wait"),
         (
-            holds(&[PRE_TOOL]) && !holds(&HOOKS) && !holds(&[TOOL_MERGE]),
-            "ask before a command the deploy page guards",
+            holds(&[PRE_TOOL]) && deploy_page::exists(root),
+            "ask before what the deploy page guards",
         ),
         (
             holds(&finish::HOOKS),
@@ -268,7 +268,7 @@ pub enum OtherApprovals {
 const MERGE_OTHER: &str = "To let sessions merge without this question, a person runs `ns unit approve --change-request <number>` for this one at its present commit, or `ns unit approve --all --until <time> --other-changes` for all until then. After that a session merges without anyone being asked, when it names the commit:";
 
 /// The merges such an approval covers.
-const MERGE_OTHER_FORM: &str = "`gh pr merge <number> --squash --match-head-commit <commit>`, with nothing before or after it, or a merge tool given only `number`, `repository`, `method` and `expectedHeadSha`. The commit is the full one that was reviewed, and the newest of the change request.";
+const MERGE_OTHER_FORM: &str = "`gh pr merge <number> --squash --match-head-commit <commit>`, with nothing before or after it, or a merge tool that takes `expectedHeadSha`, given only that, `number`, `repository` and `method`. The commit is the full one that was reviewed, and the newest of the change request.";
 
 const MERGE_OTHER_UNNAMED: &str = "A person approved this merge beforehand, but the approval covers only a merge that names its commit, and this one names none. Nobody needs to be asked. Run it again as";
 

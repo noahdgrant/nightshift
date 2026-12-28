@@ -196,7 +196,7 @@ The code a unit changes, with its main checkout and its `.nightshift/` settings.
 A version of a project that has gone to where it is used: deployed, published or put on devices. A release of `ns` is a published version that a machine can install and a repository can be pinned to.
 
 **Guarded command**:
-A command, or the merge of a change request, that deploys, publishes or rolls back, listed in `docs/agents/deploy.md`. A hook has a person asked before a session runs one, and knows it by its text alone.
+A command, or the merge of a change request, that deploys, publishes or rolls back, listed in `docs/agents/deploy.md`. A hook has a person asked before a session runs one. It knows a command by its text alone, and also sees a merge by a tool.
 _Avoid_: Blocked command, protected command
 
 **Signal**:

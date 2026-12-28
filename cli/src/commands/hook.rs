@@ -127,21 +127,26 @@ fn pre_tool(input: String, place: Place) -> Result<Option<Decision>> {
         checks,
         rules,
     };
-    if !held {
-        return Ok(match &call {
-            Call::Shell(call) => session.shell_decide(call),
-            Call::Merge(_) => None,
-        });
+    if let (false, Call::Shell(call)) = (held, &call) {
+        return Ok(session.shell_decide(call));
     }
     let (tell, told) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         // Nobody listens after the time is up.
-        let _ = tell.send(session.merge_decide(&call));
+        let _ = tell.send(if held {
+            session.merge_decide(&call)
+        } else {
+            session.other_decide(&call)
+        });
     });
     // The thread may also have ended badly.
-    Ok(told
-        .recv_timeout(merge_guard::limit())
-        .unwrap_or_else(|_| Some(merge_guard::unanswered(place, prompts))))
+    Ok(told.recv_timeout(merge_guard::limit()).unwrap_or_else(|_| {
+        Some(if held {
+            merge_guard::unanswered(place, prompts)
+        } else {
+            deploy_guard::unanswered(place, prompts)
+        })
+    }))
 }
 
 /// The session a tool call is from, and what holds it there.
@@ -159,6 +164,22 @@ struct Session {
 }
 
 impl Session {
+    /// What is said of `call`, but for what holds each merge.
+    fn other_decide(&self, call: &Call) -> Option<Decision> {
+        match call {
+            Call::Shell(call) => self.shell_decide(call),
+            Call::Merge(call) => deploy_guard::tool_decide(
+                os::get().as_ref(),
+                forge::get().as_ref(),
+                &call.asked,
+                &self.dir,
+                self.checkout.as_ref()?,
+                self.place,
+                self.prompts,
+            ),
+        }
+    }
+
     /// What the deploy page and the rules of `ns-supervise` say of `call`, but for its merges, and
     /// what is said when it approves merges.
     fn shell_decide(&self, call: &ShellCommand) -> Option<Decision> {
@@ -213,11 +234,7 @@ impl Session {
         if matches!(checked, Some(Decision::Refuse(_))) {
             return checked;
         }
-        let ruled = match call {
-            Call::Shell(call) => self.shell_decide(call),
-            Call::Merge(_) => None,
-        };
-        let mut asked = stronger(checked, ruled);
+        let asked = stronger(checked, self.other_decide(call));
         if matches!(asked, Some(Decision::Refuse(_))) {
             return asked;
         }
@@ -250,18 +267,6 @@ impl Session {
             dir: &self.dir,
         };
         let held: Vec<_> = merges.iter().map(|merge| look.held_find(merge)).collect();
-        // The deploy page reads commands. An approval must not carry a tool past it.
-        if let (Call::Merge(_), Some(root)) = (call, &self.checkout) {
-            for held in held.iter().flatten().filter(|held| held.other_coverable()) {
-                if let merge_holds::Held::For { seen, .. } = held {
-                    let branch = &seen.head.branch;
-                    let (place, prompts) = (self.place, self.prompts);
-                    let guarded =
-                        deploy_guard::branch_decide(os.as_ref(), root, branch, place, prompts);
-                    asked = stronger(asked, guarded);
-                }
-            }
-        }
         let others = match (layer, &asked, self.place) {
             (Layer::Factory, None, Place::Outside) if self.checks => OtherApprovals::Answer,
             (Layer::Factory, None, Place::Outside) => OtherApprovals::ChecksOff,

@@ -708,7 +708,7 @@ fn hooks(root: &Path) -> Check {
             format!(
                 "the hooks of {} that {} are missing or differ from this version's; {FIX}",
                 names(&stale),
-                supervise::hooks_describe(&wanted)
+                supervise::hooks_describe(root, &wanted)
             ),
         ),
     }

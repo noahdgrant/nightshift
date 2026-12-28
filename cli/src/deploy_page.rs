@@ -48,7 +48,7 @@ Replace this with the command that brings the version before back. Where there i
 
 ## Guarded commands
 
-A session runs none of these before a person has said yes to it. A hook of `ns` has the harness ask, and refuses where nobody can be asked. It knows a command by its text alone, so it does not see one that a script or another tool runs.
+A session runs none of these before a person has said yes to it. A hook of `ns` has the harness ask, and refuses where nobody can be asked. It knows a command by its text alone, and of other tools only one that merges a change request, so it does not see what a script or another tool runs.
 
 One to a line: how the command starts, with `*` for any text, or `merge: <branch>` for merging the change request of a branch. An empty block guards nothing.
 
