@@ -294,10 +294,18 @@ fn place_start(hold: UnitHold, ticket: Option<OwnTicket>) -> Result<UnitLock> {
 
 /// The process that waits to run `unit`, if one does.
 pub fn waiting_holder(state_dir: &Path, unit: u64) -> Result<Option<Holder>> {
+    Ok(units_waiting(state_dir)?
+        .into_iter()
+        .find(|(waiting, _)| *waiting == unit)
+        .map(|(_, holder)| holder))
+}
+
+/// Each unit a process waits to run, with that process, first to start first.
+pub fn units_waiting(state_dir: &Path) -> Result<Vec<(u64, Holder)>> {
     Ok(tickets_list(state_dir)?
         .into_iter()
-        .find(|t| t.unit == unit)
-        .map(|t| t.holder))
+        .map(|t| (t.unit, t.holder))
+        .collect())
 }
 
 /// The tickets some process holds, first to start first.

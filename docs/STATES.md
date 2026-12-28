@@ -120,7 +120,7 @@ A run also stops, with the unit as it was, when the harness starts a session in 
 |---|---|
 | stop one unit now | `ns unit stop <unit>`. Its workspace stays as it is, it loses no attempt, and `ns unit run <unit>` resumes it in that state. |
 | end the night once its units have ended | `ns runner stop` |
-| stop a night and every other unit now | `ns runner stop --now`. With no night it stops nothing: use `ns unit stop` for each unit. The night's units keep their label for the next night. Those started with `ns unit run` are stopped as above. |
+| stop everything now | `ns runner stop --now`, with a night or without one. The night's units keep their label for the next night. Those started with `ns unit run` are stopped as above, and one that waits to start is left as it was. |
 | have no more nights | `ns runner remove` |
 | keep nights off a ready unit | `ns unit hold <unit>`. `ns unit run <unit>` still runs it. |
 | start a unit over | `ns unit run <unit> --fresh`, which deletes its workspace and branch, whatever they hold |

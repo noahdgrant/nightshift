@@ -718,15 +718,31 @@ fn a_runner_stopped_lets_its_unit_finish_then_starts_no_other() {
 }
 
 #[test]
-fn a_runner_stop_with_no_night_running_is_an_error_and_changes_nothing() {
+fn a_runner_stop_with_nothing_running_is_an_error_and_changes_nothing() {
     let repo = Repo::new();
     let path = tools(&repo, &Fakes::passing());
-    let out = runner_stop(&repo, &path, &["--now"]).code(1);
-    assert!(out.get_output().stdout.is_empty());
-    assert_eq!(
-        String::from_utf8(out.get_output().stderr.clone()).unwrap(),
-        "ns: no ns runner start is running in this repository, so nothing was stopped\n"
-    );
+    let dir = ns_dir(&repo);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Left by a killed run. The pid is this test's, so a stop that believed the file would reach it.
+    let record = format!("{} 1700000000\n", std::process::id());
+    std::fs::write(dir.join("unit-5.lock"), record).unwrap();
+    for (args, said) in [
+        (
+            &[][..],
+            "ns: no ns runner start is running in this repository, so nothing was stopped\n",
+        ),
+        (
+            &["--now"],
+            "ns: no ns runner start is running in this repository and no unit runs or waits to start, so nothing was stopped\n",
+        ),
+    ] {
+        let out = runner_stop(&repo, &path, args).code(1);
+        assert!(out.get_output().stdout.is_empty());
+        assert_eq!(
+            String::from_utf8(out.get_output().stderr.clone()).unwrap(),
+            said
+        );
+    }
     nothing_changed(&repo);
 }
 

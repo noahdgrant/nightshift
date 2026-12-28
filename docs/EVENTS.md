@@ -367,9 +367,9 @@ The night ends before the units run out. One that ran out of them, or reached `-
 
 | Field | Type | Meaning |
 |---|---|---|
-| `pid` | `number` | The process asked to stop. |
+| `pid` | `number or null` | The night asked to stop; `null` when `--now` stopped only units. |
 | `stop` | `string` | `after_unit`, or `now` with `--now`. |
-| `units` | `array` | The units stopped that the night did not run. Only with `--now`. |
+| `units` | `array` | The units stopped that the night did not run, those that waited to start too. Only with `--now`. |
 
 ## `ns unit list`
 
