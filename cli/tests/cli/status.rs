@@ -144,7 +144,7 @@ fn a_done_unit_shows_its_last_move_and_its_open_change_request() {
 
 #[test]
 fn a_stuck_unit_shows_stuck() {
-    let runs = r#"{"unit":"4","from":"verify","to":"stuck","at":300}"#;
+    let runs = r#"{"unit":"4","from":"review","to":"stuck","at":300}"#;
     let out = status(&[unit(4, &["status:waiting-for-human"])], &[], runs);
     assert_eq!(out["units"][0]["state"], "stuck");
     assert_eq!(out["units"][0]["moved_at"], 300);
@@ -584,9 +584,9 @@ fn a_stuck_unit_says_why_and_in_which_state() {
     let issues = [unit(7, &["status:stuck"])];
     for reason in ["failed", "went_wrong", "inconclusive", "base_moved"] {
         let runs =
-            format!(r#"{{"unit":"7","from":"verify","to":"stuck","reason":"{reason}","at":5}}"#);
+            format!(r#"{{"unit":"7","from":"review","to":"stuck","reason":"{reason}","at":5}}"#);
         let out = detail_in(&repo, &issues, &[], &runs, "[]");
-        assert_eq!(out["stopped"], json!({"reason": reason, "state": "verify"}));
+        assert_eq!(out["stopped"], json!({"reason": reason, "state": "review"}));
         assert_eq!(out["attempt"], 1);
     }
 }
@@ -596,7 +596,7 @@ fn a_unit_that_is_running_or_done_has_no_stopped() {
     let repo = Repo::new();
     let issues = [unit(7, &[])];
     for last in [
-        r#""from":"build","to":"verify""#,
+        r#""from":"build","to":"review""#,
         r#""from":"ship","to":"done""#,
     ] {
         let runs = format!("{{\"unit\":\"7\",{last}}}\n");
@@ -627,10 +627,10 @@ fn a_change_held_for_review_names_its_files() {
 #[test]
 fn a_unit_stuck_as_inconclusive_lists_the_requirements_still_unproven() {
     let repo = workspace_with(&[(
-        ".ns/7/verify-1.md",
+        ".ns/7/proof-1.md",
         "### R1\nPASS\n\n### R2\nINCONCLUSIVE: needs staging\n\nVERDICT: INCONCLUSIVE\n",
     )]);
-    let runs = r#"{"unit":"7","from":"verify","to":"stuck","reason":"inconclusive","at":5}"#;
+    let runs = r#"{"unit":"7","from":"review","to":"stuck","reason":"inconclusive","at":5}"#;
     let issues = [unit(7, &["status:stuck"])];
     let out = detail_in(&repo, &issues, &[], runs, "[]");
     assert_eq!(
@@ -665,11 +665,11 @@ fn a_unit_waiting_for_a_person_for_another_reason_has_no_needs() {
 }
 
 #[test]
-fn artifacts_are_the_paths_of_the_build_the_latest_verification_and_the_latest_review() {
+fn artifacts_are_the_paths_of_the_build_the_latest_proof_and_the_latest_review() {
     let repo = workspace_with(&[
         (".ns/7/build.md", "built"),
-        (".ns/7/verify-1.md", "x"),
-        (".ns/7/verify-2.md", "y"),
+        (".ns/7/proof-1.md", "x"),
+        (".ns/7/proof-2.md", "y"),
         (".ns/7/review-1.md", "z"),
     ]);
     let ws = repo.workspace("7");
@@ -679,21 +679,21 @@ fn artifacts_are_the_paths_of_the_build_the_latest_verification_and_the_latest_r
         out["artifacts"],
         json!({
             "build": dir.join("build.md"),
-            "verify": dir.join("verify-2.md"),
+            "proof": dir.join("proof-2.md"),
             "review": dir.join("review-1.md"),
         })
     );
 }
 
-const FAILED_VERIFICATION: &str =
+const FAILED_PROOF: &str =
     "### R1\nPASS\n\n### R2\nFAIL: wrong\n\n### R3\nFAIL: also wrong\n\nVERDICT: FAIL\n";
 const REVIEW_OF_THREE: &str = "# Review session: Behavior\n\n`a.rs:1` bad\nFix level: none\n\n# Review session: Requirements and tests\n\nVERDICT: PASS\n\n# Review session: Maintainability\n\n`b.rs:2` bad\nFix level: code\nDurable fix: T\n\n`c.rs:3` bad\nFix level: prose\n\nVERDICT: FAIL\n";
 
 #[test]
-fn findings_are_counted_for_the_latest_verification_and_each_review_session() {
+fn findings_are_counted_for_the_latest_proof_and_each_review_session() {
     let repo = workspace_with(&[
-        (".ns/7/verify-1.md", "### R1\nPASS\nVERDICT: PASS\n"),
-        (".ns/7/verify-2.md", FAILED_VERIFICATION),
+        (".ns/7/proof-1.md", "### R1\nPASS\nVERDICT: PASS\n"),
+        (".ns/7/proof-2.md", FAILED_PROOF),
         (".ns/7/review-1.md", REVIEW_OF_THREE),
     ]);
     let issues = [unit(7, &[])];
@@ -701,21 +701,18 @@ fn findings_are_counted_for_the_latest_verification_and_each_review_session() {
     assert_eq!(
         out["findings"],
         json!({
-            "verification": 2,
+            "proof": 2,
             "review": {"Behavior": 1, "Requirements and tests": 0, "Maintainability": 2},
         })
     );
     // With the flag the text comes too, and the counts are as before.
     let out = detail_with(&repo, &issues, &[], "", "[]", &["--findings"]);
-    assert_eq!(out["findings"]["verification"], 2);
+    assert_eq!(out["findings"]["proof"], 2);
     assert_eq!(
         out["findings"]["text"]["review"]["Behavior"],
         json!(["`a.rs:1` bad\nFix level: none"])
     );
-    assert_eq!(
-        out["findings"]["text"]["verification"][0],
-        "### R2\nFAIL: wrong"
-    );
+    assert_eq!(out["findings"]["text"]["proof"][0], "### R2\nFAIL: wrong");
 }
 
 #[test]
@@ -756,7 +753,7 @@ fn a_unit_shows_four_separate_totals_by_kind_and_by_state_and_counts_unreadable_
     let repo = Repo::new();
     keep_session(&repo, "build-1.jsonl", Some((1, 2, 3, 4)));
     keep_session(&repo, "build-2.jsonl", Some((10, 20, 30, 40)));
-    keep_session(&repo, "verify-1.jsonl", None);
+    keep_session(&repo, "review-1.jsonl", None);
     assert_eq!(
         tokens_of_7(&repo),
         json!({
@@ -764,7 +761,7 @@ fn a_unit_shows_four_separate_totals_by_kind_and_by_state_and_counts_unreadable_
             "input": 11, "output": 22, "cache_read": 33, "cache_write": 44,
             "by_state": {
                 "build": {"known": 2, "unknown": 0, "input": 11, "output": 22, "cache_read": 33, "cache_write": 44},
-                "verify": {"known": 0, "unknown": 1},
+                "review": {"known": 0, "unknown": 1},
             }
         })
     );
@@ -775,7 +772,7 @@ fn a_running_unit_shows_the_sessions_kept_so_far_and_a_session_kept_later_adds_t
     let repo = Repo::new();
     keep_session(&repo, "build-1.jsonl", Some((1, 2, 3, 4)));
     assert_eq!(tokens_of_7(&repo)["input"], 1);
-    keep_session(&repo, "verify-1.jsonl", Some((5, 0, 0, 0)));
+    keep_session(&repo, "review-1.jsonl", Some((5, 0, 0, 0)));
     assert_eq!(tokens_of_7(&repo)["input"], 6);
 }
 
@@ -863,15 +860,15 @@ fn a_workspace_that_cannot_be_read_fails_no_list_of_units() {
 
 #[test]
 fn a_stuck_unit_says_read_why_with_its_reason_and_state() {
-    let runs = r#"{"unit":"4","from":"verify","to":"stuck","reason":"inconclusive","at":3}"#;
+    let runs = r#"{"unit":"4","from":"review","to":"stuck","reason":"inconclusive","at":3}"#;
     let out = attention(&[unit_at(4, &["status:stuck"], "")], &[], runs, "[]");
     assert_eq!(
         out,
         [json!({
             "unit": 4, "title": "unit 4", "action": "stuck",
-            "what": "read why it got stuck: inconclusive in verify",
+            "what": "read why it got stuck: inconclusive in review",
             "where": "ns unit show 4",
-            "stopped": {"reason": "inconclusive", "state": "verify"},
+            "stopped": {"reason": "inconclusive", "state": "review"},
         })]
     );
 }
@@ -923,7 +920,7 @@ fn a_merged_unit_stopped_at_a_gate_says_run_the_next_state() {
 
 #[test]
 fn a_unit_stopped_at_a_gate_says_which_state_runs_next() {
-    let runs = r#"{"unit":"5","from":"build","to":"verify","at":2}"#;
+    let runs = r#"{"unit":"5","from":"build","to":"review","at":2}"#;
     let out = attention(
         &[unit_at(5, &["status:waiting-for-human"], "")],
         &[],
@@ -934,8 +931,8 @@ fn a_unit_stopped_at_a_gate_says_which_state_runs_next() {
         out,
         [json!({
             "unit": 5, "title": "unit 5", "action": "gate",
-            "what": "read the artifacts, then run verify", "where": "ns unit run 5",
-            "waiting": "verify",
+            "what": "read the artifacts, then run review", "where": "ns unit run 5",
+            "waiting": "review",
         })]
     );
 }
@@ -1227,7 +1224,7 @@ fn a_unit_counts_how_often_a_rebase_conflict_sent_it_back() {
     let runs = concat!(
         r#"{"unit":"7","from":"ship","to":"build","reason":"conflict","at":1}"#,
         "\n",
-        r#"{"unit":"7","from":"verify","to":"build","reason":"conflict","at":2}"#,
+        r#"{"unit":"7","from":"review","to":"build","reason":"conflict","at":2}"#,
         "\n",
         // A refresh of an open change request that conflicted, and one whose checks failed.
         r#"{"unit":"7","from":"clean_up","to":"build","reason":"failed","conflicts":[{"file":"a"}],"at":3}"#,

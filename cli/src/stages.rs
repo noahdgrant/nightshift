@@ -1,5 +1,5 @@
-//! One number for each stage by week, so that the one that costs the most rework shows. Verify and
-//! review have theirs in [`review_rounds`](crate::review_rounds): the escaped defects.
+//! One number for each stage by week, so that the one that costs the most rework shows. The
+//! review has its own in [`review_rounds`](crate::review_rounds): the escaped defects.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -244,7 +244,7 @@ const NOTE: &str =
      spec changes: how often a spec changed after its unit's first build began\n\
      plan departed from: units whose review found that the change departs from the plan\n\
      build passed first: units whose checks passed the first time they ran after a build\n\
-     verify and review: see the escaped defects under Review rounds\n";
+     review: see the escaped defects under Review rounds\n";
 
 /// `rows` as a plain-text table with a note under it.
 pub fn table(rows: &[Row]) -> String {
@@ -437,7 +437,7 @@ mod tests {
     #[test]
     fn a_build_passed_first_when_its_first_checks_did() {
         let to = |unit, reason: Option<&str>, error: Option<&str>| {
-            let mut e = json!({"from": "build", "to": "verify"});
+            let mut e = json!({"from": "build", "to": "review"});
             if let Some(reason) = reason {
                 e["reason"] = reason.into();
             }

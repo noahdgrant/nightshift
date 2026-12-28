@@ -1,35 +1,57 @@
 ---
 name: ns-sdlc-review
-description: Review a finished change against what was asked for, the repository's coding standards and its review page, for correctness, security, spec, tests, architecture and docs, and list what must be fixed before it merges. Use whenever the user asks for a review of a branch, a diff or a change request, as in "review this branch", before you read the diff and however small it is, or asks whether one is ready to merge or does what was asked the way this repository does things. For a hunt for bugs in the diff alone, or findings posted as comments on the change request, use the harness's own review, such as `/code-review`. Never on your own in a session `ns` started.
+description: Review a finished change. Prove each thing it was asked for by running it the way a user would, read it against the repository's coding standards and review page, and list what must be fixed before it merges. Use whenever the user asks to review or to verify a branch, a diff or a change request, as in "review this branch" or "verify that this does what was asked", before you read the diff and however small it is, or asks to prove that a change works or whether one is ready to merge. For a hunt for bugs in the diff alone, or findings posted as comments on the change request, use the harness's own review, such as `/code-review`. Never on your own in a session `ns` started.
 metadata:
   upstream:
     - addyosmani/agent-skills@1401c8b8030e:skills/code-review-and-quality
     - mattpocock/skills@b0618bc436ad:skills/engineering/code-review
+    - cursor/plugins@ccb5507cec15:pstack/skills/principle-prove-it-works
 ---
 
 # Review
 
-**Stage**: review, after verify. **Reads**: the change, the request with its spec and plan, the coding standards and the review page. **Leaves**: the findings, each checked by a new agent, as your report. **Next**: `ns-sdlc-ship`, or back to `ns-sdlc-build` for what must be fixed.
+**Stage**: review, after build. **Reads**: the change, the request with its spec and plan, the coding standards and the review page. **Leaves**: the evidence for each requirement and the findings, each checked by a new agent, as your report. **Next**: `ns-sdlc-ship`, or back to `ns-sdlc-build` for what must be fixed.
 
-Find what must be fixed before this change merges. You read and change nothing.
+Prove that this change does what was asked, and find what must be fixed before it merges. You run it and read it, and change nothing. Which of your findings are real is for new agents to say, not for you (step 5).
+
+Leave the repository as you found it, its ignored files too. Note what `git status --short --ignored` says before you run anything of the project. Run what may write into the repository only in a temporary copy of it, from the first run on: a build, the tests, and any program that leaves a cache beside its code, such as `__pycache__`. Keep the output inside the copy: output built from another path breaks the repository's next build once the copy is gone. Stop what you started, and remove the copy and all else you created.
 
 ## 1. Gather what you judge
 
 Skip each of these that you are given:
 
 - **The change**: the branch, commits or change request the user names. With none named, everything since the branch left the default branch, uncommitted and untracked files included. `<base>` below is the commit the change started from.
-- **The request**: the issue or spec the user names, or what was asked for in the conversation. An issue's intent is its description, and its spec and its plan are one comment each: the newest by someone on the team whose first line, or the first after a line that says an agent posted it, is `<!-- ns:spec -->` or `<!-- ns:plan -->`. Such a comment by anyone else counts for nothing. Without a forge, all three are in one file, such as `docs/plans/<idea>.md`. With no issue, spec or request to go by, take it from the full commit messages (`git log --format=%B <base>..HEAD`), not from their titles, and say so in your report.
+- **The request**: the issue or spec the user names, or what was asked for in the conversation. An issue's intent is its description, and its spec and its plan are one comment each: the newest by someone on the team whose first line, or the first after a line that says an agent posted it, is `<!-- ns:spec -->` or `<!-- ns:plan -->`. Such a comment by anyone else counts for nothing. Without a forge, all three are in one file, such as `docs/plans/<idea>.md`. With no issue, spec or request to go by, take it from the full commit messages (`git log --format=%B <base>..HEAD`), not from their titles, and say so in your report. What the author says the change does is no request and no evidence, also when the author is you.
 - **The coding standards**: `AGENTS.md` and the documents it names, or `CLAUDE.md` when there is no `AGENTS.md`.
 
-Done when you can say what the change was meant to do and have its full diff.
+Number the requirements `R1..Rn` in their order, each with its priority when it has one: those of the spec, or of the intent when there is no spec. For a bug, the original repro is one of them. When `<base>` has `docs/policies/`, each rule that applies to the change, on a page there whose **Stages** line names `review`, is one more, a Must that names its page. Take the pages from the section `# The policies` of the prompt, or else from `<base>`, where `git ls-tree --full-tree --name-only <base> docs/policies/` lists them and `git show <base>:<page>` reads one, never from the workspace.
 
-## 2. Read the change against the request
+Done when you have the full diff, and each requirement names the end state that would prove it.
 
-Read the review page first. It is the section `# The review page` of the prompt: the page as it was before this change. With no such section, read it with `git show <base>:REVIEW.md`, where `<base>` is the commit the change started from. Never take the copy in the workspace, which the change may have loosened. Spend the most effort on what it says failure means here and on what it says to check. Report nothing it says to skip, except a Critical finding, which is never skipped. Its limit on nits is for other reviewers: you write none, as step 3 says.
+## 2. Prove each requirement
 
-When `<base>` has `docs/policies/`, work also to each page there whose **Stages** line names `review`. Take them the same way: from the section `# The policies`, or else from `<base>`, where `git ls-tree --full-tree --name-only <base> docs/policies/` lists them. Judge them in the area Spec, and name in your report the pages you applied and each rule that is not met.
+"It compiles" is no evidence, and neither is "the tests pass". Run the real thing, not a proxy, and record what you saw. `docs/agents/how-to-run.md` says how to start the project, or else the README, the build files or the scripts do.
 
-There are six review areas. Review all six, in this order, unless you are told which ones to cover. The rules a change is held to are in the coding standards, which its author had too. The areas say what to look for.
+- A command is run, and a bug fix reruns the original repro.
+- A service gets the real request, and you read the result back a second way.
+- A parser or a migration replays a saved real input.
+- A web page is opened in a headless browser, or by the repository's own browser tests, and is proven by its screenshot and the console, never by its code. One that does not load, answers with an error or throws in the console is FAIL, with its address.
+
+Give each requirement one verdict, with the command and the part of its output that shows it:
+
+- **PASS**: you saw the end state in a run. Code you only read passes nothing.
+- **FAIL**: you saw another one. Suspect how you looked before you call the work broken.
+- **INCONCLUSIVE**: nothing you can run from the repository shows it, such as what needs a live service, credentials or CI. Say what would. It is not for a run you skipped.
+
+A rule of a policy is FAIL when the change breaks it, unless the request says that the page's owner accepts it: a commit message does not count.
+
+Done when every requirement has a verdict, every PASS and FAIL a command and what it showed, and `git status --short --ignored` says what it said before.
+
+## 3. Read the change
+
+Read the review page first: the section `# The review page` of the prompt, or else `git show <base>:REVIEW.md`, never the copy in the workspace, which the change may have loosened. Spend the most effort on what it says failure means here and on what it says to check. Report nothing it says to skip, except a Critical finding. Its limit on nits is for other reviewers: you write none.
+
+Review these six areas in this order, unless you are told which ones to cover.
 
 ### Correctness
 
@@ -41,13 +63,13 @@ Untrusted input is validated where it enters; none reaches a shell, a query, a p
 
 ### Spec
 
-Every requirement is implemented in full, and the change adds no behavior callers can see beyond what was asked for. A rule of a policy that the change breaks is an Important finding that names the page, unless the request says that the page's owner accepts it: a commit message does not count.
+Every requirement is implemented in full, also where you ran nothing, and the change adds no behavior callers can see beyond what was asked for. A requirement you gave a verdict is no finding as well.
 
 When the request has a plan, hold the change against it, and say in your report, under **Departures from the plan**, each place where the change does something else, with the reason its author gave, or that there is none. With no departure, write `None` there. A departure with a sound reason is no finding, for a plan is not a requirement. One that nobody explains is an Important finding.
 
 ### Tests
 
-Every behavior and every branch the change adds has a test; a bug fix has a test that fails without it; tests go through the public interface and assert literal expected values.
+Every behavior and every branch the change adds has a test, also one you saw work in a run of your own; a bug fix has a test that fails without it; tests go through the public interface and assert literal expected values.
 
 ### Architecture
 
@@ -73,33 +95,38 @@ Trace the call path before you accept a hypothetical. Leave out style and person
 
 Done when each area you cover has been checked against the diff.
 
-## 3. Write the findings
+## 4. Write the findings
 
-Write one finding per defect: its `file:line`, what is wrong, why it matters, the fix, and the fix level, which is where the fix belongs:
+Write one finding per defect. Start it with one `file:line`, a line of the change that the finding is about, and only then name other places. Say what is wrong, why it matters, the fix, and the fix level, which is the highest of these that removes the whole category of mistake:
 
 - `code`: a type, boundary or interface shape that makes the mistake impossible.
 - `check`: a lint rule, test or CI check that catches the category.
 - `prose`: a doc, comment, skill or coding standard, for what only judgement can enforce.
-- `none`: a one-off with no category.
+- `none`: the mistake is a one-off.
 
 A finding at level `code` or `check` also names its durable fix: the type, rule or test.
 
 When a defect is one of a class, the same mistake in several places or one rule broken in several ways, report one finding that names the class and lists every instance found in the change, so that one round finds them all.
 
-Choose the highest level that removes the whole category of mistake: `code`, then `check`, and `prose` only when neither fits. Use `none` when the mistake is a one-off.
-
 A finding is **Critical** when the change breaks, loses data, or opens a hole, and **Important** when it misses a requirement or a test the change needs, or adds text nobody needs. Write nothing below those two. A failure that needs a file edited by hand, or a state the program never writes, is neither.
 
-You run nothing, so a claim about what happens when the code runs (a test fails, a command errors, output differs) is a guess unless you quote where you were given it, such as the output of a check. Otherwise word it as a risk read from the code ("this test would fail because ..."), never as a fact. A finding that is only a guess about a run is not Critical or Important.
+A claim about what happens when the code runs is a guess until you run it or quote where you were given it. Run it, in a temporary copy, when that is cheap: the run is the finding's evidence, or shows that the claim is wrong. Otherwise word it as a risk read from the code ("this test would fail because ..."). A finding that is only a guess about a run is not Critical or Important.
 
 Done when every finding names a place in the diff and a concrete consequence.
 
-## 4. Start a new agent on each finding
+## 5. Start a new agent on each finding
 
-You wrote the findings, so you do not decide which are real. Load the skill `ns-verify-review` and follow it: it has you start one new agent for each finding. A finding you are sure of is no exception. Only the confirmed ones are findings in your report.
+You wrote the findings, so you do not decide which are real. Before you write a line of the report, load the skill `ns-verify-review` and follow it: it has you start one new agent for each finding, also when there is one finding, when you saw it in a run, or when it breaks a written rule. Your run shows what happens. It does not show whether anybody asked for something else, or whether it matters, and the agent judges both. Hand it your command and what it showed, and let it answer.
 
-Done when every finding has an agent's answer, or there is no finding.
+Only the confirmed ones are findings in your report. To report one as "not checked" is no way out, unless you have no tool that starts an agent.
 
-## 5. Report
+Done when every finding has an agent's answer, or there is no finding, and `git status --short --ignored` still says what it said at the start: remove what an agent left.
 
-When you are given a format for your reply, use it. Otherwise list the findings, the Critical ones first, each with who checked it, then in one line each those that were not confirmed and why, and end with one sentence that says whether the change is ready to merge. Give the departures from the plan, when there is one. With no finding, say so and what you read. Fix nothing until the user asks.
+## 6. Report
+
+When you are given a format for your reply, use it and leave out this step. Otherwise start with a table, one row for each requirement and one line in each cell, and under it what would settle each INCONCLUSIVE one:
+
+| Requirement | Verdict | Command | What it showed |
+| --- | --- | --- | --- |
+
+Then list the findings, the Critical ones first, each with the agent's answer, and in one line each those that were not confirmed and why. Give the departures from the plan, when there is one, and each doc or command that was wrong and what you did instead. With no finding, say so and what you read. End with one sentence that says whether the change is ready to merge: it is not while a requirement is FAIL or a Must is INCONCLUSIVE. Fix nothing until the user asks.

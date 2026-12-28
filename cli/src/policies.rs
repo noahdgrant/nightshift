@@ -1,7 +1,7 @@
 //! A project's policies: its rules on a subject such as privacy, one short page each, which says who
 //! owns it and which stages work to it. A stage's skill tells its session to read the pages that
-//! name it, so any session does. The sessions of `verify` and `review` are handed the pages as they
-//! were before the unit's change, so a unit cannot loosen a rule that judges it.
+//! name it, so any session does. The sessions of `review` are handed the pages as they were
+//! before the unit's change, so a unit cannot loosen a rule that judges it.
 
 use std::path::Path;
 
@@ -21,6 +21,8 @@ const OWNER: &str = "**Owner**:";
 const STAGES: &str = "**Stages**:";
 /// What follows a rule that must always hold: the check or hook that enforces it, or that none does.
 const ALWAYS: &str = "**Always**:";
+/// A stage there is no more. The review does its work, and so works to a page that names only this one.
+const RETIRED_STAGE: &str = "verify";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Page {
@@ -47,6 +49,10 @@ impl Page {
             .collect()
     }
 
+    fn names(&self, stage: &str) -> bool {
+        self.stages().iter().any(|s| s.eq_ignore_ascii_case(stage))
+    }
+
     /// What keeps a stage from working to the page.
     pub fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
@@ -61,9 +67,21 @@ impl Page {
                 known.join(", ")
             ));
         }
-        let unknown = named
-            .iter()
-            .filter(|named| !known.iter().any(|stage| named.eq_ignore_ascii_case(stage)));
+        if self.names(RETIRED_STAGE) {
+            problems.push(if self.names("review") {
+                format!(
+                    "`{RETIRED_STAGE}` is no stage any more; delete it, for `review` does its work"
+                )
+            } else {
+                format!(
+                    "`{RETIRED_STAGE}` is no stage any more; write `review`, which does its work"
+                )
+            });
+        }
+        let unknown = named.iter().filter(|named| {
+            !named.eq_ignore_ascii_case(RETIRED_STAGE)
+                && !known.iter().any(|stage| named.eq_ignore_ascii_case(stage))
+        });
         problems.extend(unknown.map(|stage| {
             format!(
                 "`{stage}` is not a stage; the stages are {}",
@@ -118,7 +136,7 @@ fn page(path: String, text: String) -> Option<Page> {
 /// The pages in the checkout at `root`, by path.
 pub fn read(root: &Path) -> Result<Vec<Page>> {
     match root.join(DIR).symlink_metadata() {
-        // A commit holds only where a link leads, so `verify` and `review` would be given no page.
+        // A commit holds only where a link leads, so `review` would be given no page.
         Ok(about) if !about.is_dir() => {
             bail!("{DIR} is a link or a file; make it a directory that holds the pages")
         }
@@ -158,7 +176,7 @@ pub fn read_at(vcs: &dyn Vcs, dir: &Path, commit: &str) -> Result<Vec<Page>> {
 pub fn section(pages: &[Page], stage: &str) -> String {
     let naming: Vec<String> = pages
         .iter()
-        .filter(|page| page.stages().iter().any(|s| s.eq_ignore_ascii_case(stage)))
+        .filter(|page| page.names(stage) || (stage == "review" && page.names(RETIRED_STAGE)))
         .map(|page| format!("## {}\n\n{}", page.path, page.text.trim_end()))
         .collect();
     let text = match naming.is_empty() {
@@ -192,8 +210,14 @@ mod tests {
             )
         );
         let none = "# The policies\n\nThe repository has none for this stage.";
-        assert_eq!(section(&pages, "verify"), none);
+        assert_eq!(section(&pages, "build"), none);
         assert_eq!(section(&[], "review"), none);
+    }
+
+    #[test]
+    fn a_page_that_names_only_the_stage_the_review_took_over_goes_to_the_review() {
+        let page = privacy(&FILLED.replace("spec, review", "verify"));
+        assert!(section(&[page], "review").contains("No personal data in logs."));
     }
 
     #[test]
@@ -274,24 +298,19 @@ mod tests {
 
     /// The change under review may have deleted the pages, or loosened them.
     #[test]
-    fn the_stages_that_judge_take_the_pages_from_the_commit_the_change_started_from() {
-        for name in [skill::VERIFY, skill::REVIEW] {
-            let text = skill::load(name).unwrap();
-            for needed in [
-                "the commit the change started from",
-                "When `<base>` has `docs/policies/`",
-                "`# The policies`",
-                "`git ls-tree --full-tree --name-only <base> docs/policies/`",
-                "`git show <base>:",
-                "a commit message does not count",
-            ] {
-                assert!(text.contains(needed), "{name}: {needed}");
-            }
-            assert!(
-                !text.contains("the repository has `docs/policies/`"),
-                "{name}"
-            );
+    fn the_review_takes_the_pages_from_the_commit_the_change_started_from() {
+        let text = skill::load(skill::REVIEW).unwrap();
+        for needed in [
+            "the commit the change started from",
+            "When `<base>` has `docs/policies/`",
+            "`# The policies`",
+            "`git ls-tree --full-tree --name-only <base> docs/policies/`",
+            "`git show <base>:",
+            "a commit message does not count",
+        ] {
+            assert!(text.contains(needed), "{needed}");
         }
+        assert!(!text.contains("the repository has `docs/policies/`"));
     }
 
     /// The page the setup skill has a session write is one `ns doctor` fails until it is filled in,

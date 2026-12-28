@@ -1,5 +1,5 @@
 //! A repository's web UI, as `[ui]` in `.nightshift/nightshift.toml` declares it, and the
-//! screenshots `verify` takes of the pages a change touches. `verify` saves them under
+//! screenshots the review takes of the pages a change touches. It saves them under
 //! `.ns/<unit>/screenshots/`, the review sessions are shown them, and `ship` puts them in the
 //! change request's description.
 
@@ -10,8 +10,8 @@ use globset::Glob;
 
 use crate::artifact;
 
-/// The version of Playwright a verification drives the browser with when the repository has no
-/// browser tests of its own. Pinned, so two verifications of one page drive the same browser.
+/// The version of Playwright the review drives the browser with when the repository has no
+/// browser tests of its own. Pinned, so two reviews of one page drive the same browser.
 pub const PLAYWRIGHT: &str = "1.49.1";
 
 /// The directory of the unit's artifacts that holds the screenshots and console errors.
@@ -29,7 +29,7 @@ pub struct Ui {
     /// themselves.
     pub app: Option<App>,
     /// The command that runs the repository's own browser tests, which take the screenshots.
-    /// `None` when verify drives the browser itself.
+    /// `None` when the review drives the browser itself.
     pub tests: Option<String>,
 }
 
@@ -70,7 +70,7 @@ pub fn screenshots_dir(unit: &str) -> PathBuf {
     Path::new(artifact::DIR).join(unit).join(SCREENSHOTS)
 }
 
-/// Removes the unit's screenshots, so a verification starts with none and those it leaves are its
+/// Removes the unit's screenshots, so a review starts with none and those it leaves are its
 /// own, not an earlier one's of pages the build has changed since.
 pub fn screenshots_clear(workspace: &Path, unit: &str) -> Result<()> {
     let dir = workspace.join(screenshots_dir(unit));

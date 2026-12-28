@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use serde_json::Value;
 
-use crate::state::State;
+use crate::state::{State, RETIRED};
 use crate::vcs::Vcs;
 
 /// What `ship` did, for the risk classifier's hold, to the label of a change request.
@@ -98,15 +98,11 @@ impl Decision {
     }
 }
 
-/// The `reason` of a move from `review` to `verify`: the review passed, and a full verification runs
-/// before `ship`. It is no [`Reason`], for nothing failed.
-pub const VERIFY_FULL: &str = "verify_full";
-
-/// The commits the last verification and the last review of a unit passed, each `None` when it did
+/// The commits the last proof and the last review of a unit passed, each `None` when it did
 /// not pass or no log entry says what it judged.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Judged {
-    pub verified: Option<String>,
+    pub proven: Option<String>,
     pub reviewed: Option<String>,
     /// For each commit that was judged or stands for one that was, passed or not, the commit its
     /// diff was taken from. `None` when no log entry says it.
@@ -156,14 +152,14 @@ pub enum Reason {
     Failed,
     /// The state kept returning an error: the harness, the forge or the clock let it down.
     WentWrong,
-    /// Verification could not prove every requirement, twice.
+    /// The review could not prove every requirement, twice.
     Inconclusive,
     /// Review still failed after `[review] max_rounds` rounds, and a person decides.
     MaxRounds,
     /// The base branch moved more often than the unit could keep up with.
     BaseMoved,
-    /// `ship` found the unit's branch at a commit that the last verification and review did not
-    /// both pass.
+    /// `ship` found the unit's branch at a commit that the last proof and review did not both
+    /// pass.
     Unreviewed,
     /// CI itself failed the change request's checks: they were cancelled, timed out or never
     /// started, also when run again.
@@ -180,7 +176,7 @@ impl Reason {
             Reason::WentWrong => {
                 "a state kept going wrong: the harness, the forge or the clock let it down"
             }
-            Reason::Inconclusive => "verification could not prove every requirement, twice",
+            Reason::Inconclusive => "the review could not prove every requirement, twice",
             Reason::MaxRounds => {
                 "review still found work wanting after its last round, and a person decides"
             }
@@ -188,7 +184,7 @@ impl Reason {
                 "the base branch moved more often than the unit could keep up with"
             }
             Reason::Unreviewed => {
-                "the unit's branch kept moving to commits that no verification and review had passed"
+                "the unit's branch kept moving to commits that no review had passed"
             }
             Reason::ChecksInfra => {
                 "CI itself kept failing the change request's checks: cancelled, timed out or never started"
@@ -416,7 +412,7 @@ impl RunLog {
             .is_some_and(|e| e["took_over"] == change_request && e["commit"] == commit))
     }
 
-    /// The commits the last verification and the last review of `unit` passed. A commit `ns` made
+    /// The commits the last proof and the last review of `unit` passed. A commit `ns` made
     /// from one of them, with the same change, stands for it, and so does the one a person accepted
     /// though its review failed, and the one a person had opened a change request for.
     pub fn judged(&self, unit: &str) -> Result<Judged> {
@@ -427,25 +423,25 @@ impl RunLog {
             let text = |key: &str| event[key].as_str().map(String::from);
             if let (Some(commit), true) = (text("judged"), event["verdict"] == TAKEN_OVER) {
                 judged.bases.insert(commit.clone(), text("base"));
-                judged.verified = Some(commit.clone());
+                judged.proven = Some(commit.clone());
                 judged.reviewed = Some(commit);
                 judged.taken_over = true;
             } else if let Some(commit) = text("judged") {
                 let of_review = event["state"] == State::Review.to_string();
-                // What a later verification took its diff from is not what the review read.
-                if of_review || !matches!(judged.bases.get(&commit), Some(Some(_))) {
-                    judged.bases.insert(commit.clone(), text("base"));
-                }
-                let passed = (event["verdict"] == "PASS").then(|| commit.clone());
-                if event["state"] == State::Verify.to_string() {
-                    judged.verified = passed;
-                } else if of_review {
-                    judged.reviewed = passed;
+                judged.bases.insert(commit.clone(), text("base"));
+                if of_review {
+                    judged.reviewed = (event["verdict"] == "PASS").then(|| commit.clone());
                     judged.taken_over = false;
                     last = Some(commit);
                 }
+            } else if let Some(commit) = text("proved") {
+                // What a later proof took its diff from is not what the review read.
+                if !matches!(judged.bases.get(&commit), Some(Some(_))) {
+                    judged.bases.insert(commit.clone(), text("base"));
+                }
+                judged.proven = (event["verdict"] == "PASS").then_some(commit);
             } else if let (Some(from), Some(to)) = (text("carried_from"), text("carried_to")) {
-                for commit in [&mut judged.verified, &mut judged.reviewed, &mut last] {
+                for commit in [&mut judged.proven, &mut judged.reviewed, &mut last] {
                     if commit.as_ref() == Some(&from) {
                         *commit = Some(to.clone());
                     }
@@ -612,6 +608,18 @@ impl RunLog {
         })
     }
 
+    /// Whether `unit` is, or got stuck, in a state this `ns` has no more, so it starts over from `build`.
+    pub fn starts_over(&self, unit: &str) -> Result<bool> {
+        let events = self.events()?;
+        let last = events
+            .iter()
+            .rfind(|e| e["unit"] == unit && e.get("to").is_some());
+        Ok(last.is_some_and(|e| {
+            let stuck = e["to"] == State::Stuck.to_string();
+            e[if stuck { "from" } else { "to" }] == RETIRED
+        }))
+    }
+
     /// The last move of `unit`, or `None` when it has never run.
     pub fn last_move(&self, unit: &str) -> Result<Option<Move>> {
         let last = self
@@ -623,10 +631,10 @@ impl RunLog {
         };
         let to = last["to"]
             .as_str()
-            .and_then(State::parse)
+            .and_then(State::logged)
             .with_context(|| format!("the run log holds a bad to state: {last}"))?;
         Ok(Some(Move {
-            from: last["from"].as_str().and_then(State::parse),
+            from: last["from"].as_str().and_then(State::logged),
             to,
             at: last["at"].as_u64(),
             reason: last["reason"].as_str().and_then(Reason::parse),
@@ -685,10 +693,10 @@ impl RunLog {
         else {
             return Ok(None);
         };
-        let field = match last["to"].as_str().and_then(State::parse) {
+        let field = match last["to"].as_str().and_then(State::logged) {
             Some(State::Done) | None => return Ok(None),
             Some(State::Stuck) => {
-                if last["from"].as_str().and_then(State::parse).is_none() {
+                if last["from"].as_str().and_then(State::logged).is_none() {
                     return Ok(None);
                 }
                 "attempt"
@@ -725,6 +733,21 @@ mod tests {
             serde_json::json!({"unit": "8"}),
         ];
         assert_eq!(log.events().unwrap(), expected);
+    }
+
+    #[test]
+    fn a_proof_that_did_not_pass_takes_back_the_one_before_it() {
+        let proof = |commit: &str, verdict: &str| {
+            format!("{{\"unit\":\"7\",\"proved\":\"{commit}\",\"verdict\":\"{verdict}\"}}\n")
+        };
+        for (later, proven) in [("PASS", Some("a")), ("FAIL", None), ("INCONCLUSIVE", None)] {
+            let (_tmp, log) = log_with(&(proof("a", "PASS") + &proof("a", later)));
+            assert_eq!(
+                log.judged("7").unwrap().proven.as_deref(),
+                proven,
+                "{later}"
+            );
+        }
     }
 
     #[test]
@@ -786,7 +809,7 @@ mod tests {
         let at_b = r#"{"unit":"5","took_over":9,"commit":"b"}"#;
         let of_other = r#"{"unit":"6","took_over":9,"commit":"a"}"#;
         let no_commit = r#"{"unit":"5","took_over":9}"#;
-        let moved = r#"{"unit":"5","from":"verify","to":"stuck"}"#;
+        let moved = r#"{"unit":"5","from":"review","to":"stuck"}"#;
         for (events, counts) in [
             (vec![setup, at_a, moved], true),
             (vec![setup, at_b, at_a], true),
@@ -834,33 +857,33 @@ mod tests {
 
     #[test]
     fn session_and_heartbeat_lines_do_not_change_where_a_unit_resumes() {
-        let moves = r#"{"unit":"5","from":"build","to":"verify","at":1}
+        let moves = r#"{"unit":"5","from":"build","to":"review","at":1}
 "#;
         let noisy = format!(
             "{}{}{}{}",
-            r#"{"unit":"5","session":"start","state":"verify","n":1,"model":null}
+            r#"{"unit":"5","session":"start","state":"review","n":1,"model":null}
 "#,
-            r#"{"unit":"5","heartbeat":"verify","seconds":60,"last_tool":null}
+            r#"{"unit":"5","heartbeat":"review","seconds":60,"last_tool":null}
 "#,
-            r#"{"unit":"5","session":"end","state":"verify","n":1,"seconds":61,"tokens":{"input":1,"output":2,"cache_read":null,"cache_write":null}}
+            r#"{"unit":"5","session":"end","state":"review","n":1,"seconds":61,"tokens":{"input":1,"output":2,"cache_read":null,"cache_write":null}}
 "#,
             ""
         );
         let (_a, plain) = log_with(moves);
         let (_b, with) = log_with(&format!("{moves}{noisy}"));
-        assert_eq!(plain.resume("5").unwrap(), Resume::At(State::Verify));
-        assert_eq!(with.resume("5").unwrap(), Resume::At(State::Verify));
+        assert_eq!(plain.resume("5").unwrap(), Resume::At(State::Review));
+        assert_eq!(with.resume("5").unwrap(), Resume::At(State::Review));
         assert_eq!(with.last_move("5").unwrap(), plain.last_move("5").unwrap());
     }
 
     #[test]
     fn the_lines_a_run_starts_waits_stops_and_ends_with_do_not_change_where_a_unit_resumes() {
-        let moves = r#"{"unit":"5","from":"build","to":"verify","to_attempt":1,"at":1}
+        let moves = r#"{"unit":"5","from":"build","to":"review","to_attempt":1,"at":1}
 "#;
         let noisy = concat!(
-            r#"{"unit":"5","state":"verify","at":2}"#,
+            r#"{"unit":"5","state":"review","at":2}"#,
             "\n",
-            r#"{"unit":"5","waiting":"review","verdict":"PASS","at":3}"#,
+            r#"{"unit":"5","waiting":"ship","verdict":"PASS","at":3}"#,
             "\n",
             r#"{"unit":"5","blocked_by":[3],"at":4}"#,
             "\n",
@@ -871,7 +894,7 @@ mod tests {
         );
         let (_a, plain) = log_with(moves);
         let (_b, with) = log_with(&format!("{moves}{noisy}"));
-        assert_eq!(with.resume("5").unwrap(), Resume::At(State::Verify));
+        assert_eq!(with.resume("5").unwrap(), Resume::At(State::Review));
         assert_eq!(with.last_move("5").unwrap(), plain.last_move("5").unwrap());
         assert_eq!(with.attempt("5").unwrap(), Some(1));
         assert_eq!(with.base_tested("5").unwrap(), None);
@@ -914,10 +937,10 @@ mod tests {
     fn a_move_says_why_the_unit_did_not_go_on() {
         let (_tmp, log) = log_with(
             r#"{"unit":"5","from":"build","to":"stuck","reason":"went_wrong"}
-{"unit":"6","from":"verify","to":"stuck","reason":"failed"}
-{"unit":"7","from":"verify","to":"stuck","reason":"odd"}
-{"unit":"8","from":"build","to":"verify"}
-{"unit":"9","from":"verify","to":"stuck","reason":"inconclusive"}
+{"unit":"6","from":"review","to":"stuck","reason":"failed"}
+{"unit":"7","from":"review","to":"stuck","reason":"odd"}
+{"unit":"8","from":"build","to":"review"}
+{"unit":"9","from":"review","to":"stuck","reason":"inconclusive"}
 {"unit":"10","from":"ship","to":"stuck","reason":"base_moved"}
 {"unit":"11","from":"ship","to":"stuck","reason":"checks_infra"}
 {"unit":"12","from":"ship","to":"clean_up","reason":"waiting_for_human"}"#,
@@ -1014,7 +1037,7 @@ mod tests {
     fn a_unit_that_has_moved_on_starts_its_new_state_at_one() {
         let (_tmp, log) = log_with(
             r#"{"unit":"5","from":"build","to":"build","attempt":1,"to_attempt":2}
-{"unit":"5","from":"build","to":"verify","to_attempt":1}
+{"unit":"5","from":"build","to":"review","to_attempt":1}
 "#,
         );
         assert_eq!(log.attempt("5").unwrap(), Some(1));
@@ -1034,9 +1057,9 @@ mod tests {
     fn a_run_stopped_at_a_gate_and_resumed_starts_again_at_one() {
         let (_tmp, log) = log_with(
             r#"{"unit":"5","from":"build","to":"build","reason":"failed","attempt":1,"to_attempt":2}
-{"unit":"5","from":"build","to":"verify","to_attempt":1}
-{"unit":"5","waiting":"verify"}
-{"unit":"5","state":"verify"}
+{"unit":"5","from":"build","to":"review","to_attempt":1}
+{"unit":"5","waiting":"review"}
+{"unit":"5","state":"review"}
 "#,
         );
         assert_eq!(log.attempt("5").unwrap(), Some(1));

@@ -73,7 +73,7 @@ fn a_session_does_not_start_the_evals_of_a_version_whose_sessions_were_not_conta
         installed(home.path(), version);
         Command::cargo_bin("ns")
             .unwrap()
-            .args(["eval", "run", "verify"])
+            .args(["eval", "run", "review"])
             .env("NS_HOME", home.path())
             .env("NS_SESSION", mark)
             .env_remove("NS_DISPATCHED")
@@ -90,11 +90,11 @@ fn a_session_does_not_start_the_evals_of_a_version_whose_sessions_were_not_conta
     assert_eq!(stdout(assert), "");
     assert_eq!(
         stdout(eval("0.17.0", "").success()),
-        "ns 1 0.17.0 eval run verify\n"
+        "ns 1 0.17.0 eval run review\n"
     );
     assert_eq!(
         stdout(eval("9.9.9", "1").success()),
-        "ns 1 9.9.9 eval run verify\n"
+        "ns 1 9.9.9 eval run review\n"
     );
 }
 

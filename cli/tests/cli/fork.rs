@@ -59,7 +59,7 @@ fn a_unit_that_waits_for_its_merge_still_waits_whatever_became_of_one_of_a_fork(
 fn a_stuck_unit_resumes_where_it_is_stuck_whatever_became_of_one_of_a_fork() {
     for state in ["OPEN", "CLOSED", "MERGED"] {
         let repo = Repo::new();
-        let path = stuck_in(&repo, "verify");
+        let path = stuck_in(&repo, "review");
         fork(&repo, state);
         run(&repo, &path).success();
         let log = run_log(&repo);
@@ -77,7 +77,7 @@ fn a_stuck_unit_resumes_where_it_is_stuck_whatever_became_of_one_of_a_fork() {
 fn a_change_request_a_person_opened_from_the_units_branch_is_taken_over_beside_one_of_a_fork() {
     let repo = Repo::new();
     codeowners_set(&repo, "/.github/ @owner\n");
-    let path = stuck_in(&repo, "verify");
+    let path = stuck_in(&repo, "review");
     forge_mark(&repo, "opened", "");
     fork(&repo, "OPEN");
     run_with(&repo, &path, &["--merge"]).success();

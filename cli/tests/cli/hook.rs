@@ -633,7 +633,7 @@ fn a_refused_base_asks_unless_the_unit_was_approved_after_it() {
     let repo = Repo::new();
     change_request(&repo, "ns/12", &["needs-human-merge"]);
     let refused_at = |at: i64| {
-        let event = json!({"unit": "12", "state": "verify", "base_refused": "abc", "at": at});
+        let event = json!({"unit": "12", "state": "review", "base_refused": "abc", "at": at});
         std::fs::create_dir_all(repo.path.join(".git/ns")).unwrap();
         std::fs::write(repo.path.join(".git/ns/runs.jsonl"), format!("{event}\n")).unwrap();
     };

@@ -574,7 +574,7 @@ fn needs_find(
     Ok(None)
 }
 
-/// The paths, in the workspace, of the build summary, the latest verification and the latest
+/// The paths, in the workspace, of the build summary, the latest proof and the latest
 /// review, for each that exists.
 fn artifacts_list(dir: &std::path::Path, id: &str) -> Value {
     let path = |name: String| dir.join(artifact::DIR).join(id).join(name);
@@ -587,7 +587,7 @@ fn artifacts_list(dir: &std::path::Path, id: &str) -> Value {
     if build.exists() {
         listed.insert("build".into(), json!(build));
     }
-    for kind in ["verify", "review"] {
+    for kind in ["proof", "review"] {
         if let Some(p) = latest(kind) {
             listed.insert(kind.into(), json!(p));
         }
@@ -595,7 +595,7 @@ fn artifacts_list(dir: &std::path::Path, id: &str) -> Value {
     Value::Object(listed)
 }
 
-/// How many findings the latest verification and each session of the latest review made, with
+/// How many requirements the latest proof left unmet and how many findings each session of the latest review made, with
 /// their text when asked. `None` when no check has run.
 fn findings_read(dir: &std::path::Path, id: &str, text: FindingsText) -> Option<Value> {
     let read = |kind: &str| {
@@ -604,16 +604,16 @@ fn findings_read(dir: &std::path::Path, id: &str, text: FindingsText) -> Option<
             .then(|| artifact::read(dir, id, &format!("{kind}-{n}.md")).ok())
             .flatten()
     };
-    let verification = read("verify").map(|t| findings::verification(&t));
+    let proof = read("proof").map(|t| findings::unmet(&t));
     let review = read("review").map(|t| findings::review(&t));
-    if verification.is_none() && review.is_none() {
+    if proof.is_none() && review.is_none() {
         return None;
     }
     let mut counts = serde_json::Map::new();
     let mut texts = serde_json::Map::new();
-    if let Some(found) = verification {
-        counts.insert("verification".into(), found.len().into());
-        texts.insert("verification".into(), json!(found));
+    if let Some(found) = proof {
+        counts.insert("proof".into(), found.len().into());
+        texts.insert("proof".into(), json!(found));
     }
     if let Some(sessions) = review {
         let count = |s: &findings::Session| (s.name.clone(), json!(s.findings.len()));

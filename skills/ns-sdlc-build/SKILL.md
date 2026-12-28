@@ -10,7 +10,7 @@ metadata:
 
 # Build
 
-**Stage**: build, after plan, or the first for a small change. **Reads**: the intent, with the spec and the plan when it has them. **Leaves**: one commit and a summary of it. **Next**: `ns-sdlc-verify`.
+**Stage**: build, after plan, or the first for a small change. **Reads**: the intent, with the spec and the plan when it has them. **Leaves**: one commit and a summary of it. **Next**: `ns-sdlc-review`.
 
 **Policies**: when the repository has `docs/policies/`, read each page there whose **Stages** line names `build` before you start, and work to its rules. Name in your summary, under **Policies**, the pages you applied, and each rule you could not meet and why.
 

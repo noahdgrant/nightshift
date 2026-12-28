@@ -703,7 +703,7 @@ mod tests {
         let mut watch = Watch::start(&f.log, Units::All, vec![Move::Merged], Start::Now).unwrap();
         stuck(&f, 7);
         f.log
-            .append(&json!({"unit": "7", "from": "build", "to": "verify"}))
+            .append(&json!({"unit": "7", "from": "build", "to": "review"}))
             .unwrap();
         f.log
             .append(&json!({"attention": "asleep", "unit": "7"}))

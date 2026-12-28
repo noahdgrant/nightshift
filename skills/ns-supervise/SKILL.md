@@ -44,7 +44,7 @@ Start any number of `ns unit run`, also beside one `ns runner start`: `ns` runs 
 
 `ns unit run <unit>` prints JSON lines:
 
-- `{"from","to"}`: the unit moved. A `to` of `stuck` means stuck, and `reason` says why. A `{"rebase":…}` line before it says that the unit's base branch had moved, when it resumed or before `verify` or `review`, and its branch was rebased first (`clean`), goes to `build` to resolve a `conflict`, or was `skipped` because its uncommitted work is in the middle of a merge; never rebase it by hand.
+- `{"from","to"}`: the unit moved. A `to` of `stuck` means stuck, and `reason` says why. A `{"rebase":…}` line before it says that the unit's base branch had moved, when it resumed or before `review`, and its branch was rebased first (`clean`), goes to `build` to resolve a `conflict`, or was `skipped` because its uncommitted work is in the middle of a merge; never rebase it by hand.
 - `{"waiting":"<state>"}`: it waits at a gate.
 - `{"waiting":"merge","change_request":"<url>"}`: the unit is not done. Its change request waits for a person to merge it; see "A unit waiting for a person".
 - `{"stopped":"usage_limit"}`: it stopped for a usage limit. The unit is left as it was; run it again after the reset. With `harness_unfit` instead, the harness did not start the session as `ns` asked, as it would any other: the unit is left as it was too, and the `reason` tells the user what to change first.
@@ -54,7 +54,7 @@ To answer what needs the user, run `ns unit list --attention`: it lists only the
 
 ## Gates
 
-`--gates stop` (the default) makes you the checkpoint: the run stops before each state after the first. Before you run it on, read the artifacts under `.ns/<unit>/` (`build.md`, `evidence.md`, `verify-<n>.md`, `review-<n>.md`, `ship.md`) and `ns unit log <unit>`, which takes `--state` and `--last`. `--gates auto` goes on without stopping.
+`--gates stop` (the default) makes you the checkpoint: the run stops before each state after the first. Before you run it on, read the artifacts under `.ns/<unit>/` (`build.md`, `evidence.md`, `proof-<n>.md`, `review-<n>.md`, `ship.md`) and `ns unit log <unit>`, which takes `--state` and `--last`. `--gates auto` goes on without stopping.
 
 ## A unit that is stuck
 
@@ -63,9 +63,9 @@ To answer what needs the user, run `ns unit list --attention`: it lists only the
 - `failed`: the state ran out of attempts on failing checks or findings. Read the last evidence, then resume with `ns unit run <unit>`.
 - `went_wrong`: the harness session failed, timed out or left the workspace wrong. Read `ns unit log <unit>`, then resume.
 - `inconclusive`: no requirement failed, but a Must could not be proven. `ns unit show <unit>` lists them. Prove them by hand or tell the user; resuming judges the same code again.
-- `max_rounds`: the review still found the work wanting after `[review] max_rounds` rounds, and a comment on the unit lists the open findings. Resuming without a decision runs nothing, unless a person merged its change request: then the unit goes on to `retrospective` and `clean_up`. Show the user the findings and run what they decide: `ns unit run <unit> --decide accept` (ship it as it is), `--decide build --note "<what to do>"` or `--decide close`.
+- `max_rounds`: the review still found the work wanting after `[review] max_rounds` rounds, and a comment on the unit lists the open findings. Resuming without a decision runs nothing, unless a person merged its change request: then the unit goes on to `retrospective` and `clean_up`. Show the user the findings and run what they decide: `ns unit run <unit> --decide accept` (ship it as it is; refused while a requirement is not proven), `--decide build --note "<what to do>"` or `--decide close`.
 - `base_moved` (the base branch kept moving while the unit tried to merge) or `checks_infra` (CI itself kept failing the change request's checks: cancelled, timed out or never started, not the code): resume with `ns unit run <unit>` when the base branch has settled or the forge's CI is healthy.
-- `unreviewed`: something other than `ns` kept moving the unit's branch to commits no review had passed. `ns unit show <unit>` names the last one and says why. Find what moves `ns/<unit>` and stop it, then resume with `ns unit run <unit>`, which verifies and reviews what is on the branch.
+- `unreviewed`: something other than `ns` kept moving the unit's branch to commits no review had passed. `ns unit show <unit>` names the last one and says why. Find what moves `ns/<unit>` and stop it, then resume with `ns unit run <unit>`, which reviews what is on the branch.
 
 ## A unit waiting for a person
 

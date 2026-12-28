@@ -13,7 +13,7 @@ harness = ["claude"]
 max_attempts = 3
 # Days a session's transcript is kept: a whole number; 0 keeps them for ever.
 transcript_days = 7
-# Whether a unit resumed in build, verify or review is first rebased onto a base branch that moved: true or false; false leaves the new base to ship.
+# Whether a unit resumed in build or review is first rebased onto a base branch that moved: true or false; false leaves the new base to ship.
 rebase_on_resume = true
 # Units that run at once in the repository, however they are started: a whole number of at least 1. A unit past it waits for one to end.
 max_running = 1
@@ -55,16 +55,16 @@ tools_timeout_seconds = 30
 before_finish = true
 
 [ui]
-# Globs of the files of the repository's web UI, whose change verify shows in screenshots: a list of globs.
-# paths = ["web/**"]  # unset: no file is UI, and verify takes no screenshots
-# The command that starts the app for verify to look at: a command line, set with `url`.
+# Globs of the files of the repository's web UI, whose change the review shows in screenshots: a list of globs.
+# paths = ["web/**"]  # unset: no file is UI, and the review takes no screenshots
+# The command that starts the app for the review to look at: a command line, set with `url`.
 # start = "npm start"  # unset: the browser tests start the app
 # The address of the started app: a URL, set with `start`.
 # url = "http://localhost:3000"  # unset: the browser tests reach the app
 # The command that makes the started app ready to look at, such as seeding an account: a command line.
 # setup = "npm run seed"  # unset: nothing is run
 # The command that runs the repository's own browser tests, which take the screenshots: a command line.
-# tests = "npx playwright test"  # unset: verify drives a browser itself
+# tests = "npx playwright test"  # unset: the review drives a browser itself
 
 [grades]
 # Share of a week's tokens spent in retrospectives above which `ns grade list` marks the week: a percentage from 0 to 100.
@@ -81,8 +81,6 @@ retrospective_share = 25.0
 # troubleshoot = "<model>"  # unset: `default`, else the harness's default model
 # The model of build sessions: the harness's model name or alias.
 # build = "<model>"  # unset: `default`, else the harness's default model
-# The model of verify sessions: the harness's model name or alias.
-# verify = "<model>"  # unset: `default`, else the harness's default model
 # The model of review sessions: the harness's model name or alias.
 # review = "<model>"  # unset: `default`, else the harness's default model
 
@@ -125,8 +123,6 @@ one_commit = true
 # troubleshoot = "<effort>"  # unset: `default`, else the harness's default effort
 # The effort of build sessions: a level the harness has, for Claude Code low, medium, high, xhigh or max.
 # build = "<effort>"  # unset: `default`, else the harness's default effort
-# The effort of verify sessions: a level the harness has, for Claude Code low, medium, high, xhigh or max.
-# verify = "<effort>"  # unset: `default`, else the harness's default effort
 # The effort of review sessions: a level the harness has, for Claude Code low, medium, high, xhigh or max.
 # review = "<effort>"  # unset: `default`, else the harness's default effort
 # The effort of the risk classifier: a level the harness has, for Claude Code low, medium, high, xhigh or max.

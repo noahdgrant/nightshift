@@ -207,8 +207,8 @@ pub enum Scan {
 
 #[derive(Subcommand)]
 pub enum Eval {
-    /// Run the intent, spec, plan, review (verifiers included) or verify skill on its cases and
-    /// report how often it is right. Every run is one or more real harness calls and costs
+    /// Run the intent, spec, plan or review skill (verifiers included) on its cases and report how
+    /// often it is right. Every run is one or more real harness calls and costs
     /// subscription time.
     ///
     /// Prints one JSON object. A run is right when it gives the expected verdict or, for a review

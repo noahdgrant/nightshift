@@ -21,7 +21,7 @@ use crate::states::review_page;
 use crate::two_approvals::Paths;
 use crate::{
     checks, config, conventions, deploy_page, enforcement, forge, harness, instructions, labels,
-    manifest, policies, settings, status, supervise, two_approvals, vcs,
+    manifest, policies, retired_skill, settings, status, supervise, two_approvals, vcs,
 };
 
 #[derive(ClapArgs)]
@@ -103,6 +103,7 @@ fn checks_run(root: &Path, reach: Reach) -> Result<Vec<Check>> {
         results.push(tools(root));
     }
     results.extend([settings_complete(root, layer), hooks(root)]);
+    results.extend(skill_names(root));
     results.extend(policies(root));
     results.extend(signals(root));
     results.extend(scan(root));
@@ -888,6 +889,50 @@ fn scan(root: &Path) -> Option<Check> {
         }
         Err(e) => Some(fail(NAME, format!("{e:#}"))),
     }
+}
+
+/// No page `ns` wrote a first version of may send a session to a skill that is gone. No check when none
+/// does.
+fn skill_names(root: &Path) -> Option<Check> {
+    let mut stale = Vec::new();
+    for page in init::pages_written() {
+        let Ok(text) = std::fs::read(root.join(page)) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&text);
+        for old in retired_skill::named_in(&text) {
+            let new = retired_skill::replacement(old).unwrap_or_default();
+            stale.push(format!("{page} names `{old}`, which is `{new}` now"));
+        }
+        let stages = instructions::line_find(&text, "- **Stages**");
+        if stages.is_some_and(lists_verify) {
+            stale.push(format!(
+                "{page} names a stage `verify`, which is part of `ns-sdlc-review` now"
+            ));
+        }
+    }
+    (!stale.is_empty()).then(|| {
+        let stale = stale.join("; ");
+        fail(
+            "skill names",
+            format!("{stale}; change the names, then commit"),
+        )
+    })
+}
+
+/// Whether the line lists `verify` next to a stage, so prose that says to verify something does not.
+fn lists_verify(line: &str) -> bool {
+    let line = line.replace(['`', '.', ':'], "").replace(" and ", ",");
+    let items: Vec<&str> = line
+        .split(',')
+        .flat_map(|item| item.split(" to "))
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .collect();
+    let is_stage = |item: &str| crate::skill::stages().any(|stage| stage == item);
+    items.windows(2).any(|pair| {
+        (pair[0] == "verify" && is_stage(pair[1])) || (is_stage(pair[0]) && pair[1] == "verify")
+    })
 }
 
 /// Each policy must be filled in and name stages that exist, or no stage works to it. A project with

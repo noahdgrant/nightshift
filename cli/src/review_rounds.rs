@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 use crate::escapes::{self, Defect, MadeFor, Merge, Origin};
 use crate::grades::{grid, quantile, week_of, weeks_back};
-use crate::runlog::{Reason, VERIFY_FULL};
+use crate::runlog::Reason;
 
 /// One ISO week's reviews. The units are those whose first review ended in the week, whenever
 /// their later ones did; the findings are those of the reviews that ended in it.
@@ -303,7 +303,8 @@ fn judged(event: &Value) -> Option<Judged> {
     let Some(reason) = event["reason"].as_str() else {
         return Some(Judged::Passed);
     };
-    if reason == VERIFY_FULL {
+    // An older `ns` ran `verify` once more after some reviews that passed.
+    if reason == "verify_full" {
         return Some(Judged::Passed);
     }
     // A rebase conflict (`conflict`, which is no `Reason`) is found before the review starts.

@@ -1,6 +1,6 @@
 # Intent, spec and plan cases
 
-`ns eval run intent`, `spec` and `plan` run those skills on the cases in `evals/intent`, `evals/spec` and `evals/plan`. A run is a conversation: the skill's session is given a request in a small repository, a script stands in for the person, and the text it ends with is checked. Each run is several real harness calls, so it uses subscription time. The review and the verify cases have a README of their own.
+`ns eval run intent`, `spec` and `plan` run those skills on the cases in `evals/intent`, `evals/spec` and `evals/plan`. A run is a conversation: the skill's session is given a request in a small repository, a script stands in for the person, and the text it ends with is checked. Each run is several real harness calls, so it uses subscription time. The review cases have a README of their own.
 
 A case is a directory `evals/<skill>/<case>/`:
 
@@ -25,4 +25,4 @@ A change to a case makes its earlier results not comparable with the new ones.
 
 ## What reaches a session of an eval
 
-A session is not told the expected verdict. A review session works in a temporary copy of the repository's tracked files with no `evals/`, no history and none of the skills' files. The harness refuses a session's file tools every other directory, and gives it no skills, no MCP servers and no web tools. The sandbox a review or a verify session runs its commands in hides your home, but for `~/.cargo` and `~/.rustup`, and refuses the network. Your own `CLAUDE.md`, hooks and settings of Claude Code still load. It keeps an honest session from seeing the answer, and is no wall: a command can still read what is elsewhere on the machine.
+A session is not told the expected verdict. A review session works in a temporary copy of the repository's tracked files with no `evals/`, no history and none of the skills' files. The harness refuses a session's file tools every other directory, and gives it no skills, no MCP servers and no web tools. The sandbox a review session runs its commands in hides your home, but for `~/.cargo` and `~/.rustup`, and refuses the network. Your own `CLAUDE.md`, hooks and settings of Claude Code still load. It keeps an honest session from seeing the answer, and is no wall: a command can still read what is elsewhere on the machine.

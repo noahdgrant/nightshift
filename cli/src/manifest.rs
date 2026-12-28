@@ -238,7 +238,6 @@ pub enum Place {
     Triage,
     Troubleshoot,
     Build,
-    Verify,
     Review,
     Risk,
     /// Any other. It has no key of its own, so the default one names it.
@@ -247,11 +246,10 @@ pub enum Place {
 
 impl Place {
     /// Every place that has a key of its own.
-    pub const ALL: [Place; 6] = [
+    pub const ALL: [Place; 5] = [
         Place::Triage,
         Place::Troubleshoot,
         Place::Build,
-        Place::Verify,
         Place::Review,
         Place::Risk,
     ];
@@ -262,7 +260,6 @@ impl Place {
             Place::Triage => "triage",
             Place::Troubleshoot => "troubleshoot",
             Place::Build => "build",
-            Place::Verify => "verify",
             Place::Review => "review",
             Place::Risk => "risk",
             Place::Other => PLACE_DEFAULT_KEY,
@@ -286,6 +283,13 @@ fn place_table_read(root: &Path, name: &str) -> Result<BTreeMap<String, String>>
         .with_context(|| format!("`{name}` in {} is not a table", file.display()))?;
     let mut values = BTreeMap::new();
     for (key, item) in table.iter() {
+        if key == "verify" {
+            anyhow::bail!(
+                "`{name}.verify` in {} is no longer read: the review runs the change now, with \
+                 `{name}.review`. Delete the key, or rename it when there is no `{name}.review`",
+                file.display()
+            );
+        }
         let known = key == PLACE_DEFAULT_KEY || Place::ALL.iter().any(|p| p.key() == key);
         if !known {
             let keys: Vec<_> = Place::ALL.iter().map(|p| p.key()).collect();
@@ -802,8 +806,8 @@ pub fn one_unit_per_area_read(root: &Path) -> Result<bool> {
 /// says nothing.
 const REBASE_ON_RESUME_DEFAULT: bool = true;
 
-/// Whether a unit is rebased onto a base branch that moved when it resumes in `build`, `verify` or
-/// `review`, and before each `verify` and `review`: `[run] rebase_on_resume`, or true when the key is missing. A value that is not a boolean
+/// Whether a unit is rebased onto a base branch that moved when it resumes in `build` or
+/// `review`, and before each `review`: `[run] rebase_on_resume`, or true when the key is missing. A value that is not a boolean
 /// is an error.
 pub fn rebase_on_resume_read(root: &Path) -> Result<bool> {
     let document = document_read(root)?;
@@ -1376,7 +1380,7 @@ mod tests {
         let check = |places: &[Place], model| {
             efforts_check(tmp.path(), places, &*crate::harness::get(), model)
         };
-        check(&[Place::Verify], None).unwrap();
+        check(&[Place::Review], None).unwrap();
         check(&[Place::Build], Some("claude-opus-5-5")).unwrap();
         let err = format!("{:#}", check(&Place::ALL, None).unwrap_err());
         for says in ["effort.default", "build sessions", "claude-opus-4-6"] {

@@ -16,7 +16,6 @@ include!(concat!(env!("OUT_DIR"), "/skills.rs"));
 pub const INTENT: &str = "ns-sdlc-intent";
 pub const TRIAGE: &str = "ns-triage";
 pub const BUILD: &str = "ns-sdlc-build";
-pub const VERIFY: &str = "ns-sdlc-verify";
 pub const REVIEW: &str = "ns-sdlc-review";
 pub const VERIFY_REVIEW: &str = "ns-verify-review";
 pub const GRILLING: &str = "ns-grilling";
@@ -32,10 +31,9 @@ pub const SETUP: &str = "ns-setup";
 /// The skills of the steps `ns` takes a unit through, and of the check of a review's findings. One
 /// that started by itself in the session of another would do that one's work twice, or answer in its
 /// place.
-const STATES: [&str; 9] = [
+const STATES: [&str; 8] = [
     TRIAGE,
     BUILD,
-    VERIFY,
     REVIEW,
     VERIFY_REVIEW,
     SHIP,
@@ -66,9 +64,8 @@ pub fn stages() -> impl Iterator<Item = &'static str> {
 
 /// What each skill's session is told on top of the skill when it is for a unit. `ns-triage` is only
 /// about units, so its skill says all of it.
-const FOR_UNIT: [(&str, &str); 7] = [
+const FOR_UNIT: [(&str, &str); 6] = [
     (BUILD, include_str!("../prompts/ns-sdlc-build.md")),
-    (VERIFY, include_str!("../prompts/ns-sdlc-verify.md")),
     (REVIEW, include_str!("../prompts/ns-sdlc-review.md")),
     (
         VERIFY_REVIEW,
@@ -349,8 +346,7 @@ mod tests {
             ("intent", "`ns-sdlc-spec`"),
             ("spec", "`ns-sdlc-plan`"),
             ("plan", "`ns-sdlc-build`"),
-            ("build", "`ns-sdlc-verify`"),
-            ("verify", "`ns-sdlc-review`"),
+            ("build", "`ns-sdlc-review`"),
             ("review", "`ns-sdlc-ship`"),
             ("ship", "`ns-sdlc-release`"),
             ("release", "`ns-sdlc-intent`"),
@@ -418,16 +414,15 @@ mod tests {
                 "ns-sdlc-review",
                 "ns-sdlc-ship",
                 "ns-sdlc-spec",
-                "ns-sdlc-verify",
                 "ns-triage",
                 "ns-troubleshoot",
                 "ns-verify-review"
             ]
         );
         let text = "---\nname: x\ndescription: y\n---\n# X\n";
-        assert_eq!(file_for_session(VERIFY, text, Checkout::Own), text);
+        assert_eq!(file_for_session(REVIEW, text, Checkout::Own), text);
         assert_eq!(
-            file_for_session(VERIFY, text, Checkout::Unit),
+            file_for_session(REVIEW, text, Checkout::Unit),
             "---\nname: x\ndescription: y\ndisable-model-invocation: true\n---\n# X\n"
         );
     }
@@ -515,41 +510,44 @@ mod tests {
     }
 
     #[test]
-    fn verify_without_a_unit_starts_the_project_and_ends_with_a_table() {
-        let skill = load(VERIFY).unwrap();
-        let start = skill.find("## 2. Start the project").unwrap();
-        assert!(skill[start..].contains("`docs/agents/how-to-run.md`"));
-        assert!(skill.contains("| Requirement | Verdict | Command | What it showed |"));
-        assert!(load_for_unit(VERIFY).unwrap().contains("Write no table."));
+    fn the_review_starts_the_project_judges_each_requirement_and_ends_with_a_table() {
+        let review = load(REVIEW).unwrap();
+        for needed in [
+            "`docs/agents/how-to-run.md`",
+            "| Requirement | Verdict | Command | What it showed |",
+            "Run the real thing",
+            "It is not for a run you skipped",
+            "a bug fix reruns the original repro",
+            "FAIL when the change breaks it",
+            "a Must is INCONCLUSIVE",
+            "Leave the repository as you found it",
+            "breaks the repository's next build",
+        ] {
+            assert!(review.contains(needed), "{needed}");
+        }
     }
 
     #[test]
-    fn verify_and_review_say_when_the_harnesss_own_way_is_the_right_one() {
-        for (name, needed) in [
-            (
-                VERIFY,
-                "Not for the tests and quick runs you do while you build",
-            ),
-            (
-                REVIEW,
-                "use the harness's own review, such as `/code-review`",
-            ),
+    fn the_review_is_asked_for_in_the_words_verify_was_and_names_the_harnesss_own() {
+        let text = embedded().iter().find(|(n, _)| *n == REVIEW).unwrap().1;
+        let front = frontmatter(REVIEW, text).unwrap();
+        let description = front["description"].as_str().unwrap();
+        for needed in [
+            "asks to review or to verify a branch",
+            "use the harness's own review, such as `/code-review`",
+            "in a session `ns` started",
         ] {
-            let text = embedded().iter().find(|(n, _)| *n == name).unwrap().1;
-            let front = frontmatter(name, text).unwrap();
-            let description = front["description"].as_str().unwrap();
-            assert!(description.contains(needed), "{name}");
-            assert!(description.contains("in a session `ns` started"), "{name}");
+            assert!(description.contains(needed), "{needed}");
         }
     }
 
     #[test]
     fn a_session_has_its_findings_checked_and_a_units_review_leaves_that_to_ns() {
-        let step = "Load the skill `ns-verify-review` and follow it";
+        let step = "load the skill `ns-verify-review` and follow it";
         let review = load(REVIEW).unwrap();
-        assert!(review.find(step).unwrap() < review.find("\n## 5. Report\n").unwrap());
+        assert!(review.find(step).unwrap() < review.find("\n## 6. Report\n").unwrap());
         let told = load_for_unit(REVIEW).unwrap();
-        assert!(told.contains("Leave out step 4 and write every finding"));
+        assert!(told.contains("Leave out step 5 and write every finding"));
     }
 
     #[test]
@@ -561,10 +559,10 @@ mod tests {
             "the whole request, word for word",
             "Do this before you try any finding yourself",
             "it misses a requirement of the request or a test the change needs",
-            "Run code only in a temporary copy of the repository",
+            "Run code, its tests too, only in a temporary copy of the repository",
             "Say for each who checked it",
             "say in your report that you checked your own findings",
-            "in a temporary copy of the repository",
+            "do what the finding says goes wrong in a temporary copy of the repository",
             "with the build's output inside the copy",
             "A failed try to reproduce it is no evidence against it",
             "the majority of the three decides",
@@ -580,13 +578,6 @@ mod tests {
         assert!(told.contains("do step 3 alone and start no agent"));
         assert!(told.contains("run nothing that writes a file, not in a copy either"));
         assert!(told.contains(crate::states::review::VERIFIER_ANSWER));
-    }
-
-    #[test]
-    fn the_verify_skill_reads_the_how_to_run_page() {
-        assert!(load_for_unit(VERIFY)
-            .unwrap()
-            .contains("docs/agents/how-to-run.md"));
     }
 
     #[test]
@@ -620,45 +611,32 @@ mod tests {
     }
 
     #[test]
-    fn the_checking_skills_ask_for_the_verdict_lines_the_cli_reads() {
-        use crate::states::verdict::{FAIL_LINE, INCONCLUSIVE_LINE, PASS_LINE};
-        for name in [VERIFY, REVIEW] {
-            let skill = load_for_unit(name).unwrap();
-            assert!(
-                skill.contains(PASS_LINE) && skill.contains(FAIL_LINE),
-                "{name}"
-            );
-            assert_eq!(skill.contains(INCONCLUSIVE_LINE), name == VERIFY, "{name}");
+    fn the_review_skill_asks_for_the_verdict_lines_the_cli_reads() {
+        use crate::states::verdict::{EVIDENCE_PREFIX, FAIL_LINE, INCONCLUSIVE_LINE, PASS_LINE};
+        let skill = load_for_unit(REVIEW).unwrap();
+        for line in [PASS_LINE, FAIL_LINE] {
+            assert!(skill.contains(line), "{line}");
+        }
+        assert!(!skill.contains(INCONCLUSIVE_LINE));
+        for verdict in ["PASS", "FAIL", "INCONCLUSIVE"] {
+            let line = format!("`{EVIDENCE_PREFIX}{verdict}`");
+            assert!(skill.contains(&line), "{line}");
         }
     }
 
     #[test]
-    fn the_verify_skill_keeps_a_copys_build_output_out_of_the_repository() {
-        let skill = load_for_unit(VERIFY).unwrap();
-        assert!(skill.contains("keep the build's output outside the repository too"));
-        assert!(skill.contains("Never point a build's output directory"));
-        assert!(skill.contains("`CARGO_TARGET_DIR`"));
-        assert!(skill.contains("breaks the repository's next build"));
-    }
-
-    #[test]
-    fn the_verify_skill_reruns_the_earlier_failed_requirements_and_carries_a_pass_only_on_proof() {
-        let skill = load_for_unit(VERIFY).unwrap();
-        assert!(skill.contains("Findings from the previous verification"));
-        assert!(skill.contains("re-run each requirement that was FAIL or INCONCLUSIVE"));
-        // The diff is taken from the commit ns names on the earlier report's first line.
-        assert!(skill.contains("`Judged commit: <sha>`"));
-        // Without --no-renames, a renamed file's old path, which a proof may read, is not listed.
-        assert!(skill.contains("git diff --name-only --no-renames <sha> HEAD"));
-        // Any rework, not only one after a failed verification.
-        assert!(!skill.contains("that verification failed"));
-        assert!(skill.contains("touches none of the files its proof read"));
-        assert!(skill.contains("Doubt means re-prove"));
-        assert!(!skill.contains("An earlier PASS is not carried forward"));
-        // What a carried PASS states, on a line still read as PASS.
-        assert!(skill.contains(
-            "`PASS (carried forward from the verification of <sha>): <command>. <why the diff cannot affect it>`"
-        ));
+    fn the_review_skill_proves_again_what_was_unmet_and_carries_a_pass_only_on_proof() {
+        let skill = load_for_unit(REVIEW).unwrap();
+        for needed in [
+            "Prove again what was FAIL or INCONCLUSIVE there",
+            "`Judged commit: <sha>`",
+            // Without --no-renames, a renamed file's old path, which a proof may read, is not listed.
+            "git diff --name-only --no-renames <sha> HEAD",
+            "none of them changed. In doubt, prove it again",
+            "`PASS (carried forward from <sha>): <why the change cannot affect it>`",
+        ] {
+            assert!(skill.contains(needed), "{needed}");
+        }
     }
 
     #[test]
@@ -670,18 +648,6 @@ mod tests {
             assert_eq!(told.matches(rule).count(), 1, "{name}");
             assert!(!load(name).unwrap().contains("whole filesystem"), "{name}");
         }
-    }
-
-    #[test]
-    fn the_verify_skill_reuses_the_evidence_for_what_has_not_changed() {
-        let skill = load_for_unit(VERIFY).unwrap();
-        // Carrying forward is what the session does, not a choice it may skip.
-        assert!(skill.contains("An earlier PASS is carried forward instead of proven again"));
-        assert!(!skill.contains("An earlier PASS may be carried forward"));
-        assert!(skill.contains("When the diff is empty, the code has not changed"));
-        assert!(skill.contains(
-            "Re-running a proof the diff cannot affect spends turns and proves nothing new."
-        ));
     }
 
     #[test]
@@ -1160,7 +1126,7 @@ mod tests {
             let len = skill[at..].find(end).unwrap() + end.len();
             skill[at..at + len].to_string()
         };
-        for name in [BUILD, VERIFY, REVIEW] {
+        for name in [BUILD, REVIEW] {
             assert_eq!(told(name), told(PLAN), "{name}");
         }
         for record in [Record::Spec, Record::Plan] {

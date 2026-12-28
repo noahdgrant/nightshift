@@ -140,7 +140,7 @@ mod tests {
         ev.extend((0..3).map(|_| mv("1", "review", "build")));
         ev.push(merged("2", 0));
         ev.extend((0..1).map(|_| mv("2", "review", "build")));
-        ev.extend((0..2).map(|_| mv("2", "verify", "build")));
+        ev.extend((0..2).map(|_| mv("2", "ship", "build")));
         let got = suggest(&ev, &[], &[], NOW, 8, 2);
         assert_eq!(reasons(&got), [("1", vec!["went round review 3 times"])]);
     }
@@ -157,11 +157,11 @@ mod tests {
     fn a_unit_that_was_stuck_is_a_signal_naming_the_state() {
         let ev = vec![
             merged("1", 0),
-            mv("1", "verify", "stuck"),
-            mv("1", "verify", "stuck"),
+            mv("1", "review", "stuck"),
+            mv("1", "review", "stuck"),
         ];
         let got = suggest(&ev, &[], &[], NOW, 8, 2);
-        assert_eq!(reasons(&got), [("1", vec!["was stuck in verify"])]);
+        assert_eq!(reasons(&got), [("1", vec!["was stuck in review"])]);
     }
 
     #[test]
@@ -182,7 +182,7 @@ mod tests {
             merged("1", 0),
             mv("1", "build", "stuck"),
             merged("2", 0),
-            mv("2", "verify", "stuck"),
+            mv("2", "review", "stuck"),
         ];
         let entries = [grade("2", "scope", false)];
         let got = suggest(&ev, &entries, &[], NOW, 8, 2);
@@ -191,7 +191,7 @@ mod tests {
             [
                 (
                     "2",
-                    vec!["was stuck in verify", "grade `scope` did not pass"]
+                    vec!["was stuck in review", "grade `scope` did not pass"]
                 ),
                 ("1", vec!["was stuck in build"]),
             ]
@@ -202,8 +202,8 @@ mod tests {
     fn a_unit_merged_outside_the_weeks_or_not_merged_is_left_out() {
         let ev = vec![
             merged("1", 70),
-            mv("1", "verify", "stuck"),
-            mv("2", "verify", "stuck"),
+            mv("1", "review", "stuck"),
+            mv("2", "review", "stuck"),
         ];
         assert_eq!(suggest(&ev, &[], &[], NOW, 2, 2), []);
         assert_eq!(suggest(&ev, &[], &[], NOW, 8, 2), []);

@@ -3,6 +3,8 @@
 
 use sha2::{Digest, Sha256};
 
+use crate::skill;
+
 /// Each such skill's old name, with the SHA-256 of every text a release shipped under it. No release
 /// adds to them. For a skill that is renamed or dropped later, add its name and what this prints:
 ///
@@ -12,7 +14,7 @@ use sha2::{Digest, Sha256};
 ///   git cat-file -e "$file" 2>/dev/null && git show "$file" | sha256sum
 /// done | sort -u
 /// ```
-const RETIRED: [(&str, &[&str]); 13] = [
+const RETIRED: [(&str, &[&str]); 14] = [
     (
         "ns-build",
         &[
@@ -139,11 +141,46 @@ const RETIRED: [(&str, &[&str]); 13] = [
             "5d4957eb6252614318727ba432ca37d4f82e4abb19d6f88aa4da89b858c824ee",
         ],
     ),
+    (
+        "ns-sdlc-verify",
+        &["59ccd21f26ec86187a18b5af191b676ef7142dfeb662bf1d005dc5fb91897e48"],
+    ),
 ];
 
 /// Whether `name` is one that a skill of `ns` had and none has now.
 pub fn name_is(name: &str) -> bool {
     RETIRED.iter().any(|(old, _)| *old == name)
+}
+
+/// The skill that does the work of the one that was called `name`. `None` when `name` is none that is
+/// gone.
+pub fn replacement(name: &str) -> Option<&'static str> {
+    match name {
+        "ns-idea-to-units" => Some(skill::INTENT),
+        "ns-requirements" => Some(skill::SPEC),
+        "ns-design-doc" => Some(skill::PLAN),
+        "ns-build" | "ns-tdd" => Some(skill::BUILD),
+        "ns-verify" | "ns-sdlc-verify" | "ns-review" => Some(skill::REVIEW),
+        "ns-api-design" => Some("ns-design-api"),
+        "ns-architecture-design" => Some("ns-design-architecture"),
+        "ns-ci-design" => Some("ns-design-ci"),
+        "ns-cli-design" => Some("ns-design-cli"),
+        "ns-permission-design" => Some("ns-design-permission"),
+        "ns-service-design" => Some("ns-design-service"),
+        _ => None,
+    }
+}
+
+/// The names of skills that are gone in `text`, each once, in its order.
+pub fn named_in(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    // Whole names, for one that is in use can start with a retired one.
+    for word in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
+        if name_is(word) && !found.contains(&word) {
+            found.push(word);
+        }
+    }
+    found
 }
 
 /// Whether `text` is what a release wrote for the skill it called `name`, in a person's checkout or
@@ -166,7 +203,6 @@ pub fn text_is(name: &str, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::skill;
 
     /// `ns-design-doc` as 0.19.1 shipped it.
     const RELEASED: &str = include_str!("../tests/fixtures/retired_skills/ns-design-doc.md");
@@ -191,11 +227,15 @@ mod tests {
         for (name, _) in skill::embedded() {
             assert!(!name_is(name), "{name}");
             let text = skill::load_for_unit(name).unwrap();
-            // Whole names, for one that is in use can start with a retired one.
-            let named = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-');
-            for word in named {
-                assert!(!name_is(word), "{name}: {word}");
-            }
+            assert_eq!(named_in(&text), Vec::<&str>::new(), "{name}");
         }
+    }
+    #[test]
+    fn each_retired_name_has_a_skill_there_is_in_its_place() {
+        for (name, _) in RETIRED {
+            let new = replacement(name).unwrap_or_else(|| panic!("{name}"));
+            assert!(skill::embedded().iter().any(|(n, _)| *n == new), "{new}");
+        }
+        assert_eq!(replacement("ns-sdlc-review"), None);
     }
 }

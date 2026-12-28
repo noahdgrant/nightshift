@@ -688,7 +688,7 @@ pub(crate) mod tests {
     #[test]
     fn list_holds_the_offers_that_have_not_ended_and_skips_strangers() {
         let (_tmp, offers) = store();
-        offers.make(&offer(5, "verify", 1)).unwrap();
+        offers.make(&offer(5, "review", 1)).unwrap();
         offers.make(&offer(5, "build", 1)).unwrap();
         offers.make(&offer(6, "build", 1)).unwrap();
         offers.claim("6-build-1", |_| Ok(None)).unwrap();
@@ -697,7 +697,7 @@ pub(crate) mod tests {
             .unwrap();
         std::fs::write(offers.dir.join("junk.json"), "{").unwrap();
         let ids: Vec<_> = offers.list().unwrap().into_iter().map(|o| o.id).collect();
-        assert_eq!(ids, ["5-build-1", "5-verify-1"]);
+        assert_eq!(ids, ["5-build-1", "5-review-1"]);
     }
 
     #[test]
@@ -713,12 +713,12 @@ pub(crate) mod tests {
 
     /// A claimed offer of a check, which needs a verdict line.
     fn claimed_check(offers: &Offers) -> &'static str {
-        let mut check = offer(5, "verify", 1);
+        let mut check = offer(5, "review", 1);
         check.needs = Needs::Verdict;
         check.keeps_workspace = true;
         offers.make(&check).unwrap();
-        offers.claim("5-verify-1", |_| Ok(None)).unwrap();
-        "5-verify-1"
+        offers.claim("5-review-1", |_| Ok(None)).unwrap();
+        "5-review-1"
     }
 
     fn not_taken_of(error: &anyhow::Error) -> Option<&NotTaken> {
@@ -896,8 +896,8 @@ pub(crate) mod tests {
             (2, Some(Stop::UsageLimit(Some(at)))),
             (3, None),
         ] {
-            offers.make(&offer(5, "verify", n)).unwrap();
-            let id = Offer::id_of(5, "verify", n);
+            offers.make(&offer(5, "review", n)).unwrap();
+            let id = Offer::id_of(5, "review", n);
             offers
                 .claim(&id, |_| Ok(Some(format!("saved {n}"))))
                 .unwrap();

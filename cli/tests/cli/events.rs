@@ -258,8 +258,8 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
             &["unit", "run", "5", "--ci-poll-seconds", "0"],
         ),
     ));
-    // Each run goes one state further: the gates after build, verify and review.
-    for _ in 0..3 {
+    // Each run goes one state further: the gates after build and review.
+    for _ in 0..2 {
         all.push(run_out(
             "run",
             run_args(
@@ -270,7 +270,7 @@ fn run_scenarios() -> Vec<Vec<Seen>> {
         ));
     }
     all.push(run_out("run", moved_before_ship()));
-    // A requirement only the merge can show: listed at the gate after `verify`, and checked once
+    // A requirement only the merge can show: listed at the gate after the review, and checked once
     // the change has merged, where it fails and a unit is filed.
     let repo = Repo::new();
     let fakes = outstanding("OUTSTANDING: R2 FAILED nothing listed");

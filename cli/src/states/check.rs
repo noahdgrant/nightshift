@@ -7,38 +7,7 @@ use super::{sessions_run, Context, BUILT_SNAPSHOT};
 use crate::artifact;
 use crate::harness::{Needs, Reply, Task};
 use crate::manifest::Place;
-use crate::state::{Outcome, State};
-
-/// What a state that checks the build does with its prompt: the harness runs it, and whatever it
-/// says is kept as `evidence.md`. A check must leave the workspace as the build left it.
-///
-/// - The build passes, fails or is inconclusive by the last line of the evidence.
-/// - A reply that does not end with a verdict line is followed, once, by its own session resumed
-///   and told to end with one; that costs no attempt, and the evidence is both replies.
-/// - A check that goes wrong (the harness did not finish, the workspace changed, no verdict) says
-///   nothing about the build: the evidence ends in an error verdict, the state goes wrong, and the
-///   state's next run is told what happened and must put it right.
-///
-/// `state` is the checking state, which names the session's transcript, and `place` is where its model and effort come from. `write` is whether the harness may change files, which running the build needs.
-pub fn run(
-    ctx: &mut Context,
-    state: State,
-    place: Place,
-    write: bool,
-    prompt: String,
-) -> Result<Outcome> {
-    let dir = workspace(ctx)?;
-    let id = ctx.unit.to_string();
-    let text = batch(ctx, state, place, write, vec![prompt])?
-        .remove(0)
-        .text;
-    artifact::write(&dir, &id, "evidence.md", &text)?;
-    Ok(match verdict::parse(&text) {
-        Some(Verdict::Pass) => Outcome::Pass,
-        Some(Verdict::Inconclusive) => Outcome::Inconclusive,
-        _ => Outcome::Fail,
-    })
-}
+use crate::state::State;
 
 /// What one check of a [`batch`] said, verdict included.
 pub struct Evidence {
@@ -47,16 +16,25 @@ pub struct Evidence {
     pub session: Option<String>,
 }
 
-/// [`run`] for several checks at once, which the harness may run side by side: the evidence of
-/// each, in the order of `prompts`, whatever order they ended in. Each is judged on its own reply
-/// as it would be alone; the first that went wrong, in that order, is the error and its evidence
-/// is kept. The workspace is compared with the build once all of them have ended.
+/// Has the harness check the build with a session for each of `prompts`, which it may run side by side,
+/// and returns what each said, in their order. A check must leave the workspace as the build left it.
+///
+/// - A reply that does not end with a verdict line is followed, once, by its own session resumed
+///   and told to end with one; that costs no attempt, and the evidence is both replies.
+/// - A check that goes wrong (the harness did not finish, the workspace changed, no verdict) says
+///   nothing about the build: the first that did, in the order of `prompts`, is the error, its
+///   evidence is kept ending in an error verdict, and the state's next run is told what happened and
+///   must put it right.
+///
+/// `needs` is what each reply must hold for a supervisor to end its session with it. `state` is the checking state, which names the session's transcript, and `place` is where its model
+/// and effort come from. `write` is whether the harness may change files, which running code needs.
 pub fn batch(
     ctx: &mut Context,
     state: State,
     place: Place,
     write: bool,
     prompts: Vec<String>,
+    needs: Needs,
 ) -> Result<Vec<Evidence>> {
     let dir = workspace(ctx)?;
     let id = ctx.unit.to_string();
@@ -70,7 +48,7 @@ pub fn batch(
         .into_iter()
         .map(|p| p + amend.as_deref().unwrap_or(""))
         .collect();
-    let replies = looks(ctx, state, place, write, prompts, Needs::Verdict)?;
+    let replies = looks(ctx, state, place, write, prompts, needs)?;
     let mut evidence = Vec::new();
     for mut reply in replies {
         if reply.success && verdict::parse(&reply.text).is_none() {
@@ -237,7 +215,7 @@ fn looks_run(ctx: &mut Context, state: State, tasks: Vec<Task>) -> Result<Vec<Re
         let mut unfinished = false;
         for (task, result) in batch.iter().zip(sessions_run(ctx, state, batch)?) {
             let reply = result?;
-            unfinished |= task.needs == Needs::Verdict && !reply.success;
+            unfinished |= task.needs.is_check() && !reply.success;
             replies.push(reply);
         }
         if ctx.vcs.workspace_snapshot(&dir)? != built {

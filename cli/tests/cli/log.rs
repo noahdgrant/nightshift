@@ -35,7 +35,7 @@ fn keep(repo: &Repo, name: &str, age: u64, text: &str) {
         .unwrap();
 }
 
-/// Unit 5 built, verified, then was sent back and built again.
+/// Unit 5 built, reviewed, then was sent back and built again.
 pub fn kept() -> Repo {
     let repo = Repo::new();
     keep(
@@ -46,7 +46,7 @@ pub fn kept() -> Repo {
     );
     keep(
         &repo,
-        "verify-1.jsonl",
+        "review-1.jsonl",
         2,
         &session("Checking.", "ns check", "failed"),
     );
@@ -83,7 +83,7 @@ fn log_prints_each_session_in_order_with_its_calls_and_results() {
     assert_eq!(
         out,
         "== build 1 (opus) ==\nBuilding.\n> Bash: make\n  = made\n\n\
-         == verify 1 (harness default model) ==\nChecking.\n> Bash: ns check\n  = failed\n\n\
+         == review 1 (harness default model) ==\nChecking.\n> Bash: ns check\n  = failed\n\n\
          == build 2 (harness default model) ==\nFixing.\n> Bash: make fix\n  = fixed\n\n"
     );
 }
@@ -93,7 +93,7 @@ fn log_state_prints_only_that_states_sessions() {
     let out = stdout(log(&kept(), &["5", "--state", "build"]));
     assert!(out.starts_with("== build 1 (opus) =="), "{out}");
     assert!(out.contains("== build 2 ("), "{out}");
-    assert!(!out.contains("verify"), "{out}");
+    assert!(!out.contains("review"), "{out}");
 }
 
 #[test]
@@ -105,8 +105,8 @@ fn log_last_prints_only_the_most_recent_session() {
 
 #[test]
 fn log_last_with_a_state_prints_the_last_session_of_that_state() {
-    let out = stdout(log(&kept(), &["5", "--state", "verify", "--last"]));
-    assert!(out.starts_with("== verify 1 ("), "{out}");
+    let out = stdout(log(&kept(), &["5", "--state", "review", "--last"]));
+    assert!(out.starts_with("== review 1 ("), "{out}");
     assert_eq!(out.matches("==").count(), 2);
 }
 
@@ -164,7 +164,7 @@ fn log_json_prints_each_message_as_a_line_with_its_kind_state_and_n() {
     assert_eq!(kinds, ["text", "tool_call", "tool_result"]);
     assert_eq!(
         (got[3]["state"].as_str(), got[3]["n"].as_u64()),
-        (Some("verify"), Some(1))
+        (Some("review"), Some(1))
     );
     assert_eq!(
         (got[8]["state"].as_str(), got[8]["n"].as_u64()),
@@ -197,7 +197,7 @@ fn log_json_state_and_last_pick_the_sessions_the_text_form_does() {
         [("build".to_string(), 2)]
     );
     assert_eq!(
-        sessions(&["5", "--json", "--state", "verify", "--last"]),
-        [("verify".to_string(), 1)]
+        sessions(&["5", "--json", "--state", "review", "--last"]),
+        [("review".to_string(), 1)]
     );
 }

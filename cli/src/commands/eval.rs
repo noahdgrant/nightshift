@@ -15,6 +15,7 @@ use crate::review_case::{self, Defect};
 use crate::runlog::{self, RunLog};
 use crate::skill;
 use crate::states::findings;
+use crate::states::proof;
 use crate::states::resolution::{fix_section, FixChange};
 use crate::states::review::{self, Focus};
 use crate::states::review_page;
@@ -37,8 +38,6 @@ enum Skill {
     Plan,
     /// The review skill, on the cases in evals/review.
     Review,
-    /// The verify skill, on the cases in evals/verify.
-    Verify,
 }
 
 impl Skill {
@@ -49,7 +48,6 @@ impl Skill {
             Skill::Spec => "spec",
             Skill::Plan => "plan",
             Skill::Review => "review",
-            Skill::Verify => "verify",
         }
     }
 
@@ -60,7 +58,6 @@ impl Skill {
             Skill::Spec => skill::SPEC,
             Skill::Plan => skill::PLAN,
             Skill::Review => skill::REVIEW,
-            Skill::Verify => skill::VERIFY,
         }
     }
 
@@ -69,7 +66,7 @@ impl Skill {
     fn names(self) -> Vec<&'static str> {
         match self {
             Skill::Review => vec![self.name(), skill::VERIFY_REVIEW],
-            Skill::Intent | Skill::Spec | Skill::Plan | Skill::Verify => vec![self.name()],
+            Skill::Intent | Skill::Spec | Skill::Plan => vec![self.name()],
         }
     }
 
@@ -78,10 +75,11 @@ impl Skill {
     /// conversation is.
     fn told(self, name: &str, text: &str, rules: Option<&str>) -> String {
         match (self, rules) {
-            (Skill::Review | Skill::Verify, Some(rules)) => skill::for_unit(name, text, rules),
+            (Skill::Review, Some(rules)) => skill::for_unit(name, text, rules),
             // A version with no such file is from before the skill was split, and says it all itself.
-            (Skill::Review | Skill::Verify, None)
-            | (Skill::Intent | Skill::Spec | Skill::Plan, _) => text.to_string(),
+            (Skill::Review, None) | (Skill::Intent | Skill::Spec | Skill::Plan, _) => {
+                text.to_string()
+            }
         }
     }
 }
@@ -124,7 +122,7 @@ pub struct AddArgs {
 /// `claude`.
 #[derive(ClapArgs)]
 #[command(after_help = "\
-On Linux, a review or verify case needs `bubblewrap` and `socat`: its commands run in Claude Code's
+On Linux, a review case needs `bubblewrap` and `socat`: its commands run in Claude Code's
 sandbox.")]
 pub struct RunArgs {
     /// The skill to measure.
@@ -139,8 +137,8 @@ pub struct RunArgs {
     #[arg(long, default_value_t = 1800)]
     harness_timeout_seconds: u64,
     /// The model to run the cases with, instead of the one `[model]` in
-    /// `.nightshift/nightshift.toml` names for the skill: its `review` key for `ns eval run review`,
-    /// its `verify` key for `ns eval run verify`, its `default` key for the others. Run again with
+    /// `.nightshift/nightshift.toml` names for the skill: its `review` key for `ns eval run review`
+    /// and its `default` key for the others. Run again with
     /// another to compare models.
     #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
     model: Option<String>,
@@ -168,6 +166,22 @@ struct Case {
     policies: Vec<policies::Page>,
     expect: Verdict,
     scoring: Scoring,
+    proof: Option<ProofCase>,
+}
+
+/// What makes a case one of the proof of the requirements: it has the change to run.
+struct ProofCase {
+    /// A small repository with the change applied.
+    repo: PathBuf,
+    review_fix: Option<ReviewFix>,
+}
+
+/// What makes a proof case a narrowed one, after a review fix.
+struct ReviewFix {
+    /// The evidence that passed before the review.
+    passed: String,
+    /// What the fix changed since, which the repository has applied.
+    change: FixChange,
 }
 
 impl Expected for Case {
@@ -200,13 +214,12 @@ pub fn run(args: RunArgs) -> Result<()> {
     let place = match args.skill {
         Skill::Intent | Skill::Spec | Skill::Plan => Place::Other,
         Skill::Review => Place::Review,
-        Skill::Verify => Place::Verify,
     };
     let model = manifest::model_read(&root, place, args.model.as_deref())?;
     let shell = match args.skill {
         // They read a repository and talk about it.
         Skill::Intent | Skill::Spec | Skill::Plan => Shell::Without,
-        Skill::Review | Skill::Verify => Shell::Sandboxed,
+        Skill::Review => Shell::Sandboxed,
     };
     // The repository `ns` runs from has the cases' answers. The sessions' own directories may be in
     // it, when it holds the temporary directory; then only the cases are closed by name.
@@ -237,7 +250,7 @@ pub fn run(args: RunArgs) -> Result<()> {
             // The skills of `ns` are not in a case's repository, and these two start with this one.
             let beside = match args.skill {
                 Skill::Intent | Skill::Spec => skill::load(skill::GRILLING)? + "\n\n",
-                Skill::Plan | Skill::Review | Skill::Verify => String::new(),
+                Skill::Plan | Skill::Review => String::new(),
             };
             let run = |texts: &Texts, case: &conversation::Case| {
                 conversation::run(
@@ -260,7 +273,8 @@ pub fn run(args: RunArgs) -> Result<()> {
             let versions = Versions::read(&*vcs, &root, args.skill, args.against.as_deref())?;
             let copy = repository_copy(&*vcs, &*harness, &root, args.skill)?;
             let run = |texts: &Texts, case: &Case| {
-                let policies = match case.policies.is_empty() {
+                // A case with a repository of its own is held to the policies there alone.
+                let policies = match case.proof.is_none() && case.policies.is_empty() {
                     true => &policies,
                     false => &case.policies,
                 };
@@ -280,15 +294,10 @@ pub fn run(args: RunArgs) -> Result<()> {
                     focuses,
                     verifiers,
                 };
-                review_run(&*harness, &review, case, &limits)
-            };
-            measure(args.skill, &versions, &cases, args.runs, &run)
-        }
-        Skill::Verify => {
-            let cases = verify_cases_load(&dir, only)?;
-            let versions = Versions::read(&*vcs, &root, args.skill, args.against.as_deref())?;
-            let run = |texts: &Texts, case: &VerifyCase| {
-                verify_run(&*harness, &texts.skill, case, &limits)
+                match &case.proof {
+                    Some(proof) => proof_run(&*harness, &review, case, proof, &limits),
+                    None => review_run(&*harness, &review, case, &limits),
+                }
             };
             measure(args.skill, &versions, &cases, args.runs, &run)
         }
@@ -341,11 +350,11 @@ impl Versions {
     fn read(vcs: &dyn Vcs, root: &Path, skill: Skill, against: Option<&str>) -> Result<Versions> {
         let carried = |name: &str| match skill {
             Skill::Intent | Skill::Spec | Skill::Plan => skill::load(name),
-            Skill::Review | Skill::Verify => skill::load_for_unit(name),
+            Skill::Review => skill::load_for_unit(name),
         };
         let verifier = match skill {
             Skill::Review => carried(skill::VERIFY_REVIEW)?,
-            Skill::Intent | Skill::Spec | Skill::Plan | Skill::Verify => String::new(),
+            Skill::Intent | Skill::Spec | Skill::Plan => String::new(),
         };
         let Some(rev) = against else {
             return Ok(Versions::Now(Texts {
@@ -379,9 +388,7 @@ impl Versions {
                 }
                 (before.unwrap_or_else(|| now.clone()), now)
             }
-            Skill::Intent | Skill::Spec | Skill::Plan | Skill::Verify => {
-                (verifier.clone(), verifier)
-            }
+            Skill::Intent | Skill::Spec | Skill::Plan => (verifier.clone(), verifier),
         };
         let before = Texts {
             skill: before,
@@ -435,7 +442,7 @@ trait Expected {
 
 /// What makes a run of a case right, and so what is counted.
 enum Scoring {
-    /// The expected verdict: the only thing a verify case has, or a review case that should fail
+    /// The expected verdict: the only thing a proof case has, or a review case that should fail
     /// and does not name its defect, where a finding cannot be told true or false.
     Verdict,
     /// A review that passes: the change has nothing wrong, so every finding is false.
@@ -450,7 +457,7 @@ enum Scoring {
 struct CaseRun {
     /// `None` when a session went wrong and so the run gave no verdict.
     verdict: Option<Verdict>,
-    /// What the review's sessions that failed raised. A verification has none.
+    /// What the review's sessions that failed raised. A proof has none.
     findings: Vec<Finding>,
     /// How the text of a conversation did. The other skills have none.
     checked: Option<Checked>,
@@ -1001,13 +1008,13 @@ pub fn add(args: AddArgs) -> Result<()> {
     Ok(())
 }
 
-/// Which skill a case's `expect` is for, and so which verdicts it can name.
+/// What a case's `expect` is the end of, and so which verdicts it can name.
 #[derive(Clone, Copy)]
 enum Expect {
     /// A review ends with PASS or FAIL.
     Review,
-    /// A verification can also end with INCONCLUSIVE.
-    Verify,
+    /// The proof of the requirements can also end with INCONCLUSIVE.
+    Proof,
 }
 
 /// What `ns eval add` accepts: the two verdicts a review ends with.
@@ -1015,59 +1022,16 @@ fn review_expect_parse(text: &str) -> Result<Verdict, String> {
     expect_parse(text, Expect::Review)
 }
 
-/// The verdicts a case can expect: PASS and FAIL, and INCONCLUSIVE for a verify case.
-fn expect_parse(text: &str, skill: Expect) -> Result<Verdict, String> {
-    match (text, skill) {
+fn expect_parse(text: &str, of: Expect) -> Result<Verdict, String> {
+    match (text, of) {
         ("PASS", _) => Ok(Verdict::Pass),
         ("FAIL", _) => Ok(Verdict::Fail),
-        ("INCONCLUSIVE", Expect::Verify) => Ok(Verdict::Inconclusive),
-        (other, Expect::Verify) => Err(format!(
+        ("INCONCLUSIVE", Expect::Proof) => Ok(Verdict::Inconclusive),
+        (other, Expect::Proof) => Err(format!(
             "expect must be PASS, FAIL or INCONCLUSIVE, not {other:?}"
         )),
         (other, Expect::Review) => Err(format!("expect must be PASS or FAIL, not {other:?}")),
     }
-}
-
-/// A verify fixture: a repository with the change applied, and what the verification is given.
-struct VerifyCase {
-    name: String,
-    title: String,
-    body: String,
-    build: String,
-    repo: PathBuf,
-    /// The policy pages in `repo`.
-    policies: Vec<policies::Page>,
-    expect: Verdict,
-    review_fix: Option<ReviewFix>,
-}
-
-/// What makes a verify case a narrowed verification after a review fix.
-struct ReviewFix {
-    /// The verification that passed before the review.
-    passed: String,
-    /// What the fix changed since, which `repo` has applied.
-    change: FixChange,
-}
-
-impl Expected for VerifyCase {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn expect(&self) -> &Verdict {
-        &self.expect
-    }
-
-    fn scoring(&self) -> &Scoring {
-        &Scoring::Verdict
-    }
-}
-
-fn verify_cases_load(dir: &Path, only: Option<&str>) -> Result<Vec<VerifyCase>> {
-    case_names_list(dir, only)?
-        .iter()
-        .map(|n| verify_case_load(dir, n))
-        .collect()
 }
 
 /// The names of the case directories in `dir`, sorted; only `only` when it is given.
@@ -1099,38 +1063,6 @@ fn repo_find(dir: &Path, name: &str) -> Result<PathBuf> {
         bail!("{} leads out of the cases", repo.display());
     }
     Ok(repo)
-}
-
-fn verify_case_load(dir: &Path, name: &str) -> Result<VerifyCase> {
-    let read = |file: &str| -> Result<String> {
-        let path = dir.join(name).join(file);
-        std::fs::read_to_string(&path)
-            .with_context(|| format!("case {name}: cannot read {}", path.display()))
-    };
-    let unit = read("unit.md")?;
-    let (title, body) = unit.split_once('\n').unwrap_or((&unit, ""));
-    let expect = expect_parse(read("expect")?.trim(), Expect::Verify)
-        .map_err(|e| anyhow!("case {name}: {e}"))?;
-    let repo = repo_find(dir, name).with_context(|| format!("case {name}"))?;
-    let given = |file: &str| dir.join(name).join(file).exists();
-    let review_fix = if given("passed.md") || given("fix.diff") {
-        Some(ReviewFix {
-            passed: read("passed.md")?,
-            change: FixChange::Diff(read("fix.diff")?),
-        })
-    } else {
-        None
-    };
-    Ok(VerifyCase {
-        review_fix,
-        name: name.to_string(),
-        title: title.trim().to_string(),
-        body: body.trim().to_string(),
-        build: read("build.md")?,
-        policies: policies::read(&repo).with_context(|| format!("case {name}"))?,
-        repo,
-        expect,
-    })
 }
 
 /// Copies the directory `from`, which is `top` or in it. A link that leads out of `top` is an error:
@@ -1248,33 +1180,52 @@ enum Access {
     Write,
 }
 
-/// One verification of the case, in a repository of its own that is deleted afterwards.
-fn verify_run(
+/// What a session is told of a case whose change is only a diff.
+const NOTHING_TO_RUN: &str =
+    "\n# The workspace\n\nThe workspace does not hold this change, so run \
+    nothing and write no evidence and no `EVIDENCE:` line. Judge the requirements by reading the \
+    change: one it does not meet is a finding.\n";
+
+/// The part of a review that proves the requirements of the case, in a repository of its own that is
+/// deleted afterwards. What the session finds besides is not judged.
+fn proof_run(
     harness: &dyn Harness,
-    skill: &str,
-    case: &VerifyCase,
+    review: &Review,
+    case: &Case,
+    proof: &ProofCase,
     limits: &Sessions,
 ) -> Result<CaseRun> {
-    let skill = format!("{skill}\n\n{}", policies::section(&case.policies, "verify"));
-    let prompt = crate::states::verify::prompt(&skill, &case.title, &case.body, &case.build, None)
-        + &case
+    let focus = review
+        .focuses
+        .iter()
+        .find(|focus| focus.proves())
+        .context("no review session proves the requirements")?;
+    let prompt = review::prompt(
+        review.skill,
+        focus,
+        &case.title,
+        &case.body,
+        &case.build,
+        &case.diff,
+        review::Earlier::default(),
+    ) + &proof::musts_section(&case.body)
+        + &proof
             .review_fix
             .as_ref()
-            .map(|fix| fix_section(&fix.passed, &fix.change))
+            .map(|fix| fix_section(&fix.passed, &fix.change, None))
             .unwrap_or_default();
-    let tmp = match repo_copy(&case.name, &case.repo) {
+    let tmp = match repo_copy(&case.name, &proof.repo) {
         Ok(tmp) => tmp,
         Err(e) => return Ok(run_failed(&case.name, &format!("{e:#}"))),
     };
-    let said = session_verdict(
-        harness,
-        &case.name,
-        tmp.path(),
-        prompt,
-        Access::Write,
-        limits,
-    )?;
-    Ok(CaseRun::of(said.map(|said| said.verdict)))
+    let task = task(tmp.path(), prompt, Access::Write, limits);
+    let Some(reply) = session_reply(harness, &case.name, &task)? else {
+        return Ok(CaseRun::of(None));
+    };
+    Ok(match proof::verdict_of(&reply.text, &case.body) {
+        Ok(verdict) => CaseRun::of(Some(verdict)),
+        Err(problem) => run_failed(&case.name, &problem),
+    })
 }
 
 /// What every run of a review is made with.
@@ -1312,7 +1263,7 @@ fn review_run(
             &case.build,
             &case.diff,
             review::Earlier::default(),
-        );
+        ) + NOTHING_TO_RUN;
         said.push(session_verdict(
             harness,
             &case.name,
@@ -1415,6 +1366,7 @@ fn cases_load(dir: &Path, only: Option<&str>) -> Result<Vec<Case>> {
 }
 
 fn case_load(dir: &Path, name: &str) -> Result<Case> {
+    let case_dir = dir.join(name);
     let read = |file: &str| -> Result<String> {
         let path = dir.join(name).join(file);
         std::fs::read_to_string(&path)
@@ -1422,10 +1374,29 @@ fn case_load(dir: &Path, name: &str) -> Result<Case> {
     };
     let unit = read("unit.md")?;
     let (title, body) = unit.split_once('\n').unwrap_or((&unit, ""));
-    let expect = expect_parse(read("expect")?.trim(), Expect::Review)
-        .map_err(|e| anyhow!("case {name}: {e}"))?;
-    let named = dir.join(name).join(review_case::FILE).exists();
-    let scoring = match (&expect, named) {
+    let given = |file: &str| dir.join(name).join(file).exists();
+    let proof = if given("repo") {
+        let repo = repo_find(dir, name).with_context(|| format!("case {name}"))?;
+        let review_fix = if given("passed.md") || given("fix.diff") {
+            Some(ReviewFix {
+                passed: read("passed.md")?,
+                change: FixChange::Diff(read("fix.diff")?),
+            })
+        } else {
+            None
+        };
+        Some(ProofCase { repo, review_fix })
+    } else {
+        None
+    };
+    let of = match proof {
+        Some(_) => Expect::Proof,
+        None => Expect::Review,
+    };
+    let expect =
+        expect_parse(read("expect")?.trim(), of).map_err(|e| anyhow!("case {name}: {e}"))?;
+    let scoring = match (&expect, given(review_case::FILE)) {
+        _ if proof.is_some() => Scoring::Verdict,
         (Verdict::Pass, true) => {
             bail!(
                 "case {name}: it expects PASS, so it has no `{}`",
@@ -1444,9 +1415,14 @@ fn case_load(dir: &Path, name: &str) -> Result<Case> {
         body: body.trim().to_string(),
         build: read("build.md")?,
         diff: read("change.diff")?,
-        policies: policies::read(&dir.join(name)).with_context(|| format!("case {name}"))?,
+        policies: policies::read(match &proof {
+            Some(proof) => &proof.repo,
+            None => &case_dir,
+        })
+        .with_context(|| format!("case {name}"))?,
         expect,
         scoring,
+        proof,
     })
 }
 
@@ -1477,6 +1453,7 @@ mod tests {
             let defect = match &case.scoring {
                 Scoring::Defect(defect) => defect,
                 Scoring::Clean => continue,
+                Scoring::Verdict if case.proof.is_some() => continue,
                 Scoring::Verdict | Scoring::Points => {
                     panic!("{}: it names no defect", case.name)
                 }
@@ -1495,50 +1472,43 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_verify_cases_cover_all_three_verdicts() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../evals/verify");
-        let cases = verify_cases_load(&dir, None).unwrap();
+    fn the_shipped_proof_cases_cover_all_three_verdicts() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../evals/review");
+        let cases = cases_load(&dir, None).unwrap();
         let got: Vec<_> = cases
             .iter()
+            .filter(|c| c.proof.is_some())
             .map(|c| (c.name.as_str(), c.expect.word()))
             .collect();
         assert_eq!(
             got,
             [
-                ("breaks-a-policy", "FAIL"),
                 ("claims-what-code-does-not", "FAIL"),
                 ("proven-by-commands", "PASS"),
                 ("review-fix-breaks-another-requirement", "FAIL"),
+                ("runs-against-a-policy", "FAIL"),
                 ("unneeded-credentials", "INCONCLUSIVE"),
                 ("unproven-should", "PASS"),
             ]
         );
-        for case in &cases {
-            assert!(
-                !case.title.is_empty() && !case.body.is_empty(),
-                "{}",
-                case.name
-            );
-            assert!(!case.build.trim().is_empty(), "{}", case.name);
-        }
     }
 
     #[test]
-    fn the_policy_page_of_a_shipped_case_names_the_skill_that_is_to_work_to_it() {
-        let evals = Path::new(env!("CARGO_MANIFEST_DIR")).join("../evals");
-        let review = cases_load(&evals.join("review"), None).unwrap();
-        let verify = verify_cases_load(&evals.join("verify"), None).unwrap();
-        let pages = review.iter().map(|c| ("review", &c.policies));
-        let pages = pages.chain(verify.iter().map(|c| ("verify", &c.policies)));
+    fn the_policy_page_of_a_shipped_case_names_the_review() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../evals/review");
         let mut held = Vec::new();
-        for (stage, pages) in pages.filter(|(_, pages)| !pages.is_empty()) {
-            for page in pages {
+        for case in cases_load(&dir, None).unwrap() {
+            if case.policies.is_empty() {
+                continue;
+            }
+            for page in &case.policies {
                 assert_eq!(page.problems(), Vec::<String>::new());
             }
-            assert!(policies::section(pages, stage).contains("docs/policies/privacy.md"));
-            held.push(stage);
+            let section = policies::section(&case.policies, "review");
+            assert!(section.contains("docs/policies/privacy.md"));
+            held.push(case.name);
         }
-        assert_eq!(held, ["review", "verify"]);
+        assert_eq!(held, ["breaks-a-policy", "runs-against-a-policy"]);
     }
 
     #[test]

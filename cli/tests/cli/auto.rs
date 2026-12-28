@@ -878,17 +878,17 @@ fn units_stuck_for_failing_checks_do_not_stop_the_night() {
     assert!(events(&out).iter().all(|e| e.get("stopped").is_none()));
 }
 
-/// How many times each unit's verification ran, by unit.
-fn verify_runs(repo: &Repo, unit: &str) -> usize {
+/// How many times each unit's proof ran, by unit.
+fn review_runs(repo: &Repo, unit: &str) -> usize {
     std::fs::read_to_string(repo.path.join(".git/ns/runs.jsonl"))
         .unwrap_or_default()
         .lines()
         .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
-        .filter(|e| e["unit"] == unit && e["from"] == "verify")
+        .filter(|e| e["unit"] == unit && e["from"] == "review")
         .count()
 }
 
-fn failing_verifications_of_two_units() -> Fakes {
+fn failing_proofs_of_two_units() -> Fakes {
     Fakes {
         first_verdict: FAIL,
         verdict: FAIL,
@@ -902,33 +902,19 @@ fn failing_verifications_of_two_units() -> Fakes {
 fn auto_gives_every_unit_the_setting_of_the_repository() {
     let repo = Repo::new();
     set_manifest(&repo, "[run]\nmax_attempts = 4\n");
-    auto_run(
-        &repo,
-        &failing_verifications_of_two_units(),
-        &[],
-        None,
-        true,
-        &[],
-    )
-    .failure();
-    assert_eq!(verify_runs(&repo, "1"), 4);
-    assert_eq!(verify_runs(&repo, "2"), 4);
+    let guard = Some(Duration::from_secs(120));
+    auto_run(&repo, &failing_proofs_of_two_units(), &[], guard, true, &[]).failure();
+    assert_eq!(review_runs(&repo, "1"), 4);
+    assert_eq!(review_runs(&repo, "2"), 4);
 }
 
 #[test]
 fn auto_with_no_setting_gives_every_unit_three_attempts() {
     let repo = Repo::new();
-    auto_run(
-        &repo,
-        &failing_verifications_of_two_units(),
-        &[],
-        None,
-        true,
-        &[],
-    )
-    .failure();
-    assert_eq!(verify_runs(&repo, "1"), 3);
-    assert_eq!(verify_runs(&repo, "2"), 3);
+    let guard = Some(Duration::from_secs(120));
+    auto_run(&repo, &failing_proofs_of_two_units(), &[], guard, true, &[]).failure();
+    assert_eq!(review_runs(&repo, "1"), 3);
+    assert_eq!(review_runs(&repo, "2"), 3);
 }
 
 #[test]
@@ -937,12 +923,12 @@ fn auto_gives_every_unit_the_option_over_the_setting() {
     set_manifest(&repo, "[run]\nmax_attempts = 4\n");
     auto(
         &repo,
-        &failing_verifications_of_two_units(),
+        &failing_proofs_of_two_units(),
         &["--max-attempts", "1"],
     )
     .failure();
-    assert_eq!(verify_runs(&repo, "1"), 1);
-    assert_eq!(verify_runs(&repo, "2"), 1);
+    assert_eq!(review_runs(&repo, "1"), 1);
+    assert_eq!(review_runs(&repo, "2"), 1);
 }
 
 #[test]
@@ -1215,7 +1201,7 @@ fn auto_gives_triage_troubleshoot_and_the_states_their_own_models() {
     auto(&repo, &fakes, &[]).success();
     assert_eq!(models_used(&repo, "triage"), ["haiku"]);
     assert_eq!(models_used(&repo, "build"), ["opus"]);
-    assert_eq!(models_used(&repo, "verify"), ["sonnet"]);
+    assert_eq!(models_used(&repo, "review"), ["sonnet"; 3]);
 }
 
 #[test]
@@ -1245,7 +1231,7 @@ fn the_model_option_of_auto_beats_every_key_for_every_session() {
         ..Fakes::passing()
     };
     auto(&repo, &fakes, &["--model", "opus"]).success();
-    for kind in ["triage", "build", "verify"] {
+    for kind in ["triage", "build"] {
         assert_eq!(models_used(&repo, kind), ["opus"], "{kind}");
     }
     assert_eq!(models_used(&repo, "review"), ["opus"; 3]);

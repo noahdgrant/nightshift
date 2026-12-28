@@ -550,7 +550,7 @@ mod tests {
         Local.with_ymd_and_hms(2026, 3, 10, hour, 0, 0).unwrap()
     }
 
-    const ID: &str = "5-verify-1";
+    const ID: &str = "5-review-1";
 
     fn wait() -> Step {
         Box::new(|_| {})
@@ -573,7 +573,7 @@ mod tests {
         Box::new(move |o| o.stop(ID, how, |_| Ok(false)).unwrap())
     }
 
-    /// A supervised run of one verify session that may take `timeout`, with the supervisor taking
+    /// A supervised run of one review session that may take `timeout`, with the supervisor taking
     /// `steps`, and what it offered and slept.
     struct Run {
         _tmp: tempfile::TempDir,
@@ -615,7 +615,7 @@ mod tests {
             resume: None,
             events: Some(Events {
                 unit: "5".into(),
-                state: "verify".into(),
+                state: "review".into(),
                 first: 1,
                 heartbeat: Duration::ZERO,
                 emit: Rc::new(move |event| match event["offer"].as_str() {
@@ -689,9 +689,9 @@ mod tests {
         assert_eq!(
             *run.said.borrow(),
             [
-                serde_json::json!({"unit": "5", "session": "start", "state": "verify", "n": 1, "model": null, "effort": null}),
+                serde_json::json!({"unit": "5", "session": "start", "state": "review", "n": 1, "model": null, "effort": null}),
                 serde_json::json!({
-                    "unit": "5", "session": "end", "state": "verify", "n": 1, "seconds": 2,
+                    "unit": "5", "session": "end", "state": "review", "n": 1, "seconds": 2,
                     "model": "claude-sub",
                     "tokens": {"input": 1, "output": 2, "cache_read": 3, "cache_write": 4}
                 }),
@@ -775,7 +775,7 @@ mod tests {
         let error = run.session().unwrap_err();
         assert_eq!(
             format!("{error}"),
-            "the offer 5-verify-1 was counted as timed out by another run"
+            "the offer 5-review-1 was counted as timed out by another run"
         );
     }
 
@@ -881,9 +881,9 @@ mod tests {
         let run = run(
             Duration::from_secs(60),
             vec![
-                step(&[("5-verify-3", None)]),
-                step(&[("5-verify-2", Some(Stop::GiveUp))]),
-                step(&[("5-verify-1", None)]),
+                step(&[("5-review-3", None)]),
+                step(&[("5-review-2", Some(Stop::GiveUp))]),
+                step(&[("5-review-1", None)]),
             ],
         );
         let tasks: Vec<Task> = (1..=3)
@@ -897,7 +897,7 @@ mod tests {
         // All three were offered before the first sleep.
         assert_eq!(
             *run.offered.borrow(),
-            ["5-verify-1", "5-verify-2", "5-verify-3"]
+            ["5-review-1", "5-review-2", "5-review-3"]
         );
         let texts: Vec<_> = results
             .iter()
@@ -909,12 +909,12 @@ mod tests {
         assert_eq!(
             texts,
             [
-                ("reply of 5-verify-1\nVERDICT: PASS".to_string(), true),
+                ("reply of 5-review-1\nVERDICT: PASS".to_string(), true),
                 (
                     "The session failed: the supervisor gave up on it.".to_string(),
                     false
                 ),
-                ("reply of 5-verify-3\nVERDICT: PASS".to_string(), true),
+                ("reply of 5-review-3\nVERDICT: PASS".to_string(), true),
             ]
         );
     }
@@ -926,19 +926,19 @@ mod tests {
             assert!(o.list().unwrap().is_empty());
         });
         let limit_one: Step = Box::new(|o| {
-            for id in ["5-verify-1", "5-verify-2", "5-verify-3"] {
+            for id in ["5-review-1", "5-review-2", "5-review-3"] {
                 o.claim(id, |_| Ok(None)).unwrap();
             }
-            for id in ["5-verify-1", "5-verify-3"] {
+            for id in ["5-review-1", "5-review-3"] {
                 o.end(id, "VERDICT: PASS", None, None, |_| Ok(false))
                     .unwrap();
             }
-            o.stop("5-verify-2", Stop::UsageLimit(Some(at(13))), |_| Ok(false))
+            o.stop("5-review-2", Stop::UsageLimit(Some(at(13))), |_| Ok(false))
                 .unwrap();
         });
         let again: Step = Box::new(|o| {
-            o.claim("5-verify-2", |_| Ok(None)).unwrap();
-            o.end("5-verify-2", "VERDICT: PASS", None, None, |_| Ok(false))
+            o.claim("5-review-2", |_| Ok(None)).unwrap();
+            o.end("5-review-2", "VERDICT: PASS", None, None, |_| Ok(false))
                 .unwrap();
         });
         let run = run(Duration::from_secs(60), vec![limit_one, none_open, again]);
@@ -962,7 +962,7 @@ mod tests {
         };
         let tasks = vec![run.task.clone(); 3];
         let results =
-            crate::states::sessions_run(&ctx, crate::state::State::Verify, &tasks).unwrap();
+            crate::states::sessions_run(&ctx, crate::state::State::Review, &tasks).unwrap();
         assert!(results
             .iter()
             .all(|r| r.as_ref().is_ok_and(|r| r.text == "VERDICT: PASS")));
@@ -975,7 +975,7 @@ mod tests {
             .collect();
         assert_eq!(
             offered,
-            ["5-verify-1", "5-verify-2", "5-verify-3", "5-verify-2"]
+            ["5-review-1", "5-review-2", "5-review-3", "5-review-2"]
         );
         // The limit was reported at 10:00:01 and resets at 13:00.
         assert_eq!(

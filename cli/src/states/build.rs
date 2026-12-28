@@ -33,8 +33,8 @@ const EARLIER_SUMMARY: &str = "# The summary of the earlier build\n\n\
 const CHECKS_FIXES: usize = 2;
 
 /// Has the harness implement the unit in the unit's workspace and commit its work as one commit,
-/// and keeps the summary the harness marked as `build.md` and a snapshot of the result, for `verify` to
-/// hold the workspace to. The harness owns the commit and its message. `build` only makes sure
+/// and keeps the summary the harness marked as `build.md` and a snapshot of the result, for the review
+/// to hold the workspace to. The harness owns the commit and its message. `build` only makes sure
 /// nothing is left uncommitted and the branch holds one commit; a build that did not goes wrong,
 /// and its next run is told what. A message that does not close the unit is given the line that
 /// does.
@@ -188,8 +188,8 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let resolved = match resolution::lap_decide(ctx.vcs.as_ref(), &dir, &id, base)? {
         Some(Lap::Short { why, .. }) => Some(("short", why)),
         Some(Lap::Full { why }) => Some(("full", why)),
-        // `verify` logs what it does with these.
-        Some(Lap::Fix { .. } | Lap::FixFull { .. } | Lap::BeforeShip { .. }) | None => None,
+        // The review logs what it does with these.
+        Some(Lap::Fix { .. } | Lap::FixFull { .. }) | None => None,
     };
     if let Some((kind, why)) = resolved {
         log.append(&serde_json::json!({
@@ -199,7 +199,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let snapshot = ctx.vcs.workspace_snapshot(&dir)?;
     artifact::write(&dir, &id, BUILT_SNAPSHOT, &snapshot)?;
     // After `ship` sent the unit back for a reason that was not the code, the code may be what the
-    // last review passed: `verify` and `review` would judge it again for nothing.
+    // last review passed, which would judge it again for nothing.
     if let Some(seen) = review::passed_unchanged(ctx, &dir, &id)? {
         // No review reads what this build wrote, and the change request shows a person the summary.
         BuildSummary::reviewed_restore(&dir, &id)?;
@@ -210,15 +210,11 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         }
         let judged = log.judged(&id)?;
         // `ship` goes by the run log, so what it does not hold is judged again.
-        if judged.reviewed.as_ref() != Some(&head) {
-            return Ok(done(Outcome::Pass, summary));
-        }
-        if !resolution::verified_for_ship(&dir, &id) || judged.verified.as_ref() != Some(&head) {
-            resolution::before_ship_keep(&dir, &id)?;
+        if judged.reviewed.as_ref() != Some(&head) || judged.proven.as_ref() != Some(&head) {
             return Ok(done(Outcome::Pass, summary));
         }
         log.append(&serde_json::json!({
-            "unit": id, "state": "build", "skipped": ["verify", "review"],
+            "unit": id, "state": "build", "skipped": ["review"],
             "why": format!("the code is the code the last review passed, at {seen}"),
         }))?;
         return Ok(done(Outcome::Unchanged, summary));

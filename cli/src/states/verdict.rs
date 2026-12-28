@@ -1,5 +1,7 @@
 //! The last line of a check's evidence says how the check ended.
 
+use super::{markdown, musts};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     /// The work meets the unit.
@@ -74,6 +76,46 @@ fn unmarked(line: &str) -> &str {
     }
 }
 
+/// What starts the line a proof ends in, with a word of [`VERDICT_PREFIX`]'s after it. The same reply
+/// goes on with findings and ends in a verdict line of its own.
+pub const EVIDENCE_PREFIX: &str = "EVIDENCE: ";
+
+/// The two parts of the reply of a session that proved the requirements and reviewed the change.
+#[derive(Debug, PartialEq, Eq)]
+pub struct EvidenceSplit {
+    pub evidence: String,
+    pub verdict: Verdict,
+    /// What it said after the evidence.
+    pub rest: String,
+}
+
+/// Splits `text` at its one line, outside code, that says how the evidence before it ended.
+/// `None` when it has no such line or more than one: which part is which is then a guess.
+pub fn evidence_split(text: &str) -> Option<EvidenceSplit> {
+    let lines: Vec<&str> = text.lines().collect();
+    let found: Vec<(usize, Verdict)> = markdown::lines(text)
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (_, is_code))| !is_code)
+        .filter_map(|(i, (line, _))| Some((i, evidence_verdict(line)?)))
+        .collect();
+    match found.as_slice() {
+        [(at, verdict)] => Some(EvidenceSplit {
+            evidence: lines[..*at].join("\n"),
+            verdict: verdict.clone(),
+            rest: lines[at + 1..].join("\n").trim_start().to_string(),
+        }),
+        _ => None,
+    }
+}
+
+fn evidence_verdict(line: &str) -> Option<Verdict> {
+    let word = unmarked(line).strip_prefix(EVIDENCE_PREFIX)?;
+    [Verdict::Pass, Verdict::Fail, Verdict::Inconclusive]
+        .into_iter()
+        .find(|v| v.word() == word)
+}
+
 macro_rules! check_word {
     () => {
         "CHECK"
@@ -83,7 +125,7 @@ macro_rules! check_word {
 /// The word that starts the verdict line of a requirement left to a check of the change request.
 pub const CHECK_WORD: &str = check_word!();
 
-/// The verdict line of a requirement left to a check of the change request, as the verifier
+/// The verdict line of a requirement left to a check of the change request, as the session
 /// writes it.
 pub const CHECK_FORMAT: &str = concat!(check_word!(), " `<name>`: <why>");
 
@@ -96,7 +138,7 @@ macro_rules! no_page_words {
     };
 }
 
-/// The line of a verification of a UI change that has no page to show, as the verifier writes it.
+/// The line of a proof of a UI change that has no page to show, as the session writes it.
 pub const NO_PAGE_FORMAT: &str = concat!(no_page_words!(), " <why>");
 
 /// Whether a line of `text` says there is no page to show and why, however it is bulleted or
@@ -111,11 +153,11 @@ macro_rules! proved_all_words {
     };
 }
 
-/// The line of a verification that was asked to prove only some requirements again and proved
-/// them all, as the verifier writes it.
+/// The line of a proof that was asked to prove only some requirements again and proved
+/// them all, as the session writes it.
 pub const PROVED_ALL_FORMAT: &str = concat!(proved_all_words!(), " <why>");
 
-/// Why a verification asked to prove only some requirements again proved them all, when a line of
+/// Why a proof asked to prove only some requirements again proved them all, when a line of
 /// `text` says it did.
 pub fn proved_all(text: &str) -> Option<&str> {
     declared(text, proved_all_words!())
@@ -149,7 +191,7 @@ macro_rules! missing_screenshot_words {
 }
 
 /// The line of a requirement the repository's browser tests could not prove, because they take no
-/// screenshot of a step it names, as the verifier writes it.
+/// screenshot of a step it names, as the session writes it.
 pub const MISSING_SCREENSHOT_FORMAT: &str =
     concat!(missing_screenshot_words!(), " <the page and step>");
 
@@ -166,10 +208,10 @@ pub fn missing_screenshots(section: &str) -> Vec<String> {
         .collect()
 }
 
-/// The heading a verification puts its unproven Should and Could requirements under.
+/// The heading a proof puts its unproven Should and Could requirements under.
 pub const NOT_PROVEN_HEADING: &str = "Not proven (Should, Could)";
 
-/// How a verification judged one requirement, from the first line of its section that starts
+/// How a proof judged one requirement, from the first line of its section that starts
 /// with a verdict, except that a section that mentions `CHECK` is never a plain PASS (see
 /// `section_verdict`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,18 +223,18 @@ pub enum RequirementVerdict {
     /// waits on.
     Check(Vec<String>),
     /// Only the merge, or what happens after it, can show it. It does not count against the
-    /// verification, and is checked once the change has merged.
+    /// proof, and is checked once the change has merged.
     AfterMerge,
     /// The section mentions `CHECK` on a line that is not a CHECK line naming one check in
     /// backticks (a PASS line or the heading included), or has a CHECK line but its first verdict
     /// is FAIL or INCONCLUSIVE, so `ship` could not wait on that check.
-    /// Unmet, and a passing verification with one, whether a Must, Should or Could, is refused,
+    /// Unmet, and a passing proof with one, whether a Must, Should or Could, is refused,
     /// so a slip in the format does not let the unit merge without waiting.
     Unreadable,
 }
 
 impl RequirementVerdict {
-    /// Whether it leaves the requirement unmet, so the verification counts it as a finding.
+    /// Whether it leaves the requirement unmet, so the proof counts it as a finding.
     pub fn unmet(&self) -> bool {
         match self {
             RequirementVerdict::Fail
@@ -205,7 +247,7 @@ impl RequirementVerdict {
     }
 }
 
-/// One requirement section (`### R<n>`) of a verification.
+/// One requirement section (`### R<n>`) of a proof.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Requirement {
     /// The section's text, trimmed, without any `VERDICT: ` line.
@@ -229,7 +271,26 @@ impl Requirement {
             .trim_end_matches([':', '.', ','])
     }
 
-    /// Whether the verification met it.
+    /// The requirements its heading starts with, such as `R2`, or `R1` and `R2` for `R1, R2: x`.
+    pub fn named(&self) -> Vec<&str> {
+        let heading = self.section.lines().next().unwrap_or_default();
+        let mut rest = heading.trim_start_matches(|c: char| "#*`".contains(c) || c.is_whitespace());
+        let mut names = Vec::new();
+        while let Some((name, after)) = musts::own_id(rest) {
+            names.push(name);
+            let after = after.trim_start();
+            let next = [",", "&", "/", "and "]
+                .into_iter()
+                .find_map(|joint| after.strip_prefix(joint));
+            match next {
+                Some(next) => rest = next.trim_start(),
+                None => break,
+            }
+        }
+        names
+    }
+
+    /// Whether the proof met it.
     pub fn met(&self) -> bool {
         self.verdict.as_ref().is_some_and(|v| !v.unmet())
     }
@@ -249,31 +310,58 @@ impl Requirement {
         }
     }
 
-    /// Whether its PASS line says, right after the verdict or in brackets that open there, that the
-    /// proof is an earlier verification's. A bare PASS line goes on in the line below it. The words
-    /// anywhere else are the proof's own.
-    pub fn carried_forward(&self) -> bool {
-        let lines: Vec<&str> = self
-            .section
-            .lines()
+    /// Its lines under the heading that are not code.
+    fn said(&self) -> impl Iterator<Item = &str> {
+        markdown::lines(&self.section)
+            .into_iter()
             .skip(1)
-            .filter(|l| !l.trim().is_empty())
-            .collect();
-        lines.iter().enumerate().any(|(i, line)| {
+            .filter(|(_, is_code)| !is_code)
+            .map(|(line, _)| line)
+    }
+
+    /// Whether its PASS line says, right after the verdict or in brackets that open there, that the
+    /// proof is an earlier one's. A bare PASS line goes on in the line below it. The words
+    /// anywhere else are the proof's own.
+    pub fn carried(&self) -> Carried {
+        let lines: Vec<&str> = self.said().filter(|l| !l.trim().is_empty()).collect();
+        let said = lines.iter().enumerate().filter_map(|(i, line)| {
             if requirement_verdict(line) != Some(RequirementVerdict::Pass) {
-                return false;
+                return None;
             }
             let after = line.split_once("PASS").map_or("", |(_, after)| after);
-            if after.chars().any(char::is_alphanumeric) {
-                says_carried(after)
+            let is_bare = !after.chars().any(char::is_alphanumeric);
+            Some(carried_said(if is_bare {
+                lines.get(i + 1).copied().unwrap_or_default()
             } else {
-                lines.get(i + 1).is_some_and(|next| says_carried(next))
-            }
+                after
+            }))
+        });
+        said.fold(Carried::No, |found, next| match found {
+            Carried::No => next,
+            Carried::Yes | Carried::Unclear => found,
         })
     }
 
+    /// Whether its verdict lines give one verdict: a FAIL or an INCONCLUSIVE is the only one, and any
+    /// others are PASS, CHECK and at most one AFTER MERGE, the only one `after_merge` reads.
+    pub fn is_of_one_mind(&self) -> bool {
+        let verdicts: Vec<_> = self.said().filter_map(requirement_verdict).collect();
+        let is_unmet = |v: &RequirementVerdict| match v {
+            RequirementVerdict::Fail | RequirementVerdict::Inconclusive => true,
+            RequirementVerdict::Pass
+            | RequirementVerdict::Check(_)
+            | RequirementVerdict::AfterMerge
+            | RequirementVerdict::Unreadable => false,
+        };
+        let after_merge = verdicts
+            .iter()
+            .filter(|v| **v == RequirementVerdict::AfterMerge)
+            .count();
+        after_merge <= 1 && (verdicts.len() <= 1 || !verdicts.iter().any(is_unmet))
+    }
+
     /// The `AFTER MERGE` line of a requirement that has a part left to check once the change has
-    /// merged. None when it has no such line, or when the verification did not meet it.
+    /// merged. None when it has no such line, or when the proof did not meet it.
     pub fn after_merge(&self) -> Option<&str> {
         match &self.verdict {
             Some(
@@ -281,9 +369,7 @@ impl Requirement {
                 | RequirementVerdict::AfterMerge
                 | RequirementVerdict::Check(_),
             ) => self
-                .section
-                .lines()
-                .skip(1)
+                .said()
                 .find(|l| requirement_verdict(l) == Some(RequirementVerdict::AfterMerge))
                 .map(str::trim),
             Some(
@@ -296,22 +382,25 @@ impl Requirement {
     }
 }
 
-/// The requirement sections of a verification, in order. A `### ` heading starts one; any
+/// The requirement sections of a proof, in order. A `### ` heading starts one; any
 /// heading above that level ends it, so `## Workarounds` is not part of one.
 pub fn requirements(text: &str) -> Vec<Requirement> {
-    let mut found: Vec<(Vec<&str>, bool)> = Vec::new();
+    sections(text).0
+}
+
+/// The requirement sections of a proof, and the lines in none of them that are not code.
+fn sections(text: &str) -> (Vec<Requirement>, Vec<&str>) {
+    let mut outside = Vec::new();
+    let mut found: Vec<(Vec<(&str, bool)>, bool)> = Vec::new();
     let mut inside = false;
     // The level of the `Not proven (Should, Could)` heading while inside it.
     let mut not_proven: Option<usize> = None;
-    // Inside a ``` fence, where a `#` line is a shell comment or a shebang, not a heading.
-    let mut fenced = false;
-    for line in text.lines() {
+    for (line, is_code) in markdown::lines(text) {
         if is_verdict_line(line) {
             continue;
         }
-        if line.trim_start().starts_with("```") {
-            fenced = !fenced;
-        } else if !fenced && line.starts_with('#') {
+        // In code, a `#` line is a shell comment or a shebang, not a heading.
+        if !is_code && line.starts_with('#') {
             let level = line.chars().take_while(|c| *c == '#').count();
             if not_proven.is_some_and(|l| level <= l) {
                 not_proven = None;
@@ -326,36 +415,92 @@ pub fn requirements(text: &str) -> Vec<Requirement> {
                 inside = false;
             }
         }
-        if let Some((lines, _)) = found.last_mut().filter(|_| inside) {
-            lines.push(line);
+        match found.last_mut().filter(|_| inside) {
+            Some((lines, _)) => lines.push((line, is_code)),
+            None if is_code => {}
+            None => outside.push(line),
         }
     }
-    found
+    let requirements = found
         .into_iter()
         .map(|(lines, should_or_could)| Requirement {
             verdict: section_verdict(&lines),
-            section: lines.join("\n").trim().to_string(),
+            section: lines
+                .iter()
+                .map(|(line, _)| *line)
+                .collect::<Vec<_>>()
+                .join("\n")
+                .trim()
+                .to_string(),
             should_or_could,
         })
-        .collect()
+        .collect();
+    (requirements, outside)
 }
 
-/// The verdict of a section, its heading first: its first verdict line's, except that a section
+/// The lines of a proof that say FAIL or INCONCLUSIVE beside the verdict lines of its requirements.
+pub fn strays(text: &str) -> Vec<String> {
+    let (requirements, outside) = sections(text);
+    let mut found: Vec<String> = Vec::new();
+    for r in &requirements {
+        let heading = r.section.lines().next().unwrap_or_default();
+        for line in std::iter::once(heading).chain(r.said()) {
+            let verdict = Some(line)
+                .filter(|line| *line != heading)
+                .and_then(requirement_verdict);
+            let said = match verdict {
+                // The verdict itself is no stray.
+                Some(RequirementVerdict::Fail | RequirementVerdict::Inconclusive) => line
+                    .trim_start_matches(|c: char| !c.is_alphanumeric())
+                    .trim_start_matches(char::is_alphanumeric),
+                Some(
+                    RequirementVerdict::Pass
+                    | RequirementVerdict::Check(_)
+                    | RequirementVerdict::AfterMerge
+                    | RequirementVerdict::Unreadable,
+                )
+                | None => line,
+            };
+            if says_unmet(said) {
+                found.push(line.trim().to_string());
+            }
+        }
+    }
+    found.extend(
+        outside
+            .into_iter()
+            .filter(|line| says_unmet(line))
+            .map(|line| line.trim().to_string()),
+    );
+    found
+}
+
+/// Whether `line` has FAIL or INCONCLUSIVE as a word of its own outside code.
+fn says_unmet(line: &str) -> bool {
+    markdown::spans_removed(line)
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .map(|word| word.trim_matches('_'))
+        .any(|word| word == Verdict::Fail.word() || word == Verdict::Inconclusive.word())
+}
+
+/// The verdict of a section, its heading first, each line with whether it is code, which gives no
+/// verdict: its first verdict line's, except that a section
 /// whose first verdict line is PASS, CHECK or AFTER MERGE, and that has a CHECK line, is left to every check
 /// its CHECK lines name, each of which `ship` waits on. Every line that mentions `CHECK`, the
 /// heading and PASS lines included, must be a CHECK line (see `check_line`), and a section that
 /// mentions `CHECK` must have PASS, CHECK or AFTER MERGE as its first verdict, or the section is
 /// unreadable,
-/// so no check a verifier names is dropped, even under an INCONCLUSIVE Should or Could.
-fn section_verdict(lines: &[&str]) -> Option<RequirementVerdict> {
+/// so no check a session names is dropped, even under an INCONCLUSIVE Should or Could.
+fn section_verdict(lines: &[(&str, bool)]) -> Option<RequirementVerdict> {
     let verdicts: Vec<(usize, RequirementVerdict)> = lines
         .iter()
         .enumerate()
         .skip(1)
-        .filter_map(|(i, l)| requirement_verdict(l).map(|v| (i, v)))
+        .filter(|(_, (_, is_code))| !is_code)
+        .filter_map(|(i, (l, _))| requirement_verdict(l).map(|v| (i, v)))
         .collect();
     let mut checks: Vec<String> = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
+    for (i, (line, _)) in lines.iter().enumerate() {
         if !mentions_check(line) {
             continue;
         }
@@ -398,40 +543,67 @@ fn word_goes_on(rest: &str) -> bool {
     joined.starts_with(|c: char| c.is_alphanumeric())
 }
 
-/// Whether `after`, what follows a verdict, says that the proof was carried forward: at once, or in
-/// brackets that open at once, `carried forward from` and then a commit or `the verification`, or
-/// `carried forward` alone in the brackets. Every other line is the proof's own words, for a
-/// verification that carries nothing must not be refused over them.
-fn says_carried(after: &str) -> bool {
-    let plain = after.replace(['*', '_'], "").to_lowercase();
+/// Whether the proof of a requirement is an earlier one's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Carried {
+    No,
+    /// It names the commit it was proven on, as [`CARRIED_FORMAT`] does.
+    Yes,
+    /// It seems to say so in other words, so nobody can tell whether it may.
+    Unclear,
+}
+
+/// The verdict line of a requirement carried forward, as the session writes it.
+pub const CARRIED_FORMAT: &str = "PASS (carried forward from <sha>): <why>";
+
+/// What starts a line that hands the proof to an earlier one without [`CARRIED_FORMAT`].
+const HANDED_ON: [&str; 19] = [
+    "carried forward from",
+    "carried from",
+    "carried over",
+    "taken over from",
+    "kept from",
+    "unchanged since",
+    "unchanged from",
+    "as before",
+    "as in the last",
+    "as in the previous",
+    "as in the earlier",
+    "same as",
+    "from the evidence of",
+    "from the last",
+    "from the previous",
+    "from the earlier",
+    "from proof",
+    "already proven",
+    "already shown",
+];
+
+/// What `after`, which follows a PASS, says of where the proof comes from, at once or in brackets that
+/// open at once. Every other line is the proof's own words.
+fn carried_said(after: &str) -> Carried {
+    let plain = after.replace(['*', '_', '`'], "").to_lowercase();
     let start = plain.trim_start_matches(|c: char| c.is_whitespace() || ":;,.-–—+".contains(c));
     let inside = start.strip_prefix(['(', '[']);
-    let alone = inside
+    let is_alone = inside
         .and_then(|inside| inside.split_once([')', ']']))
         .is_some_and(|(held, _)| held.trim() == "carried forward");
-    let from = inside
-        .unwrap_or(start)
-        .trim_start()
+    let said = inside.unwrap_or(start).trim_start();
+    let commit = said
         .strip_prefix("carried forward from ")
-        .map(|from| from.trim_start_matches([' ', '`']));
-    let first_word = |text: &str| {
-        text.split(|c: char| !c.is_alphanumeric())
-            .next()
-            .unwrap_or_default()
-            .to_string()
-    };
-    alone
-        || from.is_some_and(|from| match from.strip_prefix("the ") {
-            Some(named) => first_word(named) == "verification",
-            None => is_commit(&first_word(from)),
-        })
+        .and_then(|from| from.split(|c: char| !c.is_alphanumeric()).next());
+    if commit.is_some_and(is_commit) {
+        Carried::Yes
+    } else if is_alone || HANDED_ON.iter().any(|words| said.starts_with(words)) {
+        Carried::Unclear
+    } else {
+        Carried::No
+    }
 }
 
 /// Whether `word` reads as the id of a commit, whole or cut short.
 fn is_commit(word: &str) -> bool {
-    word.len() >= 7
-        && word.chars().all(|c| c.is_ascii_hexdigit())
-        && word.chars().any(|c| c.is_ascii_digit())
+    word.len() >= 7 && word.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 /// The verdict a line of a requirement section gives, however it is bulleted or bolded.
@@ -447,7 +619,12 @@ fn requirement_verdict(line: &str) -> Option<RequirementVerdict> {
             }),
         );
     }
-    let line = line.trim_start_matches(|c: char| c.is_whitespace() || "-*`".contains(c));
+    let line = unbulleted.trim_start_matches('*');
+    // A span that holds more than the verdict is what a program printed.
+    let span = line
+        .strip_prefix('`')
+        .map(|from| from.split_once('`').map_or(from, |(span, _)| span));
+    let (line, is_span) = (span.unwrap_or(line), span.is_some());
     [
         ("PASS", RequirementVerdict::Pass),
         ("FAIL", RequirementVerdict::Fail),
@@ -455,7 +632,15 @@ fn requirement_verdict(line: &str) -> Option<RequirementVerdict> {
         (AFTER_MERGE_WORDS, RequirementVerdict::AfterMerge),
     ]
     .into_iter()
-    .find_map(|(word, verdict)| line.starts_with(word).then_some(verdict))
+    .find_map(|(word, verdict)| {
+        let rest = line.strip_prefix(word)?;
+        let is_verdict = if is_span {
+            rest.is_empty()
+        } else {
+            verdict == RequirementVerdict::Fail || !word_goes_on(rest)
+        };
+        is_verdict.then_some(verdict)
+    })
 }
 
 /// The one check a CHECK line names, from what follows the word `CHECK`: an optional `**`, a
@@ -488,6 +673,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_evidence_ends_at_its_one_line_outside_a_fence() {
+        let split = |text: &str| evidence_split(text).map(|s| (s.evidence, s.verdict, s.rest));
+        assert_eq!(
+            split("### R1\nPASS\n\n**EVIDENCE: FAIL**\n\n- a.rs:1\nVERDICT: FAIL\n"),
+            Some((
+                "### R1\nPASS\n".into(),
+                Verdict::Fail,
+                "- a.rs:1\nVERDICT: FAIL".into()
+            ))
+        );
+        let quoted = "```\nEVIDENCE: PASS\n```\nEVIDENCE: INCONCLUSIVE\nVERDICT: PASS";
+        assert_eq!(split(quoted).unwrap().1, Verdict::Inconclusive);
+        for text in [
+            "### R1\nPASS\nVERDICT: PASS",
+            "EVIDENCE: PASS\nEVIDENCE: FAIL\nVERDICT: PASS",
+            "EVIDENCE: ERROR\nVERDICT: PASS",
+            "It says EVIDENCE: PASS\nVERDICT: PASS",
+        ] {
+            assert_eq!(split(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_verdict_in_code_does_not_count() {
+        let shown = "```ns run```\n\n```\nEVIDENCE: PASS\n```\nEVIDENCE: FAIL\nVERDICT: PASS";
+        assert_eq!(evidence_split(shown).unwrap().verdict, Verdict::Fail);
+        for only in [
+            "```\nEVIDENCE: PASS\n```",
+            "~~~\nEVIDENCE: PASS\n~~~",
+            "seen\n\n    EVIDENCE: PASS",
+        ] {
+            assert_eq!(evidence_split(only), None, "{only}");
+        }
+        for section in [
+            "### R1\n```\nPASS: x\n```\n",
+            "### R1\n~~~\nPASS: x\n~~~\n",
+            "### R1\nran\n\n    PASS: x\n",
+        ] {
+            assert_eq!(verdicts(section), [None], "{section}");
+        }
+        let failed = "### R1\n```\nPASS: x\n```\nFAIL: it is not";
+        assert_eq!(verdicts(failed), [Some(RequirementVerdict::Fail)]);
+    }
+
+    #[test]
     fn no_page_is_declared_by_a_line_that_gives_a_reason() {
         for (text, declared) in [
             ("NO PAGE: only a README changed", true),
@@ -508,7 +738,7 @@ mod tests {
     }
 
     #[test]
-    fn a_verification_that_proved_every_requirement_says_why_on_a_line_of_its_own() {
+    fn a_proof_that_proved_every_requirement_says_why_on_a_line_of_its_own() {
         let text = "### R1\nPASS: ran it\n\n- **PROVED ALL:** every test loads the changed file\n";
         assert_eq!(proved_all(text), Some("every test loads the changed file"));
         assert_eq!(proved_all("PROVED ALL:\nVERDICT: PASS\n"), None);
@@ -531,78 +761,112 @@ mod tests {
         for (section, carried) in [
             (
                 "### R1\n- **PASS** (carried forward from the verification of abc): `./x`",
-                true,
+                Carried::Unclear,
             ),
-            ("### R1\nPASS: carried forward from 5b05db39: no", true),
-            ("### R1\nPASS (carried forward): no change", true),
-            ("### R1\nPASS (Carried forward from the verification)", true),
+            (
+                "### R1\nPASS: carried forward from 5b05db39: no",
+                Carried::Yes,
+            ),
+            (
+                "### R1\nPASS (carried forward): no change",
+                Carried::Unclear,
+            ),
+            (
+                "### R1\nPASS (Carried forward from the verification)",
+                Carried::Unclear,
+            ),
             (
                 "### R1\nPASS (**carried forward** from `5b05db39`): no",
-                true,
+                Carried::Yes,
             ),
-            ("### R1\n**PASS** — carried forward from `5b05db39`", true),
+            (
+                "### R1\n**PASS** — carried forward from `5b05db39`",
+                Carried::Yes,
+            ),
             (
                 "### R1\n**PASS**\n(carried forward from the verification of abc)",
-                true,
+                Carried::Unclear,
+            ),
+            (
+                "### R1\nPASS (carried forward from the evidence of `5b05db39`)",
+                Carried::Unclear,
+            ),
+            (
+                "### R1\nPASS (carried forward from the last review)",
+                Carried::Unclear,
+            ),
+            (
+                "### R1\nPASS (carried forward from proof-1)",
+                Carried::Unclear,
+            ),
+            (
+                "### R1\nPASS (carried forward from commit `5b05db39`)",
+                Carried::Unclear,
+            ),
+            (
+                "### R1\nPASS: taken over from the last proof",
+                Carried::Unclear,
             ),
             // What a proof may say of the program or of itself.
             (
                 "### R1\nPASS: `carried forward: 40` is printed for May",
-                false,
+                Carried::No,
             ),
             (
                 "### R1\nPASS (columns opening, carried forward, closing): ran it",
-                false,
+                Carried::No,
             ),
-            ("### R1\nPASS (carried forward: none): ran it", false),
+            ("### R1\nPASS (carried forward: none): ran it", Carried::No),
             (
                 "### R1\nPASS: carried forward from the email verification page, 40 is shown",
-                false,
+                Carried::Unclear,
             ),
             (
                 "### R1\nPASS: carried forward from commit 5b05db39 to main by git cherry-pick",
-                false,
+                Carried::Unclear,
             ),
             (
                 "### R1\nPASS: `total` prints 40, carried forward from the previous month",
-                false,
+                Carried::No,
             ),
             (
                 "### R1\nPASS: ran it again, not carried forward from the last verification",
-                false,
+                Carried::No,
             ),
             (
                 "### R1\nPASS: 21 of 21. The server tests are carried forward from 5b05db39",
-                false,
+                Carried::No,
             ),
-            ("### R1\nPASS: carried forward balances add up to 40", false),
+            (
+                "### R1\nPASS: carried forward balances add up to 40",
+                Carried::No,
+            ),
             (
                 "### R1\nPASS: carried forward from the previous month, 40 is shown",
-                false,
+                Carried::Unclear,
             ),
             (
                 "### R1\nPASS (not carried forward from the last verification): ran it",
-                false,
+                Carried::No,
             ),
             (
                 "### R1\nPASS (the total is carried forward from last month): 40",
-                false,
+                Carried::No,
             ),
             (
                 "### R1\n**PASS**\nThe total is carried forward from 5b05db39",
-                false,
+                Carried::No,
             ),
-            ("### R1\nPASS: the flag is carried forward to `x`", false),
+            (
+                "### R1\nPASS: the flag is carried forward to `x`",
+                Carried::No,
+            ),
             (
                 "### R1\nPASS: ran it\nnot (carried forward) this time",
-                false,
+                Carried::No,
             ),
         ] {
-            assert_eq!(
-                requirements(section)[0].carried_forward(),
-                carried,
-                "{section}"
-            );
+            assert_eq!(requirements(section)[0].carried(), carried, "{section}");
         }
     }
 

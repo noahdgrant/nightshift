@@ -13,11 +13,11 @@ A unit too large for one change, split into child units that carry the work. It 
 _Avoid_: Epic, story, umbrella
 
 **State**:
-A step of a unit's lifecycle: `setup`, `build`, `verify`, `review`, `ship`, `retrospective`, `clean_up`, then `done` or `stuck`. `ns unit run` moves a unit from one state to the next.
+A step of a unit's lifecycle: `setup`, `build`, `review`, `ship`, `retrospective`, `clean_up`, then `done` or `stuck`. `ns unit run` moves a unit from one state to the next.
 _Avoid_: Phase, stage
 
 **Stage**:
-A part of the way from an idea to a released change that has a skill of its own, `ns-sdlc-<stage>`: intent, spec, plan, build, verify, review and ship, release in a project that deploys or publishes, and maintain in one that has what it runs watched. Each leaves a record that the next one reads. Any session can work through a stage, with a unit or without, while a state is where `ns unit run` has a unit. `build`, `verify` and `review` are both, and the session of such a state works by the stage's skill. `ship` is both too, but `ns` does that state's work itself, without the skill. Intent, spec and plan come before the first state, release and maintain come after the last, and the other states are no stages.
+A part of the way from an idea to a released change that has a skill of its own, `ns-sdlc-<stage>`: intent, spec, plan, build, review and ship, release in a project that deploys or publishes, and maintain in one that has what it runs watched. Each leaves a record that the next one reads. Any session can work through a stage, with a unit or without, while a state is where `ns unit run` has a unit. `build` and `review` are both, and the session of such a state works by the stage's skill. `ship` is both too, but `ns` does that state's work itself, without the skill. Intent, spec and plan come before the first state, release and maintain come after the last, and the other states are no stages.
 _Avoid_: Phase, state
 
 **Intent**:
@@ -113,9 +113,8 @@ _Avoid_: Resolution, disposition
 A session that checks one finding of a review that it did not raise, and answers confirmed or not confirmed. A finding fails the review only when a majority of its verifiers confirm it.
 _Avoid_: Judge, voter
 
-**Narrowed verification**:
-A verification that proves again only what a change since an earlier one could affect, and carries the other requirements forward from it. One that proves every requirement is a full verification. `docs/STATES.md` says when each runs.
-_Avoid_: Partial, incremental, delta
+**Proof**:
+What the review session that covers the area spec saw when it ran the change: a verdict for each requirement with the command and its output. It is a full proof when it covers every requirement, and a **narrowed proof** when it proves again only what a change since an earlier one could affect and carries the others forward. `docs/STATES.md` says when each runs.
 
 **Risk classifier**:
 The session that reads the review page and the diff of a change `ns` is about to merge, which it did not build, and answers whether a person must look at it. It can add a hold and never remove one, and its answer is only recorded unless `[merge] risk` is `hold`. It is asked the same of a change that is not built yet, given what the change is to be built from, and that answer always counts.
@@ -126,7 +125,7 @@ One go at a state. A failed state is tried again until its attempts run out.
 _Avoid_: Retry, try
 
 **Stuck**:
-The end state of a unit whose state failed every attempt, whose verification could not prove it twice, or whose review still failed after `[review] max_rounds` rounds. A person looks first. It carries `status:stuck`.
+The end state of a unit whose state failed every attempt, whose review could not prove it twice in a row, or whose review still failed after `[review] max_rounds` rounds. A person looks first. It carries `status:stuck`.
 _Avoid_: Failed, blocked
 
 **Waiting for a human**:
