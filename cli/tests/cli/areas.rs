@@ -1,5 +1,3 @@
-//! Units that share an `area:` label, which do not run at once.
-
 use serde_json::{json, Value};
 
 use crate::common::Repo;
@@ -10,7 +8,6 @@ const CLI: &str = r#"[{"name":"status:ready-for-agent"},{"name":"area:cli"}]"#;
 const WEB: &str = r#"[{"name":"status:ready-for-agent"},{"name":"area:web"}]"#;
 const NONE: &str = r#"[{"name":"status:ready-for-agent"}]"#;
 
-/// Tools for the ready units 5 and 6 of `area:cli`, 7 of `area:web` and 8 of no area.
 fn four(repo: &Repo) -> String {
     tools(
         repo,
@@ -25,12 +22,10 @@ fn four(repo: &Repo) -> String {
     )
 }
 
-/// Runs `unit` to its first gate, where it stops.
 fn unit_run(repo: &Repo, path: &str, unit: &str, extra: &[&str]) -> assert_cmd::assert::Assert {
     run_args(repo, path, &[&["unit", "run", unit], extra].concat())
 }
 
-/// Runs a whole night.
 fn night(repo: &Repo, path: &str, extra: &[&str]) -> (Vec<Value>, String) {
     let args = ["runner", "start", "--ci-poll-seconds", "0"];
     let out = run_args(repo, path, &[&args[..], extra].concat()).success();
@@ -41,7 +36,6 @@ fn night(repo: &Repo, path: &str, extra: &[&str]) -> (Vec<Value>, String) {
     )
 }
 
-/// The units a night ran, in the order they ended.
 fn ran(seen: &[Value]) -> Vec<u64> {
     seen.iter()
         .filter(|l| l.get("ok").is_some())
@@ -59,8 +53,6 @@ fn gh_edits(repo: &Repo, unit: u64) -> bool {
     log.contains(&format!("issue edit {unit} "))
 }
 
-/// Stops unit 5 at a gate, then runs unit 6, which shares its area, and a night. Returns what each
-/// of those two printed.
 pub fn refused_and_passed_over() -> (Vec<Value>, Vec<Value>) {
     let repo = Repo::new();
     let path = four(&repo);
@@ -91,7 +83,6 @@ fn a_unit_that_shares_an_area_with_a_stopped_one_is_refused_and_named_and_the_ot
         .collect();
     assert_eq!(logged.len(), 1, "{logged:?}");
     assert_eq!(logged[0]["waits_for_areas"], waits(6)["waits_for_areas"]);
-    // Another area, no area, and the unit that has it.
     for unit in ["7", "8", "5"] {
         unit_run(&repo, &path, unit, &[]).success();
     }
@@ -104,7 +95,6 @@ fn same_area_starts_a_unit_anyway_and_it_is_not_refused_again() {
     unit_run(&repo, &path, "5", &[]).success();
     unit_run(&repo, &path, "6", &["--same-area"]).success();
     assert!(repo.workspace("6").exists());
-    // Resumed, and started over.
     unit_run(&repo, &path, "6", &[]).success();
     unit_run(&repo, &path, "5", &["--fresh"]).success();
 }
@@ -116,7 +106,6 @@ fn a_unit_starts_once_the_change_of_the_one_it_waited_for_has_merged() {
     let path = four(&repo);
     let auto = ["--gates", "auto", "--ci-poll-seconds", "0"];
     unit_run(&repo, &path, "5", &auto).success();
-    // The change request of unit 5 waits for a person.
     unit_run(&repo, &path, "6", &[]).code(1);
     unit_run(&repo, &path, "7", &[&auto[..], &["--merge"]].concat()).success();
     let bin = repo.path.parent().unwrap().join("bin");
@@ -195,7 +184,6 @@ fn a_night_passes_over_a_unit_that_shares_an_area_says_so_once_and_runs_the_othe
     assert_eq!(seen.iter().filter(|l| **l == waits(6)).count(), 1);
     let said = "ns: passed over #6 for area:cli, which #5 has taken";
     assert_eq!(stderr.matches(said).count(), 1, "{stderr}");
-    // It is still ready: nothing changed its labels, and it never ran.
     assert!(!gh_edits(&repo, 6));
     assert!(!repo.workspace("6").exists());
 }
@@ -218,7 +206,6 @@ fn a_night_with_room_for_three_does_not_start_two_units_of_one_area() {
     assert!(status.success(), "{stderr}");
     let mut ended = ran(&seen);
     ended.sort();
-    // The change of unit 5 waits for a person, so unit 6 still waits when the night ends.
     assert_eq!(ended, [5, 7, 8]);
     assert!(seen.contains(&waits(6)), "{seen:?}");
 }

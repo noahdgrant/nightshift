@@ -1,5 +1,3 @@
-//! `ns event list` prints the run log of the repository, from any checkout of it.
-
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command as Process, Stdio};
@@ -23,7 +21,6 @@ fn log_path(repo: &Repo) -> PathBuf {
     repo.path.join(".git/ns/runs.jsonl")
 }
 
-/// Writes `lines` as the repository's run log, each with the text it has.
 fn log_write(repo: &Repo, lines: &[String]) {
     let path = log_path(repo);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -159,8 +156,6 @@ fn an_event_of_a_shape_ns_does_not_know_prints_unchanged_with_at() {
     );
 }
 
-/// Asserts each line `ns unit run 5` printed is an event `ns event list --unit 5` prints, with its
-/// `at`, and returns the printed lines.
 fn printed_are_listed(repo: &Repo, out: &assert_cmd::assert::Assert) -> Vec<Value> {
     let printed = lines(&out.get_output().stdout);
     let listed: Vec<Value> = list(&repo.path, &["--unit", "5"])
@@ -257,7 +252,6 @@ fn a_finished_unit_sent_back_by_a_failed_refresh_is_listed_line_for_line() {
         .contains("thing.txt"));
 }
 
-/// `ns event list --follow` with `args`, started in the main checkout, its stdout read line by line.
 fn follow(repo: &Repo, args: &[&str]) -> (Child, BufReader<ChildStdout>) {
     let mut child = Process::cargo_bin("ns")
         .unwrap()
@@ -305,12 +299,10 @@ fn follow_waits_for_a_log_that_does_not_exist_prints_what_ns_and_others_append_a
 ) {
     let repo = Repo::new();
     let (mut child, mut stdout) = follow(&repo, &["--unit", "5"]);
-    // Another unit's event comes first, and only unit 5's is printed.
     append(
         &repo,
         &format!("{}\n", json!({"unit": "6", "state": "setup", "at": now()})),
     );
-    // A line written in two parts is printed once, whole.
     append(&repo, r#"{"unit":"5","#);
     append(&repo, &format!("\"state\":\"setup\",\"at\":{}}}\n", now()));
     assert_eq!(line_next(&mut stdout), json!({"unit": 5, "state": "setup"}));

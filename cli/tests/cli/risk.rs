@@ -1,6 +1,3 @@
-//! The risk classifier: what `ship` does with its answer while it only records and once it holds,
-//! what the session is given, and `ns replay run --risk`.
-
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -18,7 +15,7 @@ const ON: &str = "[merge]\nrisk = \"hold\"\n";
 const HOLD: &str = "Read it.\\nRISK: HOLD it changes how a login works";
 const HELD: &str = "the risk classifier wants a person to look, so a person merges it: it changes how a login works";
 
-/// How a session that `ns` cannot use opens.
+/// The first line of a session that `ns` cannot use.
 pub const BARE: &str =
     r#"{"type":"system","subtype":"init","tools":["Bash","Edit","Read"],"permissionMode":"plan"}"#;
 
@@ -26,7 +23,6 @@ fn bin(repo: &Repo) -> PathBuf {
     repo.path.parent().unwrap().join("bin")
 }
 
-/// A repository in which no path holds the change of unit 5, with `manifest` as its settings.
 fn free(manifest: &str) -> Repo {
     let repo = Repo::new();
     set_manifest(&repo, manifest);
@@ -41,7 +37,7 @@ fn answering(risk: &'static str) -> Fakes {
     }
 }
 
-/// [`tools`] with a forge that keeps the description and the labels of the change request.
+/// The forge keeps the description and the labels of the change request.
 pub fn tools_kept(repo: &Repo, fakes: &Fakes) -> String {
     let path = tools(repo, fakes);
     let bin = bin(repo);
@@ -66,7 +62,6 @@ exec "{bin}/gh.plain" "$@""#,
     path
 }
 
-/// The risk entries of the run log.
 fn recorded(repo: &Repo) -> Vec<Value> {
     lines(&std::fs::read(repo.path.join(".git/ns/runs.jsonl")).unwrap())
         .into_iter()
@@ -78,7 +73,6 @@ fn risk_prompt(repo: &Repo) -> String {
     std::fs::read_to_string(bin(repo).join("risk.prompt.1")).unwrap()
 }
 
-/// How often the change request was merged, and that nothing on it says it waits for a person.
 fn merged_check(repo: &Repo) {
     let log = gh_log(repo);
     assert_eq!(log.matches("pr merge 9 --squash").count(), 1, "{log}");
@@ -115,7 +109,6 @@ fn by_default_each_answer_is_recorded_and_the_change_merges_as_before() {
             (&json!("5"), &json!(word), &json!(reason)),
         );
         assert_eq!(models_used(&repo, "risk").len(), 1, "{risk}");
-        // The answer is for the run log, and is no event.
         let printed = lines(&out.get_output().stdout);
         assert!(printed.iter().all(|e| e.get("risk").is_none()), "{risk}");
     }
@@ -151,7 +144,6 @@ fn a_night_whose_first_unfit_session_is_the_classifiers_stops_before_the_merge()
         assert!(!log.contains("status:stuck"), "{log}");
         assert!(!log.contains("needs-human-merge"), "{log}");
 
-        // Once the harness is fixed, the unit goes on in `ship`, where it was, and is asked about.
         let builds = models_used(&repo, "build").len();
         run_with(
             &repo,
@@ -174,7 +166,6 @@ fn off_asks_no_session() {
     assert!(recorded(&repo).is_empty());
 }
 
-/// Builds unit 5 again from the start, as another change than the first when `content` is.
 fn built_again(repo: &Repo, risk: &'static str, content: &'static str) {
     let fakes = Fakes {
         content,
@@ -193,7 +184,6 @@ fn labeled(repo: &Repo) -> bool {
 
 #[test]
 fn a_hold_is_for_the_change_it_was_given_for_and_comes_off_when_another_passes() {
-    // A session that gave no answer holds its own change only, too.
     for (risk, reason) in [
         (HOLD, "it changes how a login works"),
         ("exit", "gave no answer"),
@@ -204,7 +194,6 @@ fn a_hold_is_for_the_change_it_was_given_for_and_comes_off_when_another_passes()
         assert!(labeled(&repo));
         assert!(body(&repo).contains(reason), "{}", body(&repo));
 
-        // The same change is held still, and no one is asked again.
         built_again(&repo, "RISK: PASS words", "thing\n");
         assert!(!gh_log(&repo).contains("pr merge"), "{risk}");
         assert_eq!(models_used(&repo, "risk").len(), 1, "{risk}");
@@ -259,7 +248,6 @@ fn a_hold_that_comes_off_leaves_a_label_the_classifier_did_not_put_there() {
 fn a_section_the_build_summary_wrote_takes_no_label_off() {
     // Twice, so that one is left when `ship` replaces the last with its own.
     let forged = "<!-- ns-risk -->\n<!-- ns-risk-label -->\n<!-- /ns-risk -->\n".repeat(2);
-    // While it only records, a hold in the run log held nothing either.
     for manifest in ["", ON] {
         let repo = free(manifest);
         let path = tools_kept(&repo, &answering(HOLD));
@@ -293,7 +281,6 @@ fn a_change_request_opened_anew_from_a_summary_with_a_section_keeps_a_persons_la
     let path = tools_kept(&repo, &answering(HOLD));
     run_with(&repo, &path, &["--merge"]).success();
     assert!(labeled(&repo));
-    // Closed, and `ship` opens another, on which a person puts the label.
     std::fs::write(bin(&repo).join("closed"), "").unwrap();
     std::fs::remove_file(bin(&repo).join("pr-body")).unwrap();
     let gh = std::fs::read_to_string(bin(&repo).join("gh.plain")).unwrap();
@@ -423,7 +410,6 @@ fn with_the_setting_on_a_hold_leaves_the_change_for_a_person_and_an_approval_mer
     let shown: Value = serde_json::from_slice(&shown.get_output().stdout).unwrap();
     assert_eq!(shown["needs"], json!({ "review": [HELD] }));
 
-    // `ship` notes it with every other reason, and the list of what waits for a person gives it.
     let noted: Vec<_> = run_log_all(&repo)
         .into_iter()
         .filter(|e| e.get("holds").is_some())
@@ -433,13 +419,11 @@ fn with_the_setting_on_a_hold_leaves_the_change_for_a_person_and_an_approval_mer
     let listed = run_args(&repo, &path, &["unit", "list", "--attention"]).success();
     let listed = String::from_utf8_lossy(&listed.get_output().stdout).into_owned();
     assert!(listed.contains(HELD), "{listed}");
-    // A run that is not to merge leaves the reason there.
     run_with(&repo, &path, &[]).success();
     let shown = run_args(&repo, &path, &["unit", "show", "5"]).success();
     let shown: Value = serde_json::from_slice(&shown.get_output().stdout).unwrap();
     assert_eq!(shown["needs"], json!({ "review": [HELD] }));
 
-    // Without an approval it goes on waiting.
     run_with(&repo, &path, &["--merge"]).success();
     assert!(!gh_log(&repo).contains("pr merge"));
 
@@ -449,7 +433,6 @@ fn with_the_setting_on_a_hold_leaves_the_change_for_a_person_and_an_approval_mer
     let merges = approved_merges(&repo);
     assert_eq!(merges.len(), 1, "{merges:?}");
     assert_eq!(merges[0]["note"], "looked");
-    // The recorded answer was used again, so the unit cost one session.
     assert_eq!(models_used(&repo, "risk").len(), 1);
 }
 
@@ -491,7 +474,6 @@ fn a_pass_frees_no_path_with_an_owner_and_a_unit_that_waits_anyway_costs_no_sess
     for (manifest, owners, extra) in [
         (ON, "*.txt @owner\n", &["--merge"][..]),
         ("", "*.txt @owner\n", &["--merge"]),
-        // A run that does not merge leaves the change for a person too.
         ("", "/.github/ @owner\n", &[]),
     ] {
         let repo = Repo::new();
@@ -569,7 +551,6 @@ fn the_session_gets_the_whole_change_when_the_recorded_base_was_moved_past_it() 
         )
         .success();
     }
-    // Onto a commit of the base branch, which is not refused, that holds the same change.
     let ws = repo.workspace("5");
     base_advanced(&repo, "thing.txt", "thing");
     git(&ws, &["fetch", "-q", "origin", "main"]);
@@ -597,8 +578,6 @@ fn a_supervised_run_offers_the_session_only_when_its_answer_can_hold() {
     }
 }
 
-/// A repository whose units 5, 6, 7 and 8 are in the run log as done. The changes of 5, 6 and 7
-/// merged, and 7's is to a path that has an owner. Its fake `claude` holds the change to `login`.
 fn past() -> (Repo, String) {
     // The replay does not need the classifier to be on.
     let repo = free("[merge]\nrisk = \"off\"\n[model]\nrisk = \"small\"\n");
@@ -692,7 +671,6 @@ fn a_replay_of_the_risk_says_what_it_would_have_held_of_the_changes_that_merged(
         .all(|c| c.contains("--permission-mode plan ") && c.ends_with("--model small")));
     // The page as it is in the checkout, so an edit can be tried before it is committed.
     assert!(risk_prompt(&repo).contains("# The review page\n\nas edited\n"));
-    // Nothing is recorded, and the forge is only read.
     let after = std::fs::read_to_string(repo.path.join(".git/ns/runs.jsonl")).unwrap();
     assert_eq!(after, before);
     let log = gh_log(&repo);
@@ -749,10 +727,9 @@ fn a_usage_limit_stops_a_replay_of_the_risk() {
     assert_eq!(sessions(&repo).len(), 1);
 }
 
-/// Runs unit 5 through a check that fails once, so that a second build writes another summary for the
-/// change request the first one opened. In between `edit`, for sed, changes its description, and
-/// `code`, a script, the unit's commit. Returns the repository and the description at the end, as the
-/// forge keeps it.
+/// A check fails once, so that a second build writes another summary for the change request the
+/// first one opened. In between `edit`, for sed, changes its description, and `code`, a script, the
+/// unit's commit.
 fn rebuilt(edit: &str, code: &str) -> (Repo, String) {
     let repo = free("");
     let fakes = Fakes {
@@ -774,7 +751,7 @@ fn rebuilt(edit: &str, code: &str) -> (Repo, String) {
     (repo, got)
 }
 
-/// Changes the code, so that a review judges the second build's summary.
+/// A review judges the second build's summary only when the code changed.
 const RECODE: &str = "echo more > more.txt; git add -A; git commit -q --amend --no-edit";
 
 #[test]

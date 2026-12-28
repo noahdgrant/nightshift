@@ -4,11 +4,6 @@ use crate::night::in_half_a_day;
 use assert_cmd::Command;
 use serde_json::{json, Value};
 
-/// A `gh` whose `pr view` prints `view.json` beside it, or `view-<name>.json` for a change request
-/// that has one, or fails when there is neither, and that logs every call. The change request's
-/// checks are those of `checks.json`, or one that passed, and the runs of its commit those of
-/// `runs.json`, or none. It changes the files of `files.json`, or `src/a.rs`, and the base branch
-/// has the files of `base.json`, or none that says who merges what.
 fn gh(repo: &Repo) -> std::path::PathBuf {
     let tmp = repo.path.parent().unwrap();
     let bin = tmp.join("bin");
@@ -45,7 +40,6 @@ fn gh(repo: &Repo) -> std::path::PathBuf {
     bin
 }
 
-/// What `gh` says of a change request that changed last at `at`.
 fn changed(at: &str) -> String {
     json!({
         "headRefOid": "0123abc",
@@ -56,7 +50,6 @@ fn changed(at: &str) -> String {
     .to_string()
 }
 
-/// A script that prints `checks`, each a name, a bucket and a state, as `gh pr checks` does.
 fn checks(checks: &[(&str, &str, &str)]) -> String {
     let checks: Vec<_> = checks
         .iter()
@@ -68,12 +61,10 @@ fn checks(checks: &[(&str, &str, &str)]) -> String {
     format!("echo '{}'", json!(checks))
 }
 
-/// Has the fake forge hold `text` in `file`.
 fn forge_says(repo: &Repo, file: &str, text: &str) {
     std::fs::write(repo.path.parent().unwrap().join(file), text).unwrap();
 }
 
-/// The change request `gh pr view` finds: its head branch and labels.
 fn change_request(repo: &Repo, branch: &str, labels: &[&str]) {
     let labels: Vec<_> = labels.iter().map(|l| json!({ "name": l })).collect();
     view(
@@ -86,7 +77,6 @@ fn view(repo: &Repo, says: &Value) {
     forge_says(repo, "view.json", &seen(says));
 }
 
-/// What `gh pr view` prints of a change request of which `says` is known.
 fn seen(says: &Value) -> String {
     let mut seen = json!({
         "headRefOid": "0123abc",
@@ -99,7 +89,6 @@ fn seen(says: &Value) -> String {
     seen.to_string()
 }
 
-/// What the forge lists of a change to `files`, each with the name it had before when it was renamed.
 fn files(files: &[(&str, Option<&str>)]) -> String {
     let files: Vec<_> = files
         .iter()
@@ -108,7 +97,6 @@ fn files(files: &[(&str, Option<&str>)]) -> String {
     json!([files]).to_string()
 }
 
-/// What the forge says of a base branch that has `files`, each with its mode and its text.
 fn base_files(files: &[(&str, u32, &str)]) -> String {
     let mut base = json!({ "base": { "name": "main" } });
     let asked = [
@@ -129,13 +117,11 @@ fn base_files(files: &[(&str, u32, &str)]) -> String {
 
 const PLAIN: u32 = 0o100644;
 
-/// Gives the base branch a `CODEOWNERS` that holds `text`.
 fn owners(repo: &Repo, text: &str) {
     let file = base_files(&[(".github/CODEOWNERS", PLAIN, text)]);
     forge_says(repo, "base.json", &file);
 }
 
-/// Writes to the run log that `ship` left `unit` at `commit`, with `holds`.
 fn shipped(repo: &Repo, unit: &str, commit: &str, holds: &[&str]) {
     let dir = repo.path.join(".git/ns");
     std::fs::create_dir_all(&dir).unwrap();
@@ -144,7 +130,6 @@ fn shipped(repo: &Repo, unit: &str, commit: &str, holds: &[&str]) {
     std::fs::write(dir.join("runs.jsonl"), format!("{pushed}\n{held}\n")).unwrap();
 }
 
-/// The change request `name` alone.
 fn change_request_named(repo: &Repo, name: &str, branch: &str, labels: &[&str]) {
     let labels: Vec<_> = labels.iter().map(|l| json!({ "name": l })).collect();
     std::fs::write(
@@ -157,7 +142,6 @@ fn change_request_named(repo: &Repo, name: &str, branch: &str, labels: &[&str]) 
     .unwrap();
 }
 
-/// The setting for a test of what else is held in a merge.
 const CHECKS_ASIDE: &str = "[check]\nbefore_merge = false\n";
 
 fn checks_aside(repo: &Repo) {
@@ -186,8 +170,7 @@ fn hook(repo: &Repo, event: &str, input: &str) -> Command {
     cmd
 }
 
-/// What `ns hook run pre-tool` prints for a Bash call of `command` run in `repo`: the decision and its
-/// reason, or `None` when it lets the command run.
+/// `None` when the hook lets the command run.
 fn decide(repo: &Repo, command: &str) -> Option<(String, String)> {
     let input = json!({
         "hook_event_name": "PreToolUse",
@@ -339,7 +322,6 @@ fn merging_a_change_request_held_for_a_person_asks_first() {
     assert!(gh_log(&repo).contains("pr view 34 --json headRefName,labels,isCrossRepository"));
 }
 
-/// Runs `ns unit approve` with `args` in `repo`.
 fn approve(repo: &Repo, args: &[&str]) -> assert_cmd::assert::Assert {
     let path = format!("{}:{}", gh(repo).display(), std::env::var("PATH").unwrap());
     Command::cargo_bin("ns")
@@ -355,7 +337,6 @@ fn approve(repo: &Repo, args: &[&str]) -> assert_cmd::assert::Assert {
         .assert()
 }
 
-/// The run log's entries that say a merge was allowed.
 fn merges_logged(repo: &Repo) -> Vec<Value> {
     std::fs::read_to_string(repo.path.join(".git/ns/runs.jsonl"))
         .unwrap_or_default()
@@ -382,7 +363,6 @@ fn an_approved_unit_merge_is_allowed_and_logged_with_the_note() {
 
 #[test]
 fn a_change_request_of_a_fork_is_not_the_units_whose_branch_name_it_has() {
-    // Of a fork, and one the forge does not say that of.
     for of_fork in [json!(true), Value::Null] {
         for approval in [&["12"][..], &["--all", "--until", &in_half_a_day()]] {
             let repo = Repo::new();
@@ -422,20 +402,17 @@ fn an_approval_covers_a_merge_only_in_a_form_that_is_read_whole() {
     }
     let allowed = merges_logged(&repo).len();
     for command in [
-        // Another repository.
         "gh pr merge 34 -R other/repo",
         "gh pr merge 34 --repo=other/repo",
         "gh -R other/repo pr merge 34",
         "gh pr merge https://github.com/other/repo/pull/34",
         "gh pr merge https://example.com/o/r/pull/34",
         "gh api -X PUT repos/other/repo/pulls/34/merge",
-        // Another change request than the one looked up.
         "gh pr merge -sb 34 35",
         "gh pr merge 34 35",
         "gh pr merge 34 \"$(echo x)\"",
         "gh pr merge 34 `echo x`",
         "gh pr merge --match-head-commit * 34",
-        // What is not known.
         "gh pr merge 34 --squash --new-flag",
         "gh pr merge ns/12",
         "gh pr merge https://github.com/o/r/pull/34/files",
@@ -492,7 +469,6 @@ fn a_close_that_is_not_read_whole_is_asked() {
         assert_eq!(decision, "ask", "{command}");
         assert!(reason.contains("ns/<unit>"), "{reason}");
     }
-    // Also when the forge finds none for what was read.
     std::fs::remove_file(repo.path.parent().unwrap().join("view.json")).unwrap();
     for command in unread {
         assert_eq!(verdict(&repo, command).as_deref(), Some("ask"), "{command}");
@@ -514,7 +490,6 @@ fn an_approved_merge_in_a_script_with_anything_else_asks() {
     change_request(&repo, "ns/12", &["needs-human-merge"]);
     approve(&repo, &["12"]).success();
     for script in [
-        // What comes first can name another repository, or another branch.
         "GH_REPO=other/repo gh pr merge 34 --squash",
         "export GH_REPO=other/repo; gh pr merge 34 --squash",
         "cd ../x && gh pr merge 34 --squash",
@@ -537,7 +512,6 @@ fn an_approved_merge_in_a_script_with_anything_else_asks() {
     );
 }
 
-/// `command` in each place of a script where a word of the shell stands before it.
 fn inside(command: &str) -> Vec<String> {
     vec![
         format!("for n in 34; do {command}; done"),
@@ -599,7 +573,6 @@ fn a_merge_or_a_close_in_a_loop_a_condition_or_a_group_is_held_to_the_rules() {
         reason.contains("cannot be told which change request this merges"),
         "{reason}"
     );
-    // The forge says nothing of it, so nobody knows who merges it.
     let (decision, reason) = decide(&repo, "if gh pr merge 36; then echo; fi").unwrap();
     assert_eq!(decision, "ask");
     assert!(reason.contains("whether a person must merge"), "{reason}");
@@ -819,7 +792,6 @@ fn a_merge_of_a_path_with_an_owner_asks_with_no_label_in_every_layer() {
         }
         owners(&repo, "/docs/ @me\n");
         assert_eq!(decide(&repo, "gh pr merge 34"), None);
-        // The old name of a file is a path the change touches too.
         forge_says(&repo, "files.json", &files(&[("b.rs", Some("docs/b.rs"))]));
         let (decision, reason) = decide(&repo, "gh pr merge 34").unwrap();
         assert_eq!(decision, "ask");
@@ -863,7 +835,6 @@ fn a_merge_asks_when_the_owners_or_the_files_cannot_be_told() {
         );
     }
     owners(&repo, "/docs/ @me\n");
-    // One of two files is listed.
     view(
         &repo,
         &json!({ "headRefName": "x", "labels": [], "isCrossRepository": false, "changedFiles": 2 }),
@@ -1018,10 +989,8 @@ const ALL_OTHER: [&str; 6] = [
     "until I am up",
 ];
 
-/// The merge of the commit that the change request is at.
 const MERGE: &str = "gh pr merge 34 --match-head-commit 0123abc";
 
-/// A repository with a change request of an owned path that `ns` did not make.
 fn other_change() -> Repo {
     let repo = Repo::new();
     change_request(&repo, "fix-typo", &[]);
@@ -1029,7 +998,6 @@ fn other_change() -> Repo {
     repo
 }
 
-/// What the hook says of T3 Code's merge of change request 34, with `more` in its input.
 fn t3_merge(repo: &Repo, more: Value) -> (String, String) {
     let mut input = json!({ "number": 34, "repository": "o/r", "expectedHeadSha": "0123abc" });
     let fields = input.as_object_mut().unwrap();
@@ -1079,10 +1047,9 @@ fn an_approval_of_other_changes_covers_no_other_repository_fork_auto_merge_or_st
             json!({ "auto": true }),
             json!({ "stack": true }),
             json!({ "environmentId": "elsewhere" }),
-            // The one of a branch, which the tool may look up from another directory.
+            // The change request of a branch, which the tool may look up from another directory.
             json!({ "number": null, "repository": null }),
             json!({ "repository": null }),
-            // What it does with these is not known.
             json!({ "admin": true }),
             json!({ "mergeWhenReady": true }),
             json!({ "auto": "true" }),
@@ -1104,7 +1071,6 @@ fn an_approval_of_other_changes_covers_no_other_repository_fork_auto_merge_or_st
             "url": "https://github.com/other/repo/pull/34",
         });
         view(&repo, &elsewhere);
-        // Also when the environment has `gh` take the other repository for this one.
         assert_eq!(verdict(&repo, MERGE).as_deref(), Some("ask"));
         assert_eq!(
             t3_merge(&repo, json!({ "repository": "other/repo" })).0,
@@ -1143,7 +1109,6 @@ fn an_approval_of_one_change_request_holds_for_its_commit_and_base_and_for_no_ot
     }
     change_request(&repo, "fix-typo", &[]);
     assert_eq!(verdict(&repo, MERGE).as_deref(), Some("allow"));
-    // The one below it in a stack was not approved.
     change_request_named(&repo, "33", "below", &[]);
     let below = repo.path.parent().unwrap().join("view-33.json");
     let text = std::fs::read_to_string(&below).unwrap();
@@ -1164,7 +1129,7 @@ fn an_approval_of_other_changes_ends_when_it_lapses_is_revoked_or_is_replaced() 
     asks();
     for ends in [
         &["--revoke", "--all"][..],
-        // One for units alone.
+        // An approval for units alone.
         &["--all", "--until", "06:30"],
     ] {
         approve(&repo, &ALL_OTHER).success();
@@ -1325,7 +1290,6 @@ fn an_approved_merge_that_names_no_commit_tells_the_session_what_to_run_and_anot
                 "{reason}"
             );
         }
-        // The form it is told goes through.
         let told = "gh pr merge 34 --squash --match-head-commit 0123abc";
         assert_eq!(verdict(&repo, told).as_deref(), Some("allow"));
         assert_eq!(merges_logged(&repo).len(), 1);
@@ -1420,7 +1384,6 @@ fn the_owners_hold_a_merge_when_its_checks_do_not_and_no_other_command() {
     change_request(&repo, "fix-typo", &[]);
     owners(&repo, "/src/ @me\n");
     assert_eq!(verdict(&repo, "gh pr merge 34").as_deref(), Some("ask"));
-    // A forge that says nothing in time has a person asked here too.
     let merge = tool_input(
         &repo,
         "Bash",
@@ -1476,7 +1439,6 @@ fn in_a_session_ns_started_the_hooks_do_nothing() {
     assert_eq!(gh_log(&repo), "");
 }
 
-/// The open units `gh` lists, as one page of the issues API.
 fn units(repo: &Repo, units: Value) {
     std::fs::write(
         repo.path.parent().unwrap().join("units.json"),
@@ -1540,7 +1502,6 @@ fn ns_supervise_tells_a_session_to_record_an_approval_and_not_to_work_round_the_
     assert!(glossary.contains("`approve`"));
 }
 
-/// Gives `repo` only the framework, and a deploy page that guards `lines`.
 fn guard(repo: &Repo, lines: &str) {
     framework_settings(repo, CHECKS_ASIDE);
     std::fs::create_dir_all(repo.path.join("docs/agents")).unwrap();
@@ -1591,7 +1552,6 @@ fn two_parentheses_before_a_here_document_hide_nothing_after_it() {
     }
 }
 
-/// Each held before the text of here-documents was left out.
 #[test]
 fn a_here_document_a_shell_may_run_is_held_to_the_rules() {
     let repo = Repo::new();
@@ -1703,12 +1663,10 @@ fn a_command_the_deploy_page_guards_asks_a_person_with_only_the_framework() {
         "git commit -F - <<'EOF'\ncargo publish\nEOF",
         "cat > notes.md <<'EOF'\ncargo publish\nEOF",
         "gh pr merge 34",
-        // The rules of `ns-supervise` are for the factory.
         "git push origin ns/12",
     ] {
         assert_eq!(verdict(&repo, command), None, "{command}");
     }
-    // No line guards a merge, so the forge is not asked.
     assert_eq!(gh_log(&repo), "");
 }
 
@@ -1773,7 +1731,6 @@ fn a_quote_in_one_here_document_hides_neither_what_follows_it_nor_the_text_of_an
         "cat <<'EOF' > n && echo \"$(echo a\necho b)\"\ntext\nEOF\ncargo publish".into(),
         "cat > n.md <<'EOF' && echo \"a\nb\" && cargo publish\ntext\nEOF".into(),
         "bash <<'EOF' && echo \"a\nb\"\ncargo publish\nEOF".into(),
-        // Not in the substitution, which has ended, or in none.
         "echo \"$(date) <<EOF\nx\" && cargo publish\nEOF".into(),
         "echo \"$(echo '<<EOF\n')\" && cargo publish\nEOF".into(),
         "echo \"$(date) of the day\" b\"<<EOF\nx\" && cargo publish\nEOF".into(),
@@ -1834,13 +1791,11 @@ fn merging_the_release_change_request_asks_and_merging_another_does_not() {
     );
 }
 
-/// What the hook says of a merge by T3 Code's tool given `input`.
 fn tool_merge(repo: &Repo, input: &Value) -> Option<(String, String)> {
     let input = tool_input(repo, "mcp__t3-code__pull_request_merge", input, "default");
     decided(&mut hook(repo, "pre-tool", &input.to_string()))
 }
 
-/// The settings that turn on none, one or each of the hooks that hold merges.
 const HOLDS: [&str; 5] = [
     "layer = \"framework\"\n[check]\nbefore_merge = false\n",
     "layer = \"framework\"\n",
@@ -2104,7 +2059,6 @@ fn an_approval_of_a_spec_or_a_plan_is_asked_first_however_a_session_gives_it() {
     }
 }
 
-/// A repository with only the framework, whose change request can be merged.
 fn framework() -> Repo {
     let repo = Repo::bare();
     std::fs::create_dir(repo.path.join(".nightshift")).unwrap();
@@ -2121,7 +2075,6 @@ fn framework_settings(repo: &Repo, more: &str) {
     .unwrap();
 }
 
-/// Why the merge in `command` is refused.
 fn refusal(repo: &Repo, command: &str) -> String {
     let (decision, reason) = decide(repo, command).unwrap_or_else(|| panic!("{command} runs"));
     assert_eq!(decision, "deny", "{command}: {reason}");
@@ -2244,7 +2197,6 @@ fn a_command_that_merges_nothing_asks_the_forge_nothing() {
 #[test]
 fn a_merge_is_refused_while_a_workflow_of_its_commit_still_has_checks_to_report() {
     let repo = framework();
-    // Every check there is has passed, and the slow one of another workflow is not there yet.
     forge_says(
         &repo,
         "runs.json",
@@ -2257,7 +2209,6 @@ fn a_merge_is_refused_while_a_workflow_of_its_commit_still_has_checks_to_report(
         "{}",
         gh_log(&repo)
     );
-    // None is there yet.
     forge_says(&repo, "checks.sh", NO_CHECKS);
     let reason = refusal(&repo, "gh pr merge 34");
     assert!(reason.contains("Not finished: `CI`."), "{reason}");
@@ -2381,7 +2332,6 @@ fn a_merge_after_a_wait_for_the_checks_is_judged_by_how_they_stand_now() {
     }
 }
 
-/// A run of a workflow on the commit of the change request.
 fn run(id: u64, workflow: &str, status: &str, conclusion: &str) -> Value {
     json!({ "databaseId": id, "workflowName": workflow, "workflowDatabaseId": workflow.len(),
         "event": "pull_request", "status": status, "conclusion": conclusion })
@@ -2419,7 +2369,6 @@ fn a_merge_is_refused_when_a_workflow_ended_without_a_check() {
 #[test]
 fn a_run_that_a_newer_one_of_its_workflow_replaced_does_not_hold_a_merge() {
     let repo = framework();
-    // `lint` is of run 4, the newer one.
     forge_says(&repo, "checks.sh", &checks(&RUNNING[..1]));
     let mut old = run(3, "CI", "completed", "cancelled");
     let new = run(4, "CI", "completed", "success");
@@ -2431,7 +2380,6 @@ fn a_run_that_a_newer_one_of_its_workflow_replaced_does_not_hold_a_merge() {
     old["event"] = "push".into();
     forge_says(&repo, "runs.json", &runs(&old));
     refusal(&repo, "gh pr merge 34");
-    // The older one passed, and the newer one never started.
     let runs = json!([
         run(5, "CI", "completed", "startup_failure"),
         run(4, "CI", "completed", "success")
@@ -2514,7 +2462,6 @@ fn a_merge_whose_change_request_or_checks_cannot_be_told_asks_a_person() {
     }
 }
 
-/// What the harness gives the hook for `tool` with `input`, in the permission mode `mode`.
 fn tool_input(repo: &Repo, tool: &str, input: &Value, mode: &str) -> Value {
     json!({
         "hook_event_name": "PreToolUse",
@@ -2623,7 +2570,6 @@ fn a_merge_by_the_tool_of_t3_code_is_held_too() {
     let own = json!({ "expectedHeadSha": "0123abc", "method": "squash" });
     assert_eq!(merge(named.clone()), None);
     assert!(gh_log(&repo).contains("pr checks 34 -R o/r --json"));
-    // The one of the branch.
     assert_eq!(merge(own.clone()), None);
     assert!(gh_log(&repo).contains("pr checks --json"));
     forge_says(&repo, "checks.sh", &checks(&RUNNING));
@@ -2661,7 +2607,6 @@ fn an_approval_of_a_merge_does_not_let_it_go_before_its_checks_have_passed() {
     assert_eq!(verdict(&repo, "gh pr merge 34").as_deref(), Some("allow"));
 }
 
-/// What the hook says of a merge by the session `id`, saved in `transcript`.
 fn merge_in_session(repo: &Repo, id: &str, transcript: &std::path::Path) -> Option<String> {
     let mut input = tool_input(
         repo,
@@ -2687,7 +2632,6 @@ fn ship_skill_install(repo: &Repo) {
 fn the_first_merge_of_a_session_that_did_not_load_the_ship_skill_is_refused_once() {
     let repo = framework();
     let transcript = repo.path.parent().unwrap().join("s.jsonl");
-    // It only read of the skill, as in the list a session is given.
     let named = json!({ "type": "user", "message": { "content": "- ns-sdlc-ship: <command-name>/ns-sdlc-ship</command-name>" } });
     std::fs::write(&transcript, named.to_string()).unwrap();
     assert_eq!(
@@ -2700,9 +2644,7 @@ fn the_first_merge_of_a_session_that_did_not_load_the_ship_skill_is_refused_once
     assert!(reason.contains("Load `ns-sdlc-ship` now"), "{reason}");
     assert_eq!(gh_log(&repo).matches("pr checks").count(), 1);
     assert_eq!(merge_in_session(&repo, "s-1", &transcript), None);
-    // Another session has its own.
     merge_in_session(&repo, "s-2", &transcript).unwrap();
-    // Its checks still hold it.
     forge_says(&repo, "checks.sh", &checks(&RUNNING));
     let reason = merge_in_session(&repo, "s-1", &transcript).unwrap();
     assert!(reason.contains("Not finished"), "{reason}");
@@ -2729,9 +2671,7 @@ fn a_session_that_loaded_the_ship_skill_or_cannot_be_read_is_not_told_to_load_it
     std::fs::write(&transcript, "not json\n").unwrap();
     assert_eq!(merge_in_session(&repo, "s-1", &transcript), None);
     assert_eq!(merge_in_session(&repo, "s-1", &tmp.join("none")), None);
-    // Without a word on where it is saved.
     assert_eq!(decide(&repo, "gh pr merge 34"), None);
-    // A subagent's own file says that it loaded it.
     std::fs::write(&transcript, "{\"type\":\"mode\"}\n").unwrap();
     let own = tmp.join("s/subagents/agent-a1.jsonl");
     std::fs::create_dir_all(own.parent().unwrap()).unwrap();

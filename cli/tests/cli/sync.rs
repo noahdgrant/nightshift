@@ -39,7 +39,6 @@ fn sync_writes_every_skill_where_claude_finds_it() {
 
 const HELD: &str = "\ndisable-model-invocation: true\n";
 
-/// The skills of the checkout at `dir` that run only when the user types their name.
 fn held_in(dir: &std::path::Path) -> Vec<String> {
     let mut held: Vec<String> = std::fs::read_dir(dir.join(".claude/skills"))
         .unwrap()
@@ -65,7 +64,6 @@ fn in_a_persons_checkout_a_session_may_start_every_skill_itself() {
     );
 }
 
-/// A workspace of unit 7, where `ns` makes them.
 fn unit_workspace(repo: &Repo) -> std::path::PathBuf {
     let workspace = repo.workspace("7");
     let path = workspace.to_string_lossy();
@@ -125,7 +123,6 @@ fn settings(repo: &Repo) -> serde_json::Value {
 }
 
 const SESSION_START: &str = "command -v ns >/dev/null 2>&1 && ns hook run session-start || true";
-/// The tools of an MCP server that merge.
 const MERGES: &str = "mcp__.*[Mm]erge.*";
 const PRE_TOOL: &str = "command -v ns >/dev/null 2>&1 && ns hook run pre-tool || true";
 const PROMPT: &str = "command -v ns >/dev/null 2>&1 && ns hook run prompt || true";
@@ -223,7 +220,6 @@ fn the_hooks_that_hold_a_session_to_the_checks_are_for_the_framework_too_and_hav
     );
 }
 
-/// The session-start hook `ns init` writes, as a version before noun verb wrote it.
 const SYNC_HOOK_OLD: &str = "command -v ns >/dev/null 2>&1 && ns sync >/dev/null || true";
 const SYNC_HOOK: &str = "command -v ns >/dev/null 2>&1 && ns repository sync >/dev/null || true";
 
@@ -318,7 +314,7 @@ fn the_skills_are_not_changes_to_the_repository() {
     assert_eq!(git(&repo.path, &["status", "--porcelain"]), "");
 }
 
-/// `ns-design-doc` as 0.19.1 shipped it. The skill has another name now.
+/// As 0.19.1 shipped it.
 const RELEASED: &str = include_str!("../fixtures/retired_skills/ns-design-doc.md");
 
 fn skill_put(dir: &std::path::Path, name: &str, text: &str) -> std::path::PathBuf {
@@ -373,7 +369,6 @@ fn sync_takes_away_no_skill_that_a_person_wrote_or_changed() {
         (link, RELEASED),
     ];
     assert_eq!(sync_in(&repo.path)["synced"][0]["removed"], 0);
-    // An edit is what keeps this one: its name and the rest of its text are those of a release.
     let changed = skill_put(&skills, "ns-design-doc", &edited);
     std::fs::remove_file(changed.join("run.sh")).unwrap();
     assert_eq!(sync_in(&repo.path)["synced"][0]["removed"], 0);
@@ -385,7 +380,6 @@ fn sync_takes_away_no_skill_that_a_person_wrote_or_changed() {
     assert!(kept[5].0.join("SKILL.md").is_file());
 }
 
-/// Commits a copy a release wrote at `at` in the repository at `top`, and syncs `repo`.
 fn committed_copy_is_kept(repo: &Repo, top: &std::path::Path, at: &str) {
     let copy = skill_put(&top.join(at), "ns-design-doc", RELEASED);
     git(top, &["add", "-f", "."]);
@@ -903,7 +897,6 @@ fn a_repository_has_the_skill_for_what_it_runs_only_while_it_names_a_signal() {
     );
     sync_in(&repo.path);
     assert!(skill.is_file());
-    // A sync takes no key of the table for a setting it does not know.
     let text = std::fs::read_to_string(repo.path.join(".nightshift/nightshift.toml")).unwrap();
     assert!(
         text.contains("\nerrors = \"scripts/errors.sh\"\n"),

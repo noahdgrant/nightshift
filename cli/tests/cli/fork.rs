@@ -1,4 +1,4 @@
-//! A change request from a fork whose branch has the name of a unit's. Anyone can open one, and the
+//! Anyone can open a change request from a fork whose branch has the name of a unit's, and the
 //! forge lists it with the unit's own.
 
 use crate::common::Repo;
@@ -7,12 +7,10 @@ use crate::run::{
     Fakes, MergedBy,
 };
 
-/// A forge that lists a fork's change request 30 in `state` before those of unit 5.
 fn fork(repo: &Repo, state: &str) {
     forge_mark(repo, "fork", &format!("ns/5 {state}\n"));
 }
 
-/// `ns` asked for nothing of the fork's change request.
 fn assert_fork_left_alone(repo: &Repo) {
     let log = gh_log(repo);
     let named = log.split([' ', '\n', '/', '=']).any(|word| word == "30");
@@ -49,7 +47,6 @@ fn a_unit_that_waits_for_its_merge_still_waits_whatever_became_of_one_of_a_fork(
         assert!(repo.workspace("5").exists(), "{state}");
         assert_fork_left_alone(&repo);
 
-        // Its own merge ends it as ever.
         forge_mark(&repo, "merged", "");
         run(&repo, &path).success();
         assert!(!repo.workspace("5").exists(), "{state}");
@@ -89,7 +86,6 @@ fn a_change_request_a_person_opened_from_the_units_branch_is_taken_over_beside_o
 
 #[test]
 fn a_defect_that_came_in_from_a_fork_is_not_of_the_unit_its_branch_is_named_for() {
-    // The description says which unit the change closed, or nothing does.
     for (body, unit) in [("Closes #5", Some("5")), ("Words.", None)] {
         let units = DefectAndFix::introduced(&Fakes::passing(), "", MergedBy::Ns);
         units.as_an_older_ns_left_it();

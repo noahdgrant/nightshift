@@ -12,7 +12,6 @@ fn now() -> u64 {
         .as_secs()
 }
 
-/// Keeps one grade made `days` days ago by `version`.
 fn keep(repo: &Repo, rubric: &str, pass: bool, days: u64, version: &str) {
     use std::io::Write;
     let dir = repo.path.join(".git/ns");
@@ -139,7 +138,6 @@ fn grades_all_older_than_the_window_are_not_called_absent() {
     );
 }
 
-/// Keeps one grade of `unit` whose sessions are `sessions`, a JSON array.
 fn keep_sessions(repo: &Repo, unit: &str, pass: bool, sessions: &str) {
     use std::io::Write;
     let dir = repo.path.join(".git/ns");
@@ -258,7 +256,6 @@ fn escaped_defects_are_counted_in_the_week_their_unit_merged_beside_older_record
         ),
     )
     .unwrap();
-    // A grade as an older `ns` kept it, one with an effort, then two fixes: one traced, one not known.
     keep(&repo, "efficiency", true, 0, "0.18.0");
     keep_sessions(
         &repo,
@@ -282,7 +279,6 @@ fn escaped_defects_are_counted_in_the_week_their_unit_merged_beside_older_record
         "{out}"
     );
     assert!(out.contains("100% (2)"), "{out}");
-    // Only unit 1 is left out: the lines of the defects are no grades.
     assert!(
         out.contains(
             "model        efficiency\nopus (high)  100% (1)\n1 units left out: their build session names no model\n"
@@ -298,7 +294,6 @@ fn escaped_defects_are_counted_in_the_week_their_unit_merged_beside_older_record
     );
 }
 
-/// `ns grade list` with a `gh` that does `body`, and what it printed on stdout and stderr.
 fn grades_with_forge(repo: &Repo, body: &str) -> (String, String) {
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::create_dir_all(&bin).unwrap();

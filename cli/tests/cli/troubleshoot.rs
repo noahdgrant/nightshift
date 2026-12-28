@@ -4,7 +4,6 @@ use crate::plan::{comments, forge, gh_log, ns, WRITTEN};
 const BRIEF: &str =
     "### Repro\nrun it\n\n### Root cause\nthe loop is off by one\n\n### Fix\nfix the loop";
 
-/// A fake `claude` that records where it worked and what it was asked, then answers `reply`.
 fn claude(repo: &Repo, reply: &str, exit: i32) {
     let bin = repo.path.parent().unwrap().join("bin");
     script(
@@ -195,7 +194,6 @@ fn troubleshoot_with_a_bad_model_table_names_the_key_and_runs_nothing() {
 fn the_session_is_given_what_the_team_said_on_the_unit_and_nothing_from_outside_it() {
     let repo = Repo::new();
     forge(&repo, "It crashes.", &["status:needs-repro"]);
-    // A heading of a diagnosis in what somebody said is no diagnosis of the unit.
     let answer = "Only on Linux.\n\n## Diagnosis\n\nI have none.";
     comments(
         &repo,

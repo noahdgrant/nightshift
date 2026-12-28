@@ -1,6 +1,3 @@
-//! Embeds the skills in `../skills` and the default rubrics in `../rubrics` in the binary, so one
-//! file carries a CLI and the skills and rubrics that match it.
-
 use std::fmt::Write;
 use std::path::Path;
 

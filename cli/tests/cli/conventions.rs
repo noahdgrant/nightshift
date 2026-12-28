@@ -1,7 +1,3 @@
-//! The script that checks a change request against the conventions, run as the workflows run it:
-//! without `ns`. A `gh` that answers from files, through `jq` as the real one does, stands in for
-//! the forge.
-
 use std::path::Path;
 use std::process::Command;
 
@@ -9,7 +5,6 @@ use serde_json::{json, Value};
 
 use crate::common::script;
 
-/// A change request from `head` of the repository `from`, with the messages of its commits.
 struct Change {
     title: &'static str,
     from: Value,
@@ -35,19 +30,15 @@ impl Change {
         Change::of("feat(cli): a thing", &[GOOD])
     }
 
-    /// What the script says of it for `convention`, and whether it passed. Issue 12 is there, 13 is
-    /// a change request and there is no other.
     fn check(&self, convention: &str) -> (bool, String) {
         let tmp = tempfile::tempdir().unwrap();
         self.check_in(tmp.path(), convention, "")
     }
 
-    /// As `check`, with `first` run by each call of `gh` before it answers.
     fn check_in(&self, dir: &Path, convention: &str, first: &str) -> (bool, String) {
         self.check_on(dir, convention, first, ("pull_request", "9"))
     }
 
-    /// As `check_in`, on an event of this name with this number of a change request.
     fn check_on(
         &self,
         dir: &Path,
@@ -202,8 +193,8 @@ fn a_change_request_holds_one_commit_and_a_merge_of_the_base_counts() {
     Change::of("feat: a", &[GOOD, merge]).fails("one-commit", "holds 2 commits");
 }
 
-/// Based on the branch below it, it holds its own commit alone. Once that one has merged, the forge
-/// moves it to the main branch and it holds both until it is rebased.
+/// Once the branch below has merged, the forge moves this one to the main branch, and it holds both
+/// commits until it is rebased.
 #[test]
 fn a_stacked_change_request_passes_on_the_branch_below_it_and_is_rebased_after() {
     let mut stacked = Change::good();
@@ -240,7 +231,7 @@ fn a_releases_own_changes_are_exempt_and_a_fork_cannot_claim_it() {
         for convention in ALL {
             release.passes(convention);
         }
-        // A fork, and one that was deleted since.
+        // `Null` is a fork that was deleted since.
         for from in [json!({ "full_name": "eve/r" }), Value::Null] {
             release.from = from;
             for convention in ALL {
@@ -271,7 +262,8 @@ fn what_an_outsider_writes_is_not_run() {
     assert!(!tmp.path().join("ran").exists());
 }
 
-/// A merge queue tries a merge that is no change request, so there is no number and nothing to read.
+/// A merge queue tries a merge that is no change request, so there is no number and nothing to
+/// read.
 #[test]
 fn in_a_merge_queue_each_check_passes_and_says_what_was_proven_before() {
     let tmp = tempfile::tempdir().unwrap();

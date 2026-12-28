@@ -2,8 +2,6 @@ use crate::common::{git, script, Repo};
 
 use assert_cmd::Command;
 
-/// Writes the case `name` into the repository's evals, with `expect` as its `expect` file when
-/// it is given.
 fn case(repo: &Repo, name: &str, expect: Option<&str>) {
     let dir = repo.path.join("evals/review").join(name);
     std::fs::create_dir_all(&dir).unwrap();
@@ -15,13 +13,10 @@ fn case(repo: &Repo, name: &str, expect: Option<&str>) {
     }
 }
 
-/// Runs `ns eval run review` with `extra` arguments. The fake `claude` replies with the next of
-/// `replies`, one for each call, and counts its calls in `claude.count`.
 fn eval(repo: &Repo, replies: &[&str], extra: &[&str]) -> assert_cmd::assert::Assert {
     eval_in(repo, &repo.path, replies, extra)
 }
 
-/// Like `eval`, run from the directory `dir`.
 fn eval_in(
     repo: &Repo,
     dir: &std::path::Path,
@@ -61,7 +56,6 @@ esac"#,
         .assert()
 }
 
-/// Sets `[review] sessions` in the repository.
 fn sessions_set(repo: &Repo, n: u32) {
     std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
     std::fs::write(
@@ -71,7 +65,6 @@ fn sessions_set(repo: &Repo, n: u32) {
     .unwrap();
 }
 
-/// Sets `[review] sessions` in the repository, with no verifier to check what they find.
 fn sessions_alone_set(repo: &Repo, n: u32) {
     std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
     std::fs::write(
@@ -81,7 +74,6 @@ fn sessions_alone_set(repo: &Repo, n: u32) {
     .unwrap();
 }
 
-/// A review session's reply that fails the change for one finding.
 const FAILS: &str = "- `x.rs:1`: it breaks.\n- Fix level: none\n\nVERDICT: FAIL";
 
 fn calls(repo: &Repo) -> usize {
@@ -595,7 +587,6 @@ fn an_effort_that_cannot_be_used_stops_the_eval_before_any_call() {
     }
 }
 
-/// Commits a change that adds `f.txt` with a body in its message; returns the commit's id.
 fn defect_commit(repo: &Repo) -> String {
     std::fs::write(repo.path.join("f.txt"), "one\n").unwrap();
     git(&repo.path, &["add", "f.txt"]);
@@ -613,7 +604,6 @@ fn defect_commit(repo: &Repo) -> String {
     git(&repo.path, &["rev-parse", "HEAD"]).trim().to_string()
 }
 
-/// Runs `ns eval add` with `extra` arguments. The fake `gh` knows unit 4 only.
 fn add(repo: &Repo, extra: &[&str]) -> assert_cmd::assert::Assert {
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -727,8 +717,7 @@ fn add_refuses_an_expect_that_is_not_pass_or_fail() {
     }
 }
 
-/// Writes the review case `name` into the repository's evals, with a fixture `repo/` holding
-/// one file, `x.txt`, so that a run of it proves the requirements.
+/// The fixture `repo/` is what makes a run of the case prove the requirements.
 fn proof_case(repo: &Repo, name: &str, expect: &str) {
     let dir = repo.path.join("evals/review").join(name);
     std::fs::create_dir_all(dir.join("repo")).unwrap();
@@ -739,8 +728,6 @@ fn proof_case(repo: &Repo, name: &str, expect: &str) {
     std::fs::write(dir.join("expect"), expect).unwrap();
 }
 
-/// Runs `ns eval run review` with `extra` arguments and a fake `claude` that runs `body` (it reads
-/// stdin to the file `prompt` first, and its working directory is the case's directory).
 fn prove_with(repo: &Repo, body: &str, extra: &[&str]) -> assert_cmd::assert::Assert {
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -807,7 +794,6 @@ fn proof_a_right_verdict_is_ok_and_the_run_sees_a_one_commit_repository() {
         !prompt.contains("# The evidence of the last review"),
         "{prompt}"
     );
-    // The fixture, not the repository `ns` was run from, was the working directory.
     let cwd = read("cwd");
     assert!(
         !cwd.trim().starts_with(repo.path.to_str().unwrap()),
@@ -1019,12 +1005,10 @@ fn the_model_option_beats_the_review_key() {
     );
 }
 
-/// Runs `ns eval suggest` with the run log `runs` kept. The fake `gh` knows units 4 and 5.
 fn suggest(repo: &Repo, runs: &str, extra: &[&str]) -> String {
     suggest_both(repo, runs, extra).0
 }
 
-/// As `suggest`, with what it wrote to stderr.
 fn suggest_both(repo: &Repo, runs: &str, extra: &[&str]) -> (String, String) {
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -1174,7 +1158,6 @@ fn the_model_flag_help_of_eval_run_names_both_model_keys() {
     );
 }
 
-/// Commits `text` as the skill `name` of the repository; returns the commit's id.
 fn skill_commit(repo: &Repo, name: &str, text: &str) -> String {
     skill_write(repo, name, text);
     git(&repo.path, &["add", "skills"]);
@@ -1192,8 +1175,8 @@ fn skill_write(repo: &Repo, name: &str, text: &str) {
     .unwrap();
 }
 
-/// Runs `ns eval run <skill>` with `extra` arguments and a fake `claude` that runs `body` with its
-/// prompt in the file `$b/prompt`, `$b` being the directory it is in, and its call's number in `$n`.
+/// `body` finds its prompt in `$b/prompt`, `$b` being the directory it is in, and its call's number
+/// in `$n`.
 fn eval_with(repo: &Repo, skill: &str, body: &str, extra: &[&str]) -> assert_cmd::assert::Assert {
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -1218,14 +1201,11 @@ fn eval_with(repo: &Repo, skill: &str, body: &str, extra: &[&str]) -> assert_cmd
         .assert()
 }
 
-/// A `claude` that passes when its prompt holds NEWTEXT and fails otherwise.
 const PASSES_ON_NEW: &str = r#"if grep -q NEWTEXT "$b/prompt"; then echo 'VERDICT: PASS'; else echo '- `x.rs:1`: it breaks.
 - Fix level: none
 
 VERDICT: FAIL'; fi"#;
 
-/// `counts` with the verdicts of the runs, as a report of a case that expects PASS has them, with the
-/// counts of its findings, one for each run that failed.
 fn counted(verdicts: &[&str], mut counts: serde_json::Value) -> serde_json::Value {
     counts["verdicts"] = serde_json::json!(verdicts);
     for key in ["caught", "missed", "rejected", "false_confirmed"] {
@@ -1250,7 +1230,6 @@ fn against_counts_each_case_with_the_old_and_the_new_text_side_by_side() {
     let repo = Repo::new();
     sessions_alone_set(&repo, 1);
     let commit = skill_commit(&repo, "ns-sdlc-review", "OLDTEXT");
-    // Not committed: the new version is the file as it is now.
     skill_write(&repo, "ns-sdlc-review", "NEWTEXT");
     case(&repo, "good", Some("PASS"));
     let out = eval_with(
@@ -1392,8 +1371,6 @@ fn against_a_version_with_rules_for_a_unit_includes_them_and_one_without_is_the_
     git(&repo.path, &["add", "cli"]);
     git(&repo.path, &["commit", "-q", "-m", "rules"]);
     case(&repo, "good", Some("PASS"));
-    // The old version has neither the rules nor the heading over them, and a session cannot read
-    // the rules in its copy of the repository.
     let body = format!(
         r##"[ -e cli/prompts/ns-sdlc-review.md ] && echo 'VERDICT: ERROR' && exit 0
 if grep -q NEWTEXT "$b/prompt" && grep -q '^# For a unit' "$b/prompt"; then echo 'VERDICT: PASS'
@@ -1414,7 +1391,6 @@ fn against_gives_each_sides_verifiers_the_text_of_their_version() {
     skill_write(&repo, "ns-verify-review", "OLDTEXT");
     let commit = skill_commit(&repo, "ns-sdlc-review", "TEXT");
     skill_write(&repo, "ns-verify-review", "NEWTEXT");
-    // A verifier with the old text rejects the finding, and none can read the skill in its copy.
     let votes = format!(
         r#"[ -e skills ] && exit 1
 if grep -q NEWTEXT "$b/prompt"; then {CONFIRMS}; else {REJECTS}; fi"#
@@ -1615,20 +1591,17 @@ echo 'VERDICT: PASS'"#;
     );
     let env = read("env");
     assert!(env.contains(&format!("\nPWD={cwd}")), "{env}");
-    // The temporary directory may hold the repository, but never the other way round.
     let denied = format!("Read(/{}/**)", repo.path.display());
     assert!(read("args").contains(&denied), "{}", read("args"));
 }
 
-/// Adds a `defect` file to the review case `name`.
 fn defect(repo: &Repo, name: &str, text: &str) {
     let file = repo.path.join("evals/review").join(name).join("defect");
     std::fs::write(file, text).unwrap();
 }
 
-/// The body of a fake `claude` for `eval_with`: a review session raises one finding at each of
-/// `at`, and a verifier answers with what `votes` echoes, with the finding's number in `$f` and its
-/// own number among the verifiers in `$v`. Verifiers are counted in `$b/verifiers`.
+/// `votes` finds the number of the finding in `$f` and the verifier's own among them in `$v`.
+/// Verifiers are counted in `$b/verifiers`.
 fn raises(at: &[&str], votes: &str) -> String {
     let findings: String = at
         .iter()
@@ -1666,12 +1639,10 @@ fn verifiers(repo: &Repo) -> usize {
         .unwrap_or(0)
 }
 
-/// The four counts of a case, or of one side of a comparison.
 fn counts(case: &serde_json::Value) -> [u64; 4] {
     ["caught", "missed", "rejected", "false_confirmed"].map(|key| case[key].as_u64().unwrap())
 }
 
-/// A repository with one review session and the case `bad`, whose defect is at `x:3-5`.
 fn repo_with_defect() -> Repo {
     let repo = Repo::new();
     sessions_set(&repo, 1);
@@ -1762,7 +1733,6 @@ fn every_confirmed_finding_of_a_case_with_nothing_wrong_is_false() {
 
 #[test]
 fn the_verifiers_setting_says_how_many_check_a_finding() {
-    // The first verifier rejects and the others confirm, so two of them disagree.
     let votes = format!("if [ \"$v\" = 1 ]; then {REJECTS}; else {CONFIRMS}; fi");
     for (setting, ran, verdict) in [(0, 0, "FAIL"), (1, 1, "PASS"), (3, 3, "FAIL")] {
         let repo = repo_with_defect();
@@ -1839,7 +1809,6 @@ fn a_failed_session_whose_findings_cannot_be_read_makes_the_run_an_error_and_nev
     let repo = repo_with_defect();
     skill_commit(&repo, "ns-sdlc-review", "OLDTEXT");
     skill_write(&repo, "ns-sdlc-review", "NEWTEXT");
-    // The old text names the same defect in a form that has no `Fix level:` line.
     let body = format!(
         "if grep -q OLDTEXT \"$b/prompt\"; then\necho '- `x:4`: it breaks.'; echo 'VERDICT: FAIL'\nelse\n{}\nfi",
         raises(&["x:4"], CONFIRMS)
@@ -1883,7 +1852,6 @@ fn against_a_case_with_a_defect_is_judged_by_the_catches_alone() {
         let case = report(&out)["cases"][0].clone();
         (case, stderr_of(&out))
     };
-    // Both texts fail the change every time, so the verdict alone would call it the same.
     let (case, _) = compare(&["x:40"], &["x:4"]);
     assert_eq!(case["change"], "better");
     assert_eq!(counts(&case["against"]), [0, 2, 0, 2]);
@@ -1971,13 +1939,10 @@ echo 'VERDICT: PASS'"#;
     );
     assert!(!read("log").contains("ns repository sync"));
     assert_eq!(read("dirty"), "");
-    // The repository's own settings are left as they are.
     let own = std::fs::read_to_string(repo.path.join(".claude/settings.json")).unwrap();
     assert_eq!(own, settings);
 }
 
-/// Writes the case `name` of a skill that works with a person: `files` over a request, one point to
-/// hold and one to lack, and a repository with one file.
 fn talk_case(repo: &Repo, skill: &str, name: &str, files: &[(&str, &str)]) {
     let dir = repo.path.join("evals").join(skill).join(name);
     std::fs::create_dir_all(dir.join("repo")).unwrap();
@@ -1994,8 +1959,6 @@ fn talk_case(repo: &Repo, skill: &str, name: &str, files: &[(&str, &str)]) {
     }
 }
 
-/// The start of a fake `claude` that keeps each prompt as `prompt.<n>` and its arguments as
-/// `args.<n>`, and whose `say <text>` ends the session `s<n>`.
 const TALKS: &str = r#"cp "$b/prompt" "$b/prompt.$n"
 echo "$*" > "$b/args.$n"
 say() { printf '{"type":"result","is_error":false,"result":"%s","session_id":"s%s"}\n' "$1" "$n"; }
@@ -2070,7 +2033,6 @@ esac"#;
     assert!(first.contains("**Stage**: spec"), "{first}");
     assert!(first.contains("Interview the user"), "{first}");
     assert!(first.ends_with("# The request\n\nI want tea.\n"), "{first}");
-    // Each answer comes once, when it is asked for, and never tells what else there is to ask.
     let second = bin_read(&repo, "prompt.2");
     assert!(second.starts_with("No sugar.\n\n"), "{second}");
     assert!(second.contains("I do not know"), "{second}");
@@ -2078,7 +2040,6 @@ esac"#;
     assert!(bin_read(&repo, "prompt.3").starts_with("Oat milk.\n\n"));
     assert!(bin_read(&repo, "prompt.4").starts_with("Anything else you asked, I do not know"));
     assert!(bin_read(&repo, "prompt.5").contains("Reply once more with the whole of it"));
-    // Each message goes on with the session before it; the one that reads the text is a new one.
     assert!(!bin_read(&repo, "args.1").contains("--resume"));
     for n in 2..=5 {
         let args = bin_read(&repo, &format!("args.{n}"));
@@ -2104,7 +2065,6 @@ fn a_session_that_never_stops_asking_is_ended_and_its_text_is_wrong() {
         &[("answers", "sugar: No.\nmilk: No.\n")],
     );
     let out = talk(&repo, "intent", "say 'Sugar? Milk?'", &["--runs", "1"]).code(1);
-    // Both answers at once, that there is no more, and the end; no question needs a reader.
     assert_eq!(calls(&repo), 4);
     let case = report(&out)["cases"][0].clone();
     assert_eq!(case["points"][0]["missing"][0], "says: tea");
@@ -2114,8 +2074,6 @@ fn a_session_that_never_stops_asking_is_ended_and_its_text_is_wrong() {
     );
 }
 
-/// Runs the shipped case `name` of the spec skill once with a session that always says `text`, and a
-/// reader that finds a contradiction only where the text names one.
 fn shipped(name: &str, text: &str) -> serde_json::Value {
     let repo = Repo::new();
     let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../evals/spec");
@@ -2175,7 +2133,6 @@ fn a_conversation_that_goes_wrong_is_an_error_and_no_wrong_text() {
     }
 }
 
-/// The event of a session that read `path`, as a fake `claude` prints it.
 fn read_event(path: &str) -> String {
     let call = serde_json::json!({ "type": "assistant", "message": { "content": [
         { "type": "tool_use", "id": "t", "name": "Read", "input": { "file_path": path } } ] } });
@@ -2257,7 +2214,6 @@ say "$(cat "$b/drink")""#;
     );
 }
 
-/// What the first session of an eval of `skill` was told, and the session its report names.
 fn told(skill: &str, extra: &[&str]) -> (String, String) {
     let repo = Repo::new();
     talk_case(&repo, skill, "tea", &[]);
@@ -2413,7 +2369,6 @@ fn a_review_case_with_policies_has_those_in_place_of_the_repositorys() {
         eval_with(&repo, "review", &body, &args);
         let all = bin_read(&repo, "all");
         std::fs::remove_file(repo.path.parent().unwrap().join("bin/all")).unwrap();
-        // The review session and each verifier of its finding.
         assert!(all.matches("# The policies").count() >= 2, "{all}");
         all
     };

@@ -4,7 +4,6 @@ use crate::common::Repo;
 
 use assert_cmd::Command;
 
-/// A session whose agent said `said`, ran `command` and saw `seen`.
 fn session(said: &str, command: &str, seen: &str) -> String {
     format!(
         concat!(
@@ -21,8 +20,7 @@ fn session(said: &str, command: &str, seen: &str) -> String {
     )
 }
 
-/// Saves `text` as a session of unit 5, written `age` seconds after the epoch so the order is
-/// the test's own.
+/// Written `age` seconds after the epoch, so the order is the test's own.
 fn keep(repo: &Repo, name: &str, age: u64, text: &str) {
     let dir = repo.path.join(".git/ns/transcripts/5");
     std::fs::create_dir_all(&dir).unwrap();
@@ -35,7 +33,6 @@ fn keep(repo: &Repo, name: &str, age: u64, text: &str) {
         .unwrap();
 }
 
-/// Unit 5 built, reviewed, then was sent back and built again.
 pub fn kept() -> Repo {
     let repo = Repo::new();
     keep(

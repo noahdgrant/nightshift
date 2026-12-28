@@ -6,18 +6,14 @@ use serde_json::{json, Value};
 
 const DISCLOSURE: &str = "🤖 *Posted by nightshift, an AI agent.*";
 
-/// What a test changes of the fake forge.
 #[derive(Default)]
 struct Forge {
-    /// The native types, as the forge lists them; an error when empty.
+    /// An error when empty.
     types: &'static str,
     /// Shell lines tried before the other answers.
     first: &'static str,
 }
 
-/// A repository whose fake forge has every label of `ns`, `area:cli`, `area:docs` and
-/// `breaking change`, and the open units 4 (ready), 5 and 6 (in progress), and the
-/// closed unit 7 and the change request 8. It files unit 9.
 fn repo(forge: Forge) -> Repo {
     let repo = Repo::new();
     let bin = repo.path.parent().unwrap().join("bin");
@@ -90,7 +86,6 @@ fn stderr(out: &Assert) -> String {
     String::from_utf8(out.get_output().stderr.clone()).unwrap()
 }
 
-/// Whether the log holds a call that changes something on the forge.
 fn changed(repo: &Repo) -> bool {
     let log = gh_log(repo);
     log.contains("issue create") || log.contains("issue edit") || log.contains("--method")

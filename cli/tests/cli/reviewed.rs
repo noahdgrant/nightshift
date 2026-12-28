@@ -1,5 +1,5 @@
-//! `ship` pushes and merges only the commit the last review passed, whatever becomes of the unit's
-//! branch, which any session in the repository can move.
+//! Any session in the repository can move a unit's branch, so `ship` pushes and merges only the
+//! commit the last review passed.
 
 use serde_json::{json, Value};
 
@@ -16,10 +16,9 @@ fn bin(repo: &Repo) -> std::path::PathBuf {
     repo.path.parent().unwrap().join("bin")
 }
 
-/// A shell script that points `ns/5` at a commit no review has seen, whose id it writes to
-/// `bin/unseen`: the unit's change with the file `unseen.txt` added. It moves the ref alone, as a
-/// session in another workspace would, and only the first time it runs. The file names the commit
-/// before, so that two of these in one second are two commits.
+/// The script moves the ref alone, as a session in another workspace would, and only the first time
+/// it runs. The file it adds names the commit before, so that two of these in one second are two
+/// commits.
 fn move_script(repo: &Repo) -> String {
     format!(
         r#"[ -e "{bin}/unseen" ] && exit 0
@@ -36,7 +35,6 @@ echo "$commit" > "{bin}/unseen""#,
     )
 }
 
-/// Points `ns/5` at a commit no review has seen, now, and returns it.
 fn branch_moved(repo: &Repo) -> String {
     script(&bin(repo), "move-now", &move_script(repo));
     let ran = std::process::Command::new(bin(repo).join("move-now"))
@@ -55,7 +53,7 @@ fn commit_of(repo: &Repo, name: &str) -> String {
     git(&repo.path, &["rev-parse", name]).trim().to_string()
 }
 
-/// The commit `ns/5` is at on the remote. Empty when it was never pushed.
+/// Empty when the branch was never pushed.
 fn pushed(repo: &Repo) -> String {
     git(&repo.path, &["ls-remote", "origin", "refs/heads/ns/5"])
         .split('\t')
@@ -64,7 +62,6 @@ fn pushed(repo: &Repo) -> String {
         .to_string()
 }
 
-/// The commits the forge was asked to merge.
 fn merged(repo: &Repo) -> Vec<String> {
     let log = gh_log(repo);
     log.lines()
@@ -73,7 +70,6 @@ fn merged(repo: &Repo) -> Vec<String> {
         .collect()
 }
 
-/// A repository whose units `ns` may merge, and the `PATH` of fakes that behave as `fakes`.
 fn mergeable(fakes: &Fakes) -> (Repo, String) {
     let repo = Repo::new();
     main_published(&repo);
@@ -82,7 +78,6 @@ fn mergeable(fakes: &Fakes) -> (Repo, String) {
     (repo, path)
 }
 
-/// Runs unit 5 one gate at a time until it waits before `state`.
 fn gates_to(repo: &Repo, path: &str, state: &str) {
     for _ in 0..4 {
         let out = run_args(repo, path, &["unit", "run", "5", "--ci-poll-seconds", "0"]).success();
@@ -104,7 +99,6 @@ fn unreviewed(events: &[Value]) -> Vec<&Value> {
         .collect()
 }
 
-/// A run of a unit whose branch moved after its review passed, for the events it prints.
 pub fn moved_before_ship() -> assert_cmd::assert::Assert {
     let (repo, path) = mergeable(&Fakes::passing());
     gates_to(&repo, &path, "ship");
@@ -112,13 +106,11 @@ pub fn moved_before_ship() -> assert_cmd::assert::Assert {
     run_with(&repo, &path, &["--merge"])
 }
 
-/// What `ns unit show 5` says.
 fn shown(repo: &Repo, path: &str) -> Value {
     let out = run_args(repo, path, &["unit", "show", "5"]).success();
     serde_json::from_slice(&out.get_output().stdout).unwrap()
 }
 
-/// Has the fake harness run `run` when it says `says`, in every session that does.
 fn claude_hooked(repo: &Repo, says: &str, run: &str) {
     let claude = std::fs::read_to_string(bin(repo).join("claude")).unwrap();
     assert_eq!(claude.matches(says).count(), 1);
@@ -134,7 +126,6 @@ fn judged(repo: &Repo) -> (usize, usize) {
     (proof_prompts(repo), review_prompts(repo))
 }
 
-/// Adds a commit with a file as a person does in the unit's workspace, and returns the commit.
 fn person_commits(repo: &Repo) -> String {
     let ws = repo.workspace("5");
     std::fs::write(ws.join("person.txt"), "a person's edit\n").unwrap();
@@ -161,7 +152,6 @@ fn a_branch_moved_after_the_review_passed_is_not_pushed_or_merged_before_it_is_j
     gates_to(&repo, &path, "ship");
     let passed = commit_of(&repo, "ns/5");
     let moved = branch_moved(&repo);
-    // What the forge and the remote were given by the time a session judges the commit.
     script(
         &bin(&repo),
         "on-prove",
@@ -202,7 +192,6 @@ fn a_branch_moved_while_ship_waits_for_checks_or_after_the_push_does_not_change_
             assert_ne!(unseen(&repo), passed);
             assert_eq!(pushed(&repo), passed, "{hook} {manifest}");
             assert_eq!(merged(&repo), [passed], "{hook} {manifest}");
-            // The work no change request holds is not deleted with the branch.
             assert_eq!(commit_of(&repo, "ns/5"), unseen(&repo));
         }
     }
@@ -252,7 +241,6 @@ fn commits_ns_rebases_as_others_merge_first_merge_without_another_review() {
     gates_to(&repo, &path, "ship");
     let passed = commit_of(&repo, "ns/5");
     base_advanced_for_ship(&repo, "before.txt", "merged before");
-    // And another while the change request's checks run, so `ship` goes round again.
     script(
         &bin(&repo),
         "on-pr-checks",
@@ -284,8 +272,6 @@ fn a_rebase_before_review_is_what_ship_merges() {
     assert_eq!(merged(&repo), [pushed(&repo)]);
 }
 
-/// Has every rebase in the repository end with its commit amended, as a session could have it do,
-/// after `edit` and with `options`.
 fn rebases_amended(repo: &Repo, edit: &str, options: &str) {
     let hooks = repo.path.join(".git/hooks");
     std::fs::create_dir_all(&hooks).unwrap();
@@ -296,9 +282,6 @@ fn rebases_amended(repo: &Repo, edit: &str, options: &str) {
     script(&hooks, "post-rewrite", &amend);
 }
 
-/// Runs a unit in `ship` onto a base that moved, by `name` holding `text`, and checks that what the
-/// rebase left was not taken for the commit that passed, for the reason `because`, and was judged
-/// before it merged.
 fn rebase_judged(repo: &Repo, path: &str, [name, text]: [&str; 2], because: &str) {
     let (proven, reviewed) = judged(repo);
     base_advanced_for_ship(repo, name, text);
@@ -318,10 +301,8 @@ const OTHER: [&str; 2] = ["other.txt", "other"];
 const USERS: &str =
     "delete:\n  one\n  two\n  three\n  drop_all\n\nunused:\n  one\n  two\n  three\n  nothing\n";
 
-/// Moves the guard that a unit added to `delete` in [`USERS`] to `unused`.
 const RELOCATE: &str = r"sed -i '/require_admin/d; s/^  nothing$/  require_admin\n&/' users.txt";
 
-/// A unit in `ship` whose build ran `edit` on the file `name`, which held `text`.
 fn edited_to_ship([name, text]: [&str; 2], edit: &str) -> (Repo, String) {
     let repo = Repo::new();
     std::fs::write(repo.path.join(name), text).unwrap();
@@ -372,7 +353,7 @@ fn a_rebase_that_leaves_another_message_is_judged_before_it_ships() {
     rebase_judged(&repo, &path, OTHER, "it has another message than");
 }
 
-/// Has git keep both sides of a conflict in any file, as a session could.
+/// Git keeps both sides of a conflict in any file.
 const UNION: [&str; 3] = ["config", "merge.default", "union"];
 
 #[test]
@@ -509,8 +490,6 @@ fn a_unit_whose_log_does_not_say_what_its_diff_was_taken_from_is_judged_once_mor
     rebase_judged(&repo, &path, OTHER, because);
 }
 
-/// A unit stuck in `build`, for no build wrote a summary, whose commit a person then opened a change
-/// request with, and the `PATH` of fakes that pass.
 fn opened_with_no_summary() -> (Repo, String) {
     let never = Fakes {
         summary: Summary::Never,
@@ -548,7 +527,6 @@ fn a_unit_taken_over_with_no_build_summary_merges_however_often_the_base_moves()
     );
 }
 
-/// Has every rebase in the repository add a file to the unit's commit, and returns the hook that does.
 fn rebases_add_unseen(repo: &Repo) -> std::path::PathBuf {
     rebases_amended(repo, "echo unseen > unseen.txt", "--no-edit");
     repo.path.join(".git/hooks/post-rewrite")
@@ -558,7 +536,6 @@ fn rebases_add_unseen(repo: &Repo) -> std::path::PathBuf {
 fn a_line_a_rebase_moves_in_a_unit_taken_over_with_no_build_summary_waits_for_a_person() {
     let (repo, path) = opened_with_no_summary();
     let ws = repo.workspace("5");
-    // The person's commit also adds a guard to `delete`.
     let guarded = USERS.replacen("  drop_all", "  require_admin\n  drop_all", 1);
     std::fs::write(ws.join("users.txt"), guarded).unwrap();
     let opened = person_commits(&repo);
@@ -593,9 +570,8 @@ fn a_line_a_rebase_moves_in_a_unit_taken_over_with_no_build_summary_waits_for_a_
     assert_eq!(merged(&repo), [pushed(&repo)]);
 }
 
-/// A unit with a build summary that `ns` took over from a person, whose rebase then added a line no
-/// one has seen, stuck in the review with `verdict`: its branch is rebased, and the change request is
-/// still at the commit the person opened it with, which is returned with the `PATH` of fakes that pass.
+/// The unit's branch is rebased, and its change request is still at the commit the person opened it
+/// with, which is returned with the `PATH` of fakes that pass.
 fn taken_over_unproven(verdict: &'static str) -> (Repo, String, String) {
     let unproven = Fakes {
         first_verdict: verdict,
@@ -659,11 +635,9 @@ fn a_persons_commit_on_a_unit_taken_over_and_unproven_is_kept_and_not_shipped_un
     let (repo, path, opened) = taken_over_unproven(INCONCLUSIVE);
     let (_, reviewed) = judged(&repo);
     let mine = person_commits(&repo);
-    // The review refuses a branch the build did not leave, for this unit as for any other.
     run_with(&repo, &path, &["--merge"]).failure();
     assert_eq!(commit_of(&repo, "ns/5"), mine);
     assert_eq!(pushed(&repo), opened);
-    // A build leaves one commit.
     let squash = "git reset -q --soft HEAD~1 && \
                   git -c user.name=t -c user.email=t@t commit -q --amend --no-edit";
     script(&bin(&repo), "on-rebuild", squash);
@@ -704,10 +678,9 @@ fn a_unit_taken_over_and_unproven_is_not_resumed_over_what_a_person_pushed_since
     assert!(merged(&repo).is_empty());
 }
 
-/// A shell script that adds a commit with `theirs.txt` to `ns/5` on the origin, as a person does from
-/// another clone, and then has this clone fetch it, as `ns` does when another unit is cleaned up. The
-/// branch starts at the unit's own, or at `main`, when it is not on the origin yet. It does so only the
-/// first time it runs, and writes the commit's id to `bin/theirs`.
+/// The script pushes a commit as a person does from another clone, and then has this clone fetch
+/// it, as `ns` does when another unit is cleaned up. It does so only the first time it runs, and
+/// writes the commit's id to `bin/theirs`.
 fn person_pushes_script(repo: &Repo) -> String {
     format!(
         r#"[ -e "{bin}/theirs" ] && exit 0
@@ -728,13 +701,11 @@ cd "{repo}" && git fetch -q origin"#,
     )
 }
 
-/// The commit [`person_pushes_script`] added.
 fn theirs(repo: &Repo) -> String {
     let commit = std::fs::read_to_string(bin(repo).join("theirs")).unwrap();
     commit.trim().to_string()
 }
 
-/// Checks that `ran` stopped at the commit a person pushed, said so, and pushed and merged nothing.
 fn refused_for_theirs(repo: &Repo, ran: assert_cmd::assert::Assert) {
     let ran = ran.failure();
     let said = String::from_utf8_lossy(&ran.get_output().stderr).to_string();
@@ -750,7 +721,6 @@ fn refused_for_theirs(repo: &Repo, ran: assert_cmd::assert::Assert) {
     assert!(merged(repo).is_empty());
 }
 
-/// Has a person push to `ns/5` now, from another clone.
 fn person_pushes(repo: &Repo) -> String {
     script(&bin(repo), "person-pushes", &person_pushes_script(repo));
     let ran = std::process::Command::new(bin(repo).join("person-pushes")).status();
@@ -762,8 +732,6 @@ fn said_by(ran: &assert_cmd::assert::Assert) -> String {
     String::from_utf8_lossy(&ran.get_output().stderr).to_string()
 }
 
-/// A unit stuck in `ship`, which pushed it, that goes through the review again for a commit made in its
-/// workspace. While it does, a person pushes to its branch and this clone fetches.
 fn pushed_to_during_review() -> (Repo, String) {
     let cancelled = Fakes {
         ci: Ci::Cancelled,
@@ -777,7 +745,6 @@ fn pushed_to_during_review() -> (Repo, String) {
     (repo, path)
 }
 
-/// A unit stuck in the review, on `verdict`, that never shipped, and the `PATH` of fakes that pass.
 fn unproven(verdict: &'static str) -> (Repo, String) {
     let failing = Fakes {
         first_verdict: verdict,
@@ -808,8 +775,6 @@ fn a_run_stops_before_any_session_or_rewrite_when_the_remote_holds_a_persons_com
     }
 }
 
-/// Runs `command` with the shell as a person does, in a folder that is no repository. Git knows who they
-/// are whatever the machine is set to, and opens no editor.
 fn person_runs(repo: &Repo, path: &str, command: &str) -> std::process::Output {
     let dir = repo.path.parent().unwrap().join("person");
     std::fs::create_dir_all(&dir).unwrap();
@@ -826,8 +791,6 @@ fn person_runs(repo: &Repo, path: &str, command: &str) -> std::process::Output {
         .unwrap()
 }
 
-/// Runs what a message gives a person to run, each line as it is printed, with the shell in a folder
-/// that is no repository. `ns` there is this one, told only how to get past gates and to merge.
 fn followed(repo: &Repo, path: &str, steps: &[String]) {
     assert!(!steps.is_empty());
     let dir = repo.path.parent().unwrap().join("person");
@@ -847,9 +810,10 @@ fn followed(repo: &Repo, path: &str, steps: &[String]) {
     }
 }
 
-/// The commands of a refusal: those that drop the commit on the remote, and those that keep it.
+/// The commands that drop the commit on the remote, and those that keep it.
 ///
-/// An attempt that goes wrong is made again, so the message may be there more than once: this is the last.
+/// An attempt that goes wrong is made again, so the message may be there more than once: this is
+/// the last.
 fn ways_out(said: &str) -> (Vec<String>, Vec<String>) {
     let last = said
         .rfind("the branch ns/5 on the remote is at ")
@@ -866,7 +830,6 @@ fn ways_out(said: &str) -> (Vec<String>, Vec<String>) {
     (commands(drop), commands(keep))
 }
 
-/// Has a build leave one commit, whatever a person merged into the workspace, as its session is told to.
 fn builds_squash(repo: &Repo) {
     let squash = "git reset -q --soft $(git merge-base HEAD origin/main) && \
                   git -c user.name=t -c user.email=t@t commit -q -m 'feat: both'";
@@ -874,7 +837,6 @@ fn builds_squash(repo: &Repo) {
     script(&bin(repo), "on-build", squash);
 }
 
-/// Has the forge say that the change request is at what the origin has, not at the workspace's branch.
 fn forge_at_origin(repo: &Repo) {
     let head = format!(
         "now=$(git -C '{}' rev-parse -q --verify refs/heads/ns/5) && echo \"$now\" > '{}/pr-head'",
@@ -884,7 +846,6 @@ fn forge_at_origin(repo: &Repo) {
     script(&bin(repo), "on-pr-list", &head);
 }
 
-/// Checks that the unit merged the commit it pushed last, and whether that has the person's work.
 fn merged_with(repo: &Repo, kept: bool) {
     let head = pushed(repo);
     assert_eq!(merged(repo), std::slice::from_ref(&head));
@@ -893,20 +854,16 @@ fn merged_with(repo: &Repo, kept: bool) {
     assert!(files.contains("thing.txt"), "{files}");
 }
 
-/// Approves the merge of unit 5, as a person does.
 fn approved(repo: &Repo, path: &str) {
     run_args(repo, path, &["unit", "approve", "5"]).success();
 }
 
-/// Follows to the letter each way out of the refusal that a run of the unit `made` leaves ends on, to the
-/// merge. `made` also gives the options of that run.
 fn each_way_out(made: impl Fn() -> (Repo, String, &'static [&'static str])) {
     for keeps in [false, true] {
         let (repo, path, options) = made();
         let ran = run_with(&repo, &path, options);
         let said = said_by(&ran);
         refused_for_theirs(&repo, ran);
-        // It says the same when nothing was done about it.
         let again = run_with(&repo, &path, options);
         assert_eq!(ways_out(&said_by(&again)), ways_out(&said));
         let (drop, keep) = ways_out(&said);
@@ -921,7 +878,6 @@ fn each_way_out(made: impl Fn() -> (Repo, String, &'static [&'static str])) {
             followed(&repo, &path, &drop);
             run_with(&repo, &path, options).success();
             if !options.contains(&"--merge") {
-                // It waits for a person again, who merges it, and is then done.
                 assert!(merged(&repo).is_empty());
                 assert_ne!(pushed(&repo), theirs(&repo));
                 approved(&repo, &path);
@@ -995,7 +951,8 @@ fn each_way_out_works_for_a_unit_unproven() {
                 person_pushes(&repo);
                 forge_at_origin(&repo);
                 if opened {
-                    // Seen by `ns` as its own, for a person's is a take-over, which says its own.
+                    // `ns` sees the change request as its own, for a person's is a take-over, which
+                    // says its own.
                     let url = "https://forge.example/9";
                     std::fs::write(repo.workspace("5").join(".ns/5/ship.md"), url).unwrap();
                     forge_mark(&repo, "opened", "");
@@ -1095,10 +1052,8 @@ fn a_unit_whose_branch_the_forge_updated_from_the_base_ships_once_it_is_put_back
     merged_with(&repo, false);
 }
 
-/// What a refusal adds to "To drop it" when only the base branch was merged there.
 const UPDATED: &str = "as after \"Update branch\" on the change request";
 
-/// The commit `name` is on the origin.
 fn commit_at(repo: &Repo, name: &str) -> String {
     let id = git(&origin(repo), &["rev-parse", name]);
     id.trim().to_string()
@@ -1112,7 +1067,6 @@ fn a_refusal_lists_every_commit_a_put_back_would_lose() {
     for (does, commits, hinted) in [
         (format!("{merge}; {alice}"), 1, true),
         (format!("{bob}; {merge}; {alice}"), 2, false),
-        // Her merge changes something itself.
         (
             format!("{merge}; echo more > alice.txt; git add -A; {alice}"),
             1,
@@ -1131,7 +1085,6 @@ fn a_refusal_lists_every_commit_a_put_back_would_lose() {
             let commit = commit_at(&repo, "ns/5^1");
             listed += &format!("- {commit} by Bob: fix: bob\n");
         }
-        // Those, and neither what `ns` made nor what came with `main`.
         listed += if commits == 2 {
             "To drop them"
         } else {
@@ -1175,7 +1128,6 @@ fn a_unit_left_done_with_its_change_request_open_is_kept_as_told() {
     merged_with(&repo, true);
 }
 
-/// Takes out of the run log what an older `ns` did not write.
 fn log_of_an_older_ns(repo: &Repo) {
     let file = repo.path.join(".git/ns/runs.jsonl");
     let log = std::fs::read_to_string(&file).unwrap();
@@ -1190,7 +1142,6 @@ fn log_of_an_older_ns(repo: &Repo) {
     std::fs::write(&file, old.join("\n") + "\n").unwrap();
 }
 
-/// A unit that an older `ns` shipped, and whose build then reworked what it shipped, stuck in the review.
 fn shipped_by_an_older_ns() -> (Repo, String) {
     let cancelled = Fakes {
         ci: Ci::Cancelled,
@@ -1286,7 +1237,6 @@ fn a_commit_made_on_one_ns_does_not_know_is_kept_by_hand_with_the_diff() {
     let (_, keep) = ways_out(&said);
     let shown = person_runs(&repo, &path, &keep[0]);
     let shown = String::from_utf8(shown.stdout).unwrap();
-    // What it adds, and what the build made anew since.
     assert!(
         shown.contains("+theirs") && shown.contains("-reworked"),
         "{shown}"
@@ -1325,7 +1275,6 @@ fn a_kept_commit_that_conflicts_with_a_later_build_ships_as_the_person_resolved_
     let ran = run_with(&repo, &path, &decided);
     let (_, keep) = ways_out(&said_by(&ran));
     refused_for_theirs(&repo, ran);
-    // The command as printed stops at the conflict, which the person resolves.
     assert!(!person_runs(&repo, &path, &keep[0]).status.success());
     let ws = repo.workspace("5");
     std::fs::write(ws.join("thing.txt"), "both\n").unwrap();
@@ -1362,7 +1311,6 @@ fn a_commit_a_person_was_told_to_put_the_branch_back_at_is_not_taken_over_unjudg
     forge_at_origin(&repo);
     let said = said_by(&run_with(&repo, &path, &["--merge"]).failure());
     followed(&repo, &path, &ways_out(&said).0);
-    // Opened by a person, at the commit the review could not prove.
     forge_mark(&repo, "opened", "");
     let (proven, reviewed) = judged(&repo);
     let ran = run_with(&repo, &path, &["--merge"]).success();
@@ -1380,7 +1328,6 @@ fn a_commit_a_person_was_told_to_put_the_branch_back_at_is_not_taken_over_unjudg
     merged_with(&repo, false);
 }
 
-/// As [`person_pushes_script`], with a commit that removes `file` from the unit's change and adds nothing.
 fn person_removes_script(repo: &Repo, file: &str) -> String {
     let pushes = person_pushes_script(repo);
     let add = r#"git update-index --add --cacheinfo "100644,$blob,theirs.txt""#;
@@ -1390,13 +1337,11 @@ fn person_removes_script(repo: &Repo, file: &str) -> String {
     pushes.replace(add, &gone)
 }
 
-/// Checks that what the person pushed removes `file` and does nothing else.
 fn is_removal(repo: &Repo, file: &str) {
     let shown = ["show", "--format=", "--name-status", &theirs(repo)];
     assert_eq!(git(&repo.path, &shown).trim(), format!("D\t{file}"));
 }
 
-/// Has a person push the removal of `file` now, from another clone.
 fn person_removes(repo: &Repo, file: &str) {
     script(
         &bin(repo),
@@ -1408,7 +1353,6 @@ fn person_removes(repo: &Repo, file: &str) {
     is_removal(repo, file);
 }
 
-/// Has the builds of the unit add `extra.txt` too.
 fn builds_extra(repo: &Repo) {
     script(&bin(repo), "on-build", "echo extra > extra.txt");
 }
@@ -1417,7 +1361,6 @@ fn files_of(repo: &Repo, commit: &str) -> String {
     git(&repo.path, &["ls-tree", "--name-only", commit])
 }
 
-/// A build that amends the unit's commit with one more file.
 const AMENDS: &str = "echo more > more.txt; git add -A; \
                       git -c user.name=t -c user.email=t@t commit -q --amend --no-edit";
 
@@ -1479,19 +1422,16 @@ fn a_removal_of_all_a_unit_adds_stops_a_fresh_run_before_its_workspace_is_delete
     assert_eq!(read_calls(&repo), calls);
 }
 
-/// The sessions of the harness so far.
 fn read_calls(repo: &Repo) -> String {
     std::fs::read_to_string(bin(repo).join("claude.calls")).unwrap()
 }
 
-/// The output of the one command of `keep` that shows what the workspace lacks of the person's commit.
 fn missing(repo: &Repo, path: &str, keep: &[String]) -> String {
     let ran = person_runs(repo, path, &keep[1]);
     assert!(ran.status.success(), "{}", keep[1]);
     String::from_utf8(ran.stdout).unwrap()
 }
 
-/// A shell script that has a person run `does` in a clone of the origin with `ns/5` checked out, and push what they made.
 fn person_in_clone(repo: &Repo, does: &str) -> String {
     format!(
         r#"[ -e "{bin}/theirs" ] && exit 0
@@ -1519,7 +1459,6 @@ fn what_a_person_did_to_the_change_ships_when_they_keep_it_as_told() {
     let several = format!(
         "echo one > one.txt; {commit} one; echo two > one.txt; {commit} two; git mv extra.txt 'the extra'; {commit} three"
     );
-    // The entry of each file they touched, as it must ship.
     let extra = "100644 extra.txt=edited";
     for (does, there, gone) in [
         (&edit, vec![extra], vec![]),
@@ -1594,7 +1533,6 @@ fn a_kept_commit_whose_file_a_later_build_fixes_ships_with_no_second_refusal() {
     let ran = run_with(&repo, &path, &[]);
     let (_, keep) = ways_out(&said_by(&ran));
     refused_for_theirs(&repo, ran);
-    // The review finds a fault once, and the build it goes back to fixes the person's file.
     let _ = std::fs::remove_file(bin(&repo).join("reviewed"));
     let fails_once = Fakes {
         first_review: FAIL,
@@ -1625,7 +1563,6 @@ fn a_unit_is_not_built_again_before_the_person_puts_the_branch_back() {
     let (repo, path) = pushed_to_during_review();
     let said = said_by(&run_with(&repo, &path, &["--merge"]).failure());
     followed(&repo, &path, &ways_out(&said).1[..1]);
-    // Its work is in the workspace, but nothing says that this is all they want of it.
     let calls = read_calls(&repo);
     let decided = ["--merge", "--decide", "build", "--note", "keep it"];
     refused_for_theirs(&repo, run_with(&repo, &path, &decided));
@@ -1643,8 +1580,6 @@ fn a_commit_pushed_after_the_branch_was_put_back_is_refused_again() {
     refused_for_theirs(&repo, run_with(&repo, &path, &["--merge"]));
 }
 
-/// The reason a unit taken over with no build summary is stuck for, after a rebase that a hook
-/// changed.
 fn stuck_after_rebase(repo: &Repo, path: &str) -> String {
     let edit = "git -c user.name=t -c user.email=t@t commit -q --amend -m unseen; exit";
     rebases_amended(repo, edit, "");
@@ -1663,7 +1598,6 @@ fn a_file_git_does_not_track_or_show_is_kept_when_a_rebase_is_undone() {
         git(&repo.path, &["config", "status.showUntrackedFiles", shown]);
         let notes = repo.workspace("5").join("notes.local");
         std::fs::write(&notes, "a person's notes\n").unwrap();
-        // The base branch may ignore the file, which the unit's commit does not.
         base_advanced(&repo, ".gitignore", ignored);
         let why = stuck_after_rebase(&repo, &path);
         let back = format!("The branch is back at {opened}.");
@@ -1738,7 +1672,6 @@ fn a_person_who_edits_a_unit_stuck_in_ship_and_resumes_it_has_the_edit_judged_an
     run_with(&repo, &path, &["--merge", "--max-attempts", "1"]).failure();
     assert_eq!(run_log(&repo).last().unwrap()["to"], "stuck");
     let edited = person_commits(&repo);
-    // The checks pass from now on.
     tools(&repo, &Fakes::passing());
     let events = out_of(run_with(&repo, &path, &["--merge", "--max-attempts", "1"]).success());
     assert_eq!(unreviewed(&events)[0]["unreviewed"], edited);
@@ -1757,12 +1690,10 @@ fn a_unit_with_a_persons_commit_ships_however_often_the_base_moves_after_its_rev
     run_with(&repo, &path, &once).failure();
     person_commits(&repo);
     tools(&repo, &Fakes::passing());
-    // Another change merges during the review, and two more while `ship` waits.
     let during = base_advance_script(&repo, "during.txt", "during $$");
     script(&bin(&repo), "on-prove", &during);
     base_moves_on_checks(&repo, 2);
     let events = out_of(run_with(&repo, &path, &once).success());
-    // Only the person's own commit was new.
     assert_eq!(unreviewed(&events).len(), 1, "{events:?}");
     assert_eq!(judged(&repo), (2, 6));
     let head = pushed(&repo);
@@ -1791,13 +1722,11 @@ fn a_commit_a_rebase_drops_is_said_by_the_number_of_commits() {
     person_commits(&repo);
     gates_to(&repo, &path, "ship");
     let because = "the number of its commits is 1, and that of";
-    // The base branch gets the person's change too.
     rebase_judged(&repo, &path, ["person.txt", "a person's edit"], because);
 }
 
-/// Has the base branch undo what it said when a unit in `ship` started from it, and the next rebase
-/// put that back as if the unit held it, after `hide`, which is given the commit in `$x` whose
-/// parents are to be hidden, so that the unit seems to start before the base branch said it.
+/// `hide` is given, in `$x`, the commit whose parents are to be hidden, so that the unit seems to
+/// start before the base branch said it.
 fn undone_put_back(hide: &str) {
     let repo = Repo::new();
     main_published(&repo);
@@ -1882,7 +1811,6 @@ fn a_unit_stopped_in_ship_after_a_rebase_ships_that_commit_when_resumed() {
     let (repo, path) = mergeable(&pending);
     gates_to(&repo, &path, "ship");
     base_advanced_for_ship(&repo, "other.txt", "other");
-    // Stopped while it waits for the checks of the rebased commit.
     script(
         &bin(&repo),
         "on-pr-checks",
@@ -1910,7 +1838,6 @@ fn accepting_the_findings_ships_what_the_last_review_judged_and_nothing_put_ther
     let path = out_of_rounds(&repo);
     let accepted = commit_of(&repo, "ns/5");
     let before = judged(&repo);
-    // What is not committed would be left out, so it is refused before anything ships.
     let edit = repo.workspace("5").join("edit.txt");
     std::fs::write(&edit, "an edit\n").unwrap();
     let out = run_with(&repo, &path, &["--decide", "accept"]).failure();
@@ -1935,7 +1862,6 @@ fn accepting_the_findings_ships_what_the_last_review_judged_and_nothing_put_ther
 #[test]
 fn a_branch_that_keeps_moving_leaves_the_unit_stuck_and_its_commit_and_why_are_shown() {
     let (repo, path) = mergeable(&Fakes::passing());
-    // Every review session is followed by a commit it did not see.
     script(&bin(&repo), "move-now", &move_script(&repo));
     let moves = format!("rm -f '{0}/unseen'; '{0}/move-now';", bin(&repo).display());
     claude_hooked(&repo, "echo reviewed the diff;", &moves);
@@ -2001,7 +1927,6 @@ fn a_branch_moved_while_the_unit_waits_for_a_merge_is_not_pushed_with_the_next_r
     assert!(review_prompt(&repo, 4).contains("+unseen"));
 }
 
-/// What the risk classifier was shown the `n`th time it was asked.
 fn risk_prompt(repo: &Repo, n: usize) -> String {
     std::fs::read_to_string(bin(repo).join(format!("risk.prompt.{n}"))).unwrap()
 }

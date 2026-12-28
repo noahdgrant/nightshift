@@ -97,7 +97,6 @@ fn a_unit_that_is_not_held_is_refused_by_release() {
 fn a_unit_that_cannot_be_read_does_not_stop_the_others() {
     let repo = Repo::new();
     forge(&repo, "Spec.", &["status:ready-for-agent"]);
-    // The fake forge knows no unit 5.
     let out = ns(&repo, &["unit", "hold", "5", "4"]).failure();
     assert_eq!(
         printed(&out),

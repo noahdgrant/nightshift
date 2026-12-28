@@ -4,8 +4,6 @@ use crate::run::{codeowners_set, lines, manifest_set, tools, Fakes};
 
 use assert_cmd::Command;
 
-/// Writes a machine config whose `[notify]` runs a command that appends the `NS_NOTIFY_*` it is
-/// given to `calls`, and returns the config's path and `calls`.
 fn machine(repo: &Repo, on: Option<&str>) -> (std::path::PathBuf, std::path::PathBuf) {
     let tmp = repo.path.parent().unwrap();
     let calls = tmp.join("calls");
@@ -22,7 +20,6 @@ fn machine(repo: &Repo, on: Option<&str>) -> (std::path::PathBuf, std::path::Pat
     (config, calls)
 }
 
-/// Writes a machine config with `text` and returns its path.
 fn config_with(repo: &Repo, text: &str) -> std::path::PathBuf {
     let config = repo.path.parent().unwrap().join("machine.toml");
     std::fs::write(&config, text).unwrap();
@@ -232,7 +229,6 @@ fn a_unit_resumed_into_stuck_again_does_not_tell_stuck_twice() {
     run_with_config(&repo, &broken(), &config, &["--gates", "auto"]).failure();
     let made = calls(&calls_file);
     assert_eq!(made.len(), 1, "{made:?}");
-    // A move it has not made yet still tells.
     run_with_config(&repo, &Fakes::passing(), &config, &["--gates", "auto"]).success();
     let made = calls(&calls_file);
     assert_eq!(made.len(), 2, "{made:?}");

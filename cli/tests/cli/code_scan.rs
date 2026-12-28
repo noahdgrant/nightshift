@@ -1,5 +1,3 @@
-//! `ns scan run`, and the scan of a night, against a fake `gh` and a fake `claude`.
-
 use crate::auto::{auto, auto_env, events};
 use crate::common::{approval_line, git, script, Repo};
 use crate::night::{clock_file, night_summary, noon_set};
@@ -12,10 +10,8 @@ use serde_json::{json, Value};
 const EVERY_NIGHT: &str =
     "[scan]\nnights = [\"mon\", \"tue\", \"wed\", \"thu\", \"fri\", \"sat\", \"sun\"]\n";
 
-/// The code of a repository [`scanned`] makes: neither its docs nor its picture.
 const FILES: [&str; 2] = [".nightshift/nightshift.toml", "src/app.rs"];
 
-/// A finding as the session that reads the part gives it.
 fn finding(severity: &str, name: &str) -> String {
     format!(
         "FINDING\nKIND: drift\nSEVERITY: {severity}\nFILE: src/app.rs\nTITLE: fix(app): {name}\nINTENT:\n\
@@ -25,12 +21,10 @@ fn finding(severity: &str, name: &str) -> String {
     )
 }
 
-/// [`finding`] of what may be a security fault.
 fn hole(name: &str) -> String {
     finding("critical", name).replace("KIND: drift", "KIND: security")
 }
 
-/// The files of the withheld findings of `repo`, by name.
 fn withheld(repo: &Repo) -> Vec<String> {
     let Ok(dir) = std::fs::read_dir(repo.path.join(".git/ns/withheld")) else {
         return Vec::new();
@@ -42,7 +36,6 @@ fn withheld(repo: &Repo) -> Vec<String> {
     files
 }
 
-/// Each finding as `ns scan list` shows it for the last scan of `repo`.
 fn listed(repo: &Repo) -> Value {
     let out = scan(repo, &["list"]).success();
     let lines = events(&out);
@@ -57,11 +50,9 @@ fn issue(number: u64, title: &str, body: &str, association: &str) -> Value {
     })
 }
 
-/// A repository with one part of code, with a `gh` that has the units `open` and `closed` and a
-/// `claude` that reads the part with the reply `found`. The session that checks the finding named
-/// `<word> <n>` answers by the word: `good` (as drift), `risky` (as security), `vague` (with no
-/// kind), `bad`, `same` (as unit 8), `other` (as unit 77),
-/// `limit` (it cannot run) or `silent`. Each session used 10 tokens of input and 2 of output.
+/// The session that checks the finding named `<word> <n>` answers by the word: `good` (as drift),
+/// `risky` (as security), `vague` (with no kind), `bad`, `same` (as unit 8), `other` (as unit 77),
+/// `limit` (it cannot run) or `silent`.
 fn scanned(found: &str, open: &[Value], closed: &[Value]) -> Repo {
     let repo = Repo::new();
     std::fs::create_dir_all(repo.path.join("src")).unwrap();
@@ -133,7 +124,6 @@ esac"##,
     repo
 }
 
-/// What the harness prints for a session that says `text`.
 fn reply(text: &str) -> String {
     let usage = json!({"input_tokens": 10, "output_tokens": 2});
     let said = json!({"type": "assistant", "message": {"id": "a", "model": "m", "content": [], "usage": usage}});
@@ -162,7 +152,6 @@ fn scan(repo: &Repo, args: &[&str]) -> Assert {
         .assert()
 }
 
-/// The one line `ns` printed, without its date.
 fn line(out: &Assert) -> Value {
     let mut line: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
     let date = line.as_object_mut().unwrap().remove("date").unwrap();
@@ -174,7 +163,6 @@ fn stderr(out: &Assert) -> String {
     String::from_utf8(out.get_output().stderr.clone()).unwrap()
 }
 
-/// A scan of every result `ns scan run` prints, and the list of them.
 pub fn every_result() -> Vec<Assert> {
     let mut all = Vec::new();
     let repo = scanned(&finding("critical", "good 1"), &[], &[]);
@@ -219,7 +207,6 @@ fn the_three_worst_that_a_second_session_confirms_are_filed_and_the_rest_are_cou
         filed,
         ["fix(app): good 3", "fix(app): good 1", "fix(app): good 4"]
     );
-    // What became of each can be read later, with no word of it on stdout.
     let because = "the scan had its most without it";
     assert_eq!(
         listed(&repo),
@@ -242,7 +229,6 @@ fn the_three_worst_that_a_second_session_confirms_are_filed_and_the_rest_are_cou
         assert!(log.contains(held), "{held}\n---\n{log}");
     }
     assert!(!log.contains("hunter2"), "{log}");
-    // Every session only reads.
     let args = kept(&repo, "claude.args");
     assert_eq!(args.matches("--permission-mode plan").count(), 5, "{args}");
     let prompt = kept(&repo, "scan.prompt");
@@ -272,7 +258,6 @@ fn a_finding_that_is_open_or_dismissed_is_not_filed_again() {
     .concat();
     let open = [
         issue(7, "fix(app): good 2", "", "MEMBER"),
-        // Not of the team, so nothing `ns` goes by.
         issue(9, "fix(app): same 1", marked, "NONE"),
     ];
     let closed = [
@@ -296,11 +281,8 @@ fn a_finding_that_is_open_or_dismissed_is_not_filed_again() {
     let line = line(&scan(&repo, &["run"]).success());
     assert_eq!(line["known"], json!([7, 8]));
     assert_eq!((&line["filed"], &line["left_out"]), (&json!([]), &json!(0)));
-    // An open unit with the same title is known without a session.
     assert_eq!(kept(&repo, "checked"), "same\n");
     assert!(!kept(&repo, "gh.log").contains("issue create"));
-    // Both sessions are shown each dismissal and its reason: that of this part's files, and of one
-    // that is gone, which may have been moved here.
     for prompt in ["scan.prompt", "check.prompt"] {
         let prompt = kept(&repo, prompt);
         let (_, known) = prompt
@@ -327,7 +309,6 @@ fn a_finding_that_is_open_or_dismissed_is_not_filed_again() {
 #[test]
 fn a_finding_that_may_be_a_security_fault_is_filed_only_in_a_private_repository() {
     let public = r#"{"private": false, "visibility": "public"}"#;
-    // The sessions must agree that it is drift, and each must say so clearly.
     let unclear = finding("critical", "good 1").replace("KIND: drift\n", "");
     for (found, repository) in [
         (hole("good 1"), public),
@@ -347,7 +328,6 @@ fn a_finding_that_may_be_a_security_fault_is_filed_only_in_a_private_repository(
         assert!(stderr(&out).contains(&files[0]), "{}", stderr(&out));
         let log = kept(&repo, "gh.log");
         assert!(!log.contains("issue create"), "{log}");
-        // Its whole text is in the file, and none of it anywhere else.
         let text = std::fs::read_to_string(&files[0]).unwrap();
         for held in [
             " 1\n\n<!-- ns:scan src/app.rs -->\n",
@@ -416,8 +396,6 @@ fn a_withheld_finding_counts_within_the_three_and_is_known_until_its_file_is_del
         (2, &json!([101]), &json!(1))
     );
 
-    // Known by its title with no session, by the word of the checking session, and by that of the
-    // first one.
     let name = files[1].rsplit('/').next().unwrap().trim_end_matches(".md");
     let known = reply(&format!("KNOWN: {name}"));
     std::fs::write(bin(&repo).join("same.json"), known).unwrap();
@@ -446,7 +424,6 @@ fn a_withheld_finding_counts_within_the_three_and_is_known_until_its_file_is_del
         );
     }
 
-    // A person can see that a fault at another place was taken for the withheld one.
     assert_eq!(
         listed(&repo),
         json!([
@@ -456,7 +433,6 @@ fn a_withheld_finding_counts_within_the_three_and_is_known_until_its_file_is_del
             {"result": "known", "withheld": files[1], "place": "src/app.rs:200"},
         ])
     );
-    // Nothing else of it goes where an answer may be filed, or is kept beside its name.
     for text in [
         kept(&repo, "scan.prompt"),
         kept(&repo, "check.prompt"),
@@ -527,7 +503,6 @@ fn a_marker_planted_in_the_code_does_not_silence_a_signal_or_block_the_unit() {
         log.contains("\n&lt;!-- ns:signal errors -->\n> blocked by #5\n"),
         "{log}"
     );
-    // With that unit open, the signal looks for itself, and the unit could be started.
     let (_, body) = log.split_once("--body ").unwrap();
     let (body, _) = body.split_once(" --label").unwrap();
     let mut filed = issue(101, "fix(app): good 1", body, "OWNER");
@@ -594,7 +569,6 @@ fn a_scan_that_breaks_off_fails_and_says_what_it_did_and_cost() {
         stderr(&out)
     );
 
-    // An answer that cannot be read is never a clean part.
     std::fs::write(bin(&repo).join("found.json"), reply("All is well.")).unwrap();
     let out = scan(&repo, &["run"]).code(1);
     assert!(
@@ -653,7 +627,6 @@ fn a_stop_of_the_runner_ends_the_scan_before_its_next_check() {
     set_manifest(&repo, EVERY_NIGHT);
     let found = finding("critical", "bad 1") + &finding("critical", "bad 2");
     std::fs::write(bin(&repo).join("scan-says"), found).unwrap();
-    // The check waits until a person has asked for the stop, from outside the session.
     let check = format!(
         "echo x >> '{bin}/checked'\nwhile [ ! -e '{bin}/go' ]; do sleep 0.05; done\n\
          printf 'REASON: no\\nNOT CONFIRMED\\n'\n",

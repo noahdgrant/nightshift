@@ -4,7 +4,6 @@ use crate::run::{codeowners_set, run_merged, run_with, tools, Fakes};
 use assert_cmd::Command;
 use serde_json::{json, Value};
 
-/// Runs `ns unit run 5` on a unit whose harness fails, with no `[notify]`, so it gets stuck.
 pub fn stuck(repo: &Repo) -> assert_cmd::assert::Assert {
     let config = repo.path.parent().unwrap().join("machine.toml");
     std::fs::write(&config, "").unwrap();
@@ -65,7 +64,6 @@ fn wait_since_prints_a_move_another_run_made_with_no_notify_set() {
 fn a_move_is_logged_for_wait_when_the_forge_cannot_get_the_unit() {
     let repo = Repo::new();
     let bin = repo.path.parent().unwrap().join("bin");
-    // Once `ns unit run` has labelled the unit stuck, the forge's unit lookup fails.
     let gone = bin.join("fails-api-repos/{owner}/{repo}/issues/5");
     std::fs::create_dir_all(&bin).unwrap();
     crate::common::script(
@@ -124,7 +122,6 @@ fn wait_refuses_a_move_it_does_not_know() {
     assert!(err.contains("none of stuck, waiting_for_human"), "{err}");
 }
 
-/// Fakes whose retrospective ends on a usage limit with no reset, after the change has merged.
 fn limited_retrospective() -> Fakes {
     Fakes {
         retro: "limit",
@@ -132,7 +129,6 @@ fn limited_retrospective() -> Fakes {
     }
 }
 
-/// The move `ns unit wait --since 0` prints for `on`, without its time.
 fn waited(repo: &Repo, on: &str) -> Value {
     let out = wait(repo, &["--since", "0", "--timeout", "0", "--on", on]).success();
     let mut found: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();

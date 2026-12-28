@@ -5,12 +5,9 @@ use assert_cmd::Command;
 pub const PLAN: &str =
     "## Slices\n\n1. **First**: does a. Proof: test a.\n2. **Second**: does b. Proof: test b.\n\n\
      ## What changes\n\n- `a.rs` (new): a\n\n## Risks\n\nNone.";
-/// The line a comment with a record opens with.
 pub const WRITTEN: &str = "🤖 *Posted by nightshift, an AI agent.* Written with";
 
-/// A fake `gh` that serves unit 4 with `body` and `labels` and the comments [`comments`] gave it, and
-/// logs what it is asked. A label it is told to add takes the place of those the unit has, and a
-/// comment is added or changed as it is told to. Only paths under `owned/` have an owner.
+/// A label it is told to add takes the place of those the unit has.
 pub fn forge(repo: &Repo, body: &str, labels: &[&str]) {
     crate::run::codeowners_set(repo, "/owned/ @ann\n");
     let bin = repo.path.parent().unwrap().join("bin");
@@ -46,8 +43,7 @@ esac"#,
     );
 }
 
-/// Gives unit 4 these comments, each its id, its text and the association of its author. The first is
-/// the oldest.
+/// Each is an id, a text and the association of its author, the oldest first.
 pub fn comments(repo: &Repo, comments: &[(u64, &str, &str)]) {
     let page: Vec<_> = comments
         .iter()
@@ -70,19 +66,16 @@ pub fn gh_log(repo: &Repo) -> String {
     std::fs::read_to_string(repo.path.parent().unwrap().join("bin/gh.log")).unwrap_or_default()
 }
 
-/// The labels unit 4 has now, as the forge writes them.
 pub fn unit_labels(repo: &Repo) -> String {
     let unit = std::fs::read(repo.path.parent().unwrap().join("bin/unit")).unwrap();
     let unit: serde_json::Value = serde_json::from_slice(&unit).unwrap();
     unit["labels"].to_string()
 }
 
-/// Runs `ns` with `args`, with the fakes in `bin` first on the path.
 pub fn ns(repo: &Repo, args: &[&str]) -> assert_cmd::assert::Assert {
     ns_command(repo, args).assert()
 }
 
-/// The command [`ns`] runs.
 pub fn ns_command(repo: &Repo, args: &[&str]) -> Command {
     let bin = repo.path.parent().unwrap().join("bin");
     let mut cmd = Command::cargo_bin("ns").unwrap();
@@ -95,8 +88,6 @@ pub fn ns_command(repo: &Repo, args: &[&str]) -> Command {
     cmd
 }
 
-/// A fake `claude` that answers every headless session with `reply`, and what is asked of the risk of
-/// a change with what the file `risk` in `bin` says, or with a pass.
 pub fn claude_answers(repo: &Repo, reply: &str) {
     let bin = repo.path.parent().unwrap().join("bin");
     script(
@@ -114,20 +105,15 @@ EOF"#,
     );
 }
 
-/// Has the fake `claude` leave unit 4 with `status` before it answers, as when somebody changed it
-/// during the session.
 pub fn status_changes_in_session(repo: &Repo, status: &str) {
     let change = format!(r#"s/"labels":\[[^]]*\]/"labels":[{{"name":"{status}"}}]/"#);
     changes_in_session(repo, "unit", &change);
 }
 
-/// Has the fake `claude` put `new` for `old` in the comments of unit 4 before it answers, as when
-/// somebody edited one during the session.
 pub fn comment_edited_in_session(repo: &Repo, old: &str, new: &str) {
     changes_in_session(repo, "comments", &format!("s/{old}/{new}/"));
 }
 
-/// Has the fake `claude` change the file `name` in `bin` with the `sed` script `change` before it answers.
 pub fn changes_in_session(repo: &Repo, name: &str, change: &str) {
     let bin = repo.path.parent().unwrap().join("bin");
     let claude = std::fs::read_to_string(bin.join("claude")).unwrap();
@@ -366,7 +352,6 @@ fn event(out: &assert_cmd::assert::Assert) -> serde_json::Value {
 
 const SPEC: &str = "<!-- ns:spec -->\nDo it.";
 
-/// What the fake `claude` says of the risk of a change.
 fn risk(repo: &Repo, answer: &str) {
     std::fs::write(repo.path.parent().unwrap().join("bin/risk"), answer).unwrap();
 }
@@ -414,7 +399,6 @@ fn a_spec_approved_on_the_unit_or_by_ns_is_planned_and_a_safe_plan_goes_on_by_it
         assert!(log.contains(&approval_line("cleared", "plan", &["Do it.", PLAN])));
         assert!(!log.contains("The spec was skipped"), "{log}");
         assert!(unit_labels(&repo).contains("status:ready-for-agent"));
-        // The classifier read what the change is to be built from.
         let asked =
             std::fs::read_to_string(repo.path.parent().unwrap().join("bin/risk.prompt")).unwrap();
         assert!(asked.contains("Do it.") && asked.contains(PLAN), "{asked}");
@@ -463,13 +447,10 @@ fn an_approval_by_hand_that_the_forge_shows_as_code_does_not_count() {
     }
 }
 
-/// Plans unit 4, whose spec a person approved, with `changes` as what the plan changes, and returns
-/// what `ns` printed and why it says the plan waits.
 fn planned_risky(repo: &Repo, changes: &str) -> (serde_json::Value, String) {
     planned_as(repo, &PLAN.replace("- `a.rs` (new): a", changes))
 }
 
-/// Like [`planned_risky`], with the whole `plan`.
 fn planned_as(repo: &Repo, plan: &str) -> (serde_json::Value, String) {
     forge(repo, "Vague.", &["status:needs-define"]);
     comments(repo, &[(31, SPEC, "OWNER"), (32, "/approve spec", "OWNER")]);
@@ -525,8 +506,6 @@ fn a_plan_that_touches_an_owned_path_or_names_none_that_can_be_read_waits_for_a_
     }
 }
 
-/// Plans unit 4 with `plan` where `CODEOWNERS` holds `owners` and the base branch has a `Dockerfile`,
-/// `src/exact.rs` and `cli/Dockerfile`, and returns what the forge was told.
 fn planned_where(owners: &str, plan: &str) -> String {
     let repo = Repo::new();
     forge(&repo, "Vague.", &["status:needs-define"]);
@@ -552,7 +531,6 @@ fn a_plan_that_names_a_file_with_an_owner_anywhere_waits_and_an_ordinary_one_doe
     let owners = "/owned/ @ann\n/src/exact.rs @ann\n/Dockerfile @ann\n";
     let (slice, change, risk) = ("does b.", "(new): a", "None.");
     for (from, to, file) in [
-        // In a slice.
         ("**First**", "**First, in `owned/x.rs`**", "owned/x.rs"),
         (slice, "does b as owned/x.rs does.", "owned/x.rs"),
         (slice, "see ./owned/x.rs.", "owned/x.rs"),
@@ -583,7 +561,6 @@ fn a_plan_that_names_a_file_with_an_owner_anywhere_waits_and_an_ordinary_one_doe
         ),
         (slice, "in `owned/`", "owned/"),
         (slice, "in `owned/*.rs`", "owned/"),
-        // Under what changes.
         (change, "(new): moved to `owned/x.rs`", "owned/x.rs"),
         (change, "(new): a\n  1. `owned/x.rs`: b", "owned/x.rs"),
         (change, "(new): a\n  | owned/x.rs | b |", "owned/x.rs"),
@@ -609,7 +586,6 @@ fn a_plan_that_names_a_file_with_an_owner_anywhere_waits_and_an_ordinary_one_doe
             "(new): a\n\n### Dockerfile\n\n- `b.rs` (new): b",
             "Dockerfile",
         ),
-        // Under a heading that a plan does not have.
         (
             change,
             "(new): a\n\n## Tests\n\n- `owned/x.rs`: b",
@@ -626,7 +602,6 @@ fn a_plan_that_names_a_file_with_an_owner_anywhere_waits_and_an_ordinary_one_doe
             "owned/x.rs",
         ),
         (change, "(new): a\n\n## `owned/x.rs`", "owned/x.rs"),
-        // In a risk, and at the end.
         (risk, "```\nvi owned/x.rs\n```", "owned/x.rs"),
         (risk, "None.\n\n**Policies**: `owned/x.rs`", "owned/x.rs"),
     ] {
@@ -695,7 +670,7 @@ fn a_path_that_ends_like_one_with_an_owner_is_a_file_of_its_own() {
         .replace("- `a.rs` (new)", "- `web/Dockerfile` (new)");
     let log = planned_where("/owned/ @ann\n/Dockerfile @ann\n", &plan);
     assert!(log.contains("ns:cleared plan"), "{log}");
-    // The rest of a path is owned under a rule for every file, and is no file.
+    // `*` would give an owner to the end of a path, such as `a/b.rs`, which is no file.
     let plan = PLAN.replace("does b.", "reads src/a/b.rs, src/../../b.rs and src/a/.");
     let log = planned_where("* @ann\n/src/\na.rs\n", &plan);
     assert!(log.contains("ns:cleared plan"), "{log}");

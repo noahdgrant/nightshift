@@ -1,7 +1,5 @@
 #!/bin/sh
-# Runs CI locally: the fmt, clippy and test checks .github/workflows/ci.yml runs.
-# CI runs this script through `ns check`, so it cannot call `ns check` itself.
-# --fast skips the tests.
+# `ns check` runs this script, so it cannot call `ns check` itself.
 set -eu
 # A hook inherits what git was run with, such as `git -c`, and the tests run git in repositories of
 # their own. Git lists the variables that belong to one repository, all but the namespace.

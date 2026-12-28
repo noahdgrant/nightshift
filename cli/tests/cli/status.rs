@@ -4,7 +4,6 @@ use crate::run::run_args;
 use assert_cmd::Command;
 use serde_json::{json, Value};
 
-/// A unit as the fake `gh` lists it.
 fn unit(number: u64, labels: &[&str]) -> String {
     let labels: Vec<_> = labels
         .iter()
@@ -16,8 +15,6 @@ fn unit(number: u64, labels: &[&str]) -> String {
     )
 }
 
-/// Runs `ns unit list` against a fake `gh` that lists `issues` and has a change request only on the
-/// branches of `change_requests`, each with its state. `runs` is the run log.
 fn run_status(
     issues: &[String],
     change_requests: &[(u64, &str)],
@@ -35,8 +32,6 @@ fn run_status_in(
     run_ns(repo, issues, change_requests, runs, "[]", &["unit", "list"])
 }
 
-/// Runs `ns` with `args` against a fake `gh`. It answers `gh api .../issues/<n>` with the issue
-/// of that number in `issues` and fails for any other; `checks` is what `gh pr checks` prints.
 fn run_ns(
     repo: &Repo,
     issues: &[String],
@@ -204,8 +199,6 @@ fn a_last_move_with_a_bad_from_state_still_gives_its_state() {
     assert_eq!(json["units"][0]["moved_at"], 1);
 }
 
-/// A repository whose base branch is published and which has a workspace for unit 7 on `ns/7`,
-/// made from that base. Unit 7 has an open change request.
 fn open_unit_repo() -> Repo {
     let repo = Repo::new();
     git(&repo.path, &["push", "-q", "origin", "main"]);
@@ -223,7 +216,6 @@ fn open_unit_repo() -> Repo {
     repo
 }
 
-/// Adds a commit to the origin's `main`, through a clone of its own.
 fn base_moves(repo: &Repo) {
     let other = repo.path.parent().unwrap().join("other");
     let origin = repo.path.parent().unwrap().join("origin.git");
@@ -305,7 +297,6 @@ fn a_merged_change_request_shows_no_base() {
     assert_eq!(json["units"][0]["change_request"]["base"], Value::Null);
 }
 
-/// Holds `unit-<n>.lock` in the repository's `ns` state directory the way `ns unit run` does.
 fn lock_held(repo: &Repo, unit: u64, record: &str) -> std::fs::File {
     lock_held_named(repo, &format!("unit-{unit}.lock"), record)
 }
@@ -342,7 +333,7 @@ fn a_lock_file_left_by_a_process_killed_with_sigkill_reads_as_not_running() {
     let dir = repo.path.join(".git/ns");
     std::fs::create_dir_all(&dir).unwrap();
     let lock = dir.join("unit-3.lock");
-    // Takes the lock, records itself, then waits; `exec` keeps one process, so SIGKILL ends it.
+    // `exec` keeps one process, so SIGKILL ends it.
     let mut child = std::process::Command::new("sh")
         .arg("-c")
         .arg(r#"exec 9>"$1"; flock 9; echo "$$ 1700000000" >&9; echo ready; exec sleep 60"#)
@@ -443,8 +434,6 @@ fn a_unit_not_in_progress_is_never_stale() {
     }
 }
 
-// `ns unit list <unit>`
-
 fn detail_in(
     repo: &Repo,
     issues: &[String],
@@ -469,7 +458,6 @@ fn detail_with(
     serde_json::from_slice(&out.get_output().stdout).unwrap()
 }
 
-/// A repository with unit 7's workspace, its recorded base at `main`, and `files` committed in it.
 fn workspace_with(files: &[(&str, &str)]) -> Repo {
     let repo = open_unit_repo();
     git(&repo.path, &["update-ref", "refs/ns/base/ns/7", "main"]);
@@ -501,7 +489,6 @@ fn a_unit_is_described_with_its_base_fields_and_nothing_is_changed() {
     assert!(out.get("needs").is_none());
     assert!(out.get("artifacts").is_none());
     assert!(out.get("findings").is_none());
-    // Nothing the run changed: the log, the labels (no `gh` call that writes) and the workspace.
     assert_eq!(
         std::fs::read_to_string(repo.path.join(".git/ns/runs.jsonl")).unwrap(),
         runs
@@ -588,7 +575,6 @@ fn checks_are_pending_passing_or_failing_with_the_names_of_the_failing() {
         ),
         json!({"url": url, "state": "open", "checks": {"state": "failing", "failing": ["lint", "test"]}})
     );
-    // A merged request has no checks to wait for.
     let merged = detail_in(&repo, &issues, &[(7, "MERGED")], "", "[]")["change_request"].clone();
     assert_eq!(merged, json!({"url": url, "state": "merged"}));
 }
@@ -620,7 +606,6 @@ fn a_unit_that_is_running_or_done_has_no_stopped() {
     }
 }
 
-/// Commits `text` as the `CODEOWNERS` of the base branch and moves unit 7 onto it.
 fn owners_on_base(repo: &Repo, text: &str) {
     crate::run::codeowners_set(repo, text);
     git(&repo.workspace("7"), &["rebase", "-q", "main"]);
@@ -652,7 +637,6 @@ fn a_unit_stuck_as_inconclusive_lists_the_requirements_still_unproven() {
         out["needs"],
         json!({"unproven": ["### R2\nINCONCLUSIVE: needs staging"]})
     );
-    // The workspace is where the list comes from: without it there is none.
     git(
         &repo.path,
         &[
@@ -668,12 +652,10 @@ fn a_unit_stuck_as_inconclusive_lists_the_requirements_still_unproven() {
 
 #[test]
 fn a_unit_waiting_for_a_person_for_another_reason_has_no_needs() {
-    // Waiting with no open change request: ns does not know what the person must do.
     let repo = workspace_with(&[("a.txt", "x\n")]);
     let issues = [unit(7, &["status:waiting-for-human"])];
     let out = detail_in(&repo, &issues, &[], "", "[]");
     assert!(out.get("needs").is_none(), "{out}");
-    // An open request that touches nothing a person must review.
     owners_on_base(&repo, "*\n");
     let out = detail_in(&repo, &issues, &[(7, "OPEN")], "", "[]");
     assert!(out.get("needs").is_none(), "{out}");
@@ -720,7 +702,6 @@ fn findings_are_counted_for_the_latest_proof_and_each_review_session() {
             "review": {"Behavior": 1, "Requirements and tests": 0, "Maintainability": 2},
         })
     );
-    // With the flag the text comes too, and the counts are as before.
     let out = detail_with(&repo, &issues, &[], "", "[]", &["--findings"]);
     assert_eq!(out["findings"]["proof"], 2);
     assert_eq!(
@@ -737,7 +718,6 @@ fn a_unit_whose_checks_never_ran_has_no_findings() {
     assert!(out.get("findings").is_none(), "{out}");
 }
 
-/// A kept `claude` session of unit 7 whose one message used these tokens.
 fn keep_session(repo: &Repo, name: &str, usage: Option<(u64, u64, u64, u64)>) {
     let dir = repo.path.join(".git/ns/transcripts/7");
     std::fs::create_dir_all(&dir).unwrap();
@@ -800,9 +780,6 @@ fn a_unit_with_no_kept_session_has_no_totals_and_zero_known() {
     );
 }
 
-// `ns unit list --attention`
-
-/// A unit as the fake `gh` lists it, with a body and its address on the forge.
 fn unit_at(number: u64, labels: &[&str], body: &str) -> String {
     let mut unit: Value = serde_json::from_str(&unit(number, labels)).unwrap();
     unit["body"] = body.into();
@@ -837,8 +814,6 @@ fn attention_in(
         .collect()
 }
 
-/// What `ns unit list`, `ns unit list --attention --json` and `ns unit show` print of units that
-/// have between them each field but those of an offer and of an approval that is waited for.
 pub struct Described {
     pub list: Vec<Value>,
     pub attention: Vec<Value>,
@@ -1031,8 +1006,6 @@ fn a_unit_that_needs_a_decision_points_at_the_unit_or_at_ns_define() {
         &[
             unit_at(1, &["status:needs-info"], ""),
             unit_at(2, &["status:needs-define"], ""),
-            // Waiting with its run done and no open change request: hardware, credentials or a
-            // decision only the person knows.
             unit_at(3, &["status:waiting-for-human"], ""),
         ],
         &[(3, "CLOSED")],
@@ -1128,7 +1101,6 @@ fn units_that_need_nobody_are_left_out() {
             unit_at(4, &["status:needs-info"], ""),
             unit_at(5, &["status:needs-triage"], ""),
             unit_at(6, &["status:needs-repro"], ""),
-            // Done, and merged by a person: `ns` grades and cleans it up on its own.
             unit_at(7, &["status:waiting-for-human"], ""),
         ],
         &[(7, "MERGED")],
@@ -1294,8 +1266,6 @@ fn the_old_waiting_label_also_needs_a_person_and_pending_checks_are_named() {
     assert_eq!(out[0]["checks"], json!({"state": "pending"}));
 }
 
-/// What `ns unit list` gives as `approved` for unit 7, with an open change request unless
-/// `state` says otherwise, when the approvals file holds `approvals`.
 fn approved_of(approvals: Option<Value>, state: &str) -> Value {
     let repo = Repo::new();
     if let Some(approvals) = approvals {
@@ -1371,7 +1341,6 @@ fn a_unit_counts_how_often_a_rebase_conflict_sent_it_back() {
         "\n",
         r#"{"unit":"7","from":"review","to":"build","reason":"conflict","at":2}"#,
         "\n",
-        // A refresh of an open change request that conflicted, and one whose checks failed.
         r#"{"unit":"7","from":"clean_up","to":"build","reason":"failed","conflicts":[{"file":"a"}],"at":3}"#,
         "\n",
         r#"{"unit":"7","from":"ship","to":"build","reason":"failed","at":4}"#,
@@ -1401,7 +1370,6 @@ fn a_unit_waits_for_another_only_while_its_run_does() {
     assert_eq!(shown(&format!("{waits}\n{over}")), Value::Null);
     let moved = r#"{"unit":"7","from":"ship","to":"ship","reason":"went_wrong","at":1700000002}"#;
     assert_eq!(shown(&format!("{waits}\n{moved}")), Value::Null);
-    // Left by a run that died.
     assert_eq!(
         shown(&waits.replace("1700000001", "1600000000")),
         Value::Null

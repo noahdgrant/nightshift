@@ -1,10 +1,8 @@
 #!/bin/bash
-# Fails when a commit HEAD reaches holds a secret, in a file or in its message. With
-# --revision <rev> it reads the commits that one reaches, and with --staged the staged change.
-# It never prints the secret or sends it anywhere. A finding that is not a secret, or one
-# already revoked, is accepted in .betterleaksignore with its reason, and nowhere else: a
-# comment that tells the scanner to skip its line is not obeyed.
-# --if-installed is for the hooks: with no scanner it says so and passes.
+# Reads every commit that HEAD, or the commit --revision names, reaches, or with --staged the
+# staged change. It never prints the secret or sends it anywhere. A finding is accepted in
+# .betterleaksignore and nowhere else: a comment that tells the scanner to skip its line is not
+# obeyed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

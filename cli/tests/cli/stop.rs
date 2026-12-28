@@ -14,7 +14,6 @@ fn bin(repo: &Repo) -> PathBuf {
     repo.path.parent().unwrap().join("bin")
 }
 
-/// Makes the first build session hang until it is killed, after writing its pid to `build.pid`.
 fn first_build_hangs(repo: &Repo) {
     let bin = bin(repo);
     script(
@@ -27,12 +26,10 @@ fn first_build_hangs(repo: &Repo) {
     );
 }
 
-/// Starts `ns` with `args` in the background, its stdout piped.
 pub fn spawn(repo: &Repo, path: &str, args: &[&str]) -> Child {
     spawn_env(repo, path, &[], args)
 }
 
-/// Starts `ns` with `args` and the variables `env` in the background, its stdout piped.
 pub fn spawn_env(repo: &Repo, path: &str, env: &[(&str, &Path)], args: &[&str]) -> Child {
     Command::new(cargo_bin("ns"))
         .args(args)
@@ -49,13 +46,11 @@ pub fn spawn_env(repo: &Repo, path: &str, env: &[(&str, &Path)], args: &[&str]) 
         .unwrap()
 }
 
-/// Waits for the hung build to have started and returns its pid.
 fn hung_build(repo: &Repo) -> u32 {
     pid_written(repo, "build.pid")
 }
 
-/// Waits for a hung session to write its pid to `name` and returns it. The test binary's own
-/// timeout is the hang guard.
+/// The test binary's own timeout is the hang guard.
 fn pid_written(repo: &Repo, name: &str) -> u32 {
     let file = bin(repo).join(name);
     loop {
@@ -66,7 +61,7 @@ fn pid_written(repo: &Repo, name: &str) -> u32 {
     }
 }
 
-/// Whether the process `pid` is gone, or a zombie nobody has reaped yet.
+/// A zombie nobody has reaped yet is gone too.
 pub fn gone(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| {
         stat.rsplit(") ").next().unwrap().starts_with('Z')
@@ -86,8 +81,7 @@ fn ns_dir(repo: &Repo) -> PathBuf {
     repo.path.join(".git/ns")
 }
 
-/// Runs unit 5 until its build session hangs and stops it. Returns what the run and `ns unit stop`
-/// printed.
+/// Returns what the run and `ns unit stop` printed.
 pub fn stopped_in_build() -> (Vec<u8>, Vec<u8>) {
     let repo = Repo::new();
     let path = tools(&repo, &Fakes::passing());
@@ -98,7 +92,6 @@ pub fn stopped_in_build() -> (Vec<u8>, Vec<u8>) {
     (ns.wait_with_output().unwrap().stdout, asked)
 }
 
-/// Makes the session that proves the requirements hang, after writing its pid to `prove.pid`.
 fn proof_hangs(repo: &Repo) {
     let hang = format!(
         r#"echo $$ > "{0}/prove.pid.new"; mv "{0}/prove.pid.new" "{0}/prove.pid"; exec sleep 600"#,
@@ -107,7 +100,6 @@ fn proof_hangs(repo: &Repo) {
     script(&bin(repo), "on-prove", &hang);
 }
 
-/// A unit whose run was killed with SIGKILL in `review`, and the `PATH` of fakes that pass.
 fn killed_in_review() -> (Repo, String) {
     let repo = Repo::new();
     let fakes = Fakes {
@@ -128,7 +120,6 @@ fn killed_in_review() -> (Repo, String) {
     (repo, path)
 }
 
-/// What `--attention` says to run for unit 5, and what `ns unit show` does.
 fn told_to_run(repo: &Repo, path: &str) -> [serde_json::Value; 2] {
     let print = |args: &[&str]| {
         let out = run_args(repo, path, args).success();
@@ -178,7 +169,6 @@ fn an_edit_to_a_unit_stopped_in_review_is_refused_and_kept() {
     refused(run(&repo, &path));
     assert!(edit.exists());
 
-    // Without it, the unit resumes where it was stopped.
     std::fs::remove_file(&edit).unwrap();
     script(&bin(&repo), "on-prove", "true");
     let out = run(&repo, &path).success();
@@ -224,7 +214,6 @@ fn a_stop_kills_the_build_session_and_the_run_ends_waiting_for_a_human() {
         ),
         "{stderr}"
     );
-    // Logged, with no move: the unit resumes in `build` and spent no attempt.
     let log = run_log(&repo);
     let mut last = log
         .iter()
@@ -400,7 +389,6 @@ fn a_night_goes_on_to_the_next_unit_after_a_stop_and_does_not_fail_for_it() {
     assert!(printed
         .iter()
         .any(|e| e == &serde_json::json!({"unit": 6, "state": "setup"})));
-    // Unit 6 ran its states, so the stop asked of unit 5 did not carry over to it.
     assert!(
         printed
             .iter()
@@ -577,8 +565,6 @@ fn a_night_whose_last_unit_was_stopped_still_tells_that_it_ended() {
     );
 }
 
-/// Starts a night of the ready `units`, after `first_build` set up how the first build runs. With
-/// one unit, its labels follow the edits `ns` makes.
 fn night_of(
     repo: &Repo,
     units: &'static [u64],
@@ -618,8 +604,6 @@ fn runner_stop(repo: &Repo, path: &str, args: &[&str]) -> assert_cmd::assert::As
 
 const STOPPED_AT_ONCE: &str = "the runner was stopped at once, with `ns runner stop --now`, an interrupt or a request to terminate";
 
-/// What a night stopped at once while unit 5 was in `state` leaves: unit 5 with its label back and
-/// logged where it stopped, the summary and no lock.
 fn stopped_at_once(repo: &Repo, path: &str, night: Child, state: &str) {
     let out = night.wait_with_output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -635,7 +619,6 @@ fn stopped_at_once(repo: &Repo, path: &str, night: Child, state: &str) {
         stderr.contains(&format!("ns: unit 5: stopped: unit 5 was stopped with the runner in {state} and left as it was; the next `ns runner start` resumes it there")),
         "{stderr}"
     );
-    // Logged with no move, so the next night resumes it in `build`.
     let logged: Vec<serde_json::Value> = run_log(repo)
         .into_iter()
         .filter(|e| e["unit"] == "5")
@@ -677,12 +660,10 @@ fn stopped_at_once(repo: &Repo, path: &str, night: Child, state: &str) {
         summary.contains("## Stopped\n\n- #5: the runner was stopped while it ran; the next `ns runner start` resumes it where it stopped\n"),
         "{summary}"
     );
-    // The night let go of its lock, so no runner is left to stop.
     runner_stop(repo, path, &[]).code(1);
 }
 
-/// Runs a night whose unit 5 hangs in build and stops it with `ns runner stop --now`. Returns what
-/// the night and `ns runner stop` printed.
+/// Returns what the night and `ns runner stop` printed.
 pub fn runner_stopped_now() -> (Vec<u8>, Vec<u8>) {
     let repo = Repo::new();
     let (path, night) = night_of(&repo, &[5], first_build_hangs);
@@ -763,7 +744,6 @@ fn a_request_to_terminate_while_the_checks_are_pending_ends_the_night_in_order()
 fn a_runner_stopped_lets_its_unit_finish_then_starts_no_other() {
     let repo = Repo::new();
     let bin = bin(&repo);
-    // The first build waits for `go`, so the stop is asked while the unit runs.
     let (path, night) = night_of(&repo, &[5, 6], |repo| {
         script(
             &bin,
@@ -834,16 +814,13 @@ fn a_runner_stop_with_nothing_running_is_an_error_and_changes_nothing() {
     nothing_changed(&repo);
 }
 
-/// The labels of a unit triage looks at, and of one troubleshoot looks at, with what `ns` says
-/// of a unit whose session ended without an answer.
 const SESSIONS: [(&str, &str); 2] = [
     ("[]", "was not triaged"),
     (r#"[{"name":"status:needs-repro"}]"#, "was not troubleshot"),
 ];
 
-/// Starts a night of units 1 to 3, all labeled `labels`, whose first triage or troubleshoot
-/// session waits for `go`, and waits for that session to start. A unit that goes wrong ends the
-/// night, so a stop that counted toward the units in a row would show.
+/// A unit that goes wrong ends the night, so a stop that counted toward the units in a row would
+/// show.
 fn night_in_session(repo: &Repo, labels: &'static str) -> (String, Child, u32) {
     let fakes = Fakes {
         labels,
@@ -862,7 +839,6 @@ fn night_in_session(repo: &Repo, labels: &'static str) -> (String, Child, u32) {
     (path, night, session)
 }
 
-/// How many triage or troubleshoot sessions the night started.
 fn sessions_started(repo: &Repo) -> u32 {
     std::fs::read_to_string(bin(repo).join("sessions"))
         .unwrap()
@@ -915,8 +891,6 @@ fn a_runner_stopped_in_triage_or_troubleshoot_lets_the_session_finish_then_start
     }
 }
 
-/// Starts a night with no unit ready, until a minute short of a day away with a look every ten
-/// minutes, and stops it with `ns runner stop` and `args` once it waits. Returns what it printed.
 fn stopped_while_idle(args: &[&str]) -> Vec<serde_json::Value> {
     let repo = Repo::new();
     let fakes = Fakes {
@@ -924,9 +898,7 @@ fn stopped_while_idle(args: &[&str]) -> Vec<serde_json::Value> {
         ..Fakes::passing()
     };
     let path = tools(&repo, &fakes);
-    let until = (chrono::Local::now() - chrono::Duration::minutes(1))
-        .format("%H:%M")
-        .to_string();
+    let until = crate::auto::a_minute_ago();
     let mut night = spawn(
         &repo,
         &path,
@@ -957,7 +929,6 @@ fn stopped_while_idle(args: &[&str]) -> Vec<serde_json::Value> {
             .map(|l| serde_json::from_str(&l.unwrap()).unwrap()),
     );
     assert!(night.wait().unwrap().success(), "{printed:?}");
-    // The stop ended the wait, and no look followed it.
     let idle = printed.iter().filter(|e| e.get("idle").is_some()).count();
     assert_eq!(idle, 1, "{printed:?}");
     printed

@@ -1,6 +1,3 @@
-//! The repository's own scan scripts and commit hook, run in a scratch repository. A shell
-//! script stands in for each scanner, so no test downloads one.
-
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -13,8 +10,6 @@ struct Scratch {
 }
 
 impl Scratch {
-    /// A repository with this one's scan scripts and pre-commit hook, no scanner installed,
-    /// and a `ci-local.sh` that says it ran.
     fn new() -> Self {
         let scratch = Self {
             dir: tempfile::tempdir().unwrap(),
@@ -73,7 +68,6 @@ impl Scratch {
         String::from_utf8(out.stdout).unwrap()
     }
 
-    /// Puts a script where `scanner.sh path` looks for the pinned `name`.
     fn scanner_install(&self, name: &str, script: &str) {
         let asked = stderr(&self.run("scripts/scanner.sh", &["path", name]));
         let version = asked.split_whitespace().nth(1).unwrap();
@@ -135,7 +129,6 @@ fn a_staged_secret_stops_the_commit() {
     assert!(out.status.success(), "{}", stderr(&out));
 }
 
-/// A comment on a line could otherwise accept a finding with no reason, in any file.
 #[test]
 fn neither_scan_obeys_a_comment_that_allows_a_line() {
     let scratch = Scratch::new();
@@ -223,7 +216,6 @@ fn a_lockfile_git_cannot_read_is_not_a_missing_one() {
 #[test]
 fn a_scanner_that_breaks_stops_the_commit() {
     let scratch = Scratch::new();
-    // Which it says with the 1 that it would also give for a finding, were it not told another.
     scratch.scanner_install("betterleaks", "cat >/dev/null\nexit 1\n");
     let out = scratch.commit("notes.md", "two\n");
     let said = stderr(&out);

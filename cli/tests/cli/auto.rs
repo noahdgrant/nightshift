@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use assert_cmd::Command;
 
-/// Runs `ns runner start --dry-run` against a fake `gh` that lists `issues` on one page.
 pub fn dry_run(issues: &str) -> serde_json::Value {
     let repo = Repo::new();
     let bin = repo.path.parent().unwrap().join("bin");
@@ -68,8 +67,6 @@ fn the_plan_lists_the_queue_and_what_to_triage_in_order() {
     assert_eq!(numbers(&plan["skipped"]), [5]);
 }
 
-/// Runs `ns runner start --dry-run` with `extra` arguments against a fake `gh` that lists `issues`,
-/// the milestones `v1` and `v2` and the label `area:cli`.
 fn filtered_dry_run(issues: &str, extra: &[&str]) -> assert_cmd::assert::Assert {
     let repo = Repo::new();
     let bin = repo.path.parent().unwrap().join("bin");
@@ -102,7 +99,6 @@ esac"#
         .assert()
 }
 
-/// A unit of the team as the forge lists it, with its milestone and native type, if it has them.
 fn unit_of(
     number: u64,
     milestone: Option<&str>,
@@ -227,14 +223,10 @@ fn a_type_that_is_not_a_conventional_commit_type_is_a_usage_error() {
 
 const UNTRIAGED: &str = "[]";
 
-/// Runs `ns runner start` with `extra` arguments against the fakes of `ns unit run`, which serve one unit, 5.
-/// Runs `ns runner start` with two attempts a state unless `extra` says otherwise.
 pub fn auto(repo: &Repo, fakes: &Fakes, extra: &[&str]) -> assert_cmd::assert::Assert {
     auto_by(repo, fakes, extra, None)
 }
 
-/// Like [`auto`], killed after `hang_guard` if it has not ended. The guard is never what a test
-/// checks.
 pub fn auto_by(
     repo: &Repo,
     fakes: &Fakes,
@@ -244,7 +236,6 @@ pub fn auto_by(
     auto_run(repo, fakes, extra, hang_guard, false, &[])
 }
 
-/// Like [`auto`], with environment variables set on `ns`.
 pub fn auto_env(
     repo: &Repo,
     fakes: &Fakes,
@@ -388,7 +379,6 @@ fn auto_does_not_take_over_a_change_request_a_person_opened_for_a_stuck_unit() {
     };
     auto(&repo, &broken, &["--merge"]).failure();
     std::fs::write(repo.path.parent().unwrap().join("bin/opened"), "").unwrap();
-    // The forge still lists the unit as ready, so `ns runner start` reaches it.
     let still_ready = Fakes {
         labels_follow_edits: false,
         ..Fakes::passing()
@@ -425,7 +415,6 @@ fn lock_path(repo: &Repo) -> std::path::PathBuf {
     repo.path.join(".git/ns/auto.lock")
 }
 
-/// Holds the lock `ns runner start` takes, as another `ns runner start` would.
 fn lock_held(repo: &Repo) -> std::fs::File {
     std::fs::create_dir_all(lock_path(repo).parent().unwrap()).unwrap();
     let file = std::fs::File::create(lock_path(repo)).unwrap();
@@ -470,16 +459,15 @@ fn a_unit_someone_is_running_is_reported_and_left_alone() {
     assert!(label_edits_none(&repo));
 }
 
-/// A time of day a minute before now, which `--until` takes to be tomorrow.
-fn a_minute_ago() -> String {
+/// `--until` takes it to be tomorrow.
+pub fn a_minute_ago() -> String {
     (chrono::Local::now() - chrono::Duration::minutes(1))
         .format("%H:%M")
         .to_string()
 }
 
-/// A night that runs its one unit, then waits for another until its time to stop, a minute short
-/// of a day away. Each read of the clock by `ns` is an hour later than the last, so the wait is
-/// over in a few looks, and `--poll-seconds 0` keeps each one from waiting on the real clock.
+/// Each read of the clock by `ns` is an hour later than the last, so the wait is over in a few
+/// looks, and `--poll-seconds 0` keeps each one from waiting on the real clock.
 pub fn units_then_idle(repo: &Repo) -> assert_cmd::assert::Assert {
     auto_env(
         repo,
@@ -558,7 +546,6 @@ fn auto_grades_and_cleans_up_a_unit_whose_change_request_a_person_merged_once() 
     let repo = Repo::new();
     auto(&repo, &Fakes::passing(), &[]).success();
     assert_eq!(grade_count(&repo), 0);
-    // A night that finds the change still waiting for a person leaves the unit as it is.
     auto(&repo, &Fakes::passing(), &[]).success();
     assert_eq!(grade_count(&repo), 0);
     assert!(repo.workspace("5").is_dir());
@@ -610,8 +597,6 @@ fn a_merged_unit_graded_by_auto_is_reported_as_a_unit_of_the_night() {
     assert_eq!(units[0]["error"], serde_json::Value::Null);
 }
 
-/// Fakes serving units 5 and 6, where a person merges unit 5's change request as soon as its run
-/// leaves it waiting for them, while the night goes on.
 pub fn merged_during_the_night(repo: &Repo) -> Fakes {
     let bin = repo.path.parent().unwrap().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -693,7 +678,6 @@ fn auto_reports_why_a_change_was_not_merged() {
     );
 }
 
-/// Three ready units, 1 to 3, whose harness always exits non-zero.
 pub fn three_units_on_a_broken_harness() -> Fakes {
     Fakes {
         exit: 1,
@@ -737,7 +721,6 @@ fn a_usage_limit_that_resets_after_until_stops_ns_auto_at_once() {
         build_commits: BuildCommits::LimitedFarAhead,
         ..Fakes::passing()
     };
-    // The guard only keeps a broken run from hanging for the 70 years the reset is away.
     let out = auto_by(
         &repo,
         &fakes,
@@ -785,8 +768,6 @@ exit 1"#,
     assert_eq!(err.matches("as in bare mode").count(), 1, "{err}");
 }
 
-/// Runs a night of three ready units whose sessions open with `event`, which `ns` ends there, and
-/// checks that it stops at the first for `reason` and leaves every unit as it was.
 fn night_halted(event: &'static str, reason: &str) {
     let repo = Repo::new();
     let fakes = Fakes {
@@ -879,7 +860,6 @@ fn units_stuck_for_failing_checks_do_not_stop_the_night() {
     assert!(events(&out).iter().all(|e| e.get("stopped").is_none()));
 }
 
-/// How many times each unit's proof ran, by unit.
 fn review_runs(repo: &Repo, unit: &str) -> usize {
     std::fs::read_to_string(repo.path.join(".git/ns/runs.jsonl"))
         .unwrap_or_default()
@@ -1010,7 +990,6 @@ fn auto_with_a_bad_ci_timeout_setting_is_an_error_and_runs_nothing() {
     assert!(out.get_output().stdout.is_empty());
 }
 
-/// Three issues nobody has triaged, whose triage sessions end as `sessions` says.
 fn three_untriaged(sessions: &'static str) -> Fakes {
     Fakes {
         labels: UNTRIAGED,
@@ -1155,8 +1134,6 @@ fn a_unit_the_forge_says_is_blocked_waits_and_is_named_in_the_dry_run() {
     ]
     .join(",");
     let cleared = cleared_arms(&issues);
-    // Unit 1 has an open blocker and a closed one, unit 2 a closed one, unit 3 none; the call for
-    // unit 3 fails.
     script(
         &bin,
         "gh",
@@ -1316,7 +1293,6 @@ fn status_names_the_ns_auto_process_as_the_one_running_its_unit() {
     let repo = Repo::new();
     let path = tools(&repo, &Fakes::passing());
     let bin = repo.path.parent().unwrap().join("bin");
-    // The first harness session waits for the test; the rest run the generated fake.
     std::fs::rename(bin.join("claude"), bin.join("claude.real")).unwrap();
     crate::common::script(
         &bin,
