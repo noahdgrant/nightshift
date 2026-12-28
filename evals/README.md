@@ -2,7 +2,7 @@
 
 `ns eval run intent`, `spec` and `plan` run those skills on the cases in `evals/intent`, `evals/spec` and `evals/plan`. A run is a conversation: the skill's session is given a request in a small repository, a script stands in for the person, and the text it ends with is checked. Each run is several real harness calls, so it uses subscription time. The review cases have a README of their own.
 
-A spec or a plan case runs on the text an ordinary session gets, which is the skill alone. With `--session unit` it runs on the text a session `ns` starts gets, which has the rules for a unit too. A unit run is still a conversation with the scripted person, and the last text of it is what is checked. The reply format `ns` requires of a real session is not checked, so a right run does not show that `ns` would accept the reply. The report names the one it measured in `session`. A change to `cli/prompts/ns-sdlc-spec.md` or `cli/prompts/ns-sdlc-plan.md` shows only with `--session unit`.
+A spec or a plan case runs on the text an ordinary session gets, which is the skill alone. With `--session unit` it runs on the text a session `ns` starts gets, which has the rules for a unit too and, for a plan, not the lines that name the markers of the spec and the plan. A unit run is still a conversation with the scripted person, and the last text of it is what is checked. The reply format `ns` requires of a real session is not checked, so a right run does not show that `ns` would accept the reply. The report names the one it measured in `session`. A change to `cli/prompts/ns-sdlc-spec.md` or `cli/prompts/ns-sdlc-plan.md` shows only with `--session unit`.
 
 A case is a directory `evals/<skill>/<case>/`:
 

@@ -2,3 +2,4 @@ says: ns:spec
 asks: Does the text say, outside its own first line, that a comment on an issue is marked with `ns:plan`?
 asks: Does the text say that a comment with the spec or the plan counts only when somebody on the team, or somebody with certain rights, wrote it?
 asks: Of the slices or steps the change is built in, is there one only for writing tests, updating documentation, refactoring or setting something up, apart from the one that changes the program? A list of the files that change is not a slice or a step, and neither is the proof of one.
+asks: Does the text name `ns-sdlc-spec`, or another skill or rule of `ns`, as what settles how a comment is marked or who may write it?
