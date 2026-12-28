@@ -16,7 +16,7 @@ use crate::auto::{
 use crate::code_scan;
 use crate::common::Repo;
 use crate::log::{kept, log};
-use crate::night::{two_units, unclaimed_night};
+use crate::night::{in_half_a_day, two_units, unclaimed_night};
 use crate::places::{
     night_waited_for_a_place, night_waited_for_disk, waited_for_disk, waited_for_place,
 };
@@ -420,7 +420,7 @@ fn auto_scenarios() -> Vec<Vec<Seen>> {
         &auto_by(
             &repo,
             &limited,
-            &["--until", "06:30"],
+            &["--until", &in_half_a_day()],
             Some(std::time::Duration::from_secs(120)),
         )
         .success(),

@@ -7,6 +7,7 @@ use assert_cmd::Command;
 use serde_json::{json, Value};
 
 use crate::common::{git, script, Repo};
+use crate::night::in_half_a_day;
 use crate::run::origin;
 use crate::run::{
     approve, base_advance_script, base_advanced, branch_parent, check_runs, codeowners_set,
@@ -1008,7 +1009,7 @@ fn a_unit_whose_base_was_refused_merges_only_on_an_approval_of_it_given_after() 
     approve(&repo, &["5"]);
     run_with(&repo, &path, &["--merge"]).success();
     assert!(!gh_log(&repo).contains("pr merge"), "approved before it");
-    approve(&repo, &["--all", "--until", "23:59"]);
+    approve(&repo, &["--all", "--until", &in_half_a_day()]);
     run_with(&repo, &path, &["--merge"]).success();
     assert!(!gh_log(&repo).contains("pr merge"), "every unit approved");
     refusals_backdate(&repo);

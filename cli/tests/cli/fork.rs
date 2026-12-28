@@ -15,7 +15,8 @@ fn fork(repo: &Repo, state: &str) {
 /// `ns` asked for nothing of the fork's change request.
 fn assert_fork_left_alone(repo: &Repo) {
     let log = gh_log(repo);
-    assert!(!log.contains(" 30"), "{log}");
+    let named = log.split([' ', '\n', '/', '=']).any(|word| word == "30");
+    assert!(!named, "{log}");
 }
 
 #[test]

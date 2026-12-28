@@ -2,7 +2,7 @@
 
 use crate::auto::{auto, auto_env, events};
 use crate::common::{approval_line, git, script, Repo};
-use crate::night::night_summary;
+use crate::night::{clock_file, night_summary, noon_set};
 use crate::run::{gh_log, set_manifest, Fakes};
 
 use assert_cmd::assert::Assert;
@@ -157,6 +157,7 @@ fn scan(repo: &Repo, args: &[&str]) -> Assert {
         .arg("scan")
         .args(args)
         .env("PATH", format!("{}:{path}", bin(repo).display()))
+        .env("NS_CLOCK_AHEAD_FILE", clock_file(repo))
         .current_dir(&repo.path)
         .assert()
 }
@@ -717,9 +718,12 @@ fn a_repository_that_asks_for_no_scan_sees_nothing_of_one() {
 #[test]
 fn a_night_whose_date_has_a_whole_scan_starts_none() {
     let repo = scanned("NOTHING", &[], &[]);
+    noon_set(&repo);
     scan(&repo, &["run"]).success();
     set_manifest(&repo, EVERY_NIGHT);
-    let out = auto(&repo, &Fakes::passing(), &[]).success();
+    let clock = clock_file(&repo);
+    let env = [("NS_CLOCK_AHEAD_FILE", clock.to_str().unwrap())];
+    let out = auto_env(&repo, &Fakes::passing(), &[], &env).success();
     assert!(events(&out).iter().all(|e| e.get("scan").is_none()));
     assert!(!night_summary(&repo).contains("Scan"));
 }

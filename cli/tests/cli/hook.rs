@@ -1,4 +1,5 @@
 use crate::common::{git, script, Repo};
+use crate::night::in_half_a_day;
 
 use assert_cmd::Command;
 use serde_json::{json, Value};
@@ -316,7 +317,7 @@ fn an_approved_unit_merge_is_allowed_and_logged_with_the_note() {
 fn a_change_request_of_a_fork_is_not_the_units_whose_branch_name_it_has() {
     // Of a fork, and one the forge does not say that of.
     for of_fork in [json!(true), Value::Null] {
-        for approval in [&["12"][..], &["--all", "--until", "06:30"]] {
+        for approval in [&["12"][..], &["--all", "--until", &in_half_a_day()]] {
             let repo = Repo::new();
             let held = json!([{ "name": "needs-human-merge" }]);
             view(
@@ -644,7 +645,7 @@ fn a_refused_base_asks_unless_the_unit_was_approved_after_it() {
     refused_at(now - 3600);
     assert_eq!(verdict(&repo, "gh pr merge 34").as_deref(), Some("allow"));
     approve(&repo, &["--revoke", "12"]).success();
-    approve(&repo, &["--all", "--until", "06:30"]).success();
+    approve(&repo, &["--all", "--until", &in_half_a_day()]).success();
     refused_at(now - 3600);
     assert_eq!(verdict(&repo, "gh pr merge 34").as_deref(), Some("ask"));
 }
@@ -654,7 +655,7 @@ fn an_approval_lifts_neither_a_push_nor_a_close() {
     let repo = Repo::new();
     change_request(&repo, "ns/12", &["needs-human-merge"]);
     approve(&repo, &["12"]).success();
-    approve(&repo, &["--all", "--until", "06:30"]).success();
+    approve(&repo, &["--all", "--until", &in_half_a_day()]).success();
     assert_eq!(
         verdict(&repo, "git push origin ns/12").as_deref(),
         Some("deny")
@@ -677,7 +678,11 @@ fn all_without_until_is_an_error_and_writes_nothing() {
 fn an_all_approval_allows_until_its_time_and_asks_after() {
     let repo = Repo::new();
     change_request(&repo, "ns/12", &["needs-human-merge"]);
-    approve(&repo, &["--all", "--until", "06:30", "--note", "away"]).success();
+    approve(
+        &repo,
+        &["--all", "--until", &in_half_a_day(), "--note", "away"],
+    )
+    .success();
     assert_eq!(verdict(&repo, "gh pr merge 34").as_deref(), Some("allow"));
     assert_eq!(merges_logged(&repo)[0]["approval"], "all");
     std::fs::write(
@@ -702,7 +707,7 @@ fn revoking_all_clears_unit_and_all_approvals() {
     let repo = Repo::new();
     change_request(&repo, "ns/12", &["needs-human-merge"]);
     approve(&repo, &["12"]).success();
-    approve(&repo, &["--all", "--until", "06:30"]).success();
+    approve(&repo, &["--all", "--until", &in_half_a_day()]).success();
     approve(&repo, &["--revoke", "--all"]).success();
     assert_eq!(verdict(&repo, "gh pr merge 34").as_deref(), Some("ask"));
 }
