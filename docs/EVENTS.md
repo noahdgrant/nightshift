@@ -387,7 +387,7 @@ One object, `{"units":[..]}`, with every open unit in the order a night takes th
 | `change_request` | `object or null` | `url`, `state` (`open`, `merged` or `closed`) and, for an open one while the merge queue is on and the workspace is there, `base`: `current`, `behind` or `unknown`. |
 | `approved` | `object or null` | The approval of its merge: `covers` (`unit` or `all`), `until` (RFC 3339, or null) and `note`. Only for an open change request. |
 | `running` | `object or null` | `pid` and `since` of the process that runs it now. |
-| `stale` | `boolean` | `true` on a unit in progress that nothing runs: its run was killed. |
+| `stale` | `boolean` | `true` on a unit in progress that nothing runs or waits to run: its run was killed. |
 | `offer` | `object` | `id` and `claimed`, when a supervised run waits on an offer. |
 | `waits_for_areas` | `array` | As in `ns unit run: waits_for_areas`, on a ready unit that waits for any. |
 | `blocker_note` | `string` | On a unit whose description names a blocker in another place than its `Blocked by: #a, #b` first line. It counts all the same. |
@@ -402,7 +402,7 @@ One line for each unit that needs a person, and none when there is none.
 |---|---|---|
 | `unit` | `number` | |
 | `title` | `string` | |
-| `action` | `string` | `merge`, `stuck`, `approve` (a spec, a plan or a cut, or what to do about a missing spec), `plan`, `gate` or `decide`. |
+| `action` | `string` | `merge`, `stuck`, `approve` (a spec, a plan or a cut, or what to do about a missing spec), `plan`, `stale` (its run was killed), `gate` or `decide`. |
 | `what` | `string` | What to do, in a few words. |
 | `where` | `string` | An address, or how to do it. |
 | `checks` | `object` | As in `ns unit show`. Only with `merge`. |
@@ -430,12 +430,12 @@ The fields of `ns unit list` but for `blocker_note`, and more.
 | `waits_for_areas` | `array` | |
 | `records` | `object` | `spec` and `plan`, each `null` or its `text`, its `fingerprint`, and `approved` and `cleared`: `by`, `at` (RFC 3339) and `words`, or `null`. |
 | `waits_for_approval` | `string` | Why it waits for an approval, when it does. |
-| `next` | `string` | What a person does about that. |
+| `next` | `string` | What a person does about that. Without it, the command that goes on with a unit that is `stale`, or that was stopped and has a workspace changed since. |
 | `attempt` | `number or null` | The attempt its state is in; `null` when it never ran or is done. |
 | `max_attempts` | `number` | `[run] max_attempts`. |
 | `conflict_returns` | `number` | How often a rebase conflict sent it back to `build`. |
 | `waits_for` | `number` | The unit that merges first, while its run waits for that. |
-| `stopped` | `object` | `reason`, as on the move, and `state`. Only on a stuck unit. |
+| `stopped` | `object` | `reason`, as on the move, and `state`. `next`, the command that builds on it, when its workspace was changed since. Only on a stuck unit. |
 | `unreviewed` | `object` | `commit` and `why`, from the event `unreviewed` until a review or a person settles it. |
 | `needs` | `object` | `review`, each reason a person must merge the change request, or `unproven`, each Must left unproven. Not when `ns` does not know what the person must do. |
 | `after_merge` | `array` | `{"id":..,"item":..,"reason":..}` for each requirement still unchecked after the merge. |

@@ -4469,28 +4469,6 @@ fn a_unit_stuck_in_a_check_with_nothing_changed_resumes_at_build_and_says_why() 
 }
 
 #[test]
-fn a_unit_stuck_in_a_check_whose_workspace_was_edited_resumes_at_that_check() {
-    for unmet in [false, true] {
-        let repo = Repo::new();
-        let path = if unmet {
-            stuck_unmet(&repo)
-        } else {
-            stuck_in(&repo, "review")
-        };
-        let state = "review";
-        std::fs::write(repo.workspace("5").join("by-a-human.txt"), "fixed\n").unwrap();
-        // The check itself refuses a workspace the build did not leave, so the run may end stuck.
-        let out = run(&repo, &path).get_output().stdout.clone();
-        let events = lines(&out);
-        assert_eq!(events[0]["state"], state);
-        assert!(
-            !events.iter().any(|e| e["from"] == "stuck"),
-            "{state}: {events:?}"
-        );
-    }
-}
-
-#[test]
 fn a_unit_stuck_in_a_check_with_no_snapshot_of_its_build_resumes_at_that_check() {
     let repo = Repo::new();
     let path = stuck_in(&repo, "review");
@@ -4913,6 +4891,46 @@ fn a_finished_unit_whose_change_request_was_closed_is_reported_and_kept() {
     assert!(String::from_utf8_lossy(&err).contains("closed without merging"));
     assert!(repo.workspace("5").is_dir());
     assert!(repo.branches().contains(&"ns/5".to_string()));
+}
+
+#[test]
+fn a_unit_whose_change_request_was_closed_names_the_commands_that_go_on_and_each_does() {
+    let closed = || {
+        let repo = Repo::new();
+        let path = finished_then(&repo, "closed");
+        let out = run(&repo, &path).failure();
+        let err = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+        assert!(
+            err.contains(
+                "the change request https://forge.example/9 was closed without merging: reopen \
+                 it, then run `ns unit run 5`, or start over with `ns unit run 5 --fresh`, which \
+                 deletes the unit's workspace and branch"
+            ),
+            "{err}"
+        );
+        (repo, path)
+    };
+
+    let (repo, path) = closed();
+    std::fs::remove_file(repo.path.parent().unwrap().join("bin/closed")).unwrap();
+    run(&repo, &path).success();
+    assert!(gh_log(&repo)
+        .trim_end()
+        .contains("--add-label status:waiting-for-human"));
+    assert_eq!(
+        run_log(&repo)
+            .iter()
+            .rfind(|e| e.get("to").is_some())
+            .unwrap()["to"],
+        "done"
+    );
+
+    let (repo, path) = closed();
+    let out = run_with(&repo, &path, &["--fresh"]).success();
+    let moves = moves(out.get_output().stdout.clone());
+    assert_eq!(moves.first().unwrap(), "start setup", "{moves:?}");
+    assert_eq!(moves.last().unwrap(), "waiting merge");
+    assert_eq!(gh_log(&repo).matches("pr create").count(), 2);
 }
 
 #[test]
@@ -5349,6 +5367,254 @@ fn a_check_that_keeps_changing_the_workspace_sticks_the_unit_without_going_back_
     let evidence = read(&repo, "evidence.md");
     assert!(evidence.contains("not as the build left it"), "{evidence}");
     assert!(evidence.ends_with("VERDICT: ERROR\n"), "{evidence}");
+}
+
+/// Has the session that proves the requirements undo what the build did not leave, when its prompt
+/// says so.
+pub fn proof_undoes_when_told(repo: &Repo) {
+    let bin = repo.path.parent().unwrap().join("bin");
+    let undo = format!(
+        r#"p="{0}/proof.prompt.$(ls "{0}"/proof.prompt.* | wc -l)"
+if grep -q 'undo any change' "$p"; then git checkout -q -- . && git clean -fdq; fi"#,
+        bin.display()
+    );
+    script(&bin, "on-prove", &undo);
+}
+
+pub const GO_ON: &str = "ns unit run 5 --decide build --note \"<what you did>\"";
+
+pub fn refused(out: assert_cmd::assert::Assert) {
+    let out = out.failure().get_output().clone();
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(err.contains(GO_ON), "{err}");
+    assert!(
+        err.contains("holds changes that are not committed"),
+        "{err}"
+    );
+    assert!(out.stdout.is_empty(), "{:?}", lines(&out.stdout));
+}
+
+#[test]
+fn a_repair_of_a_unit_stuck_in_review_is_refused_until_it_is_built_on_and_is_never_undone() {
+    let went_wrong = |repo: &Repo| {
+        let fakes = Fakes {
+            check_edits: CheckEdits::Always,
+            ..Fakes::passing()
+        };
+        let out = run(repo, &tools(repo, &fakes)).failure();
+        let err = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+        assert!(err.contains(GO_ON), "{err}");
+    };
+    let inconclusive = |repo: &Repo| {
+        let fakes = Fakes {
+            first_verdict: UNPROVEN,
+            verdict: UNPROVEN,
+            ..Fakes::passing()
+        };
+        run(repo, &tools(repo, &fakes)).failure();
+    };
+    let failed = |repo: &Repo| {
+        stuck_unmet(repo);
+    };
+    let sticks: [&dyn Fn(&Repo); 3] = [&went_wrong, &inconclusive, &failed];
+    for (stick, older_ns) in sticks.iter().flat_map(|s| [(s, false), (s, true)]) {
+        let repo = Repo::new();
+        stick(&repo);
+        proof_undoes_when_told(&repo);
+        let path = tools(&repo, &Fakes::passing());
+        let ws = repo.workspace("5");
+        if older_ns {
+            std::fs::remove_file(ws.join(".ns/5/left.snapshot")).unwrap();
+        }
+        std::fs::write(ws.join("repair.txt"), "repaired\n").unwrap();
+        let (log, prompts) = (run_log(&repo).len(), proof_prompts(&repo));
+        refused(run(&repo, &path));
+        refused(run_with(&repo, &path, &["--merge"]));
+        assert_eq!((run_log(&repo).len(), proof_prompts(&repo)), (log, prompts));
+
+        let show = run_args(&repo, &path, &["unit", "show", "5"]).success();
+        assert_eq!(
+            lines(&show.get_output().stdout)[0]["stopped"]["next"],
+            GO_ON
+        );
+
+        // The session commits what is in the workspace, as it is told to.
+        script(
+            &repo.path.parent().unwrap().join("bin"),
+            "on-rebuild",
+            "git add -A && git -c user.name=t -c user.email=t@example.com commit -q --amend --no-edit",
+        );
+        let args = ["--decide", "build", "--note", "I repaired it"];
+        let out = run_with(&repo, &path, &args).success();
+        let moves = moves(out.get_output().stdout.clone());
+        assert!(moves.contains(&"review>ship".to_string()), "{moves:?}");
+        assert_eq!(git(&repo.path, &["show", "ns/5:repair.txt"]), "repaired\n");
+    }
+}
+
+#[test]
+fn a_run_that_got_stuck_on_an_edit_made_at_a_gate_does_not_take_it_for_what_it_left() {
+    let repo = Repo::new();
+    let path = tools(&repo, &Fakes::passing());
+    let stop = ["unit", "run", "5", "--ci-poll-seconds", "0"];
+    run_args(&repo, &path, &stop).success();
+    let out = run_args(&repo, &path, &stop).success();
+    let last = lines(&out.get_output().stdout).pop().unwrap();
+    assert_eq!(last["waiting"], "review");
+    let edit = repo.workspace("5").join("repair.txt");
+    std::fs::write(&edit, "repaired\n").unwrap();
+    // This prover undoes nothing, so the edit is still there when the unit gets stuck.
+    run_with(&repo, &path, &["--max-attempts", "1"]).failure();
+    assert!(edit.exists());
+    let show = run_args(&repo, &path, &["unit", "show", "5"]).success();
+    assert_eq!(
+        lines(&show.get_output().stdout)[0]["stopped"]["next"],
+        GO_ON
+    );
+    proof_undoes_when_told(&repo);
+    refused(run(&repo, &path));
+    refused(run(&repo, &path));
+    assert!(edit.exists());
+}
+
+#[test]
+fn an_edit_after_a_usage_limit_stopped_a_review_is_refused_and_kept() {
+    let repo = Repo::new();
+    let path = tools(&repo, &Fakes::passing());
+    let bin = repo.path.parent().unwrap().join("bin");
+    let claude = std::fs::read_to_string(bin.join("claude")).unwrap();
+    let limited = format!(
+        "[ -e '{}/limit' ] && {{ echo 'Claude AI usage limit reached'; exit 1; }}\n",
+        bin.display()
+    );
+    script(
+        &bin,
+        "claude",
+        &(limited + claude.split_once('\n').unwrap().1),
+    );
+    script(
+        &bin,
+        "on-build",
+        &format!("touch '{}/limit'", bin.display()),
+    );
+    let out = run(&repo, &path).failure().get_output().stdout.clone();
+    assert_eq!(lines(&out).last().unwrap()["stopped"], "usage_limit");
+    std::fs::remove_file(bin.join("limit")).unwrap();
+    proof_undoes_when_told(&repo);
+    let edit = repo.workspace("5").join("repair.txt");
+    std::fs::write(&edit, "repaired\n").unwrap();
+    refused(run(&repo, &path));
+    assert!(edit.exists());
+    std::fs::remove_file(&edit).unwrap();
+    let out = run(&repo, &path).success().get_output().stdout.clone();
+    assert_eq!(lines(&out)[0]["state"], "review");
+}
+
+#[test]
+fn taking_over_a_change_request_says_that_what_is_not_committed_is_left_out() {
+    let repo = Repo::new();
+    let path = stuck_with_person_opened_change_request(&repo);
+    let notice = "without what is not committed in the workspace of unit 5";
+    std::fs::write(repo.workspace("5").join("repair.txt"), "repaired\n").unwrap();
+    let out = run(&repo, &path).success();
+    let err = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+    assert!(err.contains(notice), "{err}");
+}
+
+#[test]
+fn a_unit_out_of_rounds_with_an_edit_is_not_offered_to_be_accepted() {
+    let repo = Repo::new();
+    let path = out_of_rounds(&repo);
+    std::fs::write(repo.workspace("5").join("repair.txt"), "repaired\n").unwrap();
+    let out = run(&repo, &path).failure();
+    let err = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+    assert!(err.contains(GO_ON) && !err.contains("accept"), "{err}");
+}
+
+#[test]
+fn files_a_check_left_before_the_unit_got_stuck_are_no_repair_and_its_next_session_undoes_them() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        check_edits: CheckEdits::Always,
+        ..Fakes::passing()
+    };
+    run(&repo, &tools(&repo, &fakes)).failure();
+    assert!(repo.workspace("5").join("touched.txt").exists());
+    let path = tools(&repo, &Fakes::passing());
+    let show = run_args(&repo, &path, &["unit", "show", "5"]).success();
+    assert!(lines(&show.get_output().stdout)[0]["stopped"]
+        .get("next")
+        .is_none());
+    proof_undoes_when_told(&repo);
+    run(&repo, &path).success();
+    assert!(!repo.workspace("5").join("touched.txt").exists());
+}
+
+/// Sticks unit 5 in `ship`, its change request open, then returns the `PATH` of fakes that pass.
+fn stuck_in_ship(repo: &Repo) -> String {
+    let never = Fakes {
+        ci: Ci::NeverFinishes,
+        ..Fakes::passing()
+    };
+    run_with(repo, &tools(repo, &never), &["--ci-timeout-seconds", "0"]).failure();
+    stuck_check(repo, "ship")
+}
+
+#[test]
+fn a_repair_of_a_unit_stuck_in_ship_that_is_not_committed_is_refused() {
+    for older_ns in [false, true] {
+        let repo = Repo::new();
+        let path = stuck_in_ship(&repo);
+        let ws = repo.workspace("5");
+        if older_ns {
+            std::fs::remove_file(ws.join(".ns/5/left.snapshot")).unwrap();
+        }
+        std::fs::write(ws.join("repair.txt"), "repaired\n").unwrap();
+        refused(run_with(&repo, &path, &["--merge"]));
+        assert!(ws.join("repair.txt").exists());
+        std::fs::remove_file(ws.join("repair.txt")).unwrap();
+        run(&repo, &path).success();
+    }
+}
+
+#[test]
+fn a_unit_stuck_before_its_change_request_was_closed_goes_on_where_it_was_once_it_is_reopened() {
+    let repo = Repo::new();
+    let path = stuck_in_ship(&repo);
+    let log = run_log(&repo).len();
+    forge_mark(&repo, "closed", "");
+    let out = run(&repo, &path).failure().get_output().clone();
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(err.contains("reopen it, then run `ns unit run 5`"), "{err}");
+    assert_eq!(run_log(&repo).len(), log);
+
+    std::fs::remove_file(repo.path.parent().unwrap().join("bin/closed")).unwrap();
+    let out = run(&repo, &path).success().get_output().stdout.clone();
+    let events = lines(&out);
+    assert_eq!(events[0]["state"], "ship");
+    assert_eq!(events.last().unwrap()["waiting"], "merge");
+}
+
+#[test]
+fn a_change_request_closed_before_the_unit_started_over_does_not_stop_it() {
+    let repo = Repo::new();
+    let path = finished_then(&repo, "closed");
+    let old = git(&repo.path, &["rev-parse", "ns/5"]);
+    forge_mark(&repo, "pr-head", &old);
+    let broken = Fakes {
+        exit: 1,
+        ..Fakes::passing()
+    };
+    // Another commit than the first try's, also when both are made within one second.
+    git(
+        &repo.path,
+        &["commit", "-q", "--allow-empty", "-m", "later"],
+    );
+    run_with(&repo, &tools(&repo, &broken), &["--fresh"]).failure();
+    tools(&repo, &Fakes::passing());
+    let out = run(&repo, &path).success().get_output().stdout.clone();
+    assert_eq!(lines(&out)[0]["state"], "build");
+    assert_eq!(moves(out).last().unwrap(), "waiting merge");
 }
 
 #[test]

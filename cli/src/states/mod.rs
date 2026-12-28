@@ -8,6 +8,7 @@ mod check;
 pub mod clean_up;
 mod escaped_case;
 pub mod findings;
+pub mod left;
 mod markdown;
 pub mod merge_queue;
 mod musts;

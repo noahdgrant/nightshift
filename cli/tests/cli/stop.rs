@@ -1,6 +1,7 @@
 use crate::common::{script, Repo};
 use crate::run::{
-    after_merge_results, gh_log, lines, outstanding, run, run_args, tools, Ci, Fakes,
+    after_merge_results, gh_log, lines, outstanding, proof_undoes_when_told, refused, run,
+    run_args, tools, Ci, Fakes, GO_ON,
 };
 
 use std::io::{BufRead, BufReader};
@@ -95,6 +96,93 @@ pub fn stopped_in_build() -> (Vec<u8>, Vec<u8>) {
     hung_build(&repo);
     let asked = stop(&repo, &path).success().get_output().stdout.clone();
     (ns.wait_with_output().unwrap().stdout, asked)
+}
+
+/// Makes the session that proves the requirements hang, after writing its pid to `prove.pid`.
+fn proof_hangs(repo: &Repo) {
+    let hang = format!(
+        r#"echo $$ > "{0}/prove.pid.new"; mv "{0}/prove.pid.new" "{0}/prove.pid"; exec sleep 600"#,
+        bin(repo).display()
+    );
+    script(&bin(repo), "on-prove", &hang);
+}
+
+/// A unit whose run was killed with SIGKILL in `review`, and the `PATH` of fakes that pass.
+fn killed_in_review() -> (Repo, String) {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        labels: r#"[{"name":"status:ready-for-agent"}]"#,
+        labels_follow_edits: true,
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    proof_hangs(&repo);
+    let mut ns = spawn(&repo, &path, &["unit", "run", "5", "--gates", "auto"]);
+    let session = pid_written(&repo, "prove.pid");
+    ns.kill().unwrap();
+    ns.wait().unwrap();
+    let session = session.to_string();
+    let killed = Command::new("kill").args(["-9", &session]).status();
+    assert!(killed.unwrap().success());
+    proof_undoes_when_told(&repo);
+    (repo, path)
+}
+
+/// What `--attention` says to run for unit 5, and what `ns unit show` does.
+fn told_to_run(repo: &Repo, path: &str) -> [serde_json::Value; 2] {
+    let print = |args: &[&str]| {
+        let out = run_args(repo, path, args).success();
+        lines(&out.get_output().stdout)[0].clone()
+    };
+    let listed = print(&["unit", "list", "--attention", "--json"]);
+    assert_eq!(listed["action"], "stale", "{listed}");
+    [
+        listed["where"].clone(),
+        print(&["unit", "show", "5"])["next"].clone(),
+    ]
+}
+
+#[test]
+fn an_edit_to_a_unit_whose_run_was_killed_in_review_is_refused_and_kept() {
+    let (repo, path) = killed_in_review();
+    let edit = repo.workspace("5").join("repair.txt");
+    std::fs::write(&edit, "repaired\n").unwrap();
+    assert_eq!(told_to_run(&repo, &path), [GO_ON, GO_ON]);
+    refused(run(&repo, &path));
+    refused(run(&repo, &path));
+    assert!(edit.exists());
+}
+
+#[test]
+fn a_unit_whose_run_was_killed_in_review_with_nothing_changed_resumes_there() {
+    let (repo, path) = killed_in_review();
+    assert_eq!(
+        told_to_run(&repo, &path),
+        ["ns unit run 5", "ns unit run 5"]
+    );
+    let out = run(&repo, &path).success();
+    assert_eq!(lines(&out.get_output().stdout)[0]["state"], "review");
+}
+
+#[test]
+fn an_edit_to_a_unit_stopped_in_review_is_refused_and_kept() {
+    let repo = Repo::new();
+    let path = tools(&repo, &Fakes::passing());
+    proof_hangs(&repo);
+    let ns = spawn(&repo, &path, &["unit", "run", "5", "--gates", "auto"]);
+    pid_written(&repo, "prove.pid");
+    stop(&repo, &path).success();
+    ns.wait_with_output().unwrap();
+    let edit = repo.workspace("5").join("repair.txt");
+    std::fs::write(&edit, "repaired\n").unwrap();
+    refused(run(&repo, &path));
+    assert!(edit.exists());
+
+    // Without it, the unit resumes where it was stopped.
+    std::fs::remove_file(&edit).unwrap();
+    script(&bin(&repo), "on-prove", "true");
+    let out = run(&repo, &path).success();
+    assert_eq!(lines(&out.get_output().stdout)[0]["state"], "review");
 }
 
 #[test]

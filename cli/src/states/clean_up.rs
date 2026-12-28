@@ -22,6 +22,15 @@ pub fn run(ctx: &mut Context) -> Result<Outcome> {
     }
 }
 
+/// Says that the change request of `unit` at `url` is closed, and how to go on.
+pub fn closed_say(unit: &str, url: &str) -> String {
+    format!(
+        "the change request {url} was closed without merging: reopen it, then run `ns unit run \
+         {unit}`, or start over with `ns unit run {unit} --fresh`, which deletes the unit's \
+         workspace and branch"
+    )
+}
+
 /// What `merged_clean_up` did.
 #[derive(Debug, PartialEq)]
 pub enum CleanUp {
@@ -42,7 +51,7 @@ pub fn merged_clean_up(ctx: &mut Context) -> Result<CleanUp> {
         None => bail!("the unit has no change request to clean up after"),
         Some(cr) => match cr.state {
             ChangeState::Open => return Ok(CleanUp::Open),
-            ChangeState::Closed => bail!("the change request was closed without merging"),
+            ChangeState::Closed => bail!(closed_say(&unit, &cr.url)),
             ChangeState::Merged => cr,
         },
     };

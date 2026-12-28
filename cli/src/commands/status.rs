@@ -9,10 +9,12 @@ use crate::offers::{self, Offers};
 use crate::record_approval::{self, Begun, Waits};
 use crate::runlog::{Reason, Resume, RunLog};
 use crate::state::State;
-use crate::states::{self, findings, ship};
+use crate::states::{self, findings, left, ship};
 use crate::transcripts::Transcripts;
 use crate::vcs::Vcs;
-use crate::{artifact, auto, forge, harness, lock, manifest, status, token_totals, vcs, workspace};
+use crate::{
+    artifact, auto, forge, harness, lock, manifest, places, status, token_totals, vcs, workspace,
+};
 
 /// Whether `unit_describe` asks the forge for the change request's checks, which the list skips.
 #[derive(Clone, Copy, PartialEq)]
@@ -38,8 +40,8 @@ enum ReviewHold {
 #[derive(ClapArgs)]
 pub struct ListArgs {
     /// List only the units a person must act on, each with what to do and where: a change
-    /// request to merge, a spec or a plan to approve, a stuck unit to read, a gate to pass, or a
-    /// decision on the unit.
+    /// request to merge, a spec or a plan to approve, a stuck unit to read, one whose run was killed
+    /// to resume, a gate to pass, or a decision on the unit.
     #[arg(long)]
     attention: bool,
     /// With `--attention`, print one JSON line for each unit instead of text.
@@ -212,6 +214,58 @@ fn terminal_safe(text: &str) -> String {
         .collect()
 }
 
+/// Whether `unit` is in progress with no process that runs it or waits for a place to: its run died
+/// without a trace.
+fn is_stale(
+    forge: &dyn Forge,
+    root: &std::path::Path,
+    state_dir: &std::path::Path,
+    unit: &Unit,
+) -> Result<bool> {
+    let in_progress = |unit: &Unit| unit.labels.iter().any(|l| l == status::IN_PROGRESS);
+    let lock = lock::unit_lock_name(&unit.number.to_string());
+    let has_process = || -> Result<bool> {
+        // The wait first: a unit that gets its place holds the lock before it lets go of its ticket.
+        Ok(places::waiting_holder(state_dir, unit.number)?.is_some()
+            || lock::lock_holder(state_dir, &lock).is_some())
+    };
+    // Read again, for its run may have ended since `unit` was read, or another begun.
+    Ok(in_progress(unit)
+        && !has_process()?
+        && in_progress(&forge.unit_get(root, unit.number)?)
+        && !has_process()?)
+}
+
+/// The state a run of unit `id` that got stuck, was stopped or was killed ended in. `None` when it
+/// ended in another way, and when the run log does not say, which must not fail a list.
+fn cut_off_in(log: &RunLog, id: &str) -> Option<State> {
+    match log.resume(id).ok()? {
+        Resume::At(state) => (!log.is_waiting(id).ok()?).then_some(state),
+        Resume::Stuck(state) => Some(state),
+        Resume::Fresh | Resume::WaitingForMerge | Resume::Finished => None,
+    }
+}
+
+/// The command that goes on with what a person changed in the workspace of unit `id`, which ended in
+/// `state`. `None` when nobody did, and when that cannot be read, which must not fail a list.
+fn repair_command(
+    vcs: &dyn Vcs,
+    root: &std::path::Path,
+    id: &str,
+    state: Option<State>,
+) -> Option<String> {
+    let dir = workspace::locate(root, id).ok()?.path;
+    if !dir.exists() {
+        return None;
+    }
+    let state = state?;
+    match left::person_edit(vcs, &dir, id, state).ok()?? {
+        left::Edit::Uncommitted => Some(left::build_command(id)),
+        // `ship` has a commit reviewed by itself.
+        left::Edit::Committed => (state == State::Review).then(|| left::build_command(id)),
+    }
+}
+
 fn unit_describe(
     forge: &dyn Forge,
     vcs: &dyn Vcs,
@@ -249,7 +303,8 @@ fn unit_describe(
             Some(described)
         }
     };
-    let running = lock::lock_holder(&vcs.state_dir_find(root)?, &lock::unit_lock_name(&id));
+    let state_dir = vcs.state_dir_find(root)?;
+    let running = lock::lock_holder(&state_dir, &lock::unit_lock_name(&id));
     let label = unit
         .labels
         .iter()
@@ -273,12 +328,11 @@ fn unit_describe(
         "approved": approved,
         "running": running.as_ref().map(|h| json!({ "pid": h.pid, "since": h.since })),
     });
-    // In progress with no process running it: a run that died without a trace.
-    if running.is_none() && label.is_some_and(|s| s == status::IN_PROGRESS) {
+    if running.is_none() && is_stale(forge, root, &state_dir, unit)? {
         described["stale"] = true.into();
     }
     // A supervised run waits on it: claimed, a supervisor works on it; open, none has yet.
-    let offers = Offers::of(&vcs.state_dir_find(root)?).list()?;
+    let offers = Offers::of(&state_dir).list()?;
     if let Some(offer) = offers.iter().find(|o| o.unit == unit.number) {
         described["offer"] =
             json!({ "id": offer.id, "claimed": offer.status == offers::Status::Claimed });
@@ -387,13 +441,42 @@ fn attention_find(
         let moved = moved
             .and_then(|e| Some(format!("; {}", e["why"].as_str()?)))
             .unwrap_or_default();
-        let mut found = item(
-            "stuck",
-            &format!("read why it got stuck{why}{moved}"),
-            &format!("ns unit show {n}"),
-        );
-        found["stopped"] = json!({ "reason": reason, "state": state });
+        let mut told = json!({ "reason": reason, "state": state });
+        let mut found = match repair_command(vcs, root, &id, stopped.from) {
+            Some(command) => {
+                told["next"] = command.as_str().into();
+                item(
+                    "stuck",
+                    &format!(
+                        "its workspace was changed since it got stuck{why}{moved}; build on that"
+                    ),
+                    &command,
+                )
+            }
+            None => item(
+                "stuck",
+                &format!("read why it got stuck{why}{moved}"),
+                &format!("ns unit show {n}"),
+            ),
+        };
+        found["stopped"] = told;
         return Ok(Some(found));
+    }
+    if is_stale(forge, root, &vcs.state_dir_find(root)?, unit)? {
+        return Ok(Some(
+            match repair_command(vcs, root, &id, cut_off_in(log, &id)) {
+                Some(command) => item(
+                    "stale",
+                    "its run was killed, and its workspace holds changes; build on them",
+                    &command,
+                ),
+                None => item(
+                    "stale",
+                    "its run was killed; resume it",
+                    &format!("ns unit run {n}"),
+                ),
+            },
+        ));
     }
     if !has(status::WAITING_FOR_HUMAN) && !has(status::LEGACY_READY_FOR_HUMAN) {
         return Ok(None);
@@ -453,11 +536,20 @@ fn attention_find(
         .filter(|s| s.next().is_some());
     Ok(Some(match gate {
         Some(next) => {
-            let mut found = item(
-                "gate",
-                &format!("read the artifacts, then run {next}"),
-                &format!("ns unit run {n}"),
-            );
+            let mut found = match repair_command(vcs, root, &id, cut_off_in(log, &id)) {
+                Some(command) => item(
+                    "gate",
+                    &format!(
+                        "it stopped in {next}, and its workspace was changed since; build on that"
+                    ),
+                    &command,
+                ),
+                None => item(
+                    "gate",
+                    &format!("read the artifacts, then run {next}"),
+                    &format!("ns unit run {n}"),
+                ),
+            };
             found["waiting"] = next.to_string().into();
             found
         }
@@ -516,6 +608,16 @@ fn unit_detail(
             "reason": m.reason.map(|r| r.name()),
             "state": m.from.map(|s| s.to_string()),
         });
+        if let Some(command) = repair_command(vcs, root, &id, m.from) {
+            described["stopped"]["next"] = command.into();
+        }
+    }
+    if stuck.is_none() && described["running"].is_null() && described.get("next").is_none() {
+        let repair = repair_command(vcs, root, &id, cut_off_in(log, &id));
+        let resume = || (described["stale"] == true).then(|| format!("ns unit run {id}"));
+        if let Some(command) = repair.or_else(resume) {
+            described["next"] = command.into();
+        }
     }
     if let Some(event) = log.unreviewed_last(&id)? {
         described["unreviewed"] = json!({ "commit": event["unreviewed"], "why": event["why"] });

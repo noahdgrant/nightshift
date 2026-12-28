@@ -608,6 +608,21 @@ impl RunLog {
         })
     }
 
+    /// Whether the last run of `unit` ended at a gate or for a person's merge, and not by a stop, a
+    /// limit or a kill.
+    pub fn is_waiting(&self, unit: &str) -> Result<bool> {
+        Ok(self
+            .events()?
+            .iter()
+            .filter(|e| e["unit"] == unit && e.get("attention").is_none())
+            .rfind(|e| {
+                ["waiting", "state", "to", "stopped"]
+                    .iter()
+                    .any(|k| e.get(k).is_some())
+            })
+            .is_some_and(|e| e.get("waiting").is_some()))
+    }
+
     /// Whether `unit` is, or got stuck, in a state this `ns` has no more, so it starts over from `build`.
     pub fn starts_over(&self, unit: &str) -> Result<bool> {
         let events = self.events()?;
