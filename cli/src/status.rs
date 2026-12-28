@@ -12,7 +12,8 @@ use crate::forge::Forge;
 pub const NEEDS_REPRO: &str = "status:needs-repro";
 /// The unit is too vague to build and waits for a spec.
 pub const NEEDS_DEFINE: &str = "status:needs-define";
-/// The unit needs an answer from its author before anything else.
+/// The unit needs an answer before anything else, and `ns unit triage` once it has one: no night looks
+/// at it again by itself.
 pub const NEEDS_INFO: &str = "status:needs-info";
 /// The unit will not be done.
 pub const WONTFIX: &str = "status:wontfix";
@@ -36,7 +37,10 @@ pub fn all() -> [(&'static str, &'static str); 11] {
         (crate::auto::NEEDS_TRIAGE, "Nobody has looked at this yet"),
         (NEEDS_DEFINE, "Too vague to build; waits for a spec"),
         (NEEDS_REPRO, "A bug nobody has reproduced yet"),
-        (NEEDS_INFO, "Waits for an answer from the author"),
+        (
+            NEEDS_INFO,
+            "Waits for an answer in a comment, then for `ns unit triage`",
+        ),
         (crate::auto::READY, "Ready for the agent to build"),
         (WAIT, "Ready, but held back for now; ns leaves it alone"),
         (IN_PROGRESS, "ns is working on this"),

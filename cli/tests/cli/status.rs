@@ -1019,7 +1019,7 @@ fn a_unit_that_needs_a_decision_points_at_the_unit_or_at_ns_define() {
         [
             json!({
                 "unit": 1, "title": "unit 1", "action": "decide",
-                "what": "answer the question on the unit",
+                "what": "answer the question in a comment, then `ns unit triage 1`",
                 "where": "https://forge.example/issues/1",
             }),
             json!({
@@ -1101,7 +1101,7 @@ fn without_json_each_unit_is_two_lines_of_text() {
     .success();
     assert_eq!(
         String::from_utf8_lossy(&out.get_output().stdout),
-        "#4 unit 4\n    answer the question on the unit: https://forge.example/issues/4\n\
+        "#4 unit 4\n    answer the question in a comment, then `ns unit triage 4`: https://forge.example/issues/4\n\
          #7 unit 7\n    merge the change request; checks passing: https://forge.example/7\n"
     );
 }
@@ -1121,7 +1121,7 @@ fn a_title_with_control_characters_is_printed_escaped() {
     .success();
     assert_eq!(
         String::from_utf8_lossy(&out.get_output().stdout),
-        "#4 bad\\u{1b}]0;x\\u{7}\\nline\n    answer the question on the unit: https://forge.example/issues/4\n"
+        "#4 bad\\u{1b}]0;x\\u{7}\\nline\n    answer the question in a comment, then `ns unit triage 4`: https://forge.example/issues/4\n"
     );
 }
 

@@ -364,22 +364,34 @@ pub fn unit_comment_post(forge: &dyn Forge, repo: &Path, number: u64, text: &str
 /// first. The spec and the plan are never left out and do not count.
 pub const COMMENTS_LIMIT: usize = 20_000;
 
-/// A unit's `body`, then its spec and its plan in full, then its other `comments` from the team,
-/// oldest first, each under a heading with its author and date. A comment `ns` posted itself is marked so. When their bodies come to more than
-/// [`COMMENTS_LIMIT`], the oldest are left out and a line says how many, and where to read them.
-/// Comments from outside the team are left out, as units from outside it are, and so is one with which
-/// `ns` cleared an intent or a plan, which tells a session nothing.
+/// A unit's `body`, then its spec and its plan in full, then its other `comments` from the team, as
+/// [`team_thread`] shows them.
 pub fn described(body: &str, url: &str, comments: &[Comment]) -> String {
     let body = Records::of(comments).after(body);
+    format!("{body}{}", team_thread(url, comments))
+}
+
+/// Those of `comments` that are from the team and hold no spec and no plan, as [`thread`] shows
+/// them. Comments from outside the team are left out, as units from outside it are, and so is one with
+/// which `ns` cleared an intent or a plan, which tells a session nothing.
+pub fn team_thread(url: &str, comments: &[Comment]) -> String {
     let team: Vec<&Comment> = comments
         .iter()
         .filter(|c| c.from_team && !record::is_record(c) && !record_approval::is_clearance(c))
         .collect();
-    if team.is_empty() {
-        return body;
+    thread(url, &team)
+}
+
+/// `comments` of the team, oldest first, under one heading and each with its author and date. A
+/// comment `ns` posted itself is marked so. When their bodies come to more than [`COMMENTS_LIMIT`],
+/// the oldest are left out and a line says how many, and where to read them. Empty when there are
+/// none.
+pub fn thread(url: &str, comments: &[&Comment]) -> String {
+    if comments.is_empty() {
+        return String::new();
     }
     let mut size = 0;
-    let shown = team
+    let shown = comments
         .iter()
         .rev()
         .take_while(|c| {
@@ -387,14 +399,14 @@ pub fn described(body: &str, url: &str, comments: &[Comment]) -> String {
             size <= COMMENTS_LIMIT
         })
         .count();
-    let mut text = format!("{body}\n\n# Comments from the team\n");
-    let cut = team.len() - shown;
+    let mut text = "\n\n# Comments from the team\n".to_string();
+    let cut = comments.len() - shown;
     if cut > 0 {
         text.push_str(&format!(
             "\n_Older comments left out: {cut}. Read them at {url}._\n"
         ));
     }
-    for c in &team[cut..] {
+    for c in &comments[cut..] {
         let date = chrono::DateTime::from_timestamp(c.at, 0)
             .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
             .unwrap_or_default();

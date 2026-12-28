@@ -118,10 +118,15 @@ pub fn unit_plan(
         return Err(waits.into());
     }
     let mut records = Records::of(comments);
+    // An approved spec has settled what the comments say. Without one an answer may stand there alone.
+    let said = match records.spec {
+        Some(_) => String::new(),
+        None => forge::team_thread(&unit.url, comments),
+    };
     let reply = harness.task_run(&Task {
         dir: root.to_path_buf(),
         prompt: format!(
-            "{}\n\n# The unit\n\n## {}\n\n{}\n",
+            "{}\n\n# The unit\n\n## {}\n\n{}{said}\n",
             skill::load_for_unit(skill::PLAN)?,
             unit.title,
             records.after(&unit.body)
@@ -154,9 +159,9 @@ pub fn unit_plan(
     )?;
     records.plan = Some(text.clone());
     let next = match &plan {
-        Plan::Slices(text) => {
-            slices_settle(forge, harness, vcs, root, &now, &records, text, timeout)?
-        }
+        Plan::Slices(text) => slices_settle(
+            forge, harness, vcs, root, &now, &records, &said, text, timeout,
+        )?,
         // Nothing files a child until a person has approved the cut.
         Plan::ChildUnits(_) => status::WAITING_FOR_HUMAN,
     };
@@ -170,7 +175,8 @@ pub fn unit_plan(
 }
 
 /// Judges whether the plan `text` of `unit`, just recorded among `records`, waits for a person, says so
-/// on the unit, and returns the status it leads to. A plan that cannot be judged waits for one.
+/// on the unit, and returns the status it leads to. `said` is what the plan was made from besides the
+/// description and the records. A plan that cannot be judged waits for one.
 #[allow(clippy::too_many_arguments)]
 fn slices_settle(
     forge: &dyn Forge,
@@ -179,12 +185,13 @@ fn slices_settle(
     root: &Path,
     unit: &Unit,
     records: &Records,
+    said: &str,
     text: &str,
     timeout: Duration,
 ) -> Result<&'static str> {
     let number = unit.number;
     let named = plan_risk::Named::by_plan(text);
-    let whole = format!("# {}\n\n{}", unit.title, records.after(&unit.body));
+    let whole = format!("# {}\n\n{}{said}", unit.title, records.after(&unit.body));
     let risk = plan_risk::judge(vcs, harness, root, named, &whole, timeout)
         .unwrap_or_else(|e| Risk::Hold(format!("its risk could not be judged: {e:#}")));
     let why = match risk {

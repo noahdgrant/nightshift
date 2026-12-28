@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 
-use crate::forge::{Forge, Unit};
+use crate::forge::{self, Forge, Unit};
 use crate::harness::Harness;
 use crate::plan::Planned;
 use crate::record::{self, Record, Records};
@@ -40,7 +40,9 @@ pub fn run(
 ) -> Result<Option<Planned>> {
     let unit = forge.unit_get(root, number)?;
     plan::unit_check(&unit)?;
-    let records = record::records_get(forge, root, number)?;
+    let comments = forge.unit_comments_list(root, number)?;
+    let records = Records::of(&comments);
+    let described = forge::described(&unit.body, &unit.url, &comments);
     let file = vcs
         .state_dir_find(root)?
         .join("define")
@@ -48,7 +50,7 @@ pub fn run(
     std::fs::create_dir_all(file.parent().context("the spec has no directory")?)?;
     // A spec left by an earlier session is not this one's.
     let _ = std::fs::remove_file(&file);
-    let ended = harness.session_interact(root, &prompt(&unit, &records, &file)?)?;
+    let ended = harness.session_interact(root, &prompt(&unit, &described, &file)?)?;
     let mut spec = std::fs::read_to_string(&file).unwrap_or_default();
     if spec.trim().is_empty() {
         let how = if ended { "ended" } else { "ended badly" };
@@ -88,7 +90,7 @@ pub fn run(
         })
 }
 
-fn prompt(unit: &Unit, records: &Records, file: &Path) -> Result<String> {
+fn prompt(unit: &Unit, described: &str, file: &Path) -> Result<String> {
     Ok(format!(
         "{}\n\n{}\n\n# The unit\n\n## {}\n\n{}\n\nShow the whole spec to the person in this conversation, and ask them to approve it or say what \
 to change. Only once they approve, write it to the file below, then stop. `ns` records it on the \
@@ -96,7 +98,7 @@ unit afterwards; never edit the issue yourself.\n\nWrite the spec to: {}\n",
         skill::load(skill::GRILLING)?,
         skill::load_for_unit(skill::SPEC)?,
         unit.title,
-        records.after(&unit.body),
+        described,
         file.display()
     ))
 }

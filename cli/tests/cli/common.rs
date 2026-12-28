@@ -16,7 +16,10 @@ pub const LABEL_DESCRIPTIONS: [(&str, &str); 28] = [
         "Too vague to build; waits for a spec",
     ),
     ("status:needs-repro", "A bug nobody has reproduced yet"),
-    ("status:needs-info", "Waits for an answer from the author"),
+    (
+        "status:needs-info",
+        "Waits for an answer in a comment, then for `ns unit triage`",
+    ),
     ("status:ready-for-agent", "Ready for the agent to build"),
     (
         "status:wait",

@@ -30,7 +30,8 @@ The first line that fits decides:
 | --- | --- |
 | It is closed, merged, or done by code that is there already | Nothing to build. Name what is left, such as to close it |
 | `ns` runs it now: `running` in `ns unit show` | Wait for that run |
-| `ns unit show` says `status:wait`, `status:stuck` or `status:needs-info` | The person who holds it back, looks at it or answers |
+| `ns unit show` says `status:wait` or `status:stuck` | The person who holds it back or looks at it |
+| `ns unit show` says `status:needs-info` | The person who answers, or `ns unit triage <unit>` when someone on the team has |
 | A change request is open | `ns-sdlc-ship`, for failed checks and comments too |
 | A branch has work for it | `ns-sdlc-review` when one commit does all it asks, `ns-sdlc-ship` once a review passed that commit, else `ns-sdlc-build` |
 | An issue that blocks it is open | That issue |

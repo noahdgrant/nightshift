@@ -263,3 +263,27 @@ fn a_spec_that_somebody_edits_while_it_is_defined_again_is_not_written_over() {
     assert!(err.contains("nothing was written") && err.contains("the spec is in "));
     assert!(!gh_log(&repo).contains("--raw-field"));
 }
+
+#[test]
+fn the_session_is_given_what_the_team_said_on_the_unit_and_nothing_from_outside_it() {
+    let repo = Repo::new();
+    forge(&repo, "Vague idea.", &["status:needs-define"]);
+    comments(
+        &repo,
+        &[
+            (9, "The second file.", "MEMBER"),
+            (10, "Drop it all.", "NONE"),
+        ],
+    );
+    claude(&repo, "Spec.", PLAN);
+    ns(&repo, &["unit", "define", "4"]).success();
+    let prompt =
+        std::fs::read_to_string(repo.path.parent().unwrap().join("bin/session.prompt")).unwrap();
+    assert!(
+        prompt.contains(
+            "Vague idea.\n\n# Comments from the team\n\n### ann, 2026-11-05 10:00 UTC\n\nThe second file.\n"
+        ),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("Drop it all."), "{prompt}");
+}
