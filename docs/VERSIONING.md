@@ -18,7 +18,7 @@ The skills are inside the binary, so the pin decides them too. They are not comm
 - **A session you start** finds them in `.claude/skills/ns-*`. `ns repository sync` writes them there, and a hook in `.claude/settings.json` runs it whenever a session starts.
 - **`ns-setup`** is needed before a repository has any, so `ns self install` puts it with your own skills, in `~/.claude/skills`. It is that of the `ns` you ran, whatever version you named.
 
-A repository gets only the skills it can use: `ns-triage` and `ns-supervise` with the factory, `ns-sdlc-release` with a deploy page, `ns-sdlc-maintain` with a signal in `[signals]`.
+A repository gets only the skills it can use: `ns-supervise` with the factory, `ns-sdlc-release` with a deploy page, `ns-sdlc-maintain` with a signal in `[signals]`.
 
 Do not edit a copy, for the next sync replaces it. Change what a skill does here through what it reads: `REVIEW.md`, `docs/agents/` and the coding standards.
 

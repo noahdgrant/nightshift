@@ -55,10 +55,10 @@ fn held_in(dir: &std::path::Path) -> Vec<String> {
 }
 
 #[test]
-fn in_a_persons_checkout_a_session_may_start_the_review_itself() {
+fn in_a_persons_checkout_a_session_may_start_every_skill_itself() {
     let repo = Repo::new();
     sync_in(&repo.path);
-    assert_eq!(held_in(&repo.path), ["ns-triage"]);
+    assert_eq!(held_in(&repo.path), Vec::<String>::new());
     assert_eq!(
         std::fs::read_to_string(skill_file(&repo, "ns-sdlc-review")).unwrap(),
         shipped("ns-sdlc-review")
@@ -594,7 +594,7 @@ fn leaving_development_replaces_the_links_and_never_writes_through_them() {
     assert!(!triage.symlink_metadata().unwrap().is_symlink());
     assert_eq!(
         std::fs::read_to_string(triage.join("SKILL.md")).unwrap(),
-        crate_file_for_session("ns-triage")
+        shipped("ns-triage")
     );
     assert_eq!(
         std::fs::read_to_string(repo.path.join("skills/ns-triage/SKILL.md")).unwrap(),
@@ -608,11 +608,6 @@ fn without_a_skills_directory_ns_dev_changes_nothing() {
     sync_dev(&repo);
     let build = repo.path.join(".claude/skills/ns-sdlc-build");
     assert!(!build.symlink_metadata().unwrap().is_symlink());
-}
-
-fn crate_file_for_session(name: &str) -> String {
-    let text = shipped(name);
-    text.replacen("\n---\n", "\ndisable-model-invocation: true\n---\n", 1)
 }
 
 #[test]
@@ -808,7 +803,7 @@ fn sync_in_a_repository_with_only_the_framework_writes_nothing_of_the_factory() 
     let repo = Repo::bare();
     manifest_write(&repo, "layer = \"framework\"\n");
     let report = sync_in(&repo.path);
-    assert_eq!(report["synced"][0]["written"], 18);
+    assert_eq!(report["synced"][0]["written"], 19);
     let hooks = settings(&repo)["hooks"].to_string();
     assert!(!hooks.contains("session-start"), "{hooks}");
     let text = manifest(&repo);
@@ -888,13 +883,13 @@ fn a_repository_has_the_factorys_skills_only_while_it_has_the_factory() {
     let has = |name| skill_file(&repo, name).is_file();
     manifest_write(&repo, "layer = \"framework\"\n");
     sync_in(&repo.path);
-    assert!(has("ns-sdlc-ship") && !has("ns-supervise") && !has("ns-triage"));
+    assert!(has("ns-sdlc-ship") && has("ns-triage") && !has("ns-supervise"));
     manifest_write(&repo, "layer = \"factory\"\n");
-    assert_eq!(sync_in(&repo.path)["synced"][0]["written"], 2);
-    assert!(has("ns-supervise") && has("ns-triage"));
+    assert_eq!(sync_in(&repo.path)["synced"][0]["written"], 1);
+    assert!(has("ns-supervise"));
     manifest_write(&repo, "layer = \"framework\"\n");
-    assert_eq!(sync_in(&repo.path)["synced"][0]["removed"], 2);
-    assert!(!has("ns-supervise") && !has("ns-triage"));
+    assert_eq!(sync_in(&repo.path)["synced"][0]["removed"], 1);
+    assert!(has("ns-triage") && !has("ns-supervise"));
 }
 
 #[test]
