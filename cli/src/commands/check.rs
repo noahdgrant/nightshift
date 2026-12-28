@@ -13,8 +13,6 @@ pub struct Args {
     timeout_seconds: u64,
 }
 
-/// Runs the repository's checks on the workspace this is run in, from its top whichever of its
-/// directories that is. What they print goes to stderr.
 pub fn run(args: Args) -> Result<()> {
     let here = std::env::current_dir()?;
     let vcs = vcs::get();

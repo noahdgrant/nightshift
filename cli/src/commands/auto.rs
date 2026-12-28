@@ -114,13 +114,7 @@ impl Args {
     }
 }
 
-/// Runs the signals the repository names and the scan it asks for tonight, triages every unit nobody
-/// has triaged, then runs the ready units, up to `[run] max_running` at once and each unattended,
-/// until none is left or `--max-units` have been run. With `--until`, a night that runs out of ready units waits and looks again until that time. A unit that is stuck or goes
-/// wrong is marked stuck by `ns unit run`, and the next unit goes on, unless too many in a row went
-/// wrong.
 pub fn run(args: Args) -> Result<()> {
-    // Read first so a bad value stops `ns` before it runs anything.
     let notify = config::notify()?;
     let here = std::env::current_dir()?;
     let vcs = vcs::get();
@@ -142,9 +136,7 @@ pub fn run(args: Args) -> Result<()> {
     let state_dir = vcs.state_dir_find(&root)?;
     let os = os::get();
     os::runner_stop_arm(os.as_ref())?;
-    // Two at once would run the same units twice. Taken before anything else can fail, so that
-    // every night that gets this far leaves a summary; a refused one leaves none, because the
-    // run that holds the lock owns the night's file.
+    // Taken before anything else can fail, so that every night that gets this far leaves a summary.
     let _lock = night_lock(&state_dir)?;
     let night = os.time_now().date_naive();
     let log = RunLog::open(vcs.as_ref(), &root)?;
@@ -172,12 +164,11 @@ pub fn run(args: Args) -> Result<()> {
         },
         &mut streak,
     );
-    // What follows only tells the night's end, and the notify command is not killed by a stop.
+    // So that a stop does not kill the notify command.
     os::runner_stop_disarm();
     let runner_stop = os::runner_stop_requested();
     let went_wrong = went_wrong_text(streak.units().len());
     let approved = summary::approved_merges(&log.events().unwrap_or_default(), started);
-    // Written even when the night went wrong, which is when a person most needs it.
     let stopped = stopped_find(
         streak.halt().map(|halt| halt.reason.as_str()),
         streak.reached(),
@@ -219,7 +210,6 @@ pub fn run(args: Args) -> Result<()> {
         if !halt.clears {
             bail!("stopped: {reason}");
         }
-        // Every unit is as it was, so this is a clean stop and not a failure.
         eprintln!("ns: stopped: {reason}");
         return Ok(());
     }
@@ -264,9 +254,6 @@ fn runner_stop_text(stop: os::RunnerStop) -> &'static str {
     }
 }
 
-/// Why the night ended before the units ran out, if it did, for the summary. A halt comes
-/// first, then too many units in a row going wrong, then a stop asked of the runner, then an error
-/// that cut the night short.
 fn stopped_find(
     halt: Option<&str>,
     streak_reached: bool,
@@ -286,9 +273,6 @@ fn stopped_find(
     ran.as_ref().err().map(|e| format!("{e:#}"))
 }
 
-/// The line `ns runner start` prints after a unit: how it ended and the night's running total, to which
-/// `tokens`, the unit's own, is added first. A unit whose sessions are all unreadable adds nothing
-/// to the kinds.
 fn unit_line(
     unit: u64,
     ended: &Result<()>,
@@ -308,8 +292,6 @@ fn unit_line(
     })
 }
 
-/// Runs `run` and totals the tokens of the sessions it kept, so earlier nights' sessions are not
-/// counted. When the sessions cannot be listed before or after, they are unknown, not none.
 fn kept_during<T>(
     transcripts: &Transcripts,
     harness: &dyn harness::Harness,
@@ -334,7 +316,6 @@ fn kept_during<T>(
     (result, tokens)
 }
 
-/// The sessions of `after` that are not in `before`: what a unit's run kept.
 fn new_sessions(before: &[Session], after: Vec<Session>) -> Vec<Session> {
     after
         .into_iter()
@@ -342,41 +323,26 @@ fn new_sessions(before: &[Session], after: Vec<Session>) -> Vec<Session> {
         .collect()
 }
 
-/// Whether a night is for real or only shows what it would do.
 enum Mode<'a> {
     DryRun,
-    /// `log` is the run log, `ended` is where each unit run is noted and `became_ready` where
-    /// each unit run that was not ready when the night started is.
     Live {
         log: &'a RunLog,
         ended: &'a RefCell<Vec<summary::Ended>>,
         became_ready: &'a RefCell<Vec<u64>>,
-        /// Where what came of each signal is noted.
         signals: &'a RefCell<Vec<Checked>>,
-        /// The date the night started on.
         night: chrono::NaiveDate,
-        /// Where what came of the scan is noted, for a person.
         scan: &'a RefCell<Option<String>>,
     },
 }
 
-/// Why a night ended and what it did that its units' labels do not say.
 struct Ending<'a> {
-    /// Why the night ended before the units ran out, if it did.
     stopped: Option<&'a str>,
-    /// The merges an approval allowed during the night.
     approved: &'a [summary::ApprovedMerge],
-    /// The units the night ran that were not ready when it started.
     became_ready: &'a [u64],
-    /// What the night was narrowed to, if it was.
     filter: Option<&'a str>,
-    /// What it did before its first unit.
     before: summary::Before<'a>,
 }
 
-/// Writes the night's summary file into `state_dir`: each unit of `ended` with where it ended up on
-/// the forge, or as stuck when the forge cannot say. `last_move` gives a unit's last move in the
-/// run log.
 fn night_write(
     forge: &dyn Forge,
     root: &Path,
@@ -418,8 +384,6 @@ fn night_write(
     .with_context(|| format!("cannot write {}", file.display()))
 }
 
-/// Everything of a night up to the summary: triage, troubleshooting and the units. Returns how
-/// many did not end well. A dry run only lists the plan.
 fn night_run(
     args: &Args,
     vcs: &dyn vcs::Vcs,
@@ -510,7 +474,6 @@ fn night_run(
     let deadline = args
         .until
         .map(|time| until::deadline_find(os.time_now(), time));
-    // Before the others, so what they block runs the same night.
     let approved = if args.options.merge {
         approved_waiting_find(log, forge.as_ref(), vcs, root, os, &filter)?
     } else {
@@ -535,8 +498,7 @@ fn night_run(
         model: troubleshoot_model.as_deref(),
         effort: troubleshoot_effort.as_deref(),
     };
-    // Before the night's sessions and units, so that none of them can use up the night first. An error
-    // above, such as a forge that does not list the units, still ends it with no signal run.
+    // Before the night's sessions and units, so that none of them can use up the night first.
     let mut failed = signals_look(
         &Looker {
             forge: forge.as_ref(),
@@ -578,7 +540,6 @@ fn night_run(
             scan_noted.replace(Some(format!("It could not be made: {e:#}")));
         }
     }
-    // One passed over for an area is ready, and only waits.
     let passed_over = plan.passed_over.iter().map(|(u, _)| *u);
     let ready_at_start: HashSet<u64> = plan
         .queue
@@ -588,7 +549,6 @@ fn night_run(
         .map(|u| u.number)
         .collect();
     let waiting: Vec<u64> = plan.triage.iter().map(|u| u.number).collect();
-    // Every unit given to triage tonight, so one whose triage failed is not tried at each look.
     let mut tried: HashSet<u64> = waiting.iter().copied().collect();
     failed += triage::units_triage(
         forge.as_ref(),
@@ -627,7 +587,6 @@ fn night_run(
     let transcripts = Transcripts::open(vcs, root)?;
     let work = |unit: u64, place: UnitHold| {
         let id = unit.to_string();
-        // The unit's last move before it ran, to tell a move this run wrote from an older one.
         let before = log.last_move(&id).ok().flatten();
         let harness = harness::get();
         let (result, tokens) = kept_during(&transcripts, harness.as_ref(), unit, || {
@@ -692,8 +651,6 @@ fn night_run(
     Ok(failed + ran?)
 }
 
-/// Runs each of `signals`, prints what came of it and adds that to `noted`, until the runner is
-/// stopped. Returns how many could not run, or crossed and could not be filed.
 fn signals_look(looker: &Looker, signals: &[Signal], noted: &mut Vec<Checked>) -> usize {
     let mut failed = 0;
     for signal in signals {
@@ -718,14 +675,11 @@ fn signals_look(looker: &Looker, signals: &[Signal], noted: &mut Vec<Checked>) -
     failed
 }
 
-/// Scans the part of the code whose turn it is, when `night` is one of `nights` and has no whole
-/// scan yet, unless the runner is stopped.
 fn night_scan(
     scanner: &Scanner,
     nights: &[chrono::Weekday],
     night: chrono::NaiveDate,
 ) -> Result<Option<Scan>> {
-    // Looked at first, so that a night without a scan reads nothing for it.
     if !nights.contains(&chrono::Datelike::weekday(&night)) || os::runner_stop_requested().is_some()
     {
         return Ok(None);
@@ -737,11 +691,6 @@ fn night_scan(
     scanner.run(night).map(Some)
 }
 
-/// Checks again what units that merged left `unchecked` after their retrospective, as
-/// [`after_merge::later_find`] says, with no unit running: one session for each unit, before the
-/// night's units start. A check that fails is said and the night goes on; a usage limit ends the
-/// night's work like any other, and an offer no one claimed or a stop ends this. Returns how many
-/// checks failed.
 fn later_checks(
     args: &Args,
     log: &RunLog,
@@ -795,9 +744,6 @@ fn later_checks(
     failed
 }
 
-/// Removes every offer still open or claimed when the night's units are done, which no run waits
-/// on any more, so a supervisor's `ns session start` or `ns session end` of one is turned down. An
-/// offer of a unit someone else runs is theirs, and stays.
 fn offers_remove(state_dir: &Path) -> Result<()> {
     let running = lock::units_running(state_dir)?;
     let offers = Offers::of(state_dir);
@@ -809,10 +755,7 @@ fn offers_remove(state_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The units whose run is done, or waits for a merge, and whose change request a person merged since, while their
-/// workspace is still there to grade them from. Running one, as `ns unit run <unit>` would, grades it,
-/// unless it has grades, and cleans it up. A unit the forge or the disk cannot tell about is said
-/// on stderr and left for another night, and the next is looked at.
+/// Running a unit found here again grades it and cleans it up.
 fn merged_since_find(log: &RunLog, forge: &dyn Forge, root: &Path) -> Result<Vec<u64>> {
     let mut merged = Vec::new();
     for unit in logged_units(log)? {
@@ -834,7 +777,6 @@ fn merged_since_find(log: &RunLog, forge: &dyn Forge, root: &Path) -> Result<Vec
     Ok(merged)
 }
 
-/// The units the run log names, once each, in the order it first names them.
 fn logged_units(log: &RunLog) -> Result<Vec<String>> {
     let mut units: Vec<String> = Vec::new();
     for event in log.events()? {
@@ -847,9 +789,6 @@ fn logged_units(log: &RunLog) -> Result<Vec<String>> {
     Ok(units)
 }
 
-/// The units that wait for a person to merge their open change request, while their workspace is
-/// still there, and that an approval covers now: a night with `--merge` runs them, and `ship`
-/// merges them. A unit the forge or the disk cannot tell about is said on stderr and left.
 fn approved_waiting_find(
     log: &RunLog,
     forge: &dyn Forge,
@@ -887,7 +826,6 @@ fn approved_waiting_find(
     Ok(approved)
 }
 
-/// Whether the finished `unit` still has its workspace and its change request has merged.
 fn merged_since(forge: &dyn Forge, root: &Path, unit: &str) -> Result<bool> {
     let wanted = workspace::locate(root, unit)?;
     if !wanted.path.exists() {
@@ -898,11 +836,8 @@ fn merged_since(forge: &dyn Forge, root: &Path, unit: &str) -> Result<bool> {
         .is_some_and(|cr| cr.state == ChangeState::Merged))
 }
 
-/// The name of the lock [`night_lock`] takes, which names the process that runs the night.
 pub const NIGHT_LOCK: &str = "auto.lock";
 
-/// The lock that keeps two `ns runner start` out of one repository. It fails at once, naming itself, when
-/// another holds it; the operating system lets go of it when its holder dies.
 fn night_lock(state_dir: &Path) -> Result<lock::Lock> {
     lock::lock_take(
         state_dir,
@@ -911,8 +846,6 @@ fn night_lock(state_dir: &Path) -> Result<lock::Lock> {
     )
 }
 
-/// What the forge says blocks each ready unit of `open`, by unit. Only a ready unit's blockers
-/// matter to the plan, so only those are asked for.
 fn blockers_read(forge: &dyn Forge, root: &Path, open: &[forge::Unit]) -> HashMap<u64, Vec<u64>> {
     open.iter()
         .filter(|u| u.from_team && u.labels.iter().any(|l| l == auto::READY))
@@ -920,8 +853,6 @@ fn blockers_read(forge: &dyn Forge, root: &Path, open: &[forge::Unit]) -> HashMa
         .collect()
 }
 
-/// Why the ready `unit` waits for a person to approve its spec or its plan, and what they do, or
-/// `None` when it may run. One whose comments cannot be read is not run either.
 fn approval_waits_find(forge: &dyn Forge, root: &Path, unit: &forge::Unit) -> Option<String> {
     let find = || -> Result<Option<Waits>> {
         let comments = forge.unit_comments_list(root, unit.number)?;
@@ -938,9 +869,6 @@ fn approval_waits_find(forge: &dyn Forge, root: &Path, unit: &forge::Unit) -> Op
     }
 }
 
-/// Whether a unit's run moved it into `stuck` because a state kept going wrong. `before` and
-/// `after` are its last move in the run log before and after the run: a move the run did not write
-/// says nothing about it.
 fn went_wrong_since(before: Option<Move>, after: Option<Move>) -> bool {
     after != before
         && matches!(
@@ -953,8 +881,6 @@ fn went_wrong_since(before: Option<Move>, after: Option<Move>) -> bool {
         )
 }
 
-/// Triages the units of the forge that wait for triage and are not in `tried`, with `triage`, and
-/// adds them to `tried`. Returns how many `triage` says could not be triaged.
 fn triage_new(
     forge: &dyn Forge,
     root: &Path,
@@ -975,80 +901,54 @@ fn triage_new(
     Ok(triage(&new))
 }
 
-/// What `units_run` starts before the ready units, when it stops starting units and how it waits
-/// for one to become ready.
 #[derive(Default)]
 struct Night {
-    /// The units to start first, before the ready ones: those an approval lets a night with
-    /// `--merge` merge.
+    /// Those an approval lets a night with `--merge` merge.
     first: Vec<u64>,
-    /// How many units to start. `None` is every ready one.
     max_units: Option<usize>,
-    /// The moment after which no unit is started. A unit already running finishes. Until it, a
-    /// night with no ready unit waits for one; without it, the night ends.
     deadline: Option<DateTime<Local>>,
-    /// How long to wait before looking again when no unit is ready.
     poll: Duration,
-    /// The units ready when the night started. A unit run from the queue that is not among them
-    /// became ready during the night.
     ready_at_start: HashSet<u64>,
-    /// Which ready units are run.
     filter: Filter,
 }
 
-/// A unit of the night whose run ended.
 struct UnitEnd {
     unit: u64,
     ended: Result<()>,
-    /// Over the sessions its run kept.
     tokens: Sum,
-    /// Whether it got stuck because a state kept going wrong.
     went_wrong: bool,
 }
 
-/// What came of asking for a unit to be started.
 enum Start {
     Started,
-    /// It has no place now.
     Waits(Wait),
-    /// Someone else runs it, or waits to, or took one of its areas since it was chosen.
+    /// Someone else runs it, or took one of its areas since it was chosen.
     Busy,
 }
 
-/// Runs the night's units, each in a place of its own beside the others, and hands over each one
-/// that ended.
 trait Crew {
-    /// Why no unit could start now, or `None` when one could. Each of `own`, the units the night
-    /// has not heard the end of, still has its place, so how it ended is known before the next
-    /// starts in it.
+    /// Each of `own`, the units the night has not heard the end of, still has its place, so how it
+    /// ended is known before the next starts in it.
     fn wait_find(&self, own: &HashSet<u64>) -> Result<Option<Wait>>;
-    /// The units someone runs or waits to run, in this night or not.
     fn units_busy(&self) -> Result<Vec<u64>>;
-    /// What the `open` units have taken of the areas.
     fn areas_taken(&self, open: &[forge::Unit]) -> Result<Taken>;
-    /// Starts `unit`, which takes its areas when it is one of the `open` units.
     fn unit_start(&mut self, unit: u64, open: &[forge::Unit]) -> Result<Start>;
-    /// A unit that ended and was not handed over yet, if there is one now.
     fn end_find(&mut self) -> Option<UnitEnd>;
-    /// The next unit to end, waiting for it. Asked only while one runs.
+    /// Asked only while a unit runs, for otherwise it never returns.
     fn end_wait(&mut self) -> UnitEnd;
 }
 
-/// The crew of a real night: a thread for each unit.
 struct Threads<'scope, 'env, F> {
     scope: &'scope std::thread::Scope<'scope, 'env>,
     places: &'env Places,
     areas: &'env Areas,
     os: &'env dyn Os,
-    /// Runs a unit in the place taken for it. Its thread is the one a stop of the unit reaches.
     work: &'env F,
-    /// Where each unit that ended is noted for the summary.
     ended: &'env RefCell<Vec<summary::Ended>>,
     ends: (mpsc::Sender<UnitEnd>, mpsc::Receiver<UnitEnd>),
 }
 
 impl<F> Threads<'_, '_, F> {
-    /// Notes `end` for the summary on its way to the night.
     fn end_note(&self, end: UnitEnd) -> UnitEnd {
         let run = match &end.ended {
             Ok(()) => summary::Run::Done,
@@ -1087,13 +987,12 @@ impl<F: Fn(u64, UnitHold) -> UnitEnd + Sync> Crew for Threads<'_, '_, F> {
             Asked::Waits(wait) => return Ok(Start::Waits(wait)),
             Asked::Busy => return Ok(Start::Busy),
         };
-        // Here and not in its thread, so the next unit is chosen knowing them.
+        // Taken here and not in the unit's thread, so that the next unit is chosen knowing them.
         if !self.areas.take(open, unit, Sharing::Refused)?.is_empty() {
             return Ok(Start::Busy);
         }
         let (work, ends) = (self.work, self.ends.0.clone());
         self.scope.spawn(move || {
-            // The night waits for the end of every unit it started, so one that panics needs one.
             let end =
                 catch_unwind(AssertUnwindSafe(|| work(unit, place))).unwrap_or_else(|_| UnitEnd {
                     unit,
@@ -1118,32 +1017,22 @@ impl<F: Fn(u64, UnitHold) -> UnitEnd + Sync> Crew for Threads<'_, '_, F> {
     }
 }
 
-/// Which list of the night a unit to start is from.
 enum Source {
-    /// An approval lets the night merge it.
     First,
-    /// A person merged it since its run ended.
     Merged,
     Queue,
 }
 
-/// The units the night started, so that each is run once, even when it is still ready afterwards,
-/// and once more for its merge.
 #[derive(Default)]
 struct Started {
-    /// `--max-units` counts these, so a run for a merge of one already run takes no place.
     units: HashSet<u64>,
     for_merge: HashSet<u64>,
-    /// Those that have not ended.
     running: HashSet<u64>,
-    /// The ready units passed over for the areas they wait for, as last said.
     passed_over: BTreeMap<u64, Vec<areas::Wait>>,
-    /// The ready units that wait for an approval, and why, as last said.
     unapproved: BTreeMap<u64, String>,
 }
 
 impl Started {
-    /// Says that the ready `unit` waits for an approval, as `why` does, once until that changes.
     fn unapproved_say(&mut self, unit: u64, why: &str) {
         if self.unapproved.get(&unit).is_none_or(|said| said != why) {
             println!("{}", json!({ "unit": unit, "waits_for_approval": why }));
@@ -1152,8 +1041,6 @@ impl Started {
         }
     }
 
-    /// Says which ready units are passed over for an area, each once until what it waits for
-    /// changes.
     fn passed_over_say(&mut self, passed_over: BTreeMap<u64, Vec<areas::Wait>>) {
         for (unit, waits) in &passed_over {
             if self.passed_over.get(unit) != Some(waits) {
@@ -1172,7 +1059,6 @@ impl Started {
 
     fn note(&mut self, unit: u64, source: &Source) {
         match source {
-            // One an approval covers already goes as far as its merge lets it.
             Source::First | Source::Merged => {
                 self.for_merge.insert(unit);
             }
@@ -1183,28 +1069,14 @@ impl Started {
     }
 }
 
-/// What the night can do next.
 enum Step {
-    /// Look again at once: a unit was started, or the one chosen is run by someone else now.
     Again,
-    /// Its own units have every place, so one has to end before another is chosen.
+    /// The night's own units have every place, so only the end of one can free a place.
     Full,
-    /// A unit is there to start, and there is no place for it.
     Waits(Wait),
     NoneReady,
 }
 
-/// Starts the units the night runs first, then the ready units, each as soon as `crew` has a place
-/// for it, until none is left or the night says stop, and lets those that run then finish. It
-/// prints how each ended with the night's running tokens, and returns how many did not end well.
-/// Before each ready unit it asks `merged` which units a person merged since their run ended, and
-/// runs each of those first, once a night, so a merge made during the night is graded and its
-/// workspace pruned before the next unit starts. When no unit is ready before the deadline, it
-/// waits `limits.poll`, asks `look` to triage what was filed meanwhile, and looks again; `look`
-/// gives how many could not be triaged. Each unit run from the queue that was not ready at the
-/// start is added to `became_ready`. A unit that got stuck because a state kept going wrong counts
-/// toward `streak`, in the order the units end, which also stops the night once it is reached.
-/// An error stops the night as well, and is returned once every unit has ended.
 #[allow(clippy::too_many_arguments)]
 fn units_run(
     forge: &dyn Forge,
@@ -1220,9 +1092,7 @@ fn units_run(
     let mut failed = 0;
     let mut tokens = Sum::default();
     let mut started = Started::default();
-    // Said once, until it changes.
     let mut said: Option<Wait> = None;
-    // Set when the night starts no other unit, whatever else would let it.
     let mut closed = false;
     let mut broken = None;
     loop {
@@ -1242,7 +1112,6 @@ fn units_run(
             if !open {
                 return Ok(Some(crew.end_wait()));
             }
-            // How it ended may be a reason to start no other.
             if let Some(end) = crew.end_find() {
                 return Ok(Some(end));
             }
@@ -1260,7 +1129,6 @@ fn units_run(
                     said = None;
                     Ok(None)
                 }
-                // Only an end of its own unit can free a place, and it is told of that.
                 Step::Full => Ok(Some(crew.end_wait())),
                 Step::Waits(wait) => {
                     place_wait(os, crew, limits, &started.running, &mut said, wait)
@@ -1314,7 +1182,6 @@ fn units_run(
     }
 }
 
-/// Whether units of `own`, the night's, have every place, so none is kept or taken by another.
 fn own_only(wait: &Wait, own: &HashSet<u64>) -> bool {
     match wait {
         Wait::Place { running, ahead } => {
@@ -1324,10 +1191,6 @@ fn own_only(wait: &Wait, own: &HashSet<u64>) -> bool {
     }
 }
 
-/// Waits, for the reason `wait`, with the unit the night chose, and prints each reason not in
-/// `said`. It ends when the night is to choose again: there may be a place, a unit of `own` ended,
-/// which it returns, the runner was asked to stop, the deadline came, or `limits.poll` passed, as
-/// the unit may not be ready any more. Only the places are looked at meanwhile, not the forge.
 fn place_wait(
     os: &dyn Os,
     crew: &mut dyn Crew,
@@ -1359,7 +1222,6 @@ fn place_wait(
     }
 }
 
-/// Starts the next unit of the night, if there is one and a place for it.
 fn unit_next(
     forge: &dyn Forge,
     root: &Path,
@@ -1404,7 +1266,6 @@ fn unit_next(
                         .filter(|u| !ran(&u.number) && free(&u.number))
                         .collect();
                     started.passed_over_say(passed_over);
-                    // Only those before the one that runs are asked about, each look anew.
                     let mut next = None;
                     for unit in ready {
                         match approval_waits_find(forge, root, unit) {
@@ -1423,13 +1284,11 @@ fn unit_next(
     let Some((unit, source)) = next else {
         return Ok(Step::NoneReady);
     };
-    // Only now, so a night with nothing to start does not wait for a place.
     if let Some(wait) = wait {
         return Ok(Step::Waits(wait));
     }
     match crew.unit_start(unit, &open)? {
         Start::Started => {
-            // Only one from the queue can have become ready.
             if matches!(source, Source::Queue) && !limits.ready_at_start.contains(&unit) {
                 became_ready.push(unit);
             }
@@ -1441,8 +1300,6 @@ fn unit_next(
     }
 }
 
-/// Waits for `wait`, or until a unit of `crew` ended, which it returns, or the runner was asked to
-/// stop. In steps, so either ends the wait.
 fn pause(os: &dyn Os, crew: &mut dyn Crew, wait: Duration) -> Result<Option<UnitEnd>> {
     let mut left = wait;
     loop {
@@ -1463,14 +1320,12 @@ fn pause(os: &dyn Os, crew: &mut dyn Crew, wait: Duration) -> Result<Option<Unit
     }
 }
 
-/// Whether a unit ended because no one claimed its offer before the night's time to stop.
 #[derive(PartialEq)]
 enum Offered {
     Unclaimed,
     ClaimedOrNone,
 }
 
-/// Counts how a unit ended toward `streak` and `failed`, and prints its line.
 fn end_settle(
     forge: &dyn Forge,
     root: &Path,
@@ -1482,18 +1337,15 @@ fn end_settle(
     let unit = end.unit;
     let mut unclaimed = None;
     match &end.ended {
-        // A person or the runner's stop stopped it: the unit did not go wrong.
         Err(e) if os::stopped_of(e).is_some() => {
             eprintln!("ns: unit {unit}: {e:#}");
             streak.record(unit, false);
         }
-        // The night ended with its offer unclaimed: the unit keeps its state and the streak is
-        // not touched.
+        // An offer nobody claimed is no result of the unit, so the streak is left as it was.
         Err(e) if harness::unclaimed_of(e).is_some() => {
             eprintln!("ns: unit {unit}: {e:#}");
             unclaimed = harness::unclaimed_of(e).map(|u| u.offer.clone());
         }
-        // A person changed its spec or its plan, which waits for them now.
         Err(e) if waits_of(e).is_some() => {
             eprintln!("ns: unit {unit}: {e:#}");
             streak.record(unit, false);
@@ -1512,7 +1364,6 @@ fn end_settle(
         .into_iter()
         .filter(|l| l.starts_with(auto::STATE_PREFIX))
         .collect();
-    // A unit that never got as far as a change request has none.
     let change_request = workspace::locate(root, &unit.to_string())
         .ok()
         .and_then(|w| forge.change_request_get(root, &w.branch).ok().flatten())
@@ -1548,12 +1399,10 @@ mod tests {
     use crate::forge::{ChangeRequest, Checks, Unit};
     use crate::os::Finished;
 
-    /// Ready units 1, 2 and 3, and nothing else. The forge says an open unit 99 blocks each unit
-    /// in `blocked`.
+    /// Units 1, 2 and 3. Unit 99, which is open, blocks those in `blocked`.
     #[derive(Default)]
     struct Ready {
         blocked: &'static [u64],
-        /// Whether the forge fails to give a unit back.
         get_fails: bool,
         /// Labels that replace a unit's, by number. A number above 3 is a unit of its own.
         labels: RefCell<HashMap<u64, Vec<String>>>,
@@ -1748,7 +1597,6 @@ mod tests {
         fn unit_labels_set(&self, _: &Path, _: u64, _: &[String], _: &[String]) -> Result<()> {
             unreachable!()
         }
-        /// Each unit may skip its spec.
         fn unit_comments_list(
             &self,
             root: &Path,
@@ -1846,7 +1694,6 @@ mod tests {
         }
     }
 
-    /// A crew with one place that runs each unit to its end as it is started.
     struct Inline<'a> {
         run_unit: &'a mut dyn FnMut(u64) -> (Result<()>, Sum),
         went_wrong: &'a mut dyn FnMut(u64) -> bool,
@@ -1884,7 +1731,6 @@ mod tests {
         }
     }
 
-    /// `units_run` with one place and `run_unit` to run a unit in it.
     #[allow(clippy::too_many_arguments)]
     fn units_run(
         forge: &dyn Forge,
@@ -1916,7 +1762,6 @@ mod tests {
         )
     }
 
-    /// An operating system whose clock only moves when a test moves it.
     struct Clock(Cell<DateTime<Local>>);
 
     impl Os for Clock {
@@ -1985,8 +1830,6 @@ mod tests {
             .unwrap()
     }
 
-    /// Runs the ready units with a clock that each unit moves on by `each`, and returns the units
-    /// that were started.
     fn started(limits: Night, each: Span) -> Vec<u64> {
         let clock = Clock(Cell::new(start()));
         let started = RefCell::new(Vec::new());
@@ -2010,16 +1853,13 @@ mod tests {
         started.into_inner()
     }
 
-    /// A crew with several places whose units run until the test ends them, one at a time and each
-    /// an hour after the last. It writes down what happened, in order.
+    /// Each unit ends an hour after the last.
     struct SideBySide<'a> {
         clock: &'a Clock,
         max_running: usize,
-        /// A unit a person started, which runs until the time given.
         by_hand: Option<(u64, DateTime<Local>)>,
-        /// The disk has less free space than a unit needs until then.
+        /// The disk is low until then.
         disk_low: Option<DateTime<Local>>,
-        /// The units in the order they end, each with how.
         ends: Vec<(u64, How)>,
         running: Vec<u64>,
         happened: Vec<String>,
@@ -2050,7 +1890,6 @@ mod tests {
             (self.clock.time_now() < until).then_some(unit)
         }
 
-        /// Runs a night of the ready units 1, 2 and 3, and 4 when it is one, over this crew.
         fn night(&mut self, forge: &Ready, limits: &Night, streak: &mut Streak) -> Result<usize> {
             super::units_run(
                 forge,
@@ -2136,7 +1975,6 @@ mod tests {
     fn a_unit_started_by_hand_keeps_its_place_and_the_night_fills_it_once_it_ends() {
         let clock = Clock(Cell::new(start()));
         let mut crew = SideBySide::new(&clock, 2, &[(1, Well), (2, Well), (3, Well)]);
-        // It ends while unit 1 runs, and the night does not wait for the end of unit 1.
         crew.by_hand = Some((9, start() + Span::seconds(5)));
         crew.night(&Ready::default(), &Night::default(), &mut Streak::new(0))
             .unwrap();
@@ -2156,8 +1994,6 @@ mod tests {
         assert_eq!(crew.happened[0], "start 2");
     }
 
-    /// Runs a night with nothing ready over `crew`, until `deadline`. Returns how many times it
-    /// looked for new units.
     fn nothing_ready(crew: &mut SideBySide, deadline: Option<DateTime<Local>>) -> usize {
         let forge = Ready::default();
         for unit in 1..=3 {
@@ -2219,8 +2055,6 @@ mod tests {
         }
     }
 
-    /// Runs a night over `crew` that starts one unit and chooses again every five minutes.
-    /// Returns when it chose.
     fn one_unit_chosen(crew: &mut SideBySide, forge: &Ready) -> Vec<DateTime<Local>> {
         let clock = crew.clock;
         let limits = Night {
@@ -2238,7 +2072,6 @@ mod tests {
             &mut Streak::new(0),
             &mut || {
                 chosen.push(clock.0.get());
-                // Held while it waits.
                 if chosen.len() == 2 {
                     forge.label(1, crate::status::WAIT);
                 }
@@ -2398,7 +2231,6 @@ mod tests {
                 "the run of unit 1 panicked"
             );
         });
-        // Its place is free again.
         assert!(places.units_busy().unwrap().is_empty());
         assert_eq!(ended.borrow().len(), 1);
     }
@@ -2457,7 +2289,6 @@ mod tests {
                 .keep(unit, State::Build, text.as_bytes(), None)
                 .unwrap()
         };
-        // Unit 8 starts and ends while unit 7 runs.
         let (eight, seven) = kept_during(&transcripts, harness.as_ref(), 7, || {
             keep("7", 1, 2);
             let ((), eight) = kept_during(&transcripts, harness.as_ref(), 8, || {
@@ -2494,8 +2325,7 @@ mod tests {
             deadline: Some(start() + Span::hours(1)),
             ..Night::default()
         };
-        // Unit 2 starts at 22:30:30, before the deadline, and ends at 23:01, after it. Unit 3 never
-        // starts.
+        // Unit 2 starts at 22:30:30, before the deadline, and ends at 23:01, after it.
         let started = started(limits, Span::minutes(30) + Span::seconds(30));
         assert_eq!(started, [1, 2]);
     }
@@ -2573,7 +2403,6 @@ mod tests {
             &mut Vec::new(),
         )
         .unwrap();
-        // Unit 2 is ready too, and is run once.
         assert_eq!(started.into_inner(), [7, 2, 1]);
     }
 
@@ -2591,7 +2420,6 @@ mod tests {
                 ..Night::default()
             },
             &mut Streak::new(0),
-            // Unit 1's merge is found after its run, and its workspace is never pruned.
             &mut || {
                 Ok(if started.borrow().contains(&1) {
                     vec![1]
@@ -2611,8 +2439,6 @@ mod tests {
         assert_eq!(started.into_inner(), [1, 1, 2, 3]);
     }
 
-    /// Runs the ready units 1, 2 and 3 under `night`, with `merged` finding `unit` once it has run,
-    /// and returns the units started.
     fn started_with_a_merge_of(unit: u64, night: Night) -> Vec<u64> {
         let started = RefCell::new(Vec::new());
         units_run(
@@ -2621,7 +2447,6 @@ mod tests {
             Path::new("."),
             &night,
             &mut Streak::new(0),
-            // Its workspace is never pruned, so it is found after every later unit too.
             &mut || {
                 Ok(if started.borrow().contains(&unit) {
                     vec![unit]
@@ -2772,7 +2597,6 @@ mod tests {
     #[test]
     fn a_lock_file_left_by_a_process_that_died_does_not_block() {
         let tmp = tempfile::tempdir().unwrap();
-        // A dead process holds no lock but may leave its file.
         std::fs::write(tmp.path().join("auto.lock"), "").unwrap();
         night_lock(tmp.path()).unwrap();
     }
@@ -3013,12 +2837,10 @@ mod tests {
         Stopped,
     }
 
-    /// Runs the ready units, each ending as the next of `ends`, and returns the units started.
     fn ended(streak: &mut Streak, ends: [End; 3]) -> Vec<u64> {
         ended_counted(streak, ends).0
     }
 
-    /// Like [`ended`], also with how many units `units_run` counts as not ending well.
     fn ended_counted(streak: &mut Streak, ends: [End; 3]) -> (Vec<u64>, usize) {
         let limits = Night {
             first: Vec::new(),
@@ -3121,7 +2943,6 @@ mod tests {
         ));
         assert!(!went_wrong_since(None, moved(State::Done, None, 2)));
         assert!(!went_wrong_since(None, None));
-        // The same move as before the run: an older night's, not this run's.
         assert!(!went_wrong_since(
             moved(State::Stuck, Some(Reason::WentWrong), 2),
             wrong()
@@ -3166,7 +2987,6 @@ mod tests {
 
     #[test]
     fn failures_of_triage_and_of_runs_are_one_streak() {
-        // Unit 9's triage session failed before the night's units ran.
         let mut streak = Streak::new(2);
         streak.record(9, true);
         let started = ended(&mut streak, [End::WentWrong, End::Finishes, End::Finishes]);
@@ -3181,9 +3001,6 @@ mod tests {
         assert!(ended(&mut streak, [End::Finishes; 3]).is_empty());
     }
 
-    /// A night of units 1, 2 and 3, all on hold, until `deadline` an hour from the start with a
-    /// look every five minutes. `look` is what each look does. Returns the units started, with
-    /// the time each started, and those that became ready.
     fn idle_night(
         forge: &Ready,
         deadline: Option<DateTime<Local>>,
@@ -3225,7 +3042,6 @@ mod tests {
         let (started, became_ready) =
             idle_night(&forge, Some(start() + Span::hours(1)), &mut |_| {
                 looks += 1;
-                // Released from hold during the second wait.
                 if looks == 2 {
                     forge.label(2, auto::READY);
                 }
@@ -3233,7 +3049,6 @@ mod tests {
             });
         assert_eq!(started, [(2, start() + Span::minutes(10))]);
         assert_eq!(became_ready, [2]);
-        // It went on looking every five minutes until the deadline, which takes no look.
         assert_eq!(looks, 11);
     }
 
@@ -3248,7 +3063,6 @@ mod tests {
                 looks += 1;
                 if looks == 1 {
                     forge.label(4, auto::NEEDS_TRIAGE);
-                    // Already given to triage tonight, which failed: it is not tried again.
                     forge.label(9, auto::NEEDS_TRIAGE);
                 }
                 triage_new(

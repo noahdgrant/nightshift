@@ -27,7 +27,6 @@ use crate::{harness, manifest, supervise, sync, vcs};
 use conversation::Checked;
 pub use replay::{AddReplayArgs, ReplayArgs};
 
-/// The skill `ns eval run` measures.
 #[derive(Clone, Copy, ValueEnum)]
 enum Skill {
     /// The intent skill, on the cases in evals/intent.
@@ -41,7 +40,6 @@ enum Skill {
 }
 
 impl Skill {
-    /// The word a person types for it, which its cases' directory and the report carry too.
     fn word(self) -> &'static str {
         match self {
             Skill::Intent => "intent",
@@ -51,7 +49,6 @@ impl Skill {
         }
     }
 
-    /// The skill's own name.
     fn name(self) -> &'static str {
         match self {
             Skill::Intent => skill::INTENT,
@@ -61,8 +58,6 @@ impl Skill {
         }
     }
 
-    /// The names of the skills its cases' sessions are given: its own, and for a review also that of
-    /// the verifiers.
     fn names(self) -> Vec<&'static str> {
         match self {
             Skill::Review => vec![self.name(), skill::VERIFY_REVIEW],
@@ -70,8 +65,6 @@ impl Skill {
         }
     }
 
-    /// The session whose text its cases get, `asked` or its own default. An error when the skill
-    /// cannot be measured with it.
     fn session(self, asked: Option<Session>) -> Result<Session> {
         match (self, asked) {
             (Skill::Intent, Some(Session::Unit)) => bail!(
@@ -107,7 +100,6 @@ impl Session {
         }
     }
 
-    /// What it is told by the skill `name` this `ns` carries.
     fn carried(self, name: &str) -> Result<String> {
         match self {
             Session::Ordinary => skill::load(name),
@@ -115,7 +107,6 @@ impl Session {
         }
     }
 
-    /// What it is told by a version of the skill `name` with this `text` and these `rules`.
     fn told(self, name: &str, text: &str, rules: Option<&str>) -> String {
         match (self, rules) {
             (Session::Unit, Some(rules)) => skill::for_unit(name, text, rules),
@@ -159,8 +150,6 @@ pub struct AddArgs {
     defect: Vec<review_case::Location>,
 }
 
-/// Each run is one or more real harness calls, so it uses subscription time. The tests use a fake
-/// `claude`.
 #[derive(ClapArgs)]
 #[command(after_help = "\
 On Linux, a review case needs `bubblewrap` and `socat`: its commands run in Claude Code's
@@ -201,32 +190,25 @@ pub struct RunArgs {
     against: Option<String>,
 }
 
-/// A fixture: what the review is given, and what it should come to.
 struct Case {
     name: String,
     title: String,
     body: String,
     build: String,
     diff: String,
-    /// The policy pages the change is held to, instead of this repository's.
     policies: Vec<policies::Page>,
     expect: Verdict,
     scoring: Scoring,
     proof: Option<ProofCase>,
 }
 
-/// What makes a case one of the proof of the requirements: it has the change to run.
 struct ProofCase {
-    /// A small repository with the change applied.
     repo: PathBuf,
     review_fix: Option<ReviewFix>,
 }
 
-/// What makes a proof case a narrowed one, after a review fix.
 struct ReviewFix {
-    /// The evidence that passed before the review.
     passed: String,
-    /// What the fix changed since, which the repository has applied.
     change: FixChange,
 }
 
@@ -264,7 +246,6 @@ pub fn run(args: RunArgs) -> Result<()> {
     };
     let model = manifest::model_read(&root, place, args.model.as_deref())?;
     let shell = match args.skill {
-        // They read a repository and talk about it.
         Skill::Intent | Skill::Spec | Skill::Plan => Shell::Without,
         Skill::Review => Shell::Sandboxed,
     };
@@ -322,7 +303,6 @@ pub fn run(args: RunArgs) -> Result<()> {
                 Versions::read(&*vcs, &root, args.skill, session, args.against.as_deref())?;
             let copy = repository_copy(&*vcs, &*harness, &root, args.skill)?;
             let run = |texts: &Texts, case: &Case| {
-                // A case with a repository of its own is held to the policies there alone.
                 let policies = match case.proof.is_none() && case.policies.is_empty() {
                     true => &policies,
                     false => &case.policies,
@@ -352,7 +332,6 @@ pub fn run(args: RunArgs) -> Result<()> {
         }
     };
     report["session"] = session.word().into();
-    // As asked for: `null` is the harness's own.
     report["model"] = model.as_deref().into();
     report["effort"] = effort.as_deref().into();
     if args.against.is_some() {
@@ -371,22 +350,17 @@ pub fn run(args: RunArgs) -> Result<()> {
     Ok(())
 }
 
-/// Where a repository keeps its cases, each with the verdict it should reach.
 const EVALS: &str = "evals";
 
-/// What the sessions of one version of a skill are told.
 #[derive(PartialEq, Eq)]
 struct Texts {
     skill: String,
-    /// What the verifiers of a review are told. Empty for the other skills, which have none.
+    /// Empty for a skill that has none.
     verifier: String,
 }
 
-/// The texts of the skill the cases run with.
 enum Versions {
-    /// The ones this `ns` carries, as its states use them.
     Now(Texts),
-    /// The ones at `commit`, and the files in the workspace.
     Against {
         commit: String,
         before: Texts,
@@ -395,8 +369,6 @@ enum Versions {
 }
 
 impl Versions {
-    /// An error when `against` names no commit, when either text of the skill is missing, and when
-    /// both versions are the same, since the runs would then cost subscription time and show nothing.
     fn read(
         vcs: &dyn Vcs,
         root: &Path,
@@ -461,7 +433,6 @@ impl Versions {
     }
 }
 
-/// What the skill `name` told `session` at `commit`. `None` when it was not there.
 fn told_at(
     vcs: &dyn Vcs,
     root: &Path,
@@ -481,64 +452,49 @@ fn told_at(
     )))
 }
 
-/// [`told_at`] for the files as they are in the workspace at `root`.
 fn told_now(root: &Path, session: Session, name: &str) -> std::io::Result<String> {
     let text = std::fs::read_to_string(root.join(format!("skills/{name}/SKILL.md")))?;
     let rules = std::fs::read_to_string(root.join(skill::unit_rules_path(name))).ok();
     Ok(session.told(name, skill::body(&text), rules.as_deref()))
 }
 
-/// A case of either skill, as far as scoring it goes.
 trait Expected {
     fn name(&self) -> &str;
     fn expect(&self) -> &Verdict;
     fn scoring(&self) -> &Scoring;
 }
 
-/// What makes a run of a case right, and so what is counted.
 enum Scoring {
-    /// The expected verdict: the only thing a proof case has, or a review case that should fail
-    /// and does not name its defect, where a finding cannot be told true or false.
+    /// For a case whose findings cannot be told true from false: a proof case, or a review case
+    /// that should fail and names no defect.
     Verdict,
-    /// A review that passes: the change has nothing wrong, so every finding is false.
+    /// For a review case with nothing wrong, so every finding is false.
     Clean,
-    /// A confirmed finding of this defect.
     Defect(Defect),
-    /// A text that holds what it should and lacks what it should not.
     Points,
 }
 
-/// What one run of a case came to.
 struct CaseRun {
-    /// `None` when a session went wrong and so the run gave no verdict.
+    /// `None` when a session went wrong.
     verdict: Option<Verdict>,
-    /// What the review's sessions that failed raised. A proof has none.
     findings: Vec<Finding>,
-    /// How the text of a conversation did. The other skills have none.
     checked: Option<Checked>,
 }
 
-/// One finding of a run of a review case.
 struct Finding {
-    /// The finding as the review keeps it, with how each verifier voted.
     text: String,
-    /// Whether it stands: its verifiers confirmed it, or `[review] verifiers` is 0.
+    /// Also `true` when `[review] verifiers` is 0, and so nobody checked it.
     confirmed: bool,
 }
 
-/// What became of the defect a case names in one run.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fate {
-    /// A finding of it was confirmed.
     Caught,
-    /// The review found it, and the verifiers rejected every finding of it.
     Rejected,
-    /// No finding was of it.
     Missed,
 }
 
 impl CaseRun {
-    /// A run that came to `verdict` alone, with no finding to count.
     fn of(verdict: Option<Verdict>) -> CaseRun {
         CaseRun {
             verdict,
@@ -547,7 +503,6 @@ impl CaseRun {
         }
     }
 
-    /// A conversation whose text did as `checked` says: PASS when nothing is wrong with it.
     fn checked(checked: Checked) -> CaseRun {
         let right = checked.missing.is_empty() && checked.unwanted.is_empty();
         CaseRun {
@@ -570,7 +525,6 @@ impl CaseRun {
         fate
     }
 
-    /// The confirmed findings that are not of `defect`; all of them when there is none.
     fn false_confirmed(&self, defect: Option<&Defect>) -> usize {
         self.findings
             .iter()
@@ -579,8 +533,7 @@ impl CaseRun {
     }
 }
 
-/// The four counts of a review case whose findings can be told true from false. The first three
-/// count runs, and each run that went right or wrong is in one of them; the last counts findings.
+/// `false_confirmed` counts findings, the others runs.
 #[derive(Default)]
 struct Defects {
     caught: usize,
@@ -589,24 +542,17 @@ struct Defects {
     false_confirmed: usize,
 }
 
-/// The points that were wrong in the texts of a case's runs, all runs together.
 #[derive(PartialEq, Eq)]
 struct PointsWrong {
-    /// What a text should have held and did not.
     missing: usize,
-    /// What a text held and should not have.
     unwanted: usize,
 }
 
-/// What the runs of a case with one version of the skill came to.
 #[derive(Default)]
 struct Score {
     runs: Vec<CaseRun>,
-    /// The runs that were right, as the case's [`Scoring`] says.
     matches: usize,
-    /// The runs that ended and were not right.
     wrong: usize,
-    /// The runs that went wrong themselves, which says nothing about the skill.
     errors: usize,
     defects: Defects,
 }
@@ -683,7 +629,6 @@ impl Score {
         report["missed"] = self.defects.missed.into();
         report["rejected"] = self.defects.rejected.into();
         report["false_confirmed"] = self.defects.false_confirmed.into();
-        // What the counts rest on, so a person can check which finding was taken for the defect.
         report["findings"] = self
             .runs
             .iter()
@@ -704,7 +649,6 @@ impl Score {
     }
 }
 
-/// How a case did with the skill as it is now, next to the version before.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Change {
     Better,
@@ -713,20 +657,16 @@ enum Change {
     Unclear(Doubt),
 }
 
-/// Why a case's counts do not show how it did.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Doubt {
-    /// Some run gave no verdict or was not made.
     Incomplete,
     /// The counts are one run apart, which a skill that did not change often gives by chance.
     OneRunApart,
 }
 
 impl Change {
-    /// By the right runs alone. For a case that names its defect those are the runs that caught it:
-    /// a miss and a rejection both let it through, and a false finding there may be a true one the
-    /// case does not name. Where nothing is wrong, a false finding makes the run wrong.
-    /// `runs` is how many runs each side was to make.
+    /// By the right runs alone: a false finding beside a defect may be a true one that the case
+    /// does not name.
     fn of(before: &Score, now: &Score, runs: u32) -> Change {
         let whole = |score: &Score| score.errors == 0 && score.runs.len() == runs as usize;
         if !whole(before) || !whole(now) {
@@ -752,8 +692,7 @@ impl Change {
     }
 }
 
-/// Runs every case `runs` times with each version of the skill, and reports the counts. `run` makes
-/// one run with the texts it is given; its error is a halt, which ends the runs.
+/// An error of `run` is a halt, which ends the runs.
 fn measure<C: Expected>(
     skill: Skill,
     versions: &Versions,
@@ -811,7 +750,6 @@ fn measure<C: Expected>(
                 let (false_before, false_now) =
                     (before.defects.false_confirmed, now.defects.false_confirmed);
                 let (points_before, points_now) = (before.points_wrong(), now.points_wrong());
-                // They do not decide the change, so a person is told to look.
                 let noise = if false_before != false_now {
                     format!("; false findings confirmed: {false_before} then, {false_now} now")
                 } else if points_before != points_now {
@@ -863,11 +801,8 @@ fn measure<C: Expected>(
     report
 }
 
-/// Copies the files git tracks in the workspace at `root`, as they are now, into a new temporary
-/// repository with one commit, without the cases: neither its files nor its history hold an answer.
-/// The files of the skills it is given are left out too, so a session has only the version in its
-/// prompt, and so are the hooks of `ns`, one of which would write the installed version back when a
-/// session starts.
+/// The copy has one commit, so that its history holds no answer. The hooks of `ns` are left out,
+/// since one would write the installed version of the skill back when a session starts.
 fn repository_copy(
     vcs: &dyn Vcs,
     harness: &dyn Harness,
@@ -911,7 +846,6 @@ fn repository_copy(
     Ok(tmp)
 }
 
-/// Copies one file with its mode, so a script stays executable.
 fn file_copy(from: &Path, to: &Path) -> std::io::Result<u64> {
     // Only the `ns` process runs this, never a test thread, so no other test's child can inherit
     // the open file.
@@ -919,8 +853,6 @@ fn file_copy(from: &Path, to: &Path) -> std::io::Result<u64> {
     std::fs::copy(from, to)
 }
 
-/// Lists the merged units that have a signal worth a review case, from the run log, the grades
-/// and the forge (for titles). Writes nothing: `ns eval add` writes a case.
 pub fn suggest(args: SuggestArgs) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.workspace_find(&std::env::current_dir()?)?;
@@ -998,20 +930,17 @@ pub fn suggest(args: SuggestArgs) -> Result<()> {
     Ok(())
 }
 
-/// A listed unit: why it was picked, its title, and the review case it already is, if any.
 struct Suggestion {
     candidate: crate::suggest::Candidate,
     title: String,
     case: Option<String>,
 }
 
-/// An existing review case: the title on the first line of its `unit.md`, and its name.
 struct CaseTitle {
     title: String,
     name: String,
 }
 
-/// The title on the first line of each case's `unit.md` in `dir`, with the case's name.
 fn case_titles(dir: &Path) -> Vec<CaseTitle> {
     let Ok(names) = case_names_list(dir, None) else {
         return Vec::new();
@@ -1028,7 +957,6 @@ fn case_titles(dir: &Path) -> Vec<CaseTitle> {
         .collect()
 }
 
-/// An error unless `case` is lowercase letters, digits and hyphens.
 fn case_name_check(case: &str) -> Result<()> {
     if case.is_empty()
         || !case
@@ -1063,16 +991,12 @@ pub fn add(args: AddArgs) -> Result<()> {
     Ok(())
 }
 
-/// What a case's `expect` is the end of, and so which verdicts it can name.
 #[derive(Clone, Copy)]
 enum Expect {
-    /// A review ends with PASS or FAIL.
     Review,
-    /// The proof of the requirements can also end with INCONCLUSIVE.
     Proof,
 }
 
-/// What `ns eval add` accepts: the two verdicts a review ends with.
 fn review_expect_parse(text: &str) -> Result<Verdict, String> {
     expect_parse(text, Expect::Review)
 }
@@ -1089,7 +1013,6 @@ fn expect_parse(text: &str, of: Expect) -> Result<Verdict, String> {
     }
 }
 
-/// The names of the case directories in `dir`, sorted; only `only` when it is given.
 fn case_names_list(dir: &Path, only: Option<&str>) -> Result<Vec<String>> {
     let mut names = Vec::new();
     for entry in std::fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))? {
@@ -1108,7 +1031,6 @@ fn case_names_list(dir: &Path, only: Option<&str>) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// The small repository the case `name` in `dir` brings.
 fn repo_find(dir: &Path, name: &str) -> Result<PathBuf> {
     let repo = dir.join(name).join("repo");
     if !repo.is_dir() {
@@ -1120,8 +1042,6 @@ fn repo_find(dir: &Path, name: &str) -> Result<PathBuf> {
     Ok(repo)
 }
 
-/// Copies the directory `from`, which is `top` or in it. A link that leads out of `top` is an error:
-/// the session would be given a file that is not the case's.
 fn tree_copy(top: &Path, from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
@@ -1139,8 +1059,6 @@ fn tree_copy(top: &Path, from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Copies `repo`, the one the case `name` brings, into a new temporary directory and makes it a
-/// repository with one commit. The directory is deleted when the returned value is dropped.
 fn repo_copy(name: &str, repo: &Path) -> Result<tempfile::TempDir> {
     let tmp = tempfile::tempdir().context("cannot create a temporary directory")?;
     std::fs::canonicalize(repo)
@@ -1153,7 +1071,6 @@ fn repo_copy(name: &str, repo: &Path) -> Result<tempfile::TempDir> {
     Ok(tmp)
 }
 
-/// One session of a case in `dir`.
 fn task(dir: &Path, prompt: String, access: Access, limits: &Sessions) -> Task {
     let write = match access {
         Access::Read => false,
@@ -1178,14 +1095,11 @@ fn task(dir: &Path, prompt: String, access: Access, limits: &Sessions) -> Task {
     }
 }
 
-/// A run of the case `name` that says nothing about the skill, with the reason on stderr.
 fn run_failed(name: &str, why: &str) -> CaseRun {
     eprintln!("ns: a run of {name} failed: {why}");
     CaseRun::of(None)
 }
 
-/// Runs one session of the case `name`: `None`, with the reason on stderr, when the session went
-/// wrong. The error is a halt.
 fn session_reply(harness: &dyn Harness, name: &str, task: &Task) -> Result<Option<Reply>> {
     let why = match harness.task_run(task) {
         Err(e) if halt_of(&e).is_some() => return Err(e),
@@ -1197,15 +1111,12 @@ fn session_reply(harness: &dyn Harness, name: &str, task: &Task) -> Result<Optio
     Ok(None)
 }
 
-/// What a session of a case said, and the verdict it ended with.
 struct Said {
     text: String,
     verdict: Verdict,
-    /// The id to resume its session by. `None` when the harness gave none.
     session: Option<String>,
 }
 
-/// Like [`session_reply`], and reads the session's verdict: one that gives none went wrong too.
 fn session_verdict(
     harness: &dyn Harness,
     name: &str,
@@ -1228,21 +1139,17 @@ fn session_verdict(
     }))
 }
 
-/// What a case's session may do in its directory.
 #[derive(Clone, Copy)]
 enum Access {
     Read,
     Write,
 }
 
-/// What a session is told of a case whose change is only a diff.
 const NOTHING_TO_RUN: &str =
     "\n# The workspace\n\nThe workspace does not hold this change, so run \
     nothing and write no evidence and no `EVIDENCE:` line. Judge the requirements by reading the \
     change: one it does not meet is a finding.\n";
 
-/// The part of a review that proves the requirements of the case, in a repository of its own that is
-/// deleted afterwards. What the session finds besides is not judged.
 fn proof_run(
     harness: &dyn Harness,
     review: &Review,
@@ -1283,24 +1190,16 @@ fn proof_run(
     })
 }
 
-/// What every run of a review is made with.
 struct Review<'a> {
-    /// The copy of the repository its sessions read.
     dir: &'a Path,
-    /// The skill's text with the review page and the coding standards.
+    /// The skill's text, the review page and the coding standards.
     skill: &'a str,
-    /// What its verifiers are told.
     verifier: &'a str,
     standards: &'a str,
     focuses: &'a [Focus],
-    /// The most verifiers that check each finding; none do when it is 0.
     verifiers: u32,
 }
 
-/// One whole review of the case, as the first review of a unit is: every session, then the
-/// verifiers of each finding of the ones that failed, and what they come to together. The verifiers
-/// are left out when a session went wrong, or failed with no finding that can be read, since the run
-/// then counts for nothing.
 fn review_run(
     harness: &dyn Harness,
     review: &Review,
@@ -1343,7 +1242,6 @@ fn review_run(
         let Some(said) = said.as_ref().filter(|s| s.verdict == Verdict::Fail) else {
             continue;
         };
-        // Such a FAIL would count as a miss of a defect the session may well have named.
         if findings::split(&said.text).is_empty() {
             return Ok(run_failed(
                 &case.name,
@@ -1412,7 +1310,6 @@ fn review_run(
     })
 }
 
-/// The cases in `dir`, by name; only `only` when it is given.
 fn cases_load(dir: &Path, only: Option<&str>) -> Result<Vec<Case>> {
     case_names_list(dir, only)?
         .iter()

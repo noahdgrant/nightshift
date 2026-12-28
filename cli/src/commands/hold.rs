@@ -38,18 +38,14 @@ pub struct ReleaseArgs {
     units: Vec<u64>,
 }
 
-/// Holds each of `args.units` back from the runner.
 pub fn hold(args: HoldArgs) -> Result<()> {
     move_all(&args.units, status::WAIT, status::unit_hold)
 }
 
-/// Gives each of `args.units` back to the runner.
 pub fn release(args: ReleaseArgs) -> Result<()> {
     move_all(&args.units, crate::auto::READY, status::unit_release)
 }
 
-/// Applies `step` to each unit, printing a line for each that is as asked. A unit it refuses is
-/// reported on stderr and left as it was, and the others go on.
 fn move_all(
     units: &[u64],
     label: &str,

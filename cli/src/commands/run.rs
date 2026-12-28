@@ -76,7 +76,6 @@ pub struct Args {
     place: Option<UnitHold>,
 }
 
-/// What a run of a unit is told, which `ns runner start` passes on to each unit it runs.
 #[derive(ClapArgs, Clone)]
 pub struct Options {
     /// How many attempts a state may spend before the unit is stuck; a rebase conflict spends
@@ -114,18 +113,13 @@ pub struct Options {
     pub heartbeat_seconds: u64,
 }
 
-/// Who runs the sessions of a unit's run.
 #[derive(Clone, Copy)]
 pub enum Sessions {
-    /// `ns` starts the harness itself.
     Headless,
-    /// A supervisor runs each session from an offer.
     Supervised,
 }
 
 impl Args {
-    /// A fresh or resumed run of `unit`, in the `place` taken for it, that goes on between states
-    /// without a human.
     pub fn unattended(
         unit: u64,
         place: UnitHold,
@@ -153,7 +147,6 @@ impl Args {
     }
 }
 
-/// Whether `ns unit run` stops for the human between states.
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Gates {
     /// Stop before each state after the first one this run starts. Run again to go on.
@@ -162,7 +155,6 @@ pub enum Gates {
     Auto,
 }
 
-/// Walks the unit through its states, from where it last stopped.
 pub fn run(mut args: Args) -> Result<()> {
     let unit = args.unit.to_string();
     match (args.decide, &args.note) {
@@ -174,7 +166,6 @@ pub fn run(mut args: Args) -> Result<()> {
         }
         _ => {}
     }
-    // Read first so a bad value stops `ns` before it runs anything.
     let notify = config::notify()?;
     let from = std::env::current_dir()?;
     let vcs = vcs::get();
@@ -208,8 +199,7 @@ pub fn run(mut args: Args) -> Result<()> {
     let recheck_locally = manifest::recheck_locally_read(&root)?;
     let risk = manifest::risk_mode_read(&root)?;
     let rebase_on_resume = manifest::rebase_on_resume_read(&root)?;
-    // Held until the function ends. Taken before anything of the unit's is read or deleted, and
-    // a stop is caught from here on.
+    // Taken before anything of the unit's is read or deleted.
     let state_dir = vcs.state_dir_find(&root)?;
     let places = Places::read(&root, &state_dir)?;
     let areas = Areas::open(vcs.as_ref(), &root)?;
@@ -219,7 +209,6 @@ pub fn run(mut args: Args) -> Result<()> {
         None => place_wait(&places, &log, args.unit)?,
     };
     Transcripts::open(vcs.as_ref(), &root)?.prune(keep, SystemTime::now());
-    // A unit that has begun is not stopped, so that resuming it never hits a blocker.
     let begun = !args.fresh && unit_begun(&log, args.unit)? == Begun::Yes;
     let has_workspace = !args.fresh && workspace::locate(&root, &unit)?.path.exists();
     if !begun && !has_workspace && !args.ignore_blockers {
@@ -228,10 +217,8 @@ pub fn run(mut args: Args) -> Result<()> {
     if !begun {
         approval_check(forge::get().as_ref(), &log, &root, args.unit)?;
     }
-    // A decision is only for a unit that has begun, and is refused below for any other.
     let starts =
         args.decide.is_none() && (args.fresh || matches!(log.resume(&unit)?, Resume::Fresh));
-    // Before anything is deleted, rewritten or paid for.
     let remote_check = |vcs: &dyn Vcs, state: State| -> Result<()> {
         let workspace = workspace::locate(&root, &unit)?;
         let (state, dir) = if args.fresh || !workspace.path.exists() {
@@ -274,14 +261,11 @@ pub fn run(mut args: Args) -> Result<()> {
         }
         log.resume(&unit)?
     };
-    // What a run that crashed or stopped at a gate left reserved is the unit's only while this run
-    // may still merge it.
     let reservations = Reservations::of(&state_dir);
     let reserves = queue && reserve_after_conflict && args.options.merge;
     if !(reserves && matches!(resume, Resume::At(s) if s.merges_later())) {
         reservations.remove(args.unit)?;
     }
-    // A unit whose review ran out of rounds waits for a person's decision, and only it takes one.
     let out_of_rounds = matches!(resume, Resume::Stuck(State::Review))
         && matches!(
             log.last_move(&unit)?,
@@ -290,9 +274,7 @@ pub fn run(mut args: Args) -> Result<()> {
                 ..
             })
         );
-    // `--decide build` sends a unit back to `build` whatever it stopped for; the other decisions are
-    // about a review's findings. A unit before `build` has nothing to build on yet.
-    // One that an older `ns` left `done` with its change request open is not finished either.
+    // An older `ns` left a unit `done` with its change request open, which is not finished.
     let left_open = || -> Result<bool> {
         let workspace = workspace::locate(&root, &unit)?;
         Ok(workspace.path.exists()
@@ -315,7 +297,6 @@ pub fn run(mut args: Args) -> Result<()> {
              change request still open; run it without --decide"
         );
     }
-    // Where the decision finds the unit. From there it is one for a stuck unit.
     let decided_in = match &resume {
         Resume::Fresh | Resume::Stuck(_) => State::Stuck,
         Resume::At(state) => *state,
@@ -357,7 +338,6 @@ pub fn run(mut args: Args) -> Result<()> {
         Resume::Fresh => State::START,
         Resume::At(state) | Resume::Stuck(state) => state,
         Resume::Finished => return finished(ctx, &log, args.from_auto, Finish::Done),
-        // The person's merge, once it is there, is graded and cleaned up like `ns`'s own.
         Resume::WaitingForMerge => {
             let workspace::Workspace { path, branch, .. } = workspace::locate(&root, &unit)?;
             match ctx.forge.change_request_get(&root, &branch)? {
@@ -368,11 +348,11 @@ pub fn run(mut args: Args) -> Result<()> {
                         State::Retrospective
                     }
                     ChangeState::Open => {
-                        // A person's approval since the run left it waiting lets `--merge` finish it.
                         let approved =
                             ctx.ship.merge && ship::approval_find(&ctx, &root)?.is_some();
-                        // Not while it lacks one of two people's: `ship` could only rebase it, and an
-                        // approval already given would not count for the new commit.
+                        // Not while it lacks the approval of one of two people: `ship` could only
+                        // rebase it, and an approval already given would not count for the new
+                        // commit.
                         let two = |hold: &String| two_approvals::is_hold(hold);
                         // Without the queue nothing below refreshes the change request, so it is
                         // counted here also for a merge that nobody has approved yet.
@@ -415,8 +395,6 @@ pub fn run(mut args: Args) -> Result<()> {
         ctx.workspace = Some(workspace);
     }
     let start = match resume {
-        // A merge by a person already decided; otherwise the person's decision comes first, and an
-        // open or closed change request on the branch does not take it over.
         Resume::Stuck(stuck_in) if out_of_rounds || args.decide.is_some() => {
             match change_request_find(&ctx, &root)? {
                 Some(
@@ -445,10 +423,6 @@ pub fn run(mut args: Args) -> Result<()> {
                 }
             }
         }
-        // `ns runner start` never resumes a stuck unit, so it never takes one over either. A unit stuck in
-        // `setup` has no workspace, and one stuck in `clean_up` is past the change request. In
-        // `ship` the change request is `ns`'s own while it is open, so only a merge or a close by a
-        // person moves the unit.
         Resume::Stuck(stuck_in @ (State::Build | State::Review | State::Ship))
             if !args.from_auto =>
         {
@@ -476,7 +450,7 @@ pub fn run(mut args: Args) -> Result<()> {
             person_edit_refuse(&ctx, &unit, stuck_in)?;
             stuck_check_resume(&ctx, &log, &unit, stuck_in)?
         }
-        // Looked at above, before its area was taken.
+        // The remote was checked above, before the unit's areas were taken.
         Resume::Fresh => planned,
         Resume::At(_)
         | Resume::Finished
@@ -498,7 +472,6 @@ pub fn run(mut args: Args) -> Result<()> {
             planned
         }
     };
-    // What the unit was labeled before, to give back when a usage limit or the runner stops the run.
     let label_before = ctx
         .forge
         .unit_get(&root, args.unit)?
@@ -506,20 +479,16 @@ pub fn run(mut args: Args) -> Result<()> {
         .into_iter()
         .find(|l| l.starts_with(auto::STATE_PREFIX));
     status::unit_status_set(ctx.forge.as_ref(), &root, args.unit, status::IN_PROGRESS)?;
-    // The assignee is for people to read; a unit does not depend on it.
     if let Err(e) = ctx.forge.unit_assignee_add(&root, args.unit) {
         eprintln!("ns: cannot assign the unit: {e:#}");
     }
     let halted = std::cell::RefCell::new(None);
     let stopped = std::cell::Cell::new(None);
-    // The state a run last started, which a halt leaves the unit in.
     let running = std::cell::Cell::new(None);
-    // Whether the first state is one a unit resumes in, which `build` meets a moved base only as.
     let mut resuming = resume != Resume::Fresh;
     let phase = |state, _attempt| {
         running.set(Some(state));
-        // A stop wins over whatever the state made of its killed session, and the state it
-        // stopped is where the unit resumes.
+        // A stop wins over whatever the state made of its killed session.
         let stop = |by| {
             stopped.set(Some((state, by)));
             Outcome::Stop.into()
@@ -532,7 +501,7 @@ pub fn run(mut args: Args) -> Result<()> {
         } else {
             Ok(None)
         };
-        // One that went wrong, or was stopped, is still due when the state runs again.
+        // A rebase that went wrong, or was stopped, is still due when the state runs again.
         resuming &= rebased.is_err();
         let ran = match rebased {
             Ok(Some(back)) => Ok(back),
@@ -544,9 +513,6 @@ pub fn run(mut args: Args) -> Result<()> {
         }
         match ran {
             Ok(done) => done,
-            // No session could run, which is not the state going wrong: the run stops and the state
-            // is not counted.
-            // Nor is a spec or a plan that changed and waits for a person.
             Err(e)
                 if harness::halt_of(&e).is_some()
                     || harness::unclaimed_of(&e).is_some()
@@ -596,7 +562,6 @@ pub fn run(mut args: Args) -> Result<()> {
         println!("{}", runlog::event_printed(&event));
         log.append(&event)
     };
-    // The person's merge was the decision a gate waits for, so the rest of the unit runs on.
     let gates = match resume {
         Resume::WaitingForMerge => Gates::Auto,
         Resume::Fresh | Resume::At(_) | Resume::Stuck(_) | Resume::Finished => args.gates,
@@ -604,7 +569,6 @@ pub fn run(mut args: Args) -> Result<()> {
     let log_start = log.end()?;
     left::forget(&dir, &unit)?;
     let ended = walk(&unit, start, gates, max_attempts, phase, &mut sink);
-    // Stuck, stopped or left to a person, the unit does not merge next. At a gate it still may.
     if !matches!(ended, Ok(state) if state.merges_later()) {
         if let Err(e) = reservations.remove(args.unit) {
             eprintln!("ns: {e:#}");
@@ -616,7 +580,6 @@ pub fn run(mut args: Args) -> Result<()> {
         root: &root,
         settings: notify.as_ref(),
     };
-    // It resumes in this state, and nothing is logged that says it is not stuck there any more.
     let ended_early = match &*halted.borrow() {
         Some(_) => running.get(),
         None => stopped.get().map(|(state, _)| state),
@@ -625,9 +588,6 @@ pub fn run(mut args: Args) -> Result<()> {
         left::keep(ctx.vcs.as_ref(), &dir, &unit, state);
     }
     if let Some((state, by)) = stopped.get() {
-        // Nothing was logged for the state that was stopped, so a run resumes in it. A person who
-        // stopped the unit is waited for, and it is not stuck; a unit the runner stopped is left
-        // as it was, for the next night.
         let set = match (by, &label_before) {
             (os::Stop::ByRequest, _) => status::unit_status_set(
                 ctx.forge.as_ref(),
@@ -675,7 +635,6 @@ pub fn run(mut args: Args) -> Result<()> {
                 "unit {unit} stopped in {left}, and `ns unit run {unit}` resumes it there once it is approved"
             )));
         }
-        // Nothing was logged for the state that was halted, so a run resumes where this began.
         let restored = match &label_before {
             Some(label) => status::unit_status_set(ctx.forge.as_ref(), &root, args.unit, label),
             None => status::unit_status_clear(ctx.forge.as_ref(), &root, args.unit),
@@ -696,7 +655,6 @@ pub fn run(mut args: Args) -> Result<()> {
             (None, None) => return Err(e),
         };
         println!("{}", runlog::event_printed(&event));
-        // The stop is what the caller must hear, so a log that cannot be written is only said.
         if let Err(l) = log.append(&event) {
             eprintln!("ns: cannot log an event: {l:#}");
         }
@@ -712,8 +670,6 @@ pub fn run(mut args: Args) -> Result<()> {
     let status = if matches!(ended, Ok(State::Done)) {
         finished_status_set(&told, &unit)
     } else {
-        // Stuck, or gone wrong, is a unit a person looks at first; waiting at a gate is only
-        // waiting for a person to go on.
         let label = if ended.is_err() {
             status::STUCK
         } else {
@@ -735,8 +691,8 @@ pub fn run(mut args: Args) -> Result<()> {
                     Resume::WaitingForMerge => WAITING_MERGE,
                     Resume::Fresh | Resume::At(_) | Resume::Stuck(_) | Resume::Finished => "gate",
                 };
-                // Before the move to the person, which a supervisor listening for both reads
-                // second, with the reason `ship` gave for not merging.
+                // Told before the move to the person, which a supervisor that listens for both
+                // reads second.
                 for held in not_merged_since(&log, &unit, log_start) {
                     told.tell(Notice::NotMerged, &state.to_string(), &held);
                 }
@@ -755,8 +711,6 @@ pub fn run(mut args: Args) -> Result<()> {
     }
 }
 
-/// Waits for a place for `unit`, printing and logging each reason it waits. A stop asked of the unit
-/// meanwhile ends the wait with nothing of the unit changed.
 fn place_wait(places: &Places, log: &RunLog, unit: u64) -> Result<UnitLock> {
     let mut say = |wait: &places::Wait| -> Result<()> {
         let mut event = wait.event();
@@ -779,7 +733,6 @@ fn place_wait(places: &Places, log: &RunLog, unit: u64) -> Result<UnitLock> {
         })
 }
 
-/// Where the sessions of `state` take their model and effort from, for a state that starts any.
 fn session_place(state: State) -> Option<Place> {
     match state {
         State::Build => Some(Place::Build),
@@ -788,8 +741,6 @@ fn session_place(state: State) -> Option<Place> {
     }
 }
 
-/// Stops a unit that open units block, after printing them as one JSON line and logging it. The
-/// blockers are those the forge names and those its `Blocked by:` line names.
 fn blockers_check(forge: &dyn forge::Forge, log: &RunLog, root: &Path, unit: u64) -> Result<()> {
     let open = forge.unit_list(root)?;
     let Some(this) = open.iter().find(|u| u.number == unit) else {
@@ -806,8 +757,6 @@ fn blockers_check(forge: &dyn forge::Forge, log: &RunLog, root: &Path, unit: u64
     bail!("unit {unit} is blocked; run it anyway with --ignore-blockers")
 }
 
-/// Whether a run of `unit` has started. Only the run log says so: `ns workspace new` makes a
-/// workspace too.
 pub(super) fn unit_begun(log: &RunLog, unit: u64) -> Result<Begun> {
     Ok(match log.last_move(&unit.to_string())? {
         Some(_) => Begun::Yes,
@@ -815,8 +764,6 @@ pub(super) fn unit_begun(log: &RunLog, unit: u64) -> Result<Begun> {
     })
 }
 
-/// Stops a unit that waits for a person to approve its spec or its plan before anything of it
-/// changes, after printing that as one JSON line and logging it.
 fn approval_check(forge: &dyn forge::Forge, log: &RunLog, root: &Path, unit: u64) -> Result<()> {
     let described = forge.unit_get(root, unit)?;
     let comments = forge.unit_comments_list(root, unit)?;
@@ -829,7 +776,6 @@ fn approval_check(forge: &dyn forge::Forge, log: &RunLog, root: &Path, unit: u64
     }
 }
 
-/// Prints and logs that `unit` waits for an approval.
 fn waits_say(log: &RunLog, unit: u64, waits: &Waits) -> Result<()> {
     let event = json!({
         "unit": unit.to_string(), "waits_for_approval": waits.why, "next": waits.next,
@@ -838,8 +784,6 @@ fn waits_say(log: &RunLog, unit: u64, waits: &Waits) -> Result<()> {
     log.append(&event)
 }
 
-/// Takes the areas of a unit that is about to start, or stops it when other units have taken them,
-/// after printing which as one JSON line and logging it.
 fn areas_take(
     areas: &Areas,
     forge: &dyn forge::Forge,
@@ -848,7 +792,7 @@ fn areas_take(
     unit: u64,
     sharing: Sharing,
 ) -> Result<()> {
-    // `ns runner start` took them with the unit's place.
+    // `ns runner start` took the areas with the unit's place.
     if !areas.due(unit)? {
         return Ok(());
     }
@@ -869,8 +813,6 @@ fn areas_take(
     )
 }
 
-/// Tells the forge what a person needs to go on with a stuck unit: what its review could not
-/// prove, or the findings its review left open after its last round. Nothing for any other reason.
 fn stuck_comment_add(ctx: &Context, log: &RunLog, root: &Path, unit: &str) -> Result<()> {
     let reason = match log.last_move(unit)? {
         Some(Move {
@@ -906,18 +848,11 @@ fn stuck_comment_add(ctx: &Context, log: &RunLog, root: &Path, unit: &str) -> Re
         .context(what)
 }
 
-/// What a unit whose review ran out of rounds does next, as a person decided.
 enum Next {
-    /// It picks up at this state.
     Resume(State),
-    /// It is closed, and nothing runs.
     Close,
 }
 
-/// Where a unit whose review ran out of rounds picks up, as the person `decision` says: `ship`
-/// for `accept`, `build` for `build`, which is told `note` before the open findings, and
-/// [`Next::Close`] for `close`, which the caller does. With no decision it is an error, and
-/// nothing runs. The move, which is `from` where the unit is, is printed and logged with the decision.
 fn decided(
     ctx: &Context,
     log: &RunLog,
@@ -951,9 +886,8 @@ fn decided(
         }
         Some(Decision::Build) => {
             let note = note.context("--decide build needs --note")?;
-            // A unit stuck before any check has no evidence, and the note is all build is told.
-            // `build` is shown only evidence that ends in FAIL, so whatever verdict the stuck
-            // check ended with gives way to one.
+            // `build` is shown only evidence that ends in FAIL, so whatever verdict the stuck check
+            // ended with gives way to one.
             let findings = artifact::read(dir, unit, "evidence.md").unwrap_or_default();
             let findings: Vec<&str> = findings
                 .lines()
@@ -986,9 +920,6 @@ fn decided(
     Ok(Next::Resume(to))
 }
 
-/// Closes a unit a person decided not to go on with after its review ran out of rounds, and takes
-/// its status away. Its workspace and branch stay. The decision is printed and logged, and what came
-/// of the findings of its reviews is kept, for the unit is done.
 fn unit_close(ctx: &Context, log: &RunLog, root: &Path, unit: &str) -> Result<()> {
     ctx.forge.unit_close(root, ctx.unit)?;
     status::unit_status_clear(ctx.forge.as_ref(), root, ctx.unit)?;
@@ -1001,7 +932,6 @@ fn unit_close(ctx: &Context, log: &RunLog, root: &Path, unit: &str) -> Result<()
     Ok(())
 }
 
-/// The change request of the stuck unit's branch, if the forge has one.
 fn change_request_find(ctx: &Context, root: &Path) -> Result<Option<ChangeRequest>> {
     let workspace = ctx
         .workspace
@@ -1010,10 +940,9 @@ fn change_request_find(ctx: &Context, root: &Path) -> Result<Option<ChangeReques
     ctx.forge.change_request_get(root, &workspace.branch)
 }
 
-/// Whether `cr` is the change request `ship` opened for the unit, which `ship.md` records. One a
-/// person opened by hand has no `ship.md`. The workspace's head need not descend from `cr`'s: the
-/// build a conflict sends the unit back to rebases the branch, and `ship` pushes it with a lease
-/// that fails when anyone else pushed to the branch.
+/// The workspace's head need not descend from `cr`'s: the build a conflict sends the unit back to
+/// rebases the branch, and `ship` pushes it with a lease that fails when anyone else pushed to the
+/// branch.
 fn shipped_by_ns(ctx: &Context, unit: &str, cr: &ChangeRequest) -> Result<bool> {
     let workspace = ctx
         .workspace
@@ -1022,13 +951,7 @@ fn shipped_by_ns(ctx: &Context, unit: &str, cr: &ChangeRequest) -> Result<bool> 
     Ok(artifact::read(&workspace.path, unit, "ship.md").is_ok_and(|url| url.trim() == cr.url))
 }
 
-/// Where a stuck unit goes when a person opened its change request `cr` by hand: `ship` for an open
-/// one, so `ns` waits for it and merges it as for a unit it shipped itself, `retrospective` for one
-/// that has merged. A closed one is an error, so that the unit goes on where it is stuck once it is
-/// reopened, unless it is from before the unit started over. `None` when the unit resumes where it is stuck: in `ship` with an open change
-/// request, or with a workspace that has moved on from one taken over before. Any other open or merged
-/// one must be at the commit the workspace holds, or `ns` stops before it changes anything. The
-/// take-over is printed and logged with the change request's number.
+/// `None` when the unit resumes where it is stuck.
 fn takeover(
     ctx: &Context,
     log: &RunLog,
@@ -1040,12 +963,12 @@ fn takeover(
         .workspace
         .as_ref()
         .context("a stuck unit has no workspace")?;
-    // A unit stuck in `ship` with its own open change request resumes as it always did.
     if cr.state == ChangeState::Open && stuck_in == State::Ship {
         return Ok(None);
     }
-    // The commit there is one `ns` told a person to put the branch back at, which is no word for it. When
-    // that was where the unit starts, the forge may have closed the change request for being empty.
+    // `ns` told a person to put the branch back at this commit, so finding it there does not mean
+    // that they want it shipped. When it is where the unit starts, the forge may have closed the
+    // change request for being empty.
     if log.put_back(unit, &cr.head)? {
         let empty = || {
             let base = match ctx.vcs.base_fetch(&ctx.vcs.root_find(&ctx.from)?)? {
@@ -1071,8 +994,6 @@ fn takeover(
             return Ok(None);
         }
     }
-    // `ns`'s own change request is behind the workspace by the commits a conflict build made, which
-    // `ship` pushes; it is no take-over.
     if cr.state == ChangeState::Open && shipped_by_ns(ctx, unit, &cr)? {
         return Ok(None);
     }
@@ -1092,14 +1013,12 @@ fn takeover(
         ChangeState::Closed if head == cr.head || shipped_by_ns(ctx, unit, &cr)? => {
             bail!(clean_up::closed_say(unit, &cr.url))
         }
-        // From before the unit started over: `ship` opens another.
         ChangeState::Closed => return Ok(None),
     };
     // A merged change request can be an older one that reused the branch name, and `clean_up`
     // would throw away the workspace's newer work.
     if head != cr.head {
-        // Taken over before, and nobody pushed since: what the workspace holds beyond the change
-        // request is judged where the unit is stuck, and `ship` pushes only what passed.
+        // Taken over before, and nobody pushed since: `ship` pushes only what passed the review.
         if cr.state == ChangeState::Open && log.took_over_at(unit, cr.number, &cr.head)? {
             return Ok(None);
         }
@@ -1128,8 +1047,6 @@ fn takeover(
     Ok(Some(state))
 }
 
-/// Whether a unit about to go on in `state` would do so without what is not committed in its
-/// workspace.
 fn uncommitted_edit(ctx: &Context, unit: &str, state: State) -> Result<bool> {
     let Some(workspace) = &ctx.workspace else {
         return Ok(false);
@@ -1138,7 +1055,6 @@ fn uncommitted_edit(ctx: &Context, unit: &str, state: State) -> Result<bool> {
     Ok(edit == Some(left::Edit::Uncommitted))
 }
 
-/// Stops such a unit before anything of it changes.
 fn person_edit_refuse(ctx: &Context, unit: &str, state: State) -> Result<()> {
     if uncommitted_edit(ctx, unit, state)? {
         bail!(
@@ -1151,17 +1067,12 @@ fn person_edit_refuse(ctx: &Context, unit: &str, state: State) -> Result<()> {
     Ok(())
 }
 
-/// Where a unit stuck in the check `stuck_in` picks up. A workspace exactly as the last build left
-/// it holds nothing the failed check could judge differently, so the unit goes back to `build`,
-/// which is told the failing findings. Otherwise the check itself changed it, and runs again.
-/// The move is printed and logged like any other.
 fn stuck_check_resume(ctx: &Context, log: &RunLog, unit: &str, stuck_in: State) -> Result<State> {
     let dir = &ctx
         .workspace
         .as_ref()
         .context("a stuck unit has no workspace")?
         .path;
-    // Nothing was wrong with the build, so the build has nothing to change.
     if let Some(Move {
         reason: Some(Reason::Inconclusive),
         at,
@@ -1188,10 +1099,6 @@ fn stuck_check_resume(ctx: &Context, log: &RunLog, unit: &str, stuck_in: State) 
     }
 }
 
-/// Notes, printed and in the run log, how many comments from the team, not posted by `ns`, a unit
-/// stuck unproven got, or had edited, after `stuck_at`, so a person can tell the review is shown their answer.
-/// Nothing is noted when there are none, or when the time it got stuck is not known. A forge that
-/// cannot give the comments is noted on stderr, and the unit goes on.
 fn comments_since_note(
     ctx: &Context,
     log: &RunLog,
@@ -1216,12 +1123,9 @@ fn comments_since_note(
     Ok(())
 }
 
-/// Where a unit whose run has ended is.
 enum Finish {
-    /// It reached `done`.
     Done,
-    /// Its change request, at `url`, is open and waits for a person to merge it, and for `approvals`
-    /// when two people must approve it.
+    /// `approvals` says which approvals it lacks, when two people must give one.
     WaitingForMerge {
         url: String,
         approvals: Option<String>,
@@ -1229,7 +1133,6 @@ enum Finish {
 }
 
 impl Finish {
-    /// The state the unit's last move went to.
     fn state(&self) -> State {
         match self {
             Finish::Done => State::Done,
@@ -1237,7 +1140,6 @@ impl Finish {
         }
     }
 
-    /// The line that says where the unit is.
     fn line(&self, unit: &str) -> Value {
         match self {
             Finish::Done => json!({ "unit": unit, "state": State::Done.to_string() }),
@@ -1253,12 +1155,6 @@ impl Finish {
     }
 }
 
-/// Looks again at a unit whose run has ended, `finish` says where, and prints it as one JSON line.
-/// A change request that is still open and behind its base branch is refreshed first, unless
-/// it is left `as_it_is`, as when `ns runner start` asked or it lacks one of two people's approvals:
-/// the line then says whether it was current, refreshed, or sent back to `build`. For a unit that is done, one that has merged since is graded, unless it has grades,
-/// then cleaned up, and the unit's status goes with it. A change request still open changes
-/// nothing else.
 fn finished(mut ctx: Context, log: &RunLog, as_it_is: bool, finish: Finish) -> Result<()> {
     let root = ctx.vcs.root_find(&ctx.from)?;
     let unit = ctx.unit.to_string();
@@ -1298,7 +1194,6 @@ fn finished(mut ctx: Context, log: &RunLog, as_it_is: bool, finish: Finish) -> R
         Finish::WaitingForMerge { .. } => return Ok(()),
         Finish::Done => {}
     }
-    // A change request a person merged after `ship` left it is graded before its workspace goes.
     retrospective::merged_grade(&mut ctx)?;
     match clean_up::merged_clean_up(&mut ctx)? {
         CleanUp::Removed => status::unit_status_clear(ctx.forge.as_ref(), &root, ctx.unit),
@@ -1307,8 +1202,6 @@ fn finished(mut ctx: Context, log: &RunLog, as_it_is: bool, finish: Finish) -> R
     }
 }
 
-/// Brings the change request of a finished unit up to date with the base branch when it is open
-/// and behind. `None` when it is not open.
 fn open_refresh(
     ctx: &mut Context,
     log: &RunLog,
@@ -1339,7 +1232,6 @@ fn open_refresh(
             refresh
         }
     };
-    // The base branch may have moved, and with it what holds the change.
     if matches!(
         refresh,
         Refresh::Current | Refresh::Refreshed | Refresh::Rechecked
@@ -1356,9 +1248,6 @@ fn open_refresh(
     Ok(Some(refresh))
 }
 
-/// Moves a finished unit back to `build` from `from`, the state it ended in, because refreshing its
-/// change request failed, and prints the move with the evidence and any files the rebase
-/// conflicted in, so a person sees why before merging.
 fn sent_back(
     ctx: &Context,
     log: &RunLog,
@@ -1388,7 +1277,6 @@ fn sent_back(
     Ok(())
 }
 
-/// What `ns unit run` needs to tell a person about the unit it runs.
 struct Told<'a> {
     ctx: &'a Context,
     log: &'a RunLog,
@@ -1397,7 +1285,6 @@ struct Told<'a> {
 }
 
 impl Told<'_> {
-    /// Logs `mv` and runs the notify command for it, with what `notify::unit_find` says of the unit.
     fn tell(&self, mv: Notice, state: &str, reason: &str) {
         let ctx = self.ctx;
         let found = notify::unit_find(ctx.forge.as_ref(), self.root, ctx.unit);
@@ -1412,8 +1299,6 @@ impl Told<'_> {
     }
 }
 
-/// Sets the status of a unit whose states are all done: none when its change request merged,
-/// otherwise it is ready to merge and waits for a person. Tells the person either way.
 fn finished_status_set(told: &Told, unit: &str) -> Result<()> {
     let ctx = told.ctx;
     let branch = workspace::locate(told.root, unit)?.branch;
@@ -1443,8 +1328,6 @@ fn finished_status_set(told: &Told, unit: &str) -> Result<()> {
     set
 }
 
-/// Why `ship` did not merge the change request of `unit`, for each time it said so in the run log
-/// from the offset `start` on.
 fn not_merged_since(log: &RunLog, unit: &str, start: u64) -> Vec<String> {
     log.events_from(start)
         .map(|(events, _)| events)
@@ -1455,19 +1338,8 @@ fn not_merged_since(log: &RunLog, unit: &str, start: u64) -> Vec<String> {
         .collect()
 }
 
-/// What a unit waits for when `ship` left its change request for a person to merge, as the
-/// `waiting` event says it.
 const WAITING_MERGE: &str = "merge";
 
-/// Moves the unit from `start` to `done`, or to `stuck` when a state would spend more than
-/// `max_attempts` attempts in all. A rebase conflict gives back the attempts of `build`,
-/// `review` and `ship`, so it spends none. A review that failed on its findings is not counted either:
-/// it sends the unit to `build` with the count of `build` and `review` started again, for
-/// `[review] max_rounds` limits it. One in which a requirement failed is. A branch `ship` finds at a
-/// commit that has not passed goes back to `review` up to `max_attempts` times. With `Gates::Stop` it also stops, ready to go on, before
-/// every state after the first. A change request `ship` leaves for a person to merge ends the walk
-/// at `clean_up`, waiting for the merge. `phase` runs a state given its attempt number (from 1).
-/// Every move is passed to `sink` as one JSON event.
 fn walk<D: Into<Done>>(
     unit: &str,
     start: State,
@@ -1502,8 +1374,6 @@ fn walk<D: Into<Done>>(
             | Outcome::Unjudgeable
             | Outcome::Unresumable => State::Stuck,
             Outcome::Unreviewed => {
-                // Nothing the unit ran was found wrong, so each state has all its attempts. The
-                // times it goes round are counted on their own.
                 for again in [State::Review, State::Ship] {
                     runs.remove(&again);
                 }
@@ -1514,8 +1384,7 @@ fn walk<D: Into<Done>>(
                     State::Stuck
                 }
             }
-            // A review that failed on its findings spends no attempt: `[review] max_rounds` is its only
-            // limit. The build and review it sends the unit back to start their count again.
+            // `[review] max_rounds` limits how often a review may fail, not the attempts.
             Outcome::Fail if state == State::Review => {
                 for again in [State::Build, State::Review] {
                     runs.remove(&again);
@@ -1523,8 +1392,6 @@ fn walk<D: Into<Done>>(
                 state.on_fail()
             }
             Outcome::Conflict => {
-                // Another merge caused the conflict, so the run of the state that met it and the
-                // runs it causes of the states before it are given back.
                 for s in [State::Build, State::Review, State::Ship] {
                     if let Some(n) = runs.get_mut(&s) {
                         *n = n.saturating_sub(1);
@@ -1548,8 +1415,6 @@ fn walk<D: Into<Done>>(
                 }
             }
         };
-        // `to_attempt` is the attempt the state moved to will be in, so a reader of the log needs
-        // no count of its own.
         let to_attempt = runs.get(&to).copied().unwrap_or(0) + 1;
         let mut event = json!({
             "unit": unit,
@@ -1576,15 +1441,12 @@ fn walk<D: Into<Done>>(
             }
             .into();
         }
-        // What the state produced rides on the move out of it, and is repeated at a gate.
         facts.onto(&mut event);
         sink(event)?;
         if to == State::Stuck {
             stuck_in = state;
         }
         state = to;
-        // The rest is the person's merge: the run ends whatever the gates, and the next one goes
-        // on once it has merged.
         if matches!(outcome, Outcome::Unmerged) {
             let mut waiting = json!({ "unit": unit, "waiting": WAITING_MERGE });
             facts.onto(&mut waiting);
@@ -1688,7 +1550,6 @@ mod tests {
         Facts::check(Some(verdict), findings, std::path::Path::new(artifact))
     }
 
-    /// Every event of a walk from `setup` whose states pass, each with the facts `facts` gives.
     fn events_with(gates: Gates, facts: impl Fn(State) -> Done) -> Vec<Value> {
         let mut events = Vec::new();
         let _ = walk("u1", State::START, gates, 2, |s, _| facts(s), &mut |e| {
@@ -2162,7 +2023,6 @@ mod tests {
         assert_eq!(moves.last().unwrap(), "review>stuck");
     }
 
-    /// The reason on each event that has one, for a unit whose every state ends as `outcome`.
     fn reasons(outcome: fn() -> Outcome) -> Vec<String> {
         let mut events = Vec::new();
         let _ = walk(
@@ -2195,7 +2055,6 @@ mod tests {
 
     #[test]
     fn a_rebase_conflict_in_ship_goes_back_to_build_and_spends_no_attempt() {
-        // With one attempt each, any attempt spent on the conflict would leave the unit stuck.
         let mut ships = 0;
         let (moves, finished) = moves_with(1, |s, _| {
             if s == State::Ship {
@@ -2252,8 +2111,6 @@ mod tests {
 
     #[test]
     fn a_failure_after_a_rebase_conflict_has_every_attempt_it_had_before() {
-        // The conflict gives back the runs it caused, so an unmet requirement after it still has
-        // its second build.
         let (mut ships, mut reviews) = (0, 0);
         let (moves, finished) = moves_with(2, |s, _| match s {
             State::Ship => {
@@ -2303,7 +2160,6 @@ mod tests {
 
     #[test]
     fn a_review_that_fails_on_findings_alone_spends_no_attempt() {
-        // Review fails four times, then passes in its fifth round, with 3 attempts: it ships.
         let mut rounds = 0;
         let (moves, ok) = moves_with(3, |s, _| match s {
             State::Review => {
@@ -2320,7 +2176,6 @@ mod tests {
         assert_eq!(moves.iter().filter(|m| *m == "review>build").count(), 4);
         assert!(moves.contains(&"review>ship".to_string()));
 
-        // A build that a failed review sent back is still limited by its attempts.
         let mut reviews = 0;
         let mut events = Vec::new();
         let _ = walk(

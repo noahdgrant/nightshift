@@ -1,5 +1,3 @@
-//! `ns replay run`: replay past units on other models and efforts, and show quality against cost.
-
 mod risk;
 
 use std::io::{BufRead, IsTerminal, Write};
@@ -75,18 +73,15 @@ pub struct AddReplayArgs {
     case: String,
 }
 
-/// A past unit: what `build` is given, and the commit it started on.
 struct Case {
     name: String,
     title: String,
     body: String,
     base: String,
-    /// The unit's number, for the estimate; `None` for a case written by hand without it.
+    /// `None` for a case written by hand without one.
     unit: Option<u64>,
 }
 
-/// The cases in `dir`; only `only` when given. A case whose commit is not in the repository at
-/// `root` is an error, so nothing runs on a case that cannot.
 fn cases_load(vcs: &dyn Vcs, root: &Path, dir: &Path, only: Option<&str>) -> Result<Vec<Case>> {
     let mut cases = Vec::new();
     for name in case_names_list(dir, only)? {
@@ -149,15 +144,13 @@ pub fn add(args: AddReplayArgs) -> Result<()> {
     Ok(())
 }
 
-/// What one replay came to: whether it passed, and the tokens its sessions used (input plus
-/// output), `None` when no session said.
+/// `tokens` is `None` when no session said how many it used.
 #[derive(Debug, PartialEq)]
 struct Replayed {
     passed: bool,
     tokens: Option<u64>,
 }
 
-/// Removes the replay's workspace and its branch when dropped, also after a failure.
 struct Cleanup<'a> {
     vcs: &'a dyn Vcs,
     root: &'a Path,
@@ -184,8 +177,6 @@ struct Env<'a> {
     timeout: Duration,
 }
 
-/// Runs one session. `None` when it failed or timed out; a halt is an error, for a pass
-/// rate that counts it as a miss would be a lie. Its tokens are added to `tokens` either way.
 fn session(env: &Env, task: &Task, tokens: &mut Option<u64>) -> Result<Option<Reply>> {
     let count = |tokens: &mut Option<u64>, raws: &[&Vec<u8>]| {
         for raw in raws {
@@ -233,7 +224,6 @@ fn replay_one(env: &Env, case: &Case, on: RunsOn) -> Result<Replayed> {
     let made = env
         .vcs
         .workspace_create(env.root, &path, &branch, Some(&case.base));
-    // Whatever the replay does from here, the workspace and its branch go.
     let _cleanup = Cleanup {
         vcs: env.vcs,
         root: env.root,
@@ -282,7 +272,6 @@ fn replay_one(env: &Env, case: &Case, on: RunsOn) -> Result<Replayed> {
         }
         _ => {}
     }
-    // A build that marked no summary is graded as a unit without one.
     let summary = BuildSummary::find(env.harness, &built);
     let diff = env.vcs.change_diff(&path, &case.base, "HEAD")?;
     let prompt = retrospective::prompt(
@@ -325,7 +314,6 @@ fn replay_one(env: &Env, case: &Case, on: RunsOn) -> Result<Replayed> {
     Ok(Replayed { passed, tokens })
 }
 
-/// The figures of one model at one effort over all its replays.
 #[derive(Debug, PartialEq)]
 struct Summary {
     model: String,
@@ -393,8 +381,7 @@ impl Summary {
     }
 }
 
-/// What the replays are expected to cost, from the tokens recorded for each case's unit: the
-/// tokens of one replay of every case, and how many cases have none recorded.
+/// The tokens of one replay of every case, and how many cases have none recorded.
 fn estimate(cases: &[Case], entries: &[Entry]) -> (u64, usize) {
     let mut total = 0;
     let mut unknown = 0;
@@ -410,12 +397,10 @@ fn estimate(cases: &[Case], entries: &[Entry]) -> (u64, usize) {
     (total, unknown)
 }
 
-/// Whether `answer`, a line the person typed, says yes.
 fn yes(answer: &str) -> bool {
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
-/// Whether to start: `read` gives the answer line.
 fn confirmed(read: &mut dyn BufRead) -> Result<bool> {
     eprint!("Start? [y/N] ");
     std::io::stderr().flush()?;
@@ -424,8 +409,6 @@ fn confirmed(read: &mut dyn BufRead) -> Result<bool> {
     Ok(yes(&line))
 }
 
-/// Whether to start: always with `yes`; otherwise on a terminal the person's answer on `read`.
-/// An error without a terminal, where no one can answer.
 fn start_decided(yes: bool, terminal: bool, read: &mut dyn BufRead) -> Result<bool> {
     if yes {
         return Ok(true);
@@ -465,7 +448,6 @@ pub fn run(args: ReplayArgs) -> Result<()> {
                 .context("`--effort` cannot be used")?;
         }
     }
-    // With no effort given, each model is replayed once, at the harness's own.
     let efforts: Vec<Option<&str>> = if args.effort.is_empty() {
         vec![None]
     } else {

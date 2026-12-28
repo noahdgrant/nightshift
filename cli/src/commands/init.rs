@@ -18,8 +18,6 @@ use crate::{
     settings, status, supervise, sync, vcs,
 };
 
-/// The pages of the framework: path from the repository root, and text. Each is a first version for
-/// a person to change: the coding standards, and templates to fill in.
 const FRAMEWORK_PAGES: [(&str, &str); 4] = [
     (instructions::STANDARDS_PATH, instructions::STANDARDS),
     (
@@ -36,13 +34,11 @@ const FRAMEWORK_PAGES: [(&str, &str); 4] = [
     ),
 ];
 
-/// The page the factory adds, for its labels.
 const FACTORY_PAGES: [(&str, &str); 1] = [(
     "docs/agents/labels.md",
     "# Labels\n\nWhat the repository's labels mean. Read by `ns-triage` and `ns-sdlc-intent`.\n\nReplace this with the labels the repository uses and when each applies.\n",
 )];
 
-/// The pages `ns` writes a first version of, by their path from the repository root.
 pub fn pages_written() -> impl Iterator<Item = &'static str> {
     let texts = FRAMEWORK_PAGES.into_iter().chain(FACTORY_PAGES);
     ["AGENTS.md", "CLAUDE.md", deploy_page::PATH]
@@ -50,7 +46,6 @@ pub fn pages_written() -> impl Iterator<Item = &'static str> {
         .chain(texts.map(|(path, _)| path))
 }
 
-/// How a line of a page starts that asks a person to write something in its place.
 pub const PLACEHOLDERS: [&str; 3] = [
     "Replace this with ",
     "<!-- Say ",
@@ -62,9 +57,6 @@ fn placeholders(text: &str) -> impl Iterator<Item = &str> {
         .filter(|line| PLACEHOLDERS.iter().any(|start| line.starts_with(start)))
 }
 
-/// The pages of the repository at `root` in which a line that asks to be replaced still stands, each
-/// with the numbers of those lines: those `layer` gives it, and the one about deploys. A page the
-/// repository does not have is not one of them.
 pub fn pages_unfilled(
     root: &std::path::Path,
     layer: Layer,
@@ -94,8 +86,6 @@ pub fn pages_unfilled(
     Ok(unfilled)
 }
 
-/// Writes each of `files`, a path from the repository root and its text, that is missing, and
-/// returns how many it wrote. An existing file is the repository's and is left alone.
 fn files_write(root: &std::path::Path, files: &[(&str, &str)]) -> Result<usize> {
     let mut written = 0;
     for (rel, text) in files {
@@ -143,8 +133,6 @@ pub struct Args {
     require_checks: Option<Choice>,
 }
 
-/// The layer to set the repository up with. `--factory` adds the factory; without it the
-/// repository keeps the layer it has, so running `ns init` again never takes the factory away.
 fn layer_choose(recorded: Recorded, factory: bool) -> Result<Layer> {
     match recorded {
         _ if factory => Ok(Layer::Factory),
@@ -156,8 +144,6 @@ fn layer_choose(recorded: Recorded, factory: bool) -> Result<Layer> {
     }
 }
 
-/// Makes a session of each of `kinds` read the repository's instructions, says what it did, and
-/// returns the files it added a line to.
 fn instructions_link(root: &std::path::Path, kinds: &[harness::Kind]) -> Result<Vec<String>> {
     let Some((file, _)) = instructions::read(root)? else {
         return Ok(Vec::new());
@@ -187,8 +173,7 @@ fn instructions_link(root: &std::path::Path, kinds: &[harness::Kind]) -> Result<
     Ok(linked)
 }
 
-/// Writes the page about deploys and links it, as `page` says. The page goes first, so the same
-/// command run again finishes one that failed in between.
+/// The page goes first, so the same command run again finishes one that failed in between.
 fn deploy_page_write(root: &std::path::Path, page: Page) -> Result<()> {
     match page {
         Page::Written => {
@@ -207,8 +192,6 @@ fn deploy_page_write(root: &std::path::Path, page: Page) -> Result<()> {
     }
 }
 
-/// Whether the repository at `root` gets the templates for change requests and issues: what the flag
-/// says, else its settings.
 fn templates_settle(root: &std::path::Path, given: Option<Choice>) -> Result<(Choice, Source)> {
     let saved = match manifest::init_templates_read(root)? {
         InitTemplates::On => Choice::Yes,
@@ -224,8 +207,7 @@ fn templates_settle(root: &std::path::Path, given: Option<Choice>) -> Result<(Ch
     })
 }
 
-/// Every file of the repository that `ns init` may write, but for the skills, which are no part of
-/// its changes: paths from its root.
+/// The skills are left out, for they are no part of the repository's changes.
 fn files_possible(kinds: &[harness::Kind]) -> Vec<&'static str> {
     let mut files = vec![
         COMMAND_FILE,
@@ -248,7 +230,6 @@ fn files_possible(kinds: &[harness::Kind]) -> Vec<&'static str> {
     files
 }
 
-/// What a failure to create the labels means for the repository `recorded` describes.
 fn labels_failed(recorded: Recorded) -> &'static str {
     match recorded {
         Recorded::NotSetUp | Recorded::Named(Layer::Framework) => "the labels were not created, so the factory was not set up; run `ns init --factory` again",
@@ -256,28 +237,6 @@ fn labels_failed(recorded: Recorded) -> &'static str {
     }
 }
 
-/// Sets the repository up with the framework, and with the factory too when `--factory` asks for it
-/// or the repository has it. Run again, it changes only what is missing.
-///
-/// The framework pins the repository to this `ns` in `.nightshift/nightshift.toml`, which also
-/// records the layer, the harnesses and every setting the layer reads with its default. It writes
-/// the skills and the hook that keeps them current, the hooks that tell a session to run the checks
-/// before it finishes (unless `[check] before_finish` turns that off), `.nightshift/check` (given by `--check`, or
-/// else proposed from what the repository holds and confirmed by the user), `AGENTS.md` and
-/// `CLAUDE.md` when the repository has neither, the conventions it asks for (see `conventions`),
-/// the coding standards, `REVIEW.md` and the pages of `docs/agents/`, the one about deploys only for
-/// a project that does (see `deploy_page`), with the hook that asks before a command it guards. With a remote on the forge it writes the
-/// workflows that check the conventions chosen, and offers to have the forge require them (see
-/// `enforcement`), and writes the issue forms when the repository has no templates (see
-/// `issue_forms`). It asks the forge for nothing else and goes on when it fails, so the framework
-/// needs none. There and on GitLab it writes a template for change requests when the repository has
-/// none (see `change_request_template`). `[init] templates = false` leaves out the forms and the
-/// template. It names each file it wrote or changed.
-///
-/// The factory adds its page, a first `.github/CODEOWNERS`, which says what a person
-/// must merge, when the repository has none, the hooks that hold a session that supervises `ns` to
-/// the rules of `ns-supervise` (unless `[supervise] hooks` turns that off), and the labels the
-/// forge lacks.
 pub fn run(args: Args) -> Result<()> {
     let root = vcs::get().workspace_find(&std::env::current_dir()?)?;
     let recorded = layer::read(&root)?;
@@ -294,13 +253,10 @@ pub fn run(args: Args) -> Result<()> {
         Hosting::Elsewhere | Hosting::Served => conventions::Remote::Present,
     };
     let answers = conventions::settle(&root, layer, remote, &args.conventions, &mut line_ask)?;
-    // Before anything is written: a setting that cannot be read leaves the repository as it is.
     let workflows = enforcement::workflows(&root, &answers.chosen())?;
     let deploy_page = deploy_page::settle(&root, answers.first, args.deploys, &mut line_ask)?;
     let (before_finish, before_finish_source) =
         finish::settle(&root, args.check_before_finish, &mut line_ask)?;
-    // Before the layer is saved: a forge that refuses leaves the repository with the layer it had,
-    // so plain `ns init` still works.
     let ensured = match layer {
         Layer::Framework => labels::Ensured::default(),
         Layer::Factory => {
@@ -334,7 +290,6 @@ pub fn run(args: Args) -> Result<()> {
         .map(|(s, wrote)| json!({ "harness": s.harness.name(), "written": wrote || s.written }))
         .collect();
     let workflows_written = match (layer, hosting) {
-        // No forge would run them.
         (Layer::Framework, Hosting::NoRemote | Hosting::Elsewhere) => 0,
         (Layer::Framework, Hosting::Served) | (Layer::Factory, _) => {
             for other in workflows.iter().filter_map(|w| w.other(&root)) {
@@ -432,10 +387,8 @@ pub fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
-/// Writes the issue forms unless the repository has templates of its own, or once committed one of
-/// the forms and has since deleted them, and returns how many. They
-/// name labels the forge has, `created` among them, which its list may not show yet. A forge that
-/// cannot say gets forms without labels, since the framework works without it.
+/// A form the repository once committed and has since deleted is not written again. The forge's
+/// list may not show the labels `created` yet.
 fn issue_forms_write(
     forge: &dyn forge::Forge,
     root: &std::path::Path,
@@ -465,8 +418,6 @@ fn issue_forms_write(
     files_write(root, &files)
 }
 
-/// Writes the template for change requests, unless the repository has one of its own or once
-/// committed this one and has since deleted it, and returns whether it did.
 fn change_request_template_write(root: &std::path::Path, hosting: Hosting) -> Result<bool> {
     let path = match hosting {
         Hosting::NoRemote => None,
@@ -486,7 +437,6 @@ fn change_request_template_write(root: &std::path::Path, hosting: Hosting) -> Re
     Ok(files_write(root, &[(path, change_request_template::TEXT)])? == 1)
 }
 
-/// The repository's usual checks command, by the first of its files that names one.
 fn check_detect(root: &std::path::Path) -> Option<&'static str> {
     let has = |name: &str| root.join(name).is_file();
     let makefile_check = std::fs::read_to_string(root.join("Makefile")).is_ok_and(|text| {
@@ -514,8 +464,7 @@ fn check_detect(root: &std::path::Path) -> Option<&'static str> {
     }
 }
 
-/// Asks `question` on the terminal and returns the line typed, trimmed. `None` when there is no
-/// terminal to ask, or the input ended (Ctrl-D), which is not an answer.
+/// `None` when there is no terminal, or when the input ended, which is not an answer.
 fn line_ask(question: &str) -> Result<Option<String>> {
     use std::io::{BufRead, Write};
     if !std::io::stdin().is_terminal() {
@@ -531,7 +480,6 @@ fn line_ask(question: &str) -> Result<Option<String>> {
     Ok(Some(line.trim().to_string()))
 }
 
-/// Asks for the checks command, offering `proposal`. An empty answer accepts the proposal.
 fn check_ask(proposal: Option<&str>) -> Result<Option<String>> {
     let question = match proposal {
         Some(p) => format!("Command that runs the checks [{p}]: "),
@@ -545,8 +493,6 @@ fn check_ask(proposal: Option<&str>) -> Result<Option<String>> {
     )
 }
 
-/// Writes `.nightshift/check` unless it exists. The command is `given`, else what `ask` returns
-/// when offered what the repository's files suggest; `ask` returns `None` with no terminal.
 fn check_write(
     root: &std::path::Path,
     given: Option<String>,
@@ -581,10 +527,6 @@ fn check_write(
         .with_context(|| format!("cannot write {}", path.display()))
 }
 
-/// Writes a first `CODEOWNERS`, owned by the login `login` finds, unless the repository has the file
-/// in one of its places, and says on stderr what it did. One it has is its own: what it leaves
-/// without an owner that the first version holds is named instead, also of `tracked`, the files of the repository. So is each script of the checks
-/// command that was not found, for a person must give it an owner.
 fn codeowners_write(
     root: &std::path::Path,
     tracked: &[String],
@@ -638,16 +580,12 @@ fn codeowners_write(
     Ok(())
 }
 
-/// The scripts a checks command names.
 #[derive(Debug, PartialEq, Eq)]
 struct CheckScripts {
-    /// Those that are files of the repository, by their paths from its top.
     found: Vec<String>,
-    /// The words that look like a script and are no file of the repository, as they are written.
     not_found: Vec<String>,
 }
 
-/// Whether `word` of a command, which names no file, looks like the path of a script.
 fn looks_like_script(word: &str) -> bool {
     const ENDS: [&str; 9] = [
         ".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".ts", ".rb", ".pl",
@@ -661,8 +599,6 @@ fn looks_like_script(word: &str) -> bool {
             && !word.ends_with("..."))
 }
 
-/// The files that `command`, the repository's checks command, runs: each file it names, from the top
-/// or from a directory it changes to, and the file a task runner it calls reads its tasks from.
 fn check_scripts_find(root: &std::path::Path, command: &str) -> CheckScripts {
     const TASKS: [(&str, &str); 6] = [
         ("make", "Makefile"),
@@ -690,7 +626,6 @@ fn check_scripts_find(root: &std::path::Path, command: &str) -> CheckScripts {
         let mut exists = false;
         for dir in &dirs {
             let path = std::path::Path::new(dir).join(word);
-            // Drops each `.`; a path that leaves the repository, or is not in it, is not a file of it.
             let names: Option<Vec<&str>> = path
                 .components()
                 .filter(|part| *part != std::path::Component::CurDir)
@@ -878,7 +813,6 @@ mod tests {
             std::fs::write(&path, filled.join("\n")).unwrap();
         }
         assert!(unfilled(Layer::Factory).is_empty());
-        // A command that is filled in and never run still says so.
         let page = std::fs::read_to_string(d.path().join(deploy_page::PATH)).unwrap();
         assert_eq!(page.matches("\n`make it`\n(not proven)").count(), 3);
     }

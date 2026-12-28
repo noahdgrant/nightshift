@@ -1,5 +1,3 @@
-//! One file per command. A command's file holds its arguments and its `run`.
-
 mod approve;
 pub mod auto;
 mod check;
@@ -37,8 +35,6 @@ use clap::Subcommand;
 
 use crate::{layer, vcs};
 
-// The nouns. Each command is `ns <noun> <verb>`; a noun alone lists its verbs. `init`,
-// `check` and `doctor` are the bare verbs at the top, as `ns-design-cli` allows.
 #[derive(Subcommand)]
 pub enum Command {
     /// Set the repository up: the framework, and with --factory the factory too.
@@ -261,8 +257,6 @@ pub enum Forge {
     Set(config::Args),
 }
 
-/// Whether the command works on units, which only a repository with the factory has. Those that
-/// stop or remove what a factory left behind go on without it, as does the hooks' own command.
 fn factory_needed(command: &Command) -> bool {
     match command {
         Command::Unit(verb) => !matches!(verb, Unit::Stop(_)),

@@ -43,7 +43,6 @@ pub struct Args {
     model: Option<String>,
 }
 
-/// Runs the signals named, one after the other, and files what each that crossed found.
 pub fn run(args: Args) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&std::env::current_dir()?)?;

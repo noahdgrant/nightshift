@@ -16,14 +16,6 @@ pub struct Args {
     version: Option<String>,
 }
 
-/// Changes the version the repository is pinned to. The skills are written only for this `ns`'s
-/// own version, with the hooks for a session that supervises `ns`, so the pin's commit carries
-/// them; for another, the `ns` of that version writes them when it next runs `ns repository sync`,
-/// and the hooks already there are respelled the way that version runs them, so they still reach
-/// it, the sync hook among them. For this
-/// `ns`'s own version it also adds the settings the file lacks, removes those `ns` no longer reads,
-/// and lists each default that changed since the old pin with the file's value, which it leaves, and
-/// then says what `ns doctor` now fails in the repository. It names each file it changed.
 pub fn run(args: Args) -> Result<()> {
     let root = vcs::get().workspace_find(&std::env::current_dir()?)?;
     let own = env!("CARGO_PKG_VERSION");
@@ -85,8 +77,7 @@ pub fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
-/// What `ns doctor` fails in the repository at `root` as it now is, said on stderr too; `None` when
-/// that cannot be told, which is no reason for the move to fail.
+/// `None` when the checks cannot be made, which is no reason for the upgrade to fail.
 fn failures(root: &Path) -> Option<Vec<serde_json::Value>> {
     match doctor::repository_failures(root) {
         Ok(failed) => {
@@ -110,9 +101,6 @@ fn failures(root: &Path) -> Option<Vec<serde_json::Value>> {
     }
 }
 
-/// Lists each default in `changes` that changed after the old pin `old` up to `own`, with the
-/// file's value, then completes the settings file. The values are read before the missing keys are
-/// added, so a key the file lacked shows no value rather than the new default just written.
 fn report(
     root: &Path,
     layer: Layer,

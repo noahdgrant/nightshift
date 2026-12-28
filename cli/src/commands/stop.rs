@@ -28,12 +28,10 @@ pub struct Args {
     unit: u64,
 }
 
-/// Asks the process that holds the unit's lock to stop the unit. Changes nothing when none does.
 pub fn run(args: Args) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&std::env::current_dir()?)?;
     let unit = args.unit.to_string();
-    // The lock, not a pid left in its file, says whether a process runs the unit, or waits to.
     let state_dir = vcs.state_dir_find(&root)?;
     let running = lock::lock_holder(&state_dir, &lock::unit_lock_name(&unit));
     let holder = match running {
@@ -48,7 +46,6 @@ pub fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
-/// Asks `holder` to stop `unit`, and removes the offer the unit waits on.
 pub fn unit_stop(state_dir: &Path, unit: u64, holder: Holder) -> Result<()> {
     lock::unit_stop_ask(os::get().as_ref(), state_dir, &unit.to_string(), holder)?;
     // After the stop is asked, so the run does not take a removed offer for a session gone wrong.

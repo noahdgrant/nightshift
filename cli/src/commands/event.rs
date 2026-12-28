@@ -9,7 +9,6 @@ use serde_json::Value;
 use crate::runlog::{self, RunLog};
 use crate::{os, vcs};
 
-/// How often the run log is read again while following it.
 const POLL: Duration = Duration::from_millis(250);
 
 #[derive(ClapArgs)]
@@ -33,7 +32,6 @@ pub struct ListArgs {
     follow: bool,
 }
 
-/// `30m`, `6h`: a whole number and one of `s`, `m`, `h` or `d`.
 fn duration_parse(text: &str) -> Result<Duration, String> {
     let bad = || format!("{text:?} is not a duration such as 30s, 30m, 6h or 2d");
     let (last, _) = text.char_indices().last().ok_or_else(bad)?;
@@ -52,14 +50,11 @@ fn duration_parse(text: &str) -> Result<Duration, String> {
         .ok_or_else(bad)
 }
 
-/// Prints the events of the repository's run log, as any `ns unit run` or `ns runner start` of it
-/// wrote them, from the main checkout or any workspace. Only reads the log.
 pub fn list(args: ListArgs) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&std::env::current_dir()?)?;
     let log = RunLog::open(vcs.as_ref(), &root)?;
     match print(&log, &args) {
-        // A reader that went away, such as `head`, is done with the events, and that is no error.
         Err(e)
             if e.downcast_ref::<std::io::Error>()
                 .is_some_and(|io| io.kind() == ErrorKind::BrokenPipe) =>
@@ -99,7 +94,6 @@ fn print(log: &RunLog, args: &ListArgs) -> Result<()> {
     Ok(())
 }
 
-/// `event` as it is printed, when it is one of `unit`'s or no unit was asked for.
 fn shown(event: &Value, unit: Option<u64>) -> Option<Value> {
     let printed = runlog::event_printed(event);
     match unit {

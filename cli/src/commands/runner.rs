@@ -10,7 +10,6 @@ use crate::lock::Holder;
 use crate::os::{Os, Runner, RunnerStop};
 use crate::{lock, manifest, os, places, summary, vcs};
 
-/// What `ns runner` does to the schedule.
 pub enum Action {
     Install,
     Remove,
@@ -59,13 +58,10 @@ pub struct StopArgs {
     now: bool,
 }
 
-/// Asks the night to end and, with `--now`, every other unit that runs to stop. Changes nothing
-/// when there is nothing to ask.
 pub fn stop(args: StopArgs) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&std::env::current_dir()?)?;
     let state_dir = vcs.state_dir_find(&root)?;
-    // The lock, not a pid left in its file, says whether a night runs.
     let night = lock::lock_holder(&state_dir, super::auto::NIGHT_LOCK).map(|holder| holder.pid);
     let asked = if args.now {
         now_stop(&state_dir, night)?
@@ -107,7 +103,6 @@ fn now_stop(state_dir: &Path, mut night: Option<u32>) -> Result<Value> {
     units_stop(state_dir, waiting, &mut units);
     if let Some(pid) = night {
         if let Err(e) = os::get().runner_stop(pid, RunnerStop::Now) {
-            // It may have ended since, as a unit may.
             eprintln!("ns: cannot stop ns runner start: {e:#}");
             night = None;
         }
@@ -126,20 +121,17 @@ fn now_stop(state_dir: &Path, mut night: Option<u32>) -> Result<Value> {
     Ok(json!({ "pid": night, "stop": "now", "units": units }))
 }
 
-/// Stops each of `asked` and adds those it stopped to `stopped`.
 fn units_stop(state_dir: &Path, asked: Vec<(u64, Holder)>, stopped: &mut BTreeSet<u64>) {
     for (unit, holder) in asked {
         match unit_stop(state_dir, unit, holder) {
             Ok(()) => {
                 stopped.insert(unit);
             }
-            // It may have ended since; the others are stopped all the same.
             Err(e) => eprintln!("ns: cannot stop unit {unit}: {e:#}"),
         }
     }
 }
 
-/// The runner for the repository at `root`, from its settings and the running `ns`.
 pub fn runner_build(root: &Path, ns: PathBuf, path: String) -> Result<Runner> {
     let times = manifest::runner_read(root)?;
     Ok(Runner {
@@ -151,7 +143,6 @@ pub fn runner_build(root: &Path, ns: PathBuf, path: String) -> Result<Runner> {
     })
 }
 
-/// Installs the runner. The settings are read first, so a bad one writes nothing.
 fn install(os: &dyn Os, root: &Path, ns: PathBuf, path: String, state_dir: &Path) -> Result<Value> {
     let runner = runner_build(root, ns, path)?;
     let done = os.runner_install(&runner)?;
@@ -179,7 +170,6 @@ mod tests {
     use super::*;
     use crate::os::{Finished, Installed, RunnerState};
 
-    /// An operating system that only writes down the runner it was asked to install or remove.
     #[derive(Default)]
     struct Recording {
         installed: RefCell<Vec<String>>,

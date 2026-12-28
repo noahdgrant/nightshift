@@ -35,11 +35,8 @@ enum Event {
     Finish,
 }
 
-/// What the hooks `ns init` and `ns repository sync` install run, in a session a person drives.
-/// None changes anything in the workspace. In a session `ns` started for a unit, they only refuse a
-/// merge whose checks have not passed or that a person must make, an approval of such merges, and
-/// what the deploy page guards: the other rules are for the session that supervises `ns`, and the
-/// checks run after a unit's session.
+/// A session `ns` started needs no more than the tool hook: the other rules are for the session
+/// that supervises `ns`, and the checks run after a unit's session.
 pub fn run(args: Args) -> Result<()> {
     let place = place_find();
     match (args.event, place) {
@@ -85,13 +82,11 @@ pub fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
-/// A tool call the hook looks at.
 enum Call {
     Shell(ShellCommand),
     Merge(ToolMerge),
 }
 
-/// What is said of the tool call in `input`. A merge gets an answer even when the forge gives none.
 fn pre_tool(input: String, place: Place) -> Result<Option<Decision>> {
     let harness = harness::get();
     let shell = harness.hook_shell_command_read(&input).map(Call::Shell);
@@ -103,7 +98,6 @@ fn pre_tool(input: String, place: Place) -> Result<Option<Decision>> {
         Call::Merge(call) => (call.dir.clone(), call.prompts),
     };
     let dir = dir_or_here(said)?;
-    // Outside a repository there is no page and no setting.
     let checkout = vcs::get().workspace_find(&dir).ok();
     let checks = checkout.as_deref().is_some_and(merge_guard::wanted);
     let rules = match (place, &checkout) {
@@ -139,7 +133,6 @@ fn pre_tool(input: String, place: Place) -> Result<Option<Decision>> {
             session.other_decide(&call)
         });
     });
-    // The thread may also have ended badly.
     Ok(told.recv_timeout(merge_guard::limit()).unwrap_or_else(|_| {
         Some(if held {
             merge_guard::unanswered(place, prompts)
@@ -149,22 +142,18 @@ fn pre_tool(input: String, place: Place) -> Result<Option<Decision>> {
     }))
 }
 
-/// The session a tool call is from, and what holds it there.
 struct Session {
-    /// What the harness gave the hook.
     harness_input: String,
     dir: PathBuf,
-    /// The top of the checkout it is in.
     checkout: Option<PathBuf>,
     place: Place,
     prompts: Prompts,
-    /// Whether its merges wait for their checks.
+    /// Whether a merge waits for its checks.
     checks: bool,
     rules: SuperviseHooks,
 }
 
 impl Session {
-    /// What is said of `call`, but for what holds each merge.
     fn other_decide(&self, call: &Call) -> Option<Decision> {
         match call {
             Call::Shell(call) => self.shell_decide(call),
@@ -180,8 +169,6 @@ impl Session {
         }
     }
 
-    /// What the deploy page and the rules of `ns-supervise` say of `call`, but for its merges, and
-    /// what is said when it approves merges.
     fn shell_decide(&self, call: &ShellCommand) -> Option<Decision> {
         let (os, forge) = (os::get(), forge::get());
         let guarded = self.checkout.as_ref().and_then(|root| {
@@ -210,8 +197,6 @@ impl Session {
         stronger(guarded, ruled)
     }
 
-    /// What is said of `call`, which merges: whether its checks have passed, then what else holds it,
-    /// then whether a person must merge.
     fn merge_decide(&self, call: &Call) -> Option<Decision> {
         let (os, vcs, forge, harness) = (os::get(), vcs::get(), forge::get(), harness::get());
         let session = harness.hook_session_read(&self.harness_input);
@@ -245,7 +230,6 @@ impl Session {
                 at: Some(self.dir.clone()),
             }],
         };
-        // Outside a repository there is nothing to approve or log: no merge is allowed.
         let root = vcs.root_find(&self.dir);
         let state = root.and_then(|root| {
             Ok((
@@ -295,8 +279,6 @@ impl Session {
     }
 }
 
-/// The decision that holds when both are given: a refusal wins over a question, and a question over
-/// an allowance.
 fn stronger(first: Option<Decision>, second: Option<Decision>) -> Option<Decision> {
     match (first, second) {
         (Some(Decision::Refuse(why)), _) | (_, Some(Decision::Refuse(why))) => {
@@ -310,14 +292,12 @@ fn stronger(first: Option<Decision>, second: Option<Decision>) -> Option<Decisio
     }
 }
 
-/// What the harness gives the hook on stdin.
 fn input_read() -> Result<String> {
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input)?;
     Ok(input)
 }
 
-/// The directory the harness said the session is in, or the one the hook is run in.
 fn dir_or_here(said: Option<PathBuf>) -> Result<PathBuf> {
     Ok(match said {
         Some(dir) => dir,

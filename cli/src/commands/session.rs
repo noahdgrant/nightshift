@@ -111,7 +111,6 @@ fn offers() -> Result<Offers> {
     Ok(Offers::of(&vcs.state_dir_find(&root)?))
 }
 
-/// Prints the offers that have not ended. Changes nothing.
 pub fn list(_: ListArgs) -> Result<()> {
     for offer in offers()?.list()? {
         println!("{}", offer.shown());
@@ -119,7 +118,6 @@ pub fn list(_: ListArgs) -> Result<()> {
     Ok(())
 }
 
-/// Prints one offer. Changes nothing.
 pub fn show(args: ShowArgs) -> Result<()> {
     let offer = offers()?.get(&args.id)?.with_context(|| {
         format!(
@@ -131,10 +129,8 @@ pub fn show(args: ShowArgs) -> Result<()> {
     Ok(())
 }
 
-/// Claims an offer and prints what its session is to do.
 pub fn start(args: StartArgs) -> Result<()> {
     let vcs = vcs::get();
-    // A session that must keep the workspace is held to it as it was when the session began.
     let offer = offers()?
         .claim(&args.id, |offer| {
             offer
@@ -147,8 +143,6 @@ pub fn start(args: StartArgs) -> Result<()> {
     Ok(())
 }
 
-/// Ends a claimed offer with the reply read on stdin, and the transcript of its session that the
-/// harness saved, found by the token `ns session start` printed.
 pub fn end(args: EndArgs) -> Result<()> {
     let mut reply = String::new();
     std::io::stdin()
@@ -159,7 +153,6 @@ pub fn end(args: EndArgs) -> Result<()> {
     let transcript = transcript_find(&offers, &args.id)
         .with_context(|| format!("cannot end the offer {}", args.id))?;
     let harness = harness::get();
-    // The model the transcript records is the one the session ran on; `--model` only stands in.
     let ran_on = transcript
         .as_deref()
         .and_then(|t| harness.transcript_usage(t).model)
@@ -175,9 +168,7 @@ pub fn end(args: EndArgs) -> Result<()> {
         .with_context(|| format!("cannot end the offer {}", args.id))
 }
 
-/// The transcript of the claimed offer `id`'s session, `None` when the harness saved none that
-/// holds its token. One in a format `ns` cannot read is an error, and the offer is left as it
-/// was. An offer that is not claimed has none, and its end is refused for that.
+/// An offer that is not claimed has no transcript, and its end is refused for that.
 fn transcript_find(offers: &Offers, id: &str) -> Result<Option<String>> {
     let Some(Offer {
         status: Status::Claimed,
@@ -203,7 +194,6 @@ fn transcript_find(offers: &Offers, id: &str) -> Result<Option<String>> {
     }
 }
 
-/// Stops a claimed offer whose session will not finish.
 pub fn stop(args: StopArgs) -> Result<()> {
     let how = if args.give_up {
         Stop::GiveUp
@@ -216,7 +206,6 @@ pub fn stop(args: StopArgs) -> Result<()> {
         .with_context(|| format!("cannot stop the offer {}", args.id))
 }
 
-/// What `ns session start` prints: how the session works, then the state's prompt.
 fn brief(offer: &Offer) -> String {
     let workspace = offer.workspace.display();
     let files = match (offer.write, offer.keeps_workspace) {
@@ -254,9 +243,7 @@ fn brief(offer: &Offer) -> String {
     )
 }
 
-/// The variables a session must run its commands with, as lines it can paste into a shell. A
-/// supervisor starts the session, so `ns` cannot set them on its process. Empty when there are
-/// none.
+/// A supervisor starts the session, so `ns` cannot set the variables on the session's process.
 fn env_section(env: &BTreeMap<String, String>) -> String {
     if env.is_empty() {
         return String::new();
