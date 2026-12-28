@@ -366,7 +366,10 @@ mod tests {
             "Never loosen what judges the change",
             "no request for changes by the team stands",
             "in a command that does not merge",
-            "gives no changed file an owner",
+            "gives no changed file an owner, unless `ns` recorded an approval by that owner that covers this merge",
+            "sending `approve <number>` as a whole message",
+            "An approval of all merges until a time names none and counts until then",
+            "None of these allows a release",
             "--match-head-commit",
             "Never use auto-merge",
         ] {
