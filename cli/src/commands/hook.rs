@@ -6,9 +6,12 @@ use clap::{Args as ClapArgs, ValueEnum};
 
 use crate::approvals::{Approvals, FileApprovals, NoApprovals};
 use crate::containment::{place_find, Place};
+use crate::deploy_guard::ToolGuarded;
+use crate::forge::MergeAsked;
 use crate::harness::{Decision, Prompts, ShellCommand, ToolMerge};
 use crate::layer::{self, Layer, Recorded};
 use crate::manifest::SuperviseHooks;
+use crate::merge_holds::Held;
 use crate::runlog::RunLog;
 use crate::states::risk;
 use crate::supervise::{MergeBy, OtherApprovals};
@@ -157,16 +160,20 @@ impl Session {
     fn other_decide(&self, call: &Call) -> Option<Decision> {
         match call {
             Call::Shell(call) => self.shell_decide(call),
-            Call::Merge(call) => deploy_guard::tool_decide(
-                os::get().as_ref(),
-                forge::get().as_ref(),
-                &call.asked,
-                &self.dir,
-                self.checkout.as_ref()?,
-                self.place,
-                self.prompts,
-            ),
+            Call::Merge(call) => self.tool_guarded(&call.asked).map(ToolGuarded::decision),
         }
+    }
+
+    fn tool_guarded(&self, asked: &MergeAsked) -> Option<ToolGuarded> {
+        deploy_guard::tool_decide(
+            os::get().as_ref(),
+            forge::get().as_ref(),
+            asked,
+            &self.dir,
+            self.checkout.as_ref()?,
+            self.place,
+            self.prompts,
+        )
     }
 
     fn shell_decide(&self, call: &ShellCommand) -> Option<Decision> {
@@ -219,8 +226,14 @@ impl Session {
         if matches!(checked, Some(Decision::Refuse(_))) {
             return checked;
         }
-        let asked = stronger(checked, self.other_decide(call));
-        if matches!(asked, Some(Decision::Refuse(_))) {
+        let guarded = match call {
+            Call::Shell(call) => self.shell_decide(call).map(ToolGuarded::Asks),
+            Call::Merge(call) => self.tool_guarded(&call.asked),
+        };
+        let named_too_little =
+            checked.is_none() && matches!(guarded, Some(ToolGuarded::NamedTooLittle(_)));
+        let asked = stronger(checked, guarded.map(ToolGuarded::decision));
+        if matches!(asked, Some(Decision::Refuse(_))) && !named_too_little {
             return asked;
         }
         let merges = match call {
@@ -250,32 +263,45 @@ impl Session {
             risk,
             dir: &self.dir,
         };
-        let held: Vec<_> = merges.iter().map(|merge| look.held_find(merge)).collect();
-        let others = match (layer, &asked, self.place) {
-            (Layer::Factory, None, Place::Outside) if self.checks => OtherApprovals::Answer,
-            (Layer::Factory, None, Place::Outside) => OtherApprovals::ChecksOff,
-            (Layer::Factory | Layer::Framework, _, _) => OtherApprovals::None,
-        };
-        // An approval is for a merge a person must make, not for what else is asked about here.
-        let approvals: &dyn Approvals = match (&state, &asked, self.place) {
-            (Ok((approvals, ..)), None, Place::Outside) => approvals,
-            (Ok(_), _, _) | (Err(_), _, _) => &NoApprovals,
-        };
-        let merging = supervise::Merging {
-            os: os.as_ref(),
-            forge: forge.as_ref(),
-            approvals,
-            log,
-            place: self.place,
-            prompts: self.prompts,
-            dir: &self.dir,
-            others,
+        let seen: Vec<_> = merges.iter().map(|m| Some(look.merge_see(m))).collect();
+        let merging = |asked: Option<&Decision>| {
+            let others = match (layer, asked, self.place) {
+                (Layer::Factory, None, Place::Outside) if self.checks => OtherApprovals::Answer,
+                (Layer::Factory, None, Place::Outside) => OtherApprovals::ChecksOff,
+                (Layer::Factory | Layer::Framework, _, _) => OtherApprovals::None,
+            };
+            // An approval is for a merge a person must make, not for what else is asked about here.
+            let approvals: &dyn Approvals = match (&state, asked, self.place) {
+                (Ok((approvals, ..)), None, Place::Outside) => approvals,
+                (Ok(_), _, _) | (Err(_), _, _) => &NoApprovals,
+            };
+            supervise::Merging {
+                os: os.as_ref(),
+                forge: forge.as_ref(),
+                approvals,
+                log,
+                place: self.place,
+                prompts: self.prompts,
+                dir: &self.dir,
+                others,
+            }
         };
         let by = match call {
             Call::Shell(call) => MergeBy::Script(&call.script),
             Call::Merge(_) => MergeBy::Tool,
         };
-        stronger(asked, merging.merge_decide(by, &held))
+        if named_too_little {
+            // The guard judges the merge again once it names what it lacks.
+            if let Some(refused) = merging(None).approved_unnamed_refuse(by, &seen) {
+                return Some(refused);
+            }
+        }
+        let held: Vec<_> = seen
+            .into_iter()
+            .map(|seen| seen.filter(Held::for_a_person))
+            .collect();
+        let decided = merging(asked.as_ref()).merge_decide(by, &held);
+        stronger(asked, decided)
     }
 }
 

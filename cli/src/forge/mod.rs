@@ -530,6 +530,7 @@ pub struct HeadAndLabels {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChangeRequestSeen {
+    pub number: u64,
     pub url: String,
     /// As [`Forge::repository_name_get`] gives it.
     pub repository: String,

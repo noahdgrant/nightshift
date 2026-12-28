@@ -127,6 +127,21 @@ fn branches_guarded(guards: &[(String, Guarded)]) -> Vec<&str> {
         .collect()
 }
 
+pub enum ToolGuarded {
+    Asks(Decision),
+    /// The change request looked up is not guarded, but the call names too little for the tool to
+    /// be sure to take the same one.
+    NamedTooLittle(Decision),
+}
+
+impl ToolGuarded {
+    pub fn decision(self) -> Decision {
+        match self {
+            ToolGuarded::Asks(decision) | ToolGuarded::NamedTooLittle(decision) => decision,
+        }
+    }
+}
+
 pub fn tool_decide(
     os: &dyn Os,
     forge: &dyn Forge,
@@ -135,7 +150,7 @@ pub fn tool_decide(
     root: &Path,
     place: Place,
     prompts: Prompts,
-) -> Option<Decision> {
+) -> Option<ToolGuarded> {
     let guards = guards_read(os, root);
     let branches = branches_guarded(&guards);
     if branches.is_empty() {
@@ -145,19 +160,22 @@ pub fn tool_decide(
         MergeTarget::Known(at) => forge.change_request_see(dir, at).ok().map(|seen| {
             // The tool may look from another directory than this hook does.
             let same = at.anywhere() || asked.commit.as_ref() == Some(&seen.commit);
-            (seen.head.branch, same && asked.read == MergeRead::Whole)
+            (seen.head.branch, same)
         }),
         MergeTarget::Unknown => None,
     };
-    let found = match seen {
-        Some((branch, sure)) => match merge_found(&branches, &branch) {
-            Some(found) => found,
-            None if sure => return None,
-            None => merge_unknown(&branches, TOOL_FORM),
-        },
-        None => merge_unknown(&branches, TOOL_FORM),
+    let ask = |found: &str| person_ask(place, prompts, found, YES);
+    let unknown = || ask(&merge_unknown(&branches, TOOL_FORM));
+    let Some((branch, same)) = seen else {
+        return Some(ToolGuarded::Asks(unknown()));
     };
-    Some(person_ask(place, prompts, &found, YES))
+    if let Some(found) = merge_found(&branches, &branch) {
+        return Some(ToolGuarded::Asks(ask(&found)));
+    }
+    match asked.read {
+        MergeRead::InPart => Some(ToolGuarded::Asks(unknown())),
+        MergeRead::Whole => (!same).then(|| ToolGuarded::NamedTooLittle(unknown())),
+    }
 }
 
 pub fn unanswered(place: Place, prompts: Prompts) -> Decision {

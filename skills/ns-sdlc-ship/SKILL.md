@@ -59,7 +59,7 @@ Read this again from the forge, in a command that does not merge. Merge in anoth
 - the base branch's `CODEOWNERS` gives no changed file an owner, and its `REVIEW.md` leaves no change like this to a person;
 - the merge deploys and publishes nothing by `docs/agents/deploy.md`. One that does is a release: go on with `ns-sdlc-release`.
 
-When all hold, merge the way the repository does, naming the commit: `gh pr merge <number> --match-head-commit <commit>`. Never use auto-merge, which waits only for required checks, or an administrator's right to pass a rule. When a hook or the forge refuses, stop.
+When all hold, merge the way the repository does, naming the commit: `gh pr merge <number> --match-head-commit <commit>`, or a merge tool given `number`, `repository` as `<owner>/<name>`, and `expectedHeadSha`. Never use auto-merge, which waits only for required checks, or an administrator's right to pass a rule. When a hook or the forge refuses, stop, unless the refusal says that a person has approved this merge and gives the form to use: then, when the commit in it is the one that was reviewed, merge once more in exactly that form, and stop if that is refused too. No other refusal is a reason to try again.
 
 Otherwise merge nothing. Say in the change request, and to the user, what is left, for whom and at which commit. A file with an owner waits for its owner, whatever the user allowed before.
 
