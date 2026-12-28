@@ -1,9 +1,4 @@
 //! Which unit has taken which area, so that two units about the same thing do not run at once.
-//!
-//! A unit takes the areas its `area:` labels name when its run first starts, which the run log
-//! keeps as `{"unit":..,"areas":[..]}`, and lets go of them when its change merges or it is closed.
-//! Areas are looked at and taken under one lock, so two units that start together never both take
-//! one.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,20 +12,16 @@ use crate::state::State;
 use crate::vcs::Vcs;
 use crate::{lock, manifest};
 
-/// Every label that names an area starts with this.
 const PREFIX: &str = "area:";
 
-/// Held while areas are looked at and taken.
 const AREAS_LOCK: &str = "areas.lock";
 
-/// An area a unit waits for, and the unit that has taken it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wait {
     pub unit: u64,
     pub area: String,
 }
 
-/// The waits as `ns` prints them, in an event or on a unit.
 pub fn waits_json(waits: &[Wait]) -> Value {
     waits
         .iter()
@@ -38,7 +29,7 @@ pub fn waits_json(waits: &[Wait]) -> Value {
         .collect()
 }
 
-/// The waits in words, after "for ".
+/// The words that follow "for ".
 pub fn waits_describe(waits: &[Wait]) -> String {
     let said: Vec<String> = waits
         .iter()
@@ -47,14 +38,12 @@ pub fn waits_describe(waits: &[Wait]) -> String {
     said.join(", and ")
 }
 
-/// Whether a unit may start although another has taken one of its areas.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Sharing {
     Refused,
     Allowed,
 }
 
-/// The areas the open units have taken.
 #[derive(Default)]
 pub struct Taken(Vec<Holding>);
 
@@ -64,7 +53,6 @@ struct Holding {
 }
 
 impl Taken {
-    /// What each of the `open` units has taken, as the run log's `events` say.
     fn of(events: &[Value], open: &[Unit]) -> Taken {
         let mut held = held_find(events);
         Taken(
@@ -82,8 +70,6 @@ impl Taken {
         )
     }
 
-    /// The areas `unit` cannot take now, each with a unit that has it. None for a unit that has
-    /// taken its own already, whoever else has them.
     pub fn waits_of(&self, unit: &Unit) -> Vec<Wait> {
         if self.0.iter().any(|h| h.unit == unit.number) {
             return Vec::new();
@@ -101,16 +87,13 @@ impl Taken {
     }
 }
 
-/// The areas of one repository.
 pub struct Areas {
     state_dir: PathBuf,
     log: RunLog,
-    /// `[run] one_unit_per_area`. Without it no unit takes an area, and none waits for one.
     one_unit_per_area: bool,
 }
 
 impl Areas {
-    /// The areas of the repository at `root`. A bad setting is an error.
     pub fn open(vcs: &dyn Vcs, root: &Path) -> Result<Areas> {
         Ok(Areas {
             state_dir: vcs.state_dir_find(root)?,
@@ -119,7 +102,6 @@ impl Areas {
         })
     }
 
-    /// The areas of a repository that keeps its `ns` state in `state_dir`.
     #[cfg(test)]
     pub fn at(state_dir: &Path, one_unit_per_area: bool) -> Areas {
         Areas {
@@ -129,7 +111,6 @@ impl Areas {
         }
     }
 
-    /// What each of the `open` units has taken.
     pub fn taken(&self, open: &[Unit]) -> Result<Taken> {
         if !self.one_unit_per_area {
             return Ok(Taken::default());
@@ -137,13 +118,11 @@ impl Areas {
         Ok(Taken::of(&self.log.events()?, open))
     }
 
-    /// Whether `unit` has yet to take its areas before it starts.
     pub fn due(&self, unit: u64) -> Result<bool> {
         Ok(self.one_unit_per_area && !held_find(&self.log.events()?).contains_key(&unit))
     }
 
-    /// Takes the areas of `unit`, one of the `open` units, or changes nothing and returns those it
-    /// has to wait for. A unit that has taken them keeps them as they are.
+    /// Takes all of them, or changes nothing and returns those `unit` has to wait for.
     pub fn take(&self, open: &[Unit], unit: u64, sharing: Sharing) -> Result<Vec<Wait>> {
         let Some(this) = open.iter().find(|u| u.number == unit) else {
             return Ok(Vec::new());
@@ -168,7 +147,6 @@ impl Areas {
     }
 }
 
-/// The areas `unit` is labeled with.
 fn areas_of(unit: &Unit) -> Vec<String> {
     unit.labels
         .iter()
@@ -177,20 +155,17 @@ fn areas_of(unit: &Unit) -> Vec<String> {
         .collect()
 }
 
-/// The areas of a unit whose run has started and whose change has not merged.
 enum Held {
-    /// Those its start recorded.
     Recorded(Vec<String>),
-    /// Those it is labeled with: it started with the rule off, or before `ns` had it.
+    /// The unit started with the rule off, or before `ns` had it.
     AsLabeled,
 }
 
-/// The units that have taken their areas, as far as the run log's `events` say. A unit that was
-/// closed is still among them, for only the forge knows.
+/// A unit that was closed is still among them, for only the forge knows.
 fn held_find(events: &[Value]) -> HashMap<u64, Held> {
     let mut held = HashMap::new();
     for event in events {
-        // What a person was told says nothing about where the unit is.
+        // That a person was told something says nothing about where the unit is.
         if event.get("attention").is_some() {
             continue;
         }
@@ -213,8 +188,7 @@ fn held_find(events: &[Value]) -> HashMap<u64, Held> {
     held
 }
 
-/// Whether a unit is in `state` only before its change merges. One in `clean_up` or `stuck` may be
-/// on either side, as the state it came from says.
+/// A unit in `clean_up` or `stuck` may be on either side, as the state it came from says.
 fn before_merge(state: State) -> bool {
     match state {
         State::Setup | State::Build | State::Review | State::Ship => true,
@@ -256,7 +230,6 @@ mod tests {
         (tmp, areas)
     }
 
-    /// What unit 2, of `area:cli`, waits for while unit 1, of the same area, has done `events`.
     fn waits_after(events: &[Value]) -> Vec<Wait> {
         let open = [unit(1, &["area:cli"]), unit(2, &["area:cli"])];
         areas(events, true)
@@ -425,7 +398,6 @@ mod tests {
         assert_eq!(areas.take(&open, 2, Sharing::Refused).unwrap(), first);
         assert!(areas.due(2).unwrap());
         assert_eq!(areas.take(&open, 2, Sharing::Allowed).unwrap(), []);
-        // Both have it now, and neither waits for the other.
         assert_eq!(areas.take(&open, 1, Sharing::Refused).unwrap(), []);
         assert_eq!(
             areas.take(&open, 3, Sharing::Refused).unwrap(),

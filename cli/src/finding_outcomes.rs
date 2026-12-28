@@ -1,11 +1,8 @@
-//! What came of each finding of a unit's reviews, kept in `findings.jsonl` when the unit is done, for
-//! the reviews go with its workspace. `ns grade list` counts them by week.
+//! What came of each finding of a unit's reviews, kept in `findings.jsonl` when the unit is done,
+//! for the reviews go with its workspace.
 //!
-//! No session is asked anything for it. An outcome comes from the votes of the finding's verifiers,
-//! from the last status a review gave it, which `ns` keeps on a line with the finding's name, or from a
-//! person who accepted the change with it. What these do not say is [`Outcome::Unknown`], and no other
-//! text is read for it. They do not tell a finding that was wrong from one about
-//! something intended or one that did not matter, so there is no outcome for those.
+//! No session is asked anything for it, and what the votes, the statuses and a person who accepted
+//! the change do not say is [`Outcome::Unknown`].
 //!
 //! The text of a finding can describe a security fault. The file is this user's alone, and nothing
 //! here prints a text or puts one in a prompt.
@@ -26,19 +23,12 @@ use crate::states::verdict::{self, Verdict};
 use crate::vcs::Vcs;
 use crate::{finding, redact, withheld};
 
-/// The file in the repository's `ns` state directory, one JSON line for each unit that is done.
 pub const FINDINGS_FILE: &str = "findings.jsonl";
 
-/// What came of a finding, as far as it is known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Outcome {
-    /// The last review that was asked about it said that the defect is gone.
     Fixed,
-    /// It should not have been raised: at least half of its verifiers rejected it, or a later
-    /// review took it back.
     Wrong,
-    /// The last review left it open and a person had the change ship as it was. Whether they found it
-    /// wrong, intended or too small to matter, they did not say.
     Accepted,
     Unknown,
 }
@@ -65,25 +55,21 @@ impl Outcome {
     }
 }
 
-/// One finding of a unit's reviews.
 #[derive(Debug)]
 struct Raised {
-    /// What `ns` calls it over all rounds.
     name: String,
-    /// The review session that raised it, and the round it did so in, from 1.
     session: String,
     round: usize,
     text: String,
     outcome: Outcome,
     /// The last round that left it open.
     open_in: Option<usize>,
-    /// Whether it is also what its session gave as the status of an earlier finding, so it may be that
-    /// one again.
+    /// It is also what its session gave as the status of an earlier finding, so it may be that one
+    /// again.
     is_status: bool,
 }
 
 impl Raised {
-    /// The finding `name`, which `session` has as `text` in `round`, before any later one.
     fn new(name: String, session: String, round: usize, text: String) -> Raised {
         let outcome = if findings::confirmed(&text) {
             Outcome::Unknown
@@ -118,9 +104,7 @@ impl Raised {
     }
 }
 
-/// The first file `finding` names with a line of it, as `src/a.rs:12-14, 40`.
 fn place(finding: &str) -> Option<String> {
-    // What its verifiers said may name another file.
     let own = findings::unverified(finding);
     own.split(|c: char| c.is_whitespace() || "`*\"'()[]<>,;".contains(c))
         .filter_map(|word| word.split([':', '#']).next())
@@ -128,9 +112,6 @@ fn place(finding: &str) -> Option<String> {
         .find_map(|path| withheld::place_of(&own, path))
 }
 
-/// Every finding of the review `rounds` of a unit that has a name, in the order they were raised, with
-/// what came of it: the last status a round gave it by that name. `accepted` says whether a person had
-/// the change ship after the last round.
 fn outcomes(rounds: &[String], accepted: Accepted) -> Vec<Raised> {
     let mut all: Vec<Raised> = Vec::new();
     for (round, text) in (1..).zip(rounds) {
@@ -143,7 +124,6 @@ fn outcomes(rounds: &[String], accepted: Accepted) -> Vec<Raised> {
                 let Some(name) = findings::name(&text).map(str::to_string) else {
                     continue;
                 };
-                // A finding still open, or in a section kept as it was, is there again.
                 if all.iter().any(|raised| raised.name == name)
                     || is_kept_again(&all, &section.session, round, &text)
                 {
@@ -174,7 +154,6 @@ fn outcomes(rounds: &[String], accepted: Accepted) -> Vec<Raised> {
         for open in review.open {
             match all.iter_mut().find(|raised| raised.name == open.name) {
                 Some(raised) => raised.open_in = Some(round),
-                // What a failed session said that is no finding in the form.
                 None => all.push(Raised {
                     open_in: Some(round),
                     ..Raised::new(open.name, open.session, round, open.text)
@@ -192,8 +171,7 @@ fn outcomes(rounds: &[String], accepted: Accepted) -> Vec<Raised> {
     all
 }
 
-/// Whether `text`, which `session` has in `round`, is a finding of an earlier round that its verifiers
-/// rejected. A section an older `ns` kept without names got new ones when it was kept again.
+/// An older `ns` kept a section without names, whose findings got new ones when it was kept again.
 fn is_kept_again(all: &[Raised], session: &str, round: usize, text: &str) -> bool {
     let text = findings::unnamed(text);
     !findings::confirmed(&text)
@@ -204,14 +182,12 @@ fn is_kept_again(all: &[Raised], session: &str, round: usize, text: &str) -> boo
         })
 }
 
-/// Whether a person had a unit ship though its last review failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Accepted {
     Yes,
     No,
 }
 
-/// What the run log's `events` say a person decided on `unit` after its last review.
 fn accepted(events: &[Value], unit: &str) -> Accepted {
     let review = State::Review.to_string();
     let last = events.iter().filter(|e| e["unit"] == unit).rfind(|e| {
@@ -223,9 +199,6 @@ fn accepted(events: &[Value], unit: &str) -> Accepted {
     }
 }
 
-/// Keeps the findings of the reviews of `unit`, whose workspace is `dir`, with what came of each.
-/// The last line of a unit counts, and nothing is written when it says the same already, or when the
-/// reviews raised nothing.
 pub fn keep(vcs: &dyn Vcs, root: &Path, unit: &str, dir: &Path) -> Result<()> {
     let rounds = Rounds::new(dir, unit, "review");
     let texts: Vec<String> = (1..=rounds.so_far())
@@ -250,7 +223,7 @@ pub fn keep(vcs: &dyn Vcs, root: &Path, unit: &str, dir: &Path) -> Result<()> {
     }))
 }
 
-/// [`keep`] for a unit whose workspace may go now. A failure is said and stops nothing.
+/// For a unit whose workspace may go now, which a failure does not stop.
 pub fn last_keep(vcs: &dyn Vcs, root: &Path, unit: &str, dir: &Path) {
     if let Err(e) = keep(vcs, root, unit, dir) {
         eprintln!("ns: cannot keep what came of the review findings of unit {unit}: {e:#}");
@@ -260,11 +233,10 @@ pub fn last_keep(vcs: &dyn Vcs, root: &Path, unit: &str, dir: &Path) {
 /// How many findings a row needs before its shares say much. A first guess.
 const FEW: usize = 10;
 
-/// What came of the findings that one kind of review session raised on the units done in one week.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Row {
     period: String,
-    /// The review areas the session covered, or its name when it is none this `ns` knows.
+    /// Or the session's name, when it is none this `ns` knows.
     areas: Vec<String>,
     counts: BTreeMap<Outcome, usize>,
 }
@@ -297,8 +269,6 @@ impl Row {
     }
 }
 
-/// The rows of the last `weeks` weeks up to `now`, from the lines of [`FINDINGS_FILE`]. A unit counts
-/// in the week its last line was kept, just after it was done. A week with no finding has no row.
 pub fn rows(lines: &[Value], now: i64, weeks: u32) -> Vec<Row> {
     let units: BTreeMap<&str, &Value> = lines
         .iter()
@@ -319,7 +289,7 @@ pub fn rows(lines: &[Value], now: i64, weeks: u32) -> Vec<Row> {
             if areas.is_empty() {
                 areas.extend(found["session"].as_str().map(String::from));
             }
-            // One a later `ns` knows and this one does not.
+            // A later `ns` may know one that this one does not.
             let outcome = found["outcome"].as_str().and_then(Outcome::parse);
             *counted
                 .entry((week.clone(), areas))
@@ -340,14 +310,12 @@ pub fn rows(lines: &[Value], now: i64, weeks: u32) -> Vec<Row> {
         .collect()
 }
 
-/// What the table cannot say in a header.
 const NOTE: &str = "* few findings: their shares say little\n\
     fixed: a later review said the defect is gone\n\
     wrong: at least half of its verifiers rejected it, or a later review withdrew it\n\
     accepted: left open by the last review when a person had the change ship\n\
     unknown: none of these, so the other shares are at least what is shown\n";
 
-/// `rows` as a plain-text table with a note under it.
 pub fn table(rows: &[Row]) -> String {
     let header = ["week", "review areas", "findings"]
         .into_iter()
@@ -387,7 +355,6 @@ mod tests {
         )
     }
 
-    /// The section of the session `name` in a kept review, which said `text` and ended in `verdict`.
     fn section(name: &str, text: &str, verdict: &str) -> String {
         format!("# Review session: {name}\n\n{text}\nVERDICT: {verdict}\n\n")
     }
@@ -400,7 +367,6 @@ mod tests {
         section("Behavior", text, "PASS") + "VERDICT: PASS\n"
     }
 
-    /// The title of each finding with its outcome.
     fn check(rounds: &[&String], accepted: Accepted, expected: &[(&str, &str)]) {
         let rounds: Vec<String> = rounds.iter().map(|round| round.to_string()).collect();
         let all = outcomes(&rounds, accepted);
@@ -428,7 +394,6 @@ mod tests {
     #[test]
     fn the_last_status_of_a_finding_counts_whatever_the_order_of_the_rounds_between() {
         let race = finding("F1-mgt", "race");
-        // It holds the finding still open again, which is no new one.
         let second = failed(&format!(
             "- Finding status: F1-mgt Still open\n- Finding status: F1-shs Fixed\n\n{race}"
         ));
@@ -502,7 +467,6 @@ mod tests {
         ));
         let expected = [("leak", "fixed"), ("typo", "accepted")];
         check(&[&leak, &next], Accepted::Yes, &expected);
-        // The last review says nothing of it, and a session that passed left nothing open.
         let silent = section("Maintainability", &finding("F2-xpc", "typo"), "PASS");
         let silent = silent + &section("Behavior", "Hm.", "FAIL") + "VERDICT: FAIL\n";
         let expected = [

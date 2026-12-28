@@ -1,6 +1,6 @@
-//! What a person said ahead of time about merging change requests that wait for a person: the
-//! supervisor hook allows a merge an approval covers. Approvals are kept in the repository's `ns`
-//! state directory, so they are never committed and never reach another machine.
+//! What a person said ahead of time about merging change requests that wait for a person. Kept in
+//! the repository's `ns` state directory, so it is never committed and never reaches another
+//! machine.
 
 use std::path::{Path, PathBuf};
 
@@ -12,14 +12,11 @@ use crate::forge::ChangeRequestSeen;
 use crate::runlog::RunLog;
 use crate::vcs::Vcs;
 
-/// What an approval covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Covers {
-    /// One unit's change request, until it merges.
     Unit,
-    /// Every unit's change request, until a time.
     All,
-    /// One change request `ns` did not make, at one commit.
+    /// One change request that `ns` did not make, at one commit.
     ChangeRequest,
 }
 
@@ -33,21 +30,16 @@ impl Covers {
     }
 }
 
-/// One approval as the hook and `ns unit list` read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Approval {
     pub covers: Covers,
-    /// When an approval of all ends. `None` for that of one, which ends when its change request
-    /// merges.
+    /// `None` for an approval that ends when its change request merges.
     pub until: Option<DateTime<Local>>,
-    /// When the person gave it. `None` when the approval does not say.
     pub given: Option<DateTime<Local>>,
-    /// The person's words, when they gave any.
     pub note: Option<String>,
 }
 
 impl Approval {
-    /// The approval as `ns unit list` and `ns unit show` print it.
     pub fn json(&self) -> Value {
         json!({
             "covers": self.covers.name(),
@@ -57,9 +49,8 @@ impl Approval {
     }
 }
 
-/// The approval that lets `unit`'s change request merge at `now`. Once a recorded base of the unit
-/// was refused, as `log` says, only one that names the unit and was given later does: whoever gave
-/// an earlier one, or one of every unit, did not know of the refusal.
+/// Once a recorded base of the unit was refused, whoever gave an earlier approval, or one of every
+/// unit, did not know of the refusal.
 pub fn approval_in_force(
     approvals: &dyn Approvals,
     log: &RunLog,
@@ -82,7 +73,6 @@ pub fn approval_in_force(
     })
 }
 
-/// What an approval until a time covers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reach {
     Units,
@@ -90,12 +80,9 @@ pub enum Reach {
     Repository(String),
 }
 
-/// Where approvals are kept.
 pub trait Approvals {
-    /// Approves the merge of `unit`'s change request, at `now`, replacing an approval it had.
     fn approval_unit_add(&self, unit: u64, note: Option<&str>, now: DateTime<Local>) -> Result<()>;
 
-    /// Approves the merge of every change request in `reach` until `until`, replacing the one before.
     fn approval_all_add(
         &self,
         until: DateTime<Local>,
@@ -103,8 +90,7 @@ pub trait Approvals {
         reach: &Reach,
     ) -> Result<()>;
 
-    /// Approves the merge of change request `number`, which `ns` did not make, as it is in `seen`:
-    /// at that commit and into that base branch.
+    /// A change request that `ns` did not make, at the commit and into the base branch of `seen`.
     fn approval_change_request_add(
         &self,
         number: u64,
@@ -112,28 +98,20 @@ pub trait Approvals {
         note: Option<&str>,
     ) -> Result<()>;
 
-    /// Removes `unit`'s approval, if it has one.
     fn approval_unit_revoke(&self, unit: u64) -> Result<()>;
 
-    /// Removes the approval of change request `number`, if it has one.
     fn approval_change_request_revoke(&self, number: u64) -> Result<()>;
 
-    /// Removes every approval, whatever it covers.
     fn approval_revoke_all(&self) -> Result<()>;
 
-    /// The approval that covers `unit` at `now`: its own, else the all-units one while it holds.
     fn approval_find(&self, unit: u64, now: DateTime<Local>) -> Result<Option<Approval>>;
 
-    /// The approval that covers `seen`, which `ns` did not make, at `now`: its own, else that of the
-    /// whole repository while it holds.
     fn approval_change_request_find(
         &self,
         seen: &ChangeRequestSeen,
         now: DateTime<Local>,
     ) -> Result<Option<Approval>>;
 
-    /// Uses `approval`, which covered a merge of `unit`'s change request: a unit's own is used up,
-    /// and an all-units one stays until its time.
     fn approval_use(&self, unit: u64, approval: &Approval) -> Result<()> {
         match approval.covers {
             Covers::Unit => self.approval_unit_revoke(unit),
@@ -142,7 +120,6 @@ pub trait Approvals {
     }
 }
 
-/// No approvals: for a session outside a repository, which has none to read.
 pub struct NoApprovals;
 
 impl Approvals for NoApprovals {
@@ -181,7 +158,6 @@ impl Approvals for NoApprovals {
     }
 }
 
-/// Approvals kept in one JSON file.
 pub struct FileApprovals {
     path: PathBuf,
 }
@@ -202,7 +178,7 @@ impl FileApprovals {
         }
     }
 
-    /// Writes beside the file and renames, so a hook reading at the same moment never sees half.
+    /// Renamed into place, so that a hook reading at the same moment never sees half.
     fn write(&self, value: &Value) -> Result<()> {
         let dir = self.path.parent().context("approvals have no directory")?;
         std::fs::create_dir_all(dir)?;
@@ -393,7 +369,6 @@ pub mod tests {
         let own = s.approval_find(7, at(1, 9)).unwrap().unwrap();
         assert_eq!(own.covers, Covers::Unit);
         s.approval_use(7, &own).unwrap();
-        // Used up, so unit 7 is left with the all-units approval, which two merges leave alone.
         let all = s.approval_find(7, at(1, 9)).unwrap().unwrap();
         assert_eq!(all.covers, Covers::All);
         s.approval_use(7, &all).unwrap();
@@ -416,7 +391,6 @@ pub mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let s = store(tmp.path());
             let runs = tmp.path().join("runs.jsonl");
-            // Another unit's refusal says nothing of this one.
             let unit = if log { "7" } else { "8" };
             let line = json!({"unit": unit, "base_refused": "abc", "at": refused});
             std::fs::write(&runs, format!("{line}\n")).unwrap();

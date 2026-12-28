@@ -1,6 +1,5 @@
-//! The page that says how the project is deployed or published, how to tell that it is healthy and
-//! how to go back. `ns init` writes a first version, once, for a project that deploys or publishes
-//! anything; from then on it is the repository's own.
+//! `ns init` writes a first version of the deploy page, once; from then on it is the repository's
+//! own.
 
 use std::path::Path;
 
@@ -11,12 +10,11 @@ use crate::deploy_guard;
 use crate::instructions::{self, Added};
 use crate::os;
 
-/// Where the page is, from the repository root.
 pub const PATH: &str = "docs/agents/deploy.md";
 
-/// The first version. Each place to fill in is a line of its own that starts as the other pages' do,
-/// by which `ns doctor` finds it. `(not proven)` stands on the line below each command from the start,
-/// so it stays when the line is replaced, and a command never run says so.
+/// Each place to fill in is a line of its own that starts as the other pages' do, by which `ns
+/// doctor` finds it. `(not proven)` stands below each command from the start, so that it stays when
+/// the line is replaced.
 pub const TEMPLATE: &str = "# Deploy
 
 How the project is deployed or published, how to tell that it is healthy, and how to go back.
@@ -57,11 +55,8 @@ Replace this with each command, tag push and merge of this page that needs a per
 ```
 ";
 
-/// How the block of the page starts that lists the guarded commands.
 const GUARDED: &str = "```guarded";
 
-/// The lines of the page's list of guarded commands, or `None` when it has no such list. A line that
-/// starts with `#` is a comment.
 pub fn guarded_lines(page: &str) -> Option<Vec<&str>> {
     let mut lines = page.lines().map(str::trim);
     lines.find(|line| *line == GUARDED)?;
@@ -73,12 +68,10 @@ pub fn guarded_lines(page: &str) -> Option<Vec<&str>> {
     )
 }
 
-/// Whether the repository at `root` has the page, so that sessions there release by it.
 pub fn exists(root: &Path) -> bool {
     root.join(PATH).is_file()
 }
 
-/// What keeps the page at `root`, which it has, from guarding the commands it should, or `None`.
 pub fn guard_fault(root: &Path) -> Result<Option<String>> {
     let bytes = std::fs::read(root.join(PATH)).with_context(|| format!("cannot read {PATH}"))?;
     let page = String::from_utf8_lossy(&bytes);
@@ -101,19 +94,16 @@ pub fn guard_fault(root: &Path) -> Result<Option<String>> {
     }))
 }
 
-/// The line of the repository's instructions that leads to the page.
 const POINTER: &str = "- **Deploy**: `docs/agents/deploy.md` says how the project is deployed, checked and rolled back, and the skill `ns-sdlc-release` makes a release by it. Never deploy or publish without the authorization it names.";
 
 const QUESTION: &str = "Does the project deploy or publish anything?";
 
-/// What `ns init` learned about the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
-    /// The project deploys, so the page is written.
     Written,
-    /// The repository has one, which is its own, and the project deploys, so it is linked.
+    /// The repository has one, and the project deploys.
     Linked,
-    /// The repository has one, and nobody said that the project deploys, so nothing is written.
+    /// The repository has one, and nobody said that the project deploys.
     There,
     Declined,
     /// Nobody was there to answer, or an earlier run has asked.
@@ -131,8 +121,6 @@ impl Page {
     }
 }
 
-/// Settles whether the repository at `root` gets the page, asking only when it has none, no flag
-/// answers and this is its `first` setup. It writes nothing.
 pub fn settle(root: &Path, first: bool, given: Option<Choice>, ask: Ask) -> Result<Page> {
     if root.join(PATH).symlink_metadata().is_ok() {
         return Ok(match given {
@@ -152,7 +140,6 @@ pub fn settle(root: &Path, first: bool, given: Option<Choice>, ask: Ask) -> Resu
     })
 }
 
-/// Has the repository's instructions lead to the page, unless they name it already.
 pub fn link(root: &Path) -> Result<()> {
     let have = instructions::read(root)?.map_or(String::new(), |(_, text)| text);
     if have.contains(PATH) {
@@ -169,7 +156,6 @@ pub fn link(root: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// The page for `first` and `given` when a person types `typed`, or is not there.
     fn settled(first: bool, given: Option<Choice>, typed: Option<&str>) -> (Page, usize) {
         let dir = tempfile::tempdir().unwrap();
         let mut asked = 0;

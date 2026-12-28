@@ -1,6 +1,5 @@
 //! What holds a change request to the conventions a repository chose: a check for each, which runs
-//! on the forge without `ns`, and the forge's branch rules, which require it. The check is one `ns`
-//! writes, or one of the repository's own that its settings name.
+//! on the forge without `ns`, and the forge's branch rules, which require it.
 
 use std::path::Path;
 
@@ -12,35 +11,29 @@ use crate::forge::{ChecksRequired, Forge};
 use crate::layer::Layer;
 use crate::vcs::Vcs;
 
-/// The script the workflows call.
 const SCRIPT: (&str, &str) = (
     ".github/scripts/check-conventions.sh",
     include_str!("../../.github/scripts/check-conventions.sh"),
 );
 
-/// The workflow that checks one convention.
 #[derive(Debug, Clone)]
 pub struct Workflow {
     convention: Convention,
-    /// Its path from the repository root.
     pub path: String,
-    /// The name its check reports, which the branch rules require. Another name would drop the
-    /// requirement, or have every merge wait for a check that never reports.
+    /// The branch rules require the check by this name. Another would drop the requirement, or have
+    /// every merge wait for a check that never reports.
     pub check: String,
     origin: Origin,
 }
 
-/// Whose check of a convention it is.
 #[derive(Debug, Clone, Copy)]
 enum Origin {
-    /// The one `ns init` writes, with this text. The file there may be an earlier or edited one.
+    /// The file there may be an earlier or edited one.
     Ns { text: &'static str },
-    /// One the settings of the repository name, which `ns` never writes.
+    /// `ns` never writes it.
     Repository,
 }
 
-/// The workflow of each of `chosen` in the repository at `root`: the one its settings name, else the
-/// one `ns` writes.
 pub fn workflows(root: &Path, chosen: &[Convention]) -> Result<Vec<Workflow>> {
     chosen
         .iter()
@@ -66,7 +59,6 @@ pub fn workflows(root: &Path, chosen: &[Convention]) -> Result<Vec<Workflow>> {
         .collect()
 }
 
-/// The workflow `ns` writes for one convention.
 struct Written {
     path: &'static str,
     text: &'static str,
@@ -93,7 +85,6 @@ fn written_of(convention: Convention) -> Written {
     }
 }
 
-/// Every file `ns` may write to check the conventions, from the repository root.
 pub fn paths() -> impl Iterator<Item = &'static str> {
     Convention::ALL
         .into_iter()
@@ -101,8 +92,6 @@ pub fn paths() -> impl Iterator<Item = &'static str> {
         .chain([SCRIPT.0])
 }
 
-/// The files `ns` writes for `workflows` of the repository at `root`, each a path from there and its
-/// text: its own workflows, and the script when any of `workflows` calls it.
 pub fn files<'a>(root: &Path, workflows: &'a [Workflow]) -> Vec<(&'a str, &'static str)> {
     let mut files: Vec<_> = workflows
         .iter()
@@ -122,12 +111,10 @@ pub fn files<'a>(root: &Path, workflows: &'a [Workflow]) -> Vec<(&'a str, &'stat
 }
 
 impl Workflow {
-    /// The setting that names a check of the repository's own in its place.
     fn setting(&self) -> String {
         format!("`{}.{}`", conventions::TABLE, self.convention.check_key())
     }
 
-    /// What to do about a file that is not sure to report the check, other than to correct it.
     fn otherwise(&self) -> String {
         match self.origin {
             Origin::Ns { .. } => "delete the file and run `ns init` for a new one".into(),
@@ -135,8 +122,6 @@ impl Workflow {
         }
     }
 
-    /// What is wrong with it in the repository at `root`, and how to fix it; `None` when it is sure
-    /// to report its check. The file is the repository's to edit, whoever wrote it.
     pub fn problem(&self, root: &Path) -> Option<String> {
         let Workflow { path, check, .. } = self;
         let Ok(text) = std::fs::read_to_string(root.join(path)) else {
@@ -161,9 +146,6 @@ impl Workflow {
         None
     }
 
-    /// That the file in the repository at `root` where `ns` writes its own does not call the script,
-    /// which neither an earlier `ns`'s nor a repository's own does; `None` when it does, is missing
-    /// or is the one the settings name.
     pub fn other(&self, root: &Path) -> Option<String> {
         match self.origin {
             Origin::Ns { .. } => {}
@@ -176,14 +158,11 @@ impl Workflow {
     }
 }
 
-/// A check that is not sure to report in a merge queue, and why.
 pub struct QueueProblem {
     pub check: String,
     pub why: String,
 }
 
-/// Those of `workflows` of the repository at `root` that are not sure to report in the merge queue
-/// that `branch` has. None when it has no queue, nor one that has a [`Workflow::problem`] already.
 pub fn queue_problems(
     forge: &dyn Forge,
     root: &Path,
@@ -215,17 +194,14 @@ pub fn queue_problems(
     Ok(problems)
 }
 
-/// Where the checks of a repository could run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hosting {
     NoRemote,
-    /// It has remotes, and none is on the forge the workflows are for.
     Elsewhere,
     Served,
 }
 
 impl Hosting {
-    /// Why nothing enforces the conventions of the repository; `None` when the forge can.
     pub fn unenforced(self) -> Option<&'static str> {
         match self {
             Hosting::NoRemote => {
@@ -239,8 +215,7 @@ impl Hosting {
     }
 }
 
-/// Where the repository at `root` is, read from the addresses of its remotes without a call to the
-/// forge. The factory works only with the forge, so a remote of a repository that has it is there.
+/// The factory works only with the forge, so a remote of a repository that has it is there.
 pub fn hosting(vcs: &dyn Vcs, forge: &dyn Forge, root: &Path, layer: Layer) -> Result<Hosting> {
     let addresses = vcs.remote_addresses_list(root)?;
     let served = match layer {
@@ -254,16 +229,11 @@ pub fn hosting(vcs: &dyn Vcs, forge: &dyn Forge, root: &Path, layer: Layer) -> R
     })
 }
 
-/// What `ns init` did about having the forge require the checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Offer {
-    /// There is no forge, so nothing enforces the conventions.
     NoForge,
-    /// There is no check to require.
     NoChecks,
-    /// Nobody was there to ask, so the forge was not looked at.
     NotAsked,
-    /// The forge requires each of them already.
     Already,
     Declined,
     Created,
@@ -287,11 +257,8 @@ impl Offer {
     }
 }
 
-/// Offers to have the forge require the checks of `workflows` before a change request merges into the
-/// default branch, and does so only on a yes, `given` by the flag or typed. `ask` is `None` with no
-/// terminal. What it did or could not do is said on stderr; the forge failing is not an error, since
-/// the repository is set up without it. The question names the repository; a yes from the flag, which
-/// nobody was asked for, changes only the one `origin` points at.
+/// The forge failing is said and is not an error, since the repository is set up without it. A yes
+/// from the flag, which nobody was asked for, changes only the repository `origin` points at.
 pub fn offer(
     vcs: &dyn Vcs,
     forge: &dyn Forge,
@@ -349,7 +316,6 @@ pub fn offer(
     })
 }
 
-/// The check of each of `workflows`, once: one of a repository's own may check two conventions.
 pub fn checks_of(workflows: &[Workflow]) -> Vec<&str> {
     let mut checks: Vec<&str> = Vec::new();
     for workflow in workflows {

@@ -1,5 +1,4 @@
-//! `ns grade improve`: turns the grades that did not pass into units that fix their cause. It files
-//! units and changes nothing else, so the normal states check every fix.
+//! `ns grade improve` files units and changes nothing else, so the normal states check every fix.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -8,38 +7,30 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 
 use crate::auto::NEEDS_TRIAGE;
-use crate::forge::{self, Forge, Unit, DISCLOSURE};
+use crate::forge::{self, EpochSeconds, Forge, Unit, DISCLOSURE};
 use crate::harness::{self, Harness, Sessions, Task};
 use crate::{finding, labels, redact};
 
-/// How many different units must fail one rubric for the same cause before a unit is filed.
 pub const MIN_UNITS: usize = 3;
 
-/// The most units one run files.
 pub const MAX_FILED: usize = 3;
 
-/// Opens the marker a filed unit carries to name its cause.
 const MARKER_OPEN: &str = crate::marker::IMPROVE_OPEN;
 
-/// The prefixes of the labels a session may ask for. A state is for `ns` to set.
+/// A state is for `ns` to set.
 const CHOSEN_PREFIXES: [&str; 3] = ["type:", "priority:", "area:"];
 
-/// The reply that says no cause reached the threshold.
 const NOTHING: &str = "NOTHING";
 
-/// A grade that did not pass.
 #[derive(Debug, PartialEq)]
 pub struct Failure {
     pub unit: String,
     pub rubric: String,
     pub score: f64,
     pub reason: String,
-    /// Seconds since the epoch.
-    pub at: i64,
+    pub at: EpochSeconds,
 }
 
-/// The grades among `events` that did not pass, made at `since` or later. An event that is not a
-/// whole grade is left out.
 pub fn failures_parse(events: &[Value], since: i64) -> Vec<Failure> {
     events
         .iter()
@@ -57,7 +48,6 @@ pub fn failures_parse(events: &[Value], since: i64) -> Vec<Failure> {
         .collect()
 }
 
-/// Whether some rubric has failures from at least [`MIN_UNITS`] different units.
 fn threshold_reached(failures: &[Failure]) -> bool {
     let mut units: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for f in failures {
@@ -66,7 +56,6 @@ fn threshold_reached(failures: &[Failure]) -> bool {
     units.values().any(|u| u.len() >= MIN_UNITS)
 }
 
-/// The layer a fix goes in. The highest one that removes the whole category wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layer {
     Code,
@@ -93,20 +82,17 @@ impl Layer {
     }
 }
 
-/// One unit the session proposes.
 #[derive(Debug, PartialEq)]
 pub struct Proposal {
     pub title: String,
     pub rubric: String,
     pub cause: String,
     pub layer: Layer,
-    /// The `type:`, `priority:` and `area:` labels it asked for.
     pub labels: Vec<String>,
     pub brief: String,
 }
 
 impl Proposal {
-    /// The proposal as it can be filed, as [`finding::text_clean`] says.
     fn clean(self, secrets: &[String]) -> Proposal {
         Proposal {
             title: redact::redact(&self.title, secrets),
@@ -115,13 +101,10 @@ impl Proposal {
         }
     }
 
-    /// The marker that names the proposal's cause.
     fn marker(&self) -> String {
         marker(&self.rubric, &self.cause)
     }
 
-    /// The unit's description: the disclosure, the marker, the layer and its rule, then the brief,
-    /// and the rule for a skill when it names one of the repository's `own_skills`.
     fn body(&self, own_skills: &[String]) -> String {
         let names_skill = own_skills
             .iter()
@@ -144,7 +127,7 @@ fn marker(rubric: &str, cause: &str) -> String {
     format!("{MARKER_OPEN}{rubric} {cause} -->")
 }
 
-/// Whether `text` is one word of letters, digits, `-` and `_`, as a marker needs.
+/// Whether `text` can stand in a marker.
 pub fn is_word(text: &str) -> bool {
     !text.is_empty()
         && text
@@ -152,7 +135,6 @@ pub fn is_word(text: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// The cause markers the open units carry.
 pub fn markers_open(units: &[Unit]) -> BTreeSet<String> {
     units
         .iter()
@@ -161,8 +143,6 @@ pub fn markers_open(units: &[Unit]) -> BTreeSet<String> {
         .collect()
 }
 
-/// Reads the reply: `NOTHING`, or one or more `PROPOSAL` blocks. A block has `TITLE:`, `RUBRIC:`,
-/// `CAUSE:`, `LAYER:` and `LABELS:` lines, then `BRIEF:` and the brief up to the next `PROPOSAL`.
 pub fn parse(reply: &str) -> Result<Vec<Proposal>> {
     let lines: Vec<&str> = reply.lines().collect();
     let starts: Vec<usize> = (0..lines.len())
@@ -227,7 +207,6 @@ fn proposal_parse(lines: &[&str]) -> Result<Proposal> {
     })
 }
 
-/// What the improve session is told before it is shown the grades.
 const INSTRUCTIONS: &str = "You look for causes behind grades that did not pass, so the factory \
 can improve from its own record. You only read; change nothing in the repository.\n\nGroup the \
 grades below by cause: the same underlying reason a rubric was failed. Propose a unit only for a \
@@ -246,7 +225,6 @@ priority:..., area:... labels the repository has>\nBRIEF:\n<the brief, in markdo
 end of the proposal>\n\nDo not write the disclosure or the cause marker in the brief; `ns` adds \
 them.";
 
-/// What the session may propose to change, by whether the repository owns the skills.
 const ORDINARY_SCOPE: &str = "This is an ordinary repository. A proposal may change only what \
 the repository owns: `docs/agents/*`, `REVIEW.md`, `AGENTS.md`, the coding standards in force, \
 `.nightshift/check`, lint rules, tests and code. A skill's text lives in the `ns` binary and the \
@@ -258,14 +236,11 @@ change them besides `docs/agents/*`, `REVIEW.md`, `AGENTS.md`, the coding standa
 `.nightshift/check`, lint rules, tests and code. A brief that changes a skill names its file, \
 `skills/<name>/SKILL.md`.";
 
-/// What a unit that names a skill says about proving the change. It is a condition, because a
-/// brief can name a skill it does not change.
+/// A condition, because a brief can name a skill it does not change.
 const SKILL_RULE: &str = "If this changes the behaviour of a skill that has cases under \
 `evals/`, bring a case that fails on the old text and passes on the new, and show with \
 `ns eval run <skill> --against <commit>` that no older case gets worse.";
 
-/// The names of the skills the repository at `root` has of its own, as the nightshift repository
-/// does.
 fn own_skills(root: &Path) -> Vec<String> {
     std::fs::read_dir(root.join("skills"))
         .into_iter()
@@ -276,7 +251,6 @@ fn own_skills(root: &Path) -> Vec<String> {
         .collect()
 }
 
-/// What the improve session is given.
 fn prompt(root: &Path, failures: &[Failure], open: &[Unit]) -> String {
     let scope = if own_skills(root).is_empty() {
         ORDINARY_SCOPE
@@ -311,23 +285,18 @@ fn prompt(root: &Path, failures: &[Failure], open: &[Unit]) -> String {
     text
 }
 
-/// Whether `run` files the units or only says which it would.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     File,
     DryRun,
 }
 
-/// What `run` is asked: which grades to learn from and how.
 pub struct Request<'a> {
     pub failures: &'a [Failure],
     pub mode: Mode,
     pub sessions: &'a Sessions<'a>,
 }
 
-/// Asks the harness for causes behind `request.failures` and files a unit for each, printing one
-/// JSON line as soon as each is filed (or, as a dry run, would be). Files no more than
-/// [`MAX_FILED`], and none whose marker an open unit already carries.
 pub fn run(forge: &dyn Forge, harness: &dyn Harness, root: &Path, request: &Request) -> Result<()> {
     if !threshold_reached(request.failures) {
         println!("{}", json!({"improve": "nothing to propose"}));
@@ -391,8 +360,6 @@ pub fn run(forge: &dyn Forge, harness: &dyn Harness, root: &Path, request: &Requ
     Ok(())
 }
 
-/// Files `proposal` as a unit and returns its number. It carries the labels it asked for that the
-/// repository has, and `status:needs-triage`, never `status:ready-for-agent`.
 fn file(
     forge: &dyn Forge,
     root: &Path,
@@ -421,7 +388,6 @@ fn file(
     Ok(number)
 }
 
-/// The JSON line for one unit: filed as `number`, or only proposed.
 fn line(proposal: &Proposal, number: Option<u64>) -> Value {
     let mut line = json!({
         "title": proposal.title,
@@ -478,7 +444,6 @@ mod tests {
             reason: String::new(),
             at: 0,
         };
-        // Two units, one failing twice, and a third on another rubric.
         let few = [f("1", "a"), f("1", "a"), f("2", "a"), f("3", "b")];
         assert!(!threshold_reached(&few));
         let enough = [f("1", "a"), f("2", "a"), f("3", "a")];

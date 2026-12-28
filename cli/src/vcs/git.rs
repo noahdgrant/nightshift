@@ -11,13 +11,12 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 
 use super::{
-    Added, Before, CommitChange, Compared, Conflict, FileKind, NoCheckout, OnConflict, OnlyCommit,
-    Rebase, RemoteCommitHelp, Rework, Unfinished, Vcs, Written,
+    Added, Before, CommitChange, Compared, Conflict, EpochNanos, FileKind, NoCheckout, OnConflict,
+    OnlyCommit, Rebase, RemoteCommitHelp, Rework, Unfinished, Vcs, Written,
 };
 use crate::containment::Guarded;
 use crate::{lock, os, retry};
 
-/// What git says when a call to the remote failed for a reason that can pass.
 const TRANSIENT: [&str; 10] = [
     "could not resolve host",
     "temporary failure in name resolution",
@@ -31,22 +30,15 @@ const TRANSIENT: [&str; 10] = [
     "returned error: 429",
 ];
 
-/// The subjects of the commits that hold work that was not committed while a rebase takes it along:
-/// what was staged, and on top of it the rest. Only a commit with one of them is ever undone.
 const STAGED: &str = "ns: work staged and not committed, held for a rebase";
 const UNSTAGED: &str = "ns: work not staged, held for a rebase";
 
-/// The most time a fetch of one commit gets: a remote may take the call and then say nothing.
 const COMMIT_FETCH_LIMIT: Duration = Duration::from_secs(5 * 60);
 
-/// The most bytes shown of each stream of a push that failed. A hook can run a whole test suite, and
-/// the end is where that names what failed.
-const PUSH_SHOWN_LIMIT: usize = 4000;
+const PUSH_SHOWN_BYTES_MAX: usize = 4000;
 
 pub struct Git {
-    /// How long to wait before the second attempt of a call to the remote.
     retry_delay: Duration,
-    /// [`COMMIT_FETCH_LIMIT`], which a test sets lower.
     commit_fetch_limit: Duration,
 }
 
@@ -58,8 +50,7 @@ impl Git {
         }
     }
 
-    /// Runs `git args` in `dir`, trying again when the remote cannot be reached. For calls that
-    /// leave the same result when made twice.
+    /// Only for calls that leave the same result when made twice.
     fn remote_run(&self, dir: &Path, args: &[&str]) -> Result<String> {
         retry::retry(
             self.retry_delay,
@@ -68,21 +59,17 @@ impl Git {
         )
     }
 
-    /// Runs `git args`, a push, in `dir`, trying again like [`Git::remote_run`]. A failure says the
-    /// end of its stdout too, for that is where a hook that stops a push prints why.
     fn push_run(&self, dir: &Path, args: &[&str]) -> Result<()> {
         let failure = |out: &Output| {
             format!(
                 "git {} failed: {}",
                 args.join(" "),
-                end_keep(&String::from_utf8_lossy(&out.stderr), PUSH_SHOWN_LIMIT)
+                end_keep(&String::from_utf8_lossy(&out.stderr), PUSH_SHOWN_BYTES_MAX)
             )
         };
         let out = retry::retry(
             self.retry_delay,
             || output(dir, args, None),
-            // Not by stdout: a test a hook ran can name a dropped connection, and git does not say
-            // there that it could not reach the remote.
             |r| {
                 let out = r.as_ref().ok().filter(|o| !o.status.success())?;
                 retry::says(&String::from_utf8_lossy(&out.stderr), &TRANSIENT).then(|| failure(out))
@@ -91,15 +78,14 @@ impl Git {
         if out.status.success() {
             return Ok(());
         }
-        let printed = end_keep(&String::from_utf8_lossy(&out.stdout), PUSH_SHOWN_LIMIT);
+        let printed = end_keep(&String::from_utf8_lossy(&out.stdout), PUSH_SHOWN_BYTES_MAX);
         if printed.is_empty() {
             bail!("{}", failure(&out));
         }
         bail!("{}\nIt printed:\n{printed}", failure(&out))
     }
 
-    /// Makes a commit with `files`, which no branch is at: on top of `base` and its files, or with no
-    /// parent and no other file.
+    /// Without `base`, the commit has no parent and holds only `files`.
     fn commit_make(
         &self,
         path: &Path,
@@ -107,7 +93,7 @@ impl Git {
         files: &[Added],
         message: &str,
     ) -> Result<String> {
-        // A scratch index, so the workspace's own index is left alone.
+        // A scratch index, so that the workspace's own is left alone.
         let git_dir = run(path, &["rev-parse", "--absolute-git-dir"])?;
         let index = Path::new(&git_dir).join("ns-publish-index");
         let _ = std::fs::remove_file(&index);
@@ -116,8 +102,6 @@ impl Git {
                 run_with(path, &["read-tree", base], &index)?;
             }
             for file in files {
-                // The bytes as they are: a filter, such as large file storage, would publish a
-                // pointer where an image is wanted.
                 let blob = run(
                     path,
                     &[
@@ -148,8 +132,6 @@ impl Git {
         commit
     }
 
-    /// Fetches `commit` from the remote when the repository at `path` does not have it. Not what its
-    /// submodules are at, for a failure there reads as one of `commit`.
     fn commit_fetch(&self, path: &Path, commit: &str) -> Result<()> {
         if !succeeds(path, &["cat-file", "-e", &format!("{commit}^{{commit}}")]) {
             let args = ["fetch", "-q", "--no-recurse-submodules", "origin", commit];
@@ -191,7 +173,6 @@ impl Vcs for Git {
             Err(e) if checkout_refused(from)? => return Err(e),
             Err(e) => return Err(NoCheckout(format!("{e:#}")).into()),
         };
-        // Only the line's end: a path may end in a space, and need not be UTF-8.
         if top.last() == Some(&b'\n') {
             top.pop();
         }
@@ -241,7 +222,6 @@ impl Vcs for Git {
         } else {
             let base = run(root, &["rev-parse", base.unwrap_or("HEAD")])?;
             run(root, &["worktree", "add", "-b", branch, &path, &base])?;
-            // Where the branch started, for counting its commits later.
             run(root, &["update-ref", &base_ref(branch), &base])?;
         }
         Ok(())
@@ -288,7 +268,6 @@ impl Vcs for Git {
     }
 
     fn change_diff(&self, path: &Path, base: &str, head: &str) -> Result<String> {
-        // A plain patch whatever the user's config says, for review reads it line by line.
         run(
             path,
             &[
@@ -306,8 +285,7 @@ impl Vcs for Git {
         let was = format!("{}..{}", before.base, before.head);
         let now = format!("{base}..HEAD");
         // Git pairs two commits only when they are alike enough, and prints an unpaired one with no
-        // diff. The branch holds the same change before and after, so its commits always pair, even
-        // when a conflict had most of a small change written again.
+        // diff.
         let comparison = run(
             path,
             &[
@@ -424,8 +402,6 @@ impl Vcs for Git {
 
     fn commit_gone(&self, path: &Path, commit: &str) -> Result<bool> {
         let fetched = self.commit_fetch(path, commit);
-        // The remote's own answer. Any other error, such as a remote that refuses to give a commit
-        // by its id, leaves open whether it has the commit.
         if retry::error_says(&fetched, &["not our ref"]).is_some() {
             return Ok(true);
         }
@@ -434,7 +410,6 @@ impl Vcs for Git {
     }
 
     fn commit_show(&self, path: &Path, commit: &str) -> Result<CommitChange> {
-        // A plain patch, as `change_diff` gives.
         let diff = run(
             path,
             &[
@@ -497,12 +472,11 @@ impl Vcs for Git {
             let out = printed(args, cmd.output().context("cannot run git")?)?;
             Ok::<_, anyhow::Error>(String::from_utf8_lossy(&out).trim().to_string())
         };
-        // A scratch index, so the workspace's own index is left alone. Each process has its own, for
-        // a hook can look while the checks start.
+        // Each process has its own, for a hook can look while the checks start.
         let git_dir = git(&["rev-parse", "--absolute-git-dir"], &[], None)?;
         let index = Path::new(&git_dir).join(format!("ns-snapshot-index-{}", std::process::id()));
         let _ = std::fs::remove_file(&index);
-        // Git adds such a repository by its commit alone, and fails when it has none.
+        // Git adds a repository inside this one by its commit alone, and fails when it has none.
         let nested = nested_find(path, &changes_find(path)?);
         let tree = (|| {
             if succeeds(path, &["rev-parse", "--verify", "--quiet", "HEAD"]) {
@@ -535,7 +509,7 @@ impl Vcs for Git {
         Ok(files)
     }
 
-    fn workspace_writes_list(&self, path: &Path, since: i64) -> Result<Vec<Written>> {
+    fn workspace_writes_list(&self, path: &Path, since: EpochNanos) -> Result<Vec<Written>> {
         let changes = changes_find(path)?;
         let nested = nested_find(path, &changes);
         let uncommitted: BTreeSet<PathBuf> =
@@ -576,7 +550,7 @@ impl Vcs for Git {
             written.extend(inside.into_iter().map(|w| Written {
                 file: dir.join(w.file),
                 at: w.at,
-                // Not by this workspace, whose commit has none of it.
+                // This workspace's commit has none of it.
                 committed: false,
             }));
         }
@@ -596,7 +570,6 @@ impl Vcs for Git {
             .split_once(' ')
             .with_context(|| format!("{saved:?} is not a saved workspace"))?;
         run(path, &["reset", "-q", head])?;
-        // A scratch index that holds the saved files, so the workspace's own is left on `head`.
         let git_dir = run(path, &["rev-parse", "--absolute-git-dir"])?;
         let index = Path::new(&git_dir).join("ns-restore-index");
         let _ = std::fs::remove_file(&index);
@@ -650,8 +623,6 @@ impl Vcs for Git {
             });
         }
         let commit = self.commit_make(path, None, &added, message)?;
-        // The branch holds only what `ns` last published there, so it is replaced, not merged. A
-        // commit made on top of that is somebody else's.
         let held = self.branch_published_find(path, branch)?;
         if let Some(held) = &held {
             self.commit_fetch(path, held)?;
@@ -698,8 +669,9 @@ impl Vcs for Git {
             path,
             &[
                 "push",
-                // Named, for a lease that is not takes what was last fetched, which any fetch moves to what
-                // it is to protect. With nothing after the colon, the remote must not have the branch.
+                // Named, for a lease with no name takes what was last fetched, which any fetch
+                // moves to what it is to protect. With nothing after the colon, the remote must not
+                // have the branch.
                 &format!("--force-with-lease={name}:{}", over.unwrap_or_default()),
                 "origin",
                 &format!("{commit}:{name}"),
@@ -787,7 +759,7 @@ impl Vcs for Git {
         let (Some(into), Some(merged), None) = (parent(1), parent(2), parent(3)) else {
             return false;
         };
-        // It ends with an error at a conflict, and in a git that cannot tell.
+        // Fails at a conflict, and in a git that cannot tell.
         let made = ask(path, &["merge-tree", "--write-tree", &into, &merged]).ok();
         made.is_some()
             && made == read(&format!("{commit}^{{tree}}"))
@@ -939,8 +911,8 @@ impl Vcs for Git {
     }
 
     fn commit_contains(&self, path: &Path, head: &str, commit: &str) -> Result<bool> {
-        // The forge can move a branch by itself, as its "Update branch" does, to a commit no
-        // local branch has.
+        // The forge can move a branch by itself, as its "Update branch" does, to a commit that is
+        // not here.
         self.commit_fetch(path, head)?;
         Ok(succeeds(
             path,
@@ -951,7 +923,6 @@ impl Vcs for Git {
     fn change_base_find(&self, path: &Path, head: &str, merged_as: &str) -> Result<String> {
         self.commit_fetch(path, head)?;
         self.commit_fetch(path, merged_as)?;
-        // Not the merged commit itself: a merge commit holds the whole branch.
         run(path, &["merge-base", head, &format!("{merged_as}^1")])
     }
 
@@ -975,8 +946,8 @@ impl Vcs for Git {
 
     fn workspace_rebase(&self, path: &Path, onto: &str, on_conflict: OnConflict) -> Result<Rebase> {
         let head = run(path, &["rev-parse", "HEAD"])?;
-        // The other backend, which a setting can choose, applies patches and does not merge, so
-        // `change_same` might not make the same tree.
+        // A setting can choose the `apply` backend, which goes by the lines around a change and can
+        // put it in the wrong place.
         let failed = match run(path, &["-c", "rebase.backend=merge", "rebase", onto]) {
             Ok(_) => return Ok(Rebase::Done),
             Err(e) => e,
@@ -1041,7 +1012,6 @@ impl Vcs for Git {
             return Ok(());
         };
         let tracking = format!("refs/remotes/origin/{base_branch}");
-        // A missing ref means no remote was ever fetched.
         if !succeeds(path, &["rev-parse", "--verify", "--quiet", &tracking]) {
             return Ok(());
         }
@@ -1094,8 +1064,6 @@ impl Vcs for Git {
     }
 }
 
-/// The branch the workspace at `path` is on. While git rebases it, HEAD is on no branch, and git
-/// keeps the name with the rebase.
 fn branch_find(path: &Path) -> Result<String> {
     if let Some(rebase) = rebase_dir_find(path)? {
         if let Ok(name) = std::fs::read_to_string(rebase.join("head-name")) {
@@ -1106,13 +1074,10 @@ fn branch_find(path: &Path) -> Result<String> {
     head_branch_find(path)?.with_context(|| format!("{} is on no branch", path.display()))
 }
 
-/// The branch the checkout at `path` is on, by its name alone, or `None` when it is on none. Read
-/// from what HEAD itself names: a tag or another ref of the same name changes the short name git
-/// prints, and a branch made a link to another would give the other's.
 fn head_branch_find(path: &Path) -> Result<Option<String>> {
     let read = |args: &[&str]| command(path, args).output().context("cannot run git");
     let mut out = read(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])?;
-    // What git says of an option it does not know, as one before 2.39 does of this.
+    // Git before 2.39 does not know `--no-recurse`, and exits like this.
     if out.status.code() == Some(129) {
         out = read(&["symbolic-ref", "--quiet", "HEAD"])?;
     }
@@ -1130,13 +1095,11 @@ fn head_branch_find(path: &Path) -> Result<Option<String>> {
     }
 }
 
-/// Whether the repository at `root` has `branch`, and not only another ref of that name.
 fn branch_exists(root: &Path, branch: &str) -> bool {
     let name = format!("refs/heads/{branch}");
     succeeds(root, &["rev-parse", "--verify", "--quiet", &name])
 }
 
-/// Where git keeps the rebase the workspace at `path` is in the middle of, if it is in one.
 fn rebase_dir_find(path: &Path) -> Result<Option<PathBuf>> {
     let git_dir = PathBuf::from(run(path, &["rev-parse", "--absolute-git-dir"])?);
     // Which of the two depends on how the rebase was started.
@@ -1146,13 +1109,11 @@ fn rebase_dir_find(path: &Path) -> Result<Option<PathBuf>> {
         .find(|dir| dir.exists()))
 }
 
-/// What git keeps under `name` with the rebase in `dir`, such as the commit it is `onto`.
 fn rebase_read(dir: &Path, name: &str) -> Option<String> {
     let text = std::fs::read_to_string(dir.join(name)).ok()?;
     Some(text.trim().to_string()).filter(|t| !t.is_empty())
 }
 
-/// The files of the workspace at `path` with a conflict that is not resolved.
 fn unmerged_list(path: &Path) -> Result<Vec<String>> {
     let names = run(path, &["diff", "--name-only", "-z", "--diff-filter=U"])?;
     Ok(names
@@ -1162,8 +1123,6 @@ fn unmerged_list(path: &Path) -> Result<Vec<String>> {
         .collect())
 }
 
-/// `files`, in which a rebase onto `onto` of a branch that was at `head` conflicted, each with the
-/// commit it conflicts with.
 fn conflicts_find(
     path: &Path,
     files: Vec<String>,
@@ -1183,7 +1142,6 @@ fn conflicts_find(
         .collect()
 }
 
-/// The first line of the message of `commit`.
 fn subject_find(path: &Path, commit: &str) -> Result<String> {
     run(
         path,
@@ -1191,8 +1149,8 @@ fn subject_find(path: &Path, commit: &str) -> Result<String> {
     )
 }
 
-/// Commits what is staged, which may be nothing, with the subject `held`. The repository's hooks do
-/// not run and nothing is signed, for the commit is undone before anyone sees it.
+/// Without the repository's hooks and with no signature, for the commit is undone before anyone
+/// sees it.
 fn commit_held(path: &Path, held: &str) -> Result<()> {
     run(
         path,
@@ -1216,13 +1174,10 @@ fn commit_held(path: &Path, held: &str) -> Result<()> {
     Ok(())
 }
 
-/// The ref that remembers the commit `branch` started from.
 fn base_ref(branch: &str) -> String {
     format!("refs/ns/base/{branch}")
 }
 
-/// Adds `pattern` to the repository's `info/exclude`, shared by all its worktrees, unless it is
-/// there. Files `ns` leaves in a workspace then don't count as changes.
 fn exclude(root: &Path, pattern: &str) -> Result<()> {
     let common = run(
         root,
@@ -1232,14 +1187,12 @@ fn exclude(root: &Path, pattern: &str) -> Result<()> {
     let file = common.join("info").join("exclude");
     // A link stays a link: what it points to is replaced.
     let file = file.canonicalize().unwrap_or(file);
-    // Bytes, for git takes patterns that are not UTF-8.
     let read = || match std::fs::read(&file) {
         Ok(text) => Ok(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e).with_context(|| format!("cannot read {}", file.display())),
     };
     let there = |text: &[u8]| text.split(|b| *b == b'\n').any(|l| l == pattern.as_bytes());
-    // Before the lock, which writes: a repository that has the line may be one `ns` cannot write to.
     if there(&read()?) {
         return Ok(());
     }
@@ -1255,7 +1208,6 @@ fn exclude(root: &Path, pattern: &str) -> Result<()> {
     text.extend_from_slice(pattern.as_bytes());
     text.push(b'\n');
     std::fs::create_dir_all(file.parent().context("no info directory")?)?;
-    // Renamed into place, so git never reads half of it.
     let new = file.with_extension("ns-new");
     // One a killed `ns` left may not be writable, for it has the mode of the file.
     let _ = std::fs::remove_file(&new);
@@ -1272,20 +1224,15 @@ fn exclude(root: &Path, pattern: &str) -> Result<()> {
     std::fs::rename(&new, &file).with_context(|| format!("cannot write {}", file.display()))
 }
 
-/// Runs `git args` in `dir` and returns its trimmed stdout.
-/// A `git push` read from its words: the directory it runs in, relative to where the script
-/// runs, and the refspecs it names.
 struct Push {
     dir: std::path::PathBuf,
     refspecs: Vec<String>,
 }
 
-/// The options of `git` before its subcommand, and of `git push`, that take the next word as
-/// their value.
-const GIT_VALUED: [&str; 3] = ["-C", "-c", "--git-dir"];
-const PUSH_VALUED: [&str; 5] = ["-o", "--push-option", "--repo", "--receive-pack", "--exec"];
+const GIT_OPTIONS_WITH_VALUE: [&str; 3] = ["-C", "-c", "--git-dir"];
+const PUSH_OPTIONS_WITH_VALUE: [&str; 5] =
+    ["-o", "--push-option", "--repo", "--receive-pack", "--exec"];
 
-/// The directory a `git` in `words` runs in, its command and the words after that.
 fn command_read(words: &[String]) -> Option<(std::path::PathBuf, &str, &[String])> {
     let (program, mut rest) = words.split_first()?;
     if program != "git" {
@@ -1298,7 +1245,7 @@ fn command_read(words: &[String]) -> Option<(std::path::PathBuf, &str, &[String]
         if !word.starts_with('-') {
             return Some((dir, word, rest));
         }
-        if GIT_VALUED.contains(&word.as_str()) {
+        if GIT_OPTIONS_WITH_VALUE.contains(&word.as_str()) {
             let (value, after) = rest.split_first()?;
             rest = after;
             if word == "-C" {
@@ -1317,7 +1264,7 @@ fn push_read(words: &[String]) -> Option<Push> {
     while let Some(word) = rest.next() {
         if word == "--" {
             positional.extend(rest.by_ref().cloned());
-        } else if PUSH_VALUED.contains(&word.as_str()) {
+        } else if PUSH_OPTIONS_WITH_VALUE.contains(&word.as_str()) {
             rest.next();
         } else if !word.starts_with('-') {
             positional.push(word.clone());
@@ -1328,7 +1275,6 @@ fn push_read(words: &[String]) -> Option<Push> {
     Some(Push { dir, refspecs })
 }
 
-/// The files that differ between the commits `from` and `to`, both names of one that moved.
 fn files_changed(path: &Path, from: &str, to: &str) -> Result<Vec<String>> {
     let range = format!("{from}..{to}");
     let names = run(path, &["diff", "--name-only", "-z", "--no-renames", &range])?;
@@ -1339,8 +1285,6 @@ fn files_changed(path: &Path, from: &str, to: &str) -> Result<Vec<String>> {
         .collect())
 }
 
-/// How `to` compares with a rebase of `from` onto the base of `to`. The commits of each on top of its
-/// base are one change.
 fn rebase_compare(path: &Path, from: &Before, to: &Before) -> Result<Compared> {
     // What the workspace says only chooses what is copied. All of it is read again in the copy.
     let mut commits = Vec::new();
@@ -1365,7 +1309,7 @@ fn rebase_compare(path: &Path, from: &Before, to: &Before) -> Result<Compared> {
     let merge_base = format!("--merge-base={}", from.base);
     let merge = ["merge-tree", "--write-tree", "--no-messages", &merge_base];
     let merged = clean.output(&[&merge[..], &[&to.base, &from.head]].concat(), None)?;
-    // How git says that the two conflict.
+    // Git's exit code for a conflict.
     if merged.status.code() == Some(1) {
         return Ok(Compared::Conflict);
     }
@@ -1390,14 +1334,12 @@ fn rebase_compare(path: &Path, from: &Before, to: &Before) -> Result<Compared> {
     })
 }
 
-/// What `git args` in `dir` prints, or an error with the first line of why it failed.
 fn ask(dir: &Path, args: &[&str]) -> Result<String> {
     let out = command(dir, args).output().context("cannot run git")?;
     let printed = said(args[0], out)?;
     Ok(String::from_utf8_lossy(&printed).trim().to_string())
 }
 
-/// `text` as one word of a shell command, quoted only when it must be.
 fn shell_word(text: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+:@%".contains(c);
     if !text.is_empty() && text.chars().all(plain) {
@@ -1406,12 +1348,10 @@ fn shell_word(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-/// The start of a commit's id, as a name for people.
 fn short(commit: &str) -> &str {
     commit.get(..12).unwrap_or(commit)
 }
 
-/// The ids of the trees and files that differ between the commits `from` and `to`, of both.
 fn objects_changed(path: &Path, from: &str, to: &str) -> Result<Vec<String>> {
     let args = [
         "diff-tree",
@@ -1439,8 +1379,6 @@ fn objects_changed(path: &Path, from: &str, to: &str) -> Result<Vec<String>> {
     Ok(ids)
 }
 
-/// The commits of `change` on top of its base, newest first. An error when one of them is a merge,
-/// or has a parent that is not in `parents`, so that they do not reach the base.
 fn chain_find<'a>(
     parents: &'a HashMap<String, Vec<String>>,
     change: &'a Before,
@@ -1461,16 +1399,16 @@ fn chain_find<'a>(
 /// A repository of its own that has some objects of another and nothing else of it, for a
 /// comparison that no session has a say in: a session can write the settings, the attributes, the
 /// refs, the grafts and the object files of the repository it works in, and each can change what
-/// git makes of the same commits. No branch here has a commit, so git finds no attributes in one
-/// either, where some versions look for them in a bare repository.
+/// git makes of the same commits. No branch here has a commit, for some versions of git look for
+/// attributes in one.
 struct Clean {
     dir: tempfile::TempDir,
 }
 
 impl Clean {
-    /// One with the objects `ids` of the repository at `path`. They are copied, and git works out
-    /// the id of each from what it holds: it does not when it reads a file or a tree from an object
-    /// file, so one that was overwritten would pass for the real one. Here that one is missing.
+    /// Copies the objects, so that git works out the id of each from what it holds: it does not
+    /// when it reads one from an object file, so one that was overwritten would pass for the real
+    /// one. Here that one is missing.
     fn make(path: &Path, ids: &[String]) -> Result<Clean> {
         let dir = tempfile::tempdir().context("cannot make a directory to compare in")?;
         let clean = Clean { dir };
@@ -1494,7 +1432,7 @@ impl Clean {
         Ok(clean)
     }
 
-    /// What `git args` does here, whatever the environment and the machine set.
+    /// Runs git the same way whatever the environment and the machine's own settings say.
     fn output(&self, args: &[&str], stdin: Option<File>) -> Result<Output> {
         let mut cmd = Command::new("git");
         for (name, _) in std::env::vars_os() {
@@ -1518,7 +1456,6 @@ impl Clean {
         said(args[0], self.output(args, stdin)?)
     }
 
-    /// The parents of each of `commits`, which may themselves not be here.
     fn parents_list(&self, commits: &[String]) -> Result<HashMap<String, Vec<String>>> {
         let file = self.dir.path().join("commits");
         std::fs::write(&file, commits.join("\n") + "\n")?;
@@ -1535,21 +1472,19 @@ impl Clean {
     }
 }
 
-/// What the git `command` that ended as `out` printed. An error with why when it failed.
 fn said(command: &str, out: Output) -> Result<Vec<u8>> {
     if !out.status.success() {
         let why = String::from_utf8_lossy(&out.stderr);
-        // The first line, for git follows an option it does not know with all it does know.
+        // Git follows an option it does not know with all it does know.
         let why = why.lines().next().unwrap_or("it said nothing");
         bail!("git {command} failed ({}): {why}", out.status);
     }
     Ok(out.stdout)
 }
 
-/// `git args` in `dir`, which sees each commit as it is: replacement refs, grafts and the commit
-/// graph file, which a session in any workspace can write, would show it another change or history
-/// in its place. The graft file named is one that cannot exist, for git advises on stderr about one
-/// that does.
+/// Shows each commit as it is: replacement refs, grafts and the commit graph file, which a session
+/// in any workspace can write, would show another change or history in its place. The graft file
+/// named cannot exist, for git advises on stderr about one that does.
 fn command(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new("git");
     cmd.args(["-c", "core.commitGraph=false"])
@@ -1560,14 +1495,14 @@ fn command(dir: &Path, args: &[&str]) -> Command {
     cmd
 }
 
-/// Like [`command`], for the checkout `dir` is in whatever the environment says. Git runs a hook in
-/// a linked worktree with `GIT_DIR` set, and then takes the directory it is started in for the top;
+/// For the checkout `dir` is in, whatever the environment says. Git runs a hook in a linked
+/// worktree with `GIT_DIR` set, and then takes the directory it is started in for the top;
 /// `GIT_WORK_TREE` can name another repository's files.
 fn command_at(dir: &Path, args: &[&str]) -> Result<Command> {
     let mut cmd = command(dir, args);
     let names = run(dir, &["rev-parse", "--local-env-vars"])?;
     for name in names.lines() {
-        // Not those `command` sets itself.
+        // Git lists the ones `command` sets too, and those stay.
         if !cmd.get_envs().any(|(set, _)| set == name) {
             cmd.env_remove(name);
         }
@@ -1575,9 +1510,9 @@ fn command_at(dir: &Path, args: &[&str]) -> Result<Command> {
     Ok(cmd)
 }
 
-/// Whether a checkout is around `dir`, in which git could not find the top, and not just nothing. Git
-/// ends the same way for both, and what it says differs by version and language, so this looks where
-/// git does.
+/// Whether a checkout is around `dir`, in which git could not find the top. Git ends the same way
+/// when there is none, and what it says differs by version and language, so this looks where git
+/// does.
 fn checkout_refused(dir: &Path) -> Result<bool> {
     // Git answers among the repository's own files, where there is no checkout.
     let args = ["rev-parse", "--is-inside-work-tree"];
@@ -1602,8 +1537,7 @@ fn checkout_refused(dir: &Path) -> Result<bool> {
         .any(|at| repository_named(&at.join(".git"))))
 }
 
-/// Whether `entry`, the `.git` of a directory, stands for a repository: a file that names one, or a
-/// directory with a `HEAD`. Git passes by any other directory. One that cannot be looked into counts.
+/// Git passes by a `.git` directory with no `HEAD`. One that cannot be looked into counts.
 fn repository_named(entry: &Path) -> bool {
     let missing = |path: &Path| {
         path.symlink_metadata()
@@ -1612,9 +1546,7 @@ fn repository_named(entry: &Path) -> bool {
     !missing(entry) && (!entry.is_dir() || !missing(&entry.join("HEAD")))
 }
 
-/// Each file of `patch`, a plain `git diff` with no renames, with the lines of its change. The
-/// lines of a hunk's header and the `index` line are left out, so a change that only moved, as a
-/// rebase onto lines added above it moves it, reads the same.
+/// `patch` must have no renames: each file is found by one name.
 fn patch_files(patch: &str) -> std::collections::BTreeMap<String, String> {
     let mut files = std::collections::BTreeMap::new();
     let mut current: Option<(String, String)> = None;
@@ -1639,7 +1571,6 @@ fn run(dir: &Path, args: &[&str]) -> Result<String> {
     run_with_env(dir, args, None)
 }
 
-/// Like [`run`], with git's index file set to `index`.
 fn run_with(dir: &Path, args: &[&str], index: &Path) -> Result<String> {
     run_with_env(dir, args, Some(index))
 }
@@ -1653,8 +1584,6 @@ fn path_of(name: &[u8]) -> PathBuf {
     OsString::from_vec(name.to_vec()).into()
 }
 
-/// The paths in the workspace at `path` that differ from its commit, gone and untracked ones too. An
-/// untracked checkout is one path, for which [`is_checkout`] holds.
 fn changes_find(path: &Path) -> Result<Vec<PathBuf>> {
     // It writes no index, for the session may be using it.
     let entries = listed(
@@ -1682,14 +1611,12 @@ fn changes_find(path: &Path) -> Result<Vec<PathBuf>> {
     paths.collect()
 }
 
-/// Whether `change`, one of [`changes_find`], is an untracked checkout: git ends no other with a
-/// slash.
+/// Git ends no other change than an untracked checkout with a slash.
 fn is_checkout(change: &Path) -> bool {
     change.as_os_str().as_bytes().ends_with(b"/")
 }
 
-/// The repositories made inside the workspace at `path`, of its `changes`. A linked worktree is none:
-/// its `.git` is a file, and its work is held where it is done.
+/// A linked worktree is none: its `.git` is a file, and its work is held where it is done.
 fn nested_find(path: &Path, changes: &[PathBuf]) -> Vec<PathBuf> {
     let checkouts = changes.iter().filter(|change| is_checkout(change));
     checkouts
@@ -1699,14 +1626,12 @@ fn nested_find(path: &Path, changes: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// `path` as an argument of git, after `before`.
 fn spelled(before: &str, path: &Path) -> OsString {
     let mut argument = OsString::from(before);
     argument.push(path);
     argument
 }
 
-/// The entries `git args`, which ends each with a zero byte, prints for the checkout `path` is in.
 fn listed(path: &Path, args: &[&str]) -> Result<Vec<Vec<u8>>> {
     let out = command_at(path, args)?.output().context("cannot run git")?;
     let entries = printed(args, out)?;
@@ -1714,10 +1639,9 @@ fn listed(path: &Path, args: &[&str]) -> Result<Vec<Vec<u8>>> {
     Ok(entries.map(<[u8]>::to_vec).collect())
 }
 
-/// The commits made in the workspace at `path` since `since`, in seconds since the epoch, that it
-/// has not moved away from, newest first, each after the commit it was made on. The log of where the
-/// workspace has been tells them from commits that were fetched, also once they are pushed. With
-/// no such log there are none.
+/// Each commit made since `since`, in seconds, with the one it was made on, newest first, but for
+/// those the workspace has moved away from. Git's log of `HEAD` tells them from commits that were
+/// fetched, also once they are pushed; without it there are none.
 fn commits_made(path: &Path, since: i64) -> Result<Vec<(Option<String>, String)>> {
     // More than one prompt leads to; the log can be long.
     let args = [
@@ -1770,7 +1694,6 @@ fn commits_made(path: &Path, since: i64) -> Result<Vec<(Option<String>, String)>
     Ok(made)
 }
 
-/// What `git args` that ended as `out` printed. An error with all it said when it failed.
 fn printed(args: &[&str], out: Output) -> Result<Vec<u8>> {
     if !out.status.success() {
         bail!(
@@ -1782,10 +1705,9 @@ fn printed(args: &[&str], out: Output) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
-/// How `git args` in `dir` ended and what it said, with git's index file set to `index` if given.
 fn output(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<Output> {
     let mut cmd = command(dir, args);
-    // Nobody is there to edit the message of a commit, as a rebase that goes on asks for.
+    // A rebase that goes on asks to edit the message of a commit, and nobody is there.
     cmd.env("GIT_EDITOR", "true");
     if let Some(index) = index {
         cmd.env("GIT_INDEX_FILE", index);
@@ -1793,7 +1715,6 @@ fn output(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<Output> {
     cmd.output().context("cannot run git")
 }
 
-/// `text` without the space around it, and only its last `limit` bytes, with the cut marked.
 fn end_keep(text: &str, limit: usize) -> String {
     let text = text.trim();
     let start = text.ceil_char_boundary(text.len().saturating_sub(limit));
@@ -1806,7 +1727,6 @@ fn end_keep(text: &str, limit: usize) -> String {
     )
 }
 
-/// Like [`run`], and killed with what it started once `limit` has passed.
 fn run_within(dir: &Path, args: &[&str], limit: Duration) -> Result<String> {
     // A file, for the seam that runs a process with a limit reads only its stdout.
     let mut said = tempfile::tempfile().context("cannot create a temporary file")?;
@@ -1827,7 +1747,7 @@ fn run_within(dir: &Path, args: &[&str], limit: Duration) -> Result<String> {
                 String::from_utf8_lossy(&text).trim()
             )
         }
-        // Not worth another attempt, which would wait as long again.
+        // These words are none of `TRANSIENT`, for another attempt would wait as long again.
         None => bail!(
             "git {shown} was stopped: it did not finish in {} seconds",
             limit.as_secs()
@@ -1835,7 +1755,6 @@ fn run_within(dir: &Path, args: &[&str], limit: Duration) -> Result<String> {
     }
 }
 
-/// Whether `git args` in `dir` exits 0.
 fn succeeds(dir: &Path, args: &[&str]) -> bool {
     command(dir, args)
         .output()
@@ -1903,8 +1822,6 @@ mod tests {
         run(dir, &["rev-parse", "HEAD"]).unwrap()
     }
 
-    /// A repository on `main` with a bare `origin`, and a workspace `ns/1` branched from the
-    /// first commit, which holds `a.txt`.
     fn repo_with_workspace() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("repo");
@@ -1947,7 +1864,6 @@ mod tests {
         const WRITERS: usize = 8;
         let (_tmp, root, _) = repo_with_workspace();
         let file = root.join(".git/info/exclude");
-        // Not UTF-8, which git allows and `ns` must not lose.
         let user = b"/caf\xe9";
         std::fs::write(&file, user).unwrap();
         let start = std::sync::Barrier::new(WRITERS);
@@ -2028,7 +1944,6 @@ mod tests {
             run(&origin, &["rev-list", "--count", &commit]).unwrap(),
             "1"
         );
-        // Published again, the branch is replaced by the new files alone.
         std::fs::write(ws.join(".ns/1/shots/home.png"), "png 2\n").unwrap();
         let again = git_
             .files_publish(&ws, "ns-screenshots/1", &files[..1], "screenshots")
@@ -2158,7 +2073,6 @@ mod tests {
         git(&root, &["push", "-q", "origin", "main"]);
         let tip = commit_file(&root, "b.txt", "b\n");
         git(&root, &["push", "-q", "origin", "main"]);
-        // A clone made later sees the remote's tip, not its own.
         let other = root.parent().unwrap().join("other");
         git(
             root.parent().unwrap(),
@@ -2205,8 +2119,6 @@ mod tests {
         }
     }
 
-    /// Writes the commit graph file of the repository at `root` with `parent` as the parent of
-    /// `child`, which has one.
     fn commit_graph_forge(root: &Path, child: &str, parent: &str) {
         git(
             root,
@@ -2280,7 +2192,6 @@ mod tests {
             run(&root, &["ls-remote", "origin", "refs/heads/ns/1"]).unwrap(),
             format!("{mine}\trefs/heads/ns/1")
         );
-        // A base branch made a link to the unit's own is still asked for by its name.
         git(
             &root,
             &["symbolic-ref", "refs/heads/main", "refs/heads/ns/1"],
@@ -2301,8 +2212,7 @@ mod tests {
         assert_eq!(Git::new().base_fetch(&root).unwrap(), None);
     }
 
-    /// A workspace rebased onto a base that moved by one commit, its own commit on top, and the
-    /// commit it was branched from.
+    /// Returns the commit the workspace was branched from and the one it is rebased onto.
     fn workspace_on_a_moved_base(root: &Path, ws: &Path) -> (String, String) {
         let first = run(ws, &["rev-parse", "HEAD"]).unwrap();
         git(root, &["push", "-q", "origin", "main"]);
@@ -2352,7 +2262,6 @@ mod tests {
         let later = commit_file(&root, "later.txt", "l\n");
         git(&root, &["push", "-q", "origin", "main"]);
         let origin = tmp.path().join("origin.git");
-        // A shallow clone has the last commit only.
         let url = format!("file://{}", origin.display());
         git(tmp.path(), &["clone", "-q", "--depth", "1", &url, "clone"]);
         let clone = tmp.path().join("clone");
@@ -2384,7 +2293,6 @@ mod tests {
             &root,
             &[&files[..], &["submodule", "add", "-q", &url, "part"]].concat(),
         );
-        // A commit of the submodule that was never pushed.
         let lost = format!("160000,{:040},part", 1);
         git(&root, &["update-index", "--cacheinfo", &lost]);
         git(&root, &["commit", "-q", "-m", "lost"]);
@@ -2453,7 +2361,6 @@ mod tests {
                 "{way}"
             );
 
-            // A repository that has neither commit fetches both.
             let empty = tmp.path().join("empty");
             git(tmp.path(), &["init", "-q", "empty"]);
             let origin = tmp.path().join("origin.git");
@@ -2512,7 +2419,6 @@ mod tests {
             Rebase::Done
         );
         assert!(vcs.workspace_contains(&ws, &newer).unwrap());
-        // Until the base is moved, the diff holds the other unit's file as well.
         assert_eq!(vcs.files_changed(&ws, &old, "HEAD").unwrap().len(), 2);
         vcs.workspace_base_set(&ws, &newer).unwrap();
         assert_eq!(vcs.workspace_base_find(&ws).unwrap(), newer);
@@ -2584,12 +2490,10 @@ mod tests {
         );
     }
 
-    /// `1` to `last`, each on a line of its own.
     fn numbered(last: usize) -> String {
         (1..=last).map(|n| format!("{n}\n")).collect()
     }
 
-    /// Commits what is in `dir` on top of its branch and returns the commit.
     fn all_committed(dir: &Path) -> String {
         git(dir, &["add", "--all"]);
         git(dir, &["commit", "-q", "-m", "mine"]);
@@ -2626,13 +2530,12 @@ mod tests {
             same(&ws, &from, &head, &base).unwrap()
         };
         assert_eq!(amended(&|| {}), Compared::Same);
-        // The same line, added somewhere else.
         let moved = format!("0\n{}", lines.replace("5\n6\n", "5\nguard\n6\n"));
         assert_eq!(
             amended(&|| std::fs::write(ws.join("f.txt"), &moved).unwrap()),
             Compared::Another
         );
-        // Two bytes that are no UTF-8, one for the other.
+        // Neither is UTF-8, so only the bytes tell them apart.
         let bytes = || std::fs::write(ws.join("b.bin"), [0u8, 159, 147]).unwrap();
         assert_eq!(amended(&bytes), Compared::Another);
         assert_eq!(
@@ -2644,7 +2547,6 @@ mod tests {
             Compared::Another
         );
 
-        // A commit the base conflicts with is no rebase of it, whatever it holds.
         let base = commit_file(&root, "f.txt", &lines.replace("15\n", "XV\n"));
         git(&ws, &["reset", "-q", "--hard", &base]);
         let to = commit_file(&ws, "f.txt", &lines.replace("15\n", "XV\nguard\n"));
@@ -2671,7 +2573,6 @@ mod tests {
             std::fs::write(root.join("crlf.txt"), &crlf).unwrap();
             let start = all_committed(&root);
             run(&ws, &["merge", "-q", "--ff-only", &start]).unwrap();
-            // The unit edits files the base renames, and changes a mode.
             let edit = |dir: &Path, file: &str, from: &str, to: &str| {
                 let text = std::fs::read_to_string(dir.join(file)).unwrap();
                 std::fs::write(dir.join(file), text.replacen(from, to, 1)).unwrap();
@@ -2703,10 +2604,20 @@ mod tests {
                 "{settings:?}"
             );
         }
+
+        let equal = numbered(9);
+        let changed = equal.replace("5\n", "five\n");
+        let start = format!("one\n{equal}two\n{equal}three\n{equal}");
+        let unit = format!("one\n{equal}two\n{changed}three\n{equal}");
+        let above = format!("zero\n{equal}");
+        let base = format!("{above}{start}");
+        let (compared, left) = compared_under([&start, &unit, &base], "", &|root| {
+            setting(root, "rebase.backend", "apply");
+        });
+        assert_eq!(left, format!("{above}{unit}").trim());
+        assert_eq!(compared, Compared::Same);
     }
 
-    /// What `change_same` says of `to` on `onto` and `from`, which starts where git says that it
-    /// leaves the history of `onto`.
     fn same(dir: &Path, from: &str, to: &str, onto: &str) -> Result<Compared> {
         let change = |base: String, head: &str| Before {
             base,
@@ -2717,12 +2628,8 @@ mod tests {
         vcs.change_same(dir, &from, &change(onto.to_string(), to))
     }
 
-    /// Changes the repository at a path.
     type Set<'a> = &'a dyn Fn(&Path);
 
-    /// What `change_same` says of the rebase git makes of a unit when `f.txt` is each of `texts` in
-    /// the commit it started from, in the unit and on the base branch, and what the rebase left in
-    /// it. `attributes` is committed before all, and `set` changes the repository before the rebase.
     fn compared_under(
         [start, unit, base]: [&str; 3],
         attributes: &str,
@@ -2754,7 +2661,6 @@ mod tests {
         git(root, &["config", key, value]);
     }
 
-    /// [`numbered`] up to 20 with the line `n` changed to `to`.
     fn with_line(n: usize, to: &str) -> String {
         numbered(20).replace(&format!("\n{n}\n"), &format!("\n{to}\n"))
     }
@@ -2878,7 +2784,6 @@ mod tests {
         git(&ws, &["reset", "-q", "--hard", &to]);
         git(&ws, &["commit", "-q", "--amend", "-m", "feat!: another"]);
         assert_eq!(compared(), Compared::Reworded);
-        // Both changes in the one commit, and the messages the other way round.
         git(&ws, &["reset", "-q", "--soft", &base]);
         git(&ws, &["commit", "-q", "-m", "c.txt"]);
         git(&ws, &["commit", "-q", "--allow-empty", "-m", "b.txt"]);
@@ -2891,7 +2796,6 @@ mod tests {
         let head = vcs.workspace_head_find(&ws).unwrap();
         let why = format!("{head} is not a line of commits on top of {base}");
         assert_eq!(compared(), Compared::Unknown(why));
-        // Nor is one on top of a commit it does not have, whatever it holds.
         let onto = commit_file(&root, "a.txt", "newer\n");
         let why = format!("{to} is not a line of commits on top of {onto}");
         assert_eq!(
@@ -2948,7 +2852,6 @@ mod tests {
         );
     }
 
-    /// Overwrites the object file of `id` with that of an object that holds `text`.
     fn forge(root: &Path, id: &str, text: &str) {
         std::fs::write(root.join("forged"), text).unwrap();
         let other = run(root, &["hash-object", "-w", "forged"]).unwrap();
@@ -3064,8 +2967,6 @@ mod tests {
         assert_eq!(held, Some(theirs));
     }
 
-    /// Has every push from `root` and its workspaces run `script`, which starts by noting in the
-    /// file `runs` that it ran.
     fn pre_push_set(root: &Path, script: &str) {
         let hook = root.join(".git/hooks/pre-push");
         std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
@@ -3113,7 +3014,6 @@ mod tests {
     fn a_push_that_loses_the_remote_is_tried_again() {
         let (_tmp, root, ws) = repo_with_workspace();
         let tried = root.with_file_name("tried");
-        // Stands in for a remote that drops the first call and takes the second.
         let transport = format!(
             "sh -c 'if [ -e {0} ]; then exec git-receive-pack \"$@\"; fi; touch {0}; \
              echo Connection reset by peer >&2; exit 1' -",

@@ -1,5 +1,4 @@
-//! Filing: puts a new unit on the forge with the labels it needs, under its parent and behind what
-//! blocks it. All that can be wrong with it is looked for before anything is filed.
+//! All that can be wrong with a new unit is looked for before anything is filed.
 
 use std::path::Path;
 
@@ -9,31 +8,27 @@ use serde_json::{json, Value};
 use crate::forge::{self, Forge, Unit, DISCLOSURE};
 use crate::{labels, status};
 
-/// A unit to file.
 pub struct Draft {
     pub title: String,
     pub description: String,
-    /// The name of a priority, without `priority:`. Triage chooses one when there is none.
+    /// Without `priority:`. Triage chooses one when there is none.
     pub priority: Option<String>,
-    /// The names of its areas, without `area:`.
+    /// Without `area:`.
     pub areas: Vec<String>,
     pub parent: Option<u64>,
     pub blocked_by: Vec<u64>,
-    /// Its state label: `status:needs-triage`, or what it waits for instead.
     pub status: &'static str,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     File,
-    /// Check the draft and file nothing.
     DryRun,
 }
 
-/// What the forge holds of a filed unit, or would hold after a dry run.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Filed {
-    /// Its number; none after a dry run.
+    /// `None` after a dry run.
     pub unit: Option<u64>,
     pub title: String,
     pub labels: Vec<String>,
@@ -45,7 +40,7 @@ pub struct Filed {
 }
 
 impl Filed {
-    /// The JSON line for it. `faults` are left out: they are for a person.
+    /// `faults` are left out: they are for a person.
     pub fn line(&self) -> Value {
         let mut line = json!({
             "title": self.title,
@@ -62,10 +57,8 @@ impl Filed {
     }
 }
 
-/// Files `draft` in the repository at `root`, or only checks it. Its labels are the type its title
-/// gives, its priority, its areas and its status, and its parent becomes
-/// `status:split`, so that nothing builds the parent itself. An error means that nothing was filed,
-/// unless it says otherwise.
+/// The parent becomes `status:split`, so that nothing builds the parent itself. An error means that
+/// nothing was filed, unless it says otherwise.
 pub fn run(forge: &dyn Forge, root: &Path, draft: &Draft, mode: Mode) -> Result<Filed> {
     if draft.description.trim().is_empty() {
         bail!("the description is empty");
@@ -148,7 +141,6 @@ pub fn run(forge: &dyn Forge, root: &Path, draft: &Draft, mode: Mode) -> Result<
 }
 
 struct Wanted {
-    /// The `type:`, `priority:` and `area:` labels.
     labels: Vec<String>,
     breaking: bool,
 }
@@ -171,8 +163,8 @@ fn labels_wanted(draft: &Draft) -> Result<Wanted> {
     })
 }
 
-/// Checks `draft` against the units of the forge, and returns the one that is its parent. The units
-/// it names are read one by one, since the list may not show yet one that was just filed.
+/// The units `draft` names are read one by one, since the list may not show yet one that was just
+/// filed.
 fn links_check(forge: &dyn Forge, root: &Path, draft: &Draft) -> Result<Option<Unit>> {
     let open = forge.unit_list(root)?;
     if let Some(same) = open.iter().find(|u| u.title == draft.title) {
@@ -205,7 +197,6 @@ fn links_check(forge: &dyn Forge, root: &Path, draft: &Draft) -> Result<Option<U
     Ok(Some(parent))
 }
 
-/// Fails on the first of `needed` the repository, which has the labels `have`, lacks.
 fn labels_check<'a>(needed: impl Iterator<Item = &'a str>, have: &[String]) -> Result<()> {
     for label in needed {
         if have.iter().any(|h| h == label) {

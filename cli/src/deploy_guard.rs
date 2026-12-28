@@ -2,10 +2,10 @@
 //! question is the authorization: the session cannot answer it, and needs nothing kept that it
 //! could write itself.
 //!
-//! It reads the text of a shell command, and what a tool that merges a change request is given, and
-//! no more. It cannot see what a script or an alias runs, what a variable or a substitution stands
-//! for, another spelling of the same command, or any other tool that is no shell. A session can also edit the page or the harness's settings. So it catches a
-//! mistake, and is no replacement for branch rules and for keeping credentials from sessions.
+//! It cannot see what a script or an alias runs, what a variable or a substitution stands for, or
+//! another spelling of the same command. A session can also edit the page or the harness's
+//! settings. So it catches a mistake, and is no replacement for branch rules and for keeping
+//! credentials from sessions.
 
 use std::path::Path;
 
@@ -19,20 +19,16 @@ use crate::forge::{
 use crate::harness::{Decision, Prompts, ShellCommand};
 use crate::os::{shell_named, Os, COMPOUND_WORDS, RUNNERS};
 
-/// How a line of the page starts that guards the merge of a change request, not a command.
 const MERGE: &str = "merge:";
 
-/// What one line of the page guards.
 #[derive(Debug, PartialEq, Eq)]
 enum Guarded {
-    /// A command that starts with these words.
     Command(Vec<String>),
-    /// The merge of a change request from a branch like this.
     Merge(String),
 }
 
-/// Reads `line` as a session's command is read, so without its comment, its quoting and the
-/// variables set before it. `None` when it is not one command, or not one branch.
+/// Reads `line` as a session's command is read. `None` when it is not one command, or not one
+/// branch.
 fn guarded_read(os: &dyn Os, line: &str) -> Option<Guarded> {
     let (merge, rest) = match line.strip_prefix(MERGE) {
         Some(rest) => (true, rest),
@@ -54,7 +50,6 @@ fn guarded_read(os: &dyn Os, line: &str) -> Option<Guarded> {
     (!words.is_empty()).then_some(Guarded::Command(words))
 }
 
-/// What is wrong with a line of the page, which would then guard nothing, or `None`.
 pub fn line_fault(os: &dyn Os, line: &str) -> Option<&'static str> {
     const PLAIN: &str = "is not the plain words of one command, or `merge: <branch>`; write `*` for a part that changes";
     if line.contains(['<', '>', '$', '&', '|', ';', '(', ')', '`']) {
@@ -77,8 +72,7 @@ pub fn line_fault(os: &dyn Os, line: &str) -> Option<&'static str> {
     }
 }
 
-/// What the page of the checkout at `root` says about a session running `call` in `dir`: `None`
-/// when it guards none of its commands, or there is no page to read.
+/// `None` when the page guards none of the commands, or cannot be read.
 pub fn decide(
     os: &dyn Os,
     forge: &dyn Forge,
@@ -99,7 +93,6 @@ pub fn decide(
 
 const YES: &str = "Say yes only if that page lets you authorize it and you know what goes out.";
 
-/// The page of the checkout at `root`, when there is one that can be read.
 fn page_read(root: &Path) -> Option<String> {
     match std::fs::read(root.join(deploy_page::PATH)) {
         Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
@@ -115,7 +108,6 @@ fn page_read(root: &Path) -> Option<String> {
     }
 }
 
-/// The guards of the page of the checkout at `root`, each with its line, or none.
 fn guards_read(os: &dyn Os, root: &Path) -> Vec<(String, Guarded)> {
     let page = page_read(root).unwrap_or_default();
     let lines = deploy_page::guarded_lines(&page).unwrap_or_default();
@@ -125,7 +117,6 @@ fn guards_read(os: &dyn Os, root: &Path) -> Vec<(String, Guarded)> {
         .collect()
 }
 
-/// The branches whose merge `guards` hold.
 fn branches_guarded(guards: &[(String, Guarded)]) -> Vec<&str> {
     guards
         .iter()
@@ -136,9 +127,6 @@ fn branches_guarded(guards: &[(String, Guarded)]) -> Vec<&str> {
         .collect()
 }
 
-/// What the page of the checkout at `root` says about a merge a session in `dir` has `asked` of a
-/// tool that is no shell: `None` when it does not guard that. It asks the forge only when the page
-/// guards a merge.
 pub fn tool_decide(
     os: &dyn Os,
     forge: &dyn Forge,
@@ -172,7 +160,6 @@ pub fn tool_decide(
     Some(person_ask(place, prompts, &found, YES))
 }
 
-/// What is said of a merge by a tool when the forge gave no answer in time.
 pub fn unanswered(place: Place, prompts: Prompts) -> Decision {
     let found = format!(
         "{} guards a merge, and the forge did not say in time which branch this merges.",
@@ -185,7 +172,6 @@ const COMMAND_FORM: &str = "Written as `gh pr merge <number>`, with no option bu
 
 const TOOL_FORM: &str = "Asked with the number and the repository of one change request, and nothing else but how to merge it and its newest commit, it can be looked up.";
 
-/// What is said of the merge of `branch` when one of `branches` guards it.
 fn merge_found(branches: &[&str], branch: &str) -> Option<String> {
     let guard = branches.iter().find(|guard| like(guard, branch))?;
     Some(format!(
@@ -194,7 +180,6 @@ fn merge_found(branches: &[&str], branch: &str) -> Option<String> {
     ))
 }
 
-/// What is said of a merge of which the branch cannot be told. `form` says how it could be.
 fn merge_unknown(branches: &[&str], form: &str) -> String {
     format!(
         "{} guards `{MERGE} {}`, and it is not known which branch this merges. {form}",
@@ -203,8 +188,6 @@ fn merge_unknown(branches: &[&str], form: &str) -> String {
     )
 }
 
-/// Has a person asked about what was `found` in a command, or refuses it where the question would
-/// not reach one. `yes` says when to say yes.
 pub fn person_ask(place: Place, prompts: Prompts, found: &str, yes: &str) -> Decision {
     match (place, prompts) {
         (Place::Outside, Prompts::Shown) => Decision::Ask(format!(
@@ -219,9 +202,8 @@ pub fn person_ask(place: Place, prompts: Prompts, found: &str, yes: &str) -> Dec
     }
 }
 
-/// Each command of `script` that a guard is compared with: its simple commands, and for one that
-/// runs another, such as `sudo` or `if`, each command that may start in its words, those a shell is
-/// given as one word included.
+/// The simple commands of `script`, and for one that runs another, such as `sudo` or `if`, each
+/// command that may start in its words, also inside a word that is given to a shell.
 pub fn commands_find(os: &dyn Os, script: &str) -> Vec<Vec<String>> {
     let commands = os.script_commands(script).into_iter();
     commands
@@ -229,8 +211,7 @@ pub fn commands_find(os: &dyn Os, script: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// [`commands_find`] for `words`, one command of a script of `length` bytes.
-pub fn command_find(os: &dyn Os, words: Vec<String>, length: usize) -> Vec<Vec<String>> {
+pub fn command_find(os: &dyn Os, words: Vec<String>, script_length: usize) -> Vec<Vec<String>> {
     let mut found = Vec::new();
     if words
         .first()
@@ -241,7 +222,7 @@ pub fn command_find(os: &dyn Os, words: Vec<String>, length: usize) -> Vec<Vec<S
             // Shorter than the script, so this ends.
             if words[..at].iter().any(|w| shell_named(w))
                 && word.contains(char::is_whitespace)
-                && word.len() < length
+                && word.len() < script_length
             {
                 found.extend(commands_find(os, word));
             }
@@ -251,20 +232,16 @@ pub fn command_find(os: &dyn Os, words: Vec<String>, length: usize) -> Vec<Vec<S
     found
 }
 
-/// Words of a command that may leave the checkout on another branch.
 const MOVES: [&str; 3] = ["checkout", "co", "switch"];
 
-/// What is known of the merges of a script, from its commands so far.
 #[derive(Default)]
 struct Merges {
-    /// The change requests the forge was asked about, with their branches when it said.
     looked_up: Vec<(ChangeRequestName, Option<String>)>,
     /// A command before may have moved the checkout to another branch, so what the forge says now
     /// of the change request of the current one is not what will be merged.
     branch_moved: bool,
 }
 
-/// Says which of `guards` the command `words` meets.
 fn guard_find(
     forge: &dyn Forge,
     dir: &Path,
@@ -316,8 +293,6 @@ fn guard_find(
     Some(merge_unknown(&branches, COMMAND_FORM))
 }
 
-/// Whether `words` start with the words of `guard`: the same program, wherever it is, then each word
-/// in its order. Options of the command may stand between them, each with a value of its own.
 fn command_meets(guard: &[String], words: &[String]) -> bool {
     let (Some((program, guard)), Some((first, words))) = (guard.split_first(), words.split_first())
     else {
@@ -348,7 +323,6 @@ pub fn file_name(program: &str) -> &str {
     program.rsplit('/').next().unwrap_or(program)
 }
 
-/// Whether `text` is `pattern`, in which `*` stands for any text and nothing else is special.
 fn like(pattern: &str, text: &str) -> bool {
     let parts: Vec<String> = pattern.split('*').map(globset::escape).collect();
     GlobBuilder::new(&parts.join("*"))

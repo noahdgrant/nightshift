@@ -1,5 +1,5 @@
-//! The labels `ns` reads and sets on the forge, and making sure the forge has them. `area:` labels
-//! are left out: they name the parts of one repository, so only its owner knows them.
+//! The labels `ns` reads and sets on the forge, but for the `area:` ones: they name the parts of
+//! one repository, so only its owner knows them.
 
 use std::path::Path;
 
@@ -8,7 +8,6 @@ use anyhow::Result;
 use crate::forge::{self, Forge, Label, Unit};
 use crate::{auto, status};
 
-/// The kinds of change a unit can be, which are the Conventional Commit types.
 const TYPES: [(&str, &str); 11] = [
     ("feat", "A new capability"),
     ("fix", "A bug fix"),
@@ -23,13 +22,11 @@ const TYPES: [(&str, &str); 11] = [
     ("revert", "Undoes an earlier change"),
 ];
 
-/// On a change request that `ns` left for a person to merge, though its checks passed.
 pub const NEEDS_HUMAN_MERGE: &str = "needs-human-merge";
 
-/// On a unit whose change is a breaking one. The repository creates it when it wants it.
+/// The repository creates it when it wants it.
 pub const BREAKING_CHANGE: &str = "breaking change";
 
-/// On a change request a person let ship though its last review left findings open.
 pub const ACCEPTED_WITH_FINDINGS: &str = "accepted-with-findings";
 
 const PRIORITY_DESCRIPTIONS: [&str; 4] = [
@@ -39,8 +36,7 @@ const PRIORITY_DESCRIPTIONS: [&str; 4] = [
     "When there is room",
 ];
 
-/// The native type that stands for a Conventional Commit type, and whether it replaces the
-/// `type:` label. The types without an equivalent are a Task, and keep their label.
+/// The native type, and whether it replaces the `type:` label.
 fn native_for(kind: &str) -> (&'static str, bool) {
     match kind {
         "feat" => ("Feature", true),
@@ -49,16 +45,11 @@ fn native_for(kind: &str) -> (&'static str, bool) {
     }
 }
 
-/// What `ns` records of a unit's `type:` label where the repository has the native types `native`.
 pub struct TypeSplit {
-    /// The labels to put on the unit: those given, less the `type:` label a native type replaces.
     pub labels: Vec<String>,
-    /// The native type to set, when the repository has the one that fits the unit's type.
     pub native: Option<String>,
 }
 
-/// Splits `labels`, which may hold a `type:` label, between that label and a native type. A type
-/// name the repository lacks falls back to the label.
 pub fn types_split(native: &[String], labels: &[String]) -> TypeSplit {
     let mut split = TypeSplit {
         labels: Vec::new(),
@@ -82,22 +73,17 @@ pub fn types_split(native: &[String], labels: &[String]) -> TypeSplit {
     split
 }
 
-/// The names of the Conventional Commit types.
 pub fn type_names() -> impl Iterator<Item = &'static str> {
     TYPES.iter().map(|(name, _)| *name)
 }
 
-/// What a Conventional Commit title says of its change.
 #[derive(Debug, PartialEq, Eq)]
 pub struct TitleType<'a> {
-    /// The word before the scope, whether or not it is one of [`type_names`].
+    /// Whether or not it is one of [`type_names`].
     pub name: &'a str,
-    /// Whether a `!` marks the change as breaking.
     pub breaking: bool,
 }
 
-/// The type `title` gives, when it is a Conventional Commit title: `type(scope): subject`, the
-/// scope and a `!` being optional.
 pub fn title_type(title: &str) -> Option<TitleType<'_>> {
     let (head, subject) = title.split_once(": ")?;
     let (head, breaking) = match head.strip_suffix('!') {
@@ -113,13 +99,11 @@ pub fn title_type(title: &str) -> Option<TitleType<'_>> {
     (is_type && !subject.trim().is_empty()).then_some(TitleType { name, breaking })
 }
 
-/// [`title_type`] of a title a unit can be filed with: its type is one of [`type_names`].
 pub fn title_type_known(title: &str) -> Option<TitleType<'_>> {
     title_type(title).filter(|kind| type_names().any(|name| name == kind.name))
 }
 
-/// The Conventional Commit types `unit` is already marked as: those of its `type:` labels, and the
-/// one its native type stands for, when that native type stands for one alone.
+/// A native type that stands for several of them, as Task does, gives none.
 pub fn types_of(unit: &Unit) -> Vec<&'static str> {
     type_names()
         .filter(|kind| {
@@ -131,8 +115,6 @@ pub fn types_of(unit: &Unit) -> Vec<&'static str> {
         .collect()
 }
 
-/// Every label `ns` needs where the repository has the native types `native`, with a description
-/// of each.
 pub fn all(native: &[String]) -> Vec<(String, String)> {
     let status =
         status::all().map(|(name, description)| (name.to_string(), description.to_string()));
@@ -164,23 +146,18 @@ pub fn all(native: &[String]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// What `ensure` did on the forge.
 #[derive(Debug, Default, PartialEq)]
 pub struct Ensured {
-    /// The names of the labels it created.
     pub created: Vec<String>,
-    /// The names of the existing labels whose description it set.
     pub described: Vec<String>,
-    /// Whether it renamed `status:ready-for-human` to `status:waiting-for-human`.
+    /// `status:ready-for-human` became `status:waiting-for-human`.
     pub renamed: bool,
-    /// Whether the repository has both of those, so `ensure` left both alone.
+    /// The repository has both of those, so both were left alone.
     pub both_left: bool,
 }
 
-/// Creates on the forge the labels it does not have, and sets the description of the ones it has
-/// where it differs from this version's. A repository that has `status:ready-for-human` and not
-/// `status:waiting-for-human` gets the old label renamed, which keeps every unit that carries it.
-/// Labels outside `all` are left alone.
+/// `status:ready-for-human` is renamed, not made anew, so that each unit that carries it keeps its
+/// label.
 pub fn ensure(forge: &dyn Forge, repo: &Path) -> Result<Ensured> {
     let mut have = forge.labels_list(repo)?;
     let mut done = Ensured::default();

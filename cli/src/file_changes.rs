@@ -1,15 +1,12 @@
-//! Which files of the repository a command changed, so that it can name them.
-
 use std::path::{Path, PathBuf};
 
-/// What some files of a repository held before a command wrote any.
 pub struct Before {
     root: PathBuf,
     files: Vec<(String, Option<Vec<u8>>)>,
 }
 
 impl Before {
-    /// Reads `files`, paths from `root`: every file the command may write.
+    /// `files` names every file the command may write.
     pub fn read<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>) -> Before {
         let mut names: Vec<String> = files.into_iter().map(String::from).collect();
         names.sort();
@@ -27,7 +24,6 @@ impl Before {
         }
     }
 
-    /// Those that now hold something else, sorted. One written with what it held is not among them.
     pub fn changed(&self) -> Vec<&str> {
         self.files
             .iter()

@@ -9,9 +9,8 @@ use anyhow::{bail, Result};
 use crate::containment::Place;
 use crate::{containment, manifest, os, vcs, versions};
 
-/// The commands that set the pin, install a version or check the setup. They run under whichever
-/// `ns` was started. `--version` is not one of them: inside a pinned repository it names the
-/// version that will run there, and anywhere else the version of this `ns`.
+/// They run under whichever `ns` was started. `--version` is not one of them: inside a pinned
+/// repository it names the version that will run there.
 const UNPINNED: [&[&str]; 5] = [
     &["init"],
     &["doctor"],
@@ -26,14 +25,11 @@ const REFUSED: [&[&str]; 2] = [
     &["hook", "run", "session-start"],
 ];
 
-/// The first version whose commands are `ns <noun> <verb>`.
 const NOUN_VERB: &str = "0.12.0";
 
-/// The first version whose sessions are contained.
 const CONTAINED: &str = "0.19.0";
 
-/// Every command of the versions before [`NOUN_VERB`], as the words that name it. A command that
-/// starts with one of these is handed to such a version as it was before.
+/// Every command of the versions before [`NOUN_VERB`].
 const OLD: [&str; 33] = [
     "auto",
     "check",
@@ -70,9 +66,8 @@ const OLD: [&str; 33] = [
     "--help",
 ];
 
-/// Hands over to the `ns` the working repository is pinned to, when that is not this one. Returns
-/// when this `ns` is the one to run the command. It looks at the arguments before they are parsed,
-/// because the pinned version may have commands and flags this one has not.
+/// Returns when this `ns` is the one to run the command. It looks at the arguments before they are
+/// parsed, because the pinned version may have commands and flags this one has not.
 pub fn run(args: &[OsString]) -> Result<()> {
     let words: Vec<&str> = args.iter().skip(1).map_while(|arg| arg.to_str()).collect();
     let skipped = UNPINNED.iter().any(|unpinned| words.starts_with(unpinned))
@@ -127,19 +122,15 @@ pub fn run(args: &[OsString]) -> Result<()> {
     Err(os::get().process_replace(next))
 }
 
-/// Whether `e` is of a version control this machine does not have, so no checkout can be found.
 fn not_installed(e: &anyhow::Error) -> bool {
     e.downcast_ref::<std::io::Error>()
         .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
-/// Whether the `ns` of `version` spells its commands the way the versions before [`NOUN_VERB`] did.
-/// This `ns` never does, though its own version is the last old one until the release bumps it.
 pub fn spelled_old(version: &str) -> bool {
     version != env!("CARGO_PKG_VERSION") && version_before(version, NOUN_VERB)
 }
 
-/// Whether `version` comes before `other`, by their numbers. A pre-release counts as its release.
 fn version_before(version: &str, other: &str) -> bool {
     let numbers = |v: &str| -> Vec<u64> {
         v.split(['-', '+'])
@@ -152,8 +143,6 @@ fn version_before(version: &str, other: &str) -> bool {
     numbers(version) < numbers(other)
 }
 
-/// The noun and verb of `words`, when they name a command of this `ns` that a version before
-/// [`NOUN_VERB`] does not have. A command both have, or one neither has, is `None`.
 fn spelling_new(words: &[&str]) -> Option<String> {
     use clap::CommandFactory;
     let old = OLD.iter().any(|command| {

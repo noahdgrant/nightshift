@@ -1,7 +1,5 @@
-//! What a session that runs unattended is kept from: the commands whose effect cannot be undone
-//! or that let a change out, those of `ns` that decide what merges or runs, and the files that
-//! hold a person's credentials. The forge and the version control say theirs; the rest is here. A
-//! harness turns the list into its own rules.
+//! What a session that runs unattended is kept from. The forge and the version control say theirs;
+//! the rest is here. A harness turns the list into its own rules.
 //!
 //! The rules match a command as it is written, so another way to write it gets past them. They are
 //! not a boundary, and `ns` does not try to make them one by reading shell scripts itself.
@@ -13,10 +11,9 @@ use anyhow::{bail, Result};
 use crate::harness::SESSION_ENV;
 use crate::{forge, vcs};
 
-/// What one tool has that a session is kept from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Guarded {
-    /// The commands, each by the words it starts with.
+    /// Each by the words it starts with.
     pub commands: &'static [&'static str],
     /// The files it may not read. A path starts with `~/` or `/` and may hold `**`; one that ends
     /// in `/` is a whole directory.
@@ -25,8 +22,8 @@ pub struct Guarded {
     pub kept: &'static [&'static str],
 }
 
-/// The commands of `ns` a session it started may run: they read, or change only the workspace.
-/// `eval run` starts sessions, each in a temporary directory and with the rules this one has.
+/// They read, or change only the workspace. `eval run` starts sessions, each in a temporary
+/// directory and with the rules this one has.
 const NS_ALLOWED: [&str; 19] = [
     "check",
     "doctor",
@@ -97,21 +94,18 @@ const NS_REFUSED: &[&str] = &[
     "ns workspace remove",
 ];
 
-/// What `ns` itself has: the commands, and where it keeps its settings of this machine and the
-/// versions it hands over to.
 const NS: Guarded = Guarded {
     commands: NS_MERGING,
     files: &[],
     kept: &["~/.config/nightshift/", "~/.local/share/nightshift/"],
 };
 
-/// Refuses the command `args` give `ns` when a session that `ns` started runs it and it is not
-/// one such a session may run. A command nobody has listed is refused. It looks at the words
-/// before they are parsed, so it comes before the hand-over to a pinned version that may not look.
+/// It looks at the words before they are parsed, so it comes before the hand-over to a pinned
+/// version that may not look.
 pub fn command_check(args: &[OsString], place: Place) -> Result<()> {
     let words: Vec<_> = args.iter().skip(1).map(|a| a.to_string_lossy()).collect();
-    // A noun with no verb only lists its verbs. `ns init` has none and does its work, so a word
-    // counts as a noun only when a command is listed under it.
+    // `ns init` has no verb and does its work, so a word counts as a noun only when a command is
+    // listed under it.
     let is_noun = |word: &str| {
         let refused = NS_REFUSED.iter().chain(NS_MERGING);
         let refused = refused.filter_map(|c| c.strip_prefix("ns "));
@@ -142,16 +136,13 @@ pub fn command_check(args: &[OsString], place: Place) -> Result<()> {
     Ok(())
 }
 
-/// Where a command of `ns` was started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
     /// By a person, or by a session a person drives.
     Outside,
-    /// In a session `ns` started, which it marks with [`SESSION_ENV`].
     Session,
 }
 
-/// Where this process was started. The mark set to nothing is no mark.
 pub fn place_find() -> Place {
     match std::env::var_os(SESSION_ENV) {
         Some(mark) if !mark.is_empty() => Place::Session,
@@ -159,7 +150,6 @@ pub fn place_find() -> Place {
     }
 }
 
-/// What no seam of `ns` stands for.
 const OTHER_TOOLS: Guarded = Guarded {
     commands: &[
         "cargo publish",
@@ -193,7 +183,6 @@ const OTHER_TOOLS: Guarded = Guarded {
     kept: &[],
 };
 
-/// Everything a session that runs unattended is kept from, whatever the harness.
 pub fn guarded_list() -> Vec<Guarded> {
     vec![
         vcs::get().guarded_get(),
@@ -214,7 +203,6 @@ mod tests {
         command_check(&args, place)
     }
 
-    /// Every command of `ns`, as `ns <noun> <verb>`.
     fn commands_list() -> Vec<String> {
         let cli = crate::Cli::command();
         let mut list = Vec::new();

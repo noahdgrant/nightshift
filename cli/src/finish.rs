@@ -1,14 +1,8 @@
-//! Holds a session a person drives to the repository's checks: when it is about to finish with
-//! files it changed that the checks have not passed, it is told to run them first. `[check]
-//! before_finish` turns that off.
-//!
 //! What a session changed is the files that were written since the person's last prompt came in and
-//! that are not committed, or that a commit made here since then changed. So a change that was there
-//! before, a pull, a move to another branch or a new message for a commit holds nobody, nor does
-//! work that is as the checks passed it, whenever it was written. A file that
-//! someone else writes while the session works cannot be told from the session's own. In doubt the
-//! session is let go: a missed hold costs a check that the forge runs too, and a wrong one costs
-//! the person a wait each time.
+//! that are not committed, or that a commit made here since then changed. A file that someone else
+//! writes while the session works cannot be told from the session's own. In doubt the session is
+//! let go: a missed hold costs a check that the forge runs too, and a wrong one costs the person a
+//! wait each time.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -21,10 +15,9 @@ use crate::conventions::{self, Ask, Choice, Source};
 use crate::harness::{Background, Ending, Finish, Harness, Hook, HookEvent, Prompt};
 use crate::manifest::{self, CheckBeforeFinish};
 use crate::os::Os;
-use crate::vcs::Vcs;
+use crate::vcs::{EpochNanos, Vcs};
 use crate::{checks, settings};
 
-/// The hooks, each a no-op on a machine without `ns` or with one that does not know them.
 pub const HOOKS: [Hook; 2] = [
     Hook {
         event: HookEvent::Prompt,
@@ -36,27 +29,21 @@ pub const HOOKS: [Hook; 2] = [
     },
 ];
 
-/// The table and key of the setting.
 const TABLE: &str = "check";
 const KEY: &str = "before_finish";
 
 const QUESTION: &str = "Is a session that changed files told to run the checks before it finishes?";
 
-/// What a person must know once these hooks are new to the repository.
 pub const NOTE: &str = "a session that changed files is told to run `ns check` before it finishes, and only a run of `ns check` counts: when AGENTS.md names another command for the checks, have it name `ns check`, or set `before_finish = false` in `[check]` of .nightshift/nightshift.toml and run `ns repository sync`";
 
-/// How often a session is held after one prompt, so one whose checks keep failing ends.
 const MAX_HOLDS: u64 = 3;
 
-/// The most bytes read of the files that are not committed as a prompt comes in. A file past it goes
-/// by its size, so a person never waits for a large one.
-const MAX_READ: u64 = 16 * 1024 * 1024;
+/// As a prompt comes in. A file past it goes by its size, so a person never waits for a large one.
+const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 
 /// How long what is kept of a session stays once no prompt comes in.
 const KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-/// Whether the repository at `root` tells a session to run the checks, asking only when no flag
-/// and no earlier run answers.
 pub fn settle(root: &Path, given: Option<Choice>, ask: Ask) -> Result<(Choice, Source)> {
     let saved = manifest::document_read(root)?
         .get(TABLE)
@@ -71,29 +58,23 @@ pub fn settle(root: &Path, given: Option<Choice>, ask: Ask) -> Result<(Choice, S
     }
 }
 
-/// Keeps the answer in the settings of the repository at `root`.
 pub fn write(root: &Path, choice: Choice) -> Result<()> {
     settings::flag_write(root, TABLE, KEY, choice == Choice::Yes)
 }
 
-/// What is kept of a session from one prompt to the next. Times are in nanoseconds since the epoch.
 struct Kept {
-    /// The workspace the prompt came in at.
     workspace: PathBuf,
-    /// What each file held that was not committed then, by [`Held::mark`].
+    /// What each file that was not committed held at the prompt, by [`Held::mark`].
     held: BTreeMap<String, String>,
-    /// What the workspace's commit held then, by [`Vcs::commit_snapshot`], if it had one.
+    /// What the workspace's commit held at the prompt, by [`Vcs::commit_snapshot`].
     committed: Option<String>,
     /// When the prompt came in.
-    at: i64,
-    /// How long the transcript was then.
+    at: EpochNanos,
     transcript_from: u64,
-    /// Whether the session has not finished since.
+    /// The session has not finished since.
     open: bool,
-    /// How often it was held since.
     holds: u64,
-    /// When it was last held since.
-    held_at: i64,
+    held_at: EpochNanos,
 }
 
 impl Kept {
@@ -114,7 +95,7 @@ impl Kept {
         })
     }
 
-    /// Writes beside the file and renames, so a hook reading at the same moment never sees half.
+    /// Renamed into place, so that a hook reading at the same moment never sees half.
     fn write(&self, file: &Path) -> Result<()> {
         let dir = file.parent().context("the file has no directory")?;
         std::fs::create_dir_all(dir)?;
@@ -136,8 +117,7 @@ impl Kept {
     }
 }
 
-/// The file that keeps what is known of `session`, for every workspace of the repository `dir` is
-/// in: a session can move from one to another.
+/// One for every workspace of the repository: a session can move from one to another.
 fn file_find(vcs: &dyn Vcs, dir: &Path, session: &str) -> Result<PathBuf> {
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
     if session.is_empty() || !session.chars().all(plain) {
@@ -150,8 +130,7 @@ fn file_find(vcs: &dyn Vcs, dir: &Path, session: &str) -> Result<PathBuf> {
         .join(format!("{session}.json")))
 }
 
-/// Whether nobody asked this before of `session` and `what`, a file extension. Keeps that it was
-/// asked, as long as the rest that is kept of a session.
+/// Also keeps that it was asked. `what` is a file extension.
 pub fn first_time(vcs: &dyn Vcs, dir: &Path, session: &str, what: &str) -> Result<bool> {
     let file = file_find(vcs, dir, session)?.with_extension(what);
     std::fs::create_dir_all(file.parent().context("the state has no directory")?)?;
@@ -165,7 +144,6 @@ pub fn first_time(vcs: &dyn Vcs, dir: &Path, session: &str, what: &str) -> Resul
     }
 }
 
-/// Whether the workspace at `top` wants its sessions held and names checks to run.
 fn wanted(top: &Path) -> Result<bool> {
     Ok(match manifest::check_before_finish_read(top)? {
         CheckBeforeFinish::On => checks::command_find(top)?.is_some(),
@@ -173,9 +151,9 @@ fn wanted(top: &Path) -> Result<bool> {
     })
 }
 
-/// Keeps where the workspace `dir` is in stands as `prompt` comes in. A prompt that finds the
-/// session still at work on the one before, such as the report of a subagent it waited for, leaves
-/// what is kept as it is, unless a person interrupted that work: then they said to stop.
+/// A prompt can find the session still at work on the one before, such as the report of a subagent
+/// it waited for. What is kept then stays as it is, unless a person interrupted that work: then
+/// they said to stop.
 pub fn prompt_keep(
     os: &dyn Os,
     vcs: &dyn Vcs,
@@ -209,7 +187,7 @@ pub fn prompt_keep(
             let mut held = Held::look(&file);
             if let Held::Text(size) = held {
                 read += size;
-                if read > MAX_READ {
+                if read > MAX_READ_BYTES {
                     held = Held::Size(size);
                 }
             }
@@ -232,12 +210,9 @@ pub fn prompt_keep(
     Ok(())
 }
 
-/// How what a file holds is told from what it held.
 enum Held {
     Gone,
-    /// By its size alone.
     Size(u64),
-    /// By its text, which has this size.
     Text(u64),
 }
 
@@ -262,22 +237,20 @@ impl Held {
     }
 }
 
-/// Whether `file` still holds what `mark` says it did. It never reads a large one.
 fn holds_still(file: &Path, mark: &str) -> bool {
     let held = match (Held::look(file), mark.starts_with("size ")) {
         (Held::Text(size), true) => Held::Size(size),
-        (Held::Text(size), false) if size > MAX_READ => Held::Size(size),
+        (Held::Text(size), false) if size > MAX_READ_BYTES => Held::Size(size),
         (held, _) => held,
     };
     held.mark(file) == mark
 }
 
-/// The time, in nanoseconds since the epoch. A hook takes it before it looks at anything.
-fn now(os: &dyn Os) -> i64 {
+/// A hook takes the time before it looks at anything.
+fn now(os: &dyn Os) -> EpochNanos {
     os.time_now().timestamp_nanos_opt().unwrap_or_default()
 }
 
-/// The text of `file` from `from` on, and none when it cannot be read.
 fn text_from(file: &Path, from: u64) -> String {
     use std::io::{Read, Seek, SeekFrom};
     let mut bytes = Vec::new();
@@ -291,8 +264,7 @@ fn text_from(file: &Path, from: u64) -> String {
     }
 }
 
-/// Removes what is kept beside `file` of sessions with no prompt for [`KEPT`]. What cannot be
-/// removed is left for the next time.
+/// What cannot be removed is left for the next time.
 fn old_remove(file: &Path) {
     let beside = file.parent().and_then(|dir| std::fs::read_dir(dir).ok());
     for entry in beside.into_iter().flatten().flatten() {
@@ -307,13 +279,9 @@ fn old_remove(file: &Path) {
     }
 }
 
-/// What a session about to finish in `dir` is told, and `None` when it may finish without a word.
-///
-/// It is held once after a prompt, and again only when it ran the checks since and changed files
-/// since, at most [`MAX_HOLDS`] times: one that ran none has given its answer. After that it
-/// finishes, and the person is told what the checks have not passed. Nothing is known of a session
-/// that no prompt was kept of, as one that was running when the hooks were installed, so it is let
-/// through.
+/// A session is held again only when it ran the checks and changed files since the last hold: one
+/// that ran none has given its answer. Nothing is known of a session that no prompt was kept of, as
+/// one that was running when the hooks were installed, so it is let through.
 pub fn decide(os: &dyn Os, vcs: &dyn Vcs, finish: &Finish, dir: &Path) -> Result<Option<Ending>> {
     let now = now(os);
     let file = file_find(vcs, dir, &finish.session)?;
@@ -355,16 +323,11 @@ pub fn decide(os: &dyn Os, vcs: &dyn Vcs, finish: &Finish, dir: &Path) -> Result
     Ok(None)
 }
 
-/// Files the session changed that the checks have not passed.
 struct Unchecked {
-    /// When the last of them was written.
-    written_at: i64,
-    /// When the checks last ran.
-    ran_at: Option<i64>,
+    written_at: EpochNanos,
+    ran_at: Option<EpochNanos>,
 }
 
-/// What the session changed in the workspace at `top` since the last run of the checks there that
-/// passed, or since the prompt. What a run itself wrote is part of what it passed.
 fn unchecked_find(vcs: &dyn Vcs, kept: &Kept, top: &Path) -> Result<Option<Unchecked>> {
     if !wanted(top)? {
         return Ok(None);

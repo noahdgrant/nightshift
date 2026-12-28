@@ -8,7 +8,6 @@ use toml_edit::{value, DocumentMut, Item, Table};
 
 use crate::notify::{Move, Settings};
 
-/// `$NS_CONFIG`, or `$XDG_CONFIG_HOME/nightshift/config.toml`, or under `~/.config`.
 pub fn file_find() -> Result<PathBuf> {
     if let Some(file) = std::env::var_os("NS_CONFIG") {
         return Ok(PathBuf::from(file));
@@ -31,7 +30,6 @@ fn document_read() -> Result<DocumentMut> {
         .with_context(|| format!("{} is not valid TOML", file.display()))
 }
 
-/// The GitHub account whose login `ns` uses for the forge, if one is named.
 pub fn github_account() -> Result<Option<String>> {
     Ok(document_read()?
         .get("forge")
@@ -41,7 +39,6 @@ pub fn github_account() -> Result<Option<String>> {
         .map(str::to_string))
 }
 
-/// Names the GitHub account whose login `ns` uses for the forge.
 pub fn github_account_set(account: &str) -> Result<PathBuf> {
     let valid = !account.is_empty()
         && account
@@ -69,10 +66,7 @@ pub fn github_account_set(account: &str) -> Result<PathBuf> {
     Ok(file)
 }
 
-/// The command `ns` runs when a unit needs a person, and the moves it runs it for. `None` when the
-/// machine has no `[notify]`. Only the machine's config can set it, so that a repository cannot
-/// make a machine run a command. A bad value is an error, so that `ns` stops before it runs
-/// anything.
+/// Only the machine's config can set it, so that a repository cannot make a machine run a command.
 pub fn notify() -> Result<Option<Settings>> {
     notify_parse(&document_read()?)
 }

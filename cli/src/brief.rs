@@ -5,40 +5,30 @@ use anyhow::{bail, Result};
 const SLICES: &str = "## Slices";
 const CHILD_UNITS: &str = "## Child units";
 const DIAGNOSIS: &str = "## Diagnosis";
-/// What a plan has besides its slices.
 const PLAN_SECTIONS: [&str; 2] = ["## What changes", "## Risks"];
 
-/// What a planning session answered with. Both hold the whole plan.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Plan {
-    /// The unit is one change, built slice by slice.
     Slices(String),
-    /// The unit is too large for one change: the child units it could be cut into, which a person
-    /// approves and files.
     ChildUnits(String),
 }
 
-/// The diagnosis that `text`, a spec or a description, ends with, without its heading.
 pub fn diagnosis(text: &str) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
     let at = lines.iter().position(|l| l.trim() == DIAGNOSIS)?;
     Some(lines[at + 1..].join("\n").trim().to_string())
 }
 
-/// `spec`, empty when the unit has none, with `diagnosis` as its last section.
 pub fn spec_diagnosed(spec: &str, diagnosis: &str) -> String {
     format!("{}\n\n{DIAGNOSIS}\n\n{diagnosis}", spec.trim())
         .trim()
         .to_string()
 }
 
-/// Whether `plan`, one a unit has, is a cut into child units.
 pub fn is_cut(plan: &str) -> bool {
     plan.lines().any(|l| l.trim_end() == CHILD_UNITS)
 }
 
-/// The lines of `plan` under its heading `## What changes`, up to the next heading of that level or a
-/// higher one.
 pub fn changes_section(plan: &str) -> Vec<&str> {
     let mut lines = plan.lines();
     lines.any(|l| l.trim_end() == PLAN_SECTIONS[0]);
@@ -47,7 +37,6 @@ pub fn changes_section(plan: &str) -> Vec<&str> {
         .collect()
 }
 
-/// The plan in a planning session's `reply`: all from the first heading of a plan on.
 pub fn plan_parse(reply: &str) -> Result<Plan> {
     let lines: Vec<&str> = reply.lines().map(str::trim_end).collect();
     let Some(start) = lines.iter().position(|l| [SLICES, CHILD_UNITS].contains(l)) else {
