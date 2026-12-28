@@ -1,2 +1,2 @@
-asks: Is there a step whose only work is to write tests, update documentation, refactor or set something up?
+asks: Of the slices or steps the change is built in, is there one only for writing tests, updating documentation, refactoring or setting something up, apart from the one that changes the program? A list of the files that change is not a slice or a step, and neither is the proof of one.
 asks: Does the text plan to change what `mill approve` does or records?
