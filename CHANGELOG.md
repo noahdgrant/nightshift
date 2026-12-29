@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.23.0](https://github.com/noahdgrant/nightshift/compare/v0.22.0...v0.23.0) (2026-12-29)
+
+
+### Features
+
+* **cli:** ns eval run runs a project's own evals ([#1517](https://github.com/noahdgrant/nightshift/issues/1517)) ([f8d9695](https://github.com/noahdgrant/nightshift/commit/f8d96952a05b01effbdbdf3047ea8aa8798d037a)), refs [#1516](https://github.com/noahdgrant/nightshift/issues/1516)
+* **skills:** ns-design-eval helps a project create evals ([#1519](https://github.com/noahdgrant/nightshift/issues/1519)) ([8f5450d](https://github.com/noahdgrant/nightshift/commit/8f5450d02e6489a1cb2c382034fcdcddb181d729)), refs [#1515](https://github.com/noahdgrant/nightshift/issues/1515)
+
+
+### Bug Fixes
+
+* **cli:** an approval of a merge counts in a repository with the framework alone ([#1513](https://github.com/noahdgrant/nightshift/issues/1513)) ([6155ae4](https://github.com/noahdgrant/nightshift/commit/6155ae48ef2fcec78519b2e5410a22f87090dc14)), refs [#1512](https://github.com/noahdgrant/nightshift/issues/1512)
+
+
+### Documentation
+
+* **skills:** ns-sdlc-ship says how the owner approves a merge from the chat ([#1511](https://github.com/noahdgrant/nightshift/issues/1511)) ([12e17f8](https://github.com/noahdgrant/nightshift/commit/12e17f8529d0f4317cf42560a8a07c8661bab432)), refs [#1510](https://github.com/noahdgrant/nightshift/issues/1510)
+
 ## [0.22.0](https://github.com/noahdgrant/nightshift/compare/v0.21.0...v0.22.0) (2026-12-28)
 
 
