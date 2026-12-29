@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.23.1](https://github.com/noahdgrant/nightshift/compare/v0.23.0...v0.23.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **repo:** a release builds its binary when a test runs ns in the repository ([#1522](https://github.com/noahdgrant/nightshift/issues/1522)) ([9f5b95a](https://github.com/noahdgrant/nightshift/commit/9f5b95abb161cc2c71a203985e554fb9004fd573)), refs [#1521](https://github.com/noahdgrant/nightshift/issues/1521)
+
 ## [0.23.0](https://github.com/noahdgrant/nightshift/compare/v0.22.0...v0.23.0) (2026-12-29)
 
 
