@@ -307,13 +307,6 @@ pub fn musts_section(body: &str) -> String {
     )
 }
 
-pub fn verdict_of(said: &str, body: &str) -> Result<Verdict, String> {
-    let split = verdict::evidence_split(said)
-        .ok_or("its session gave no evidence, or more than one `EVIDENCE:` line")?;
-    let text = Contradiction::find(&split, body).settle(&split)?;
-    verdict::parse(&text).ok_or_else(|| "its evidence ends in no verdict".to_string())
-}
-
 /// `None` when there is nothing the session can put right.
 pub(super) fn ask(change: &Change, told: &str, said: &str) -> Option<String> {
     let split = verdict::evidence_split(said)?;
@@ -795,6 +788,13 @@ mod tests {
     const SPEC: &str = "Do it.\n\n# The spec\n\n## Must\n\n- a\n- b\n\n## Should\n\n- c\n";
 
     const PARTS: &str = "Do it.\n\n- R1.1 (Must): a\n- R1.2 (Must): b\n- R2.1 (Should): c\n";
+
+    fn verdict_of(said: &str, body: &str) -> Result<Verdict, String> {
+        let split = verdict::evidence_split(said)
+            .ok_or("its session gave no evidence, or more than one `EVIDENCE:` line")?;
+        let text = Contradiction::find(&split, body).settle(&split)?;
+        verdict::parse(&text).ok_or_else(|| "its evidence ends in no verdict".to_string())
+    }
 
     fn passed(evidence: &str, body: &str) -> Result<Verdict, String> {
         verdict_of(&format!("{evidence}\n\nEVIDENCE: PASS\n"), body)

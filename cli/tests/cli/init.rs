@@ -1756,7 +1756,6 @@ fn a_command_that_needs_the_factory_says_so_and_how_to_add_it() {
             &["runner", "start"],
             &["grade", "list"],
             &["event", "list"],
-            &["eval", "suggest"],
             &["replay", "run", "opus"],
         ] {
             let out = Command::cargo_bin("ns")

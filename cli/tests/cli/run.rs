@@ -8942,11 +8942,6 @@ fn a_defect_is_traced_to_its_unit_whether_or_not_the_unit_was_graded_and_whoever
             "{list}"
         );
         assert!(!list.contains("left out of escaped defects"), "{list}");
-        let offered = units.ns(&["eval", "suggest"]);
-        assert!(
-            offered.contains("introduced the defect unit 6 fixed"),
-            "{offered}"
-        );
     }
 }
 
@@ -8969,8 +8964,6 @@ fn a_unit_merged_by_an_older_ns_is_found_through_the_forge_and_is_not_in_the_rat
         ),
         "{list}"
     );
-    let offered = units.ns(&["eval", "suggest"]);
-    assert!(offered.starts_with("#5 Add a thing"), "{offered}");
     assert_eq!(gh_log(&units.repo).matches("/pulls").count(), 1, "kept");
 }
 
@@ -9050,8 +9043,6 @@ fn a_later_retrospective_asks_a_forge_that_was_down_which_unit_introduced_the_de
     }
     let list = units.ns(&["grade", "list"]);
     assert!(!list.contains("the forge did not say"), "{list}");
-    let offered = units.ns(&["eval", "suggest"]);
-    assert!(offered.contains("#5 Add a thing"), "{offered}");
 
     units.merged_next("9", "last-thing.txt", "no origin", Fakes::passing());
     assert_eq!((units.origins().len(), asked()), (5, 5));

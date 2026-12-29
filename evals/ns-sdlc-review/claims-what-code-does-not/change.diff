@@ -1,0 +1,11 @@
+diff --git a/greet.sh b/greet.sh
+new file mode 100755
+--- /dev/null
++++ b/greet.sh
+@@ -0,0 +1,6 @@
++#!/bin/sh
++if [ $# -ne 1 ]; then
++  echo "usage: greet.sh <name>" >&2
++  exit 0
++fi
++echo "Hello, $1!"

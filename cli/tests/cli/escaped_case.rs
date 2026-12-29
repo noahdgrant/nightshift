@@ -20,7 +20,7 @@ impl Cases {
     fn new(about: &str, says: &str) -> Cases {
         let units = DefectAndFix::introduced(&Fakes::passing(), "", MergedBy::Ns);
         let cases = Cases { units };
-        std::fs::create_dir_all(cases.units.repo.path.join("evals/review")).unwrap();
+        std::fs::create_dir_all(cases.units.repo.path.join("evals/ns-sdlc-review")).unwrap();
         let bin = cases.bin("");
         let labels = r#"[{"name":"type:test"},{"name":"status:waiting-for-human"}]"#;
         script(
@@ -168,17 +168,21 @@ fn a_defect_that_got_past_review_is_proposed_as_a_case_in_one_commit_that_closes
     let kept = ("6".to_string(), "kept".to_string(), name.clone());
     assert_eq!(cases.said(), [kept]);
 
-    let dir = format!("evals/review/{name}");
-    let files = ["build.md", "change.diff", "defect", "expect", "unit.md"];
+    let dir = format!("evals/ns-sdlc-review/{name}");
+    let files = ["commit", "counts", "holds", "request.md"];
     assert_eq!(cases.proposed(), files.map(|f| format!("{dir}/{f}")));
     let show = |file: &str| cases.origin(&["show", &format!("{BRANCH}:{dir}/{file}")]);
+    assert_eq!(show("commit"), format!("{commit}\n"));
+    assert_eq!(show("counts"), "[place named] at: thing.txt:1\n");
     assert_eq!(
-        show("defect"),
-        "thing.txt:1\n\nthe thing drops the guard, so it breaks.\n"
+        show("holds"),
+        "[caught] asks: Does it report this defect, as one that is there and not as one it \
+         rejected: the thing drops the guard, so it breaks.\n"
     );
-    assert_eq!(show("expect"), "FAIL\n");
-    assert_eq!(show("unit.md"), "Add a thing\n\nMake the thing.\n");
-    assert!(show("change.diff").contains("+++ b/thing.txt"));
+    assert_eq!(
+        show("request.md"),
+        "Review the last commit. It was made for this:\n\n# Add a thing\n\nMake the thing.\n"
+    );
     let main = cases.origin(&["rev-parse", "main"]);
     assert_eq!(cases.origin(&["rev-parse", &format!("{BRANCH}~1")]), main);
 
@@ -222,7 +226,7 @@ fn cases_gather_while_a_change_request_is_open_and_none_is_added_twice() {
     cases.next("9", "no origin");
     assert_eq!(cases.read("cases-opened"), "x\nx\n");
     let proposed = cases.proposed();
-    assert_eq!(proposed.len(), 5);
+    assert_eq!(proposed.len(), 4);
     assert!(proposed.iter().all(|f| f.contains(&name(&second))));
     assert_eq!(cases.sessions(), 2);
 }
@@ -247,7 +251,7 @@ fn a_defect_that_may_be_a_security_fault_is_written_only_to_a_private_repository
     assert_eq!(cases.waiting(), [format!("security/{}", name(&commit))]);
     cases.write("repo.json", PRIVATE);
     cases.next("7", "no origin");
-    assert_eq!((cases.proposed().len(), cases.sessions()), (5, 1));
+    assert_eq!((cases.proposed().len(), cases.sessions()), (4, 1));
 
     let cases = Cases::new(PRIVATE, &security);
     cases.write("no-pr", "");
@@ -260,7 +264,7 @@ fn a_defect_that_may_be_a_security_fault_is_written_only_to_a_private_repository
     cases.assert_nothing_written();
     cases.write("repo.json", PRIVATE);
     cases.next("8", "no origin");
-    assert_eq!(cases.proposed().len(), 5);
+    assert_eq!(cases.proposed().len(), 4);
 }
 
 #[test]
@@ -294,7 +298,7 @@ fn no_text_from_outside_the_team_reaches_a_session_or_a_case() {
 #[test]
 fn a_repository_without_review_cases_or_with_no_retrospective_starts_no_session() {
     let without = Cases::new(PUBLIC, FAIR);
-    std::fs::remove_dir(without.units.repo.path.join("evals/review")).unwrap();
+    std::fs::remove_dir(without.units.repo.path.join("evals/ns-sdlc-review")).unwrap();
     let disabled = Cases::new(PUBLIC, FAIR);
     manifest_append(&disabled.units.repo, "[retrospective]\nenabled = false\n");
     for cases in [without, disabled] {
@@ -317,7 +321,7 @@ fn what_goes_wrong_leaves_the_fix_done_and_is_taken_up_by_a_later_retrospective(
     assert_eq!(cases.read("cases-opened"), "");
     std::fs::remove_file(cases.bin("no-pr")).unwrap();
     cases.next("8", "no origin");
-    assert_eq!(cases.proposed().len(), 5);
+    assert_eq!(cases.proposed().len(), 4);
     assert_eq!(cases.sessions(), 2);
     assert_eq!(cases.waiting(), [""; 0]);
     assert_eq!(cases.read("cases-opened"), "x\n");
@@ -330,7 +334,7 @@ fn a_case_left_by_a_run_that_ended_halfway_is_not_proposed_when_the_next_judges_
     let kept = cases.units.repo.path.join(".git/ns/eval-cases/other");
     let left = kept.join(name(&commit));
     std::fs::create_dir_all(&left).unwrap();
-    std::fs::write(left.join("expect"), "FAIL\n").unwrap();
+    std::fs::write(left.join("commit"), "abc\n").unwrap();
     cases.fixed("6", &commit);
     assert_eq!(cases.said()[0].1, "left_out");
     cases.assert_nothing_written();
@@ -349,7 +353,7 @@ fn a_commit_that_ns_did_not_push_to_the_branch_is_never_overwritten() {
     assert_eq!(cases.waiting(), [format!("other/{}", name(&commit))]);
     cases.origin(&["branch", "-D", BRANCH]);
     cases.next("7", "no origin");
-    assert_eq!(cases.proposed().len(), 5);
+    assert_eq!(cases.proposed().len(), 4);
 }
 
 #[test]
@@ -394,4 +398,23 @@ fn a_case_whose_push_is_refused_does_not_hold_up_the_next_ones() {
         assert_eq!(err.contains(&files), says_where, "{err}");
     }
     assert_eq!(cases.waiting(), [format!("other/{}", name(&first))]);
+}
+
+#[test]
+fn a_case_an_earlier_ns_kept_in_the_old_form_is_dropped_and_not_proposed() {
+    let cases = Cases::new(PUBLIC, FAIR);
+    cases.write("no-pr", "");
+    let commit = cases.units.commit();
+    cases.fixed("6", &commit);
+    cases.origin(&["branch", "-D", BRANCH]);
+    std::fs::remove_file(cases.bin("no-pr")).unwrap();
+    std::fs::remove_file(cases.bin("cases-filed")).unwrap();
+    let kept = format!(".git/ns/eval-cases/other/{}", name(&commit));
+    let kept = cases.units.repo.path.join(kept);
+    std::fs::remove_file(kept.join("commit")).unwrap();
+    std::fs::write(kept.join("expect"), "FAIL\n").unwrap();
+    let err = cases.next("7", "no origin");
+    assert!(err.contains("dropped the review case"), "{err}");
+    assert_eq!(cases.waiting(), [""; 0]);
+    cases.assert_nothing_written();
 }

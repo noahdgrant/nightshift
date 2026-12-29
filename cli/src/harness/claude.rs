@@ -12,9 +12,9 @@ use anyhow::{bail, Context, Result};
 use chrono::{Local, TimeZone};
 
 use super::{
-    Background, Decision, Ending, Finish, Found, Harness, Hook, HookEvent, KeptModel, Link,
-    Message, Prompt, Prompts, Reply, SavedSession, Shell, ShellCommand, Start, Task, TimedOut,
-    ToolMerge, Unfit, Usage, UsageLimit, SESSION_ENV,
+    Background, Decision, Ending, Finish, Found, Given, Harness, Hook, HookEvent, KeptModel, Link,
+    Message, Prompt, Prompts, Reply, SavedSession, ShellCommand, Start, Task, TimedOut, ToolMerge,
+    Unfit, Usage, UsageLimit, SESSION_ENV,
 };
 use crate::containment::{self, Guarded};
 use crate::os::{Os, Streamed};
@@ -257,7 +257,7 @@ pub struct Claude {
 }
 
 struct Confined {
-    shell: Shell,
+    given: Given,
     hidden: Vec<PathBuf>,
 }
 
@@ -265,8 +265,8 @@ struct Confined {
 /// tools is all there is to refuse.
 const FILE_TOOLS: &str = "Read,Glob,Grep";
 
-/// What reads elsewhere: the user's skills, the network and the servers of the user's settings.
-const CONFINED_DENY: [&str; 4] = ["Skill", "WebFetch", "WebSearch", "mcp__*"];
+/// What reads elsewhere.
+const CONFINED_DENY: [&str; 3] = ["WebFetch", "WebSearch", "mcp__*"];
 
 /// What the block on reads outside the working directory leaves open in the configuration directory
 /// of `claude`, since it loads them itself.
@@ -279,23 +279,50 @@ const TOOLCHAINS: [&str; 2] = [".cargo", ".rustup"];
 /// is on macOS.
 const SCRATCH_IN: &str = "/tmp";
 
-/// What the sandbox hides besides the user's home: other sessions' files, and the sockets of the
-/// services that would read a file for a command, such as Docker's.
-const EMPTIED: [&str; 3] = [SCRATCH_IN, "/var/tmp", "/run"];
+/// What of the top of the filesystem the shell of a confined session can read, where Linux keeps
+/// programs and their settings. All the rest is hidden, for a project can be anywhere in it.
+const SYSTEM: [&str; 10] = [
+    "bin", "dev", "etc", "gnu", "nix", "opt", "proc", "sbin", "sys", "usr",
+];
 
-/// `claude` refuses its file tools the rest of the machine, and its sandbox hides the user's home
-/// from the shell. The sandbox's filter of Unix sockets is off, since it cannot start under the
-/// AppArmor profile Ubuntu ships for the sandbox's program, and then no command runs at all.
-fn confine(settings: &mut serde_json::Value, shell: Shell, dir: &Path, scratch: &Path) {
+/// Those a Linux distribution adds to, such as `lib64`.
+const LIBRARIES: &str = "lib";
+
+fn hidden_list(top: &Path) -> Result<Vec<PathBuf>> {
+    let mut hidden = Vec::new();
+    for entry in std::fs::read_dir(top).with_context(|| format!("cannot read {}", top.display()))? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_system = SYSTEM.contains(&name.as_str()) || name.starts_with(LIBRARIES);
+        if !is_system && entry.path().is_dir() {
+            hidden.push(entry.path());
+        }
+    }
+    hidden.sort();
+    Ok(hidden)
+}
+
+/// `claude` refuses its file tools the rest of the machine, and its sandbox hides all but the
+/// system and the user's toolchains from the shell. The sandbox's filter of Unix sockets is off,
+/// since it cannot start under the AppArmor profile Ubuntu ships for the sandbox's program, and
+/// then no command runs at all.
+fn confine(
+    settings: &mut serde_json::Value,
+    confined: &Confined,
+    dir: &Path,
+    scratch: &Path,
+) -> Result<()> {
     settings["permissions"]["blockReadsOutsideWorkingDirectories"] = true.into();
-    match shell {
-        Shell::Without => {}
-        Shell::Sandboxed => {
+    settings["permissions"]["blockWritesOutsideWorkingDirectories"] = true.into();
+    match confined.given {
+        Given::FilesOnly => {}
+        Given::ShellAndSkills => {
             let open = TOOLCHAINS.map(|dir| PathBuf::from(format!("~/{dir}")));
             let open = open.iter().map(PathBuf::as_path);
             let open: Vec<_> = open.chain([dir, scratch]).collect();
-            let mut denied = EMPTIED.map(PathBuf::from).to_vec();
+            let mut denied = hidden_list(Path::new("/"))?;
             denied.push(std::env::temp_dir());
+            denied.extend(confined.hidden.iter().cloned());
             settings["sandbox"] = serde_json::json!({
                 "enabled": true,
                 "failIfUnavailable": true,
@@ -308,6 +335,7 @@ fn confine(settings: &mut serde_json::Value, shell: Shell, dir: &Path, scratch: 
             });
         }
     }
+    Ok(())
 }
 
 /// An empty value counts as unset: a path made from it would be in the directory `ns` runs in.
@@ -337,8 +365,8 @@ impl Claude {
         }
     }
 
-    pub fn confined(mut self, shell: Shell, hidden: Vec<PathBuf>) -> Claude {
-        self.confined = Some(Confined { shell, hidden });
+    pub fn confined(mut self, given: Given, hidden: Vec<PathBuf>) -> Claude {
+        self.confined = Some(Confined { given, hidden });
         self
     }
 
@@ -490,7 +518,7 @@ impl Claude {
             Some(confined) => {
                 let scratch = tempfile::tempdir_in(SCRATCH_IN)
                     .context("cannot create a temporary directory")?;
-                confine(&mut settings, confined.shell, &task.dir, scratch.path());
+                confine(&mut settings, confined, &task.dir, scratch.path())?;
                 Some((confined, scratch))
             }
             None => None,
@@ -498,13 +526,13 @@ impl Claude {
         let mut cmd = self.headless(task.write, &settings)?;
         cmd.envs(&task.env);
         if let Some((confined, scratch)) = &confined {
-            cmd.args(["--strict-mcp-config", "--disable-slash-commands"]);
+            cmd.args(["--strict-mcp-config", "--setting-sources", "project"]);
             cmd.env("CLAUDE_CODE_TMPDIR", scratch.path());
-            match confined.shell {
-                Shell::Without => {
-                    cmd.args(["--tools", FILE_TOOLS]);
+            match confined.given {
+                Given::FilesOnly => {
+                    cmd.args(["--disable-slash-commands", "--tools", FILE_TOOLS]);
                 }
-                Shell::Sandboxed => {}
+                Given::ShellAndSkills => {}
             }
         }
         if let Some(session) = &task.resume {
@@ -707,6 +735,23 @@ impl Harness for Claude {
 
     fn skills_dir(&self) -> &'static str {
         ".claude/skills"
+    }
+
+    fn skill_prompt(&self, skill: &str, request: &str) -> String {
+        format!("/{skill} {request}")
+    }
+
+    fn skill_refusal(&self, text: &str) -> Option<String> {
+        const KEY: &str = "user-invocable";
+        let head = text.strip_prefix("---\n")?.split("\n---").next()?;
+        let head = yaml_rust2::YamlLoader::load_from_str(head).ok()?;
+        (head.first()?[KEY].as_bool() == Some(false)).then(|| {
+            format!("it has `{KEY}: false`, so only the model can start it and no message does")
+        })
+    }
+
+    fn skill_started(&self, raw: &str, skill: &str) -> Option<bool> {
+        transcript::skill_started(raw, skill)
     }
 
     fn user_skills_dir(&self) -> Result<PathBuf> {
@@ -1648,18 +1693,22 @@ mod tests {
             claude
         };
         for write in [false, true] {
-            for shell in [Shell::Without, Shell::Sandboxed] {
-                let confined = claude().confined(shell, vec!["/r".into()]);
+            for given in [Given::FilesOnly, Given::ShellAndSkills] {
+                let confined = claude().confined(given, vec!["/r".into()]);
                 let (args, settings) = started(confined, tmp.path(), write);
                 let has = |arg: &str| args.iter().any(|a| a == arg);
-                assert!(has("--strict-mcp-config") && has("--disable-slash-commands"));
-                assert_eq!(has("Read,Glob,Grep"), shell == Shell::Without);
+                assert!(has("--strict-mcp-config"));
+                assert!(args
+                    .windows(2)
+                    .any(|a| a == ["--setting-sources", "project"]));
+                assert_eq!(has("Read,Glob,Grep"), given == Given::FilesOnly);
+                assert_eq!(has("--disable-slash-commands"), given == Given::FilesOnly);
                 let permissions = &settings["permissions"];
                 assert_eq!(permissions["blockReadsOutsideWorkingDirectories"], true);
+                assert_eq!(permissions["blockWritesOutsideWorkingDirectories"], true);
                 for rule in [
                     "Read(//r/**)",
                     "Read(//c/skills/**)",
-                    "Skill",
                     "WebFetch",
                     "mcp__*",
                     "Bash(git push *)",
@@ -1668,25 +1717,26 @@ mod tests {
                     assert!(deny.iter().any(|r| r == rule), "{rule}: {deny:?}");
                 }
                 let sandbox = &settings["sandbox"];
-                match shell {
-                    Shell::Without => assert!(sandbox.is_null()),
-                    Shell::Sandboxed => {
+                match given {
+                    Given::FilesOnly => assert!(sandbox.is_null()),
+                    Given::ShellAndSkills => {
                         assert_eq!(sandbox["enabled"], true);
                         assert_eq!(sandbox["failIfUnavailable"], true);
                         assert_eq!(sandbox["allowUnsandboxedCommands"], false);
                         let hidden = sandbox["filesystem"]["denyRead"].as_array().unwrap();
-                        assert!(hidden.iter().any(|dir| dir == "/run"), "{hidden:?}");
+                        for dir in ["/run", "/r"] {
+                            assert!(hidden.iter().any(|h| h == dir), "{dir}: {hidden:?}");
+                        }
                     }
                 }
             }
             let (args, settings) = started(claude(), tmp.path(), write);
             assert!(!args
                 .iter()
-                .any(|a| a == "--tools" || a == "--strict-mcp-config"));
+                .any(|a| a == "--tools" || a == "--strict-mcp-config" || a == "--setting-sources"));
             assert!(settings["sandbox"].is_null());
             let permissions = settings["permissions"].as_object().unwrap();
             assert_eq!(permissions.keys().collect::<Vec<_>>(), ["deny"]);
-            assert!(!settings.to_string().contains("Skill"));
         }
     }
 
@@ -1700,7 +1750,7 @@ mod tests {
         let run = |stream: &str, confined: bool| {
             let claude = streaming(tmp.path(), stream, "");
             let claude = match confined {
-                true => claude.confined(Shell::Without, Vec::new()),
+                true => claude.confined(Given::FilesOnly, Vec::new()),
                 false => claude,
             };
             claude.task_run(&task(tmp.path(), false))

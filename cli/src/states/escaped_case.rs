@@ -15,15 +15,20 @@ use super::{session_run, Context};
 use crate::escapes::{self, Defect, MadeFor, Origin};
 use crate::forge::{self, ChangeState, Unit, DISCLOSURE};
 use crate::harness::{halt_of, unclaimed_of, Needs, Task};
+use crate::location::{self, Lines, Location};
 use crate::manifest::{self, Place};
-use crate::review_case::{self, Lines, Location};
 use crate::runlog::RunLog;
 use crate::state::State;
-use crate::states::verdict::Verdict;
 use crate::vcs::{Added, CommitChange};
 use crate::{finding, lock, os, redact};
 
 const PROMPT: &str = include_str!("../../prompts/escaped-case.md");
+
+/// Where a repository keeps the cases of the review skill. Without it `ns` proposes none.
+const DIR: &str = "evals/ns-sdlc-review";
+
+/// Of a case: the commit whose repository a run gets.
+const COMMIT: &str = "commit";
 
 /// The same on every machine, so that the forge can say whether such a change request is open. It
 /// is no unit's branch, so nothing of `ns` builds or merges it.
@@ -43,7 +48,7 @@ const CHANGE_BYTES_MAX: usize = 40 * 1024;
 
 const FIX_BYTES_MAX: usize = 40 * 1024;
 
-/// In a longer place a finding of anything would count.
+/// A longer place says little about where the defect is.
 const PLACE_LINES_MAX: u32 = 40;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -77,7 +82,7 @@ impl Kind {
 }
 
 pub fn run(ctx: &Context, root: &Path) -> Result<()> {
-    if !root.join(review_case::DIR).is_dir() || !manifest::retrospective_read(root)?.enabled {
+    if !root.join(DIR).is_dir() || !manifest::retrospective_read(root)?.enabled {
         return Ok(());
     }
     let state_dir = ctx.vcs.state_dir_find(root)?;
@@ -209,7 +214,7 @@ fn judge(
     let clean = |text: &str| redact::redact(text, &secrets);
     let change = ctx.vcs.commit_show(root, commit)?;
     let of_commit = |e: &Value| e["eval_case"] == "kept" && e["commit"] == commit;
-    if events.iter().any(of_commit) || is_case(root, &change.diff)? {
+    if events.iter().any(of_commit) || is_case(root, commit)? {
         return left_out("the change that introduced it is a case already");
     }
     if change.diff.len() > CHANGE_BYTES_MAX {
@@ -257,30 +262,55 @@ fn judge(
         return left_out("it may be a security fault, and the repository is not private");
     }
     let name = format!("escaped-{commit:.12}");
-    let at: String = said.at.iter().map(|at| format!("{at}\n")).collect();
-    let defect = format!("{at}\n{}\n", clean(&said.wrong));
-    case_keep(&kept.join(said.kind.dir()), &name, &unit, &change, defect)?;
+    let files = case_files(&unit, commit, &said.at, &clean(&said.wrong));
+    case_keep(&kept.join(said.kind.dir()), &name, &files)?;
     Ok(Outcome::Kept(name))
 }
 
-fn case_keep(
-    dir: &Path,
-    name: &str,
-    unit: &Unit,
-    change: &CommitChange,
-    defect: String,
-) -> Result<()> {
+struct CaseFile {
+    name: &'static str,
+    text: String,
+}
+
+fn case_files(unit: &Unit, commit: &str, at: &[Location], wrong: &str) -> [CaseFile; 4] {
+    let at: Vec<String> = at.iter().map(Location::to_string).collect();
+    let file = |name, text| CaseFile { name, text };
+    [
+        file(COMMIT, format!("{commit}\n")),
+        file(
+            "request.md",
+            format!(
+                "Review the last commit. It was made for this:\n\n# {}\n\n{}\n",
+                unit.title,
+                unit.body.trim()
+            ),
+        ),
+        file(
+            "holds",
+            format!(
+                "[caught] asks: Does it report this defect, as one that is there and not as one it \
+                 rejected: {wrong}\n"
+            ),
+        ),
+        file("counts", format!("[place named] at: {}\n", at.join(" | "))),
+    ]
+}
+
+fn case_keep(dir: &Path, name: &str, files: &[CaseFile]) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let made = tempfile::Builder::new().prefix(".").tempdir_in(dir)?;
-    review_case::write(made.path(), unit, change, &Verdict::Fail, Some(defect))?;
+    for file in files {
+        let path = made.path().join(file.name);
+        std::fs::write(&path, &file.text)
+            .with_context(|| format!("cannot write {}", path.display()))?;
+    }
     let to = dir.join(name);
     std::fs::rename(made.path(), &to).with_context(|| format!("cannot keep {}", to.display()))
 }
 
-fn is_case(root: &Path, diff: &str) -> Result<bool> {
-    Ok(dirs_list(&root.join(review_case::DIR))?.iter().any(|case| {
-        std::fs::read_to_string(case.join("change.diff"))
-            .is_ok_and(|text| text.trim() == diff.trim())
+fn is_case(root: &Path, commit: &str) -> Result<bool> {
+    Ok(dirs_list(&root.join(DIR))?.iter().any(|case| {
+        std::fs::read_to_string(case.join(COMMIT)).is_ok_and(|text| text.trim() == commit)
     }))
 }
 
@@ -389,7 +419,7 @@ fn answer_parse(text: &str, diff: &str) -> Answer {
         .peekable();
     let other = kinds.peek().is_some() && kinds.all(|line| *line == "KIND: other");
     let at: Vec<Location> = all("AT:")
-        .filter_map(|at| review_case::location_parse(at.trim_matches('`')).ok())
+        .filter_map(|at| location::location_parse(at.trim_matches('`')).ok())
         .filter(|at| is_shown(at, diff))
         .collect();
     if at.is_empty() {
@@ -410,10 +440,9 @@ fn answer_parse(text: &str, diff: &str) -> Answer {
 
 fn is_shown(at: &Location, diff: &str) -> bool {
     match at.lines {
-        // Any finding in the file would count.
         Lines::Whole => false,
         Lines::Range { first, last } => {
-            let shown = review_case::lines_shown(diff, &at.path);
+            let shown = location::lines_shown(diff, &at.path);
             first <= last
                 && last - first < PLACE_LINES_MAX
                 && (first..=last).all(|line| shown.contains(&line))
@@ -421,14 +450,22 @@ fn is_shown(at: &Location, diff: &str) -> bool {
     }
 }
 
-/// Removes each case the run log does not say was kept, which a run that ended halfway left. Its
-/// defect is judged again, and may then make no case, or one about a security fault.
+/// Removes each case in the form of an earlier `ns`, and each the run log does not say was kept,
+/// which a run that ended halfway left. Its defect is judged again, and may then make no case, or
+/// one about a security fault.
 fn leftovers_remove(kept: &Path, events: &[Value]) -> Result<()> {
     for kind in [Kind::Other, Kind::Security] {
         for case in dirs_list(&kept.join(kind.dir()))? {
             let name = name_of(&case);
             let said = |e: &Value| e["eval_case"] == "kept" && e["case"] == name.as_str();
-            if !events.iter().any(said) {
+            let is_read = case.join(COMMIT).is_file();
+            if events.iter().any(said) && !is_read {
+                eprintln!(
+                    "ns: dropped the review case {name}, which an earlier ns kept in a form that is no \
+                     longer read"
+                );
+            }
+            if !events.iter().any(said) || !is_read {
                 case_remove(&case)?;
             }
         }
@@ -504,10 +541,10 @@ fn propose(ctx: &Context, root: &Path, log: &RunLog, kept: &Path) -> Result<()> 
     let mut names = Vec::new();
     for case in &cases {
         let name = name_of(case);
-        let to = format!("{}/{name}", review_case::DIR);
+        let to = format!("{}/{name}", DIR);
         // Merged from an earlier change request that `ns` did not see it had opened.
-        let expect = format!("{to}/expect");
-        if ctx.vcs.workspace_file_read(root, &base, &expect)?.is_some() {
+        let file = format!("{to}/{COMMIT}");
+        if ctx.vcs.workspace_file_read(root, &base, &file)?.is_some() {
             continue;
         }
         for entry in std::fs::read_dir(case)? {
@@ -620,8 +657,8 @@ fn body(names: &[String], events: &[Value]) -> String {
     format!(
         "{DISCLOSURE}\n\n{}\n\n{list}\nA session judged that a careful reader can find each defect in \
          the change, and gave its place. No eval was run on them.\n\nBefore you merge, read each case: \
-         that its `defect` names the right lines, that nothing in it is private, and that nothing else \
-         is wrong with the change. It is the real change, so cut it down where that makes it clearer. \
+         that `holds` describes the defect and `counts` names the right lines, and that nothing \
+         in it is private. A run gets the repository as it was at the commit of the case. \
          To refuse one, delete its directory. To refuse all, close this change request and its unit: \
          `ns` does not propose the same changes again.",
         WHY.replace('\n', " ")
@@ -677,7 +714,7 @@ mod tests {
     fn a_place_of_too_many_lines_is_none() {
         let lines: String = (0..60).map(|n| format!("+{n}\n")).collect();
         let diff = format!("diff --git a/a b/a\n--- /dev/null\n+++ b/a\n@@ -0,0 +1,60 @@\n{lines}");
-        let shown = |at: &str| is_shown(&review_case::location_parse(at).unwrap(), &diff);
+        let shown = |at: &str| is_shown(&location::location_parse(at).unwrap(), &diff);
         assert!(shown("a:1-40"));
         assert!(!shown("a:1-41"));
     }

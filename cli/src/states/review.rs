@@ -1535,20 +1535,6 @@ pub fn sections(text: &str) -> Vec<SessionText> {
         .collect()
 }
 
-pub fn verdicts_merge(verdicts: &[Option<Verdict>]) -> Option<Verdict> {
-    let mut merged = Verdict::Pass;
-    for verdict in verdicts {
-        match verdict {
-            None => return None,
-            Some(Verdict::Pass) => {}
-            Some(Verdict::Error) => merged = Verdict::Error,
-            Some(_) if merged == Verdict::Pass => merged = Verdict::Fail,
-            Some(_) => {}
-        }
-    }
-    Some(merged)
-}
-
 #[derive(Default, Clone, Copy)]
 pub struct Earlier<'a> {
     pub findings: Option<&'a str>,
@@ -2467,21 +2453,6 @@ mod tests {
         let previous = previous_read(&second, 2);
         let told = previous.shown(&ALL[0], &previous.shared_out(&ALL)[0]);
         assert!(told.unwrap().starts_with(LEAK));
-    }
-
-    #[test]
-    fn any_session_that_is_not_a_pass_fails_the_review_and_one_without_a_verdict_leaves_none() {
-        use Verdict::*;
-        assert_eq!(verdicts_merge(&[Some(Pass), Some(Pass)]), Some(Pass));
-        assert_eq!(verdicts_merge(&[Some(Pass), Some(Fail)]), Some(Fail));
-        assert_eq!(
-            verdicts_merge(&[Some(Inconclusive), Some(Pass)]),
-            Some(Fail)
-        );
-        assert_eq!(verdicts_merge(&[Some(Fail), Some(Error)]), Some(Error));
-        assert_eq!(verdicts_merge(&[Some(Error), Some(Fail)]), Some(Error));
-        assert_eq!(verdicts_merge(&[Some(Fail), None]), None);
-        assert_eq!(verdicts_merge(&[None]), None);
     }
 
     const SUMMARY: &str =

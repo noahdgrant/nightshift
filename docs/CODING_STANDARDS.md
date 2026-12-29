@@ -81,8 +81,8 @@ A change to the behaviour of a skill that has cases under `evals/` brings a case
 `ns eval run <skill> --against <commit>` runs both texts on the cases as they are now. Use that, never a report kept from before: a change to a case, or to how `ns` scores it, makes older results say nothing.
 
 - Read it case by case, for an average hides the case that moved, and look for the `better` one yourself: the exit code says only that no case is `worse` or `unclear`.
-- The right runs decide a case. When its false findings rise, read them, for that count decides nothing.
-- Counts one run apart are `unclear`. Repeat that case with `--case` and more `--runs`; still one run apart is the same.
+- The right runs decide a case. When a point of its `counts` moves, such as the number of findings, read the outputs, for that count decides nothing.
+- `no difference shown` is not that there is none. When the counts differ, repeat that case with `--case` and more `--runs`.
 
 ## The default is no comment
 

@@ -52,6 +52,9 @@ pub trait Vcs {
     /// The root of the main checkout, also when `from` is in another workspace.
     fn root_find(&self, from: &Path) -> Result<PathBuf>;
 
+    /// Every workspace of the repository, wherever it was made, the main checkout first.
+    fn workspaces_list(&self, from: &Path) -> Result<Vec<PathBuf>>;
+
     fn guarded_get(&self) -> crate::containment::Guarded;
 
     /// Goes by the directory alone, never the environment, which a hook gets from the version
@@ -72,7 +75,14 @@ pub trait Vcs {
         base: Option<&str>,
     ) -> Result<()>;
 
+    /// Every file there is committed, an ignored one too.
     fn workspace_init(&self, path: &Path) -> Result<()>;
+
+    /// Commits every change there is, to an ignored file too.
+    fn workspace_changes_commit(&self, path: &Path, message: &str) -> Result<()>;
+
+    /// `change` is a file that holds a diff. What it changes is not committed.
+    fn workspace_change_apply(&self, path: &Path, change: &Path) -> Result<()>;
 
     /// Two are equal exactly when nothing that a commit would hold changed between them, nor
     /// anything in a repository made inside the workspace, which a commit would not hold.
@@ -126,6 +136,12 @@ pub trait Vcs {
 
     /// Fetches `commit`, a full id, when only the remote has it.
     fn commit_gone(&self, path: &Path, commit: &str) -> Result<bool>;
+
+    /// `None` for the first commit of a history. A parent the repository does not have is an error.
+    fn commit_parent_find(&self, path: &Path, commit: &str) -> Result<Option<String>>;
+
+    /// Writes the files of the commit into the directory `to`.
+    fn commit_files_write(&self, path: &Path, commit: &str, to: &Path) -> Result<()>;
 
     fn commit_show(&self, path: &Path, commit: &str) -> Result<CommitChange>;
 

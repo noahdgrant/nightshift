@@ -61,7 +61,18 @@ impl Os for Linux {
         tick: Duration,
         on: &mut dyn FnMut(Streamed) -> ControlFlow<()>,
     ) -> Result<Finished> {
-        run(cmd, input, timeout, tick, on)
+        run(cmd, input, timeout, tick, Left::Running, on)
+    }
+
+    fn group_run(&self, cmd: Command, input: &[u8], timeout: Duration) -> Result<Finished> {
+        run(
+            cmd,
+            input,
+            timeout,
+            Duration::ZERO,
+            Left::Ended,
+            &mut |_| ControlFlow::Continue(()),
+        )
     }
 
     fn process_interact(&self, mut cmd: Command) -> Result<bool> {
@@ -643,11 +654,22 @@ fn document_read(chars: &mut Peekable<Chars>) -> Option<Document> {
     Some(Document { end, quoted, tabs })
 }
 
+/// What becomes of a process the child started and did not wait for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Left {
+    Running,
+    Ended,
+}
+
+/// How long to read on when a process that left the group, and so was not ended, holds the output.
+const LEFT_OUTPUT: Duration = Duration::from_secs(5);
+
 fn run(
     mut cmd: Command,
     input: &[u8],
     timeout: Duration,
     tick: Duration,
+    left: Left,
     on: &mut dyn FnMut(Streamed) -> ControlFlow<()>,
 ) -> Result<Finished> {
     cmd.process_group(0);
@@ -726,6 +748,23 @@ fn run(
         }
     };
     group.0 = None;
+    if left == Left::Ended {
+        kill_group(child.id());
+        let until = Instant::now() + LEFT_OUTPUT;
+        while let Some(rest) = until.checked_duration_since(Instant::now()) {
+            match arrived.recv_timeout(rest) {
+                // The child is gone, so there is nothing left to end.
+                Ok(line) => drop(take(line, on)),
+                Err(_) => break,
+            }
+        }
+        // The threads are not waited for: what left the group may hold their pipes for ever.
+        return Ok(Finished {
+            success,
+            code,
+            stdout,
+        });
+    }
     if let Some(feed) = feed {
         let _ = feed.join();
     }
@@ -756,6 +795,8 @@ impl Drop for GroupGuard {
 fn kill_group(pid: u32) {
     let _ = Command::new("kill")
         .args(["-s", "KILL", "--", &format!("-{pid}")])
+        // It says so when nothing of the group is left.
+        .stderr(std::process::Stdio::null())
         .status();
 }
 

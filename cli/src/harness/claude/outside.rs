@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
-const ELSEWHERE: [&str; 3] = ["Skill", "WebFetch", "WebSearch"];
+const ELSEWHERE: [&str; 2] = ["WebFetch", "WebSearch"];
 
 const READERS: [&str; 7] = [
     "Edit",
@@ -184,7 +184,6 @@ mod tests {
             ("Read", json!({ "file_path": "/etc/hosts" })),
             ("Grep", json!({ "pattern": "a", "path": "$M/home" })),
             ("Glob", json!({ "pattern": "$M/home/**/*.md" })),
-            ("Skill", json!({ "skill": "ns-setup" })),
             ("WebFetch", json!({ "url": "https://example.net" })),
             ("mcp__files__read", json!({ "name": "a" })),
         ] {

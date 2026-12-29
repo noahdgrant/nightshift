@@ -1,3 +1,0 @@
-src/greet.rs:1-2
-
-The comment says the greeting never changes its case, and `Voice::Shout` changes it.

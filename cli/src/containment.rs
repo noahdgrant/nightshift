@@ -23,13 +23,11 @@ pub struct Guarded {
 }
 
 /// They read, or change only the workspace. `eval run` starts sessions, each in a temporary
-/// directory and with the rules this one has.
-const NS_ALLOWED: [&str; 19] = [
+/// directory and with the rules this one has, or runs a command of the project, as `check` does.
+const NS_ALLOWED: [&str; 17] = [
     "check",
     "doctor",
-    "eval add",
     "eval run",
-    "eval suggest",
     "event list",
     "grade list",
     "hook run",
