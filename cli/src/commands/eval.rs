@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use crate::harness::{halt_of, Given, Harness, Sessions};
 use crate::manifest::{self, Place};
 use crate::vcs::Vcs;
-use crate::{harness, improve, os, vcs};
+use crate::{harness, improve, os, skill, vcs};
 
 use case::Case;
 use files::Laid;
@@ -239,6 +239,15 @@ fn subject_find(root: &Path, skills_dir: &str, name: &str) -> Result<Subject> {
     }
 }
 
+/// Whether `ns` put the skill there and git ignores it, so that a commit that lacks it says nothing of its text.
+fn skill_is_synced(vcs: &dyn Vcs, root: &Path, skills_dir: &str, skill: &str) -> Result<bool> {
+    let Some(file) = files::skill_find(root, skills_dir, skill) else {
+        return Ok(false);
+    };
+    let is_ours = skill::embedded().iter().any(|(name, _)| *name == skill);
+    Ok(is_ours && file.starts_with(skills_dir) && vcs.path_is_ignored(root, &root.join(file))?)
+}
+
 fn skill_check(harness: &dyn Harness, project: &Path, skill: &str) -> Result<()> {
     let Some(file) = files::skill_find(project, harness.skills_dir(), skill) else {
         return Ok(());
@@ -257,6 +266,8 @@ enum Versions {
         commit: String,
         before: Version,
         now: Version,
+        /// The measured skill, when the commit lacks it and both sides get it as it is now.
+        not_compared: Option<String>,
         _checkout: tempfile::TempDir,
     },
 }
@@ -317,13 +328,20 @@ impl Versions {
                 missing.display()
             );
         }
+        let mut filled_skill = None;
         let is_same = match subject {
             Subject::Skill(skill) => {
                 let skills_dir = harness.skills_dir();
                 if files::skill_find(checkout.path(), skills_dir, skill).is_none() {
-                    bail!("the commit {rev} has no skill {skill}, so there is nothing to compare");
+                    if !skill_is_synced(vcs, root, skills_dir, skill)? {
+                        bail!(
+                            "the commit {rev} has no skill {skill}, so there is nothing to compare"
+                        );
+                    }
+                    filled_skill = Some(skill);
                 }
-                let filled = laid.skills_fill(&now.laid, skills_dir);
+                let mut filled = laid.skills_fill(&now.laid, skills_dir);
+                filled.retain(|name| name != skill);
                 if !filled.is_empty() {
                     eprintln!(
                         "ns: the commit {rev} has no {}, so its runs get it as it is now",
@@ -343,7 +361,16 @@ impl Versions {
                 Subject::Skill(skill) => format!("the files a run of {skill} gets"),
                 Subject::Command(_) => "the files of the project".to_string(),
             };
-            bail!("{what} are the same now as at {rev}, so there is nothing to compare");
+            let why = filled_skill.map_or(String::new(), |skill| {
+                format!(
+                    ". The commit lacks {skill}, which ns put there and git ignores, so both sides \
+                     get it as it is now"
+                )
+            });
+            bail!("{what} are the same now as at {rev}, so there is nothing to compare{why}");
+        }
+        if let Some(skill) = filled_skill {
+            eprintln!("ns: {skill} itself is not compared: both sides get it as it is now");
         }
         Ok(Versions::Against {
             commit,
@@ -352,6 +379,7 @@ impl Versions {
                 project: checkout.path().to_path_buf(),
             },
             now,
+            not_compared: filled_skill.cloned(),
             _checkout: checkout,
         })
     }
@@ -390,7 +418,7 @@ fn measure(bench: &Bench, versions: &Versions, cases: &[Case], runs: u32) -> Val
                 commit,
                 before,
                 now,
-                _checkout,
+                ..
             } => {
                 let (before, now) = (score(before), score(now));
                 let change = Change::of(&before, &now, runs);
@@ -435,8 +463,14 @@ fn measure(bench: &Bench, versions: &Versions, cases: &[Case], runs: u32) -> Val
         "ok": ok && stopped.is_none(),
         "cases": reports,
     });
-    if let Versions::Against { commit, .. } = versions {
+    if let Versions::Against {
+        commit,
+        not_compared,
+        ..
+    } = versions
+    {
         report["against"] = commit.as_str().into();
+        report["not_compared"] = not_compared.as_deref().into();
     }
     if let Some(e) = stopped {
         eprintln!("ns: the eval stopped: {e:#}");

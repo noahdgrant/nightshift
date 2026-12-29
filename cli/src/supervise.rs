@@ -738,6 +738,9 @@ mod tests {
         fn command_only_reads(&self, _: &[String]) -> bool {
             unreachable!()
         }
+        fn path_is_ignored(&self, _: &Path, _: &Path) -> Result<bool> {
+            unreachable!()
+        }
         fn state_dir_find(&self, _: &Path) -> Result<PathBuf> {
             unreachable!()
         }

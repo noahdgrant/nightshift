@@ -23,7 +23,8 @@ An eval is a directory evals/<name>/ in your project. It measures one of two thi
         commit          instead of repo/ and change.diff: a commit of the project
 
 A case has a request.md and at least one of holds, lacks and check. The rest is optional. A line of
-from-project is a path from the top of the project, such as docs/CODING_STANDARDS.md.
+from-project is a path from the top of the project, such as docs/CODING_STANDARDS.md. Each directory
+in evals/<name>/ is a case. Other files beside them, such as a script the checks share, are left alone.
 
 POINTS
 
@@ -101,6 +102,10 @@ skill that is all skills and the files of from-project. For a command it is NS_P
 then a copy of the commit without the files git ignores, such as installed packages; the command
 line is that of now. So a command line starts from it: `"$NS_PROJECT"/bin/summarise`.
 
+A skill the commit lacks is taken as it is now for both sides, and ns names it. When it is the
+measured one, that holds only for a skill ns put there and git ignores, such as ns-sdlc-review, whose
+eval can so compare two versions of a file of from-project, such as REVIEW.md. Any other is an error.
+
 A case is better or worse only when enough right runs lie between the two versions: 1.96 times the
 square root of half the runs, rounded up. That is all 3 of 3 runs, 4 of 5 and 5 of 10. Any smaller
 difference is `no difference shown`, which is not that there is none. So 3 runs show only a case
@@ -118,9 +123,9 @@ THE REPORT
 One JSON object on the standard output, and a line for each case and each point on standard error.
 It has `ok` and `cases`. A case has `matches`, `wrong`, `unsure`, `errors`, `points` with how often
 each was held, and `results` with the output of each run, the answers of the judge and what the
-check printed. With --against a case has these under `against` and `now`, and `change`. The exit
-code is 0 when every run was right or, with --against, when no case is worse or unclear, and 1
-otherwise.
+check printed. With --against a case has these under `against` and `now`, and `change`, and
+`not_compared` names the measured skill when both sides got it as it is now. The exit code is 0 when
+every run was right or, with --against, when no case is worse or unclear, and 1 otherwise.
 
 EXAMPLES
 
