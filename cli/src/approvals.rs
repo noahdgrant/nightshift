@@ -80,6 +80,24 @@ pub enum Reach {
     Repository(String),
 }
 
+/// Where a change request is, as an approval of it alone is kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Repository {
+    /// The one the approval is kept in.
+    Own,
+    /// Another, by its name as [`crate::forge::Forge::repository_name_get`] gives it.
+    Other(String),
+}
+
+impl Repository {
+    fn key(&self, number: u64) -> String {
+        match self {
+            Repository::Own => number.to_string(),
+            Repository::Other(name) => format!("{}#{number}", name.to_ascii_lowercase()),
+        }
+    }
+}
+
 pub trait Approvals {
     fn approval_unit_add(&self, unit: u64, note: Option<&str>, now: DateTime<Local>) -> Result<()>;
 
@@ -93,6 +111,7 @@ pub trait Approvals {
     /// A change request that `ns` did not make, at the commit and into the base branch of `seen`.
     fn approval_change_request_add(
         &self,
+        repository: &Repository,
         number: u64,
         seen: &ChangeRequestSeen,
         note: Option<&str>,
@@ -100,7 +119,7 @@ pub trait Approvals {
 
     fn approval_unit_revoke(&self, unit: u64) -> Result<()>;
 
-    fn approval_change_request_revoke(&self, number: u64) -> Result<()>;
+    fn approval_change_request_revoke(&self, repository: &Repository, number: u64) -> Result<()>;
 
     fn approval_revoke_all(&self) -> Result<()>;
 
@@ -131,13 +150,14 @@ impl Approvals for NoApprovals {
     }
     fn approval_change_request_add(
         &self,
+        _: &Repository,
         _: u64,
         _: &ChangeRequestSeen,
         _: Option<&str>,
     ) -> Result<()> {
         anyhow::bail!("there is no repository to keep an approval in")
     }
-    fn approval_change_request_revoke(&self, _: u64) -> Result<()> {
+    fn approval_change_request_revoke(&self, _: &Repository, _: u64) -> Result<()> {
         Ok(())
     }
     fn approval_change_request_find(
@@ -223,21 +243,22 @@ impl Approvals for FileApprovals {
 
     fn approval_change_request_add(
         &self,
+        repository: &Repository,
         number: u64,
         seen: &ChangeRequestSeen,
         note: Option<&str>,
     ) -> Result<()> {
         let mut all = self.read()?;
-        all["change_requests"][number.to_string()] = json!({
+        all["change_requests"][repository.key(number)] = json!({
             "url": seen.url, "commit": seen.commit, "base": seen.base, "note": note,
         });
         self.write(&all)
     }
 
-    fn approval_change_request_revoke(&self, number: u64) -> Result<()> {
+    fn approval_change_request_revoke(&self, repository: &Repository, number: u64) -> Result<()> {
         let mut all = self.read()?;
         if let Some(own) = all["change_requests"].as_object_mut() {
-            own.remove(&number.to_string());
+            own.remove(&repository.key(number));
         }
         self.write(&all)
     }

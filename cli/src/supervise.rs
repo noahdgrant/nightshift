@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use crate::approvals::{approval_in_force, Approval, Approvals};
 use crate::containment::Place;
-use crate::deploy_guard::{commands_find, person_ask};
+use crate::deploy_guard::{commands_find, person_ask, stands_alone};
 use crate::forge::{ChangeRequestName, ChangeRequestSeen, ChangeRequestVerb, Forge};
 use crate::harness::{self, Decision, Hook, HookEvent, Kind, Prompts};
 use crate::layer::{self, Layer, Recorded};
@@ -258,9 +258,9 @@ pub enum OtherApprovals {
     None,
 }
 
-const MERGE_OTHER: &str = "To let sessions merge without this question, a person sends the whole message `approve <number>` in this chat, or runs `ns unit approve --change-request <number>` for this one at its present commit, or `ns unit approve --all --until <time> --other-changes` for all until then. After that a session merges without anyone being asked, when it names the commit:";
+const MERGE_OTHER: &str = "To let sessions merge without this question, a person sends the whole message `approve <number>` in this chat, or runs `ns unit approve --change-request <number>` for this one at its present commit, or `ns unit approve --all --until <time> --other-changes` for all of this repository until then. For a change request of another repository, the message is `approve <owner>/<name> <number>` and the command has `--repository <owner>/<name>` too. After that a session merges without anyone being asked, when it names the commit:";
 
-const MERGE_OTHER_FORM: &str = "`gh pr merge <number> --squash --match-head-commit <commit>`, with nothing before or after it, or a merge tool that takes `expectedHeadSha`, given only that, `number`, `repository` as `<owner>/<name>`, and `method`: without `repository` no approval covers a merge by a tool. The commit is the full one that was reviewed, and the newest of the change request.";
+const MERGE_OTHER_FORM: &str = "`gh pr merge <number> --squash --match-head-commit <commit>`, with `--repo <owner>/<name>`, unquoted, for another repository and nothing before or after it, or a merge tool that takes `expectedHeadSha`, given only that, `number`, `repository` as `<owner>/<name>`, and `method`: without `repository` no approval covers a merge by a tool. The commit is the full one that was reviewed, and the newest of the change request.";
 
 const MERGE_CHECKS_OFF: &str = "No approval given beforehand answers this while `before_merge` under `[check]` in .nightshift/nightshift.toml is false, for then nothing looks at the checks.";
 
@@ -314,6 +314,13 @@ pub fn shell_command_decide(
 /// branch than it is looked up in. The splitter does not report code that a substitution, a
 /// redirection or an assignment hides, so a script with any of them is not sure.
 fn script_is_sure(forge: &dyn Forge, script: &str, commands: &[Vec<String>], dir: &Path) -> bool {
+    commands_are_plain(forge, script, commands)
+        && commands
+            .iter()
+            .all(|words| forge.change_request_action_sure(dir, words))
+}
+
+fn commands_are_plain(forge: &dyn Forge, script: &str, commands: &[Vec<String>]) -> bool {
     script_is_plain(script)
         && commands.iter().all(|words| {
             forge
@@ -321,9 +328,6 @@ fn script_is_sure(forge: &dyn Forge, script: &str, commands: &[Vec<String>], dir
                 // A merge can delete the current branch and leave the checkout on another.
                 .is_some_and(|a| a.name != ChangeRequestName::CurrentBranch || commands.len() == 1)
         })
-        && commands
-            .iter()
-            .all(|words| forge.change_request_action_sure(dir, words))
 }
 
 pub struct Merging<'a> {
@@ -407,8 +411,16 @@ impl Merging<'_> {
         match by {
             MergeBy::Script(script) => {
                 let commands = self.os.script_commands(script);
+                let sure = |words: &[String], held: &Held| {
+                    self.forge.change_request_action_sure(self.dir, words)
+                        || self.merges_elsewhere(script, words, held)
+                };
                 commands.len() == held.len()
-                    && script_is_sure(self.forge, script, &commands, self.dir)
+                    && commands_are_plain(self.forge, script, &commands)
+                    && commands
+                        .iter()
+                        .zip(held)
+                        .all(|(words, held)| held.as_ref().is_some_and(|held| sure(words, held)))
             }
             MergeBy::Tool => held.iter().flatten().all(|held| match held {
                 Held::For {
@@ -420,6 +432,26 @@ impl Merging<'_> {
                 Held::Untold(_) => false,
             }),
         }
+    }
+
+    /// Whether `words` stands alone and itself names the repository it merges in, and that is
+    /// another than this one.
+    /// The number of a unit says nothing there.
+    fn merges_elsewhere(&self, script: &str, words: &[String], held: &Held) -> bool {
+        let Held::For {
+            unit: None, seen, ..
+        } = held
+        else {
+            return false;
+        };
+        stands_alone(script, words)
+            && self
+                .forge
+                .change_request_merge_names(words, &seen.repository)
+            && self
+                .forge
+                .repository_name_get(self.dir)
+                .is_ok_and(|here| !here.eq_ignore_ascii_case(&seen.repository))
     }
 
     /// What to run instead, when an approval would cover these merges if they named their commits
@@ -523,14 +555,11 @@ fn merge_unnamed_say(seen: &ChangeRequestSeen, lacks: &str) -> String {
         number,
         url,
         commit,
-        repository,
         ..
     } = seen;
-    let repository = repository
-        .split_once('/')
-        .map_or(repository.as_str(), |(_, name)| name);
+    let repository = seen.repository_short();
     format!(
-        "A person approved the merge of {url} beforehand, but the approval does not cover a merge written like this one, which does not name {lacks}. Nobody needs to be asked. Run it again as `gh pr merge {number} --squash --match-head-commit {commit}`, with `--merge` or `--rebase` in place of `--squash` when that is the method you asked for and nothing before or after it, or with a merge tool that takes `expectedHeadSha`, given `number`: `{number}`, `repository`: `{repository}` and `expectedHeadSha`: `{commit}`, and nothing else but `method`. That commit is the newest of the change request: merge it only when it is the one that was reviewed."
+        "A person approved the merge of {url} beforehand, but the approval does not cover a merge written like this one, which does not name {lacks}. Nobody needs to be asked. Run it again as `gh pr merge {number} --squash --match-head-commit {commit}`, with `--merge` or `--rebase` in place of `--squash` when that is the method you asked for, `--repo {repository}` when that is another repository than the session is in, and nothing before or after it, or with a merge tool that takes `expectedHeadSha`, given `number`: `{number}`, `repository`: `{repository}` and `expectedHeadSha`: `{commit}`, and nothing else but `method`. That commit is the newest of the change request: merge it only when it is the one that was reviewed."
     )
 }
 
@@ -1049,6 +1078,9 @@ mod tests {
         ) -> Result<Vec<String>> {
             unreachable!()
         }
+        fn change_request_merge_names(&self, _: &[String], _: &str) -> bool {
+            true
+        }
         fn change_request_action_sure(&self, _: &Path, _: &[String]) -> bool {
             true
         }
@@ -1256,13 +1288,18 @@ mod tests {
         }
         fn approval_change_request_add(
             &self,
+            _: &crate::approvals::Repository,
             _: u64,
             _: &ChangeRequestSeen,
             _: Option<&str>,
         ) -> Result<()> {
             unreachable!()
         }
-        fn approval_change_request_revoke(&self, _: u64) -> Result<()> {
+        fn approval_change_request_revoke(
+            &self,
+            _: &crate::approvals::Repository,
+            _: u64,
+        ) -> Result<()> {
             unreachable!()
         }
         fn approval_change_request_find(

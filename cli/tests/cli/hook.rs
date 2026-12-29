@@ -5,7 +5,42 @@ use assert_cmd::Command;
 use serde_json::{json, Value};
 
 fn gh(repo: &Repo) -> std::path::PathBuf {
-    let tmp = repo.path.parent().unwrap();
+    gh_in(repo.path.parent().unwrap())
+}
+
+/// The other repository, `o/iof`: what `gh` says of it is in files of its own in `elsewhere`, and
+/// it answers there when the command names that repository or runs in its checkout.
+pub fn elsewhere(repo: &Repo) -> std::path::PathBuf {
+    let dir = repo.path.parent().unwrap().join("elsewhere");
+    gh_in(&dir);
+    std::fs::write(dir.join("page.json"), base_files(&[])).unwrap();
+    let owners = base_files(&[(".github/CODEOWNERS", PLAIN, "/src/ @me\n")]);
+    std::fs::write(dir.join("base.json"), owners).unwrap();
+    std::fs::create_dir_all(dir.join("iof")).unwrap();
+    elsewhere_says(repo, &json!({}));
+    dir
+}
+
+pub fn elsewhere_says(repo: &Repo, more: &Value) {
+    let mut says = json!({
+        "headRefName": "fix-typo", "labels": [], "isCrossRepository": false,
+        "url": "https://github.com/o/iof/pull/34",
+    });
+    let fields = says.as_object_mut().unwrap();
+    fields.extend(more.as_object().unwrap().clone());
+    forge_says(repo, "elsewhere/view.json", &seen(&says));
+}
+
+pub fn elsewhere_guards(repo: &Repo, mode: u32, lines: &str) {
+    let page = json!({ "data": { "repository": {
+        "base": { "name": "main" },
+        "d0": { "entries": [{ "name": "deploy.md", "mode": mode }] },
+        "f0": { "text": format!("# Deploy\n\n```guarded\n{lines}\n```\n"), "isTruncated": false },
+    } } });
+    forge_says(repo, "elsewhere/page.json", &page.to_string());
+}
+
+fn gh_in(tmp: &std::path::Path) -> std::path::PathBuf {
     let bin = tmp.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     for (file, default) in [
@@ -24,7 +59,10 @@ fn gh(repo: &Repo) -> std::path::PathBuf {
         &bin,
         "gh",
         &format!(
-            "echo \"$@\" >> \"{log}\"\ncase \"$1 $2\" in\n  \"pr view\" | \"pr checks\") if [ ! -f \"{view}\" ] && [ ! -f \"{named}-$3.json\" ]; then echo 'no pull requests found' >&2; exit 1; fi;;\nesac\ncase \"$*\" in\n  \"pr view\"*baseRefName*) ;;\n  *\" graphql \"*) cat \"{base}\"; exit;;\n  *\"/files?per_page\"*) cat \"{files}\"; exit;;\n  \"pr view\"*headRefOid*) cat \"{head}\"; exit;;\nesac\ncase \"$1 $2\" in\n  \"pr checks\") eval \"$(cat \"{checks}\")\";;\n  \"run list\") cat \"{runs}\";;\n  \"workflow list\") echo '[]';;\n  \"pr view\") if [ -f \"{named}-$3.json\" ]; then cat \"{named}-$3.json\"; elif [ -f \"{view}\" ]; then cat \"{view}\"; else echo 'no pull requests found' >&2; exit 1; fi;;\n  \"api --paginate\") cat \"{units}\";;\n  \"pr list\") case \"$*\" in *\"--limit 10 \"*) cat \"{recent}\";; *) echo '[]';; esac;;\n  \"api repos/{{owner}}/{{repo}}\") echo '{{\"html_url\":\"https://github.com/o/r\"}}';;\nesac",
+            "case \"$* $PWD \" in *\"/iof \"*|*\"name=iof \"*|*\"/iof/\"*) if [ -f \"{there}\" ]; then exec \"{there}\" \"$@\"; fi;; esac\necho \"$@\" >> \"{log}\"\ncase \"$1 $2\" in\n  \"pr view\" | \"pr checks\") if [ ! -f \"{view}\" ] && [ ! -f \"{named}-$3.json\" ]; then echo 'no pull requests found' >&2; exit 1; fi;;\nesac\ncase \"$*\" in\n  \"pr view\"*baseRefName*) ;;\n  *\" graphql \"*deploy.md*) cat \"{page}\"; exit;;\n  *\" graphql \"*) cat \"{base}\"; exit;;\n  *\"/files?per_page\"*) cat \"{files}\"; exit;;\n  \"pr view\"*headRefOid*) cat \"{head}\"; exit;;\nesac\ncase \"$1 $2\" in\n  \"pr checks\") eval \"$(cat \"{checks}\")\";;\n  \"run list\") cat \"{runs}\";;\n  \"workflow list\") echo '[]';;\n  \"pr view\") if [ -f \"{named}-$3.json\" ]; then cat \"{named}-$3.json\"; elif [ -f \"{view}\" ]; then cat \"{view}\"; else echo 'no pull requests found' >&2; exit 1; fi;;\n  \"api --paginate\") cat \"{units}\";;\n  \"pr list\") case \"$*\" in *\"--limit 10 \"*) cat \"{recent}\";; *) echo '[]';; esac;;\n  \"api repos/{{owner}}/{{repo}}\") [ ! -f \"{nameless}\" ] && echo '{{\"html_url\":\"https://github.com/o/r\"}}';;\nesac",
+            there = tmp.join("elsewhere/bin/gh").display(),
+            page = tmp.join("page.json").display(),
+            nameless = tmp.join("nameless").display(),
             log = tmp.join("gh.log").display(),
             view = tmp.join("view.json").display(),
             head = tmp.join("head.json").display(),
@@ -50,7 +88,7 @@ fn changed(at: &str) -> String {
     .to_string()
 }
 
-fn checks(checks: &[(&str, &str, &str)]) -> String {
+pub fn checks(checks: &[(&str, &str, &str)]) -> String {
     let checks: Vec<_> = checks
         .iter()
         .map(|(name, bucket, state)| {
@@ -97,7 +135,7 @@ fn files(files: &[(&str, Option<&str>)]) -> String {
     json!([files]).to_string()
 }
 
-fn base_files(files: &[(&str, u32, &str)]) -> String {
+pub fn base_files(files: &[(&str, u32, &str)]) -> String {
     let mut base = json!({ "base": { "name": "main" } });
     let asked = [
         ".github/CODEOWNERS",
@@ -115,7 +153,7 @@ fn base_files(files: &[(&str, u32, &str)]) -> String {
     json!({ "data": { "repository": base } }).to_string()
 }
 
-const PLAIN: u32 = 0o100644;
+pub const PLAIN: u32 = 0o100644;
 
 pub fn two_people(repo: &Repo) {
     let two = "[merge]\ntwo_approvals = [\"/src/\"]\n";
@@ -123,7 +161,7 @@ pub fn two_people(repo: &Repo) {
     forge_says(repo, "base.json", &base);
 }
 
-fn owners(repo: &Repo, text: &str) {
+pub fn owners(repo: &Repo, text: &str) {
     let file = base_files(&[(".github/CODEOWNERS", PLAIN, text)]);
     forge_says(repo, "base.json", &file);
 }
@@ -177,7 +215,7 @@ pub fn hook(repo: &Repo, event: &str, input: &str) -> Command {
 }
 
 /// `None` when the hook lets the command run.
-fn decide(repo: &Repo, command: &str) -> Option<(String, String)> {
+pub fn decide(repo: &Repo, command: &str) -> Option<(String, String)> {
     let input = json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
@@ -203,7 +241,7 @@ fn decide(repo: &Repo, command: &str) -> Option<(String, String)> {
     ))
 }
 
-fn verdict(repo: &Repo, command: &str) -> Option<String> {
+pub fn verdict(repo: &Repo, command: &str) -> Option<String> {
     decide(repo, command).map(|(d, _)| d)
 }
 
@@ -343,7 +381,7 @@ pub fn approve(repo: &Repo, args: &[&str]) -> assert_cmd::assert::Assert {
         .assert()
 }
 
-fn merges_logged(repo: &Repo) -> Vec<Value> {
+pub fn merges_logged(repo: &Repo) -> Vec<Value> {
     std::fs::read_to_string(repo.path.join(".git/ns/runs.jsonl"))
         .unwrap_or_default()
         .lines()
@@ -2200,23 +2238,29 @@ fn a_merge_by_a_tool_whose_branch_cannot_be_told_asks_when_a_merge_is_guarded() 
 }
 
 #[test]
-fn a_merge_by_a_tool_is_refused_or_asked_where_its_question_or_the_forges_answer_is_missing() {
+fn a_guarded_merge_is_refused_or_asked_where_its_question_or_the_forges_answer_is_missing() {
     let repo = Repo::new();
     guard(&repo, "merge: release-please--*");
     change_request(&repo, "release-please--branches--main", &[]);
     let named = json!({ "number": 34, "repository": "o/r" });
-    let run = |mode: &str, name: &str, value: &str| {
-        let input = tool_input(&repo, "mcp__t3-code__pull_request_merge", &named, mode);
-        decided(hook(&repo, "pre-tool", &input.to_string()).env(name, value)).unwrap()
-    };
-    assert_eq!(run("bypassPermissions", "X", "1").0, "deny");
-    assert_eq!(run("default", "NS_SESSION", "1").0, "deny");
-    let (decision, reason) = run("default", "NS_MERGE_GUARD_LIMIT_SECONDS", "0");
-    assert_eq!(decision, "ask");
-    assert!(
-        reason.contains("did not say in time which branch"),
-        "{reason}"
-    );
+    let shell = json!({ "command": "gh pr merge 34" });
+    for (tool, input) in [
+        ("mcp__t3-code__pull_request_merge", &named),
+        ("Bash", &shell),
+    ] {
+        let run = |mode: &str, name: &str, value: &str| {
+            let input = tool_input(&repo, tool, input, mode);
+            decided(hook(&repo, "pre-tool", &input.to_string()).env(name, value)).unwrap()
+        };
+        assert_eq!(run("bypassPermissions", "X", "1").0, "deny");
+        assert_eq!(run("default", "NS_SESSION", "1").0, "deny");
+        let (decision, reason) = run("default", "NS_MERGE_GUARD_LIMIT_SECONDS", "0");
+        assert_eq!(decision, "ask");
+        assert!(
+            reason.contains("did not say in time which branch"),
+            "{reason}"
+        );
+    }
 }
 
 #[test]

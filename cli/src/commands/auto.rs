@@ -1448,6 +1448,9 @@ mod tests {
         ) -> Result<Vec<String>> {
             unreachable!()
         }
+        fn change_request_merge_names(&self, _: &[String], _: &str) -> bool {
+            unreachable!()
+        }
         fn change_request_action_sure(&self, _: &Path, _: &[String]) -> bool {
             unreachable!()
         }
