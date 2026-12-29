@@ -1121,8 +1121,10 @@ fn against_what_cannot_be_compared_is_an_error_before_any_call() {
 
 #[test]
 fn the_long_help_says_how_a_case_is_written() {
+    let outside = tempfile::tempdir().unwrap();
     let out = Command::cargo_bin("ns")
         .unwrap()
+        .current_dir(outside.path())
         .args(["eval", "run", "--help"])
         .assert()
         .success();
