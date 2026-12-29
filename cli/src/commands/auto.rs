@@ -1786,6 +1786,14 @@ mod tests {
         fn runner_stop(&self, _: u32, _: crate::os::RunnerStop) -> Result<()> {
             unreachable!()
         }
+        fn group_run(
+            &self,
+            _: std::process::Command,
+            _: &[u8],
+            _: std::time::Duration,
+        ) -> anyhow::Result<crate::os::Finished> {
+            unreachable!()
+        }
         fn process_stream(
             &self,
             _: Command,

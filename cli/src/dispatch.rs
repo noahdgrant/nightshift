@@ -174,8 +174,8 @@ mod tests {
             Some("runner start")
         );
         assert_eq!(
-            spelling_new(&["eval", "add", "abc", "5", "x"]).as_deref(),
-            Some("eval add")
+            spelling_new(&["eval", "run", "x"]).as_deref(),
+            Some("eval run")
         );
         assert_eq!(
             spelling_new(&["pin", "set", "--help"]).as_deref(),

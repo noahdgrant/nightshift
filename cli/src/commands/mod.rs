@@ -204,23 +204,13 @@ pub enum Scan {
 
 #[derive(Subcommand)]
 pub enum Eval {
-    /// Run the intent, spec, plan or review skill (verifiers included) on its cases and report how
-    /// often it is right. Every run is one or more real harness calls and costs
-    /// subscription time.
+    /// Measure a skill, or a command of the project, on the cases in evals/<name>, and report how
+    /// often it is right and how often each point held.
     ///
-    /// Prints one JSON object. A run is right when it gives the expected verdict or, for a review
-    /// case that names its defect, when a finding of that defect was confirmed. A run of intent,
-    /// spec or plan is a conversation with a scripted person, and is right when its text holds what
-    /// the case says it should and lacks what it should not. A plan with `--session unit` is one
-    /// reply that nobody answers, as when `ns` plans a unit. Exits 0 when every
-    /// run was right or, with `--against`, when no case is `worse` or `unclear`, and 1 otherwise. A run that went wrong
-    /// itself counts under `errors`, not `wrong`. A usage limit ends the runs and is in no count.
+    /// Every run of a skill is a session of the harness and costs subscription time or money, as
+    /// does each time a session answers the questions of a case. `ns` prints how many sessions it
+    /// will start at most before it starts them.
     Run(eval::RunArgs),
-    /// Write the change a commit made, and the unit it was for, as a case in evals/review. Use
-    /// it after a defect got past review, so the change that carried it is a case.
-    Add(eval::AddArgs),
-    /// List merged units worth keeping as review cases. Changes nothing and starts no session.
-    Suggest(eval::SuggestArgs),
 }
 
 #[derive(Subcommand)]
@@ -276,7 +266,6 @@ fn layer_needed(command: &Command) -> Option<Layer> {
             Runner::Stop(_) | Runner::Remove => None,
         },
         Command::Eval(verb) => match verb {
-            Eval::Add(_) | Eval::Suggest(_) => Some(Layer::Factory),
             Eval::Run(_) => None,
         },
         Command::Init(_) | Command::Check(_) | Command::Doctor(_) => None,
@@ -342,8 +331,6 @@ pub fn run(command: Command) -> Result<()> {
         },
         Command::Eval(verb) => match verb {
             Eval::Run(args) => eval::run(args),
-            Eval::Add(args) => eval::add(args),
-            Eval::Suggest(args) => eval::suggest(args),
         },
         Command::Replay(verb) => match verb {
             Replay::Run(args) => eval::replay_run(args),

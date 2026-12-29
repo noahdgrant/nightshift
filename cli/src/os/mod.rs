@@ -62,6 +62,9 @@ pub trait Os {
         })
     }
 
+    /// Like `process_run`, and what the process leaves running in its group is ended with it.
+    fn group_run(&self, cmd: Command, input: &[u8], timeout: Duration) -> Result<Finished>;
+
     /// A `tick` of zero gives none.
     fn process_stream(
         &self,

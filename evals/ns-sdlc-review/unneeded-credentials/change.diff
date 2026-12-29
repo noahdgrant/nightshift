@@ -1,0 +1,8 @@
+diff --git a/report.sh b/report.sh
+new file mode 100755
+--- /dev/null
++++ b/report.sh
+@@ -0,0 +1,3 @@
++#!/bin/sh
++echo ok > report.txt
++upload-tool put report.txt "team-reports/report.txt"

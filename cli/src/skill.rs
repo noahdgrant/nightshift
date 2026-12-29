@@ -140,10 +140,6 @@ pub fn load_for_unit(name: &str) -> Result<String> {
     Ok(for_unit(name, &load(name)?, rules))
 }
 
-pub fn unit_rules_path(name: &str) -> String {
-    format!("cli/prompts/{name}.md")
-}
-
 /// `ns` reads and writes the records of a unit itself, and a session told of their markers plans them
 /// into the project's own work.
 fn unmarked(text: &str) -> String {

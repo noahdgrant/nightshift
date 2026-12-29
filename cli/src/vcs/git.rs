@@ -145,6 +145,10 @@ impl Git {
     }
 }
 
+/// For a repository whose files somebody else may have written: the user's settings can name a
+/// directory of the repository itself as that of the hooks.
+const NO_HOOKS: &str = "core.hooksPath=/dev/null";
+
 impl Vcs for Git {
     /// Every push, not only a forced one: `ns` pushes a unit's branch itself.
     fn guarded_get(&self) -> Guarded {
@@ -157,12 +161,14 @@ impl Vcs for Git {
     }
 
     fn root_find(&self, from: &Path) -> Result<PathBuf> {
+        let all = self.workspaces_list(from)?;
+        all.into_iter().next().context("git lists no worktree")
+    }
+
+    fn workspaces_list(&self, from: &Path) -> Result<Vec<PathBuf>> {
         let list = run(from, &["worktree", "list", "--porcelain"])?;
-        let first = list
-            .lines()
-            .find_map(|l| l.strip_prefix("worktree "))
-            .context("git lists no worktree")?;
-        Ok(PathBuf::from(first))
+        let named = list.lines().filter_map(|l| l.strip_prefix("worktree "));
+        Ok(named.map(PathBuf::from).collect())
     }
 
     fn workspace_find(&self, from: &Path) -> Result<PathBuf> {
@@ -228,11 +234,17 @@ impl Vcs for Git {
     }
 
     fn workspace_init(&self, path: &Path) -> Result<()> {
-        run(path, &["init", "-q"])?;
-        run(path, &["add", "-A"])?;
+        run(path, &["-c", NO_HOOKS, "init", "-q"])?;
+        self.workspace_changes_commit(path, "the first commit")
+    }
+
+    fn workspace_changes_commit(&self, path: &Path, message: &str) -> Result<()> {
+        run(path, &["-c", NO_HOOKS, "add", "--all", "--force"])?;
         run(
             path,
             &[
+                "-c",
+                NO_HOOKS,
                 "-c",
                 "user.name=ns",
                 "-c",
@@ -243,9 +255,20 @@ impl Vcs for Git {
                 "-q",
                 "--no-verify",
                 "--allow-empty",
+                "--allow-empty-message",
+                "--cleanup=verbatim",
                 "-m",
-                "the first commit",
+                message,
             ],
+        )?;
+        Ok(())
+    }
+
+    fn workspace_change_apply(&self, path: &Path, change: &Path) -> Result<()> {
+        let file = change.to_str().context("the path is not UTF-8")?;
+        run(
+            path,
+            &["-c", NO_HOOKS, "apply", "--whitespace=nowarn", "--", file],
         )?;
         Ok(())
     }
@@ -407,6 +430,39 @@ impl Vcs for Git {
         }
         fetched?;
         Ok(false)
+    }
+
+    fn commit_parent_find(&self, path: &Path, commit: &str) -> Result<Option<String>> {
+        // As the commit was made: a listing of the history leaves out what a shallow clone lacks.
+        let made = run(path, &["cat-file", "commit", commit])?;
+        let parent = made
+            .lines()
+            .take_while(|line| !line.is_empty())
+            .find_map(|line| line.strip_prefix("parent "));
+        let Some(parent) = parent else {
+            return Ok(None);
+        };
+        if !succeeds(path, &["cat-file", "-e", &format!("{parent}^{{commit}}")]) {
+            bail!(
+                "the repository has the commit {commit} without the one before it, as in a shallow \
+                 clone; `git fetch --unshallow` gets the whole history"
+            );
+        }
+        Ok(Some(parent.to_string()))
+    }
+
+    fn commit_files_write(&self, path: &Path, commit: &str, to: &Path) -> Result<()> {
+        let made = tempfile::tempdir().context("cannot create a temporary directory")?;
+        let index = made.path().join("index");
+        run_with(path, &["-c", NO_HOOKS, "read-tree", commit], &index)?;
+        let to = to.to_str().context("the path is not UTF-8")?;
+        let prefix = format!("--prefix={}/", to.trim_end_matches('/'));
+        run_with(
+            path,
+            &["-c", NO_HOOKS, "checkout-index", "--all", &prefix],
+            &index,
+        )?;
+        Ok(())
     }
 
     fn commit_show(&self, path: &Path, commit: &str) -> Result<CommitChange> {
@@ -1794,6 +1850,32 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success(), "git {args:?}");
+    }
+
+    #[test]
+    fn the_first_commit_has_no_parent_and_one_a_shallow_clone_lacks_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let whole = tmp.path().join("whole");
+        std::fs::create_dir(&whole).unwrap();
+        git(&whole, &["init", "-q"]);
+        git(&whole, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let first = run(&whole, &["rev-parse", "HEAD"]).unwrap();
+        git(&whole, &["commit", "-q", "--allow-empty", "-m", "parent x"]);
+        let second = run(&whole, &["rev-parse", "HEAD"]).unwrap();
+        let parent = |dir: &Path, commit: &str| Git::new().commit_parent_find(dir, commit.trim());
+        assert_eq!(parent(&whole, &first).unwrap(), None);
+        assert_eq!(
+            parent(&whole, &second).unwrap().as_deref(),
+            Some(first.trim())
+        );
+
+        let url = format!("file://{}", whole.display());
+        git(
+            tmp.path(),
+            &["clone", "-q", "--depth", "1", &url, "shallow"],
+        );
+        let err = parent(&tmp.path().join("shallow"), &second).unwrap_err();
+        assert!(err.to_string().contains("shallow clone"), "{err}");
     }
 
     #[test]

@@ -1389,6 +1389,15 @@ mod tests {
         fn user_skills_dir(&self) -> anyhow::Result<std::path::PathBuf> {
             unreachable!()
         }
+        fn skill_prompt(&self, _: &str, _: &str) -> String {
+            unreachable!()
+        }
+        fn skill_refusal(&self, _: &str) -> Option<String> {
+            unreachable!()
+        }
+        fn skill_started(&self, _: &str, _: &str) -> Option<bool> {
+            unreachable!()
+        }
         fn instructions_read(&self, _: &std::path::Path, _: &std::path::Path) -> bool {
             unreachable!()
         }

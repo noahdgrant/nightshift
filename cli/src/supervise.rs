@@ -682,6 +682,14 @@ mod tests {
         fn runner_stop(&self, _: u32, _: crate::os::RunnerStop) -> Result<()> {
             unreachable!()
         }
+        fn group_run(
+            &self,
+            _: std::process::Command,
+            _: &[u8],
+            _: std::time::Duration,
+        ) -> anyhow::Result<crate::os::Finished> {
+            unreachable!()
+        }
         fn process_stream(
             &self,
             _: Command,
@@ -736,6 +744,9 @@ mod tests {
         fn root_find(&self, _: &Path) -> Result<PathBuf> {
             unreachable!()
         }
+        fn workspaces_list(&self, _: &Path) -> Result<Vec<PathBuf>> {
+            unreachable!()
+        }
         fn workspace_find(&self, _: &Path) -> Result<PathBuf> {
             unreachable!()
         }
@@ -749,6 +760,12 @@ mod tests {
             unreachable!()
         }
         fn workspace_init(&self, _: &Path) -> Result<()> {
+            unreachable!()
+        }
+        fn workspace_changes_commit(&self, _: &Path, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn workspace_change_apply(&self, _: &Path, _: &Path) -> Result<()> {
             unreachable!()
         }
         fn workspace_snapshot(&self, _: &Path) -> Result<String> {
@@ -825,6 +842,12 @@ mod tests {
             unreachable!()
         }
         fn commit_find(&self, _: &Path, _: &str) -> Result<String> {
+            unreachable!()
+        }
+        fn commit_parent_find(&self, _: &Path, _: &str) -> Result<Option<String>> {
+            unreachable!()
+        }
+        fn commit_files_write(&self, _: &Path, _: &str, _: &Path) -> Result<()> {
             unreachable!()
         }
         fn commit_show(&self, _: &Path, _: &str) -> Result<CommitChange> {

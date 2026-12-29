@@ -154,6 +154,17 @@ pub trait Harness {
 
     fn user_skills_dir(&self) -> Result<PathBuf>;
 
+    /// The first message of a session that is to run the skill on `request`.
+    fn skill_prompt(&self, skill: &str, request: &str) -> String;
+
+    /// Why such a message cannot start the skill, by its `SKILL.md`. `None` when nothing there says
+    /// so.
+    fn skill_refusal(&self, text: &str) -> Option<String>;
+
+    /// Whether such a message started the skill, by what the harness reported of the session.
+    /// `None` when it reported nothing about it.
+    fn skill_started(&self, raw: &str, skill: &str) -> Option<bool>;
+
     fn instructions_read(&self, root: &Path, file: &Path) -> bool;
 
     fn instructions_link(&self, root: &Path, file: &Path) -> Result<Link>;
@@ -643,15 +654,18 @@ pub fn get() -> Box<dyn Harness> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Shell {
-    Without,
-    Sandboxed,
+pub enum Given {
+    /// It reads files and does nothing else.
+    FilesOnly,
+    /// A shell in a sandbox without a network, and the skills of the directory it starts in.
+    ShellAndSkills,
 }
 
-/// A session that may read only the directory it starts in, and nothing under `hidden` by any name.
-/// One whose transcript shows another read all the same is an error and no reply.
-pub fn confined(shell: Shell, hidden: Vec<PathBuf>) -> Box<dyn Harness> {
-    Box::new(claude::Claude::new(crate::os::get()).confined(shell, hidden))
+/// A session that may read and write only the directory it starts in, and nothing under `hidden` by
+/// any name. It gets nothing of the user's own: no instructions, hooks, skills or servers. One whose
+/// transcript shows that it read another place all the same is an error and no reply.
+pub fn confined(given: Given, hidden: Vec<PathBuf>) -> Box<dyn Harness> {
+    Box::new(claude::Claude::new(crate::os::get()).confined(given, hidden))
 }
 
 /// An offer no one has claimed by `until` is removed.
@@ -804,6 +818,15 @@ mod tests {
             unreachable!()
         }
         fn user_skills_dir(&self) -> Result<PathBuf> {
+            unreachable!()
+        }
+        fn skill_prompt(&self, _: &str, _: &str) -> String {
+            unreachable!()
+        }
+        fn skill_refusal(&self, _: &str) -> Option<String> {
+            unreachable!()
+        }
+        fn skill_started(&self, _: &str, _: &str) -> Option<bool> {
             unreachable!()
         }
         fn instructions_read(&self, _: &std::path::Path, _: &std::path::Path) -> bool {

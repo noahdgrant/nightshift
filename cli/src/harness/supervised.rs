@@ -274,6 +274,18 @@ impl Harness for Supervised {
         self.inner.user_skills_dir()
     }
 
+    fn skill_prompt(&self, skill: &str, request: &str) -> String {
+        self.inner.skill_prompt(skill, request)
+    }
+
+    fn skill_refusal(&self, text: &str) -> Option<String> {
+        self.inner.skill_refusal(text)
+    }
+
+    fn skill_started(&self, raw: &str, skill: &str) -> Option<bool> {
+        self.inner.skill_started(raw, skill)
+    }
+
     fn instructions_read(&self, root: &Path, file: &Path) -> bool {
         self.inner.instructions_read(root, file)
     }
@@ -478,6 +490,14 @@ mod tests {
             unreachable!()
         }
         fn runner_stop(&self, _: u32, _: crate::os::RunnerStop) -> Result<()> {
+            unreachable!()
+        }
+        fn group_run(
+            &self,
+            _: std::process::Command,
+            _: &[u8],
+            _: std::time::Duration,
+        ) -> anyhow::Result<crate::os::Finished> {
             unreachable!()
         }
         fn process_stream(

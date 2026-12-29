@@ -9,11 +9,18 @@ use crate::harness::{Kinds, Message, Tokens, Usage};
 
 const SHOWN_CHARS_MAX: usize = 200;
 
+/// A session that started agents in the background gives a result each time it goes on, and ends
+/// with an empty one, so the last that says something is its reply.
 pub fn result_find(raw: &str) -> Option<String> {
-    raw.lines()
+    let results: Vec<String> = raw
+        .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .rfind(|event| event["type"] == "result")
-        .and_then(|event| event["result"].as_str().map(String::from))
+        .filter(|event| event["type"] == "result")
+        .filter_map(|event| event["result"].as_str().map(String::from))
+        .collect();
+    let said = results.iter().rposition(|text| !text.trim().is_empty());
+    let last = results.len().checked_sub(1);
+    said.or(last).map(|at| results[at].clone())
 }
 
 /// `claude` can exit cleanly after an error, such as a prompt the model refuses for its length.
@@ -77,6 +84,18 @@ pub fn skill_loaded(raw: &str, skill: &str) -> Option<bool> {
             Some(_) | None => false,
         }
     }))
+}
+
+/// By the list of what a message can start, which `claude` gives as a session starts. `None` when
+/// `raw` has no such list.
+pub fn skill_started(raw: &str, skill: &str) -> Option<bool> {
+    raw.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["type"] == "system" && event["subtype"] == "init")
+        .find_map(|event| {
+            let named = event["slash_commands"].as_array()?;
+            Some(named.iter().any(|name| name == skill))
+        })
 }
 
 pub struct Opening {
@@ -526,6 +545,14 @@ mod tests {
         let raw = format!("{SESSION}{}\n", r#"{"type":"result","result":"Later."}"#);
         assert_eq!(result_find(&raw).as_deref(), Some("Later."));
         assert_eq!(result_find(SESSION).as_deref(), Some("Done."));
+    }
+
+    #[test]
+    fn an_empty_result_after_agents_in_the_background_does_not_take_the_place_of_the_reply() {
+        let result = |text: &str| format!("{{\"type\":\"result\",\"result\":\"{text}\"}}\n");
+        let raw = [result("I wait."), result(""), result("Done."), result("")].concat();
+        assert_eq!(result_find(&raw).as_deref(), Some("Done."));
+        assert_eq!(result_find(&result("")).as_deref(), Some(""));
     }
 
     #[test]

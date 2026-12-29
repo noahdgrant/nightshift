@@ -457,6 +457,14 @@ mod tests {
         fn runner_stop(&self, _: u32, _: crate::os::RunnerStop) -> Result<()> {
             unreachable!()
         }
+        fn group_run(
+            &self,
+            _: std::process::Command,
+            _: &[u8],
+            _: std::time::Duration,
+        ) -> anyhow::Result<crate::os::Finished> {
+            unreachable!()
+        }
         fn process_stream(
             &self,
             _: Command,
@@ -519,6 +527,15 @@ mod tests {
             unreachable!()
         }
         fn user_skills_dir(&self) -> anyhow::Result<std::path::PathBuf> {
+            unreachable!()
+        }
+        fn skill_prompt(&self, _: &str, _: &str) -> String {
+            unreachable!()
+        }
+        fn skill_refusal(&self, _: &str) -> Option<String> {
+            unreachable!()
+        }
+        fn skill_started(&self, _: &str, _: &str) -> Option<bool> {
             unreachable!()
         }
         fn instructions_read(&self, _: &std::path::Path, _: &std::path::Path) -> bool {

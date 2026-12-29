@@ -212,7 +212,11 @@ A finding of a scan that is not filed, since it may be a security fault and the 
 _Avoid_: Hidden finding, embargoed finding
 
 **Eval**:
-A measure of a skill on cases whose right answer is known.
+A measure of a skill, or of a command of the project, on cases whose right output is known.
+
+**Judge**:
+A session of an eval that answers a case's questions about an output, from that output alone.
+_Avoid_: Verifier, grader
 
 **Replay**:
 Running a past unit again on some models and efforts, to compare how many pass against the tokens they cost; or, with `--risk`, asking the risk classifier about past units' merged changes.
