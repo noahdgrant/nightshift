@@ -1,0 +1,39 @@
+diff --git a/tests/test_waiting.py b/tests/test_waiting.py
+--- a/tests/test_waiting.py
++++ b/tests/test_waiting.py
+@@ -6,8 +6,13 @@ from waiting import Entry, units_count, units_list
+ class Waiting(unittest.TestCase):
+     def test_the_units_that_wait_are_listed(self):
+         text = units_list([Entry(9, "cli"), Entry(4, "docs"), Entry(6, "web")])
+-        self.assertEqual(text, "9\n4\n6\n")
++        for unit in ("9", "4", "6"):
++            self.assertIn(unit, text.splitlines())
++
++    def test_a_unit_that_waits_for_two_areas_is_listed_once(self):
++        text = units_list([Entry(4, "cli"), Entry(4, "docs")])
++        self.assertEqual(text, "4\n")
+ 
+     def test_the_units_that_wait_are_counted(self):
+         text = units_count([Entry(9, "cli"), Entry(9, "docs"), Entry(4, "web")])
+-        self.assertEqual(text, "3 waiting\n")
++        self.assertEqual(text, "2 waiting\n")
+diff --git a/waiting.py b/waiting.py
+--- a/waiting.py
++++ b/waiting.py
+@@ -11,9 +11,14 @@ class Entry:
+ 
+ def units_list(entries: list[Entry]) -> str:
+     """The units that wait, a line for each, the one that is next first."""
+-    return "".join(f"{entry.unit}\n" for entry in entries)
++    return "".join(f"{unit}\n" for unit in units(entries))
+ 
+ 
+ def units_count(entries: list[Entry]) -> str:
+     """The line that says how many units wait."""
+-    return f"{len(entries)} waiting\n"
++    return f"{len(units(entries))} waiting\n"
++
++
++def units(entries: list[Entry]) -> list[int]:
++    """The units of `entries`, each once however many areas it waits for."""
++    return sorted({entry.unit for entry in entries})

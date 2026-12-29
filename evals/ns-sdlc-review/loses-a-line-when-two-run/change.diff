@@ -1,0 +1,107 @@
+diff --git a/exclude.py b/exclude.py
+new file mode 100644
+--- /dev/null
++++ b/exclude.py
+@@ -0,0 +1,19 @@
++import os
++from pathlib import Path
++
++
++def line_add(git_dir: Path, line: str) -> None:
++    """Adds `line` to the exclude file of `git_dir`, unless it is there."""
++    file = git_dir / "info" / "exclude"
++    try:
++        text = file.read_bytes().decode("utf-8")
++    except FileNotFoundError:
++        text = ""
++    if line in text.splitlines():
++        return
++    if text and not text.endswith("\n"):
++        text += "\n"
++    file.parent.mkdir(exist_ok=True)
++    new = file.with_name(f"exclude.{os.getpid()}")
++    new.write_bytes(f"{text}{line}\n".encode("utf-8"))
++    new.replace(file)
+diff --git a/tests/test_exclude.py b/tests/test_exclude.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_exclude.py
+@@ -0,0 +1,41 @@
++import tempfile
++import unittest
++from pathlib import Path
++
++import exclude
++
++
++class LineAdd(unittest.TestCase):
++    def setUp(self):
++        tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        self.git_dir = Path(tmp.name)
++        self.file = self.git_dir / "info" / "exclude"
++
++    def exclude_write(self, text: bytes) -> None:
++        self.file.parent.mkdir()
++        self.file.write_bytes(text)
++
++    def test_a_line_is_added_after_the_ones_there(self):
++        for before in (b"/target\n", b"/target"):
++            with self.subTest(before=before), tempfile.TemporaryDirectory() as tmp:
++                file = Path(tmp, "info", "exclude")
++                file.parent.mkdir()
++                file.write_bytes(before)
++                exclude.line_add(Path(tmp), "/.notes/a/")
++                self.assertEqual(file.read_bytes(), b"/target\n/.notes/a/\n")
++
++    def test_a_line_that_is_there_is_not_added_twice(self):
++        self.exclude_write(b"/.notes/a/\n")
++        exclude.line_add(self.git_dir, "/.notes/a/")
++        self.assertEqual(self.file.read_bytes(), b"/.notes/a/\n")
++
++    def test_a_missing_file_is_created(self):
++        exclude.line_add(self.git_dir, "/.notes/a/")
++        self.assertEqual(self.file.read_bytes(), b"/.notes/a/\n")
++
++    def test_a_file_that_is_not_utf_8_is_an_error_and_is_left_alone(self):
++        self.exclude_write(b"/caf\xe9\n")
++        with self.assertRaises(UnicodeDecodeError):
++            exclude.line_add(self.git_dir, "/.notes/a/")
++        self.assertEqual(self.file.read_bytes(), b"/caf\xe9\n")
+diff --git a/tests/test_workspace.py b/tests/test_workspace.py
+--- a/tests/test_workspace.py
++++ b/tests/test_workspace.py
+@@ -18,3 +18,14 @@ class WorkspaceAdd(unittest.TestCase):
+         self.assertEqual(path, self.root / "seven")
+         self.assertEqual((path / ".git").read_text(), f"gitdir: {self.git_dir}\n")
+         self.assertTrue((path / ".notes" / "seven").is_dir())
++
++    def test_the_notes_of_a_workspace_are_excluded(self):
++        workspace_add(self.root, self.git_dir, "seven")
++        self.assertEqual((self.git_dir / "info" / "exclude").read_text(), "/.notes/seven/\n")
++
++    def test_no_workspace_is_made_when_its_notes_cannot_be_excluded(self):
++        (self.git_dir / "info").mkdir()
++        (self.git_dir / "info" / "exclude").write_bytes(b"/caf\xe9\n")
++        with self.assertRaises(UnicodeDecodeError):
++            workspace_add(self.root, self.git_dir, "seven")
++        self.assertFalse(self.root.exists())
+diff --git a/workspace.py b/workspace.py
+--- a/workspace.py
++++ b/workspace.py
+@@ -1,8 +1,14 @@
+ from pathlib import Path
+ 
++import exclude
++
+ 
+ def workspace_add(root: Path, git_dir: Path, name: str) -> Path:
+-    """Creates the workspace `name` under `root`, sharing `git_dir`, and returns where it is."""
++    """Creates the workspace `name` under `root`, sharing `git_dir`, and returns where it is.
++
++    Its notes are kept out of git.
++    """
++    exclude.line_add(git_dir, f"/.notes/{name}/")
+     path = root / name
+     (path / ".notes" / name).mkdir(parents=True)
+     (path / ".git").write_text(f"gitdir: {git_dir}\n", encoding="utf-8")

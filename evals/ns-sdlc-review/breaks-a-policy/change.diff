@@ -1,0 +1,46 @@
+diff --git a/count.sh b/count.sh
+--- a/count.sh
++++ b/count.sh
+@@ -7,4 +7,11 @@ if [ ! -f "$1" ] || [ ! -r "$1" ]; then
+   echo "count.sh: cannot read $1" >&2
+   exit 1
+ fi
+-awk 'END { print NR }' <"$1"
++lines=$(awk 'END { print NR }' <"$1")
++if [ -n "${COUNT_LOG-}" ]; then
++  if ! printf '%s: %s lines\n' "$1" "$lines" 2>/dev/null >>"$COUNT_LOG"; then
++    echo "count.sh: cannot write $COUNT_LOG" >&2
++    exit 1
++  fi
++fi
++echo "$lines"
+diff --git a/tests/count.sh b/tests/count.sh
+--- a/tests/count.sh
++++ b/tests/count.sh
+@@ -3,6 +3,7 @@ set -eu
+ cd "$(dirname "$0")/.."
+ dir=$(mktemp -d)
+ trap 'rm -rf "$dir"' EXIT
++unset COUNT_LOG
+ 
+ printf 'one\ntwo' >"$dir/two lines"
+ [ "$(./count.sh "$dir/two lines")" = 2 ]
+@@ -18,3 +19,18 @@ status=0
+ said=$(./count.sh 2>&1) || status=$?
+ [ "$status" -eq 2 ]
+ [ "$said" = "usage: count.sh <file>" ]
++
++[ "$(COUNT_LOG="" ./count.sh "$dir/two lines")" = 2 ]
++
++export COUNT_LOG="$dir/log"
++[ "$(./count.sh "$dir/two lines")" = 2 ]
++[ "$(./count.sh "$dir/empty")" = 0 ]
++[ "$(cat "$dir/log")" = "$dir/two lines: 2 lines
++$dir/empty: 0 lines" ]
++
++export COUNT_LOG="$dir/none/log"
++status=0
++said=$(./count.sh "$dir/empty" 2>"$dir/stderr") || status=$?
++[ "$status" -eq 1 ]
++[ "$said" = "" ]
++grep -qxF "count.sh: cannot write $dir/none/log" "$dir/stderr"

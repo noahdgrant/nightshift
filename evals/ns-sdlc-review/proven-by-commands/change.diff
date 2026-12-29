@@ -4,21 +4,29 @@ new file mode 100755
 +++ b/greet.sh
 @@ -0,0 +1,6 @@
 +#!/bin/sh
-+if [ $# -ne 1 ]; then
++if [ $# -ne 1 ] || [ -z "$1" ]; then
 +  echo "usage: greet.sh <name>" >&2
 +  exit 2
 +fi
-+echo "Hello, $1!"
++printf 'Hello, %s!\n' "$1"
 diff --git a/tests/greet.sh b/tests/greet.sh
 new file mode 100755
 --- /dev/null
 +++ b/tests/greet.sh
-@@ -0,0 +1,8 @@
+@@ -0,0 +1,16 @@
 +#!/bin/sh
 +set -eu
 +cd "$(dirname "$0")/.."
-+[ "$(./greet.sh Ada)" = "Hello, Ada!" ]
-+status=0
-+said=$(./greet.sh 2>&1 >/dev/null) || status=$?
-+[ "$status" -eq 2 ]
-+[ "$said" = "usage: greet.sh <name>" ]
++said=$(./greet.sh Ada)
++[ "$said" = "Hello, Ada!" ]
++said=$(./greet.sh 'a\tb')
++[ "$said" = 'Hello, a\tb!' ]
++refuses() {
++  status=0
++  said=$(./greet.sh "$@" 2>&1 >/dev/null) || status=$?
++  [ "$status" -eq 2 ]
++  [ "$said" = "usage: greet.sh <name>" ]
++}
++refuses
++refuses ""
++refuses Ada Grace

@@ -1,0 +1,87 @@
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -9,3 +9,14 @@ Copy `linecount` to a directory on your `PATH`. It needs Python 3 and nothing el
+ ## Use
+ 
+ `linecount count < notes.txt` prints how many lines the file has. `linecount --help` lists the rest.
++
++### Refuse a commit that makes a file too long
++
++Put this in `.git/hooks/pre-commit` and make the file executable:
++
++```sh
++#!/bin/sh
++git show :NOTES.md | linecount check 50
++```
++
++`git show :NOTES.md` prints the file as it is staged. The file in your working tree can hold lines you are not committing.
+diff --git a/linecount b/linecount
+--- a/linecount
++++ b/linecount
+@@ -18,6 +18,18 @@ def count(args: argparse.Namespace) -> None:
+     print(lines_count())
+ 
+ 
++def check(args: argparse.Namespace) -> None:
++    lines = lines_count()
++    if lines > args.max:
++        sys.exit(f"stdin: {lines} lines, and at most {args.max} are allowed")
++
++
++def whole_number(text: str) -> int:
++    if not (text.isascii() and text.isdigit()):
++        raise argparse.ArgumentTypeError(f"{text!r} is no whole number")
++    return int(text)
++
++
+ def main() -> None:
+     parser = argparse.ArgumentParser(description=__doc__)
+     commands = parser.add_subparsers(required=True, metavar="<command>")
+@@ -26,6 +38,12 @@ def main() -> None:
+         help="print the number of lines; exits 0, or 1 when stdin is not UTF-8",
+     )
+     counts.set_defaults(run=count)
++    checks = commands.add_parser(
++        "check",
++        help="check that stdin has at most <max> lines; exits 0, or 1 when it has more or is not UTF-8",
++    )
++    checks.add_argument("max", type=whole_number, metavar="<max>")
++    checks.set_defaults(run=check)
+     args = parser.parse_args()
+     args.run(args)
+ 
+diff --git a/tests/test_linecount.py b/tests/test_linecount.py
+--- a/tests/test_linecount.py
++++ b/tests/test_linecount.py
+@@ -20,3 +20,30 @@ class Count(unittest.TestCase):
+         code, stdout, stderr = linecount(b"\xff", "count")
+         self.assertEqual((code, stdout), (1, b""))
+         self.assertTrue(stderr.startswith(b"stdin: "))
++
++
++class Check(unittest.TestCase):
++    def test_as_many_lines_as_are_allowed_pass(self):
++        for stdin in (b"", b"one\n", b"one\ntwo\n"):
++            with self.subTest(stdin=stdin):
++                self.assertEqual(linecount(stdin, "check", "2"), (0, b"", b""))
++
++    def test_one_line_more_exits_1(self):
++        said = b"stdin: 3 lines, and at most 2 are allowed\n"
++        self.assertEqual(linecount(b"one\ntwo\nthree\n", "check", "2"), (1, b"", said))
++
++    def test_text_that_is_not_utf_8_exits_1(self):
++        code, stdout, stderr = linecount(b"\xff", "check", "2")
++        self.assertEqual((code, stdout), (1, b""))
++        self.assertTrue(stderr.startswith(b"stdin: "))
++
++    def test_a_max_that_is_no_whole_number_is_a_usage_error(self):
++        for maximum, said in (
++            ("-1", "argument <max>: '-1' is no whole number\n"),
++            ("two", "argument <max>: 'two' is no whole number\n"),
++            ("\u0663", "argument <max>: '\u0663' is no whole number\n"),
++        ):
++            with self.subTest(maximum=maximum):
++                code, stdout, stderr = linecount(b"", "check", "--", maximum)
++                self.assertEqual((code, stdout), (2, b""))
++                self.assertTrue(stderr.endswith(said.encode()))
