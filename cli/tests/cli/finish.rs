@@ -652,6 +652,8 @@ fn hook_command(repo: &Repo, event: &str, path: &str) -> std::process::Output {
         .args(["-c", command.as_str().unwrap()])
         .env("PATH", path)
         .env_remove("NS_SESSION")
+        .env_remove("NS_DEV")
+        .env_remove("NS_DISPATCHED")
         .current_dir(&repo.path)
         .stdin(std::process::Stdio::null())
         .output()
