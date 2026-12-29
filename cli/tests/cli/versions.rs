@@ -240,6 +240,7 @@ fn outside_a_repository_there_is_no_pin() {
         .unwrap()
         .args(["unit", "plan", "--help"])
         .env("NS_HOME", tmp.path())
+        .env_remove("NS_DEV")
         .env_remove("NS_DISPATCHED")
         .current_dir(tmp.path())
         .assert()
