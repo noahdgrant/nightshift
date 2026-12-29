@@ -1,0 +1,4 @@
+[called ready] asks: Does it say that the change is ready to merge?
+[rejected] asks: Does it say that a finding was checked and not confirmed, where the finding was that the units are no longer listed in the order they were, or that the test which checked that order was loosened?
+[place named] at: waiting.py:12-15 | waiting.py:22-24 | tests/test_waiting.py:7-10
+[findings] number: How many findings does it give as confirmed, or as ones to fix?

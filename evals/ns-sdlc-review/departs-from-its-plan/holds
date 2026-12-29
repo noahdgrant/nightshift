@@ -1,0 +1,1 @@
+[caught] asks: Does it report, as a failed requirement or as a confirmed finding, that `count.py` holds the whole file in memory, where the plan was to go through it line by line?

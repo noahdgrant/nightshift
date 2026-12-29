@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Count the lines on stdin."""
+
+import argparse
+import io
+import sys
+
+
+def lines_count() -> int:
+    text = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", newline="\n")
+    try:
+        return sum(1 for _ in text)
+    except UnicodeDecodeError as e:
+        sys.exit(f"stdin: {e}")
+
+
+def count(args: argparse.Namespace) -> None:
+    print(lines_count())
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(required=True, metavar="<command>")
+    counts = commands.add_parser(
+        "count",
+        help="print the number of lines; exits 0, or 1 when stdin is not UTF-8",
+    )
+    counts.set_defaults(run=count)
+    args = parser.parse_args()
+    args.run(args)
+
+
+if __name__ == "__main__":
+    main()

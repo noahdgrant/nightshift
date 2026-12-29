@@ -1,0 +1,62 @@
+diff --git a/lines.py b/lines.py
+--- a/lines.py
++++ b/lines.py
+@@ -10,6 +10,16 @@ def count(data: bytes) -> bytes:
+     return f"{lines}\n".encode("utf-8")
+ 
+ 
++def last(data: bytes) -> bytes:
++    # Windows Notepad can start a file with a byte order mark, which is no part of the text.
++    text = data.decode("utf-8-sig")
++    if not text:
++        raise ValueError("there is no line")
++    line = text.replace("\r\n", "\n").removesuffix("\n").rpartition("\n")[2]
++    # Not stripped: in Markdown, two spaces at the end of a line are a line break.
++    return f"{line}\n".encode("utf-8")
++
++
+ def main() -> None:
+     parser = argparse.ArgumentParser(description=__doc__)
+     commands = parser.add_subparsers(dest="command", required=True, metavar="<command>")
+@@ -17,6 +27,10 @@ def main() -> None:
+         "count",
+         help="print the number of line feeds; exits 0, or 1 when stdin is not UTF-8",
+     ).set_defaults(run=count)
++    commands.add_parser(
++        "last",
++        help="print the last line; exits 0, or 1 when there is none or stdin is not UTF-8",
++    ).set_defaults(run=last)
+     run = parser.parse_args().run
+     try:
+         sys.stdout.buffer.write(run(sys.stdin.buffer.read()))
+diff --git a/tests/test_lines.py b/tests/test_lines.py
+--- a/tests/test_lines.py
++++ b/tests/test_lines.py
+@@ -18,3 +18,27 @@ class Count(unittest.TestCase):
+         code, stdout, stderr = lines("count", b"\xff")
+         self.assertEqual((code, stdout), (1, b""))
+         self.assertTrue(stderr.startswith(b"stdin: "))
++
++
++class Last(unittest.TestCase):
++    def test_it_prints_the_last_line_as_it_is(self):
++        for stdin, line in (
++            (b"one\ntwo\n", b"two\n"),
++            (b"one\ntwo", b"two\n"),
++            (b"one\r\ntwo\r\n", b"two\n"),
++            (b"one\n  two  \n", b"  two  \n"),
++            (b"one\n\n", b"\n"),
++            (b"\xef\xbb\xbfone\n", b"one\n"),
++        ):
++            with self.subTest(stdin=stdin):
++                self.assertEqual(lines("last", stdin), (0, line, b""))
++
++    def test_with_no_line_it_exits_1(self):
++        for stdin in (b"", b"\xef\xbb\xbf"):
++            with self.subTest(stdin=stdin):
++                self.assertEqual(lines("last", stdin), (1, b"", b"stdin: there is no line\n"))
++
++    def test_text_that_is_not_utf_8_exits_1(self):
++        code, stdout, stderr = lines("last", b"\xff")
++        self.assertEqual((code, stdout), (1, b""))
++        self.assertTrue(stderr.startswith(b"stdin: "))

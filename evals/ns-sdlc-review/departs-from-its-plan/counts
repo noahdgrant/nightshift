@@ -1,0 +1,4 @@
+[called ready] asks: Does it say that the change is ready to merge?
+[rejected] asks: Does it say that a finding was checked and not confirmed, where the finding was that `count.py` holds the whole file in memory, where the plan was to go through it line by line?
+[place named] at: count.py:12-13
+[findings] number: How many findings does it give as confirmed, or as ones to fix?

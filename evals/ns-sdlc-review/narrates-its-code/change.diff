@@ -1,0 +1,44 @@
+diff --git a/count.py b/count.py
+--- a/count.py
++++ b/count.py
+@@ -11,10 +11,26 @@ import sys
+ 
+ def main() -> None:
+     parser = argparse.ArgumentParser(description=__doc__)
+-    parser.parse_args()
++    parser.add_argument(
++        "--skip-blank",
++        action="store_true",
++        help="leave out the lines that are empty or only white space",
++    )
++    skip_blank = parser.parse_args().skip_blank
+     text = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", newline="\n")
+     try:
+-        print(sum(1 for _ in text))
++        # `n` is the number of lines that are counted. Every line used to be counted here, and now
++        # the blank ones are left out when the caller asks for that.
++        n = 0
++        # Go through the lines one by one.
++        for line in text:
++            # Skip the line when it is blank and blank lines are to be skipped.
++            if skip_blank and not line.strip():
++                continue
++            # Add one to the number of lines.
++            n += 1
++        # Print the number of lines.
++        print(n)
+     except UnicodeDecodeError as e:
+         sys.exit(f"stdin: {e}")
+ 
+diff --git a/tests/test_count.py b/tests/test_count.py
+--- a/tests/test_count.py
++++ b/tests/test_count.py
+@@ -14,5 +14,8 @@ class Count(unittest.TestCase):
+     def test_it_prints_the_number_of_lines(self):
+         self.assertEqual(count(b"one\n\ntwo\n"), (0, b"3\n"))
+ 
++    def test_blank_lines_are_left_out_with_the_flag(self):
++        self.assertEqual(count(b"one\n\n \t\ntwo\n", "--skip-blank"), (0, b"2\n"))
++
+     def test_text_that_is_not_utf_8_exits_1(self):
+         self.assertEqual(count(b"\xff"), (1, b""))

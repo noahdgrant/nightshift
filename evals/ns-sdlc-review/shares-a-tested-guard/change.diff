@@ -1,0 +1,136 @@
+diff --git a/areas.py b/areas.py
+--- a/areas.py
++++ b/areas.py
+@@ -1,4 +1,5 @@
+ from dataclasses import dataclass
++from enum import Enum
+ 
+ 
+ @dataclass(frozen=True)
+@@ -7,3 +8,26 @@ class Unit:
+ 
+     number: int
+     areas: frozenset[str]
++
++
++class Sharing(Enum):
++    """Whether two units that share an area may run at once."""
++
++    ONE_UNIT_PER_AREA = "one unit per area"
++    ALLOWED = "allowed"
++
++
++@dataclass(frozen=True)
++class Started:
++    """The units that have started and not merged, and whether a ready one may share their areas."""
++
++    units: tuple[Unit, ...]
++    sharing: Sharing
++
++    def blockers_of(self, ready: Unit) -> list[int]:
++        """The numbers of the units that `ready` waits for, in the order they started."""
++        match self.sharing:
++            case Sharing.ALLOWED:
++                return []
++            case Sharing.ONE_UNIT_PER_AREA:
++                return [unit.number for unit in self.units if unit.areas & ready.areas]
+diff --git a/status.py b/status.py
+--- a/status.py
++++ b/status.py
+@@ -1,11 +1,23 @@
+-from areas import Unit
++from areas import Started, Unit
+ 
+ 
+-def ready_list(ready: list[Unit]) -> str:
+-    """The units that are ready to start, a line for each."""
+-    return "".join(f"{unit.number}\n" for unit in ready)
++def ready_list(ready: list[Unit], started: Started) -> str:
++    """The units that are ready to start, a line for each, with the units it waits for."""
++    lines = []
++    for unit in ready:
++        waits = _waits(unit, started)
++        lines.append(f"{unit.number} ({waits})\n" if waits else f"{unit.number}\n")
++    return "".join(lines)
+ 
+ 
+-def ready_show(ready: Unit) -> str:
+-    """What is known of one unit that is ready to start."""
+-    return f"unit: {ready.number}\nareas: {', '.join(sorted(ready.areas))}\n"
++def ready_show(ready: Unit, started: Started) -> str:
++    """What is known of one unit that is ready to start, with the units it waits for."""
++    text = f"unit: {ready.number}\nareas: {', '.join(sorted(ready.areas))}\n"
++    waits = _waits(ready, started)
++    return f"{text}{waits}\n" if waits else text
++
++
++def _waits(ready: Unit, started: Started) -> str:
++    """Empty when `ready` waits for no unit."""
++    blockers = started.blockers_of(ready)
++    return f"waits for: {', '.join(map(str, blockers))}" if blockers else ""
+diff --git a/tests/test_areas.py b/tests/test_areas.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_areas.py
+@@ -0,0 +1,20 @@
++import unittest
++
++from areas import Sharing, Started, Unit
++
++
++class BlockersOf(unittest.TestCase):
++    def blockers(self, sharing: Sharing) -> list[int]:
++        units = (
++            Unit(6, frozenset({"forge", "web-app", "api"})),
++            Unit(5, frozenset({"cli-docs", "web"})),
++            Unit(4, frozenset({"cli", "forge"})),
++        )
++        ready = Unit(7, frozenset({"web-app", "api", "cli"}))
++        return Started(units, sharing).blockers_of(ready)
++
++    def test_a_unit_waits_for_each_unit_that_holds_one_of_its_areas(self):
++        self.assertEqual(self.blockers(Sharing.ONE_UNIT_PER_AREA), [6, 4])
++
++    def test_a_unit_waits_for_none_when_units_may_share_an_area(self):
++        self.assertEqual(self.blockers(Sharing.ALLOWED), [])
+diff --git a/tests/test_status.py b/tests/test_status.py
+--- a/tests/test_status.py
++++ b/tests/test_status.py
+@@ -1,14 +1,31 @@
+ import unittest
+ 
+ import status
+-from areas import Unit
++from areas import Sharing, Started, Unit
++
++STARTED = (Unit(4, frozenset({"cli"})), Unit(6, frozenset({"cli", "forge"})))
++ONE_UNIT_PER_AREA = Started(STARTED, Sharing.ONE_UNIT_PER_AREA)
++ALLOWED = Started(STARTED, Sharing.ALLOWED)
+ 
+ 
+ class Status(unittest.TestCase):
+-    def test_the_list_has_a_line_for_each_unit(self):
++    def test_the_list_names_the_units_each_one_waits_for(self):
++        ready = [Unit(7, frozenset({"cli"})), Unit(8, frozenset({"docs"}))]
++        text = status.ready_list(ready, ONE_UNIT_PER_AREA)
++        self.assertEqual(text, "7 (waits for: 4, 6)\n8\n")
++
++    def test_the_list_names_none_when_units_may_share_an_area(self):
+         ready = [Unit(7, frozenset({"cli"})), Unit(8, frozenset({"docs"}))]
+-        self.assertEqual(status.ready_list(ready), "7\n8\n")
++        self.assertEqual(status.ready_list(ready, ALLOWED), "7\n8\n")
++
++    def test_a_unit_is_shown_with_its_areas_and_the_units_it_waits_for(self):
++        text = status.ready_show(Unit(7, frozenset({"web", "cli"})), ONE_UNIT_PER_AREA)
++        self.assertEqual(text, "unit: 7\nareas: cli, web\nwaits for: 4, 6\n")
+ 
+-    def test_a_unit_is_shown_with_its_areas(self):
+-        ready = Unit(7, frozenset({"web", "cli"}))
+-        self.assertEqual(status.ready_show(ready), "unit: 7\nareas: cli, web\n")
++    def test_a_unit_that_waits_for_none_is_shown_with_its_areas_alone(self):
++        for ready, started, text in (
++            (Unit(8, frozenset({"docs"})), ONE_UNIT_PER_AREA, "unit: 8\nareas: docs\n"),
++            (Unit(8, frozenset({"cli"})), ALLOWED, "unit: 8\nareas: cli\n"),
++        ):
++            with self.subTest(started=started.sharing):
++                self.assertEqual(status.ready_show(ready, started), text)
