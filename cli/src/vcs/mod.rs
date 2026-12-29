@@ -101,6 +101,9 @@ pub trait Vcs {
     /// is left as it is.
     fn workspace_restore(&self, path: &Path, saved: &str) -> Result<bool>;
 
+    /// `path` is in the workspace `root`. A committed file is not ignored, whatever the patterns say.
+    fn path_is_ignored(&self, root: &Path, path: &Path) -> Result<bool>;
+
     /// Shared by all of the repository's workspaces.
     fn state_dir_find(&self, root: &Path) -> Result<PathBuf>;
 

@@ -959,6 +959,19 @@ mod tests {
     }
 
     #[test]
+    fn build_and_troubleshoot_name_the_eval_design_skill_which_may_start_on_its_own() {
+        for name in [BUILD, TROUBLESHOOT] {
+            let skill = load_for_unit(name).unwrap();
+            assert!(skill.contains("`ns-design-eval`"), "{name}");
+        }
+        let (name, text) = embedded()
+            .iter()
+            .find(|(n, _)| *n == "ns-design-eval")
+            .unwrap();
+        assert!(!file_for_session(name, text, Checkout::Unit).contains("disable-model-invocation"));
+    }
+
+    #[test]
     fn build_and_review_name_the_whiteboard_defence_skill() {
         for name in [BUILD, REVIEW] {
             let skill = load_for_unit(name).unwrap();

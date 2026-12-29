@@ -907,6 +907,7 @@ fn against_counts_each_point_with_the_skill_as_it_was_and_as_it_is_now() {
     .success();
     let report = report(&out);
     assert_eq!(report["against"], before.as_str());
+    assert_eq!(report["not_compared"], Value::Null);
     let case = &report["cases"][0];
     assert_eq!(case["change"], "better");
     let held =
@@ -1011,6 +1012,81 @@ fn against_measures_the_files_from_the_project_and_fills_in_what_the_commit_lack
         err.contains("has no kettle, so its runs get it as it is now"),
         "{err}"
     );
+}
+
+/// A project whose `ns-sdlc-review` ns put there, with one case of it and `REVIEW.md`, all committed
+/// that git does not ignore.
+fn synced(repo: Repo) -> Repo {
+    Command::cargo_bin("ns")
+        .unwrap()
+        .args(["repository", "sync"])
+        .current_dir(&repo.path)
+        .assert()
+        .success();
+    file(&repo, "REVIEW.md", "old page\n");
+    file(&repo, "evals/ns-sdlc-review/from-project", "REVIEW.md\n");
+    case(&repo, "ns-sdlc-review", "one", &[("holds", "says: tea\n")]);
+    commit(&repo);
+    let tracked = git(&repo.path, &["ls-files", ".claude/skills"]);
+    assert_eq!(tracked.trim(), "");
+    repo
+}
+
+#[test]
+fn against_a_change_of_the_review_page_both_sides_get_the_synced_review_skill() {
+    let framework = Repo::bare();
+    file(
+        &framework,
+        ".nightshift/nightshift.toml",
+        "layer = \"framework\"\n",
+    );
+    for repo in [synced(framework), synced(Repo::new())] {
+        file(&repo, "REVIEW.md", "new page\n");
+        let body = r#"{ cat REVIEW.md; head -2 .claude/skills/ns-sdlc-review/SKILL.md; } > "$b/files.$n"; say tea"#;
+        let extra = ["--runs", "1", "--against", "HEAD"];
+        let out = eval(&repo, "ns-sdlc-review", body, &extra).success();
+        let skill = "---\nname: ns-sdlc-review\n";
+        assert_eq!(seen(&repo, "files.1"), format!("old page\n{skill}"));
+        assert_eq!(seen(&repo, "files.2"), format!("new page\n{skill}"));
+        let err = stderr(&out);
+        let named: Vec<_> = err
+            .lines()
+            .filter(|l| l.contains("ns-sdlc-review"))
+            .collect();
+        assert_eq!(
+            named,
+            ["ns: ns-sdlc-review itself is not compared: both sides get it as it is now"]
+        );
+        assert_eq!(report(&out)["not_compared"], "ns-sdlc-review");
+    }
+}
+
+#[test]
+fn against_with_a_synced_skill_and_nothing_changed_says_why_there_is_nothing_to_compare() {
+    let repo = synced(Repo::new());
+    let err = refused(&repo, "ns-sdlc-review", &["--against", "HEAD"]);
+    assert!(err.contains("nothing to compare"), "{err}");
+    assert!(
+        err.contains("The commit lacks ns-sdlc-review, which ns put there and git ignores"),
+        "{err}"
+    );
+}
+
+#[test]
+fn against_a_skill_of_the_projects_own_that_git_ignores_is_still_an_error() {
+    let repo = Repo::new();
+    file(&repo, ".gitignore", ".claude/skills/\n");
+    file(&repo, "REVIEW.md", "old page\n");
+    file(&repo, "evals/tea/from-project", "REVIEW.md\n");
+    case(&repo, "tea", "green", &[("holds", "says: tea\n")]);
+    file(
+        &repo,
+        ".claude/skills/tea/SKILL.md",
+        "---\nname: tea\n---\nMake it.\n",
+    );
+    commit(&repo);
+    file(&repo, "REVIEW.md", "new page\n");
+    assert!(refused(&repo, "tea", &["--against", "HEAD"]).contains("has no skill tea"));
 }
 
 #[test]

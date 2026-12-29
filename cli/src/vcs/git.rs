@@ -281,6 +281,25 @@ impl Vcs for Git {
         Ok(Path::new(&common).join("ns"))
     }
 
+    fn path_is_ignored(&self, root: &Path, path: &Path) -> Result<bool> {
+        // Git refuses a path that goes through a link.
+        let path = std::fs::canonicalize(path)
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        let out = command(root, &["check-ignore", "--quiet", "--"])
+            .arg(&path)
+            .output()
+            .context("cannot run git")?;
+        match out.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            Some(_) | None => bail!(
+                "cannot tell whether {} is ignored: {}",
+                path.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        }
+    }
+
     fn ignore_add(&self, root: &Path, pattern: &str) -> Result<()> {
         exclude(root, pattern)
     }

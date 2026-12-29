@@ -45,7 +45,7 @@ Every path, command or file a committed file names exists in a fresh checkout, o
 
 ## Design has skills of its own
 
-The rules for an API, a command line, a network service, a CI pipeline, permissions, documentation and the structure of code are in the skills `ns-design-api`, `ns-design-cli`, `ns-design-service`, `ns-design-ci`, `ns-design-permission`, `ns-design-documentation` and `ns-design-architecture`. A change of that kind is held to them.
+The rules for an API, a command line, a network service, a CI pipeline, permissions, documentation, a skill or a prompt, and the structure of code are in the skills `ns-design-api`, `ns-design-cli`, `ns-design-service`, `ns-design-ci`, `ns-design-permission`, `ns-design-documentation`, `ns-design-eval` and `ns-design-architecture`. A change of that kind is held to them.
 
 ## No issue numbers in committed files
 
