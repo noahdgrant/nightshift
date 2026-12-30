@@ -43,7 +43,7 @@ A slice is one thin change through every layer it needs that delivers one behavi
 - When the spec builds or changes a network service, the slices include the always items at each boundary it adds. Use `ns-design-service`.
 - When the spec adds or changes an interface other code calls, the first slice that touches it writes its contract, and each change to it is an addition. Use `ns-design-api`.
 - When the spec adds a module, a dependency or a boundary to a tool or service, the first slice that touches the boundary also creates its seam. Use `ns-design-architecture`.
-- When the spec adds or changes who may do what, each slice that adds an action also adds its permission and the check of it. Use `ns-design-permission`.
+- When the spec adds or changes who may do what, each slice that adds an action also adds the check of who may do it, in the access model the app has or the spec chose. Use `ns-design-permission`.
 
 Done when every Must and Should requirement, or every one when they have no priority, is covered by a slice and no slice covers nothing in the spec.
 
