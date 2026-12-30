@@ -173,7 +173,13 @@ impl Look<'_> {
             None => CommitNamed::Missing,
         };
         let tool = match (merge.asked.when, merge.asked.read, &place.name) {
-            (MergeWhen::Now, MergeRead::Whole, _) if place.anywhere() => ToolCall::Sure,
+            (MergeWhen::Now, MergeRead::Whole, _) if place.anywhere() => {
+                if place.names_repository_of(&seen) {
+                    ToolCall::Sure
+                } else {
+                    ToolCall::Unsure
+                }
+            }
             (MergeWhen::Now, MergeRead::Whole, ChangeRequestName::Given(_)) => {
                 ToolCall::RepositoryMissing
             }

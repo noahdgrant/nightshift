@@ -183,6 +183,10 @@ pub trait Forge {
     /// read and on no other. For a merge, that one is also in the repository of `dir`.
     fn change_request_action_sure(&self, dir: &Path, words: &[String]) -> bool;
 
+    /// Whether `words` merges one change request in one of the forms that are read whole, and itself
+    /// names `repository`, as [`Forge::repository_name_get`] gives it.
+    fn change_request_merge_names(&self, words: &[String], repository: &str) -> bool;
+
     fn guarded_get(&self) -> crate::containment::Guarded;
 
     fn change_request_find(&self, dir: &Path, name: &ChangeRequestName) -> Result<HeadAndLabels>;
@@ -473,6 +477,32 @@ impl ChangeRequestPlace {
             ChangeRequestName::CurrentBranch => false,
         }
     }
+
+    /// Whether it names the repository that the forge found `seen` in, and names no other.
+    pub fn names_repository_of(&self, seen: &ChangeRequestSeen) -> bool {
+        let by_address = match &self.name {
+            ChangeRequestName::Given(name) if name.contains("://") => {
+                let same = name.get(..seen.url.len());
+                same.is_some_and(|same| same.eq_ignore_ascii_case(&seen.url))
+                    && !name[seen.url.len()..].starts_with(|c: char| c.is_ascii_digit())
+            }
+            ChangeRequestName::Given(_) | ChangeRequestName::CurrentBranch => {
+                self.repository.is_some()
+            }
+        };
+        let by_name = self
+            .repository
+            .as_ref()
+            .is_none_or(|named| repository_named(&seen.repository, named));
+        by_address && by_name
+    }
+}
+
+/// Whether a command or a tool that names `named`, with its host or without, means `repository`.
+pub fn repository_named(repository: &str, named: &str) -> bool {
+    [repository, repository_hostless(repository)]
+        .iter()
+        .any(|repository| repository.eq_ignore_ascii_case(named))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -538,6 +568,19 @@ pub struct ChangeRequestSeen {
     pub commit: String,
     pub base: String,
     pub files: u64,
+}
+
+impl ChangeRequestSeen {
+    /// Without its host, as a person names it.
+    pub fn repository_short(&self) -> &str {
+        repository_hostless(&self.repository)
+    }
+}
+
+pub fn repository_hostless(repository: &str) -> &str {
+    repository
+        .split_once('/')
+        .map_or(repository, |(_, short)| short)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -729,6 +772,9 @@ mod tests {
             _: &Path,
             _: &crate::forge::ChangeRequestPlace,
         ) -> Result<Vec<String>> {
+            unreachable!()
+        }
+        fn change_request_merge_names(&self, _: &[String], _: &str) -> bool {
             unreachable!()
         }
         fn change_request_action_sure(&self, _: &Path, _: &[String]) -> bool {
@@ -952,6 +998,9 @@ mod tests {
             _: &Path,
             _: &crate::forge::ChangeRequestPlace,
         ) -> Result<Vec<String>> {
+            unreachable!()
+        }
+        fn change_request_merge_names(&self, _: &[String], _: &str) -> bool {
             unreachable!()
         }
         fn change_request_action_sure(&self, _: &Path, _: &[String]) -> bool {

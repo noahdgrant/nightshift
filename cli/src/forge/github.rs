@@ -11,10 +11,11 @@ use serde_json::{json, Value};
 use yaml_rust2::{Yaml, YamlLoader};
 
 use super::{
-    Address, ApprovalsGiven, CameFrom, ChangeRequest, ChangeRequestAction, ChangeRequestName,
-    ChangeRequestPlace, ChangeRequestSeen, ChangeRequestVerb, ChangeState, Checks, ChecksRequired,
-    ChecksStand, Closed, Comment, EpochSeconds, Filed, Forge, HeadAndLabels, Label, Merge,
-    MergeAsked, MergeRead, MergeTarget, MergeWhen, NotSetUp, Rerun, Unit,
+    repository_named, Address, ApprovalsGiven, CameFrom, ChangeRequest, ChangeRequestAction,
+    ChangeRequestName, ChangeRequestPlace, ChangeRequestSeen, ChangeRequestVerb, ChangeState,
+    Checks, ChecksRequired, ChecksStand, Closed, Comment, EpochSeconds, Filed, Forge,
+    HeadAndLabels, Label, Merge, MergeAsked, MergeRead, MergeTarget, MergeWhen, NotSetUp, Rerun,
+    Unit,
 };
 use crate::containment::Guarded;
 use crate::vcs::Committed;
@@ -1012,9 +1013,24 @@ impl Forge for GitHub {
             // `gh` takes the repository of this variable before the one of `dir`.
             Some(_) if std::env::var_os("GH_REPO").is_some_and(|v| !v.is_empty()) => false,
             Some(Named::MergeHere) => true,
+            // Its host depends on the environment.
+            Some(Named::MergeWithRepository(_)) => false,
             Some(Named::MergeIn(repository)) => self
                 .repository_name_get(dir)
                 .is_ok_and(|here| here.eq_ignore_ascii_case(repository)),
+        }
+    }
+
+    fn change_request_merge_names(&self, words: &[String], repository: &str) -> bool {
+        // `gh` takes the repository of this variable before the one of the directory.
+        if std::env::var_os("GH_REPO").is_some_and(|v| !v.is_empty()) {
+            return false;
+        }
+        match sure_read(words) {
+            None | Some(Named::Close | Named::MergeHere) => false,
+            Some(Named::MergeIn(named) | Named::MergeWithRepository(named)) => {
+                repository_named(repository, named)
+            }
         }
     }
 
@@ -1088,6 +1104,13 @@ impl Forge for GitHub {
             let (parent, _) = file.rsplit_once('/').unwrap_or(("", file));
             field(&format!("d{i}"), &format!("{base}:{parent}"));
             field(&format!("f{i}"), &format!("{base}:{file}"));
+            for (above, directory) in directories_above(parent).enumerate() {
+                let name = format!("d{i}a{above}");
+                field(&name, &format!("{base}:{directory}"));
+                declared += &format!(",${name}:String!");
+                asked +=
+                    &format!(" {name}:object(expression:${name}){{...on Tree{{entries{{name}}}}}}");
+            }
             declared += &format!(",$d{i}:String!,$f{i}:String!");
             asked += &format!(
                 " d{i}:object(expression:$d{i}){{...on Tree{{entries{{name mode}}}}}} f{i}:object(expression:$f{i}){{...on Blob{{text isTruncated}}}}"
@@ -1107,7 +1130,18 @@ impl Forge for GitHub {
         files
             .iter()
             .enumerate()
-            .map(|(i, file)| committed_from(file, &found[format!("d{i}")], &found[format!("f{i}")]))
+            .map(|(i, file)| {
+                let directory = &found[format!("d{i}")];
+                let (parent, _) = file.rsplit_once('/').unwrap_or(("", file));
+                let above = directories_above(parent).enumerate();
+                let above = above.map(|(above, _)| &found[format!("d{i}a{above}")]);
+                // The forge follows no link: it gives one as a file, which has no entries.
+                let link = |object: &Value| object.is_object() && !object["entries"].is_array();
+                if std::iter::once(directory).chain(above).any(link) {
+                    return Ok(Committed::BehindLink);
+                }
+                committed_from(file, directory, &found[format!("f{i}")])
+            })
             .collect()
     }
 
@@ -1748,6 +1782,13 @@ fn head_and_labels(v: &Value) -> HeadAndLabels {
     }
 }
 
+fn directories_above(directory: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(directory.rsplit_once('/'), |(above, _)| {
+        above.rsplit_once('/')
+    })
+    .map(|(above, _)| above)
+}
+
 fn committed_from(file: &str, directory: &Value, blob: &Value) -> Result<Committed> {
     const PLAIN: [u64; 2] = [0o100644, 0o100755];
     let name = file.rsplit('/').next().unwrap_or(file);
@@ -1861,6 +1902,8 @@ enum Named<'a> {
     Close,
     MergeHere,
     MergeIn(&'a str),
+    /// By its number, and the repository in an option.
+    MergeWithRepository(&'a str),
 }
 
 /// Only the forms an approval covers and a refusal can rely on: the options here, none joined with
@@ -1876,6 +1919,7 @@ fn sure_read(words: &[String]) -> Option<Named<'_>> {
     let digits = |word: &str| !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit());
     let commit = |word: &str| word.bytes().all(|b| b.is_ascii_hexdigit());
     let mut name = None;
+    let mut repository = None;
     let mut rest = rest.iter();
     while let Some(word) = rest.next() {
         match *word {
@@ -1888,13 +1932,20 @@ fn sure_read(words: &[String]) -> Option<Named<'_>> {
                 && word
                     .strip_prefix("--match-head-commit=")
                     .is_some_and(commit) => {}
+            word if merges && (matches!(word, "-R" | "--repo") || word.starts_with("--repo=")) => {
+                let named = match word.strip_prefix("--repo=") {
+                    Some(named) => named,
+                    None => rest.next()?,
+                };
+                if expands(named) || repository.replace(named).is_some() {
+                    return None;
+                }
+            }
             "-c" | "--comment" if !merges => {
                 rest.next()?;
             }
             // The shell may make something else of these.
-            word if word.starts_with('-') || word.contains(['$', '`', '*', '?', '[', '{']) => {
-                return None
-            }
+            word if word.starts_with('-') || expands(word) => return None,
             word => {
                 if name.replace(word).is_some() {
                     return None;
@@ -1902,11 +1953,15 @@ fn sure_read(words: &[String]) -> Option<Named<'_>> {
             }
         }
     }
-    match name {
+    match (name, repository) {
         _ if !merges => Some(Named::Close),
-        None => Some(Named::MergeHere),
-        Some(number) if digits(number) => Some(Named::MergeHere),
-        Some(address) => {
+        (None, None) => Some(Named::MergeHere),
+        (Some(number), None) if digits(number) => Some(Named::MergeHere),
+        (Some(number), Some(repository)) if digits(number) => {
+            Some(Named::MergeWithRepository(repository))
+        }
+        (_, Some(_)) => None,
+        (Some(address), None) => {
             let (repository, number) = address.strip_prefix("https://")?.rsplit_once("/pull/")?;
             digits(number).then_some(Named::MergeIn(repository))
         }

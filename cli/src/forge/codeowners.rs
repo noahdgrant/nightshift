@@ -57,7 +57,7 @@ pub fn read(vcs: &dyn Vcs, dir: &Path, commit: &str) -> Result<Owners> {
 pub fn of(found: [Committed; 3]) -> Owners {
     for (place, found) in PLACES.into_iter().zip(found) {
         match found {
-            Committed::Missing => {}
+            Committed::Missing | Committed::BehindLink => {}
             Committed::Plain(text) => return parse(place, &text),
             Committed::Other => {
                 return Owners::Unreadable {

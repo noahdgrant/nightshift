@@ -1,11 +1,11 @@
 use std::path::Path;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, ensure, Context, Result};
 use chrono::{DateTime, Duration, Local, NaiveTime};
 use clap::Args as ClapArgs;
 use serde_json::{json, Value};
 
-use crate::approvals::{Approvals, FileApprovals, Reach};
+use crate::approvals::{Approvals, FileApprovals, Reach, Repository};
 use crate::forge::{ChangeRequestName, ChangeRequestPlace, ChangeRequestSeen, Forge};
 use crate::layer::{self, Layer};
 use crate::merge_guard::reason_show;
@@ -38,6 +38,10 @@ pub struct Args {
     /// no later one. The merge must name that commit. Can be given more than once.
     #[arg(long, value_name = "NUMBER", conflicts_with_all = ["units", "all", "until", "spec", "plan"])]
     change_request: Vec<u64>,
+    /// The repository of the `--change-request`, when it is another: `owner/name`, or a name alone
+    /// for the owner of this one.
+    #[arg(long, value_parser = RepositoryNamed::parse, requires = "change_request")]
+    repository: Option<RepositoryNamed>,
     /// When `--all` ends, a time of day like 06:30; one already past today means tomorrow.
     #[arg(long, value_parser = until::time_parse, conflicts_with = "revoke")]
     until: Option<NaiveTime>,
@@ -119,6 +123,76 @@ fn merges_approve(
     approve(&approvals, args, &reach, now, say)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RepositoryNamed {
+    /// `None` for the owner of the repository it is named in.
+    owner: Option<String>,
+    name: String,
+}
+
+impl RepositoryNamed {
+    fn parse(text: &str) -> Result<RepositoryNamed> {
+        let (owner, name) = match text.split_once('/') {
+            Some((owner, name)) => (Some(owner), name),
+            None => (None, text),
+        };
+        let plain = |part: &str| {
+            let known = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+            !part.is_empty()
+                && part.chars().all(known)
+                && !part.starts_with('-')
+                && !matches!(part, "." | "..")
+        };
+        ensure!(
+            plain(name) && owner.is_none_or(plain),
+            "write a repository as `owner/name`, or its name alone"
+        );
+        // Either may be meant for something else: a second change request, or every one.
+        ensure!(
+            owner.is_some()
+                || !(name.eq_ignore_ascii_case("all") || name.bytes().all(|b| b.is_ascii_digit())),
+            "write a repository of this name as `owner/name`"
+        );
+        Ok(RepositoryNamed {
+            owner: owner.map(String::from),
+            name: name.to_string(),
+        })
+    }
+
+    fn find(&self, forge: &dyn Forge, root: &Path) -> Result<Repository> {
+        let here = forge.repository_name_get(root)?;
+        let (host, rest) = here
+            .split_once('/')
+            .context("the forge did not name the host of this repository")?;
+        let (own, _) = rest
+            .rsplit_once('/')
+            .context("the forge did not name the owner of this repository")?;
+        let owner = self.owner.as_deref().unwrap_or(own);
+        let full = format!("{host}/{owner}/{}", self.name);
+        Ok(if full.eq_ignore_ascii_case(&here) {
+            Repository::Own
+        } else {
+            Repository::Other(full)
+        })
+    }
+}
+
+impl std::fmt::Display for RepositoryNamed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(owner) = &self.owner {
+            write!(f, "{owner}/")?;
+        }
+        f.write_str(&self.name)
+    }
+}
+
+fn repository_find(forge: &dyn Forge, root: &Path, args: &Args) -> Result<Repository> {
+    match &args.repository {
+        Some(named) => named.find(forge, root),
+        None => Ok(Repository::Own),
+    }
+}
+
 /// An approval that is the whole message of a person to a session. A harness does not say who wrote
 /// a message, so the hook on tool calls refuses a session every text that this reads as one.
 pub struct Message {
@@ -134,17 +208,24 @@ impl Message {
         let words: Vec<&str> = text.split(' ').collect();
         // A phone writes the first letter of a message large.
         match words[..] {
-            ["approve" | "Approve", given] => {
-                let number: u64 = given.parse().ok()?;
-                if number.to_string() != given {
-                    return None;
-                }
+            ["approve" | "Approve", given] => Some(Message {
+                args: Args {
+                    change_request: vec![number_read(given)?],
+                    ..Args::default()
+                },
+                command: format!("ns unit approve --change-request {given}"),
+            }),
+            ["approve" | "Approve", repository, given] => {
+                let repository = RepositoryNamed::parse(repository).ok()?;
                 Some(Message {
+                    command: format!(
+                        "ns unit approve --change-request {given} --repository {repository}"
+                    ),
                     args: Args {
-                        change_request: vec![number],
+                        change_request: vec![number_read(given)?],
+                        repository: Some(repository),
                         ..Args::default()
                     },
-                    command: format!("ns unit approve --change-request {number}"),
                 })
             }
             ["approve" | "Approve", "all", "until", time] => Some(Message {
@@ -202,7 +283,9 @@ impl Message {
         let covers_units = self.args.all && layer::read(&root)?.layer() == Layer::Factory;
         if warning.is_some() && !covers_units {
             let forge = forge::get();
-            change_requests_find(forge.as_ref(), &root, &checkout, &self.args.change_request)?;
+            let repository = repository_find(forge.as_ref(), &root, &self.args)?;
+            let numbers = &self.args.change_request;
+            change_requests_find(forge.as_ref(), &root, &checkout, &repository, numbers)?;
             return Err(Unanswerable(CHECKS_OFF.to_string()).into());
         }
         let mut said = Vec::new();
@@ -212,6 +295,11 @@ impl Message {
         said.extend(warning.map(|warning| format!("But {warning}")));
         Ok(said.join(" "))
     }
+}
+
+fn number_read(given: &str) -> Option<u64> {
+    let number: u64 = given.parse().ok()?;
+    (number.to_string() == given).then_some(number)
 }
 
 /// Why no approval given beforehand lets this merge go through, however it is given.
@@ -238,15 +326,30 @@ fn change_requests_find(
     forge: &dyn Forge,
     root: &Path,
     checkout: &Path,
+    repository: &Repository,
     numbers: &[u64],
 ) -> Result<Vec<(u64, ChangeRequestSeen)>> {
     let find = |number: &u64| {
         let place = ChangeRequestPlace {
             name: ChangeRequestName::Given(number.to_string()),
-            repository: None,
+            repository: match repository {
+                Repository::Own => None,
+                Repository::Other(name) => Some(name.clone()),
+            },
         };
-        let seen = forge.change_request_see(root, &place)?;
-        match unanswerable_find(forge, root, checkout, *number, &seen)? {
+        let looked = forge.change_request_see(root, &place);
+        let seen = match repository {
+            Repository::Own => looked.with_context(|| format!("the forge does not give change request {number} of this repository; for one of another repository the whole message is `approve <repository> {number}`, and the command has `--repository <repository>` too"))?,
+            Repository::Other(name) => {
+                let seen = looked?;
+                if !seen.repository.eq_ignore_ascii_case(name) {
+                    let now = seen.repository_short();
+                    return Err(Unanswerable(format!("the repository named is {now} now, so name it as that")).into());
+                }
+                seen
+            }
+        };
+        match unanswerable_find(forge, root, checkout, repository, *number, &seen)? {
             Some(why) => Err(Unanswerable(why).into()),
             None => Ok((*number, seen)),
         }
@@ -258,33 +361,54 @@ fn unanswerable_find(
     forge: &dyn Forge,
     root: &Path,
     checkout: &Path,
+    repository: &Repository,
     number: u64,
     seen: &ChangeRequestSeen,
 ) -> Result<Option<String>> {
+    let named = match repository {
+        Repository::Own => format!("change request {number}"),
+        Repository::Other(_) => {
+            format!("change request {number} of {}", seen.repository_short())
+        }
+    };
     if let Some(unit) = unit_of(seen) {
-        let advice = match layer::read(root)?.layer() {
-            Layer::Factory => format!("run `ns unit approve {unit}`"),
-            Layer::Framework => {
-                "to approve a unit needs the factory, so merge it yourself".to_string()
+        let advice = match repository {
+            Repository::Own => match layer::read(root)?.layer() {
+                Layer::Factory => format!("run `ns unit approve {unit}`"),
+                Layer::Framework => {
+                    "to approve a unit needs the factory, so merge it yourself".to_string()
+                }
+            },
+            Repository::Other(_) => {
+                format!("run `ns unit approve {unit}` in a checkout of that repository, or merge it yourself")
             }
         };
-        return Ok(Some(format!(
-            "change request {number} is unit {unit}'s: {advice}"
-        )));
+        return Ok(Some(format!("{named} is unit {unit}'s: {advice}")));
     }
     if !seen.head.own {
-        return Ok(Some(format!("change request {number} is from a fork, and no approval given beforehand covers one: merge it yourself")));
+        return Ok(Some(format!("{named} is from a fork, and no approval given beforehand covers one: merge it yourself")));
     }
-    if let Some(guard) =
-        deploy_guard::branch_guarded(os::get().as_ref(), checkout, &seen.head.branch)
-    {
-        return Ok(Some(format!("no approval given beforehand covers change request {number}: {guard} Merge it yourself")));
+    let os = os::get();
+    let guard = match repository {
+        Repository::Own => deploy_guard::branch_guarded(os.as_ref(), checkout, &seen.head.branch),
+        Repository::Other(_) => deploy_guard::elsewhere_guarded(os.as_ref(), forge, root, seen)?,
+    };
+    if let Some(guard) = guard {
+        return Ok(Some(format!(
+            "no approval given beforehand covers {named}: {guard} Merge it yourself"
+        )));
     }
-    // The hook that judges the merge asks the forge again, so no answer here refuses nothing.
-    let holds = path_holds(forge, root, seen).unwrap_or_default();
+    let holds = path_holds(forge, root, seen);
+    let holds = match repository {
+        // The hook that judges the merge asks the forge again, so no answer here refuses nothing.
+        Repository::Own => holds.unwrap_or_default(),
+        Repository::Other(_) => holds?,
+    };
     Ok(two_people_find(&holds).map(|two| {
         let two = reason_show(two);
-        format!("no approval given beforehand covers change request {number}: {two}. Merge it yourself once they have")
+        format!(
+            "no approval given beforehand covers {named}: {two}. Merge it yourself once they have"
+        )
     }))
 }
 
@@ -297,20 +421,28 @@ fn change_requests_approve(
     args: &Args,
     say: &mut dyn FnMut(Value),
 ) -> Result<()> {
+    let repository = repository_find(forge, root, args)?;
     if args.revoke {
         for number in &args.change_request {
-            approvals.approval_change_request_revoke(*number)?;
-            say(json!({ "change_request": number, "revoked": true }));
+            approvals.approval_change_request_revoke(&repository, *number)?;
+            let mut event = json!({ "change_request": number, "revoked": true });
+            if let Some(named) = &args.repository {
+                event["repository"] = json!(named.to_string());
+            }
+            say(event);
         }
         return Ok(());
     }
-    let found = change_requests_find(forge, root, checkout, &args.change_request)?;
+    let numbers = &args.change_request;
+    let found = change_requests_find(forge, root, checkout, &repository, numbers)?;
     let note = args.note.as_deref();
     for (number, seen) in &found {
-        approvals.approval_change_request_add(*number, seen, note)?;
-        say(
-            json!({ "change_request": number, "approved": "change_request", "commit": seen.commit, "note": note }),
-        );
+        approvals.approval_change_request_add(&repository, *number, seen, note)?;
+        let mut event = json!({ "change_request": number, "approved": "change_request", "commit": seen.commit, "note": note });
+        if args.repository.is_some() {
+            event["repository"] = json!(seen.repository_short());
+        }
+        say(event);
     }
     Ok(())
 }

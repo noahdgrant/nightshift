@@ -449,8 +449,8 @@ One line for each approval it changes:
 
 - a spec or a plan: `{"unit":..,"approved":"spec"|"plan","fingerprint":..,"by":<account>,"next":<what to run>}`
 - a merge: `{"unit":..,"approved":"unit","note":..}` or `{"approved":"all","until":<RFC 3339>,"note":..}`, with `"other_changes":<repository>` and `beware`, a sentence on what that includes, when it covers those too
-- a merge of a change request `ns` did not make: `{"change_request":..,"approved":"change_request","commit":..,"note":..}`
-- with `--revoke`: `{"unit":..,"revoked":true}`, `{"change_request":..,"revoked":true}` or `{"revoked":"all"}`
+- a merge of a change request `ns` did not make: `{"change_request":..,"approved":"change_request","commit":..,"note":..}`, with `"repository":<owner/name>` when `--repository` or the message names one
+- with `--revoke`: `{"unit":..,"revoked":true}`, `{"change_request":..,"revoked":true}`, with `"repository":<as given>` when `--repository` is, or `{"revoked":"all"}`
 
 ## `ns unit grade`
 

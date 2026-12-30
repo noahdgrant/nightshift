@@ -149,7 +149,7 @@ fn pre_tool(input: String, place: Place) -> Result<Option<Decision>> {
         checks,
         rules,
     };
-    if let (false, Call::Shell(call)) = (held, &call) {
+    if let (false, Call::Shell(call)) = (merges, &call) {
         return Ok(session.shell_decide(call));
     }
     let (tell, told) = std::sync::mpsc::channel();

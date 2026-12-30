@@ -19,6 +19,8 @@ pub enum Committed {
     Missing,
     Plain(String),
     Other,
+    /// A directory of its path is a link, which only a checkout follows.
+    BehindLink,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -364,6 +364,7 @@ mod tests {
             "in a command that does not merge",
             "gives no changed file an owner, unless `ns` recorded an approval by that owner that covers this merge",
             "sending `approve <number>` as a whole message",
+            "For a change request of another repository than this session's, ask for `approve <owner>/<name> <number>`",
             "An approval of all merges until a time names none and counts until then",
             "None of these allows a release",
             "--match-head-commit",

@@ -38,7 +38,7 @@ pub fn read(vcs: &dyn Vcs, dir: &Path, commit: &str) -> Result<Paths> {
 
 pub fn of(found: Committed) -> Paths {
     match found {
-        Committed::Missing => Paths::Unset,
+        Committed::Missing | Committed::BehindLink => Paths::Unset,
         Committed::Plain(text) => parse(&text),
         Committed::Other => Paths::Unreadable {
             why: format!("{FILE} is not a plain file"),

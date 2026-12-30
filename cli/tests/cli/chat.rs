@@ -3,16 +3,18 @@ use serde_json::{json, Value};
 
 use crate::common::Repo;
 use crate::hook::{
-    approve, change_request, checks_aside, decided, forge_says, guard, hook, layer_set,
-    other_change, t3_merge, tool_input, two_people, Layer,
+    approve, base_files, change_request, checks, checks_aside, decide, decided, elsewhere,
+    elsewhere_guards, elsewhere_says, forge_says, guard, hook, layer_set, merges_logged,
+    other_change, t3_merge, tool_input, two_people, verdict, Layer, PLAIN,
 };
 use crate::night::{in_half_a_day, in_minutes};
 
 const NUMBER: &str = "approve 34";
+const ELSEWHERE: &str = "approve iof 34";
 const IN_A_TERMINAL: &str = "`ns unit approve --change-request 34` in a terminal instead";
 
 /// Texts that hold the phrase and are not it.
-const NONE: [&str; 15] = [
+const NONE: [&str; 29] = [
     "please approve 34",
     "approve 34 now",
     "approve 34 35",
@@ -27,6 +29,20 @@ const NONE: [&str; 15] = [
     "approve all until later",
     "> approve 34",
     "`approve 34`",
+    "please approve iof 34",
+    "approve iof 34 now",
+    "approve iof #34",
+    "approve iof 034",
+    "approve iof\n34",
+    "approve  iof 34",
+    "approve all 34",
+    "approve o/iof/x 34",
+    "approve o/ 34",
+    "approve /iof 34",
+    "approve o/.. 34",
+    "approve -iof 34",
+    "approve 34 iof",
+    "APPROVE iof 34",
     "",
 ];
 
@@ -168,6 +184,8 @@ fn a_session_cannot_send_what_a_message_approves_with() {
         " Approve 34\n",
         "\u{feff}approve 34",
         "approve all until 06:30",
+        ELSEWHERE,
+        "Approve o/iof 34",
     ] {
         for (name, input) in [
             ("mcp__any__thread_send", json!({ "message": text })),
@@ -323,4 +341,404 @@ fn what_the_forge_does_not_say_refuses_an_approval_only_where_the_approval_needs
     assert!(said.contains("approved nothing"), "{said}");
     assert!(said.contains(IN_A_TERMINAL), "{said}");
     assert_eq!(approvals(&repo), None);
+}
+
+const MERGE_HERE: &str = "gh pr merge 34 --squash --match-head-commit 0123abc";
+const MERGE_ELSEWHERE: &str = "gh pr merge 34 --repo o/iof --squash --match-head-commit 0123abc";
+
+fn elsewhere_hooked() -> Repo {
+    let repo = hooked();
+    elsewhere(&repo);
+    repo
+}
+
+fn elsewhere_merges() -> Vec<String> {
+    vec![
+        MERGE_ELSEWHERE.to_string(),
+        MERGE_ELSEWHERE.replace("--repo o", "-R github.com/o"),
+        MERGE_ELSEWHERE.replace("--repo o", "--repo=O"),
+        "gh pr merge https://github.com/o/iof/pull/34 --match-head-commit 0123abc".to_string(),
+    ]
+}
+
+fn assert_elsewhere(repo: &Repo, expected: &str) {
+    for command in elsewhere_merges() {
+        let said = verdict(repo, &command);
+        assert_eq!(said.as_deref(), Some(expected), "{command}");
+    }
+    let by_tool = t3_merge(repo, json!({ "repository": "o/iof" }));
+    assert_eq!(by_tool.0, expected, "{}", by_tool.1);
+}
+
+#[test]
+fn a_message_that_names_a_repository_lets_the_session_merge_there_and_nowhere_else() {
+    let typed = elsewhere_hooked();
+    let by_flag = ["--change-request", "34", "--repository", "iof"];
+    let printed = approve(&typed, &by_flag).success();
+    let printed: Value = serde_json::from_slice(&printed.get_output().stdout).unwrap();
+    assert_eq!(printed["repository"], "o/iof");
+    for text in [ELSEWHERE, "Approve o/iof 34", "approve O/iof 34\n"] {
+        let repo = elsewhere_hooked();
+        assert_elsewhere(&repo, "ask");
+        let said = prompt(&repo, text).unwrap();
+        for part in [
+            "is recorded in",
+            r#""repository":"o/iof""#,
+            r#""change_request":34"#,
+            r#""commit":"0123abc""#,
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert_eq!(
+            approvals(&repo).unwrap()["change_requests"]
+                .as_object()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_elsewhere(&repo, "allow");
+        let logged = merges_logged(&repo);
+        assert_eq!(logged.len(), 5);
+        for entry in logged {
+            assert_eq!(entry["change_request"], "https://github.com/o/iof/pull/34");
+            assert_eq!(entry["commit"], "0123abc");
+        }
+        assert_eq!(verdict(&repo, MERGE_HERE).as_deref(), Some("ask"));
+        assert_eq!(t3_merge(&repo, json!({})).0, "ask");
+        assert_eq!(t3_merge(&repo, json!({ "repository": null })).0, "ask");
+    }
+}
+
+#[test]
+fn an_approval_elsewhere_holds_for_its_commit_base_and_change_request_alone() {
+    let repo = elsewhere_hooked();
+    prompt(&repo, ELSEWHERE).unwrap();
+    for changed in [
+        json!({ "headRefOid": "4567def" }),
+        json!({ "baseRefName": "release" }),
+        json!({ "url": "https://github.com/o/iof/pull/35" }),
+        json!({ "url": "https://github.com/p/iof/pull/34" }),
+    ] {
+        elsewhere_says(&repo, &changed);
+        assert_elsewhere(&repo, "ask");
+    }
+    elsewhere_says(&repo, &json!({}));
+    assert_elsewhere(&repo, "allow");
+}
+
+#[test]
+fn approvals_of_one_number_in_two_repositories_stand_side_by_side() {
+    let repo = elsewhere_hooked();
+    let here = || verdict(&repo, MERGE_HERE);
+    prompt(&repo, NUMBER).unwrap();
+    assert_elsewhere(&repo, "ask");
+    prompt(&repo, ELSEWHERE).unwrap();
+    assert_elsewhere(&repo, "allow");
+    assert_eq!(here().as_deref(), Some("allow"));
+    let revoke = ["--revoke", "--change-request", "34"];
+    approve(&repo, &[&revoke[..], &["--repository", "O/iof"]].concat()).success();
+    assert_elsewhere(&repo, "ask");
+    assert_eq!(here().as_deref(), Some("allow"));
+    prompt(&repo, ELSEWHERE).unwrap();
+    approve(&repo, &revoke).success();
+    assert_elsewhere(&repo, "allow");
+    assert_eq!(here().as_deref(), Some("ask"));
+}
+
+#[test]
+fn a_message_that_names_this_repository_gives_what_the_number_alone_gives() {
+    let (named, plain) = (hooked(), hooked());
+    let said = prompt(&named, "approve r 34").unwrap();
+    assert!(said.contains(r#""repository":"o/r""#), "{said}");
+    prompt(&plain, NUMBER).unwrap();
+    assert_eq!(approvals(&named), approvals(&plain));
+}
+
+#[test]
+fn an_approval_of_all_covers_no_other_repository() {
+    let repo = elsewhere_hooked();
+    prompt(&repo, &format!("approve all until {}", in_half_a_day())).unwrap();
+    assert_eq!(verdict(&repo, MERGE_HERE).as_deref(), Some("allow"));
+    assert_elsewhere(&repo, "ask");
+}
+
+#[test]
+fn a_merge_elsewhere_names_its_commit_and_passes_its_checks() {
+    let repo = elsewhere_hooked();
+    prompt(&repo, ELSEWHERE).unwrap();
+    let (decision, reason) = decide(&repo, "gh pr merge 34 --repo o/iof").unwrap();
+    assert_eq!(decision, "deny");
+    assert!(reason.contains("`--repo o/iof`"), "{reason}");
+    for command in [
+        format!("{MERGE_ELSEWHERE} --admin"),
+        format!("{MERGE_ELSEWHERE} --repo o/r"),
+    ] {
+        assert_eq!(
+            verdict(&repo, &command).as_deref(),
+            Some("ask"),
+            "{command}"
+        );
+    }
+    forge_says(
+        &repo,
+        "elsewhere/checks.sh",
+        &checks(&[("ci", "fail", "FAILURE")]),
+    );
+    assert_elsewhere(&repo, "deny");
+}
+
+#[test]
+fn an_approval_of_a_unit_covers_none_of_that_number_elsewhere() {
+    let repo = elsewhere_hooked();
+    elsewhere_says(&repo, &json!({ "headRefName": "ns/12" }));
+    approve(&repo, &["12"]).success();
+    assert_elsewhere(&repo, "ask");
+}
+
+#[test]
+fn what_cannot_be_approved_beforehand_is_not_approved_elsewhere_either() {
+    let release = json!({ "headRefName": "release-please--main" });
+    type Change = fn(&Repo);
+    let cases: [(Change, Value, &str); 11] = [
+        (
+            |_| (),
+            json!({ "headRefName": "ns/12" }),
+            "34 of o/iof is unit 12's",
+        ),
+        (|_| (), json!({ "isCrossRepository": true }), "from a fork"),
+        (
+            |_| (),
+            json!({ "url": "https://github.com/p/iof/pull/34" }),
+            "is p/iof now",
+        ),
+        (
+            |repo| elsewhere_guards(repo, PLAIN, "merge: release-please--*"),
+            release.clone(),
+            "docs/agents/deploy.md of o/iof guards `merge: release-please--*`",
+        ),
+        (
+            |repo| elsewhere_guards(repo, 0o120_000, "merge: x"),
+            json!({}),
+            "cannot read docs/agents/deploy.md of o/iof",
+        ),
+        (
+            |repo| elsewhere_says_of_page(repo, &json!({ "d0": {} })),
+            json!({}),
+            "a directory of its path is a link",
+        ),
+        (
+            |repo| elsewhere_says_of_page(repo, &json!({ "d0": null, "d0a0": {} })),
+            json!({}),
+            "a directory of its path is a link",
+        ),
+        (
+            |repo| elsewhere_guards(repo, PLAIN, "merge: a b"),
+            json!({}),
+            "`merge: a b` names no one branch",
+        ),
+        (
+            |repo| forge_says(repo, "elsewhere/page.json", "{}"),
+            json!({}),
+            "cannot read docs/agents/deploy.md of o/iof",
+        ),
+        (
+            |repo| forge_says(repo, "elsewhere/base.json", "{}"),
+            json!({}),
+            "does not have the base branch",
+        ),
+        (
+            |repo| forge_says(repo, "elsewhere/view.json", "not said"),
+            json!({}),
+            "`ns unit approve --change-request 34 --repository iof` in a terminal",
+        ),
+    ];
+    for (change, says, why) in cases {
+        let repo = elsewhere_hooked();
+        elsewhere_says(&repo, &says);
+        change(&repo);
+        let said = prompt(&repo, ELSEWHERE).unwrap();
+        assert!(said.contains("approved nothing"), "{why}: {said}");
+        assert!(said.contains(why), "{why}: {said}");
+        approve(&repo, &["--change-request", "34", "--repository", "iof"]).failure();
+        assert_eq!(approvals(&repo), None, "{why}");
+    }
+    let repo = elsewhere_hooked();
+    let base = repo.path.parent().unwrap().join("base.json");
+    two_people(&repo);
+    let base = std::fs::read_to_string(base).unwrap();
+    forge_says(&repo, "elsewhere/base.json", &base);
+    let said = prompt(&repo, ELSEWHERE).unwrap();
+    assert!(said.contains("Merge it yourself once they have"), "{said}");
+    assert_eq!(approvals(&repo), None);
+}
+
+#[test]
+fn a_merge_that_the_deploy_page_there_guards_by_then_asks_with_an_approval_in_force() {
+    for owned in [true, false] {
+        let repo = elsewhere_hooked();
+        if !owned {
+            forge_says(&repo, "elsewhere/base.json", &base_files(&[]));
+        }
+        prompt(&repo, ELSEWHERE).unwrap();
+        elsewhere_guards(&repo, PLAIN, "merge: fix-*");
+        assert_elsewhere(&repo, "ask");
+        let (_, reason) = decide(&repo, MERGE_ELSEWHERE).unwrap();
+        assert!(
+            reason.contains("docs/agents/deploy.md of o/iof guards `merge: fix-*`"),
+            "{reason}"
+        );
+        forge_says(&repo, "elsewhere/page.json", "{}");
+        assert_elsewhere(&repo, "ask");
+        assert!(merges_logged(&repo).is_empty());
+    }
+}
+
+#[test]
+fn the_deploy_page_here_guards_no_merge_elsewhere() {
+    let repo = elsewhere_hooked();
+    let manifest = repo.path.join(".nightshift/nightshift.toml");
+    let settings = std::fs::read_to_string(&manifest).unwrap();
+    guard(&repo, "merge: *");
+    std::fs::write(manifest, settings).unwrap();
+    prompt(&repo, ELSEWHERE).unwrap();
+    assert_elsewhere(&repo, "allow");
+    assert_eq!(verdict(&repo, MERGE_HERE).as_deref(), Some("ask"));
+}
+
+#[test]
+fn an_answer_that_found_nothing_here_names_the_form_with_a_repository() {
+    let repo = hooked();
+    std::fs::remove_file(repo.path.parent().unwrap().join("view.json")).unwrap();
+    let said = prompt(&repo, NUMBER).unwrap();
+    assert!(said.contains("approved nothing"), "{said}");
+    assert!(said.contains("`approve <repository> 34`"), "{said}");
+}
+
+fn elsewhere_says_of_page(repo: &Repo, objects: &Value) {
+    let mut found = json!({ "base": { "name": "main" } });
+    let fields = found.as_object_mut().unwrap();
+    fields.extend(objects.as_object().unwrap().clone());
+    let page = json!({ "data": { "repository": found } });
+    forge_says(repo, "elsewhere/page.json", &page.to_string());
+}
+
+/// Scripts that name another repository, or go into a checkout of it, and may merge in this one.
+fn merges_that_may_be_here(repo: &Repo) -> Vec<String> {
+    let iof = repo.path.parent().unwrap().join("elsewhere/iof");
+    let iof = iof.display();
+    vec![
+        MERGE_HERE.to_string(),
+        format!("cd {iof} && {MERGE_HERE}"),
+        format!("(cd {iof} && gh pr view 34); {MERGE_HERE}"),
+        format!("(cd {iof}) && {MERGE_HERE}"),
+        format!("cd {iof} | cat && {MERGE_HERE}"),
+        format!("cd {iof} & {MERGE_HERE}"),
+        format!("[ -d x ] && cd {iof}; {MERGE_HERE}"),
+        format!("false && cd {iof}; {MERGE_HERE}"),
+        format!("cd {iof} && GH_REPO=o/r {MERGE_HERE}"),
+        format!("GH_REPO=o/iof {MERGE_HERE}"),
+        format!("{MERGE_ELSEWHERE} && {MERGE_HERE}"),
+    ]
+}
+
+/// Merges that name another repository, beside something that may change where they or another
+/// merge.
+fn merges_beside_more(repo: &Repo) -> Vec<String> {
+    let iof = repo.path.parent().unwrap().join("elsewhere/iof");
+    let iof = iof.display();
+    let there = MERGE_ELSEWHERE;
+    vec![
+        format!("bash -c 'cd {iof}'; {MERGE_HERE}"),
+        format!("echo --repo o/r | xargs {there}"),
+        format!("X=\"$(gh pr merge 34)\" {there}"),
+        format!("{there} > \"$(gh pr merge 34)\""),
+        format!("{there} > /tmp/$(gh pr merge 34)"),
+        format!("GH_HOST=x.y {there}"),
+        format!("env GH_HOST=x.y {there}"),
+        format!("export GH_HOST=x.y; {there}"),
+        format!("GH_REPO=o/r {there}"),
+        format!("X=1 {there}"),
+        format!("cd {iof} && {there}"),
+        format!("(cd {iof}) && {there}"),
+        format!("({there})"),
+        format!("{{ {there}; }}"),
+        format!("{there} &"),
+        format!("{there}\ngh pr merge 34"),
+        format!("{there} \\\n --repo o/r"),
+        format!("{there} && {there}"),
+        format!("if true; then {there}; fi"),
+        format!("bash -c '{there}'"),
+        format!("bash -c '{there} \"$@\"' x --repo o/r"),
+        format!("sudo {there}"),
+        format!("timeout 9 {there}"),
+        format!("gh() {{ command gh \"$@\" --repo o/r; }}; {there}"),
+        format!("{there} $X"),
+        format!("{there} <(gh pr merge 34)"),
+        format!("{there} <<X\n$(gh pr merge 34)\nX"),
+        there.replace("o/iof", "\"o/iof\""),
+        there.replace("o/iof", "{o/iof,o/r}"),
+    ]
+}
+
+const GUARDED_HERE: &str = "docs/agents/deploy.md guards `merge: release-please--*`";
+
+#[test]
+fn a_merge_that_is_not_known_to_be_elsewhere_is_held_to_the_deploy_page_here() {
+    for settings in ["", "[check]\nbefore_merge = false\n"] {
+        for approved in [true, false] {
+            let repo = elsewhere_hooked();
+            forge_says(&repo, "elsewhere/base.json", &base_files(&[]));
+            if approved {
+                prompt(&repo, ELSEWHERE).unwrap();
+            }
+            change_request(&repo, "release-please--main", &[]);
+            guard(&repo, "merge: release-please--*");
+            let manifest = repo.path.join(".nightshift/nightshift.toml");
+            std::fs::write(manifest, format!("layer = \"framework\"\n{settings}")).unwrap();
+            for command in merges_that_may_be_here(&repo) {
+                let (decision, reason) =
+                    decide(&repo, &command).unwrap_or_else(|| panic!("{command} runs"));
+                assert_eq!(decision, "ask", "{command}: {reason}");
+                assert!(reason.contains(GUARDED_HERE), "{command}: {reason}");
+            }
+            for command in merges_beside_more(&repo) {
+                let (decision, reason) =
+                    decide(&repo, &command).unwrap_or_else(|| panic!("{command} runs"));
+                // With the checks on, some of these are refused before the page is read.
+                assert!(
+                    (decision == "deny" && settings.is_empty())
+                        || (decision == "ask" && reason.contains(GUARDED_HERE)),
+                    "{command}: {decision} {reason}"
+                );
+            }
+            for command in elsewhere_merges() {
+                assert_eq!(verdict(&repo, &command), None, "{command}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_approval_elsewhere_answers_for_no_merge_that_is_not_known_to_be_there() {
+    let repo = elsewhere_hooked();
+    prompt(&repo, ELSEWHERE).unwrap();
+    for command in merges_that_may_be_here(&repo) {
+        let said = verdict(&repo, &command);
+        assert_eq!(said.as_deref(), Some("ask"), "{command}");
+    }
+    for command in merges_beside_more(&repo) {
+        let said = verdict(&repo, &command).unwrap_or_else(|| panic!("{command} runs"));
+        assert_ne!(said, "allow", "{command}");
+    }
+    assert!(merges_logged(&repo).is_empty());
+}
+
+#[test]
+fn a_repository_without_a_name_is_asked_about_no_merge_elsewhere_that_nothing_guards() {
+    let repo = elsewhere_hooked();
+    forge_says(&repo, "nameless", "");
+    forge_says(&repo, "elsewhere/base.json", &base_files(&[]));
+    assert_eq!(verdict(&repo, MERGE_ELSEWHERE), None);
+    elsewhere_guards(&repo, PLAIN, "merge: fix-*");
+    assert_eq!(verdict(&repo, MERGE_ELSEWHERE).as_deref(), Some("ask"));
 }
