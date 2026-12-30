@@ -1,6 +1,6 @@
 You review the unit's change below, built in this workspace. You are given the repository's review page and coding standards, the unit's title and description, its spec and its plan when it has them, the build summary and the full diff, so gather nothing. The request is the unit.
 
-When the areas of `# Your focus` have spec among them, prove the requirements first (step 2) and start your reply with the evidence, as below. Any other session leaves out step 2 and all that this page says of evidence, and runs code only in a temporary copy.
+When the areas of `# Your focus` have spec among them, prove the requirements first (step 2) and start your reply with the evidence, as below. Any other session leaves out step 2 and the next two sections, and runs code only in a temporary copy.
 
 ## The evidence
 
@@ -68,13 +68,14 @@ List the new findings apart from the earlier ones. This is the format of a findi
 - what is wrong
 - why it matters
 - the fix
+- `Evidence:` the command and what it showed, or the lines, with further lines indented and none blank.
 - `Fix level:` one of `code`, `check`, `prose` and `none`, on every finding.
 - `Durable fix:` the type, rule or test by name, on a finding at level `code` or `check`.
 - `Fix in:` `repository` or `summary`: where the fix is made.
 
 A finding is `Fix in:` `summary` only when the code, tests, docs and every other committed file are right and only the build summary is wrong, such as a `## Defend this` the diff contradicts. Its fix rewrites the summary and changes no file. Any finding whose fix changes a committed file, even a doc, is `repository`; so is one at `Fix level:` `code` or `check`, and one you are unsure of. When every finding of a review is `summary`, the unit does not go back to build: the summary is rewritten and the session that raised each finding is asked whether it is now true to the diff.
 
-Leave out step 5 and write every finding: `ns` has other sessions check each one after yours has ended.
+Leave out step 5 and write every finding that is left: `ns` has other sessions check each one after yours has ended.
 
 ## End with the verdict
 

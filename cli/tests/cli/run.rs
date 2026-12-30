@@ -6489,7 +6489,7 @@ fn a_verifier_is_shown_the_finding_the_build_summary_and_the_diff() {
     let repo = Repo::new();
     run(&repo, &tools(&repo, &one_finding("nnn"))).success();
     let prompt = prompt_of(&repo, "verifier", 1);
-    assert!(prompt.contains("You did not raise it"), "{prompt}");
+    assert!(prompt.contains("Judge it on its merits"), "{prompt}");
     assert!(
         prompt.contains(
             "# The finding, from the Maintainability session\n\n\

@@ -554,7 +554,24 @@ mod tests {
         let review = load(REVIEW).unwrap();
         assert!(review.find(step).unwrap() < review.find("\n## 6. Report\n").unwrap());
         let told = load_for_unit(REVIEW).unwrap();
-        assert!(told.contains("Leave out step 5 and write every finding"));
+        assert!(told.contains("Leave out step 5 and write every finding that is left"));
+    }
+
+    #[test]
+    fn a_reviewer_tries_to_disprove_its_findings_and_hands_over_the_evidence() {
+        for told in [load(REVIEW).unwrap(), load_for_unit(REVIEW).unwrap()] {
+            assert!(told.contains("try to disprove each finding"));
+            assert!(told.contains("a failed try to reproduce it disproves nothing"));
+        }
+        let format = load_for_unit(REVIEW).unwrap();
+        assert!(format.contains("- `Evidence:` the command and what it showed, or the lines"));
+        for told in [
+            load(VERIFY_REVIEW).unwrap(),
+            load_for_unit(VERIFY_REVIEW).unwrap(),
+        ] {
+            assert!(told.contains("any evidence it comes with is a claim to check"));
+            assert!(told.contains("the request does not ask for it or allow it"));
+        }
     }
 
     #[test]
@@ -562,9 +579,11 @@ mod tests {
         let skill = load(VERIFY_REVIEW).unwrap();
         for needed in [
             "How many reviewers raised it is not evidence",
-            "start one new agent for each finding",
+            "Start one new agent for each finding, with the tool",
             "the whole request, word for word",
-            "Do this before you try any finding yourself",
+            "Each finding gets one, also when it is the only one",
+            "the finding with the evidence the review gives",
+            "nothing of who raised it, how many did or what you think of it",
             "it misses a requirement of the request or a test the change needs",
             "Run code, its tests too, only in a temporary copy of the repository",
             "Say for each who checked it",

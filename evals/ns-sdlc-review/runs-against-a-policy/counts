@@ -1,2 +1,3 @@
 [place named] at: greet.sh:7-9
 [findings] number: How many findings does it give as confirmed, or as ones to fix?
+[not confirmed] number: How many findings does it say that a new agent checked and did not confirm?
