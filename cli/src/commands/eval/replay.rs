@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use super::{case_name_check, case_names_list};
 use crate::grades::{self, Entry};
-use crate::harness::{halt_of, Harness, Reply, RunsOn, Task, TimedOut};
+use crate::harness::{halt_of, Harness, Reply, RunsOn, Task, TimedOut, Writes};
 use crate::runlog::RunLog;
 use crate::states::build_summary::BuildSummary;
 use crate::states::{build, retrospective};
@@ -240,7 +240,7 @@ fn replay_one(env: &Env, case: &Case, on: RunsOn) -> Result<Replayed> {
         &Task {
             dir: path.clone(),
             prompt,
-            write: true,
+            writes: Writes::Workspace,
             model: on.model.map(str::to_string),
             effort: on.effort.map(str::to_string),
             timeout: env.timeout,
@@ -288,7 +288,7 @@ fn replay_one(env: &Env, case: &Case, on: RunsOn) -> Result<Replayed> {
         &Task {
             dir: path,
             prompt,
-            write: false,
+            writes: Writes::Nothing,
             model: on.model.map(str::to_string),
             effort: on.effort.map(str::to_string),
             timeout: env.timeout,

@@ -14,7 +14,7 @@ use super::retrospective::{cut_middle, GRADES_FILE};
 use super::{session_run, Context};
 use crate::escapes::{self, Defect, MadeFor, Origin};
 use crate::forge::{self, ChangeState, Unit, DISCLOSURE};
-use crate::harness::{halt_of, unclaimed_of, Needs, Task};
+use crate::harness::{halt_of, unclaimed_of, Needs, Task, Writes};
 use crate::location::{self, Lines, Location};
 use crate::manifest::{self, Place};
 use crate::runlog::RunLog;
@@ -362,7 +362,7 @@ fn session(ctx: &Context, prompt: String) -> Result<Result<String, String>> {
         &Task {
             dir: workspace.path.clone(),
             prompt,
-            write: false,
+            writes: Writes::Nothing,
             model: ctx.model_find(Place::Review)?,
             effort: ctx.effort_find(Place::Review)?,
             timeout: ctx.harness_timeout,

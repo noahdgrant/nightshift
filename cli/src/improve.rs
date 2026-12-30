@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 use crate::auto::NEEDS_TRIAGE;
 use crate::forge::{self, EpochSeconds, Forge, Unit, DISCLOSURE};
-use crate::harness::{self, Harness, Sessions, Task};
+use crate::harness::{self, Harness, Sessions, Task, Writes};
 use crate::{finding, labels, redact};
 
 pub const MIN_UNITS: usize = 3;
@@ -307,7 +307,7 @@ pub fn run(forge: &dyn Forge, harness: &dyn Harness, root: &Path, request: &Requ
         .task_run(&Task {
             dir: root.to_path_buf(),
             prompt: prompt(root, request.failures, &open),
-            write: false,
+            writes: Writes::Nothing,
             model: request.sessions.model.map(str::to_string),
             effort: request.sessions.effort.map(str::to_string),
             timeout: request.sessions.timeout,

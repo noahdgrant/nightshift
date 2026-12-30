@@ -453,7 +453,7 @@ case "$p" in
 *"Check one finding of a scan"*) . "{bin}/scan-check";;
 *"The finding, from the "*)
   n=$(ls "{bin}"/verifier.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/verifier.prompt.$((n+1))"
-  case "$(printf %s '{verifiers}' | cut -c$((n+1)))" in n) printf 'REASON: the code is right\nNOT CONFIRMED\n';; x) echo 'Ran out of ideas.';; e) exit 3;; w) touch stray.txt; printf 'REASON: it is wrong\nCONFIRMED\n';; *) printf 'REASON: it is wrong\nCONFIRMED\n';; esac;;
+  case "$(printf %s '{verifiers}' | cut -c$((n+1)))" in n) printf 'EVIDENCE: RUN\nREASON: the code is right\nNOT CONFIRMED\n';; o) printf 'EVIDENCE: NONE\nREASON: it looks wrong\nCONFIRMED\n';; x) echo 'Ran out of ideas.';; e) exit 3;; w) touch stray.txt; printf 'EVIDENCE: RUN\nREASON: it is wrong\nCONFIRMED\n';; *) printf 'EVIDENCE: RUN\nREASON: it is wrong\nCONFIRMED\n';; esac;;
 *"You diagnose one bug"*) {session}*) printf '### Repro\nrun it\n\nROUTE: build\n';; esac;;
 *"You decide the route of the unit below"*) {session}*) printf 'Small.\nLABELS: type:feat\nTOUCHES: thing.txt (new)\nROUTE: build\n';; esac;;
 *"find what must be fixed before it merges"*)
@@ -6478,7 +6478,7 @@ fn a_finding_two_verifiers_reject_needs_no_third_is_kept_marked_and_the_unit_shi
     assert!(read(&repo, "review-1.md").contains(
         "- thing.txt:1 the thing is wrong\n- Fix level: none\n\
          - Verification: not confirmed (0 of 2 verifiers confirmed it): \
-         not confirmed, the code is right | not confirmed, the code is right\n\
+         not confirmed by a run, the code is right | not confirmed by a run, the code is right\n\
          - Finding name: F1-shs\n\n\
          No finding of this session was confirmed, so it passes.\nVERDICT: PASS\n"
     ));
@@ -6526,10 +6526,41 @@ fn a_finding_a_majority_confirms_fails_the_review_and_goes_to_the_build() {
         build.contains(
             "- thing.txt:1 the thing is wrong\n- Fix level: none\n\
          - Verification: confirmed (2 of 3 verifiers confirmed it): \
-         not confirmed, the code is right | confirmed, it is wrong | no answer, so it counts as confirmed"
+         not confirmed by a run, the code is right | confirmed by a run, it is wrong | \
+         no answer, so it counts as confirmed with evidence"
         ),
         "{build}"
     );
+}
+
+#[test]
+fn two_opinions_do_not_outvote_a_verifier_that_ran_the_code() {
+    let repo = Repo::new();
+    run(&repo, &tools(&repo, &one_finding("ono"))).success();
+    assert_eq!(verifier_prompts(&repo), 3);
+    assert!(read(&repo, "review-1.md").contains(
+        "- Verification: not confirmed (2 of 3 verifiers confirmed it): \
+         confirmed with no evidence, it looks wrong | not confirmed by a run, the code is right | \
+         confirmed with no evidence, it looks wrong"
+    ));
+}
+
+#[test]
+fn a_verifier_may_run_code_and_is_refused_to_write_in_the_workspace() {
+    let repo = Repo::new();
+    run(&repo, &tools(&repo, &one_finding("nn"))).success();
+    let calls = repo.path.parent().unwrap().join("bin/claude.calls");
+    let calls = std::fs::read_to_string(calls).unwrap();
+    let rule = format!("\"Edit(/{}/**)\"", repo.workspace("5").display());
+    let verifiers: Vec<_> = calls
+        .lines()
+        .filter(|c| c.starts_with("verifier "))
+        .collect();
+    assert_eq!(verifiers.len(), 2, "{calls}");
+    for call in verifiers {
+        assert!(call.contains("--permission-mode auto "), "{call}");
+        assert!(call.contains(&rule), "no {rule} in {call}");
+    }
 }
 
 #[test]
@@ -6540,7 +6571,7 @@ fn one_verifier_decides_alone() {
     assert_eq!(verifier_prompts(&repo), 1);
     assert!(read(&repo, "review-1.md").contains(
         "- Verification: not confirmed (0 of 1 verifiers confirmed it): \
-         not confirmed, the code is right"
+         not confirmed by a run, the code is right"
     ));
 }
 

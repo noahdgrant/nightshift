@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::{review_page, session_run, Context};
-use crate::harness::{unclaimed_of, unfit_of, usage_limit_of, Needs, Sessions, Task};
+use crate::harness::{unclaimed_of, unfit_of, usage_limit_of, Needs, Sessions, Task, Writes};
 use crate::manifest::{self, Place};
 use crate::marker::{APPROVALS_END, APPROVALS_START};
 use crate::os;
@@ -344,7 +344,7 @@ pub fn task(room: &Path, prompt: String, limits: &Sessions) -> Task {
     Task {
         dir: room.to_path_buf(),
         prompt,
-        write: false,
+        writes: Writes::Nothing,
         model: limits.model.map(str::to_string),
         effort: limits.effort.map(str::to_string),
         timeout: limits.timeout.min(session_limit()),

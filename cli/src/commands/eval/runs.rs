@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use super::case::{Answer, Case, Talks};
 use super::files::Laid;
 use super::points::{self, Outcome, Seen};
-use crate::harness::{halt_of, Harness, Needs, Reply, Sessions, Task};
+use crate::harness::{halt_of, Harness, Needs, Reply, Sessions, Task, Writes};
 use crate::os::Os;
 use crate::vcs::Vcs;
 use crate::{supervise, sync};
@@ -176,7 +176,7 @@ impl Bench<'_> {
 
     fn say(&self, dir: &Path, prompt: String, resume: Option<String>) -> Result<Reply> {
         let task = Task {
-            write: true,
+            writes: Writes::Workspace,
             resume,
             ..task(dir, prompt, &self.limits)
         };
@@ -258,7 +258,7 @@ fn task(dir: &Path, prompt: String, limits: &Sessions) -> Task {
     Task {
         dir: dir.to_path_buf(),
         prompt,
-        write: false,
+        writes: Writes::Nothing,
         model: limits.model.map(str::to_string),
         effort: limits.effort.map(str::to_string),
         timeout: limits.timeout,

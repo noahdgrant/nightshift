@@ -11,7 +11,7 @@ use crate::artifact::{self, DIR};
 use crate::escapes;
 use crate::forge::{ChangeRequest, ChangeState, Forge};
 use crate::grades;
-use crate::harness::{halt_of, unclaimed_of, Task};
+use crate::harness::{halt_of, unclaimed_of, Task, Writes};
 use crate::manifest::{self, Retrospective};
 use crate::os;
 use crate::rubric::{self, Rubric};
@@ -223,7 +223,7 @@ fn grade(
         &Task {
             dir: dir.clone(),
             prompt,
-            write: false,
+            writes: Writes::Nothing,
             model: model.clone(),
             effort: None,
             timeout: ctx.harness_timeout,

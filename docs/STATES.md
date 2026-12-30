@@ -150,7 +150,7 @@ A run that is killed leaves its unit `status:in-progress`, and no night takes it
 - **The proof** has a verdict for each requirement, from running the change. A Must that cannot be proven here is `INCONCLUSIVE`. A Should or a Could then does not hold the change up. A later proof may carry forward what the last fix cannot affect, but no change merges on two such proofs in a row.
 - **`CHECK <name>`** leaves a requirement to a check on the change request: `ship` waits until that check has passed.
 - **`AFTER MERGE`** leaves one to what only the merge can show. The change merges without it. Then a session looks, and says on the unit what it saw. One that fails becomes a new unit. One it cannot tell is looked at again on a few later nights and is then yours: `after_merge` in `ns unit show <unit>`.
-- **A finding** sends the unit back only when most of the sessions that check it confirm it. Later rounds read what changed since, so an old Important problem that the first round missed is not raised.
+- **A finding** sends the unit back only when most of the sessions that check it with evidence confirm it. Opinions count only when those are level. Later rounds read what changed since, so an old Important problem that the first round missed is not raised.
 - **A unit cannot loosen its own review**: `REVIEW.md`, `docs/policies/` and `CODEOWNERS` are read from the base branch, and the coding standards from the main checkout. The checks run as the unit's branch has them, so `.nightshift/check` and what it calls need an owner in `CODEOWNERS`.
 
 ## What is no barrier

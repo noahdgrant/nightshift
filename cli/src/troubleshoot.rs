@@ -3,7 +3,7 @@ use std::path::Path;
 use anyhow::{anyhow, bail, Context, Result};
 
 use crate::forge::{self, Forge, Unit};
-use crate::harness::{self, Harness, Sessions, Task};
+use crate::harness::{self, Harness, Sessions, Task, Writes};
 use crate::record::{self, Record, Records};
 use crate::triage::Route;
 use crate::vcs::Vcs;
@@ -62,7 +62,7 @@ pub fn run(
     let reply = harness.task_run(&Task {
         dir: made.path,
         prompt: prompt(&skill::load_for_unit(skill::TROUBLESHOOT)?, &unit),
-        write: true,
+        writes: Writes::Workspace,
         model: limits.model.map(str::to_string),
         effort: limits.effort.map(str::to_string),
         timeout: limits.timeout,

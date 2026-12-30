@@ -10,7 +10,7 @@ use super::{
     base, check, passed, proof, review_page, standards, Context, Done, Facts, SessionVerdict,
 };
 use crate::artifact;
-use crate::harness::{Needs, Reply};
+use crate::harness::{Needs, Reply, Writes};
 use crate::manifest::{self, Place};
 use crate::policies;
 use crate::runlog::RunLog;
@@ -456,8 +456,14 @@ fn statuses_settle(
     let mut answer = String::new();
     if let (Some(session), false) = (evidence.session, missing.is_empty()) {
         let ask = status_ask(&missing, told, &evidence.text);
-        let reply =
-            check::session_resume_look(ctx, State::Review, Place::Review, false, ask, session)?;
+        let reply = check::session_resume_look(
+            ctx,
+            State::Review,
+            Place::Review,
+            Writes::Nothing,
+            ask,
+            session,
+        )?;
         if reply.success {
             answer = findings::own_lines_removed(&reply.text);
         }
@@ -674,15 +680,21 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         ctx,
         State::Review,
         Place::Review,
-        true,
+        Writes::Workspace,
         vec![prover_told.clone()],
         Needs::Evidence,
     )?
     .remove(0);
     let ask = proof::ask(&to_prove, &prover_told, &prover.text);
     if let (Some(ask), Some(session)) = (ask, prover.session.clone()) {
-        let reply =
-            check::session_resume_look(ctx, State::Review, Place::Review, true, ask, session)?;
+        let reply = check::session_resume_look(
+            ctx,
+            State::Review,
+            Place::Review,
+            Writes::Workspace,
+            ask,
+            session,
+        )?;
         if reply.success {
             prover.text = proof::answered(&prover.text, &reply.text);
         }
@@ -706,7 +718,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             ctx,
             State::Review,
             Place::Review,
-            true,
+            Writes::Workspace,
             prompts.clone(),
             Needs::Verdict,
         )?
@@ -762,7 +774,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
                 .iter()
                 .map(|&i| (checked_with(&answers[i]), answers[i].1.text.clone()))
                 .collect::<Vec<_>>(),
-            |prompts| check::sessions_look(ctx, State::Review, Place::Review, false, prompts),
+            |prompts| verifiers_look(ctx, prompts),
         )?;
         for (&i, text) in failed.iter().zip(texts) {
             answers[i].1.text = text;
@@ -785,8 +797,14 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         };
         let mut answer = String::new();
         if let Some((session, _)) = sessions[i].clone() {
-            let reply =
-                check::session_resume_look(ctx, State::Review, Place::Review, false, ask, session)?;
+            let reply = check::session_resume_look(
+                ctx,
+                State::Review,
+                Place::Review,
+                Writes::Nothing,
+                ask,
+                session,
+            )?;
             if reply.success {
                 answer = reply.text;
             }
@@ -794,7 +812,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         let text = std::mem::take(&mut answered.text);
         (answered.text, answered.left) =
             raising_read(verifiers, checked, text, &answer, |prompts| {
-                check::sessions_look(ctx, State::Review, Place::Review, false, prompts)
+                verifiers_look(ctx, prompts)
             })?;
     }
     let mut kept: Vec<Section> = answers
@@ -836,7 +854,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         ctx,
         State::Review,
         Place::Review,
-        false,
+        Writes::Nothing,
         prompts.clone(),
         Needs::Verdict,
     )?;
@@ -1027,15 +1045,27 @@ fn summary_rewrite(
         "{SUMMARY_RULES}\n\n# The findings\n\n{found}# The build summary\n\n{build}\n\n\
          # The change\n\n{diff}\n"
     );
-    let reply = check::session_look(ctx, State::Review, Place::Review, false, prompt.clone())?;
+    let reply = check::session_look(
+        ctx,
+        State::Review,
+        Place::Review,
+        Writes::Nothing,
+        prompt.clone(),
+    )?;
     if !reply.success {
         anyhow::bail!("the harness did not finish rewriting the build summary");
     }
     let mut summary = BuildSummary::find(ctx.harness.as_ref(), &reply);
     if let (None, Some(session)) = (&summary, reply.session) {
         let ask = build_summary::ask(Missing::Rewrite { told: &prompt }, &reply.text);
-        let asked =
-            check::session_resume_look(ctx, State::Review, Place::Review, false, ask, session)?;
+        let asked = check::session_resume_look(
+            ctx,
+            State::Review,
+            Place::Review,
+            Writes::Nothing,
+            ask,
+            session,
+        )?;
         if asked.success {
             summary = BuildSummary::find(ctx.harness.as_ref(), &asked);
         }
@@ -1147,6 +1177,10 @@ pub struct Checked<'a> {
     pub leaves_open: bool,
 }
 
+fn verifiers_look(ctx: &mut Context, prompts: Vec<String>) -> Result<Vec<Reply>> {
+    check::sessions_look(ctx, State::Review, Place::Review, Writes::Copy, prompts)
+}
+
 /// No verifier is the session that raised the finding.
 pub fn findings_verify(
     verifiers: u32,
@@ -1203,7 +1237,7 @@ fn votes_collect(
         let batch: Vec<usize> = votes
             .iter()
             .enumerate()
-            .flat_map(|(i, votes)| std::iter::repeat_n(i, verifiers_next(votes, verifiers)))
+            .flat_map(|(i, votes)| (0..verifiers_next(votes, verifiers)).map(move |_| i))
             .collect();
         if batch.is_empty() {
             return Ok(votes);
@@ -1214,15 +1248,19 @@ fn votes_collect(
     }
 }
 
-fn verifiers_next(votes: &[Vote], verifiers: u32) -> usize {
-    let all = verifiers as usize;
-    let confirming = votes.iter().filter(|v| matches!(v, Vote::Confirmed(_)));
-    let rejecting = votes.iter().filter(|v| matches!(v, Vote::NotConfirmed(_)));
-    let to_confirm = (all / 2 + 1).saturating_sub(confirming.count());
-    let to_reject = all.div_ceil(2).saturating_sub(rejecting.count());
-    to_confirm
-        .min(to_reject)
-        .min(all.saturating_sub(votes.len()))
+/// The fewest more that can settle the finding, whatever the others would answer.
+fn verifiers_next(votes: &[Vote], verifiers: u32) -> i64 {
+    let left = i64::from(verifiers) - votes.len() as i64;
+    let Lead { evidence, opinion } = Lead::of(votes);
+    let confirms = |evidence: i64| Lead { evidence, opinion }.confirms();
+    let is_settled = |lead: i64, left: i64| confirms(lead - left) == confirms(lead + left);
+    (0..left)
+        .find(|more| {
+            [evidence + more, evidence - more]
+                .iter()
+                .any(|lead| is_settled(*lead, left - more))
+        })
+        .unwrap_or(left)
 }
 
 /// [`vote_parse`] reads the lines this asks for.
@@ -1244,18 +1282,49 @@ fn verifier_prompt(checked: &Checked, finding: &str) -> String {
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Evidence {
+    Run,
+    Trace,
+    None,
+    Unreadable,
+}
+
+impl std::fmt::Display for Evidence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Evidence::Run => "by a run",
+            Evidence::Trace => "by a trace",
+            Evidence::None => "with no evidence",
+            Evidence::Unreadable => "with no evidence line",
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Vote {
-    Confirmed(String),
-    NotConfirmed(String),
+    Confirmed(Evidence, String),
+    NotConfirmed(Evidence, String),
     Unanswered,
 }
 
 impl Vote {
     fn confirms(&self) -> bool {
         match self {
-            Vote::Confirmed(_) | Vote::Unanswered => true,
-            Vote::NotConfirmed(_) => false,
+            Vote::Confirmed(..) | Vote::Unanswered => true,
+            Vote::NotConfirmed(..) => false,
+        }
+    }
+
+    /// What cannot be read never lets a review pass more easily than what it may have said.
+    fn has_evidence(&self) -> bool {
+        match self {
+            Vote::Confirmed(evidence, _) | Vote::NotConfirmed(evidence, _) => match evidence {
+                Evidence::Run | Evidence::Trace => true,
+                Evidence::None => false,
+                Evidence::Unreadable => self.confirms(),
+            },
+            Vote::Unanswered => true,
         }
     }
 }
@@ -1263,9 +1332,9 @@ impl Vote {
 impl std::fmt::Display for Vote {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Vote::Confirmed(reason) => write!(f, "confirmed, {reason}"),
-            Vote::NotConfirmed(reason) => write!(f, "not confirmed, {reason}"),
-            Vote::Unanswered => write!(f, "no answer, so it counts as confirmed"),
+            Vote::Confirmed(evidence, reason) => write!(f, "confirmed {evidence}, {reason}"),
+            Vote::NotConfirmed(evidence, reason) => write!(f, "not confirmed {evidence}, {reason}"),
+            Vote::Unanswered => write!(f, "no answer, so it counts as confirmed with evidence"),
         }
     }
 }
@@ -1281,25 +1350,54 @@ pub fn vote_parse(reply: &str) -> Vote {
         Some("NOT CONFIRMED") => Vote::NotConfirmed,
         _ => return Vote::Unanswered,
     };
-    let reason = reply
-        .lines()
-        .rev()
-        .find_map(|l| l.trim().strip_prefix("REASON:"))
+    let said = |label: &str| {
+        reply
+            .lines()
+            .rev()
+            .find_map(|l| l.trim().strip_prefix(label))
+            .map(str::trim)
+    };
+    let evidence = match said("EVIDENCE:") {
+        Some("RUN") => Evidence::Run,
+        Some("TRACE") => Evidence::Trace,
+        Some("NONE") => Evidence::None,
+        _ => Evidence::Unreadable,
+    };
+    let reason = said("REASON:")
         .map(|r| r.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|r| !r.is_empty())
         .unwrap_or_else(|| "no reason given".to_string());
-    vote(reason)
+    vote(evidence, reason)
 }
 
-fn majority_confirms(votes: &[Vote]) -> bool {
-    votes.iter().filter(|v| v.confirms()).count() * 2 > votes.len()
+/// By how many the verifiers that confirm a finding outnumber those that do not.
+struct Lead {
+    evidence: i64,
+    opinion: i64,
+}
+
+impl Lead {
+    fn of(votes: &[Vote]) -> Lead {
+        let lead = |has_evidence: bool| {
+            let counted = votes.iter().filter(|v| v.has_evidence() == has_evidence);
+            counted.map(|v| if v.confirms() { 1 } else { -1 }).sum()
+        };
+        Lead {
+            evidence: lead(true),
+            opinion: lead(false),
+        }
+    }
+
+    fn confirms(&self) -> bool {
+        self.evidence > 0 || (self.evidence == 0 && self.opinion > 0)
+    }
 }
 
 fn verified(found: &str, votes: &[Vec<Vote>]) -> String {
     let mut marks = Vec::new();
     for each in votes {
         let yes = each.iter().filter(|v| v.confirms()).count();
-        let confirmed = majority_confirms(each);
+        let confirmed = Lead::of(each).confirms();
         let said: Vec<String> = each.iter().map(Vote::to_string).collect();
         marks.push(findings::verification_line(confirmed, yes, &said));
     }
@@ -1307,7 +1405,7 @@ fn verified(found: &str, votes: &[Vec<Vote>]) -> String {
 }
 
 fn unconfirmed_passed(text: String, votes: &[Vec<Vote>]) -> String {
-    let any = votes.iter().any(|each| majority_confirms(each));
+    let any = votes.iter().any(|each| Lead::of(each).confirms());
     if votes.is_empty() || any || verdict::parse(&text) != Some(Verdict::Fail) {
         return text;
     }
@@ -2524,23 +2622,34 @@ mod tests {
     fn vote(confirmed: bool, reason: &str) -> Vote {
         let reason = reason.to_string();
         if confirmed {
-            Vote::Confirmed(reason)
+            Vote::Confirmed(Evidence::Run, reason)
         } else {
-            Vote::NotConfirmed(reason)
+            Vote::NotConfirmed(Evidence::Run, reason)
         }
     }
 
     #[test]
-    fn a_verifier_votes_by_its_last_line_and_gives_its_reason_on_one_line() {
+    fn a_verifier_votes_by_its_last_line_with_its_evidence_and_its_reason_on_one_line() {
         assert_eq!(
-            vote_parse("Read it.\nREASON: the loop\n  skips the last item\nCONFIRMED\n"),
-            vote(true, "the loop")
+            vote_parse(
+                "Ran it.\nEVIDENCE: RUN\nREASON: the loop\n  skips the last item\nCONFIRMED\n"
+            ),
+            Vote::Confirmed(Evidence::Run, "the loop".to_string())
         );
         assert_eq!(
-            vote_parse("REASON:  the test   covers it\n\nNOT CONFIRMED\n"),
-            vote(false, "the test covers it")
+            vote_parse("EVIDENCE: TRACE\n\nREASON:  the test   covers it\n\nNOT CONFIRMED\n"),
+            Vote::NotConfirmed(Evidence::Trace, "the test covers it".to_string())
         );
-        assert_eq!(vote_parse("NOT CONFIRMED"), vote(false, "no reason given"));
+        assert_eq!(
+            vote_parse("EVIDENCE: NONE\nNOT CONFIRMED"),
+            Vote::NotConfirmed(Evidence::None, "no reason given".to_string())
+        );
+        for unreadable in ["", "EVIDENCE:\n", "EVIDENCE: SOME\n"] {
+            assert_eq!(
+                vote_parse(&format!("{unreadable}REASON: r\nCONFIRMED")),
+                Vote::Confirmed(Evidence::Unreadable, "r".to_string())
+            );
+        }
     }
 
     #[test]
@@ -2549,17 +2658,93 @@ mod tests {
             let vote = vote_parse(reply);
             assert_eq!(vote, Vote::Unanswered, "{reply}");
             assert!(vote.confirms());
-            assert_eq!(vote.to_string(), "no answer, so it counts as confirmed");
+            assert_eq!(
+                vote.to_string(),
+                "no answer, so it counts as confirmed with evidence"
+            );
+        }
+    }
+
+    /// `C` confirms and `N` does not, each with evidence; `c` and `n` give an opinion; `?` and `!`
+    /// confirm and do not, with an evidence line `ns` cannot read; `x` gives no answer.
+    fn votes_of(letters: &str) -> Vec<Vote> {
+        let vote = |letter| match letter {
+            'C' => Vote::Confirmed(Evidence::Run, String::new()),
+            'N' => Vote::NotConfirmed(Evidence::Trace, String::new()),
+            'c' => Vote::Confirmed(Evidence::None, String::new()),
+            'n' => Vote::NotConfirmed(Evidence::None, String::new()),
+            '?' => Vote::Confirmed(Evidence::Unreadable, String::new()),
+            '!' => Vote::NotConfirmed(Evidence::Unreadable, String::new()),
+            'x' => Vote::Unanswered,
+            _ => panic!("no vote {letter}"),
+        };
+        letters.chars().map(vote).collect()
+    }
+
+    fn all_answers(verifiers: u32) -> Vec<String> {
+        (0..verifiers).fold(vec![String::new()], |all, _| {
+            all.iter()
+                .flat_map(|said| {
+                    "CNcn?!x"
+                        .chars()
+                        .map(move |letter| format!("{said}{letter}"))
+                })
+                .collect()
+        })
+    }
+
+    fn is_confirmed(letters: &str) -> bool {
+        Lead::of(&votes_of(letters)).confirms()
+    }
+
+    #[test]
+    fn the_majority_of_the_answers_with_evidence_decides_and_opinions_only_where_those_are_level() {
+        for confirmed in [
+            "C", "c", "?", "x", "CC", "cc", "Cn", "xn", "CCN", "Cnn", "CNc", "Nxx", "Ncx", "ccn",
+            "xnn", "?nn", "CCNnn", "CNccn",
+        ] {
+            assert!(is_confirmed(confirmed), "{confirmed}");
+        }
+        for not in [
+            "N", "n", "!", "CN", "cn", "Nc", "Nx", "CNN", "Ncc", "CNn", "cnn", "NNx", "!cn",
+            "CNNcc", "CNcnn", "CCNN",
+        ] {
+            assert!(!is_confirmed(not), "{not}");
+        }
+    }
+
+    #[test]
+    fn an_answer_ns_cannot_read_never_rejects_what_the_answer_would_have_confirmed() {
+        for verifiers in 1..=4 {
+            for said in all_answers(verifiers)
+                .iter()
+                .filter(|said| is_confirmed(said))
+            {
+                for (at, letter) in said.char_indices() {
+                    let unread = if "Cc?".contains(letter) {
+                        "?x"
+                    } else if letter == 'x' {
+                        "x"
+                    } else {
+                        "!x"
+                    };
+                    for unread in unread.chars() {
+                        let mut heard = said.clone();
+                        heard.replace_range(at..=at, &unread.to_string());
+                        assert!(is_confirmed(&heard), "{said} read as {heard}");
+                    }
+                }
+            }
         }
     }
 
     /// Also returns how many verifiers ran in each batch.
-    fn asked(answers: &[Vote]) -> (Vec<Vote>, Vec<usize>) {
-        let mut answers_left = answers.iter().cloned();
+    fn asked(letters: &str) -> (Vec<Vote>, Vec<usize>) {
+        let mut answers = votes_of(letters).into_iter();
         let mut batches = Vec::new();
-        let votes = votes_collect(1, answers.len() as u32, |batch| {
+        let votes = votes_collect(1, letters.len() as u32, |batch| {
             batches.push(batch.len());
-            Ok(answers_left.by_ref().take(batch.len()).collect())
+            Ok(answers.by_ref().take(batch.len()).collect())
         })
         .unwrap();
         (votes.into_iter().next().unwrap(), batches)
@@ -2567,39 +2752,41 @@ mod tests {
 
     #[test]
     fn a_verifier_is_left_out_only_when_every_verifier_would_give_the_same_result() {
-        let kinds = [vote(true, "y"), vote(false, "n"), Vote::Unanswered];
         for verifiers in 1..=5 {
-            for pattern in 0..3_usize.pow(verifiers) {
-                let answers: Vec<Vote> = (0..verifiers)
-                    .map(|i| kinds[pattern / 3_usize.pow(i) % 3].clone())
-                    .collect();
-                let (votes, _) = asked(&answers);
-                let yes = answers.iter().filter(|v| **v != kinds[1]).count();
+            for said in all_answers(verifiers) {
+                let (votes, _) = asked(&said);
                 assert_eq!(
-                    majority_confirms(&votes),
-                    yes * 2 > answers.len(),
-                    "{answers:?} stopped at {votes:?}"
+                    Lead::of(&votes).confirms(),
+                    is_confirmed(&said),
+                    "{said} stopped after {}",
+                    votes.len()
                 );
             }
         }
     }
 
     #[test]
-    fn a_third_verifier_runs_only_when_the_first_two_disagree_or_one_gives_no_answer() {
-        let (y, n, none) = (vote(true, "y"), vote(false, "n"), Vote::Unanswered);
-        for (first, second, batches) in [
-            (&y, &y, vec![2]),
-            (&n, &n, vec![2]),
-            (&y, &n, vec![2, 1]),
-            (&n, &y, vec![2, 1]),
-            (&none, &y, vec![2, 1]),
-            (&n, &none, vec![2, 1]),
-            (&none, &none, vec![2, 1]),
+    fn another_verifier_runs_only_while_its_answer_could_change_the_result() {
+        for (said, batches) in [
+            ("C", vec![1]),
+            ("NC", vec![1]),
+            ("nC", vec![1, 1]),
+            ("CN", vec![1, 1]),
+            ("CCN", vec![2]),
+            ("NNC", vec![2]),
+            ("CcN", vec![2]),
+            ("NnC", vec![2]),
+            ("CNC", vec![2, 1]),
+            ("NcC", vec![2, 1]),
+            ("CnN", vec![2, 1]),
+            ("ccN", vec![2, 1]),
+            ("nnC", vec![2, 1]),
+            ("xCN", vec![2]),
+            ("NxC", vec![2, 1]),
+            ("NNCC", vec![2]),
+            ("CCCNN", vec![3]),
         ] {
-            for third in [&y, &n, &none] {
-                let answers = [first.clone(), second.clone(), third.clone()];
-                assert_eq!(asked(&answers).1, batches, "{answers:?}");
-            }
+            assert_eq!(asked(said).1, batches, "{said}");
         }
     }
 
@@ -2647,10 +2834,10 @@ mod tests {
             got,
             "Looked hard.\n\n- `a.rs:3` wrong\n- Fix level: code\n\
              - Verification: confirmed (2 of 3 verifiers confirmed it): \
-             confirmed, r1 | confirmed, r2 | not confirmed, r3\n\n\
+             confirmed by a run, r1 | confirmed by a run, r2 | not confirmed by a run, r3\n\n\
              - `b.rs:9` a guess\n- Fix level: none\n\
              - Verification: not confirmed (1 of 3 verifiers confirmed it): \
-             confirmed, s1 | not confirmed, s2 | not confirmed, s3\n\n\
+             confirmed by a run, s1 | not confirmed by a run, s2 | not confirmed by a run, s3\n\n\
              VERDICT: FAIL\n"
         );
     }
@@ -2664,9 +2851,9 @@ mod tests {
         assert_eq!(
             got,
             "Looked hard.\n\n- `a.rs:3` wrong\n- Fix level: code\n\
-             - Verification: not confirmed (0 of 1 verifiers confirmed it): not confirmed, no\n\n\
+             - Verification: not confirmed (0 of 1 verifiers confirmed it): not confirmed by a run, no\n\n\
              - `b.rs:9` a guess\n- Fix level: none\n\
-             - Verification: not confirmed (0 of 1 verifiers confirmed it): not confirmed, nor this\n\n\
+             - Verification: not confirmed (0 of 1 verifiers confirmed it): not confirmed by a run, nor this\n\n\
              No finding of this session was confirmed, so it passes.\nVERDICT: PASS\n"
         );
         let sessions = findings::review(&format!("{SECTION}Behavior\n\n{got}"));
@@ -2713,7 +2900,7 @@ mod tests {
         assert_eq!(
             got,
             "- `a.rs:3` wrong\n- Fix level: code\n\
-             - Verification: not confirmed (0 of 1 verifiers confirmed it): not confirmed, no\n\n\
+             - Verification: not confirmed (0 of 1 verifiers confirmed it): not confirmed by a run, no\n\n\
              broke\nVERDICT: ERROR\n"
         );
     }
@@ -2735,9 +2922,9 @@ mod tests {
         assert_eq!(
             got,
             "### 1. one\n\n**Fix level:** `code`\n\
-             - Verification: not confirmed (0 of 1 verifiers confirmed it): not confirmed, a\n\n\
+             - Verification: not confirmed (0 of 1 verifiers confirmed it): not confirmed by a run, a\n\n\
              ### 1. one\n\n**Fix level:** `code`\n\
-             - Verification: not confirmed (0 of 1 verifiers confirmed it): not confirmed, b\n\n\
+             - Verification: not confirmed (0 of 1 verifiers confirmed it): not confirmed by a run, b\n\n\
              No finding of this session was confirmed, so it passes.\nVERDICT: PASS\n"
         );
         let kept = [Section {
@@ -2780,7 +2967,7 @@ mod tests {
              counts them, so this unit stops here for a person to decide. These findings are open:\n\n\
              ## Behavior\n\nLooked hard.\n\n\
              - `a.rs:3` wrong\n- Fix level: code\n\
-             - Verification: confirmed (1 of 1 verifiers confirmed it): confirmed, y\n\n\
+             - Verification: confirmed (1 of 1 verifiers confirmed it): confirmed by a run, y\n\n\
              Decide with one of:\n\n\
              - `ns unit run 7 --decide accept`: ship the change as it is. Its change request is labeled \
              `accepted-with-findings`.\n\

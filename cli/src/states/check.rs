@@ -5,7 +5,7 @@ use anyhow::{anyhow, Context as _, Result};
 use super::verdict::{self, Verdict, ERROR_LINE};
 use super::{sessions_run, Context, BUILT_SNAPSHOT};
 use crate::artifact;
-use crate::harness::{Needs, Reply, Task};
+use crate::harness::{Needs, Reply, Task, Writes};
 use crate::manifest::Place;
 use crate::state::State;
 
@@ -18,7 +18,7 @@ pub fn batch(
     ctx: &mut Context,
     state: State,
     place: Place,
-    write: bool,
+    writes: Writes,
     prompts: Vec<String>,
     needs: Needs,
 ) -> Result<Vec<Evidence>> {
@@ -34,7 +34,7 @@ pub fn batch(
         .into_iter()
         .map(|p| p + amend.as_deref().unwrap_or(""))
         .collect();
-    let replies = looks(ctx, state, place, write, prompts, needs)?;
+    let replies = looks(ctx, state, place, writes, prompts, needs)?;
     let mut evidence = Vec::new();
     for mut reply in replies {
         if reply.success && verdict::parse(&reply.text).is_none() {
@@ -43,7 +43,7 @@ pub fn batch(
                     ctx,
                     state,
                     place,
-                    write,
+                    writes,
                     TELL_VERDICT.to_string(),
                     Some(session),
                     Needs::Verdict,
@@ -83,23 +83,23 @@ const TELL_VERDICT: &str = "Your reply did not end with a verdict line. Answer w
      verdict you reached, as one plain line with no other marks: `VERDICT: PASS`, \
      `VERDICT: FAIL`, `VERDICT: INCONCLUSIVE` or `VERDICT: ERROR`. Change no file.";
 
-/// `write` lets the session change files while it runs, which running code needs. It must still
-/// leave the workspace as the build left it.
+/// Whatever `writes` lets the session do while it runs, it must leave the workspace as the build
+/// left it.
 pub fn session_look(
     ctx: &mut Context,
     state: State,
     place: Place,
-    write: bool,
+    writes: Writes,
     prompt: String,
 ) -> Result<Reply> {
-    look(ctx, state, place, write, prompt, None, Needs::Anything)
+    look(ctx, state, place, writes, prompt, None, Needs::Anything)
 }
 
 pub fn session_resume_look(
     ctx: &mut Context,
     state: State,
     place: Place,
-    write: bool,
+    writes: Writes,
     prompt: String,
     resume: String,
 ) -> Result<Reply> {
@@ -107,7 +107,7 @@ pub fn session_resume_look(
         ctx,
         state,
         place,
-        write,
+        writes,
         prompt,
         Some(resume),
         Needs::Anything,
@@ -118,22 +118,22 @@ pub fn sessions_look(
     ctx: &mut Context,
     state: State,
     place: Place,
-    write: bool,
+    writes: Writes,
     prompts: Vec<String>,
 ) -> Result<Vec<Reply>> {
-    looks(ctx, state, place, write, prompts, Needs::Anything)
+    looks(ctx, state, place, writes, prompts, Needs::Anything)
 }
 
 fn look(
     ctx: &mut Context,
     state: State,
     place: Place,
-    write: bool,
+    writes: Writes,
     prompt: String,
     resume: Option<String>,
     needs: Needs,
 ) -> Result<Reply> {
-    let task = task_of(ctx, place, write, prompt, resume, needs)?;
+    let task = task_of(ctx, place, writes, prompt, resume, needs)?;
     let mut replies = looks_run(ctx, state, vec![task])?;
     Ok(replies.remove(0))
 }
@@ -142,13 +142,13 @@ fn looks(
     ctx: &mut Context,
     state: State,
     place: Place,
-    write: bool,
+    writes: Writes,
     prompts: Vec<String>,
     needs: Needs,
 ) -> Result<Vec<Reply>> {
     let tasks = prompts
         .into_iter()
-        .map(|prompt| task_of(ctx, place, write, prompt, None, needs))
+        .map(|prompt| task_of(ctx, place, writes, prompt, None, needs))
         .collect::<Result<Vec<_>>>()?;
     looks_run(ctx, state, tasks)
 }
@@ -156,7 +156,7 @@ fn looks(
 fn task_of(
     ctx: &Context,
     place: Place,
-    write: bool,
+    writes: Writes,
     prompt: String,
     resume: Option<String>,
     needs: Needs,
@@ -164,7 +164,7 @@ fn task_of(
     Ok(Task {
         dir: workspace(ctx)?,
         prompt,
-        write,
+        writes,
         model: ctx.model_find(place)?,
         effort: ctx.effort_find(place)?,
         timeout: ctx.harness_timeout,

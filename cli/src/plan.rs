@@ -5,7 +5,7 @@ use anyhow::{bail, Context, Result};
 
 use crate::brief::Plan;
 use crate::forge::{self, Comment, Forge, Unit};
-use crate::harness::{Harness, Task};
+use crate::harness::{Harness, Task, Writes};
 use crate::record::{self, Record, Records};
 use crate::record_approval::{self, Begun, Waits};
 use crate::states::risk::Risk;
@@ -122,7 +122,7 @@ pub fn unit_plan(
             &unit.title,
             &format!("{}{said}", records.after(&unit.body)),
         ),
-        write: false,
+        writes: Writes::Nothing,
         model: None,
         effort: None,
         timeout,

@@ -4,7 +4,7 @@ use anyhow::{anyhow, bail, Context, Result};
 
 use crate::auto::STATE_PREFIX;
 use crate::forge::{self, Comment, Forge, Unit};
-use crate::harness::{self, Harness, Sessions, Task};
+use crate::harness::{self, Harness, Sessions, Task, Writes};
 use crate::record::Records;
 use crate::states::risk::Risk;
 use crate::vcs::Vcs;
@@ -152,7 +152,7 @@ pub fn run(
         .task_run(&Task {
             dir: root.to_path_buf(),
             prompt: prompt(&skill::load_for_unit(skill::TRIAGE)?, &unit),
-            write: false,
+            writes: Writes::Nothing,
             model: limits.model.map(str::to_string),
             effort: limits.effort.map(str::to_string),
             timeout: limits.timeout,
