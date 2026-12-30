@@ -18,7 +18,7 @@ Each finding gets one, also when it is the only one, looks easy or was run by it
 - the finding with the evidence the review gives, and nothing of who raised it, how many did or what you think of it;
 - the whole request, word for word, or the command that prints it: the issue, the spec or what the user said, and with none of these the full text of the commit messages (`git log --format=%B`). A commit's title is not the request: the lines under it say what callers may do and what was left out;
 - the change, as the command that shows it, and where the coding standards are;
-- in these words: "Load the skill `ns-verify-review` and do its step 3 for this finding. Run code, its tests too, only in a temporary copy of the repository. Answer `confirmed`, `not confirmed` or `not settled`, with the evidence."
+- in these words: "Load the skill `ns-verify-review` and do its step 3 for this finding. Run code, its tests too, only in a temporary copy of the repository. Answer `confirmed` or `not confirmed`, with the evidence, or say that it is an opinion."
 
 Only when you have no tool that starts an agent, check the findings yourself, and say in your report that you checked your own findings.
 
@@ -30,17 +30,17 @@ Judge it on its merits: any evidence it comes with is a claim to check. Read the
 
 Confirm it only when the defect is in the change as the finding says, the request does not ask for it or allow it, and it is Critical (the change breaks, loses data or opens a hole) or Important (it misses a requirement of the request or a test the change needs). A comment or a doc the change adds that nobody needs, by the coding standards, is Important too. Do not confirm a finding that is only style or preference, a guess about what a run would do that the code does not bear out, or a disagreement with a choice the author defends with a sound reason.
 
-Settle it with evidence when you can:
+Prove your answer, whichever it is:
 
-- **Run it**: do what the finding says goes wrong in a temporary copy of the repository, with the build's output inside the copy, and remove the copy after. A test run in the repository itself leaves files there, such as `__pycache__`. A failed try to reproduce it is no evidence against it: name what stops it.
-- **Trace it**: follow the code, line by line, from what sets the defect off to the harm, or to the line that stops it.
+- **Run it** when the finding is about what the code does, also when the lines look plain. First copy the repository to a directory of its own, `T=$(mktemp -d)`, without `.git`, which in a worktree leads back to the repository. Then do there what the finding says goes wrong, with the build's output inside the copy too: begin each command that runs code with `cd "$T" &&`, for one import in the repository leaves files such as `__pycache__` in it. End with `rm -rf "$T"`. A failed try to reproduce it is no evidence against it: name what stops it.
+- **Trace it** only when no run can show it, such as a missing test, or when something stopped the run you tried, and then say what. Follow the code, line by line, from what sets the defect off to the harm, or to the line that stops it.
 
-Answer with the verdict and the evidence: the command and its output, or the lines. When neither way settles it, say so, with what is missing.
+Answer with the verdict and the evidence: the command and its output, or the lines. When neither way proves it, give your verdict on its merits all the same, and say that it is an opinion and what is missing.
 
 ## 4. Judge what is left
 
-Only a finding that nobody could settle is put to a vote: two more agents that did not raise it judge it as in step 3, and the majority of the three decides. As soon as one of them settles it with evidence, that verdict stands, whatever the others think.
+A finding whose agent gave evidence is decided. Any other is put to two more agents that did not raise it, as in step 2, and the majority of the answers with evidence decides. Those without count only when there are none with evidence, or as many for as against. A tie does not confirm, and an agent that gives no answer counts as one that confirms with evidence.
 
 ## 5. Report
 
-When you are given a format for your reply, use it. Otherwise list the confirmed findings with their evidence, the Critical ones first, then the others with one line each on why they are not confirmed. Say for each who checked it, a new agent or you, and which were decided by a vote.
+When you are given a format for your reply, use it. Otherwise list the confirmed findings with their evidence, the Critical ones first, then the others with one line each on why they are not confirmed. Say for each who checked it, a new agent or you, and which were decided by opinion alone.

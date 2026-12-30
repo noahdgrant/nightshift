@@ -766,8 +766,8 @@ fn answer(reply: &Reply) -> Answer {
         return Answer::Known(known_parse(name).0.to_string());
     }
     match review::vote_parse(&reply.text) {
-        review::Vote::Confirmed(reason) => Answer::Confirmed(reason),
-        review::Vote::NotConfirmed(reason) => Answer::NotConfirmed(reason),
+        review::Vote::Confirmed(_, reason) => Answer::Confirmed(reason),
+        review::Vote::NotConfirmed(_, reason) => Answer::NotConfirmed(reason),
         review::Vote::Unanswered => Answer::None,
     }
 }

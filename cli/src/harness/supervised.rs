@@ -7,7 +7,7 @@ use chrono::{DateTime, Local};
 use super::{
     Decision, Ending, Events, Finish, Found, Harness, Hook, KeptModel, Kinds, Link, Message,
     Prompt, Reply, SavedSession, ShellCommand, Start, Task, TimedOut, Tokens, ToolMerge, Unclaimed,
-    Usage, UsageLimit,
+    Usage, UsageLimit, Writes,
 };
 use crate::offers::{Offer, Offers, Status};
 use crate::os::Os;
@@ -198,8 +198,8 @@ impl Supervised {
             unit,
             state: events.state.clone(),
             workspace: task.dir.clone(),
-            write: task.write,
-            keeps_workspace: !task.write || task.keeps_workspace,
+            write: task.writes != Writes::Nothing,
+            keeps_workspace: task.writes != Writes::Workspace || task.keeps_workspace,
             model: task.model.clone(),
             effort: task.effort.clone(),
             prompt: task.prompt.clone(),
@@ -600,7 +600,7 @@ mod tests {
         let task = Task {
             dir: tmp.path().to_path_buf(),
             prompt: "Check it.".into(),
-            write: false,
+            writes: Writes::Nothing,
             model: None,
             effort: None,
             timeout,
@@ -729,16 +729,24 @@ mod tests {
     }
 
     #[test]
-    fn a_read_only_task_is_offered_as_one_that_keeps_the_workspace() {
-        let kept = Rc::new(Cell::new(None));
-        let seen = kept.clone();
-        let look: Step =
-            Box::new(move |o| seen.set(Some(o.get(ID).unwrap().unwrap().keeps_workspace)));
-        let mut run = run(Duration::from_secs(60), vec![look, claim(), end()]);
-        run.task.write = false;
-        run.task.keeps_workspace = false;
-        run.session().unwrap();
-        assert_eq!(kept.get(), Some(true));
+    fn a_task_that_does_not_write_in_the_workspace_is_offered_as_one_that_keeps_it() {
+        for (writes, expected) in [
+            (Writes::Nothing, (false, true)),
+            (Writes::Copy, (true, true)),
+            (Writes::Workspace, (true, false)),
+        ] {
+            let offered = Rc::new(Cell::new(None));
+            let seen = offered.clone();
+            let look: Step = Box::new(move |o| {
+                let offer = o.get(ID).unwrap().unwrap();
+                seen.set(Some((offer.write, offer.keeps_workspace)));
+            });
+            let mut run = run(Duration::from_secs(60), vec![look, claim(), end()]);
+            run.task.writes = writes;
+            run.task.keeps_workspace = false;
+            run.session().unwrap();
+            assert_eq!(offered.get(), Some(expected), "{writes:?}");
+        }
     }
 
     #[test]

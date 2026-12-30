@@ -1,5 +1,3 @@
-You check the one finding below, which another session raised about the unit's change. You are given the unit, the build summary, the change and the coding standards, so do step 3 alone and start no agent: `ns` has other sessions check the same finding and counts the votes. The request is the unit, and what the author says of the change, and defends in it, is the build summary.
+You check the one finding below, which another session raised about the unit's change. You are given the unit, the build summary, the change and the coding standards, so do step 3 alone and start no agent: `ns` has other sessions check the same finding and decides by the rule of step 4. Other sessions read this workspace at the same moment, so run code only in your copy. The request is the unit, and what the author says of the change, and defends in it, is the build summary.
 
-Trace the finding, and run nothing that writes a file, not in a copy either: other sessions read this workspace at the same moment. When the lines do not settle it, vote on its merits all the same.
-
-End with two lines: `REASON: <one sentence>`, then exactly `CONFIRMED` or `NOT CONFIRMED`. The reason names the lines that settled it.
+Write one line that is exactly `EVIDENCE: RUN`, `EVIDENCE: TRACE` or, for an opinion, `EVIDENCE: NONE`. End with two lines: `REASON: <one sentence>`, then exactly `CONFIRMED` or `NOT CONFIRMED`. The reason names the command or the lines that prove it, and what stopped a run that the finding calls for.

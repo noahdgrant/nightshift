@@ -11,7 +11,7 @@ use crate::artifact;
 use crate::checks;
 use crate::closing_line;
 use crate::forge::Unit;
-use crate::harness::{halt_of, unclaimed_of, Reply, Task, TimedOut};
+use crate::harness::{halt_of, unclaimed_of, Reply, Task, TimedOut, Writes};
 use crate::manifest::Place;
 use crate::runlog::RunLog;
 use crate::skill;
@@ -61,7 +61,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         &Task {
             dir: dir.clone(),
             prompt: told.clone(),
-            write: true,
+            writes: Writes::Workspace,
             model: ctx.model_find(Place::Build)?,
             effort: ctx.effort_find(Place::Build)?,
             timeout: ctx.harness_timeout,
@@ -296,7 +296,7 @@ fn resume(
         &Task {
             dir: dir.to_path_buf(),
             prompt,
-            write: true,
+            writes: Writes::Workspace,
             model: ctx.model_find(Place::Build)?,
             effort: ctx.effort_find(Place::Build)?,
             timeout: ctx.harness_timeout,

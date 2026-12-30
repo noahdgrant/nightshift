@@ -405,11 +405,19 @@ pub struct Usage {
     pub tokens: Option<Tokens>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Writes {
+    Nothing,
+    /// It runs code in a copy it makes, never in `dir`.
+    Copy,
+    Workspace,
+}
+
 #[derive(Clone)]
 pub struct Task {
     pub dir: PathBuf,
     pub prompt: String,
-    pub write: bool,
+    pub writes: Writes,
     /// `None` takes the harness's own default, here and for the effort.
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -418,7 +426,7 @@ pub struct Task {
     pub resume: Option<String>,
     pub events: Option<Events>,
     pub needs: Needs,
-    /// The session must leave the workspace as it found it, also when `write` is set. A supervised
+    /// The session must leave the workspace as it found it, whatever `writes` says. A supervised
     /// run puts the workspace back itself; a headless harness does not, so the caller does.
     pub keeps_workspace: bool,
     /// A supervised session's offer tells it to export them, for `ns` does not start its process.
@@ -935,7 +943,7 @@ mod tests {
         Task {
             dir: PathBuf::new(),
             prompt: prompt.into(),
-            write: false,
+            writes: Writes::Nothing,
             model: None,
             effort: None,
             timeout: Duration::ZERO,

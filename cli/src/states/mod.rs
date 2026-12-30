@@ -419,7 +419,7 @@ mod tests {
         );
     }
 
-    use crate::harness::UsageLimit;
+    use crate::harness::{UsageLimit, Writes};
     use crate::os::Finished;
     use chrono::TimeZone;
     use std::cell::{Cell, RefCell};
@@ -687,7 +687,7 @@ mod tests {
         let task = Task {
             dir: repo.path().to_path_buf(),
             prompt: String::new(),
-            write: false,
+            writes: Writes::Nothing,
             model: None,
             effort: None,
             timeout: Duration::from_secs(1),
@@ -731,7 +731,7 @@ mod tests {
         let task = |prompt: &str| Task {
             dir: repo.path().to_path_buf(),
             prompt: prompt.to_string(),
-            write: false,
+            writes: Writes::Nothing,
             model: None,
             effort: None,
             timeout: Duration::from_secs(1),
@@ -793,7 +793,7 @@ mod tests {
         let task = |dir: &std::path::Path| Task {
             dir: dir.to_path_buf(),
             prompt: String::new(),
-            write: false,
+            writes: Writes::Nothing,
             model: None,
             effort: None,
             timeout: Duration::from_secs(1),

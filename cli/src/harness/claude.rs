@@ -14,7 +14,7 @@ use chrono::{Local, TimeZone};
 use super::{
     Background, Decision, Ending, Finish, Found, Given, Harness, Hook, HookEvent, KeptModel, Link,
     Message, Prompt, Prompts, Reply, SavedSession, ShellCommand, Start, Task, TimedOut, ToolMerge,
-    Unfit, Usage, UsageLimit, SESSION_ENV,
+    Unfit, Usage, UsageLimit, Writes, SESSION_ENV,
 };
 use crate::containment::{self, Guarded};
 use crate::os::{Os, Streamed};
@@ -175,11 +175,10 @@ fn warn_once(why: String) {
     }
 }
 
-fn mode_of(write: bool) -> &'static str {
-    if write {
-        WRITE_MODE
-    } else {
-        READ_MODE
+fn mode_of(writes: Writes) -> &'static str {
+    match writes {
+        Writes::Nothing => READ_MODE,
+        Writes::Copy | Writes::Workspace => WRITE_MODE,
     }
 }
 
@@ -235,12 +234,12 @@ fn deny_rules(guarded: &[Guarded], config: Option<&Path>) -> Vec<String> {
 /// The deny rules hold in every permission mode, and the classifier reviews commands in both that
 /// `ns` asks for. `classifyAllShell` suspends the user's own allow rules for shell commands: they
 /// were made for a session they watch, and a command one of them matches is not reviewed.
-fn session_settings(write: bool, deny: &[String]) -> serde_json::Value {
+fn session_settings(writes: Writes, deny: &[String]) -> serde_json::Value {
     let mut settings = serde_json::json!({
         "permissions": { "deny": deny },
         "autoMode": { "classifyAllShell": true, "hard_deny": CLASSIFIER_DENY },
     });
-    if write {
+    if writes == Writes::Workspace {
         settings["autoMode"]["allow"] = serde_json::json!(CLASSIFIER_ALLOW);
     }
     settings
@@ -439,12 +438,12 @@ impl Claude {
         Ok(())
     }
 
-    fn headless(&self, write: bool, settings: &serde_json::Value) -> Result<Command> {
+    fn headless(&self, writes: Writes, settings: &serde_json::Value) -> Result<Command> {
         let mut cmd = self.command()?;
         // `claude` requires `--verbose` of `stream-json` in a headless session.
         cmd.args(["-p", "--output-format", "stream-json", "--verbose"])
-            .args(["--permission-mode", mode_of(write)]);
-        if write {
+            .args(["--permission-mode", mode_of(writes)]);
+        if writes != Writes::Nothing {
             cmd.args(["--permission-prompts", "none"]);
         }
         cmd.arg("--settings")
@@ -511,8 +510,13 @@ impl Claude {
     }
 
     fn session_run(&self, task: &Task, n: usize) -> Result<Reply> {
-        let mode = mode_of(task.write);
-        let mut settings = session_settings(task.write, &self.deny_get());
+        let mode = mode_of(task.writes);
+        let mut deny = self.deny_get();
+        // No mode of `claude` runs code and also keeps its hands off the working directory.
+        if task.writes == Writes::Copy {
+            deny.push(path_rule("Edit", &task.dir.join("").to_string_lossy()));
+        }
+        let mut settings = session_settings(task.writes, &deny);
         // Its own, so that a file in it can be told from another session's.
         let confined = match &self.confined {
             Some(confined) => {
@@ -523,7 +527,7 @@ impl Claude {
             }
             None => None,
         };
-        let mut cmd = self.headless(task.write, &settings)?;
+        let mut cmd = self.headless(task.writes, &settings)?;
         cmd.envs(&task.env);
         if let Some((confined, scratch)) = &confined {
             cmd.args(["--strict-mcp-config", "--setting-sources", "project"]);
@@ -699,9 +703,9 @@ impl Harness for Claude {
     }
 
     fn session_probe(&self, root: &Path) -> Result<Start> {
-        let mut settings = session_settings(false, &self.deny_get());
+        let mut settings = session_settings(Writes::Nothing, &self.deny_get());
         settings["disableAllHooks"] = serde_json::json!(true);
-        let mut cmd = self.headless(false, &settings)?;
+        let mut cmd = self.headless(Writes::Nothing, &settings)?;
         cmd.arg("--no-session-persistence").current_dir(root);
         let there = self.memory_dirs();
         let mut opening = None;
@@ -1225,11 +1229,18 @@ mod tests {
         Claude::with_program(path, crate::os::get())
     }
 
+    fn writes_of(write: bool) -> Writes {
+        match write {
+            true => Writes::Workspace,
+            false => Writes::Nothing,
+        }
+    }
+
     fn task(dir: &Path, write: bool) -> Task {
         Task {
             dir: dir.to_path_buf(),
             prompt: "do it".into(),
-            write,
+            writes: writes_of(write),
             model: Some("opus".into()),
             effort: None,
             timeout: Duration::from_secs(30),
@@ -1257,7 +1268,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let claude = fake(tmp.path(), 0);
         let read = claude.task_run(&task(tmp.path(), false)).unwrap();
-        let settings = session_settings(false, &claude.deny_get());
+        let settings = session_settings(Writes::Nothing, &claude.deny_get());
         assert_eq!(
             read.text,
             format!(
@@ -1266,7 +1277,7 @@ mod tests {
             )
         );
         let write = claude.task_run(&task(tmp.path(), true)).unwrap();
-        let settings = session_settings(true, &claude.deny_get());
+        let settings = session_settings(Writes::Workspace, &claude.deny_get());
         assert_eq!(
             write.text,
             format!(
@@ -1275,6 +1286,24 @@ mod tests {
             )
         );
         assert!(write.success);
+    }
+
+    #[test]
+    fn a_task_that_runs_code_in_a_copy_is_refused_to_write_in_its_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let claude = fake(tmp.path(), 0);
+        let mut copy = task(tmp.path(), false);
+        copy.writes = Writes::Copy;
+        let mut deny = claude.deny_get();
+        deny.push(format!("Edit(/{}/**)", tmp.path().display()));
+        let settings = session_settings(Writes::Nothing, &deny);
+        assert_eq!(
+            claude.task_run(&copy).unwrap().text,
+            format!(
+                "-p --output-format stream-json --verbose --permission-mode auto \
+                 --permission-prompts none --settings {settings} --model opus\ndo it"
+            )
+        );
     }
 
     #[test]
@@ -1385,16 +1414,16 @@ mod tests {
     #[test]
     fn the_settings_of_every_task_suspend_the_users_allow_rules_and_keep_the_built_in_ones() {
         for write in [false, true] {
-            let settings = session_settings(write, &[]);
+            let settings = session_settings(writes_of(write), &[]);
             assert_eq!(settings["autoMode"]["classifyAllShell"], true);
             assert_eq!(
                 settings["autoMode"]["hard_deny"],
                 serde_json::json!(CLASSIFIER_DENY)
             );
         }
-        let read = session_settings(false, &[]);
+        let read = session_settings(Writes::Nothing, &[]);
         assert!(read["autoMode"].get("allow").is_none());
-        let write = session_settings(true, &[]);
+        let write = session_settings(Writes::Workspace, &[]);
         assert_eq!(write["autoMode"]["allow"][0], "$defaults");
     }
 
@@ -1573,7 +1602,7 @@ mod tests {
         let claude = Claude::with_program(path, crate::os::get());
         let start = claude.session_probe(tmp.path()).unwrap();
         assert!(matches!(start, Start::Unclear(_)));
-        let mut settings = session_settings(false, &claude.deny_get());
+        let mut settings = session_settings(Writes::Nothing, &claude.deny_get());
         settings["disableAllHooks"] = true.into();
         assert_eq!(
             std::fs::read_to_string(said).unwrap(),

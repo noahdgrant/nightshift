@@ -588,21 +588,26 @@ mod tests {
             "Run code, its tests too, only in a temporary copy of the repository",
             "Say for each who checked it",
             "say in your report that you checked your own findings",
-            "do what the finding says goes wrong in a temporary copy of the repository",
+            "First copy the repository to a directory of its own, `T=$(mktemp -d)`, without `.git`",
+            "do there what the finding says goes wrong",
             "with the build's output inside the copy",
             "A failed try to reproduce it is no evidence against it",
-            "the majority of the three decides",
-            "whatever the others think",
+            "when the finding is about what the code does",
+            "when something stopped the run you tried, and then say what",
+            "say that it is an opinion",
+            "the majority of the answers with evidence decides",
         ] {
             assert!(skill.contains(needed), "{needed}");
         }
     }
 
     #[test]
-    fn a_verifier_of_a_unit_only_traces_and_ends_with_the_lines_the_cli_reads() {
+    fn a_verifier_of_a_unit_ends_with_the_lines_the_cli_reads() {
         let told = load_for_unit(VERIFY_REVIEW).unwrap();
         assert!(told.contains("do step 3 alone and start no agent"));
-        assert!(told.contains("run nothing that writes a file, not in a copy either"));
+        for line in ["`EVIDENCE: RUN`", "`EVIDENCE: TRACE`", "`EVIDENCE: NONE`"] {
+            assert!(told.contains(line), "{line}");
+        }
         assert!(told.contains(crate::states::review::VERIFIER_ANSWER));
     }
 

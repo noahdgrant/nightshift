@@ -14,7 +14,7 @@ use super::proof::{self, Outstanding};
 use super::{session_run, Context};
 use crate::auto::NEEDS_TRIAGE;
 use crate::forge::{self, DISCLOSURE};
-use crate::harness::{halt_of, unclaimed_of, Needs, Task};
+use crate::harness::{halt_of, unclaimed_of, Needs, Task, Writes};
 use crate::manifest::Place;
 use crate::os;
 use crate::runlog::{self, RunLog};
@@ -209,7 +209,7 @@ fn check(
                 dir: dir.clone(),
                 prompt: prompt(&url, items),
                 // Reading the forge runs commands, which a session that only reads may not.
-                write: true,
+                writes: Writes::Workspace,
                 model,
                 effort,
                 timeout: ctx.harness_timeout,

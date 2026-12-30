@@ -110,7 +110,7 @@ What came of a review's finding: `fixed`, `wrong`, `accepted` by a person who ha
 _Avoid_: Resolution, disposition
 
 **Verifier**:
-A session that checks one finding of a review that it did not raise, and answers confirmed or not confirmed. A finding fails the review only when a majority of its verifiers confirm it.
+A session that checks one finding of a review that it did not raise, and answers confirmed or not confirmed, with evidence or as an opinion. The majority of those with evidence decides whether the finding fails the review, and the opinions count only when that is level.
 _Avoid_: Judge, voter
 
 **Proof**:

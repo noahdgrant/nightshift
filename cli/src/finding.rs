@@ -7,7 +7,7 @@ use anyhow::{anyhow, bail, Context, Result};
 
 use crate::filing::{self, Draft};
 use crate::forge::{self, Forge, Unit};
-use crate::harness::{self, Harness, Needs, Reply, Sessions, Task};
+use crate::harness::{self, Harness, Needs, Reply, Sessions, Task, Writes};
 use crate::{auto, brief, redact, status};
 
 pub const SECTIONS: [&str; 6] = [
@@ -149,7 +149,7 @@ pub fn session_run(
         .task_run(&Task {
             dir: root.to_path_buf(),
             prompt,
-            write: false,
+            writes: Writes::Nothing,
             model: sessions.model.map(str::to_string),
             effort: sessions.effort.map(str::to_string),
             timeout: sessions.timeout,
