@@ -24,7 +24,7 @@ The page's block of guarded commands is what a hook of `ns` holds you to. `ns do
 Change nothing that others can see. Find out:
 
 - **What goes out**: the version, the exact commit, and each change since the last release to this channel, in words a user of the project understands. Compare with what is there now, not with the last tag alone.
-- **That it is ready**: the checks passed on that very commit, and what the page asks for first is done.
+- **That it is ready**: the checks passed on that very commit, those that a quick set leaves to CI too, and what the page asks for first is done.
 - **What could go wrong**: read the diff, not the titles. Look for a changed format, protocol, setting, migration or permission, for who meets it first, and for what cannot be undone.
 - **The way back**: the page's command and the version it returns to. Say whether this release breaks it, as a migration can.
 

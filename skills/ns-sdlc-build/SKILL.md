@@ -48,7 +48,7 @@ Done when every requirement has a passing test.
 
 ## 3. Run what your change touches
 
-Run the tests you wrote and the tools that cover the files you changed, such as the build, the linter and the formatter, and fix what they report. Then run the repository's full checks with `ns check`, unless you are told that they run after you, and fix what they report.
+Run the tests you wrote and the tools that cover the files you changed, such as the build, the linter and the formatter, and fix what they report. Then run the repository's checks with `ns check`, unless you are told that they run after you, and fix what they report. In some repositories that is a quick set: name in your summary, as not tested, what it leaves to CI.
 
 Done when all you ran passes on the tree you will commit.
 

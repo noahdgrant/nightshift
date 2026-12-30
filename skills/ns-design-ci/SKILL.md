@@ -1,6 +1,6 @@
 ---
 name: ns-design-ci
-description: "How a repository's CI pipeline is built: fast and parallel, every version pinned, one command for local and CI, and the checks every change request gets. Use when a unit adds or changes a workflow, a CI check or a script a workflow calls."
+description: "How a repository's CI pipeline is built: fast and parallel, every version pinned, one script for local and CI, and the checks every change request gets. Use when a unit adds or changes a workflow, a CI check or a script a workflow calls."
 ---
 
 # CI design
@@ -11,7 +11,7 @@ Reference only. CI is the last guardrail before the main branch, so it is fast, 
 
 These checks, each with a name that never changes and each required by the branch protection: a check that is not required is only advice. A review by a model replaces none of them.
 
-- **Code checks**: format, lint and tests, by the command in `.nightshift/check`.
+- **Code checks**: format, lint and tests, all of them, by the script that `.nightshift/check` runs.
 - **Title check**: a commit's title is a Conventional Commit and the change request has the same title. One of them becomes the commit on main, by the forge's settings, and release tooling reads it.
 - **Closes check**: the commit's body has the line `Closes #<unit>`, naming a unit that exists. It is the commit's body that reaches main where changes squash-merge with the commit's own message. **One commit check**: the change request holds exactly one commit, which a merge of main into it breaks. Only a release's own change requests are exempt from these three, known by a branch of this repository and never by a label or a fork's branch.
 - **Secret scan**: no commit of the change holds a secret, in a file or its message, by a pinned standard scanner (Betterleaks, Gitleaks). It reads the history, since a secret a later commit removes is still published. It redacts what it finds and never sends it to a provider to test. The hook on commit scans the staged change too: a secret caught in CI has already left the machine and has to be revoked.
@@ -19,8 +19,8 @@ These checks, each with a name that never changes and each required by the branc
 
 ## Fast
 
-- **Parallel**: each independent check is its own job, with no `needs` on another check. Use `needs` only where a job consumes another's output, such as the list of changed parts below, or a release build that attaches a binary. Checks that share an expensive build (lint and tests on one compile) stay together or share a cache: measure before splitting.
-- **Only what the change needs**: a change that touches nothing a check reads skips that check. A markdown-only change runs the title and closes checks and skips the build and the tests. A first job works out what changed and outputs it. Each job that depends on the files `needs` it and starts only when its own parts changed (a job-level `if`), so a job with nothing to do never takes a runner or pulls an image. Skip by what a check reads, not by extension: a markdown file the build embeds or a test reads still runs them. A changed file nobody listed runs everything.
+- **Parallel**: once one job takes more than a few minutes, each independent check is its own job, with no `needs` on another check. Use `needs` only where a job consumes another's output, such as the list of changed parts below, or a release build that attaches a binary. Checks that share an expensive build (lint and tests on one compile) stay together or share a cache: measure before splitting.
+- **Only what the change needs**: skipping is optional, and with no list of paths every part runs. Keep a list short, such as documents against everything else: one that maps each file to its checks grows until nobody can keep it right. A first job works out what changed and outputs it. Each job that can be skipped `needs` it and starts only when the change can affect it (a job-level `if`), so a job with nothing to do never takes a runner or pulls an image. Skip by what a check reads, not by extension: a markdown file the build embeds or a test reads still runs them. A changed file nobody listed runs everything.
 - **Side by side, then sharded**: before splitting a slow suite across machines, run its independent cases side by side on one runner. Each case is isolated (its own ports, temporary directories and processes) and has its own log, printed when it fails, and a variable sets how many run at once, so a laptop can use fewer. Then shard by scenario with a matrix that reports through one required job.
 - **Cached, never relied on**: a check passes the same with an empty cache. Only a push to main saves a cache, keyed on the hash of what defines it (lockfiles, toolchain files, the scripts that build it). Change requests only restore, so they start warm and cannot evict main's caches.
 - **Cancelled only when superseded**: a code check on a change request cancels its older runs, and on main never. GitHub counts a cancelled run of a required check as a failure, so a stateless check that takes seconds (title, closes) is never cancelled, and does not trigger on `labeled`.
@@ -37,12 +37,12 @@ A version moves only in a change request someone reviews, whether a person or an
 - **Runners and images**: `ubuntu-24.04`, not `ubuntu-latest`; a container by digest.
 - **Downloaded tools**: an exact version, checked against a checksum. Never `curl | sh` of the newest.
 
-## One command
+## One script
 
-A check's logic is in a script the repository owns, which a person can run in a workspace; the workflow sets up and calls it. CI and local run the same command, so a pass in the workspace is a pass in CI. A script has a `--fast` mode for the hook on commit, and the hook on push runs it all. A step only the workflow's YAML can run is behaviour nobody can test before pushing. In a hook, a scan whose scanner is not installed says what was not scanned and how to install it, and lets the commit through; anywhere else it fails.
+A check's logic is in a script the repository owns, which a person can run in a workspace; the workflow sets up and calls it, so no check is written twice. `.nightshift/check` holds the command that must pass before a change is done, and the hook on push runs it too. That is the whole script while it takes a few minutes, and CI then needs only one job, which runs the same. When it takes longer, it is a quick set of the parts, but only where CI runs every part the change can affect before a merge, and the branch protection requires that by name, since nothing else finds what the quick set leaves out. The hook on commit runs a `--fast` mode, which takes seconds, such as format and lint, and is never what `.nightshift/check` holds. A step only the workflow's YAML can run is behaviour nobody can test before pushing. In a hook, a scan whose scanner is not installed says what was not scanned and how to install it, and lets the commit through; anywhere else it fails.
 
-- **Check parts are found, not listed.** Each part of the check (a language's lint, a platform's tests, an example's build) lives in a directory of its own holding its command, the paths it reads, its description and its order. The check script, the paths that decide what a change runs, and a CI matrix all read those directories, so adding a part touches no file another unit adding one would, as `ns-design-architecture` says under "Features register themselves".
-- **The script lists its parts**: `check --list` prints each part with its paths and description, and `AGENTS.md` points at it rather than describing every part. A CI matrix over the parts reports through one required job, so a new part adds no required check to the branch protection.
+- **Check parts are found, not listed.** Once the script has parts, each part (a language's lint, a platform's tests, an example's build) lives in a directory of its own holding its command, its description, its order, the CI job that runs it and whether it is in the quick set. The script and a CI matrix read those directories, so adding a part touches no file another unit adding one would, as `ns-design-architecture` says under "Features register themselves".
+- **One interface to the parts**: `check` runs every part, `check --quick` the quick set, `check --job <job>` the parts of one CI job, so that parts which share a build share a job, and `check --list` prints each part with its description, so `AGENTS.md` points at it rather than describing every part. A job with no parts is an error, and so is a part whose job no workflow runs or the one required job does not `needs`. The jobs report through that required job, so a new part adds no required check to the branch protection.
 
 ## Safe
 
