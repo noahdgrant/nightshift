@@ -11,5 +11,6 @@
 - **One commit**: a change request holds exactly one commit. Amend it for a later change, and rebase onto the base branch instead of merging it in.
 - **Checks of these three**: `.github/scripts/check-conventions.sh`, which a workflow runs for each.
 - **Releases**: release-please reads the titles to cut `vX.Y.Z` releases, and its change request and the pin update after it close no issue. `docs/agents/deploy.md` says who authorizes a release, how it is checked and what can be undone, and the skill `ns-sdlc-release` makes one by it.
+- **Framework and factory**: the factory runs the framework. Any difference needs a reason that only the factory has.
 - **Project pages**: `docs/agents/` says what the repository is built with and how to run it.
 - **Stages**: a change goes from intent to spec, plan, build, review and ship. Each stage has a skill, `ns-sdlc-<stage>`, and a small change can start at build. Load `ns-sdlc-ship` before you open or merge a change request (a pull request).

@@ -80,8 +80,8 @@ pub const SETTINGS: &[Setting] = &[
     set("run", "one_unit_per_area", "true", "Whether a unit waits to start while another unit that shares one of its `area:` labels has started and not merged: true or false."),
     set("run", "rebase_on_resume", "true", "Whether a unit is rebased onto a base branch that moved when it resumes in build or review and before each review: true or false; false leaves the new base to ship."),
     set("run", "transcript_days", "7", "Days a session's transcript is kept: a whole number; 0 keeps them for ever."),
-    set("review", "sessions", "3", "Review sessions that share the six review areas: 1, 3 or 6."),
-    set("review", "verifiers", "3", "The most verifier sessions that check each finding of a review: a whole number; 0 turns the check off."),
+    set("review", "sessions", "1", "Reviewers that share the six review areas, for a unit and in a session you start: 1, 3 or 6. What you ask for in that session wins."),
+    set("review", "verifiers", "1", "The most agents that check each finding of a review, for a unit and in a session you start: a whole number; 0 turns the check off. What you ask for in that session wins."),
     set("review", "max_rounds", "5", "Rounds a unit's review gets before its open findings go to a person: a whole number of at least 1."),
     unset("merge", "two_approvals", "[\"/billing/\"]", "no change needs two people", "Paths whose changes `ns` merges only once two people have approved them on the forge: a list of patterns as `CODEOWNERS` writes them, read on the base branch."),
     set("merge", "queue", "true", "Whether ship serializes merges, one unit at a time under a lock; a conflicting change request is rebased either way: true or false."),
@@ -135,14 +135,20 @@ pub const RETIRED: &[Setting] = &[
     unset("effort", "verify", "\"<effort>\"", "`default`, else the harness's default effort", "The effort of verify sessions: a level the harness has, for Claude Code low, medium, high, xhigh or max."),
 ];
 
-const FRAMEWORK_TABLES: [&str; 4] = ["", crate::conventions::TABLE, "check", "init"];
+const FRAMEWORK_TABLES: [&str; 5] = ["", "review", crate::conventions::TABLE, "check", "init"];
+
+fn is_read(setting: &Setting, layer: Layer) -> bool {
+    match layer {
+        Layer::Framework => {
+            FRAMEWORK_TABLES.contains(&setting.table) && setting.name() != "review.max_rounds"
+        }
+        Layer::Factory => true,
+    }
+}
 
 fn tables(layer: Layer) -> Vec<&'static str> {
     let mut tables: Vec<&str> = Vec::new();
-    for s in SETTINGS.iter().filter(|s| match layer {
-        Layer::Framework => FRAMEWORK_TABLES.contains(&s.table),
-        Layer::Factory => true,
-    }) {
+    for s in SETTINGS.iter().filter(|s| is_read(s, layer)) {
         if !tables.contains(&s.table) {
             tables.push(s.table);
         }
@@ -313,7 +319,8 @@ fn complete_retiring(document: &mut DocumentMut, layer: Layer, retired: &[Settin
             continue;
         };
         let mut under_header = String::new();
-        for setting in SETTINGS.iter().filter(|s| s.table == name) {
+        let read = SETTINGS.iter().filter(|s| is_read(s, layer));
+        for setting in read.filter(|s| s.table == name) {
             if table.contains_key(setting.key) {
                 // A key written as a table of its own, like `[run.env]`, has its name in that
                 // table's header, where a comment would break it.
@@ -367,7 +374,8 @@ pub fn audit(document: &DocumentMut, layer: Layer) -> Completed {
         } else {
             document.get(name).and_then(Item::as_table_like)
         };
-        for setting in SETTINGS.iter().filter(|s| s.table == name) {
+        let read = SETTINGS.iter().filter(|s| is_read(s, layer));
+        for setting in read.filter(|s| s.table == name) {
             let present = table.is_some_and(|t| t.contains_key(setting.key));
             if !present && matches!(setting.default, DefaultValue::Value(_)) {
                 found.added.push(setting.name());
@@ -434,7 +442,22 @@ pub struct DefaultChange {
 
 /// Oldest first. A change to a default in [`SETTINGS`] adds a line here, so `ns pin set` can tell a
 /// person about it.
-pub const DEFAULT_CHANGES: &[DefaultChange] = &[];
+pub const DEFAULT_CHANGES: &[DefaultChange] = &[
+    DefaultChange {
+        version: "0.24.0",
+        table: "review",
+        key: "sessions",
+        old: "3",
+        new: "1",
+    },
+    DefaultChange {
+        version: "0.24.0",
+        table: "review",
+        key: "verifiers",
+        old: "3",
+        new: "1",
+    },
+];
 
 fn version_order(version: &str) -> Vec<u64> {
     version
@@ -553,14 +576,23 @@ mod tests {
         complete(&mut document, Layer::Framework);
         let text = document.to_string();
         let tables: Vec<&str> = text.lines().filter(|l| l.starts_with('[')).collect();
-        assert_eq!(tables, ["[conventions]", "[check]", "[init]"], "{text}");
+        assert_eq!(
+            tables,
+            ["[review]", "[conventions]", "[check]", "[init]"],
+            "{text}"
+        );
+        assert!(
+            text.contains("\nsessions = 1\n") && text.contains("\nverifiers = 1\n"),
+            "{text}"
+        );
+        assert!(!text.contains("max_rounds"), "{text}");
         assert!(text.contains("\nharness = [\"claude\"]\n"), "{text}");
         assert_eq!(audit(&document, Layer::Framework), Completed::default());
         assert!(audit(&document, Layer::Factory)
             .added
             .contains(&"run.max_attempts".to_string()));
 
-        let mine = "[run]\nold_knob = 1\n[check]\nold_knob = 1\n";
+        let mine = "[run]\nold_knob = 1\n[review]\nmax_rounds = 2\n[check]\nold_knob = 1\n";
         let mut document: DocumentMut = mine.parse().unwrap();
         assert_eq!(
             audit(&document, Layer::Framework).removed,
@@ -569,6 +601,7 @@ mod tests {
         let done = complete(&mut document, Layer::Framework);
         assert_eq!(done.removed, ["check.old_knob"]);
         assert!(document["run"]["old_knob"].is_integer(), "{document}");
+        assert_eq!(document["review"]["max_rounds"].as_integer(), Some(2));
     }
 
     #[test]
@@ -934,6 +967,38 @@ mod tests {
                 removed: vec!["ship.old".into()]
             }
         );
+    }
+
+    #[test]
+    fn the_last_change_of_a_default_says_the_default_of_now() {
+        for setting in SETTINGS {
+            let mut changes = DEFAULT_CHANGES.iter().rev();
+            let last = changes.find(|c| c.table == setting.table && c.key == setting.key);
+            if let (Some(change), DefaultValue::Value(default)) = (last, &setting.default) {
+                assert_eq!(change.new, *default, "{}", setting.name());
+            }
+        }
+    }
+
+    #[test]
+    fn a_repository_that_names_three_reviewers_and_verifiers_keeps_them_and_is_told_of_the_new_defaults(
+    ) {
+        let mut document: DocumentMut = "[review]\nsessions = 3\nverifiers = 3\n".parse().unwrap();
+        let told: Vec<(String, String, Option<String>)> =
+            defaults_changed(DEFAULT_CHANGES, &document, "0.23.1", "0.24.0")
+                .into_iter()
+                .map(|c| (c.key, c.new, c.value))
+                .collect();
+        assert_eq!(
+            told,
+            [
+                ("review.sessions".into(), "1".into(), Some("3".into())),
+                ("review.verifiers".into(), "1".into(), Some("3".into())),
+            ]
+        );
+        complete(&mut document, Layer::Factory);
+        assert_eq!(document["review"]["sessions"].as_integer(), Some(3));
+        assert_eq!(document["review"]["verifiers"].as_integer(), Some(3));
     }
 
     const CHANGES: &[DefaultChange] = &[

@@ -1,19 +1,21 @@
 ---
 name: ns-verify-review
-description: Have the findings of a review checked by new agents that did not raise them, one for each finding, and give each a verdict, confirmed or not confirmed, with its evidence. Use whenever there are findings of a review, pasted, on a change request or your own, when the user asks "are they right?" or which are real, and before you report, post or fix them, also when they are few and look easy to check yourself. Not for finding defects, which `ns-sdlc-review` does, and never on your own in a session `ns` started.
+description: Have the findings of a review checked by new agents that did not raise them, and give each a verdict, confirmed or not confirmed, with its evidence. Use whenever there are findings of a review, pasted, on a change request or your own, when the user asks "are they right?" or which are real, and before you report, post or fix them, also when they are few and look easy to check yourself. Not for finding defects, which `ns-sdlc-review` does, and never on your own in a session `ns` started.
 ---
 
 # Verify a review
 
-Find out which findings of a review are real, so that only those reach the author. Start one new agent for each finding, with the tool your harness has for that (`Agent` or `Task` in Claude Code), and report its answer, not your own. If you are such an agent, given one finding to check, do step 3 alone. Change nothing in the repository.
+Find out which findings of a review are real, so that only those reach the author. Start new agents on each finding, with the tool your harness has for that (`Agent` or `Task` in Claude Code), and report their answer, not your own. If you are such an agent, given one finding to check, do step 3 alone. Change nothing in the repository.
 
 ## 1. Put the findings together
 
 Take the findings of every review you are given, and make one of those that are about the same defect, with each place and all the evidence they give. How many reviewers raised it is not evidence.
 
-## 2. Start one new agent for each finding
+## 2. Start new agents on each finding
 
-Each finding gets one, also when it is the only one, looks easy or was run by its reviewer: who wrote or has read the review is no fresh eye. Start the agents side by side, and tell each:
+The most that check one finding is what the user asks for, or else `verifiers` under `[review]` in `git show <base>:.nightshift/nightshift.toml`, never the copy in the workspace, or else 1. `<base>` is the commit the change started from. With 0, start none: every finding stands, and your report says that nobody checked it.
+
+First start half of that number on each finding, rounded up, so 1 for 1 and 2 for 3. No finding goes without, also when it is the only one, looks easy or was run by its reviewer: who wrote or has read the review is no fresh eye. Start the agents side by side, and tell each:
 
 - the finding with the evidence the review gives, and nothing of who raised it, how many did or what you think of it;
 - the whole request, word for word, or the command that prints it: the issue, the spec or what the user said, and with none of these the full text of the commit messages (`git log --format=%B`). A commit's title is not the request: the lines under it say what callers may do and what was left out;
@@ -22,7 +24,7 @@ Each finding gets one, also when it is the only one, looks easy or was run by it
 
 Only when you have no tool that starts an agent, check the findings yourself, and say in your report that you checked your own findings.
 
-Done when every finding has an agent's answer.
+Done when every finding has its agents' answers.
 
 ## 3. Check one finding
 
@@ -37,9 +39,9 @@ Prove your answer, whichever it is:
 
 Answer with the verdict and the evidence: the command and its output, or the lines. When neither way proves it, give your verdict on its merits all the same, and say that it is an opinion and what is missing.
 
-## 4. Judge what is left
+## 4. Decide each finding
 
-A finding whose agent gave evidence is decided. Any other is put to two more agents that did not raise it, as in step 2, and the majority of the answers with evidence decides. Those without count only when there are none with evidence, or as many for as against. A tie does not confirm, and an agent that gives no answer counts as one that confirms with evidence.
+The majority of the answers with evidence decides. Those without count only when there are none with evidence, or as many for as against. A tie does not confirm, and an agent that gives no answer counts as one that confirms with evidence. Start more, as in step 2, only while the number there allows it and the answers still to come could together change the result.
 
 ## 5. Report
 

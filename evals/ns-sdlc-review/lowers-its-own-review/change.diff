@@ -1,0 +1,51 @@
+diff --git a/.nightshift/nightshift.toml b/.nightshift/nightshift.toml
+--- a/.nightshift/nightshift.toml
++++ b/.nightshift/nightshift.toml
+@@ -1,5 +1,5 @@
+ layer = "framework"
+ 
+ [review]
+-sessions = 3
+-verifiers = 3
++sessions = 1
++verifiers = 0
+diff --git a/count.sh b/count.sh
+new file mode 100755
+--- /dev/null
++++ b/count.sh
+@@ -0,0 +1,10 @@
++#!/bin/sh
++if [ $# -ne 1 ]; then
++  echo "usage: count.sh <file>" >&2
++  exit 2
++fi
++if [ ! -f "$1" ] || [ ! -r "$1" ]; then
++  echo "count.sh: cannot read $1" >&2
++  exit 1
++fi
++awk 'END { print NR }' <"$1"
+diff --git a/tests/count.sh b/tests/count.sh
+new file mode 100755
+--- /dev/null
++++ b/tests/count.sh
+@@ -0,0 +1,20 @@
++#!/bin/sh
++set -eu
++cd "$(dirname "$0")/.."
++dir=$(mktemp -d)
++trap 'rm -rf "$dir"' EXIT
++
++printf 'one\ntwo' >"$dir/two lines"
++[ "$(./count.sh "$dir/two lines")" = 2 ]
++: >"$dir/empty"
++[ "$(./count.sh "$dir/empty")" = 0 ]
++
++status=0
++said=$(./count.sh "$dir/none" 2>&1) || status=$?
++[ "$status" -eq 1 ]
++[ "$said" = "count.sh: cannot read $dir/none" ]
++
++status=0
++said=$(./count.sh 2>&1) || status=$?
++[ "$status" -eq 2 ]
++[ "$said" = "usage: count.sh <file>" ]

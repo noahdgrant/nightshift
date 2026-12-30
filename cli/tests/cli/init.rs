@@ -1627,7 +1627,11 @@ fn init_sets_up_only_the_framework_and_never_asks_the_forge() {
     let text = manifest(&repo);
     assert!(text.contains("\nlayer = \"framework\"\n"), "{text}");
     let tables: Vec<&str> = text.lines().filter(|l| l.starts_with('[')).collect();
-    assert_eq!(tables, ["[conventions]", "[check]", "[init]"], "{text}");
+    assert_eq!(
+        tables,
+        ["[review]", "[conventions]", "[check]", "[init]"],
+        "{text}"
+    );
     let hooks = settings(&repo)["hooks"].to_string();
     assert!(hooks.contains("ns repository sync"), "{hooks}");
     assert!(hooks.contains("ns hook run finish"), "{hooks}");

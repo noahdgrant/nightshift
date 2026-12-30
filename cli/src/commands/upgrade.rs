@@ -174,7 +174,7 @@ mod tests {
         assert!(completed.added.contains(&"review.sessions".to_string()));
         let text =
             std::fs::read_to_string(root.path().join(".nightshift/nightshift.toml")).unwrap();
-        assert!(text.contains("\nsessions = 3\n"), "{text}");
+        assert!(text.contains("\nsessions = 1\n"), "{text}");
     }
 
     #[test]

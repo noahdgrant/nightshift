@@ -802,7 +802,11 @@ fn sync_in_a_repository_with_only_the_framework_writes_nothing_of_the_factory() 
     assert!(!hooks.contains("session-start"), "{hooks}");
     let text = manifest(&repo);
     let tables: Vec<&str> = text.lines().filter(|l| l.starts_with('[')).collect();
-    assert_eq!(tables, ["[conventions]", "[check]", "[init]"], "{text}");
+    assert_eq!(
+        tables,
+        ["[review]", "[conventions]", "[check]", "[init]"],
+        "{text}"
+    );
 }
 
 #[test]

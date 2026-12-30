@@ -75,7 +75,7 @@ fn upgrade_adds_the_settings_the_file_lacks_and_keeps_the_files_values() {
     assert_eq!(report["defaults_changed"], serde_json::json!([]));
     let text = manifest(&repo);
     assert!(
-        text.contains("[review]\n# Review sessions that share the six review areas: 1, 3 or 6.\nsessions = 1\n"),
+        text.contains("[review]\n# Reviewers that share the six review areas, for a unit and in a session you start: 1, 3 or 6. What you ask for in that session wins.\nsessions = 1\n"),
         "{text}"
     );
     assert!(text.contains("\nmax_attempts = 3\n"), "{text}");
