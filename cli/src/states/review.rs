@@ -709,7 +709,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     )?
     .pop()
     .context("the review session that proves the change gave no evidence")?;
-    let ask = proof::ask(&to_prove, &prover_told, &prover.text);
+    let ask = proof::ask(&to_prove, &wanted, &prover_told, &prover.text);
     if let (Some(ask), Some(session)) = (ask, prover.session.clone()) {
         let reply = check::session_resume_look(
             ctx,
@@ -933,7 +933,8 @@ fn screenshots_section(shots: &Screenshots) -> String {
         "\n# Screenshots\n\nThe first session opened the pages this change touches and saved \
          what a person sees. Open each image with your tool for reading files, and judge the \
          pages as well as the diff: a page that renders wrong, lacks what the unit asks for or \
-         shows an error is a finding, with the image as its place.\n\n{images}{console}"
+         shows an error is a finding, with the image as its place. One whose name starts with \
+         `before-` shows the code before the change, to compare with.\n\n{images}{console}"
     )
 }
 

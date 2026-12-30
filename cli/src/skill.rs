@@ -681,7 +681,6 @@ mod tests {
         }
         let review = load_for_unit(REVIEW).unwrap();
         assert!(review.contains("does not show that the change works"));
-        assert!(review.contains("one on evidence that takes a run nobody made"));
         let ship = load(SHIP).unwrap();
         assert!(ship.contains("`## Evidence` shows that the change works at this commit"));
     }
@@ -1388,6 +1387,20 @@ mod tests {
             assert!(told.contains(&format!("\n{heading}\n")), "{heading}");
         }
         assert_eq!(unknown_ns_names(&told), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_reviewer_that_proves_nothing_is_told_by_name_which_sections_to_leave_out() {
+        let review = load_for_unit(REVIEW).unwrap();
+        let (_, told) = review
+            .split_once("leaves out step 2 and the sections ")
+            .unwrap();
+        let (named, _) = told.split_once(", and runs code").unwrap();
+        let named: Vec<&str> = named.split('`').skip(1).step_by(2).collect();
+        assert_eq!(named.len(), 3);
+        for heading in named {
+            assert!(review.lines().any(|line| line == heading), "{heading}");
+        }
     }
 
     #[test]

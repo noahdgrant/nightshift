@@ -82,6 +82,31 @@ pub fn lines(text: &str) -> Vec<(&str, bool)> {
         .collect()
 }
 
+/// The line that closes the fence `text` leaves open, if it does.
+pub fn fence_end(text: &str) -> Option<String> {
+    let is_open = |text: &str| {
+        lines(&format!("{text}\nwords"))
+            .last()
+            .is_some_and(|(_, is_code)| *is_code)
+    };
+    let mut so_far = String::new();
+    let mut opener = None;
+    for line in text.lines() {
+        so_far.push_str(line);
+        so_far.push('\n');
+        if is_open(&so_far) {
+            opener.get_or_insert(line);
+        } else {
+            opener = None;
+        }
+    }
+    let line = opener?;
+    let fence = fence_opened(line)?;
+    let indented = line.strip_suffix(line.trim_start())?;
+    let marks = fence.mark.to_string().repeat(fence.length);
+    Some(format!("{indented}{marks}"))
+}
+
 pub fn spans_removed(line: &str) -> String {
     let mut kept = String::new();
     let mut rest = line;
@@ -152,6 +177,23 @@ mod tests {
             ("- x\n\n    ```\n    a\n    ```\nb", vec!["```", "a", "```"]),
         ] {
             assert_eq!(code(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_fence_left_open_is_closed_by_a_line_like_the_one_that_opened_it() {
+        for (text, end) in [
+            ("a", None),
+            ("```\na\n```", None),
+            ("```sh\na", Some("```")),
+            ("~~~\n```\na", Some("~~~")),
+            ("````\n```\na\n```", Some("````")),
+            ("```\na\n```\n~~~\nb", Some("~~~")),
+            ("- x\n\n    ```\n    a", Some("    ```")),
+            ("```sh\na\n    ```py\nb", Some("```")),
+            ("    ```\n\n```\na", Some("```")),
+        ] {
+            assert_eq!(fence_end(text).as_deref(), end, "{text}");
         }
     }
 

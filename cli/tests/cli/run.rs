@@ -490,7 +490,7 @@ case "$p" in
   case "$p" in *"Another session has proven the requirements"*) ;; *)
     n=$(ls "{bin}"/proof.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/proof.prompt.$((n+1))"
     shown=; [ -x "{bin}/on-prove" ] && shown="$("{bin}/on-prove"; echo x)"
-    {crash}{edit}if [ -n '{told}' ]; then printf '%s\n' '{{"type":"result","result":"checked it\n### R1\nPASS\nEVIDENCE: PASS\nall fine\n","session_id":"sess-v"}}'; if [ '{told}' = 'first dies' ]; then exit 9; fi; exit 0; fi
+    {crash}{edit}if [ -n '{told}' ]; then printf '%s\n' '{{"type":"result","result":"checked it\n### R1\nPASS\n## Scenario\nSCENARIO: NOTHING: a test\nEVIDENCE: PASS\nall fine\n","session_id":"sess-v"}}'; if [ '{told}' = 'first dies' ]; then exit 9; fi; exit 0; fi
     if [ -e "$seen" ]; then says='{verdict}'; else touch "$seen"; says='{first}'; fi
     case "$shown$says" in *'### '*) r=;; *PASS*) r='### R1
 PASS: ran it
@@ -501,7 +501,9 @@ INCONCLUSIVE: cannot run it
 ';; *) r=;; esac
     proven="${{shown%x}}checked it
 $r$says
-";;
+"
+    case "$proven" in *'## Scenario'*) ;; *) proven="$(printf %s "$proven" | sed '/^EVIDENCE: PASS/i ## Scenario\nSCENARIO: NOTHING: a test')
+";; esac;;
   esac
   if [ -e "{bin}/review-later" ] && printf %s "$p" | grep -q '^# Findings from the previous review'; then
     if grep -q '"result":"' "{bin}/review-later"; then sed "s/\"result\":\"/&$(printf %s "$proven" | sed 's/$/\\\\n/' | tr -d '\n')/" "{bin}/review-later"; else printf %s "$proven"; cat "{bin}/review-later"; fi; [ ! -e "{bin}/review-last" ] || mv "{bin}/review-last" "{bin}/review-later"; exit 0; fi
@@ -2338,7 +2340,7 @@ fn a_proof_after_a_review_rework_is_shown_the_last_judged_commit() {
     run(&repo, &tools(&repo, &fakes)).success();
     let first = judged(&read(&repo, "proof-1.md"));
     assert!(proof_prompt(&repo, 2).contains(&format!(
-        "{PREVIOUS_EVIDENCE}\n\nJudged commit: {first}\n\nchecked it\n### R1\nPASS: ran it\nVERDICT: PASS"
+        "{PREVIOUS_EVIDENCE}\n\nJudged commit: {first}\n\nchecked it\n### R1\nPASS: ran it\n## Scenario\nSCENARIO: NOTHING: a test\nVERDICT: PASS"
     )));
 }
 
@@ -2353,7 +2355,7 @@ fn every_proof_is_kept_as_proof_n() {
     assert!(read(&repo, "proof-1.md")
         .ends_with("\n\nchecked it\n### R1\nFAIL: ran it\nVERDICT: FAIL\n"));
     assert!(read(&repo, "proof-2.md")
-        .ends_with("\n\nchecked it\n### R1\nPASS: ran it\nVERDICT: PASS\n"));
+        .ends_with("\n\nchecked it\n### R1\nPASS: ran it\n## Scenario\nSCENARIO: NOTHING: a test\nVERDICT: PASS\n"));
 }
 
 fn judged(report: &str) -> String {
@@ -5244,7 +5246,7 @@ fn a_check_still_with_no_verdict_after_being_told_goes_wrong() {
     let evidence = read(&repo, "evidence.md");
     assert!(
         evidence
-            .starts_with("checked it\n### R1\nPASS\nEVIDENCE: PASS\nall fine\nstill all fine\n"),
+            .starts_with("checked it\n### R1\nPASS\n## Scenario\nSCENARIO: NOTHING: a test\nEVIDENCE: PASS\nall fine\nstill all fine\n"),
         "{evidence}"
     );
     assert!(
@@ -5814,7 +5816,7 @@ fn the_second_proof_is_shown_the_unproven_requirements_of_the_first() {
     assert!(proof_prompt(&repo, 2).contains("INCONCLUSIVE: needs a live service"));
     assert!(read(&repo, "proof-1.md").ends_with("VERDICT: INCONCLUSIVE\n"));
     assert!(read(&repo, "proof-2.md")
-        .ends_with("\n\nchecked it\n### R1\nPASS: ran it\nVERDICT: PASS\n"));
+        .ends_with("\n\nchecked it\n### R1\nPASS: ran it\n## Scenario\nSCENARIO: NOTHING: a test\nVERDICT: PASS\n"));
 }
 
 #[test]
@@ -9934,7 +9936,7 @@ fn evidence_that_leaves_out_a_must_is_asked_for_once_and_ships_when_the_answer_h
     };
     let path = tools(&repo, &fakes);
     let bin = repo.path.parent().unwrap().join("bin");
-    let whole = "### R1\nPASS: ran it\n\n### R2\nPASS: counted\n\nEVIDENCE: PASS\n";
+    let whole = "### R1\nPASS: ran it\n\n### R2\nPASS: counted\n\n## Scenario\nSCENARIO: NOTHING: a test\nEVIDENCE: PASS\n";
     std::fs::write(bin.join("evidence-says"), whole).unwrap();
     run(&repo, &path).success();
     let prompt = proof_prompt(&repo, 1);
@@ -9947,7 +9949,9 @@ fn evidence_that_leaves_out_a_must_is_asked_for_once_and_ships_when_the_answer_h
     assert_eq!(calls.matches("--resume sess-w").count(), 1, "{calls}");
     let kept = read(&repo, "proof-1.md");
     assert!(
-        kept.ends_with("### R2\nPASS: counted\nVERDICT: PASS\n"),
+        kept.ends_with(
+            "### R2\nPASS: counted\n\n## Scenario\nSCENARIO: NOTHING: a test\nVERDICT: PASS\n"
+        ),
         "{kept}"
     );
 }
@@ -10549,7 +10553,144 @@ fn a_change_to_the_ui_carries_its_screenshots_through_review_and_the_change_requ
     let log = gh_log(&repo);
     assert!(
         log.contains(&format!(
-            "## Screenshots\n\nThe review took these of the pages this change touches. They are kept on the branch `ns-screenshots/5`, because the forge takes no image uploaded with a description.\n\n### home.png\n\n![home.png](https://github.com/o/r/blob/{commit}/home.png?raw=true)"
+            "## Screenshots\n\nThe review took these of the pages this change touches, those whose names start with `before-` on the code before it. They are kept on the branch `ns-screenshots/5`, because the forge takes no image uploaded with a description.\n\n### home.png\n\n![home.png](https://github.com/o/r/blob/{commit}/home.png?raw=true)"
+        )),
+        "{log}"
+    );
+}
+
+macro_rules! ran {
+    ($before:literal, $after:literal) => {
+        concat!(
+            "### R1\nPASS: ran it\n\n## Scenario\n\nCount with `./count.sh`.\n\nBEFORE\n```\n",
+            $before,
+            "\n```\nAFTER\n```\n",
+            $after,
+            "\n```\nSCENARIO: CHANGED\n\nVERDICT: PASS"
+        )
+    };
+}
+
+const CARRIES_THE_RUN: &str =
+    "### R1\nPASS: ran it\n\n## Scenario\nSCENARIO: CARRIED: only words changed\n\nVERDICT: PASS";
+
+#[test]
+fn the_change_request_shows_what_the_review_saw_before_the_change_and_after_it() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        first_verdict: ran!("counted 2", "counted 1"),
+        ..Fakes::passing()
+    };
+    run(&repo, &tools(&repo, &fakes)).success();
+    let head = judged(&read(&repo, "proof-1.md"));
+    let base = git(&repo.workspace("5"), &["rev-parse", &format!("{head}^")]);
+    let base = base.trim();
+    let prompt = proof_prompt(&repo, 1);
+    assert!(
+        prompt.contains(&format!(
+            "The code before the change is commit `{base}`, and the change is commit `{head}`."
+        )),
+        "{prompt}"
+    );
+    let log = gh_log(&repo);
+    assert!(
+        log.contains(&format!(
+            "built the thing\n\n## Evidence\n\nA review session that did not write the change ran this \
+             on the code before it and on the change.\n\nCount with `./count.sh`.\n\n\
+             **Before**, at `{}`:\n\n```text\ncounted 2\n```\n\n\
+             **After**, at `{}`:\n\n```text\ncounted 1\n```\n<!-- /ns-build-summary -->",
+            base.get(..12).unwrap(),
+            head.get(..12).unwrap()
+        )),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_feature_that_shows_the_same_as_before_goes_back_to_build_and_is_told_why() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        first_verdict: ran!("counted 2", "counted 2"),
+        verdict: ran!("counted 2", "counted 1"),
+        ..Fakes::passing()
+    };
+    let out = run(&repo, &tools(&repo, &fakes))
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert!(moves(out).contains(&"review>build".to_string()));
+    let told = rebuild_prompt(&repo);
+    assert!(
+        told.contains("The scenario showed the same before the change and after it: the output of the two sides is the same, word for word."),
+        "{told}"
+    );
+    assert!(read(&repo, "proof-1.md").ends_with("VERDICT: FAIL\n"));
+    assert!(gh_log(&repo).contains("counted 1"));
+}
+
+#[test]
+fn a_change_with_nothing_to_run_carries_that_forward_and_shows_the_builds_own_evidence() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        verdict: CARRIES_THE_RUN,
+        first_review: FAIL,
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    run(&repo, &path).success();
+    assert!(read(&repo, "proof-1.md").contains("SCENARIO: NOTHING"));
+    assert!(read(&repo, "proof-2.md").contains("SCENARIO: CARRIED"));
+    let log = gh_log(&repo);
+    assert!(
+        !log.contains("A review session that did not write"),
+        "{log}"
+    );
+}
+
+#[test]
+fn the_run_of_a_failed_proof_is_not_carried_forward_and_the_session_is_asked_for_a_new_one() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        first_verdict: "### R1\nFAIL: it panicked\n\n## Scenario\n\nCount.\n\nBEFORE\n```\ncounted 2\n```\nAFTER\n```\npanicked\n```\nSCENARIO: CHANGED\n\nVERDICT: FAIL",
+        verdict: CARRIES_THE_RUN,
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    let bin = repo.path.parent().unwrap().join("bin");
+    let answer = ran!("counted 2", "counted 1").replace("VERDICT", "EVIDENCE");
+    std::fs::write(bin.join("evidence-says"), answer + "\n").unwrap();
+    run(&repo, &path).success();
+    assert!(proof_prompt(&repo, 2).contains("There is no earlier scenario to carry forward."));
+    let log = gh_log(&repo);
+    assert!(log.contains("counted 1"), "{log}");
+    assert!(!log.contains("panicked"), "{log}");
+}
+
+#[test]
+fn a_run_that_is_carried_forward_is_shown_with_the_commit_it_was_made_on() {
+    let repo = Repo::new();
+    let fakes = Fakes {
+        first_verdict: ran!("counted 2", "counted 1"),
+        verdict: CARRIES_THE_RUN,
+        first_review: FAIL,
+        ..Fakes::passing()
+    };
+    let path = tools(&repo, &fakes);
+    let bin = repo.path.parent().unwrap().join("bin");
+    script(
+        &bin,
+        "on-rebuild",
+        "echo more >> thing.txt; git -c user.name=t -c user.email=t@t commit -q -a --amend --no-edit",
+    );
+    run(&repo, &path).success();
+    let [first, second] = ["proof-1.md", "proof-2.md"].map(|name| judged(&read(&repo, name)));
+    assert_ne!(first, second);
+    let log = gh_log(&repo);
+    assert!(
+        log.contains(&format!(
+            "**After**, at `{}`:\n\n```text\ncounted 1",
+            first.get(..12).unwrap()
         )),
         "{log}"
     );

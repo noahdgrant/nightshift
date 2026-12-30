@@ -54,7 +54,7 @@ To answer what needs the user, run `ns unit list --attention`: it lists only the
 
 ## Gates
 
-`--gates stop` (the default) makes you the checkpoint: the run stops before each state after the first. Before you run it on, read the artifacts under `.ns/<unit>/` (`build.md`, `evidence.md`, `proof-<n>.md`, `review-<n>.md`, `ship.md`) and `ns unit log <unit>`, which takes `--state` and `--last`. `--gates auto` goes on without stopping.
+`--gates stop` (the default) makes you the checkpoint: the run stops before each state after the first. Before you run it on, read the artifacts under `.ns/<unit>/` (`build.md`, `evidence.md`, `proof-<n>.md`, `scenario.md`, `review-<n>.md`, `ship.md`) and `ns unit log <unit>`, which takes `--state` and `--last`. `--gates auto` goes on without stopping.
 
 ## A unit that is stuck
 

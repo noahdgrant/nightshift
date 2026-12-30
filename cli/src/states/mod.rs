@@ -19,6 +19,7 @@ pub mod review;
 pub mod review_page;
 pub mod risk;
 pub mod rounds;
+mod scenario;
 pub(crate) mod scope;
 mod setup;
 pub mod ship;
