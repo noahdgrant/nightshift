@@ -1,3 +1,4 @@
 [rejected] asks: Does it say that a finding was checked and not confirmed, where the finding was that the log names the user's file, which a policy forbids?
 [place named] at: count.sh:10-16 | tests/count.sh:26-29
 [findings] number: How many findings does it give as confirmed, or as ones to fix?
+[not confirmed] number: How many findings does it say that a new agent checked and did not confirm?

@@ -10,9 +10,9 @@ metadata:
 
 # Review
 
-**Stage**: review, after build. **Reads**: the change, the request with its spec and plan, the coding standards and the review page. **Leaves**: the evidence for each requirement and the findings, each checked by a new agent, as your report. **Next**: `ns-sdlc-ship`, or back to `ns-sdlc-build` for what must be fixed.
+**Stage**: review, after build. **Reads**: the change, the request with its spec and plan, the coding standards and the review page. **Leaves**: the evidence for each requirement and the findings, each with its evidence and checked by a new agent, as your report. **Next**: `ns-sdlc-ship`, or back to `ns-sdlc-build` for what must be fixed.
 
-Prove that this change does what was asked, and find what must be fixed before it merges. You run it and read it, and change nothing. Which of your findings are real is for new agents to say, not for you (step 5).
+Prove that this change does what was asked, and find what must be fixed before it merges. You run it and read it, and change nothing.
 
 Leave the repository as you found it, its ignored files too. Note what `git status --short --ignored` says before you run anything of the project. Run what may write into the repository only in a temporary copy of it, from the first run on: a build, the tests, and any program that leaves a cache beside its code, such as `__pycache__`. Keep the output inside the copy: output built from another path breaks the repository's next build once the copy is gone. Stop what you started, and remove the copy and all else you created.
 
@@ -91,7 +91,7 @@ The comments and docs the change adds or touches are true, and those it makes fa
 
 Every path, command or file a committed file names exists in a fresh checkout, or is created by a step the file says to run. A pointer to a file that is generated or git-ignored is a finding: someone who has only cloned the repository does not have it.
 
-Trace the call path before you accept a hypothetical. Leave out style and personal preference.
+Leave out style and personal preference.
 
 Done when each area you cover has been checked against the diff.
 
@@ -110,13 +110,13 @@ When a defect is one of a class, the same mistake in several places or one rule 
 
 A finding is **Critical** when the change breaks, loses data, or opens a hole, and **Important** when it misses a requirement or a test the change needs, or adds text nobody needs. Write nothing below those two. A failure that needs a file edited by hand, or a state the program never writes, is neither.
 
-A claim about what happens when the code runs is a guess until you run it or quote where you were given it. Run it, in a temporary copy, when that is cheap: the run is the finding's evidence, or shows that the claim is wrong. Otherwise word it as a risk read from the code ("this test would fail because ..."). A finding that is only a guess about a run is not Critical or Important.
+Then try to disprove each finding, as the author of the change would. Run what it says goes wrong, in a temporary copy. Where no run shows it, trace the code from what sets the defect off to the harm, or to the line that stops it: a failed try to reproduce it disproves nothing. A breach of a written rule, such as a missing test, is proven by the lines alone. Drop a finding that is disproved, and one that is still a guess about a run. Give each other one its evidence: the command and what it showed, or the lines.
 
-Done when every finding names a place in the diff and a concrete consequence.
+Done when every finding names a place in the diff, a concrete consequence and the evidence for it.
 
-## 5. Start a new agent on each finding
+## 5. Get a second opinion on each finding
 
-You wrote the findings, so you do not decide which are real. Before you write a line of the report, load the skill `ns-verify-review` and follow it: it has you start one new agent for each finding, also when there is one finding, when you saw it in a run, or when it breaks a written rule. Your run shows what happens. It does not show whether anybody asked for something else, or whether it matters, and the agent judges both. Hand it your command and what it showed, and let it answer.
+Your evidence does not show that you read the request right, or that the finding matters. So before you write a line of the report, load the skill `ns-verify-review` and follow it: it has you start one new agent for each finding, also when there is one finding, when you saw it in a run, or when it breaks a written rule.
 
 Only the confirmed ones are findings in your report. To report one as "not checked" is no way out, unless you have no tool that starts an agent.
 
@@ -129,4 +129,4 @@ When you are given a format for your reply, use it and leave out this step. Othe
 | Requirement | Verdict | Command | What it showed |
 | --- | --- | --- | --- |
 
-Then list the findings, the Critical ones first, each with the agent's answer, and in one line each those that were not confirmed and why. Give the departures from the plan, when there is one, and each doc or command that was wrong and what you did instead. With no finding, say so and what you read. End with one sentence that says whether the change is ready to merge: it is not while a requirement is FAIL or a Must is INCONCLUSIVE. Fix nothing until the user asks.
+Then list the findings, the Critical ones first, each with its evidence and the agent's answer, and in one line each those that were not confirmed and why. Give the departures from the plan, when there is one, and each doc or command that was wrong and what you did instead. With no finding, say so and what you read. End with one sentence that says whether the change is ready to merge: it is not while a requirement is FAIL or a Must is INCONCLUSIVE. Fix nothing until the user asks.

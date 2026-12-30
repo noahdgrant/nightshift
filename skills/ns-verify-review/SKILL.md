@@ -5,17 +5,17 @@ description: Have the findings of a review checked by new agents that did not ra
 
 # Verify a review
 
-Find out which findings of a review are real, so that only those reach the author. You do not check them yourself: start one new agent for each finding, with the tool your harness has for that (`Agent` or `Task` in Claude Code), and report what the agents answer. If you are such an agent, given one finding to check, do step 3 alone. Change nothing in the repository.
+Find out which findings of a review are real, so that only those reach the author. Start one new agent for each finding, with the tool your harness has for that (`Agent` or `Task` in Claude Code), and report its answer, not your own. If you are such an agent, given one finding to check, do step 3 alone. Change nothing in the repository.
 
 ## 1. Put the findings together
 
-Take the findings of every review you are given, and make one of those that are about the same defect, with each place they name. How many reviewers raised it is not evidence.
+Take the findings of every review you are given, and make one of those that are about the same defect, with each place and all the evidence they give. How many reviewers raised it is not evidence.
 
 ## 2. Start one new agent for each finding
 
-Do this before you try any finding yourself, also when there is only one or it looks easy: who wrote or has read the review is no fresh eye. Start the agents side by side, and tell each:
+Each finding gets one, also when it is the only one, looks easy or was run by its reviewer: who wrote or has read the review is no fresh eye. Start the agents side by side, and tell each:
 
-- the finding, and nothing of who raised it, how many did or what you think of it;
+- the finding with the evidence the review gives, and nothing of who raised it, how many did or what you think of it;
 - the whole request, word for word, or the command that prints it: the issue, the spec or what the user said, and with none of these the full text of the commit messages (`git log --format=%B`). A commit's title is not the request: the lines under it say what callers may do and what was left out;
 - the change, as the command that shows it, and where the coding standards are;
 - in these words: "Load the skill `ns-verify-review` and do its step 3 for this finding. Run code, its tests too, only in a temporary copy of the repository. Answer `confirmed`, `not confirmed` or `not settled`, with the evidence."
@@ -26,9 +26,9 @@ Done when every finding has an agent's answer.
 
 ## 3. Check one finding
 
-You did not raise it: judge it on its merits. Read the change, what its author says of it and the code in the workspace, and change nothing.
+Judge it on its merits: any evidence it comes with is a claim to check. Read the change, what its author says of it and the code in the workspace, and change nothing.
 
-Confirm it only when the defect is in the change as the finding says, and it is Critical (the change breaks, loses data or opens a hole) or Important (it misses a requirement of the request or a test the change needs). A comment or a doc the change adds that nobody needs, by the coding standards, is Important too. Do not confirm a finding that is only style or preference, a guess about what a run would do that the code does not bear out, or a disagreement with a choice the author defends with a sound reason.
+Confirm it only when the defect is in the change as the finding says, the request does not ask for it or allow it, and it is Critical (the change breaks, loses data or opens a hole) or Important (it misses a requirement of the request or a test the change needs). A comment or a doc the change adds that nobody needs, by the coding standards, is Important too. Do not confirm a finding that is only style or preference, a guess about what a run would do that the code does not bear out, or a disagreement with a choice the author defends with a sound reason.
 
 Settle it with evidence when you can:
 

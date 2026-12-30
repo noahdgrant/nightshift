@@ -238,9 +238,16 @@ enum Under {
 /// The lines of `finding` that may be another one.
 fn crowded<'a>(finding: &[&'a str]) -> Vec<&'a str> {
     let labels = |line: &str| {
-        ["Fix level:", "Durable fix:", FIX_IN, VERIFICATION, NAME]
-            .iter()
-            .any(|label| labelled(line, label))
+        [
+            "Fix level:",
+            "Durable fix:",
+            FIX_IN,
+            EVIDENCE,
+            VERIFICATION,
+            NAME,
+        ]
+        .iter()
+        .any(|label| labelled(line, label))
     };
     let is_titled = finding
         .first()
@@ -460,11 +467,13 @@ pub fn fix_level(finding: &str) -> Option<&'static str> {
 
 const FIX_IN: &str = "Fix in:";
 
+const EVIDENCE: &str = "Evidence:";
+
 /// A finding at `Fix level:` `code` or `check` is fixed in the repository whatever its `Fix in:`
 /// line says, for its fix changes a type, a rule or a test.
 pub fn summary_only(finding: &str) -> bool {
-    let says = |label: &str, words: &[&str]| {
-        finding.lines().any(|line| {
+    let says = |lines: &[&str], label: &str, words: &[&str]| {
+        lines.iter().any(|line| {
             after_label(line, label).is_some_and(|rest| {
                 let rest = rest
                     .trim_start_matches(|c: char| c.is_whitespace() || "*`".contains(c))
@@ -473,7 +482,26 @@ pub fn summary_only(finding: &str) -> bool {
             })
         })
     };
-    says(FIX_IN, &["summary"]) && !says("Fix level:", &["code", "check"])
+    let lines: Vec<&str> = finding.lines().collect();
+    says(&evidence_removed(&lines), FIX_IN, &["summary"])
+        && !says(&lines, "Fix level:", &["code", "check"])
+}
+
+/// Without what is indented under an `Evidence:` line, which can quote any label.
+fn evidence_removed<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+    let mut evidence = None;
+    lines
+        .iter()
+        .copied()
+        .filter(|line| {
+            let indent = line.len() - line.trim_start().len();
+            if line.trim().is_empty() || evidence.is_some_and(|at| indent > at) {
+                return false;
+            }
+            evidence = labelled(line, EVIDENCE).then_some(indent);
+            true
+        })
+        .collect()
 }
 
 pub fn standing(text: &str) -> Vec<String> {
@@ -666,6 +694,7 @@ fn finding_end(lines: &[&str], at: usize) -> usize {
         let follows = i == end;
         let label = labelled(line, "Durable fix:")
             || labelled(line, FIX_IN)
+            || labelled(line, EVIDENCE)
             || labelled(line, VERIFICATION)
             || labelled(line, NAME);
         let indented = line.starts_with([' ', '\t']);
@@ -755,6 +784,23 @@ VERDICT: FAIL
             sessions[0].findings[1],
             "- `b.rs:9`\n- also wrong\n- Fix level: none"
         );
+    }
+
+    #[test]
+    fn a_finding_keeps_its_evidence_wherever_the_session_puts_it() {
+        let shown = "- `Evidence:` `sh a.sh`:\n  ```\n  # Log\n  VERDICT: FAIL\n  ```";
+        for finding in [
+            format!("- `a.rs:3`\n- wrong\n{shown}\n- `Fix level:` code\n- `Fix in:` repository"),
+            format!("- `a.rs:3`\n- wrong\n- `Fix level:` code\n{shown}\n- `Fix in:` repository"),
+            "- `a.rs:3` wrong\n\n**Fix level:** `prose`\n\n**Evidence:** `a.rs:3-9`".to_string(),
+        ] {
+            let text = format!("{finding}\n\n- `b.rs:9` too\n- Fix level: none\n\nVERDICT: FAIL\n");
+            assert_eq!(
+                split(&text),
+                [&finding, "- `b.rs:9` too\n- Fix level: none"]
+            );
+            assert_eq!(unread(&text), Vec::<&str>::new(), "{text}");
+        }
     }
 
     #[test]
@@ -979,6 +1025,20 @@ VERDICT: FAIL
         assert!(!summary_only(
             "- `a.rs:3` the summary is wrong\n- Fix level: code"
         ));
+    }
+
+    #[test]
+    fn what_the_evidence_quotes_does_not_say_where_the_fix_is_made() {
+        let shown = "- Evidence: `cat reply.md`:\n  Fix in: summary";
+        for finding in [
+            format!("- `a.rs:3` wrong\n{shown}\n- Fix level: prose\n- Fix in: repository"),
+            format!("- `a.rs:3` wrong\n- Fix level: prose\n{shown}\n- Fix in: repository"),
+        ] {
+            assert!(!summary_only(&finding), "{finding}");
+        }
+        assert!(summary_only(&format!(
+            "- `build.md` wrong\n{shown}\n- Fix level: prose\n- Fix in: summary"
+        )));
     }
 
     #[test]
