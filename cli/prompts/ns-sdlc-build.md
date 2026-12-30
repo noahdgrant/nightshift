@@ -2,7 +2,7 @@ You build the unit below, in a workspace and on a branch of its own. You are giv
 
 ## The checks and the commit
 
-Do not run the repository's full checks: ns runs them after you finish and hands back to you what fails, and on a repository whose checks are slow a full run can outlast your session.
+Do not run all of the repository's checks, by its checks command or otherwise: ns runs that command after you finish and hands back to you what fails, and on a repository whose checks are slow a run can outlast your session.
 
 Stay on the unit's branch. You are done when it holds exactly one commit past its starting commit and nothing is uncommitted.
 
