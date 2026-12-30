@@ -48,13 +48,27 @@ mod tests {
     #[test]
     fn a_build_fills_and_a_review_judges_the_sections_of_the_template() {
         let sections: Vec<&str> = TEXT.lines().filter(|l| l.starts_with("## ")).collect();
-        assert_eq!(sections, ["## Testing", "## Risk", "## How to revert"]);
+        assert_eq!(
+            sections,
+            [
+                "## Evidence",
+                "## Risk",
+                "## How to revert",
+                "## Defend this",
+                "## Workarounds"
+            ]
+        );
         let build = skill::load(skill::BUILD).unwrap();
         for text in [
             &build,
             &skill::load_for_unit(skill::BUILD).unwrap(),
             &skill::load_for_unit(skill::REVIEW).unwrap(),
+            &skill::load(skill::SHIP).unwrap(),
         ] {
+            assert!(
+                text.contains("the problem and what changes for the user"),
+                "{text}"
+            );
             for section in &sections {
                 assert!(text.contains(&format!("`{section}`")), "{section}: {text}");
             }

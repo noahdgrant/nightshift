@@ -73,7 +73,9 @@ pub fn ask(missing: Missing, said: &str) -> String {
          own. You are that session resumed, or a new one that did none of its work. The work is \
          done, so do not do it again and change no file. Below are what the session was told and \
          what it ended on. Reply with the build summary of the unit's whole change, as the \
-         session was told to write it, with that line first. Claim only what the change shows.\n\n\
+         session was told to write it, with that line first. Claim only what the change \
+         shows, and never make up output: for evidence you do not have, say under `## Evidence` \
+         what was not proven.\n\n\
          # What the session ended on\n\n{said}\n\n\
          # What the session was told\n\n{told}{change}\n"
     )

@@ -48,7 +48,7 @@ Done when every requirement has a passing test.
 
 ## 3. Run what your change touches
 
-Run the tests you wrote and the tools that cover the files you changed, such as the build, the linter and the formatter, and fix what they report. Then run the repository's checks with `ns check`, unless you are told that they run after you, and fix what they report. In some repositories that is a quick set: name in your summary, as not tested, what it leaves to CI.
+Run the tests you wrote and the tools that cover the files you changed, such as the build, the linter and the formatter, and fix what they report. Then run the repository's checks with `ns check`, unless you are told that they run after you, and fix what they report. In some repositories that is a quick set, and CI runs the rest.
 
 Done when all you ran passes on the tree you will commit.
 
@@ -62,15 +62,20 @@ Done when your work is exactly one commit and none of it is uncommitted, or the 
 
 End with a short summary:
 
-- **Changed**: what the commit does.
-- **Testing**: what you ran and what it showed, with the test that covers each requirement, and what was not tested.
+- **Changed**: the problem, and what the commit changes for the user.
+- **Evidence**: what shows that the change works, to someone who has not read the code. Run one scenario in the real program, before the change and after it, and give the steps to repeat it with what each side showed: the command and the part of its output that matters, a screenshot, or a video where motion matters. For something new, show it in use. For a refactor, show the same behaviour on both sides. With nothing to run, say why. Paste only what a run printed, never what it should print.
+  - Leave out what CI shows: that checks passed, how many tests ran, the names of tests.
+  - A check that CI does not run, such as one on real hardware, is evidence: give why CI does not run it, the command, the commit it ran on and its output.
+  - Name what was not proven. No secret or personal data.
 - **Risk**: what could break, and for whom.
 - **How to revert**: whether reverting the commit is enough, and what else it takes when it is not, such as after a migration or a release.
+- **Defend this**: each choice a reader could question, as "X over Y, because Z". At most five. Leave out choices the request forced, and write `None` when no other is left.
+- **Workarounds**: each instruction, doc, skill step or command that was wrong, out of date or missing, and what you did instead, in one line each, so someone can fix it. It counts when you tried what an instruction said and it did not work, or had to find out for yourself what none told you. A failing test or an ordinary mistake of yours does not count. Write `None` when there was none.
 - **Policies**, when a page names this stage.
 - **Assumptions** and **Noticed**, when you have any.
 - **Introduced by**, when the change fixes a defect: the commit that brought the defect in, found with `git log -S` or `git blame`, and what shows it. A commit that only moved the wrong line did not bring it in. When no change did, or when you cannot tell, say that and why: never guess a commit.
 
-`ns-sdlc-ship` takes the commit to a merged change request. A change request you open has `## Testing`, `## Risk` and `## How to revert` as sections of its body, within the repository's template when it has one. A small change needs one line in each. The commit's body does not need them.
+`ns-sdlc-ship` takes the commit to a merged change request. A change request you open starts with the problem and what changes for the user, and has `## Evidence`, `## Risk`, `## How to revert`, `## Defend this` and `## Workarounds` as sections of its body, within the repository's template when it has one. In a small change, one line can fill each of the last four. The commit's body does not need them.
 
 ## When told something went wrong
 

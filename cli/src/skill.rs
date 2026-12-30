@@ -658,11 +658,32 @@ mod tests {
     #[test]
     fn a_build_with_nothing_to_defend_says_none_and_the_review_takes_it() {
         assert!(load_for_unit(BUILD).unwrap().contains(
-            "Leave out choices the unit forced, and write `None` when no other is left."
+            "Leave out choices the request forced, and write `None` when no other is left."
         ));
         assert!(load_for_unit(REVIEW)
             .unwrap()
             .contains("`None` fills `## Defend this` when there was no choice to defend."));
+    }
+
+    #[test]
+    fn evidence_is_what_a_run_showed_and_not_what_ci_shows() {
+        for build in [load(BUILD).unwrap(), load_for_unit(BUILD).unwrap()] {
+            for needed in [
+                "before the change and after it",
+                "Leave out what CI shows",
+                "A check that CI does not run",
+                "the commit it ran on",
+                "Name what was not proven",
+                "No secret or personal data",
+            ] {
+                assert!(build.contains(needed), "{needed}");
+            }
+        }
+        let review = load_for_unit(REVIEW).unwrap();
+        assert!(review.contains("does not show that the change works"));
+        assert!(review.contains("one on evidence that takes a run nobody made"));
+        let ship = load(SHIP).unwrap();
+        assert!(ship.contains("`## Evidence` shows that the change works at this commit"));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks a change request against one convention of AGENTS.md:
 #
-#   GH_TOKEN=... REPO=owner/name PR=12 .github/scripts/check-conventions.sh title|issue|one-commit
+#   GH_TOKEN=... REPO=owner/name PR=12 .github/scripts/check-conventions.sh title|issue|one-commit|description
 #
 # Each workflow that calls it checks one. It needs only bash and gh, and reads everything from the
 # forge as it is now, so a failed run that is run again sees what was fixed since. What an outsider
@@ -9,6 +9,7 @@
 # event of the workflow, `pull_request` when it is not set.
 set -euo pipefail
 
+sections=('Evidence' 'Risk' 'How to revert' 'Defend this' 'Workarounds')
 types='build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test'
 
 fail() {
@@ -82,10 +83,43 @@ check_one_commit() {
   echo "One commit"
 }
 
+# Reads the page the forge makes of the description, not its Markdown, so that a heading in a block of
+# output or in a comment is no section. Prints each heading and whether what is under it is `filled`,
+# `empty` or only `none`. The line that closes an issue and an agent's signature fill nothing.
+described='
+  def trimmed: gsub("^\\s+|\\s+$"; "");
+  def text: gsub("<[^>]*>"; "") | trimmed;
+  .body_html // "" | gsub("<(img|video)\\b[^>]*>"; "image") | split("<h2")[1:][] | split("</h2>")
+  | ("<h2" + .[0] | text) as $heading
+  | (.[1:] | join("") | (split("<h1")[0] // "") | gsub("<h[3-6][^>]*>.*?</h[3-6]>"; "") | text | split("\n")
+    | map(trimmed | select(. != "" and (test("^(🤖 Generated|(close[sd]?|fix(es|ed)?|resolve[sd]?):? #[0-9]+[.]?$)"; "i") | not)))
+    | join(" ")) as $said
+  | [$heading, if $said == "" then "empty" elif ($said | test("^\\W*(none|nothing|n/a)\\W*$"; "i")) then "none" else "filled" end]
+  | @tsv'
+
+check_description() {
+  local found section how='`.github/pull_request_template.md` says what each section holds.'
+  found="$(api -H 'Accept: application/vnd.github.html+json' "repos/$REPO/pulls/$PR" --jq "$described")"
+  for section in "${sections[@]}"; do
+    case "$(awk -F '\t' -v name="$section" '$1 == name { print $2; exit }' <<<"$found")" in
+      filled) ;;
+      empty) fail "The section \`## $section\` of the description is empty. $how" ;;
+      none)
+        case "$section" in
+          'Defend this' | 'Workarounds') ;;
+          *) fail "The section \`## $section\` of the description says only that there is none. $how" ;;
+        esac
+        ;;
+      *) fail "The description has no section \`## $section\`. $how" ;;
+    esac
+  done
+  echo "Every section of the description is filled in"
+}
+
 case "${1-}" in
-  title | issue | one-commit) ;;
+  title | issue | one-commit | description) ;;
   *)
-    echo "usage: $0 title|issue|one-commit" >&2
+    echo "usage: $0 title|issue|one-commit|description" >&2
     exit 2
     ;;
 esac
@@ -131,4 +165,5 @@ case "$1" in
   title) check_title ;;
   issue) check_issue ;;
   one-commit) check_one_commit ;;
+  description) check_description ;;
 esac

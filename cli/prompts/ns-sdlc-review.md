@@ -46,7 +46,11 @@ This is part of the area spec, for a unit with a section `# The plan`, or slices
 
 ## The build summary
 
-This is part of the area docs and comments. The build summary has the sections `## Testing`, `## Risk`, `## How to revert` and `## Defend this`, and each is true to the diff. A missing or empty section, or one the diff contradicts, is a finding. `None` fills `## Defend this` when there was no choice to defend. (`ns-whiteboard-defence` reads them later, to explain the change when asked.) Check that `## How to revert` is present and true to the diff: a summary that says reverting the commit is enough, when the change writes a migration or leaves data behind, is a finding.
+This is part of the area docs and comments. The build summary starts with the problem and what changes for the user. It has the sections `## Evidence`, `## Risk`, `## How to revert`, `## Defend this` and `## Workarounds`, and each is true to the diff. A missing or empty section, or one the diff contradicts, is a finding. `None` fills `## Defend this` when there was no choice to defend. (`ns-whiteboard-defence` reads them later, to explain the change when asked.) `None` fills `## Workarounds` too.
+
+Evidence that does not show that the change works to someone who has not read the code is a finding: one that gives checks CI runs, test counts or names of tests in place of a run, that shows no side before the change where there was one to show, or whose output is not what the change prints. What it names as not proven is a finding only when the build could have run it.
+
+Check that `## How to revert` is present and true to the diff: a summary that says reverting the commit is enough, when the change writes a migration or leaves data behind, is a finding.
 
 ## Check the earlier findings
 
@@ -73,7 +77,7 @@ List the new findings apart from the earlier ones. This is the format of a findi
 - `Durable fix:` the type, rule or test by name, on a finding at level `code` or `check`.
 - `Fix in:` `repository` or `summary`: where the fix is made.
 
-A finding is `Fix in:` `summary` only when the code, tests, docs and every other committed file are right and only the build summary is wrong, such as a `## Defend this` the diff contradicts. Its fix rewrites the summary and changes no file. Any finding whose fix changes a committed file, even a doc, is `repository`; so is one at `Fix level:` `code` or `check`, and one you are unsure of. When every finding of a review is `summary`, the unit does not go back to build: the summary is rewritten and the session that raised each finding is asked whether it is now true to the diff.
+A finding is `Fix in:` `summary` only when the code, tests, docs and every other committed file are right and only the build summary is wrong, such as a `## Defend this` the diff contradicts. Its fix rewrites the summary and changes no file. Any finding whose fix changes a committed file, even a doc, is `repository`; so is one at `Fix level:` `code` or `check`, one on evidence that takes a run nobody made, and one you are unsure of. When every finding of a review is `summary`, the unit does not go back to build: the summary is rewritten and the session that raised each finding is asked whether it is now true to the diff.
 
 Leave out step 5 and write every finding that is left: `ns` has other sessions check each one after yours has ended.
 
