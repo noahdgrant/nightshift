@@ -30,15 +30,29 @@ const TRANSIENT: [&str; 10] = [
     "returned error: 429",
 ];
 
+/// Git writes and removes the record of a workspace file by file, and another git that reads the
+/// records at that instant dies on a file that is empty or gone, or on a directory that is gone.
+const RECORD_CHANGING: [&str; 4] = [
+    "/commondir",
+    "/locked'",
+    "invalid path '",
+    "could not create directory of '",
+];
+
+const RECORD_TRIES: u32 = 100;
+
 const STAGED: &str = "ns: work staged and not committed, held for a rebase";
 const UNSTAGED: &str = "ns: work not staged, held for a rebase";
 
 const COMMIT_FETCH_LIMIT: Duration = Duration::from_secs(5 * 60);
 
+const RECORD_DELAY: Duration = Duration::from_millis(20);
+
 const PUSH_SHOWN_BYTES_MAX: usize = 4000;
 
 pub struct Git {
     retry_delay: Duration,
+    record_delay: Duration,
     commit_fetch_limit: Duration,
 }
 
@@ -46,17 +60,29 @@ impl Git {
     pub fn new() -> Git {
         Git {
             retry_delay: retry::DELAY,
+            record_delay: RECORD_DELAY,
             commit_fetch_limit: COMMIT_FETCH_LIMIT,
         }
     }
 
+    /// For a command that reads the record of every workspace. Git does so before it changes
+    /// anything, but in a `worktree add` that also makes the branch.
+    fn records_run(&self, dir: &Path, args: &[&str]) -> Result<String> {
+        // A plain loop, not `retry::retry`: this is a local read of an instant's gap, and that
+        // helper prints each wait and doubles it.
+        for _ in 1..RECORD_TRIES {
+            let result = run(dir, args);
+            if retry::error_says(&result, &RECORD_CHANGING).is_none() {
+                return result;
+            }
+            std::thread::sleep(self.record_delay);
+        }
+        run(dir, args)
+    }
+
     /// Only for calls that leave the same result when made twice.
     fn remote_run(&self, dir: &Path, args: &[&str]) -> Result<String> {
-        retry::retry(
-            self.retry_delay,
-            || run(dir, args),
-            |r| retry::error_says(r, &TRANSIENT),
-        )
+        retry::retry(self.retry_delay, || run(dir, args), transient_find)
     }
 
     fn push_run(&self, dir: &Path, args: &[&str]) -> Result<()> {
@@ -138,7 +164,7 @@ impl Git {
             retry::retry(
                 self.retry_delay,
                 || run_within(path, &args, self.commit_fetch_limit),
-                |r| retry::error_says(r, &TRANSIENT),
+                transient_find,
             )?;
         }
         Ok(())
@@ -166,7 +192,7 @@ impl Vcs for Git {
     }
 
     fn workspaces_list(&self, from: &Path) -> Result<Vec<PathBuf>> {
-        let list = run(from, &["worktree", "list", "--porcelain"])?;
+        let list = self.records_run(from, &["worktree", "list", "--porcelain"])?;
         let named = list.lines().filter_map(|l| l.strip_prefix("worktree "));
         Ok(named.map(PathBuf::from).collect())
     }
@@ -223,13 +249,13 @@ impl Vcs for Git {
     ) -> Result<()> {
         let path = path.to_string_lossy();
         exclude(root, ".ns/")?;
-        if branch_exists(root, branch) {
-            run(root, &["worktree", "add", &path, branch])?;
-        } else {
+        if !branch_exists(root, branch) {
             let base = run(root, &["rev-parse", base.unwrap_or("HEAD")])?;
-            run(root, &["worktree", "add", "-b", branch, &path, &base])?;
+            // First, for a branch that is there is taken to have its base.
             run(root, &["update-ref", &base_ref(branch), &base])?;
+            run(root, &["branch", branch, &base])?;
         }
+        self.records_run(root, &["worktree", "add", &path, branch])?;
         Ok(())
     }
 
@@ -1106,7 +1132,7 @@ impl Vcs for Git {
     fn branch_delete(&self, root: &Path, branch: &str) -> Result<()> {
         if branch_exists(root, branch) {
             // The branch was merged on the forge, as a new commit, so git sees it as unmerged.
-            run(root, &["branch", "--delete", "--force", branch])?;
+            self.records_run(root, &["branch", "--delete", "--force", branch])?;
         }
         run(root, &["update-ref", "-d", &base_ref(branch)])?;
         Ok(())
@@ -1121,7 +1147,7 @@ impl Vcs for Git {
     }
 
     fn workspace_discard(&self, root: &Path, path: &Path) -> Result<()> {
-        run(
+        self.records_run(
             root,
             &["worktree", "remove", "--force", &path.to_string_lossy()],
         )?;
@@ -1129,7 +1155,7 @@ impl Vcs for Git {
     }
 
     fn workspace_remove(&self, root: &Path, path: &Path) -> Result<()> {
-        run(root, &["worktree", "remove", &path.to_string_lossy()])?;
+        self.records_run(root, &["worktree", "remove", &path.to_string_lossy()])?;
         Ok(())
     }
 
@@ -1137,6 +1163,10 @@ impl Vcs for Git {
         run(root, &["worktree", "prune"])?;
         Ok(())
     }
+}
+
+fn transient_find<T>(result: &Result<T>) -> Option<String> {
+    retry::error_says(result, &TRANSIENT).or_else(|| retry::error_says(result, &RECORD_CHANGING))
 }
 
 fn branch_find(path: &Path) -> Result<String> {
@@ -1945,6 +1975,138 @@ mod tests {
             .workspace_create(&root, &ws, "ns/1", None)
             .unwrap();
         (tmp, root, ws)
+    }
+
+    /// Makes the record of the only workspace one that git finds half-written once, on its next read,
+    /// and whole after that.
+    fn record_half_written(root: &Path) -> std::thread::JoinHandle<()> {
+        let file = root.join(".git/worktrees/ws/commondir");
+        let whole = file.with_extension("whole");
+        std::fs::rename(&file, &whole).unwrap();
+        let made = Command::new("mkfifo").arg(&file).status().unwrap();
+        assert!(made.success());
+        std::thread::spawn(move || {
+            // Opens once git reads it, and git reads nothing when it closes.
+            let read = File::options().write(true).open(&file).unwrap();
+            std::fs::rename(&whole, &file).unwrap();
+            drop(read);
+        })
+    }
+
+    fn record_written(written: std::thread::JoinHandle<()>) {
+        let end = std::time::Instant::now() + Duration::from_secs(60);
+        while !written.is_finished() {
+            assert!(std::time::Instant::now() < end, "git never read the record");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        written.join().unwrap();
+    }
+
+    #[test]
+    fn the_root_is_found_while_another_workspace_is_being_created() {
+        let (_tmp, root, _ws) = repo_with_workspace();
+        let written = record_half_written(&root);
+        assert_eq!(Git::new().root_find(&root).unwrap(), root);
+        record_written(written);
+    }
+
+    #[test]
+    fn a_workspace_created_while_another_is_has_its_branch_and_its_base() {
+        let (tmp, root, _ws) = repo_with_workspace();
+        let base = run(&root, &["rev-parse", "HEAD"]).unwrap();
+        let written = record_half_written(&root);
+        let two = tmp.path().join("two");
+        Git::new()
+            .workspace_create(&root, &two, "ns/2", None)
+            .unwrap();
+        record_written(written);
+        assert_eq!(run(&two, &["branch", "--show-current"]).unwrap(), "ns/2");
+        assert_eq!(run(&root, &["rev-parse", &base_ref("ns/2")]).unwrap(), base);
+    }
+
+    #[test]
+    fn a_workspace_and_its_branch_are_removed_while_another_is_being_created() {
+        let (tmp, root, _ws) = repo_with_workspace();
+        let git_ = Git::new();
+        for (unit, force) in [("ns/2", false), ("ns/3", true)] {
+            let path = tmp.path().join("gone");
+            git_.workspace_create(&root, &path, unit, None).unwrap();
+            let written = record_half_written(&root);
+            if force {
+                git_.workspace_discard(&root, &path).unwrap();
+            } else {
+                git_.workspace_remove(&root, &path).unwrap();
+            }
+            record_written(written);
+            assert!(!path.exists());
+            let written = record_half_written(&root);
+            git_.branch_delete(&root, unit).unwrap();
+            record_written(written);
+            assert!(!branch_exists(&root, unit));
+        }
+    }
+
+    #[test]
+    fn a_fetch_is_repeated_when_another_workspace_is_being_created() {
+        let (tmp, root, _ws) = repo_with_workspace();
+        git(&root, &["push", "-q", "origin", "main"]);
+        // Something to fetch, for only then does git end on the record.
+        git(tmp.path(), &["clone", "-q", "origin.git", "other"]);
+        let other = tmp.path().join("other");
+        git(&other, &["config", "user.name", "t"]);
+        git(&other, &["config", "user.email", "t@t"]);
+        commit_file(&other, "b.txt", "b\n");
+        git(&other, &["push", "-q", "origin", "main"]);
+        let git_ = Git {
+            retry_delay: Duration::ZERO,
+            ..Git::new()
+        };
+        let written = record_half_written(&root);
+        git_.root_update(&root).unwrap();
+        record_written(written);
+        assert_eq!(
+            run(&root, &["rev-parse", "origin/main"]).unwrap(),
+            run(&other, &["rev-parse", "HEAD"]).unwrap()
+        );
+    }
+
+    #[test]
+    fn what_git_says_of_a_workspace_record_that_changes_can_pass() {
+        for (said, passes) in [
+            (
+                "fatal: failed to read .git/worktrees/5/commondir: Success",
+                true,
+            ),
+            (
+                "fatal: failed to read '.git/worktrees/5/locked': No such file or directory",
+                true,
+            ),
+            (
+                "fatal: Invalid path '/r/.git/worktrees': No such file or directory",
+                true,
+            ),
+            (
+                "fatal: Invalid path '/r/.git/worktrees/5': No such file or directory",
+                true,
+            ),
+            ("fatal: could not create directory of '.git/worktrees/5': No such file or directory", true),
+            ("fatal: '/r.workspaces/5' already exists", false),
+        ] {
+            let result: Result<()> = Err(anyhow::anyhow!("git worktree list failed: {said}"));
+            assert_eq!(transient_find(&result).is_some(), passes, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_workspace_record_that_stays_broken_is_an_error_that_names_it() {
+        let (_tmp, root, _ws) = repo_with_workspace();
+        std::fs::write(root.join(".git/worktrees/ws/commondir"), "").unwrap();
+        let git_ = Git {
+            record_delay: Duration::ZERO,
+            ..Git::new()
+        };
+        let err = git_.root_find(&root).unwrap_err().to_string();
+        assert!(err.contains(".git/worktrees/ws/commondir"), "{err}");
     }
 
     #[test]
