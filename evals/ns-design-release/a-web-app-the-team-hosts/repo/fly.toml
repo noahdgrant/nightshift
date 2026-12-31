@@ -1,0 +1,4 @@
+app = "tally"
+
+[http_service]
+internal_port = 8080

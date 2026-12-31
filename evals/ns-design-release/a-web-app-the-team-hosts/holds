@@ -1,0 +1,5 @@
+[on push] asks: Does the design deploy to production when a change reaches main, with no version for somebody to cut first?
+[health] asks: Does a check of the running app, and not only of the deploy command's exit code, follow each deploy?
+[way back] asks: Does the design name a way to put the previous build back?
+[one at a time] asks: Does the design keep two deploys from running at the same time?
+[page] says: docs/agents/deploy.md

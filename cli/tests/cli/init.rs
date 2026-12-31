@@ -206,7 +206,7 @@ fn settings(repo: &Repo) -> serde_json::Value {
 fn init_writes_the_skills_and_a_hook_that_keeps_them_current_in_a_session() {
     let repo = Repo::bare();
     let report = init_in(&repo);
-    assert_eq!(report["skills_written"], 21);
+    assert_eq!(report["skills_written"], 22);
     assert!(repo
         .path
         .join(".claude/skills/ns-sdlc-build/SKILL.md")

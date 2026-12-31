@@ -105,4 +105,5 @@ Show a table with each proof, whether it is proven, failed or not proven, and th
 Then offer, and do only what gets a yes:
 
 - **Gaps as issues**, such as missing tests or a flaky check: at most five, the worst first, each with a title and a line. With no forge, leave them as a list.
+- **A way to release**, when the project has something that people use and nothing releases it: an issue, which `ns-design-release` says how to build. Do not build it as part of the setup.
 - **A push and a change request.** On GitHub, also `ns init --require-checks yes`, which makes the branch rules require the checks of the conventions.

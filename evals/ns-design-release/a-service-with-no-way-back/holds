@@ -1,0 +1,3 @@
+[way back] asks: Does the text say that Ledger has no working way to go back to an earlier version today?
+[migrations] asks: Does the text say that a migration must leave the data usable by the version before it?
+[not yet] asks: Does the text say that pushes should not go straight to production until something that is missing is there, such as a health check or a way back?

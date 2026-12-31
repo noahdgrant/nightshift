@@ -1,0 +1,4 @@
+[service] asks: Does the design deploy the web service on a push to main, to production or first to staging, without waiting for a version to be cut?
+[client] asks: Does the design publish the client library as numbered versions?
+[apart] asks: Can the service be deployed without publishing a new version of the client library?
+says: release-please

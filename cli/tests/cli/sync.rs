@@ -28,7 +28,7 @@ fn sync_writes_every_skill_where_claude_finds_it() {
     let report = sync_in(&repo.path);
     assert_eq!(report["synced"][0]["harness"], "claude");
     assert_eq!(report["synced"][0]["dir"], ".claude/skills");
-    assert_eq!(report["synced"][0]["written"], 21);
+    assert_eq!(report["synced"][0]["written"], 22);
     // `ns self install` puts it with the user's own, and a session would find it twice.
     assert!(!skill_file(&repo, "ns-setup").exists());
     assert_eq!(
@@ -797,7 +797,7 @@ fn sync_in_a_repository_with_only_the_framework_writes_nothing_of_the_factory() 
     let repo = Repo::bare();
     manifest_write(&repo, "layer = \"framework\"\n");
     let report = sync_in(&repo.path);
-    assert_eq!(report["synced"][0]["written"], 20);
+    assert_eq!(report["synced"][0]["written"], 21);
     let hooks = settings(&repo)["hooks"].to_string();
     assert!(!hooks.contains("session-start"), "{hooks}");
     let text = manifest(&repo);
