@@ -3,7 +3,7 @@ use std::path::Path;
 use anyhow::{anyhow, bail, Context, Result};
 
 use crate::auto::STATE_PREFIX;
-use crate::forge::{self, Comment, Forge, Unit};
+use crate::forge::{self, Comment, Forge, Unit, DISCLOSURE};
 use crate::harness::{self, Harness, Sessions, Task, Writes};
 use crate::record::Records;
 use crate::states::risk::Risk;
@@ -259,7 +259,7 @@ impl<'a> Said<'a> {
 
 fn is_question(comment: &Comment) -> bool {
     comment.from_team
-        && comment.by_ns()
+        && comment.body.starts_with(DISCLOSURE)
         && record::opened(&comment.body)
             .lines()
             .next()

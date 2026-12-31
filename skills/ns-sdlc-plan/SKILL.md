@@ -57,7 +57,7 @@ It has these parts:
 
 When you are given a format for your reply, use it. Otherwise show the plan to the user, and once they agree to it, keep it:
 
-- **For an issue**: as one comment on it, with `<!-- ns:plan -->` alone on the first line and the plan below. When someone on the team already left such a comment, edit the newest in place. Never change the description or the spec.
+- **For an issue**: as one comment on it: the line `🤖 *Posted by nightshift, an AI agent.*`, an empty line, `<!-- ns:plan -->` alone on its line, and the plan below. When someone on the team already left such a comment, edit the newest in place. Never change the description or the spec.
 - **Without a forge**: in the file that holds the spec, below it, under the heading `# Plan`, in place of the one there.
 - **With neither**, your answer is the plan.
 

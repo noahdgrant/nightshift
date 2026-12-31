@@ -95,7 +95,7 @@ fn a_unit_triaged_to_build_is_made_ready_and_gets_a_comment_with_the_reason() {
     assert!(!log.contains("issue close"), "{log}");
     let body = comment(&repo);
     assert!(
-        body.starts_with("🤖 *Posted by nightshift, an AI agent.*\n\n"),
+        body.starts_with("🤖 *Posted by nightshift, an AI agent.* <!-- ns:posted -->\n\n"),
         "{body}"
     );
     assert!(body.contains("**build**"), "{body}");
@@ -734,7 +734,7 @@ fn a_unit_that_skips_the_spec_says_so_and_why_and_that_is_for_its_text_alone() {
     let line = crate::common::approval_line("cleared", "intent", &["unit 4", ""]);
     assert!(
         body.starts_with(&format!(
-            "🤖 *Posted by nightshift, an AI agent.*\n\n{line}\n"
+            "🤖 *Posted by nightshift, an AI agent.* <!-- ns:posted -->\n\n{line}\n"
         )),
         "{body}"
     );
@@ -862,9 +862,14 @@ fn triage_judges_with_the_question_and_what_the_team_answered_since() {
             2,
             "ann",
             "OWNER",
-            "🤖 *Posted by nightshift, an AI agent.*\n\nSomething else of ns.",
+            "🤖 *Posted by nightshift, an AI agent.* <!-- ns:posted -->\n\nSomething else of ns.",
         ),
-        said(3, "bob", "COLLABORATOR", "The second one."),
+        said(
+            3,
+            "bob",
+            "COLLABORATOR",
+            "🤖 *Posted by nightshift, an AI agent.*\n\nThe second one.",
+        ),
         said(4, "ann", "OWNER", "<!-- ns:spec -->\nThe goal."),
     ];
     triage_thread(&repo, "status:needs-info", &comments, BUILD_REPLY).success();
@@ -874,7 +879,7 @@ fn triage_judges_with_the_question_and_what_the_team_answered_since() {
             .find("The first file or the second?")
             .expect("no question"),
         prompt
-            .find("### bob, 2026-11-05 10:03 UTC\n\nThe second one.")
+            .find("### bob, 2026-11-05 10:03 UTC\n\n🤖 *Posted by nightshift, an AI agent.*\n\nThe second one.")
             .expect("no answer"),
     );
     assert!(question < answer);

@@ -184,7 +184,7 @@ const APPROVE: &str = "This records that a person approved the spec or the plan 
 
 /// Not seen are the words of a comment kept in a file, and a call of the forge's API by another
 /// tool.
-fn approves(forge: &dyn Forge, script: &str, commands: &[Vec<String>]) -> bool {
+pub fn approves(forge: &dyn Forge, script: &str, commands: &[Vec<String>]) -> bool {
     let by_ns = commands.iter().any(|words| {
         let after = words.windows(2).position(|w| w == ["unit", "approve"]);
         after.is_some_and(|at| {
@@ -1003,6 +1003,9 @@ mod tests {
     struct Named;
 
     impl Forge for Named {
+        fn post_read(&self, _: &[String]) -> Option<crate::forge::Posted> {
+            unreachable!()
+        }
         fn repository_is_private(&self, _: &Path) -> Result<bool> {
             unreachable!()
         }

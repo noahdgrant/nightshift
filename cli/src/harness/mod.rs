@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::{bail, Result};
 use chrono::{DateTime, Local};
 
-use crate::forge::MergeAsked;
+use crate::forge::{MergeAsked, Posted};
 
 /// Marks an error as the session itself failing, not a model answer `ns` cannot use.
 #[derive(Debug)]
@@ -191,6 +191,10 @@ pub trait Harness {
 
     /// `None` when the tool's name does not say that it merges a change request.
     fn hook_merge_read(&self, input: &str) -> Option<ToolMerge>;
+
+    /// What a tool posts on the forge for people to read. `None` when its name does not say that it
+    /// acts on a unit or a change request.
+    fn hook_post_read(&self, input: &str) -> Option<Posted>;
 
     /// `None` when `input` does not say where the session is saved.
     fn hook_session_read(&self, input: &str) -> Option<SavedSession>;
@@ -869,6 +873,9 @@ mod tests {
         }
         fn hook_shell_command_read(&self, _: &str) -> Option<ShellCommand> {
             unreachable!()
+        }
+        fn hook_post_read(&self, _: &str) -> Option<crate::forge::Posted> {
+            unimplemented!()
         }
         fn hook_merge_read(&self, _: &str) -> Option<crate::harness::ToolMerge> {
             unreachable!()

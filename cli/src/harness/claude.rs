@@ -24,6 +24,7 @@ mod instructions;
 mod key_order;
 mod outside;
 mod tool_merge;
+mod tool_post;
 mod transcript;
 
 const TRANSIENT: [&str; 7] = [
@@ -861,6 +862,11 @@ impl Harness for Claude {
             dir: v["cwd"].as_str().map(std::path::PathBuf::from),
             prompts: prompts_read(&v),
         })
+    }
+
+    fn hook_post_read(&self, input: &str) -> Option<crate::forge::Posted> {
+        let v: serde_json::Value = serde_json::from_str(input).ok()?;
+        tool_post::read(v["tool_name"].as_str()?, &v["tool_input"])
     }
 
     fn hook_session_read(&self, input: &str) -> Option<SavedSession> {

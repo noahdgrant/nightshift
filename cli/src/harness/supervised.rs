@@ -9,6 +9,7 @@ use super::{
     Prompt, Reply, SavedSession, ShellCommand, Start, Task, TimedOut, Tokens, ToolMerge, Unclaimed,
     Usage, UsageLimit, Writes,
 };
+use crate::forge::Posted;
 use crate::offers::{Offer, Offers, Status};
 use crate::os::Os;
 use crate::vcs::Vcs;
@@ -316,6 +317,10 @@ impl Harness for Supervised {
 
     fn hook_shell_command_read(&self, input: &str) -> Option<ShellCommand> {
         self.inner.hook_shell_command_read(input)
+    }
+
+    fn hook_post_read(&self, input: &str) -> Option<Posted> {
+        self.inner.hook_post_read(input)
     }
 
     fn hook_merge_read(&self, input: &str) -> Option<ToolMerge> {

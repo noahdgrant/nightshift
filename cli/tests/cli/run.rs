@@ -5820,7 +5820,9 @@ fn two_inconclusive_proofs_stick_the_unit_for_a_human_and_say_what_is_unproven()
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        comment.starts_with("issue comment 5 --body 🤖 *Posted by nightshift, an AI agent.*\n"),
+        comment.starts_with(
+            "issue comment 5 --body 🤖 *Posted by nightshift, an AI agent.* <!-- ns:posted -->\n"
+        ),
         "{gh}"
     );
     assert!(
@@ -6028,9 +6030,9 @@ pub fn stuck_unproven_then_answered(repo: &Repo) -> String {
     );
     let fakes = Fakes {
         comments: r#"[[{"id":33,"user":{"login":"ann"},"created_at":"2000-01-01T00:00:00Z","body":"Old.","author_association":"OWNER"},
-{"id":34,"user":{"login":"ann"},"created_at":"2100-01-01T00:00:00Z","body":"Both runs passed.","author_association":"OWNER"},
+{"id":34,"user":{"login":"ann"},"created_at":"2100-01-01T00:00:00Z","body":"🤖 *Posted by nightshift, an AI agent.*\\n\\nBoth runs passed.","author_association":"OWNER"},
 {"id":35,"user":{"login":"zed"},"created_at":"2100-01-01T00:00:00Z","body":"Outsider.","author_association":"NONE"},
-{"id":36,"user":{"login":"bot"},"created_at":"2100-01-01T00:00:00Z","body":"🤖 *Posted by nightshift, an AI agent.*","author_association":"OWNER"},
+{"id":36,"user":{"login":"bot"},"created_at":"2100-01-01T00:00:00Z","body":"🤖 *Posted by nightshift, an AI agent.* <!-- ns:posted -->","author_association":"OWNER"},
 {"id":37,"user":{"login":"bot"},"created_at":"2000-01-01T00:00:00Z","updated_at":"2100-01-01T00:00:00Z","body":"🤖 *Posted by nightshift, an AI agent.*\\n\\n<!-- ns:spec -->\\nThe goal.","author_association":"OWNER"},
 {"id":38,"user":{"login":"ann"},"created_at":"2100-01-01T00:00:01Z","body":"/approve spec","author_association":"OWNER"}]]"#,
         ..Fakes::passing()

@@ -14,12 +14,15 @@ use super::{
     repository_named, Address, ApprovalsGiven, CameFrom, ChangeRequest, ChangeRequestAction,
     ChangeRequestName, ChangeRequestPlace, ChangeRequestSeen, ChangeRequestVerb, ChangeState,
     Checks, ChecksRequired, ChecksStand, Closed, Comment, EpochSeconds, Filed, Forge,
-    HeadAndLabels, Label, Merge, MergeAsked, MergeRead, MergeTarget, MergeWhen, NotSetUp, Rerun,
-    Unit,
+    HeadAndLabels, Label, Merge, MergeAsked, MergeRead, MergeTarget, MergeWhen, NotSetUp, Posted,
+    Rerun, Unit,
 };
+
 use crate::containment::Guarded;
 use crate::vcs::Committed;
 use crate::{config, retry};
+
+mod post;
 
 const CONFLICTING: [&str; 2] = [
     "the merge commit cannot be cleanly created",
@@ -930,6 +933,10 @@ impl Forge for GitHub {
 
     fn change_request_merge_read(&self, words: &[String]) -> Option<MergeAsked> {
         merge_read(words)
+    }
+
+    fn post_read(&self, words: &[String]) -> Option<Posted> {
+        post::read(words)
     }
 
     fn command_only_reads(&self, words: &[String]) -> bool {
