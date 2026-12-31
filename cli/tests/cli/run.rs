@@ -6180,6 +6180,26 @@ fn a_forge_that_cannot_say_what_blocks_a_unit_blocks_nothing() {
 }
 
 #[test]
+fn a_unit_with_a_blocker_that_cannot_be_read_is_refused_with_the_field_it_lacks() {
+    for (blocked_by, field) in [
+        (r#"[[{"number":3,"state":"open"},{"number":4}]]"#, "state"),
+        (r#"[[{"state":"open"}]]"#, "number"),
+    ] {
+        let repo = Repo::new();
+        let fakes = Fakes {
+            blocked_by: Some(blocked_by),
+            ..Fakes::passing()
+        };
+        let out = run_with(&repo, &tools(&repo, &fakes), &[]).failure();
+        let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
+        assert!(err.contains("cannot read what blocks unit 5"), "{err}");
+        assert!(err.contains(&format!("missing field `{field}`")), "{err}");
+        assert!(run_log(&repo).is_empty());
+        run_with(&repo, &tools(&repo, &fakes), &["--ignore-blockers"]).success();
+    }
+}
+
+#[test]
 fn a_unit_the_forge_does_not_list_as_open_is_not_refused() {
     let repo = Repo::new();
     let fakes = Fakes {

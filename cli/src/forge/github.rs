@@ -1,3 +1,5 @@
+mod answer;
+
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -7,8 +9,12 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Local, TimeDelta};
+use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use yaml_rust2::{Yaml, YamlLoader};
+
+use answer::{pages_read, read};
 
 use super::{
     repository_named, Address, ApprovalsGiven, CameFrom, ChangeRequest, ChangeRequestAction,
@@ -142,12 +148,16 @@ fn address_served(
 }
 
 /// The repository's host, owner and name, as `gh repo set-default` takes them.
-fn repository_address(info: &Value) -> Result<String> {
-    let url = info["html_url"]
-        .as_str()
-        .context("the forge did not give the repository's address")?;
-    let address = url.split_once("://").map_or(url, |(_, rest)| rest);
+fn repository_address(json: &str) -> Result<String> {
+    let url = repository_url(json)?;
+    let address = url.split_once("://").map_or(&*url, |(_, rest)| rest);
     Ok(address.trim_end_matches('/').to_string())
+}
+
+fn repository_url(json: &str) -> Result<String> {
+    let found: answer::RepositoryAddress =
+        read(json, "the forge did not give the repository's address")?;
+    Ok(found.html_url)
 }
 
 pub struct GitHub {
@@ -219,8 +229,8 @@ impl GitHub {
             repo,
             &["api", &format!("repos/{{owner}}/{{repo}}/issues/{number}")],
         )?;
-        let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        v["id"].as_u64().context("gh did not give the unit's id")
+        let unit: answer::Id = read(&json, "gh did not give the unit's id")?;
+        Ok(unit.id)
     }
 
     fn unit_parent_get(&self, repo: &Path, number: u64) -> Result<u64> {
@@ -231,13 +241,11 @@ impl GitHub {
                 &format!("repos/{{owner}}/{{repo}}/issues/{number}/parent"),
             ],
         )?;
-        let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        v["number"]
-            .as_u64()
-            .context("gh did not give the parent's number")
+        let parent: answer::Number = read(&json, "gh did not give the parent's number")?;
+        Ok(parent.number)
     }
 
-    fn issues_list_once(&self, repo: &Path, state: &str) -> Result<Vec<Value>> {
+    fn issues_list_once(&self, repo: &Path, state: &str) -> Result<Vec<answer::Issue>> {
         let json = self.gh(
             repo,
             &[
@@ -247,25 +255,21 @@ impl GitHub {
                 &format!("repos/{{owner}}/{{repo}}/issues?state={state}&per_page=100"),
             ],
         )?;
-        let pages: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        Ok(pages
-            .as_array()
-            .filter(|pages| pages.iter().all(Value::is_array))
-            .context("gh printed something that is not a list of pages")?
-            .iter()
-            .flat_map(|page| page.as_array().into_iter().flatten())
-            // The forge lists change requests among its issues.
-            .filter(|v| v.get("pull_request").is_none())
-            .cloned()
-            .collect())
+        let mut issues: Vec<answer::Issue> = pages_read(&json, UNIT_LACKING)?;
+        // The forge lists change requests among its issues.
+        issues.retain(|issue| issue.pull_request.is_none());
+        Ok(issues)
     }
 
-    fn pages_get(&self, repo: &Path, endpoint: &str) -> Result<Vec<Value>> {
+    fn pages_get<T: DeserializeOwned>(
+        &self,
+        repo: &Path,
+        endpoint: &str,
+        lacking: &'static str,
+    ) -> Result<Vec<T>> {
         let endpoint = format!("{endpoint}?per_page=100");
         let json = self.gh(repo, &["api", "--paginate", "--slurp", &endpoint])?;
-        let pages: Vec<Vec<Value>> = serde_json::from_str(&json)
-            .context("gh printed something that is not a list of pages")?;
-        Ok(pages.into_iter().flatten().collect())
+        pages_read(&json, lacking)
     }
 
     /// In lower case. One whose address belongs to no account is left out.
@@ -276,20 +280,25 @@ impl GitHub {
         let mut args = vec!["api", "graphql", "--paginate", "--slurp"];
         args.extend(["-F", "owner={owner}", "-F", "name={repo}", "-F", &number]);
         args.extend(["-f", QUERY]);
-        let pages: Vec<Value> = serde_json::from_str(&self.gh(repo, &args)?)
-            .context("gh printed something that is not a list of pages")?;
+        let pages: Vec<answer::Graph<answer::PullOfRepository>> = read(
+            &self.gh(repo, &args)?,
+            "the forge did not say who made the change request",
+        )?;
         let mut logins = Vec::new();
-        for page in &pages {
-            let found = &page["data"]["repository"]["pullRequest"];
-            let opener = found["author"]["login"].as_str();
-            logins.push(opener.context("the forge did not say who opened the change request")?);
-            let commits = found["commits"]["nodes"].as_array();
-            for commit in commits.context("the forge did not list the change request's commits")? {
-                let commit = &commit["commit"];
-                let authors = commit["authors"]["nodes"].as_array();
+        for page in pages {
+            let found = page.repository().and_then(|r| r.pull_request);
+            let (author, commits) = found.map_or((None, None), |f| (f.author, f.commits));
+            let opener = author.context("the forge did not say who opened the change request")?;
+            logins.push(opener.login);
+            let commits = commits.and_then(|c| c.nodes);
+            for node in commits.context("the forge did not list the change request's commits")? {
+                let commit = node.map(|node| node.commit);
+                let (authors, committer) =
+                    commit.map_or((None, None), |c| (c.authors, c.committer));
+                let authors = authors.and_then(|a| a.nodes);
                 let authors = authors.context("the forge did not say who wrote a commit")?;
-                logins.extend(authors.iter().filter_map(|a| a["user"]["login"].as_str()));
-                logins.extend(commit["committer"]["user"]["login"].as_str());
+                let people = authors.into_iter().flatten().chain(committer);
+                logins.extend(people.filter_map(|who| Some(who.user?.login)));
             }
         }
         anyhow::ensure!(
@@ -304,9 +313,8 @@ impl GitHub {
         self.output(args, cmd.output())
     }
 
-    fn repository_get(&self, repo: &Path) -> Result<Value> {
-        let json = self.gh(repo, &["api", "repos/{owner}/{repo}"])?;
-        serde_json::from_str(&json).context("gh printed invalid JSON")
+    fn repository_get(&self, repo: &Path) -> Result<String> {
+        self.gh(repo, &["api", "repos/{owner}/{repo}"])
     }
 
     /// GitHub answers for an old name with the repository that had it.
@@ -320,8 +328,7 @@ impl GitHub {
             .context("its address names no repository")?;
         let endpoint = format!("repos/{name}");
         let json = self.gh(repo, &["api", "--hostname", &served.host, &endpoint])?;
-        let info = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        repository_address(&info)
+        repository_address(&json)
     }
 
     fn api_send(&self, repo: &Path, method: &str, endpoint: &str, body: &Value) -> Result<String> {
@@ -393,14 +400,13 @@ impl Forge for GitHub {
 
     fn login_get(&self, repo: &Path) -> Result<String> {
         let json = self.gh(repo, &["api", "user"])?;
-        let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        let login = v["login"].as_str().context("gh did not name the login")?;
+        let answer::User { login } = read(&json, "gh did not name the login")?;
         if let Some(account) = config::github_account()? {
             if account != login {
                 bail!("the forge sees {login} but the config names {account}");
             }
         }
-        Ok(login.to_string())
+        Ok(login)
     }
 
     fn remote_served(&self, address: &str) -> bool {
@@ -421,12 +427,9 @@ impl Forge for GitHub {
             "query=query($owner:String!,$name:String!,$branch:String!){repository(owner:$owner,name:$name){mergeQueue(branch:$branch){id}}}",
         ];
         let json = self.gh(repo, &args)?;
-        let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        let repository = v["data"]["repository"].as_object();
-        let queue = repository
-            .and_then(|r| r.get("mergeQueue"))
-            .context("the forge did not say whether there is a merge queue")?;
-        Ok(!queue.is_null())
+        let lacking = "the forge did not say whether there is a merge queue";
+        let found: answer::Graph<answer::QueueOfBranch> = read(&json, lacking)?;
+        Ok(found.repository().context(lacking)?.merge_queue.is_some())
     }
 
     fn repository_name_get(&self, repo: &Path) -> Result<String> {
@@ -435,11 +438,11 @@ impl Forge for GitHub {
 
     /// An internal repository is private to GitHub, and all of the enterprise reads it.
     fn repository_is_private(&self, repo: &Path) -> Result<bool> {
-        let info = self.repository_get(repo)?;
-        let private = info["private"]
-            .as_bool()
-            .context("the forge did not say whether the repository is private")?;
-        Ok(private && info["visibility"].as_str().is_none_or(|v| v == "private"))
+        let found: answer::RepositoryAccess = read(
+            &self.repository_get(repo)?,
+            "the forge did not say whether the repository is private",
+        )?;
+        Ok(found.private && found.visibility.is_none_or(|v| v == "private"))
     }
 
     fn origin_problem(&self, repo: &Path, origin: Option<&str>) -> Option<String> {
@@ -474,11 +477,11 @@ impl Forge for GitHub {
     }
 
     fn default_branch_get(&self, repo: &Path) -> Result<String> {
-        let info = self.repository_get(repo)?;
-        let branch = info["default_branch"]
-            .as_str()
-            .context("the forge did not name the default branch")?;
-        Ok(branch.to_string())
+        let found: answer::RepositoryBranch = read(
+            &self.repository_get(repo)?,
+            "the forge did not name the default branch",
+        )?;
+        Ok(found.default_branch)
     }
 
     /// The rulesets first: anyone who can read the repository can read those, but only an
@@ -515,13 +518,13 @@ impl Forge for GitHub {
     ) -> Result<ChecksRequired> {
         let rules = self.branch_rules_list(repo, branch)?;
         let mut left = None;
-        for rule in rules.iter().filter(|r| r["type"] == CHECKS_RULE) {
+        for rule in rules.iter().filter(|r| r.kind == CHECKS_RULE) {
             match self.ruleset_find(repo, rule, branch, &rules)? {
                 Ok((endpoint, ruleset)) => {
                     let required = self.checks_bound(repo, checks)?;
                     let body = ruleset_with(&ruleset, required);
                     self.api_send(repo, "PUT", &endpoint, &body)?;
-                    let rule = format!("the ruleset {}", ruleset["name"]);
+                    let rule = format!("the ruleset {}", ruleset_name(&ruleset));
                     return Ok(ChecksRequired::Added { rule });
                 }
                 Err(why) => left = left.or(Some(why)),
@@ -569,17 +572,12 @@ impl Forge for GitHub {
                 "name,description",
             ],
         )?;
-        let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        Ok(v.as_array()
-            .context("gh did not print a list of labels")?
-            .iter()
-            .filter_map(|l| {
-                Some(Label {
-                    name: l["name"].as_str()?.to_string(),
-                    description: l["description"].as_str().unwrap_or_default().to_string(),
-                })
-            })
-            .collect())
+        let labels: Vec<answer::Label> = read(&json, "gh did not print a list of labels")?;
+        let labels = labels.into_iter().map(|label| Label {
+            name: label.name,
+            description: label.description.unwrap_or_default(),
+        });
+        Ok(labels.collect())
     }
 
     fn milestones_list(&self, repo: &Path) -> Result<Vec<String>> {
@@ -592,14 +590,8 @@ impl Forge for GitHub {
                 "repos/{owner}/{repo}/milestones?state=all&per_page=100",
             ],
         )?;
-        let pages: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        Ok(pages
-            .as_array()
-            .context("gh printed something that is not a list of pages")?
-            .iter()
-            .flat_map(|page| page.as_array().into_iter().flatten())
-            .filter_map(|m| m["title"].as_str().map(str::to_string))
-            .collect())
+        let milestones: Vec<answer::Titled> = pages_read(&json, "a milestone has no title")?;
+        Ok(milestones.into_iter().map(|m| m.title).collect())
     }
 
     fn label_describe(&self, repo: &Path, name: &str, description: &str) -> Result<()> {
@@ -640,24 +632,27 @@ impl Forge for GitHub {
             repo,
             &["api", &format!("repos/{{owner}}/{{repo}}/issues/{number}")],
         )?;
-        let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
+        let issue: answer::Issue = read(&json, UNIT_LACKING)?;
         // The forge numbers both alike and answers for either here.
-        if v.get("pull_request").is_some() {
+        if issue.pull_request.is_some() {
             bail!("{number} is a change request, not a unit");
         }
-        unit_from(&v)
+        Ok(unit_from(issue))
     }
 
     fn unit_types_list(&self, repo: &Path) -> Result<Vec<String>> {
         // Only an organization with types turned on answers; a user-owned repository is a 404.
-        let json = self.gh(repo, &["api", "orgs/{owner}/issue-types"])?;
-        let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        Ok(v.as_array()
-            .context("gh did not print a list of types")?
-            .iter()
-            .filter(|t| t["is_enabled"] != false)
-            .filter_map(|t| t["name"].as_str().map(str::to_string))
-            .collect())
+        let said = self.gh(repo, &["api", "orgs/{owner}/issue-types"]);
+        if retry::error_says(&said, &["http 404"]).is_some() {
+            return Ok(Vec::new());
+        }
+        let types: Vec<Option<answer::IssueType>> =
+            read(&said?, "gh did not print a list of types")?;
+        let enabled = types
+            .into_iter()
+            .flatten()
+            .filter(|t| t.is_enabled != Some(false));
+        Ok(enabled.map(|t| t.name).collect())
     }
 
     fn unit_type_set(&self, repo: &Path, number: u64, name: &str) -> Result<()> {
@@ -704,26 +699,18 @@ impl Forge for GitHub {
                 &format!("repos/{{owner}}/{{repo}}/issues/{number}/comments?per_page=100"),
             ],
         )?;
-        let pages: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        pages
-            .as_array()
-            .filter(|pages| pages.iter().all(Value::is_array))
-            .context("gh printed something that is not a list of pages")?
-            .iter()
-            .flat_map(|page| page.as_array().into_iter().flatten())
+        let comments: Vec<answer::IssueComment> = pages_read(&json, "a comment lacks a field")?;
+        comments
+            .into_iter()
             .map(|c| {
-                let time = |field: &str| {
-                    let time = chrono::DateTime::parse_from_rfc3339(c[field].as_str()?).ok()?;
-                    Some(time.timestamp())
-                };
-                let at = time("created_at").context("comment has no time")?;
+                let at = time(c.created_at.as_deref()).context("comment has no time")?;
                 Ok(Comment {
-                    id: c["id"].as_u64().context("comment has no id")?,
-                    author: text(&c["user"]["login"]),
+                    id: c.id,
+                    author: c.user.map(|user| user.login).unwrap_or_default(),
                     at,
-                    changed_at: time("updated_at").unwrap_or(at),
-                    body: text(&c["body"]),
-                    from_team: team(&c["author_association"]),
+                    changed_at: time(c.updated_at.as_deref()).unwrap_or(at),
+                    body: c.body.unwrap_or_default(),
+                    from_team: team(c.author_association.as_deref()),
                 })
             })
             .collect()
@@ -800,30 +787,28 @@ impl Forge for GitHub {
     fn unit_list(&self, repo: &Path) -> Result<Vec<Unit>> {
         // The forge has been seen answering with an empty list for a repository that has open
         // units, so an empty list is asked for again before it is believed.
-        retry::retry(
+        let units = retry::retry(
             self.retry_delay,
             || self.issues_list_once(repo, "open"),
             |r| match r {
                 Ok(units) if units.is_empty() => Some("gh listed no units".into()),
                 _ => retry::error_says(r, &["not a list of pages"]),
             },
-        )?
-        .iter()
-        .map(unit_from)
-        .collect()
+        )?;
+        Ok(units.into_iter().map(unit_from).collect())
     }
 
     fn unit_dismissed_list(&self, repo: &Path) -> Result<Vec<Unit>> {
         // Not by a search, whose index lags behind and leaves out what is past its first thousand.
-        retry::retry(
+        let units = retry::retry(
             self.retry_delay,
             || self.issues_list_once(repo, "closed"),
             |r| retry::error_says(r, &["not a list of pages"]),
-        )?
-        .iter()
-        .filter(|v| v["state_reason"] == "not_planned")
-        .map(unit_from)
-        .collect()
+        )?;
+        let dismissed = units
+            .into_iter()
+            .filter(|unit| unit.state_reason.as_deref() == Some("not_planned"));
+        Ok(dismissed.map(unit_from).collect())
     }
 
     fn unit_filed_list(&self, repo: &Path, since: EpochSeconds) -> Result<Vec<Filed>> {
@@ -848,15 +833,13 @@ impl Forge for GitHub {
                 "query=query($owner:String!,$name:String!,$since:DateTime!,$endCursor:String){repository(owner:$owner,name:$name){issues(first:100,after:$endCursor,filterBy:{since:$since}){pageInfo{hasNextPage endCursor} nodes{createdAt authorAssociation state stateReason labels(first:50){nodes{name}}}}}}",
             ],
         )?;
-        let pages: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        let pages = pages.as_array().context("gh printed no list of pages")?;
+        let lacking = "the forge did not list the units";
+        let pages: Vec<answer::Graph<answer::IssuesOfRepository>> = read(&json, lacking)?;
         let mut filed = Vec::new();
         for page in pages {
-            let issues = page["data"]["repository"]["issues"]["nodes"]
-                .as_array()
-                .context("the forge did not list the units")?;
-            for issue in issues {
-                filed.push(filed_from(issue)?);
+            let issues = page.repository().and_then(|r| r.issues?.nodes);
+            for issue in issues.context(lacking)? {
+                filed.push(filed_from(issue.context(lacking)?)?);
             }
         }
         Ok(filed)
@@ -874,15 +857,9 @@ impl Forge for GitHub {
                 ),
             ],
         )?;
-        let pages: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        Ok(pages
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|page| page.as_array().into_iter().flatten())
-            .filter(|v| v["state"] == "open")
-            .filter_map(|v| v["number"].as_u64())
-            .collect())
+        let blockers: Vec<answer::Blocker> = pages_read(&json, "a blocker lacks a field")?;
+        let open = blockers.into_iter().filter(|b| b.state == "open");
+        Ok(open.map(|b| b.number).collect())
     }
 
     fn unit_blocker_add(&self, repo: &Path, number: u64, blocker: u64) -> Result<()> {
@@ -956,34 +933,33 @@ impl Forge for GitHub {
         let checks = self.checks_at(dir, place, &[])?;
         let mut args = place_args("view", place);
         args.extend(["--json", "headRefOid,updatedAt,url,files"]);
-        let found: Value =
-            serde_json::from_str(&self.gh(dir, &args)?).context("gh printed invalid JSON")?;
-        let url = text(&found["url"]);
-        let (repository, _) = url
+        let found: answer::PullChanged = read(
+            &self.gh(dir, &args)?,
+            "gh did not give the change request's address and commit",
+        )?;
+        let (repository, _) = found
+            .url
             .rsplit_once("/pull/")
             .context("gh did not give the change request's address")?;
-        let head = found["headRefOid"]
-            .as_str()
-            .context("gh did not give the change request's commit")?;
         let named = |kinds: &[Kind]| -> Vec<String> {
             let these = checks.iter().filter(|c| kinds.contains(&kind(c)));
-            these.map(|c| text(&c["name"])).collect()
+            these.map(|c| c.name.clone()).collect()
         };
         let mut unfinished = named(&[Kind::Pending]);
         let mut failed = named(&[Kind::Failed, Kind::Infra]);
         let mut unapproved = Vec::new();
         let any = [Kind::Pending, Kind::Failed, Kind::Infra, Kind::Fine];
         let (pending, listed) = (runs_of(&checks, &[Kind::Pending]), runs_of(&checks, &any));
-        let runs = self.runs_list(dir, repository, head)?;
+        let runs = self.runs_list(dir, repository, &found.head_ref_oid)?;
         for run in &runs {
-            let id = run["databaseId"].to_string();
-            let name = text(&run["workflowName"]);
-            if run["status"] != "completed" {
+            let id = run.database_id.to_string();
+            let name = run.workflow_name.clone();
+            if run.status != "completed" {
                 if !pending.contains(&id.as_str()) {
                     unfinished.push(name);
                 }
             } else if !listed.contains(&id.as_str()) && !replaced(run, &runs) {
-                match run["conclusion"].as_str() {
+                match run.conclusion.as_deref() {
                     Some("success" | "skipped" | "neutral") => {}
                     Some("action_required") => unapproved.push(name),
                     _ => failed.push(name),
@@ -1010,7 +986,7 @@ impl Forge for GitHub {
         place: &ChangeRequestPlace,
     ) -> Result<Vec<String>> {
         let checks = self.checks_at(dir, place, &["--required"])?;
-        Ok(checks.iter().map(|c| text(&c["name"])).collect())
+        Ok(checks.into_iter().map(|c| c.name).collect())
     }
 
     fn change_request_action_sure(&self, dir: &Path, words: &[String]) -> bool {
@@ -1048,8 +1024,11 @@ impl Forge for GitHub {
         }
         args.extend(["--json", "headRefName,labels,isCrossRepository"]);
         let json = self.gh(dir, &args)?;
-        let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        Ok(head_and_labels(&v))
+        let head = read(
+            &json,
+            "gh did not give the change request's branch and labels",
+        )?;
+        Ok(head_and_labels(head))
     }
 
     fn change_request_see(
@@ -1062,28 +1041,32 @@ impl Forge for GitHub {
             "--json",
             "headRefName,labels,isCrossRepository,headRefOid,baseRefName,changedFiles,url",
         ]);
-        let v: Value =
-            serde_json::from_str(&self.gh(dir, &args)?).context("gh printed invalid JSON")?;
-        let said = |key: &str| {
-            let text = v[key].as_str().filter(|text| !text.is_empty());
-            text.map(str::to_string)
-                .with_context(|| format!("gh did not give the change request's {key}"))
-        };
-        let url = said("url")?;
-        let at = PullAddress::parse(&url)?;
+        let found: answer::PullSeen = read(
+            &self.gh(dir, &args)?,
+            "gh did not give all that was asked of the change request",
+        )?;
+        for (key, text) in [
+            ("url", &found.url),
+            ("headRefOid", &found.head_ref_oid),
+            ("baseRefName", &found.base_ref_name),
+        ] {
+            anyhow::ensure!(
+                !text.is_empty(),
+                "gh did not give the change request's {key}"
+            );
+        }
+        let at = PullAddress::parse(&found.url)?;
         Ok(ChangeRequestSeen {
             number: at
                 .number
                 .parse()
                 .context("gh did not give the change request's number")?,
             repository: format!("{}/{}/{}", at.host, at.owner, at.name),
-            url,
-            head: head_and_labels(&v),
-            commit: said("headRefOid")?,
-            base: said("baseRefName")?,
-            files: v["changedFiles"]
-                .as_u64()
-                .context("gh did not say how many files the change request changes")?,
+            url: found.url,
+            head: head_and_labels(found.head),
+            commit: found.head_ref_oid,
+            base: found.base_ref_name,
+            files: found.changed_files,
         })
     }
 
@@ -1127,27 +1110,29 @@ impl Forge for GitHub {
             "query($owner:String!,$name:String!,$base:String!{declared}){{repository(owner:$owner,name:$name){{base:ref(qualifiedName:$base){{name}}{asked}}}}}"
         ));
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let v: Value =
-            serde_json::from_str(&self.gh(dir, &args)?).context("gh printed invalid JSON")?;
-        let found = &v["data"]["repository"];
-        anyhow::ensure!(
-            found["base"]["name"].is_string(),
-            "the forge does not have the base branch"
-        );
+        let lacking = "the forge does not have the base branch";
+        let found: answer::Graph<answer::BaseFiles> = read(
+            &self.gh(dir, &args)?,
+            "the forge did not give the files of the base branch",
+        )?;
+        let found = found.repository().context(lacking)?;
+        anyhow::ensure!(found.base.is_some(), lacking);
         files
             .iter()
             .enumerate()
             .map(|(i, file)| {
-                let directory = &found[format!("d{i}")];
+                let directory = found.object(&format!("d{i}"));
                 let (parent, _) = file.rsplit_once('/').unwrap_or(("", file));
                 let above = directories_above(parent).enumerate();
-                let above = above.map(|(above, _)| &found[format!("d{i}a{above}")]);
+                let above = above.map(|(above, _)| found.object(&format!("d{i}a{above}")));
                 // The forge follows no link: it gives one as a file, which has no entries.
-                let link = |object: &Value| object.is_object() && !object["entries"].is_array();
+                let link = |object: Option<&answer::Object>| {
+                    object.is_some_and(|object| object.entries.is_none())
+                };
                 if std::iter::once(directory).chain(above).any(link) {
                     return Ok(Committed::BehindLink);
                 }
-                committed_from(file, directory, &found[format!("f{i}")])
+                committed_from(file, directory, found.object(&format!("f{i}")))
             })
             .collect()
     }
@@ -1170,9 +1155,10 @@ impl Forge for GitHub {
             "--slurp",
             &endpoint,
         ];
-        let pages: Vec<Vec<Value>> = serde_json::from_str(&self.gh(dir, &args)?)
-            .context("gh printed something that is not a list of pages")?;
-        let files: Vec<Value> = pages.into_iter().flatten().collect();
+        let files: Vec<answer::PullFile> = pages_read(
+            &self.gh(dir, &args)?,
+            "the forge did not name a changed file",
+        )?;
         // The forge lists no more than 3000.
         anyhow::ensure!(
             files.len() as u64 == seen.files,
@@ -1181,13 +1167,9 @@ impl Forge for GitHub {
             seen.files
         );
         let mut paths = Vec::new();
-        for file in &files {
-            let path = file["filename"].as_str();
-            paths.push(
-                path.context("the forge did not name a changed file")?
-                    .to_string(),
-            );
-            paths.extend(file["previous_filename"].as_str().map(str::to_string));
+        for file in files {
+            paths.push(file.filename);
+            paths.extend(file.previous_filename);
         }
         Ok(paths)
     }
@@ -1211,38 +1193,32 @@ impl Forge for GitHub {
                 "number,url,title,body,state,headRefOid,mergedAt,mergeCommit,isCrossRepository",
             ],
         )?;
-        let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        let listed = v
-            .as_array()
-            .context("gh did not print a list of change requests")?;
+        let listed: Vec<answer::PullListed> =
+            read(&json, "gh did not print a list of change requests")?;
+        let count = listed.len();
         let own: Vec<ChangeRequest> = listed
-            .iter()
+            .into_iter()
             // Also true of one whose fork was deleted.
-            .filter(|pr| pr["isCrossRepository"] == false)
+            .filter(|pr| !pr.is_cross_repository)
             .map(|pr| {
                 Ok(ChangeRequest {
-                    number: pr["number"]
-                        .as_u64()
-                        .context("change request has no number")?,
-                    url: text(&pr["url"]),
-                    title: text(&pr["title"]),
-                    body: text(&pr["body"]),
-                    state: match pr["state"].as_str() {
-                        Some("OPEN") => ChangeState::Open,
-                        Some("MERGED") => ChangeState::Merged,
-                        Some("CLOSED") => ChangeState::Closed,
+                    number: pr.number,
+                    url: pr.url.unwrap_or_default(),
+                    title: pr.title.unwrap_or_default(),
+                    body: pr.body.unwrap_or_default(),
+                    state: match pr.state.as_str() {
+                        "OPEN" => ChangeState::Open,
+                        "MERGED" => ChangeState::Merged,
+                        "CLOSED" => ChangeState::Closed,
                         other => bail!("unknown change request state {other:?}"),
                     },
-                    head: text(&pr["headRefOid"]),
-                    merged_at: pr["mergedAt"]
-                        .as_str()
-                        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-                        .map(|t| t.timestamp()),
-                    merged_as: pr["mergeCommit"]["oid"].as_str().map(String::from),
+                    head: pr.head_ref_oid.unwrap_or_default(),
+                    merged_at: time(pr.merged_at.as_deref()),
+                    merged_as: pr.merge_commit.map(|commit| commit.oid),
                 })
             })
             .collect::<Result<_>>()?;
-        if own.is_empty() && listed.len() >= LISTED_MAX {
+        if own.is_empty() && count >= LISTED_MAX {
             bail!("the newest {LISTED_MAX} change requests from a branch {branch} are all of forks, so whether the repository has one of its own is not known");
         }
         Ok(own)
@@ -1254,19 +1230,20 @@ impl Forge for GitHub {
         if retry::error_says(&said, &["no commit found"]).is_some() {
             return Ok(None);
         }
-        let v: Value = serde_json::from_str(&said?).context("gh printed invalid JSON")?;
-        let found = v
-            .as_array()
-            .context("gh did not print a list of change requests")?;
-        Ok(found
-            .iter()
-            .find(|pr| pr["merged_at"].is_string())
-            .map(|pr| CameFrom {
-                // The name of a fork's branch is whatever its owner chose. A deleted fork is `null`.
-                branch: (pr["head"]["repo"]["full_name"] == pr["base"]["repo"]["full_name"])
-                    .then(|| text(&pr["head"]["ref"])),
-                body: text(&pr["body"]),
-            }))
+        let found: Vec<answer::CommitPull> =
+            read(&said?, "gh did not print a list of change requests")?;
+        let merged = found.into_iter().find(|pr| pr.merged_at.is_some());
+        Ok(merged.map(|pr| {
+            let (branch, of) = pr
+                .head
+                .map_or((None, None), |head| (head.branch, head.repo));
+            // The name of a fork's branch is whatever its owner chose. A deleted fork is `null`.
+            let own = of == pr.base.and_then(|base| base.repo);
+            CameFrom {
+                branch: own.then(|| branch.unwrap_or_default()),
+                body: pr.body.unwrap_or_default(),
+            }
+        }))
     }
 
     fn change_request_create(
@@ -1312,10 +1289,7 @@ impl Forge for GitHub {
     /// The blob's page with `?raw=true`, which GitHub answers with the file itself, and which a
     /// description shows to whoever can read the repository, a private one included.
     fn file_url_get(&self, repo: &Path, commit: &str, path: &str) -> Result<String> {
-        let info = self.repository_get(repo)?;
-        let home = info["html_url"]
-            .as_str()
-            .context("the forge did not give the repository's address")?;
+        let home = repository_url(&self.repository_get(repo)?)?;
         Ok(format!(
             "{}/blob/{commit}/{}?raw=true",
             home.trim_end_matches('/'),
@@ -1349,7 +1323,7 @@ impl Forge for GitHub {
             checks
                 .iter()
                 .filter(|c| kinds.contains(&kind(c)))
-                .map(|c| text(&c["name"]))
+                .map(|c| c.name.clone())
                 .collect()
         };
         // A failed job cannot be run again while its run goes on, so the checks are not judged
@@ -1364,8 +1338,8 @@ impl Forge for GitHub {
             Checks::Passed(
                 checks
                     .iter()
-                    .filter(|c| c["bucket"].as_str() == Some("pass"))
-                    .map(|c| text(&c["name"]))
+                    .filter(|c| c.bucket == "pass")
+                    .map(|c| c.name.clone())
                     .collect(),
             )
         })
@@ -1402,12 +1376,18 @@ impl Forge for GitHub {
     fn approvers_list(&self, repo: &Path) -> Result<Vec<String>> {
         let own = self.login_get(repo)?;
         // Those a team or the organization gives access are listed too.
-        let found = self.pages_get(repo, "repos/{owner}/{repo}/collaborators")?;
+        let found: Vec<answer::Collaborator> = self.pages_get(
+            repo,
+            "repos/{owner}/{repo}/collaborators",
+            "a collaborator lacks a field",
+        )?;
+        let writes = |who: &answer::Collaborator| {
+            who.kind == "User" && who.permissions.as_ref().is_some_and(|may| may.push)
+        };
         Ok(found
-            .iter()
-            .filter(|who| who["type"] == "User" && who["permissions"]["push"] == true)
-            .map(|who| text(&who["login"]))
-            .filter(|login| !login.is_empty() && !login.eq_ignore_ascii_case(&own))
+            .into_iter()
+            .filter(|who| writes(who) && !who.login.eq_ignore_ascii_case(&own))
+            .map(|who| who.login)
             .collect())
     }
 
@@ -1421,7 +1401,8 @@ impl Forge for GitHub {
         let mut able = self.approvers_list(repo)?;
         able.retain(|login| !authors.contains(&login.to_lowercase()));
         let reviews = format!("repos/{{owner}}/{{repo}}/pulls/{number}/reviews");
-        let reviews = self.pages_get(repo, &reviews)?;
+        let reviews: Vec<answer::Review> =
+            self.pages_get(repo, &reviews, "a review lacks a field")?;
         let by = able.iter().filter(|l| approves(&reviews, l, head));
         Ok(ApprovalsGiven {
             by: by.cloned().collect(),
@@ -1472,13 +1453,14 @@ impl GitHub {
             }
             Err(e) => return Err(e),
         };
-        let v: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        let checks = &v["required_status_checks"];
-        if !checks.is_object() {
-            return Ok(Protection::RequiresNothing);
-        }
-        let names = checks["contexts"].as_array().into_iter().flatten();
-        Ok(Protection::Requires(names.map(text).collect()))
+        let found: answer::BranchProtection = read(
+            &json,
+            "the forge did not say which checks the protection of the branch requires",
+        )?;
+        Ok(match found.required_status_checks {
+            Some(checks) => Protection::Requires(checks.contexts),
+            None => Protection::RequiresNothing,
+        })
     }
 
     /// Each is accepted only from GitHub Actions, which runs the workflows: a status of the same
@@ -1486,57 +1468,41 @@ impl GitHub {
     /// for Actions.
     fn checks_bound(&self, repo: &Path, checks: &[&str]) -> Result<Vec<Value>> {
         let json = self.gh(repo, &["api", "apps/github-actions"])?;
-        let app: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        let id = app["id"]
-            .as_u64()
-            .context("the forge did not give the id of GitHub Actions")?;
+        let answer::Id { id } = read(&json, "the forge did not give the id of GitHub Actions")?;
         Ok(checks
             .iter()
             .map(|name| json!({ "context": name, "integration_id": id }))
             .collect())
     }
 
-    fn branch_rules_list(&self, repo: &Path, branch: &str) -> Result<Vec<Value>> {
-        let endpoint = format!("repos/{{owner}}/{{repo}}/rules/branches/{branch}?per_page=100");
-        let json = self.gh(repo, &["api", "--paginate", "--slurp", &endpoint])?;
-        let pages: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        let pages = pages
-            .as_array()
-            .filter(|pages| pages.iter().all(Value::is_array))
-            .context("gh printed something that is not a list of pages of rules")?;
-        Ok(pages
-            .iter()
-            .flat_map(|page| page.as_array().into_iter().flatten())
-            .cloned()
-            .collect())
+    fn branch_rules_list(&self, repo: &Path, branch: &str) -> Result<Vec<answer::Rule>> {
+        let endpoint = format!("repos/{{owner}}/{{repo}}/rules/branches/{branch}");
+        self.pages_get(repo, &endpoint, "a rule of the branch lacks a field")
     }
 
     /// The inner error says why `ns` must not change the ruleset.
     fn ruleset_find(
         &self,
         repo: &Path,
-        rule: &Value,
+        rule: &answer::Rule,
         branch: &str,
-        rules: &[Value],
+        rules: &[answer::Rule],
     ) -> Result<std::result::Result<(String, Value), String>> {
-        if rule["ruleset_source_type"] != "Repository" {
+        if rule.ruleset_source_type.as_deref() != Some("Repository") {
             return Ok(Err(format!(
                 "the ruleset that requires checks belongs to {}, not to this repository",
-                rule["ruleset_source"]
+                json!(rule.ruleset_source)
             )));
         }
-        let id = rule["ruleset_id"]
-            .as_u64()
+        let id = rule
+            .ruleset_id
             .context("the forge did not say which ruleset a rule is of")?;
         let endpoint = format!("repos/{{owner}}/{{repo}}/rulesets/{id}");
         let json = self.gh(repo, &["api", &endpoint])?;
         let ruleset: Value = serde_json::from_str(&json).context("gh printed invalid JSON")?;
-        let of_it: Vec<&Value> = rules
-            .iter()
-            .filter(|r| r["ruleset_id"] == rule["ruleset_id"])
-            .collect();
+        let of_it: Vec<&answer::Rule> = rules.iter().filter(|r| r.ruleset_id == Some(id)).collect();
         Ok(match ruleset_problem(&ruleset, branch, &of_it) {
-            Some(why) => Err(format!("the ruleset {} {why}", ruleset["name"])),
+            Some(why) => Err(format!("the ruleset {} {why}", ruleset_name(&ruleset))),
             None => Ok((endpoint, ruleset)),
         })
     }
@@ -1561,9 +1527,14 @@ const RULESET_FACTS: [&str; 8] = [
     "current_user_can_bypass",
 ];
 
+/// As JSON. A ruleset stays as the forge gave it, so that an update can send back all of it.
+fn ruleset_name(ruleset: &Value) -> &Value {
+    ruleset.get("name").unwrap_or(&Value::Null)
+}
+
 /// Why `ns` must not update `ruleset`, as the end of a sentence about it. An update would drop a
 /// setting that was not read or is not known.
-fn ruleset_problem(ruleset: &Value, branch: &str, rules: &[&Value]) -> Option<String> {
+fn ruleset_problem(ruleset: &Value, branch: &str, rules: &[&answer::Rule]) -> Option<String> {
     let Some(settings) = ruleset.as_object() else {
         return Some("was not read as one".into());
     };
@@ -1578,49 +1549,61 @@ fn ruleset_problem(ruleset: &Value, branch: &str, rules: &[&Value]) -> Option<St
     if let Some(key) = settings.keys().find(|k| !known(k)) {
         return Some(format!("has a setting ns does not know, `{key}`"));
     }
-    let have = ruleset["rules"].as_array().map_or(&[][..], |r| r);
-    if rules
-        .iter()
-        .any(|r| !have.iter().any(|h| h["type"] == r["type"]))
-    {
+    let answer::Ruleset {
+        rules: have,
+        conditions,
+    } = match Deserialize::deserialize(ruleset) {
+        Ok(read) => read,
+        Err(e) => return Some(format!("cannot be read: {e}")),
+    };
+    if rules.iter().any(|r| !have.iter().any(|h| h.kind == r.kind)) {
         return Some("was read without all of its rules".into());
     }
-    let checks: Vec<&Value> = have.iter().filter(|r| r["type"] == CHECKS_RULE).collect();
-    if !matches!(checks[..], [check] if check["parameters"][CHECKS_RULE].is_array()) {
+    let mut checks = have.iter().filter(|r| r.kind == CHECKS_RULE);
+    let listed = |rule: &answer::Rule| {
+        let parameters = rule.parameters.as_ref();
+        parameters.is_some_and(|p| p.required_status_checks.is_some())
+    };
+    if !checks.next().is_some_and(listed) || checks.next().is_some() {
         return Some("does not hold one list of required checks".into());
     }
     let ours = [DEFAULT_BRANCH.to_string(), format!("refs/heads/{branch}")];
-    let include = ruleset["conditions"]["ref_name"]["include"].as_array();
-    let only_ours =
-        include.is_some_and(|names| names.iter().all(|n| ours.iter().any(|o| n == o.as_str())));
+    let include = conditions.and_then(|c| c.ref_name?.include);
+    let only_ours = include.is_some_and(|names| names.iter().all(|n| ours.contains(n)));
     (!only_ours).then(|| format!("is about other branches than {branch} too"))
 }
 
 fn ruleset_with(ruleset: &Value, checks: Vec<Value>) -> Value {
     let mut body: serde_json::Map<String, Value> = RULESET_SETTINGS
         .iter()
-        .map(|key| (key.to_string(), ruleset[*key].clone()))
+        .filter_map(|key| Some((key.to_string(), ruleset.get(*key)?.clone())))
         .collect();
-    let rule = body["rules"]
-        .as_array_mut()
+    let rules = body.get_mut("rules").and_then(Value::as_array_mut);
+    let rule = rules
         .into_iter()
         .flatten()
-        .find(|r| r["type"] == CHECKS_RULE);
-    if let Some(list) = rule.and_then(|r| r["parameters"][CHECKS_RULE].as_array_mut()) {
+        .find(|r| r.get("type").is_some_and(|kind| kind == CHECKS_RULE));
+    let list = rule.and_then(|r| {
+        r.get_mut("parameters")?
+            .get_mut(CHECKS_RULE)?
+            .as_array_mut()
+    });
+    if let Some(list) = list {
         list.extend(checks);
     }
     Value::Object(body)
 }
 
-fn contexts(rule: &Value) -> Vec<String> {
-    if rule["type"] != CHECKS_RULE {
-        return Vec::new();
-    }
-    let list = rule["parameters"][CHECKS_RULE]
-        .as_array()
-        .into_iter()
-        .flatten();
-    list.map(|c| text(&c["context"])).collect()
+fn contexts(rule: &answer::Rule) -> Vec<String> {
+    let parameters = rule
+        .parameters
+        .as_ref()
+        .filter(|_| rule.kind == CHECKS_RULE);
+    let list = parameters.and_then(|p| p.required_status_checks.as_ref());
+    list.into_iter()
+        .flatten()
+        .map(|c| c.context.clone())
+        .collect()
 }
 
 impl GitHub {
@@ -1633,7 +1616,7 @@ impl GitHub {
         dir: &Path,
         place: &ChangeRequestPlace,
         options: &[&str],
-    ) -> Result<Vec<Value>> {
+    ) -> Result<Vec<answer::Check>> {
         let mut args = place_args("checks", place);
         args.extend(options);
         retry::retry(
@@ -1650,7 +1633,7 @@ impl GitHub {
     /// A run is there from the push on, and the check of a job only once the job starts: late in a
     /// run, when the jobs it needs have passed, or never when the run waits for an approval, was
     /// cancelled before or could not start.
-    fn runs_list(&self, dir: &Path, repository: &str, head: &str) -> Result<Vec<Value>> {
+    fn runs_list(&self, dir: &Path, repository: &str, head: &str) -> Result<Vec<answer::Run>> {
         let mut args = vec!["run", "list", "-R", repository, "--commit", head];
         args.extend([
             "--limit",
@@ -1658,27 +1641,25 @@ impl GitHub {
             "--json",
             "databaseId,status,conclusion,event,workflowName,workflowDatabaseId",
         ]);
-        serde_json::from_str(&self.gh(dir, &args)?).context("gh printed invalid JSON")
+        read(&self.gh(dir, &args)?, "gh did not print a list of runs")
     }
 
     fn checks_unreported(
         &self,
         dir: &Path,
         repository: &str,
-        found: &Value,
+        found: &answer::PullChanged,
         now: DateTime<Local>,
     ) -> Result<ChecksStand> {
         // The forge does not say when a commit was pushed, but a push is a change.
-        let changed = found["updatedAt"].as_str().unwrap_or_default();
+        let changed = found.updated_at.as_deref().unwrap_or_default();
         let changed = DateTime::parse_from_rfc3339(changed)
             .context("gh did not say when the change request changed")?;
         if now.signed_duration_since(changed) > CHECKS_START {
             return Ok(ChecksStand::None);
         }
-        let adds_one = found["files"].as_array().is_some_and(|files| {
-            let mut paths = files.iter().filter_map(|f| f["path"].as_str());
-            paths.any(|path| path.starts_with(".github/workflows/"))
-        });
+        let mut paths = found.files.iter().flatten().map(|f| &f.path);
+        let adds_one = paths.any(|path| path.starts_with(".github/workflows/"));
         Ok(if adds_one || self.checks_exist(dir, repository)? {
             ChecksStand::Awaited
         } else {
@@ -1702,22 +1683,20 @@ impl GitHub {
                 "statusCheckRollup",
             ],
         )?;
-        let recent: Vec<Value> =
-            serde_json::from_str(&recent).context("gh printed invalid JSON")?;
-        let checked = |c: &Value| {
-            c["statusCheckRollup"]
-                .as_array()
-                .is_some_and(|checks| !checks.is_empty())
-        };
-        if recent.iter().any(checked) {
+        let recent: Vec<answer::PullRollup> =
+            read(&recent, "gh did not print a list of change requests")?;
+        let checked = |rollup: Vec<_>| !rollup.is_empty();
+        if recent
+            .into_iter()
+            .any(|pr| pr.status_check_rollup.is_some_and(checked))
+        {
             return Ok(true);
         }
         let workflows = self.gh(
             dir,
             &["workflow", "list", "-R", repository, "--json", "name"],
         )?;
-        let workflows: Vec<Value> =
-            serde_json::from_str(&workflows).context("gh printed invalid JSON")?;
+        let workflows: Vec<IgnoredAny> = read(&workflows, "gh did not print a list of workflows")?;
         Ok(!workflows.is_empty())
     }
 
@@ -1739,13 +1718,12 @@ impl GitHub {
                 Reported::Unreadable(said.trim().to_string())
             });
         };
-        let checks = v
-            .as_array()
-            .context("gh printed checks that are not a list")?;
+        let checks: Vec<answer::Check> =
+            serde_json::from_value(v).context("gh did not print a list of checks")?;
         Ok(if checks.is_empty() {
             Reported::None
         } else {
-            Reported::Checks(checks.clone())
+            Reported::Checks(checks)
         })
     }
 }
@@ -1776,17 +1754,16 @@ impl<'a> PullAddress<'a> {
     }
 }
 
-fn head_and_labels(v: &Value) -> HeadAndLabels {
+fn head_and_labels(head: answer::PullBranch) -> HeadAndLabels {
     HeadAndLabels {
-        branch: text(&v["headRefName"]),
-        own: v["isCrossRepository"] == false,
-        labels: v["labels"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|l| text(&l["name"]))
-            .collect(),
+        branch: head.head_ref_name,
+        own: !head.is_cross_repository,
+        labels: names(head.labels),
     }
+}
+
+fn names(named: Vec<answer::Named>) -> Vec<String> {
+    named.into_iter().map(|n| n.name).collect()
 }
 
 fn directories_above(directory: &str) -> impl Iterator<Item = &str> {
@@ -1796,20 +1773,26 @@ fn directories_above(directory: &str) -> impl Iterator<Item = &str> {
     .map(|(above, _)| above)
 }
 
-fn committed_from(file: &str, directory: &Value, blob: &Value) -> Result<Committed> {
+fn committed_from(
+    file: &str,
+    directory: Option<&answer::Object>,
+    blob: Option<&answer::Object>,
+) -> Result<Committed> {
     const PLAIN: [u64; 2] = [0o100644, 0o100755];
     let name = file.rsplit('/').next().unwrap_or(file);
-    let mut entries = directory["entries"].as_array().into_iter().flatten();
-    let Some(entry) = entries.find(|entry| entry["name"] == name) else {
+    let mut entries = directory
+        .and_then(|d| d.entries.as_ref())
+        .into_iter()
+        .flatten();
+    let Some(entry) = entries.find(|entry| entry.name == name) else {
         return Ok(Committed::Missing);
     };
-    if !entry["mode"].as_u64().is_some_and(|m| PLAIN.contains(&m)) {
+    if !entry.mode.is_some_and(|m| PLAIN.contains(&m)) {
         return Ok(Committed::Other);
     }
-    let text = blob["text"]
-        .as_str()
-        .filter(|_| blob["isTruncated"] == false);
-    text.map(|text| Committed::Plain(text.to_string()))
+    let whole = blob.filter(|blob| blob.is_truncated == Some(false));
+    let text = whole.and_then(|blob| blob.text.clone());
+    text.map(Committed::Plain)
         .with_context(|| format!("the forge did not give the whole text of {file}"))
 }
 
@@ -1817,7 +1800,7 @@ enum Reported {
     None,
     /// No list of checks, as while they are still being set up: what `gh` said on stderr.
     Unreadable(String),
-    Checks(Vec<Value>),
+    Checks(Vec<answer::Check>),
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -1829,14 +1812,15 @@ enum Kind {
 }
 
 /// Only a check of GitHub Actions has a run that `gh` can read or run again.
-fn runs_of<'a>(checks: &'a [Value], kinds: &[Kind]) -> Vec<&'a str> {
+fn runs_of<'a>(checks: &'a [answer::Check], kinds: &[Kind]) -> Vec<&'a str> {
     let mut runs: Vec<&str> = Vec::new();
     for check in checks {
         if !kinds.contains(&kind(check)) {
             continue;
         }
-        let run = check["link"]
-            .as_str()
+        let run = check
+            .link
+            .as_deref()
             .and_then(|link| link.split_once("/actions/runs/"))
             .and_then(|(_, rest)| rest.split('/').next())
             .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
@@ -1849,11 +1833,11 @@ fn runs_of<'a>(checks: &'a [Value], kinds: &[Kind]) -> Vec<&'a str> {
 
 /// `gh` puts a check that never started among the pending ones, so its state is read before its
 /// bucket.
-fn kind(c: &Value) -> Kind {
-    match (c["state"].as_str(), c["bucket"].as_str()) {
+fn kind(c: &answer::Check) -> Kind {
+    match (c.state.as_deref(), c.bucket.as_str()) {
         (Some("CANCELLED" | "TIMED_OUT" | "STARTUP_FAILURE"), _) => Kind::Infra,
-        (_, Some("fail" | "cancel")) => Kind::Failed,
-        (_, Some("pending")) => Kind::Pending,
+        (_, "fail" | "cancel") => Kind::Failed,
+        (_, "pending") => Kind::Pending,
         _ => Kind::Fine,
     }
 }
@@ -1975,11 +1959,11 @@ fn sure_read(words: &[String]) -> Option<Named<'_>> {
     }
 }
 
-fn replaced(run: &Value, runs: &[Value]) -> bool {
+fn replaced(run: &answer::Run, runs: &[answer::Run]) -> bool {
     runs.iter().any(|other| {
-        other["workflowDatabaseId"] == run["workflowDatabaseId"]
-            && other["event"] == run["event"]
-            && other["databaseId"].as_u64() > run["databaseId"].as_u64()
+        other.workflow_database_id == run.workflow_database_id
+            && other.event == run.event
+            && other.database_id > run.database_id
     })
 }
 
@@ -2253,67 +2237,56 @@ fn pr_action_read<'a>(mut rest: impl Iterator<Item = &'a String>) -> Option<Chan
     Some(ChangeRequestAction { verb, name })
 }
 
-fn unit_from(v: &Value) -> Result<Unit> {
-    Ok(Unit {
-        number: v["number"].as_u64().context("unit has no number")?,
-        title: text(&v["title"]),
-        body: text(&v["body"]),
-        labels: v["labels"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|l| text(&l["name"]))
-            .collect(),
-        milestone: v["milestone"]["title"].as_str().map(str::to_string),
-        native_type: v["type"]["name"].as_str().map(str::to_string),
-        from_team: team(&v["author_association"]),
-        url: text(&v["html_url"]),
-        closed: v["state"] == "closed",
-    })
+const UNIT_LACKING: &str = "a unit lacks a field";
+
+fn unit_from(issue: answer::Issue) -> Unit {
+    Unit {
+        number: issue.number,
+        title: issue.title.unwrap_or_default(),
+        body: issue.body.unwrap_or_default(),
+        labels: names(issue.labels),
+        milestone: issue.milestone.map(|m| m.title),
+        native_type: issue.native_type.map(|t| t.name),
+        from_team: team(issue.author_association.as_deref()),
+        url: issue.html_url.unwrap_or_default(),
+        closed: issue.state.as_deref() == Some("closed"),
+    }
 }
 
-fn filed_from(v: &Value) -> Result<Filed> {
-    let at = chrono::DateTime::parse_from_rfc3339(v["createdAt"].as_str().unwrap_or_default())
-        .context("unit has no time")?;
+fn filed_from(issue: answer::FiledIssue) -> Result<Filed> {
+    let labels = issue.labels.and_then(|labels| labels.nodes);
     Ok(Filed {
-        at: at.timestamp(),
-        from_team: team(&v["authorAssociation"]),
-        labels: v["labels"]["nodes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|l| text(&l["name"]))
-            .collect(),
-        closed: (v["state"] == "CLOSED").then(|| match v["stateReason"].as_str() {
+        at: time(Some(&issue.created_at)).context("unit has no time")?,
+        from_team: team(issue.author_association.as_deref()),
+        labels: names(labels.into_iter().flatten().flatten().collect()),
+        closed: (issue.state == "CLOSED").then_some(match issue.state_reason.as_deref() {
             Some("NOT_PLANNED" | "DUPLICATE") => Closed::Dismissed,
             Some(_) | None => Closed::Done,
         }),
     })
 }
 
+fn time(text: Option<&str>) -> Option<EpochSeconds> {
+    let time = DateTime::parse_from_rfc3339(text?).ok()?;
+    Some(time.timestamp())
+}
+
 /// `reviews` are oldest first. One that only comments changes nothing, and one that was dismissed
 /// is no approval.
-fn approves(reviews: &[Value], login: &str, head: &str) -> bool {
+fn approves(reviews: &[answer::Review], login: &str, head: &str) -> bool {
     reviews
         .iter()
         .rev()
         .filter(|r| {
-            let by = r["user"]["login"].as_str().unwrap_or_default();
-            by.eq_ignore_ascii_case(login)
+            let by = r.user.as_ref();
+            by.is_some_and(|by| by.login.eq_ignore_ascii_case(login))
         })
-        .find(|r| !matches!(r["state"].as_str(), Some("COMMENTED" | "PENDING")))
-        .is_some_and(|r| r["state"] == "APPROVED" && r["commit_id"] == head)
+        .find(|r| !matches!(r.state.as_str(), "COMMENTED" | "PENDING"))
+        .is_some_and(|r| r.state == "APPROVED" && r.commit_id.as_deref() == Some(head))
 }
 
-fn team(association: &Value) -> bool {
-    matches!(
-        association.as_str(),
-        Some("OWNER" | "MEMBER" | "COLLABORATOR")
-    )
-}
-
-fn text(v: &Value) -> String {
-    v.as_str().unwrap_or_default().to_string()
+fn team(association: Option<&str>) -> bool {
+    matches!(association, Some("OWNER" | "MEMBER" | "COLLABORATOR"))
 }
 
 fn path_encode(path: &str) -> String {
@@ -2584,6 +2557,10 @@ esac
             (
                 with("/rules", json!([ruleset()["rules"][2]])),
                 "without all of its rules",
+            ),
+            (
+                with("/rules", json!([{ "parameters": {} }])),
+                "cannot be read: missing field `type`",
             ),
             (
                 with("/conditions/ref_name/include", json!(["~ALL"])),
@@ -2918,7 +2895,7 @@ esac
             let tmp = tempfile::tempdir().unwrap();
             let gh = fake(
                 tmp.path(),
-                &format!(r#"{{"number":7,"title":"t","state":"{state}"}}"#),
+                &format!(r#"{{"number":7,"title":"t","labels":[],"state":"{state}"}}"#),
             );
             assert_eq!(gh.unit_get(tmp.path(), 7).unwrap().closed, closed);
         }
@@ -2989,10 +2966,10 @@ esac
         let tmp = tempfile::tempdir().unwrap();
         let gh = fake(
             tmp.path(),
-            r#"[[{"number":1,"state_reason":"completed"},
-                 {"number":2,"state_reason":"not_planned","pull_request":{}},
-                 {"number":3,"state_reason":"duplicate"}],
-                [{"number":4,"state_reason":"not_planned"},{"number":5,"state_reason":null}]]"#,
+            r#"[[{"number":1,"labels":[],"state_reason":"completed"},
+                 {"number":2,"labels":[],"state_reason":"not_planned","pull_request":{}},
+                 {"number":3,"labels":[],"state_reason":"duplicate"}],
+                [{"number":4,"labels":[],"state_reason":"not_planned"},{"number":5,"labels":[],"state_reason":null}]]"#,
         );
         let units = gh.unit_dismissed_list(tmp.path()).unwrap();
         let seen: Vec<_> = units.iter().map(|u| u.number).collect();
@@ -3083,6 +3060,184 @@ esac
     }
 
     #[test]
+    fn a_field_ns_needs_and_does_not_get_is_an_error_that_names_it() {
+        type Ask = fn(&GitHub, &Path) -> Result<()>;
+        let unit: Ask = |gh, at| gh.unit_get(at, 7).map(drop);
+        let units: Ask = |gh, at| gh.unit_list(at).map(drop);
+        let comments: Ask = |gh, at| gh.unit_comments_list(at, 7).map(drop);
+        let filed: Ask = |gh, at| gh.unit_filed_list(at, 0).map(drop);
+        let blockers: Ask = |gh, at| gh.unit_blockers_list(at, 7).map(drop);
+        let labels: Ask = |gh, at| gh.labels_list(at).map(drop);
+        let milestones: Ask = |gh, at| gh.milestones_list(at).map(drop);
+        let types: Ask = |gh, at| gh.unit_types_list(at).map(drop);
+        let own: Ask = |gh, at| gh.change_request_own_list(at, "ns/7").map(drop);
+        let checks: Ask = |gh, at| gh.change_request_checks_get(at, 9).map(drop);
+        let missing: Ask = |gh, at| gh.branch_checks_missing(at, "main", &["a"]).map(drop);
+        let queue: Ask = |gh, at| gh.merge_queue_exists(at, "main").map(drop);
+        let found: Ask = |gh, at| {
+            let name = ChangeRequestName::CurrentBranch;
+            gh.change_request_find(at, &name).map(drop)
+        };
+        for (ask, said, field) in [
+            (unit, r#"{"labels":[]}"#, "number"),
+            (unit, r#"{"number":7}"#, "labels"),
+            (unit, r#"{"number":7,"labels":[{}]}"#, "name"),
+            (units, r#"[[{"number":7}]]"#, "labels"),
+            (
+                comments,
+                r#"[[{"created_at":"2026-11-05T10:00:00Z"}]]"#,
+                "id",
+            ),
+            (
+                filed,
+                r#"[{"data":{"repository":{"issues":{"nodes":[{"createdAt":"2026-11-05T10:00:00Z"}]}}}}]"#,
+                "state",
+            ),
+            (blockers, r#"[[{"state":"open"}]]"#, "number"),
+            (blockers, r#"[[{"number":4}]]"#, "state"),
+            (labels, "[{}]", "name"),
+            (milestones, "[[{}]]", "title"),
+            (types, "[{}]", "name"),
+            (own, r#"[{"number":9,"state":"OPEN"}]"#, "isCrossRepository"),
+            (
+                own,
+                r#"[{"state":"OPEN","isCrossRepository":false}]"#,
+                "number",
+            ),
+            (checks, r#"[{"name":"ci"}]"#, "bucket"),
+            (checks, r#"[{"bucket":"pass"}]"#, "name"),
+            (missing, "[[{}]]", "type"),
+            (
+                missing,
+                r#"[[{"type":"required_status_checks","parameters":{"required_status_checks":[{}]}}]]"#,
+                "context",
+            ),
+            (queue, r#"{"data":{"repository":{}}}"#, "mergeQueue"),
+            (
+                found,
+                r#"{"headRefName":"x","isCrossRepository":false}"#,
+                "labels",
+            ),
+            (
+                found,
+                r#"{"headRefName":"x","labels":[]}"#,
+                "isCrossRepository",
+            ),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let gh = flaky(tmp.path(), 0, "", said);
+            let err = format!("{:#}", ask(&gh, tmp.path()).unwrap_err());
+            assert!(
+                err.contains(&format!("missing field `{field}`")),
+                "{said}: {err}"
+            );
+            assert_eq!(calls(tmp.path()), 1, "{said} is not asked for again");
+        }
+    }
+
+    #[test]
+    fn what_decides_a_merge_is_an_error_when_the_forge_leaves_a_field_out() {
+        const SCRIPT: &str = r#"#!/bin/sh
+case "$*" in
+  "pr checks"*) echo '[{"name":"ci","bucket":"pass"}]';;
+  "pr view"*) echo '{"url":"https://github.com/o/r/pull/9","headRefOid":"abc"}';;
+  "run list"*) echo 'RUNS';;
+  "api user") echo '{"login":"me"}';;
+  *pullRequest*) echo '[{"data":{"repository":{"pullRequest":{"author":{"login":"me"},"commits":{"nodes":[{"commit":{"authors":{"nodes":[AUTHOR]},"committer":null}}]}}}}}]';;
+  *collaborators*) echo '[[WRITER]]';;
+  *reviews*) echo '[[REVIEW]]';;
+esac
+"#;
+        const RUNS: &str =
+            r#"[{"databaseId":1,"status":"completed","workflowName":"CI","conclusion":"success"}]"#;
+        const WRITER: &str = r#"{"login":"ann","type":"User","permissions":{"push":true}}"#;
+        const AUTHOR: &str = r#"{"user":{"login":"zed"}}"#;
+        const REVIEW: &str = r#"{"user":{"login":"ann"},"state":"APPROVED","commit_id":"abc"}"#;
+        let place = ChangeRequestPlace {
+            name: ChangeRequestName::CurrentBranch,
+            repository: None,
+        };
+        let ask = |without: &str| {
+            let answer = |whole: &str| {
+                let mut value: Value = serde_json::from_str(whole).unwrap();
+                let fields = if value.is_array() { "/0" } else { "" };
+                let fields = value.pointer_mut(fields).and_then(Value::as_object_mut);
+                fields.unwrap().remove(without);
+                value.to_string()
+            };
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("gh");
+            let script = SCRIPT
+                .replace("RUNS", &answer(RUNS))
+                .replace("WRITER", &answer(WRITER))
+                .replace("AUTHOR", &answer(AUTHOR))
+                .replace("REVIEW", &answer(REVIEW));
+            crate::testutil::program_write(&path, script);
+            let gh = GitHub::with_program(&path);
+            gh.change_request_checks_list(tmp.path(), &place, Local::now())?;
+            gh.change_request_approvals_get(tmp.path(), 9, "abc")
+        };
+        assert_eq!(ask("nothing").unwrap(), approvals(&["ann"], 1));
+        for field in [
+            "databaseId",
+            "status",
+            "workflowName",
+            "login",
+            "type",
+            "user",
+            "state",
+        ] {
+            let err = format!("{:#}", ask(field).unwrap_err());
+            assert!(err.contains(&format!("missing field `{field}`")), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_protection_that_does_not_name_its_checks_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let protection = json!({ "required_status_checks": { "strict": true } });
+        let files = [("rules", json!([])), ("protection", protection)];
+        let forge = rules_fake(tmp.path(), &files);
+        let err = forge.branch_checks_missing(tmp.path(), "main", &["a"]);
+        let err = format!("{:#}", err.unwrap_err());
+        assert!(err.contains("missing field `contexts`"), "{err}");
+    }
+
+    #[test]
+    fn what_the_forge_may_leave_out_of_a_unit_and_its_comments_stops_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bare = r#"{"number":7,"labels":[],"body":null,"milestone":null,"type":null}"#;
+        let unit = fake(tmp.path(), bare).unit_get(tmp.path(), 7).unwrap();
+        assert_eq!(
+            unit,
+            Unit {
+                number: 7,
+                title: String::new(),
+                body: String::new(),
+                labels: Vec::new(),
+                milestone: None,
+                native_type: None,
+                from_team: false,
+                url: String::new(),
+                closed: false,
+            }
+        );
+        let bare = r#"[[{"id":31,"user":null,"created_at":"2026-11-05T10:00:00Z"}]]"#;
+        let comments = fake(tmp.path(), bare).unit_comments_list(tmp.path(), 7);
+        assert_eq!(
+            comments.unwrap(),
+            [Comment {
+                id: 31,
+                author: String::new(),
+                at: 1_793_872_800,
+                changed_at: 1_793_872_800,
+                body: String::new(),
+                from_team: false,
+            }]
+        );
+    }
+
+    #[test]
     fn the_enabled_native_types_of_an_organization_are_listed() {
         let tmp = tempfile::tempdir().unwrap();
         let gh = fake(
@@ -3090,6 +3245,19 @@ esac
             r#"[{"name":"Bug","is_enabled":true},{"name":"Feature"},{"name":"Old","is_enabled":false}]"#,
         );
         assert_eq!(gh.unit_types_list(tmp.path()).unwrap(), ["Bug", "Feature"]);
+    }
+
+    #[test]
+    fn a_repository_of_a_user_has_no_native_types_and_another_failure_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ask = |says: &str| {
+            let text = format!("#!/bin/sh\necho 'gh: {says}' >&2; exit 1\n");
+            let path = tmp.path().join("gh");
+            crate::testutil::program_write(&path, text);
+            GitHub::with_program(path).unit_types_list(tmp.path())
+        };
+        assert_eq!(ask("Not Found (HTTP 404)").unwrap(), Vec::<String>::new());
+        assert!(ask("Forbidden (HTTP 403)").is_err());
     }
 
     #[test]

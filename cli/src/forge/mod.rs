@@ -94,6 +94,7 @@ pub trait Forge {
 
     fn label_describe(&self, repo: &Path, name: &str, description: &str) -> Result<()>;
 
+    /// Empty when the repository can have none.
     fn unit_types_list(&self, repo: &Path) -> Result<Vec<String>>;
 
     fn unit_type_set(&self, repo: &Path, number: u64, name: &str) -> Result<()>;
@@ -132,7 +133,7 @@ pub trait Forge {
     /// network.
     fn unit_filed_list(&self, repo: &Path, since: EpochSeconds) -> Result<Vec<Filed>>;
 
-    /// The open ones.
+    /// The open ones. The error is `Unreadable` when any of them, open or not, lacks a field.
     fn unit_blockers_list(&self, repo: &Path, number: u64) -> Result<Vec<u64>>;
 
     /// Adding one that is already there is not an error.
@@ -271,15 +272,25 @@ pub trait Forge {
     fn change_request_merge(&self, repo: &Path, number: u64, head: &str) -> Result<Merge>;
 }
 
-pub fn blockers_get(forge: &dyn Forge, repo: &Path, number: u64) -> Vec<u64> {
-    forge.unit_blockers_list(repo, number).unwrap_or_else(|e| {
-        eprintln!("ns: cannot read what blocks unit {number}: {e:#}");
-        Vec::new()
+/// An error is a reason not to start the unit: the forge named what blocks it, and an open blocker
+/// may be among what cannot be read. A forge that does not answer blocks nothing.
+pub fn blockers_get(forge: &dyn Forge, repo: &Path, number: u64) -> Result<Vec<u64>> {
+    forge.unit_blockers_list(repo, number).or_else(|e| {
+        let unreadable = e.downcast_ref::<Unreadable>().is_some();
+        let e = e.context(format!("cannot read what blocks unit {number}"));
+        if unreadable {
+            return Err(e);
+        }
+        eprintln!("ns: {e:#}");
+        Ok(Vec::new())
     })
 }
 
 pub fn unit_types_get(forge: &dyn Forge, repo: &Path) -> Vec<String> {
-    forge.unit_types_list(repo).unwrap_or_default()
+    forge.unit_types_list(repo).unwrap_or_else(|e| {
+        eprintln!("ns: cannot read the native types of units: {e:#}");
+        Vec::new()
+    })
 }
 
 pub fn unit_recorded_get(forge: &dyn Forge, repo: &Path, number: u64) -> Result<Unit> {
@@ -381,6 +392,19 @@ impl std::fmt::Display for NotSetUp {
 }
 
 impl std::error::Error for NotSetUp {}
+
+/// The forge answered, and something in its answer lacks a field `ns` needs. Asking again gives the
+/// same answer.
+#[derive(Debug)]
+pub struct Unreadable(pub &'static str);
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Unreadable {}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ChecksRequired {
@@ -1232,13 +1256,14 @@ mod tests {
     #[test]
     fn the_forges_blockers_are_returned() {
         let forge = Blockers(Ok(vec![3, 5]));
-        assert_eq!(blockers_get(&forge, Path::new("."), 1), [3, 5]);
+        assert_eq!(blockers_get(&forge, Path::new("."), 1).unwrap(), [3, 5]);
     }
 
     #[test]
     fn a_forge_that_cannot_say_blocks_nothing() {
         let forge = Blockers(Err("404"));
-        assert_eq!(blockers_get(&forge, Path::new("."), 1), Vec::<u64>::new());
+        let blockers = blockers_get(&forge, Path::new("."), 1);
+        assert_eq!(blockers.unwrap(), Vec::<u64>::new());
     }
 
     #[test]
