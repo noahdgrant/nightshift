@@ -22,9 +22,9 @@ one_unit_per_area = true
 
 [review]
 # Reviewers that share the six review areas, for a unit and in a session you start: 1, 3 or 6. What you ask for in that session wins.
-sessions = 3
+sessions = 1
 # The most agents that check each finding of a review, for a unit and in a session you start: a whole number; 0 turns the check off. What you ask for in that session wins.
-verifiers = 3
+verifiers = 1
 # Rounds a unit's review gets before its open findings go to a person: a whole number of at least 1.
 max_rounds = 5
 
