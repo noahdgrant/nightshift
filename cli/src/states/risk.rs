@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Context as _, Result};
 use chrono::DateTime;
-use serde_json::{json, Value};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use super::{review_page, session_run, Context};
@@ -13,7 +13,7 @@ use crate::harness::{unclaimed_of, unfit_of, usage_limit_of, Needs, Sessions, Ta
 use crate::manifest::{self, Place};
 use crate::marker::{APPROVALS_END, APPROVALS_START};
 use crate::os;
-use crate::runlog::RunLog;
+use crate::runlog::{Entry, RunLog};
 use crate::state::State;
 use crate::vcs::{Before, Compared, Vcs};
 
@@ -123,7 +123,7 @@ fn judge(
     let diff = ctx.vcs.change_diff(dir, base, commit)?;
     let vcs = ctx.vcs.as_ref();
     let log = RunLog::open(vcs, root)?;
-    let said = recorded(&log.events()?, &id, |asked| {
+    let said = recorded(&log.entries()?, &id, |asked| {
         same(vcs, dir, asked, base, commit)
     })?;
     match (said, ctx.ship.risk) {
@@ -164,24 +164,26 @@ fn judge(
 }
 
 fn recorded(
-    events: &[Value],
+    entries: &[Entry],
     unit: &str,
     same: impl Fn(&Before) -> Result<bool>,
 ) -> Result<Option<Recorded>> {
-    let of_unit = |e: &&Value| e["unit"] == unit && e["risk"].is_string();
-    for event in events.iter().rev().filter(of_unit) {
-        let text = |key: &str| event[key].as_str().unwrap_or_default().to_string();
+    for entry in entries.iter().rev().filter(|e| e.is_of(unit)) {
+        let Some(risk) = &entry.risk else {
+            continue;
+        };
         let asked = Before {
-            base: text("base"),
-            head: text("commit"),
+            base: entry.base.clone().unwrap_or_default(),
+            head: entry.commit.clone().unwrap_or_default(),
         };
         if !same(&asked)? {
             continue;
         }
-        return Ok(Some(match event["risk"].as_str() {
-            Some("hold") => Recorded::Said(Risk::Hold(text("reason"))),
-            Some("pass") => Recorded::Said(Risk::Pass(text("reason"))),
-            Some(_) | None => Recorded::Failed,
+        let reason = entry.reason.clone().unwrap_or_default();
+        return Ok(Some(match risk.as_str() {
+            "hold" => Recorded::Said(Risk::Hold(reason)),
+            "pass" => Recorded::Said(Risk::Pass(reason)),
+            _ => Recorded::Failed,
         }));
     }
     Ok(None)
@@ -216,7 +218,7 @@ pub fn hold_recorded(
         Mode::Hold => {}
     }
     let log = RunLog::open(vcs, root)?;
-    let said = recorded(&log.events()?, unit, |asked| {
+    let said = recorded(&log.entries()?, unit, |asked| {
         same(vcs, dir, asked, base, commit)
     })?;
     Ok(match said {
@@ -230,12 +232,12 @@ pub fn hold_recorded(
 }
 
 /// Reads no commit, so an answer given before a rebase counts for nothing here.
-pub fn hold_of_commit(events: &[Value], unit: &str, commit: &str, mode: Mode) -> Option<String> {
+pub fn hold_of_commit(entries: &[Entry], unit: &str, commit: &str, mode: Mode) -> Option<String> {
     match mode {
         Mode::Off | Mode::Record => return None,
         Mode::Hold => {}
     }
-    let said = recorded(events, unit, |asked| Ok(asked.head == commit));
+    let said = recorded(entries, unit, |asked| Ok(asked.head == commit));
     match said {
         Ok(Some(Recorded::Said(Risk::Pass(_)))) => None,
         Ok(Some(Recorded::Said(Risk::Hold(reason)))) => Some(held_say(&reason)),
@@ -253,10 +255,10 @@ pub fn held_say(reason: &str) -> String {
 }
 
 /// Read from the run log, for a session writes part of the description.
-pub fn held_before(events: &[Value], unit: &str) -> bool {
-    events.iter().any(|e| {
-        let why = e["not_merged"].as_str();
-        e["unit"] == unit && why.is_some_and(|why| why.starts_with(HELD))
+pub fn held_before(entries: &[Entry], unit: &str) -> bool {
+    entries.iter().any(|e| {
+        let why = e.not_merged.text();
+        e.is_of(unit) && why.is_some_and(|why| why.starts_with(HELD))
     })
 }
 
@@ -505,9 +507,9 @@ mod tests {
     #[test]
     fn a_recorded_answer_is_for_its_own_change() {
         let entry = |unit: &str, commit: &str, risk: &str| json!({"unit": unit, "commit": commit, "base": "base", "risk": risk, "reason": "r"});
-        let recorded = |log: &[Value], commit: &str| {
+        let recorded = |log: &[serde_json::Value], commit: &str| {
             let same = |asked: &Before| Ok(asked.head == commit && asked.base == "base");
-            super::recorded(log, "5", same).unwrap()
+            super::recorded(&crate::loose::lines(log), "5", same).unwrap()
         };
         let hold = Some(Recorded::Said(Risk::Hold("r".into())));
         let pass = Some(Recorded::Said(Risk::Pass("r".into())));

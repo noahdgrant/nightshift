@@ -322,7 +322,7 @@ fn risk_undescribe(ctx: &Context, root: &Path, dir: &Path, branch: &str) -> Resu
 
 fn risk_held_before(ctx: &Context, root: &Path) -> Result<bool> {
     let log = RunLog::open(ctx.vcs.as_ref(), root)?;
-    Ok(risk::held_before(&log.events()?, &ctx.unit.to_string()))
+    Ok(risk::held_before(&log.entries()?, &ctx.unit.to_string()))
 }
 
 fn labeled(ctx: &Context, dir: &Path, number: u64) -> Result<bool> {

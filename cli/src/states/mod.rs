@@ -256,7 +256,7 @@ pub(crate) fn unit_described_get(ctx: &Context) -> Result<Unit> {
     let comments = ctx.forge.unit_comments_list(&root, ctx.unit)?;
     let log = RunLog::open(ctx.vcs.as_ref(), &root)?;
     let id = ctx.unit.to_string();
-    let records = record_approval::entry(&unit, &comments);
+    let records = record_approval::seen(&unit, &comments);
     if log.records_last(&id)?.as_ref() != Some(&records) {
         log.append(&serde_json::json!({ "unit": id, "records": records }))?;
     }

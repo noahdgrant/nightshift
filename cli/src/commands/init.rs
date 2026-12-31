@@ -2,6 +2,7 @@ use std::io::IsTerminal;
 
 use anyhow::{Context, Result};
 use clap::Args as ClapArgs;
+use serde::Deserialize;
 use serde_json::json;
 
 use crate::checks::{self, COMMAND_FILE};
@@ -12,6 +13,7 @@ use crate::file_changes::Before;
 use crate::forge::{change_request_template, codeowners, issue_forms};
 use crate::harness::Link;
 use crate::layer::{self, Layer, Recorded};
+use crate::loose::{self, object, plain};
 use crate::manifest::InitTemplates;
 use crate::{
     conventions, deploy_page, enforcement, finish, forge, harness, instructions, labels,
@@ -458,6 +460,19 @@ fn change_request_template_write(root: &std::path::Path, hosting: Hosting) -> Re
     Ok(files_write(root, &[(path, change_request_template::TEXT)])? == 1)
 }
 
+/// `package.json`, which npm reads.
+#[derive(Deserialize)]
+struct NpmPackage {
+    #[serde(default, deserialize_with = "object")]
+    scripts: Option<NpmScripts>,
+}
+
+#[derive(Deserialize)]
+struct NpmScripts {
+    #[serde(default, deserialize_with = "plain")]
+    test: Option<String>,
+}
+
 fn check_detect(root: &std::path::Path) -> Option<&'static str> {
     let has = |name: &str| root.join(name).is_file();
     let makefile_check = std::fs::read_to_string(root.join("Makefile")).is_ok_and(|text| {
@@ -468,8 +483,12 @@ fn check_detect(root: &std::path::Path) -> Option<&'static str> {
     });
     let npm_test = std::fs::read_to_string(root.join("package.json"))
         .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .is_some_and(|v| v["scripts"]["test"].is_string());
+        .and_then(loose::parse::<NpmPackage>)
+        .is_some_and(|package| {
+            package
+                .scripts
+                .is_some_and(|scripts| scripts.test.is_some())
+        });
     if makefile_check {
         Some("make check")
     } else if has("Cargo.toml") {

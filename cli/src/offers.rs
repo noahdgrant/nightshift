@@ -5,12 +5,14 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Local};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::harness::Needs;
 use crate::lock;
+use crate::loose::plain;
 use crate::vcs::Vcs;
 
 /// Every change to an offer is made under it, so that two claims of one offer never both win.
@@ -134,83 +136,122 @@ impl Offer {
         }
     }
 
-    fn to_json(&self) -> Value {
-        json!({
-            "id": self.id,
-            "unit": self.unit,
-            "state": self.state,
-            "workspace": self.workspace.display().to_string(),
-            "write": self.write,
-            "keeps_workspace": self.keeps_workspace,
-            "model": self.model,
-            "effort": self.effort,
-            "prompt": self.prompt,
-            "env": self.env,
-            "status": self.status.name(),
-            "why": match &self.status {
-                Status::Failed(why) => Some(why.as_str()),
-                _ => None,
+    fn kept(&self) -> OfferKept {
+        OfferKept {
+            id: self.id.clone(),
+            unit: self.unit,
+            state: self.state.clone(),
+            workspace: self.workspace.clone(),
+            write: self.write,
+            keeps_workspace: self.keeps_workspace,
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            prompt: self.prompt.clone(),
+            env: self.env.clone(),
+            status: self.status.name().to_string(),
+            why: match &self.status {
+                Status::Failed(why) => Some(why.clone()),
+                Status::Open
+                | Status::Claimed
+                | Status::Ended
+                | Status::UsageLimit(_)
+                | Status::TimedOut => None,
             },
-            "resets": match self.status {
+            resets: match self.status {
                 Status::UsageLimit(resets) => resets.map(|at| at.to_rfc3339()),
-                _ => None,
+                Status::Open
+                | Status::Claimed
+                | Status::Ended
+                | Status::Failed(_)
+                | Status::TimedOut => None,
             },
-            "reply": self.reply,
-            "ran_on": self.ran_on,
-            "needs": self.needs.name(),
-            "turned_down": self.turned_down,
-            "held": self.held,
-            "token": self.token,
-            "claimed_at": self.claimed_at.map(|at| at.to_rfc3339()),
-            "transcript": self.transcript,
-        })
+            reply: self.reply.clone(),
+            ran_on: self.ran_on.clone(),
+            needs: self.needs.name().to_string(),
+            turned_down: self.turned_down,
+            held: self.held.clone(),
+            token: self.token.clone(),
+            claimed_at: self.claimed_at.map(|at| at.to_rfc3339()),
+            transcript: self.transcript.clone(),
+        }
     }
 
-    fn from_json(v: &Value) -> Option<Offer> {
-        Some(Offer {
-            id: v["id"].as_str()?.to_string(),
-            unit: v["unit"].as_u64()?,
-            state: v["state"].as_str()?.to_string(),
-            workspace: PathBuf::from(v["workspace"].as_str()?),
-            write: v["write"].as_bool()?,
-            keeps_workspace: v["keeps_workspace"].as_bool()?,
-            model: v["model"].as_str().map(String::from),
-            effort: v["effort"].as_str().map(String::from),
-            prompt: v["prompt"].as_str()?.to_string(),
-            // An offer an older `ns` made has none.
-            env: match v.get("env") {
-                None => BTreeMap::new(),
-                Some(env) => env
-                    .as_object()?
-                    .iter()
-                    .map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
-                    .collect::<Option<_>>()?,
-            },
-            status: match v["status"].as_str()? {
+    fn read(kept: OfferKept) -> Result<Offer> {
+        let time = |at: Option<String>| -> Result<Option<DateTime<Local>>> {
+            at.map(|at| Ok(DateTime::parse_from_rfc3339(&at)?.with_timezone(&Local)))
+                .transpose()
+        };
+        Ok(Offer {
+            status: match kept.status.as_str() {
                 "open" => Status::Open,
                 "claimed" => Status::Claimed,
                 "ended" => Status::Ended,
-                "failed" => Status::Failed(v["why"].as_str()?.to_string()),
-                "usage_limit" => Status::UsageLimit(match v["resets"].as_str() {
-                    Some(at) => Some(DateTime::parse_from_rfc3339(at).ok()?.with_timezone(&Local)),
-                    None => None,
-                }),
+                "failed" => Status::Failed(kept.why.context("missing field `why`")?),
+                "usage_limit" => Status::UsageLimit(time(kept.resets).context("bad `resets`")?),
                 "timed_out" => Status::TimedOut,
-                _ => return None,
+                other => bail!("unknown `status` {other:?}"),
             },
-            reply: v["reply"].as_str().map(String::from),
-            ran_on: v["ran_on"].as_str().map(String::from),
-            needs: Needs::parse(v["needs"].as_str()?)?,
-            turned_down: u32::try_from(v["turned_down"].as_u64()?).ok()?,
-            held: v["held"].as_str().map(String::from),
-            token: v["token"].as_str().map(String::from),
-            claimed_at: match v["claimed_at"].as_str() {
-                Some(at) => Some(DateTime::parse_from_rfc3339(at).ok()?.with_timezone(&Local)),
-                None => None,
-            },
-            transcript: v["transcript"].as_str().map(String::from),
+            needs: Needs::parse(&kept.needs)
+                .with_context(|| format!("unknown `needs` {:?}", kept.needs))?,
+            claimed_at: time(kept.claimed_at).context("bad `claimed_at`")?,
+            id: kept.id,
+            unit: kept.unit,
+            state: kept.state,
+            workspace: kept.workspace,
+            write: kept.write,
+            keeps_workspace: kept.keeps_workspace,
+            model: kept.model,
+            effort: kept.effort,
+            prompt: kept.prompt,
+            env: kept.env,
+            reply: kept.reply,
+            ran_on: kept.ran_on,
+            turned_down: kept.turned_down,
+            held: kept.held,
+            token: kept.token,
+            transcript: kept.transcript,
         })
     }
+}
+
+/// What the file of an offer holds.
+#[derive(Serialize, Deserialize)]
+struct OfferKept {
+    id: String,
+    unit: u64,
+    state: String,
+    workspace: PathBuf,
+    write: bool,
+    keeps_workspace: bool,
+    #[serde(default, deserialize_with = "plain")]
+    model: Option<String>,
+    #[serde(default, deserialize_with = "plain")]
+    effort: Option<String>,
+    prompt: String,
+    /// An offer an older `ns` made has none.
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+    status: String,
+    /// Of `failed`, which needs it.
+    #[serde(default, deserialize_with = "plain")]
+    why: Option<String>,
+    /// Of `usage_limit`.
+    #[serde(default, deserialize_with = "plain")]
+    resets: Option<String>,
+    #[serde(default, deserialize_with = "plain")]
+    reply: Option<String>,
+    #[serde(default, deserialize_with = "plain")]
+    ran_on: Option<String>,
+    needs: String,
+    turned_down: u32,
+    #[serde(default, deserialize_with = "plain")]
+    held: Option<String>,
+    #[serde(default, deserialize_with = "plain")]
+    token: Option<String>,
+    #[serde(default, deserialize_with = "plain")]
+    claimed_at: Option<String>,
+    #[serde(default, deserialize_with = "plain")]
+    transcript: Option<String>,
 }
 
 /// Nothing was changed.
@@ -292,7 +333,7 @@ impl Offers {
     fn write(&self, offer: &Offer) -> Result<()> {
         let path = self.path(&offer.id);
         let new = path.with_extension("json.new");
-        std::fs::write(&new, offer.to_json().to_string())
+        std::fs::write(&new, serde_json::to_string(&offer.kept())?)
             .with_context(|| format!("cannot write {}", new.display()))?;
         std::fs::rename(&new, &path).with_context(|| format!("cannot write {}", path.display()))
     }
@@ -308,9 +349,9 @@ impl Offers {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
         };
-        let value: Value = serde_json::from_str(&text)
-            .with_context(|| format!("{} is not an offer", path.display()))?;
-        Offer::from_json(&value)
+        serde_json::from_str::<OfferKept>(&text)
+            .map_err(anyhow::Error::from)
+            .and_then(Offer::read)
             .with_context(|| format!("{} is not an offer", path.display()))
             .map(Some)
     }
@@ -530,7 +571,7 @@ pub(crate) mod tests {
     }
 
     fn offer_file_write(offers: &Offers, offer: &Offer, env: Option<Value>) {
-        let mut json = offer.to_json();
+        let mut json = serde_json::to_value(offer.kept()).unwrap();
         let fields = json.as_object_mut().unwrap();
         match env {
             Some(env) => fields.insert("env".into(), env),
@@ -547,7 +588,7 @@ pub(crate) mod tests {
             effort: None,
             ..offer(5, "build", 1)
         };
-        let mut json = older.to_json();
+        let mut json = serde_json::to_value(older.kept()).unwrap();
         json.as_object_mut().unwrap().remove("effort");
         std::fs::create_dir_all(&offers.dir).unwrap();
         std::fs::write(offers.path(&older.id), json.to_string()).unwrap();
@@ -572,11 +613,40 @@ pub(crate) mod tests {
             offer_file_write(&offers, &offer(5, "build", 1), Some(env.clone()));
             let read = offers.get("5-build-1").unwrap_err();
             assert!(
-                format!("{read:#}").ends_with("5-build-1.json is not an offer"),
+                format!("{read:#}").contains("5-build-1.json is not an offer: invalid type"),
                 "{env}: {read:#}"
             );
             assert_eq!(offers.list().unwrap(), Vec::new(), "{env}");
         }
+    }
+
+    #[test]
+    fn an_offer_that_lacks_what_it_needs_is_refused_with_the_name_of_that() {
+        let (_tmp, offers) = store();
+        offers.make(&offer(5, "build", 1)).unwrap();
+        let path = offers.path("5-build-1");
+        let whole: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for field in [
+            "prompt",
+            "keeps_workspace",
+            "needs",
+            "status",
+            "turned_down",
+        ] {
+            let mut json = whole.clone();
+            json.as_object_mut().unwrap().remove(field);
+            std::fs::write(&path, json.to_string()).unwrap();
+            let read = format!("{:#}", offers.get("5-build-1").unwrap_err());
+            assert!(read.contains(&format!("missing field `{field}`")), "{read}");
+        }
+        let mut json = whole.clone();
+        json["status"] = "failed".into();
+        std::fs::write(&path, json.to_string()).unwrap();
+        let read = format!("{:#}", offers.get("5-build-1").unwrap_err());
+        assert!(
+            read.ends_with("is not an offer: missing field `why`"),
+            "{read}"
+        );
     }
 
     #[test]

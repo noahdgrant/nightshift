@@ -11,11 +11,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::Result;
+use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::forge::EpochSeconds;
 use crate::grades::{grid, week_of, weeks_back};
-use crate::runlog::{Decision, RunLog};
-use crate::state::State;
+use crate::loose::{self, plain, texts};
+use crate::runlog::{Entry, RunLog};
 use crate::states::findings::{self, Names, Said, Status, Votes};
 use crate::states::review;
 use crate::states::rounds::Rounds;
@@ -189,13 +191,37 @@ enum Accepted {
     No,
 }
 
-fn accepted(events: &[Value], unit: &str) -> Accepted {
-    let review = State::Review.to_string();
-    let last = events.iter().filter(|e| e["unit"] == unit).rfind(|e| {
-        e.get("decided").is_some() || (e["state"] == review.as_str() && e.get("judged").is_some())
-    });
+/// One line of [`FINDINGS_FILE`], which another version of `ns` may have written.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Line {
+    #[serde(deserialize_with = "plain")]
+    unit: Option<String>,
+    #[serde(deserialize_with = "plain")]
+    at: Option<EpochSeconds>,
+    /// As they were written, so that what another `ns` kept of one is told from what this one does.
+    #[serde(deserialize_with = "plain")]
+    findings: Option<Vec<Value>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Found {
+    #[serde(deserialize_with = "texts")]
+    areas: Option<Vec<String>>,
+    #[serde(deserialize_with = "plain")]
+    session: Option<String>,
+    #[serde(deserialize_with = "plain")]
+    outcome: Option<String>,
+}
+
+fn accepted(entries: &[Entry], unit: &str) -> Accepted {
+    let last = entries
+        .iter()
+        .filter(|e| e.is_of(unit))
+        .rfind(|e| e.decided.is_there() || e.is_judged_review());
     match last {
-        Some(event) if event["decided"] == Decision::Accept.name() => Accepted::Yes,
+        Some(entry) if entry.is_accepted() => Accepted::Yes,
         Some(_) | None => Accepted::No,
     }
 }
@@ -205,16 +231,16 @@ pub fn keep(vcs: &dyn Vcs, root: &Path, unit: &str, dir: &Path) -> Result<()> {
     let texts: Vec<String> = (1..=rounds.so_far())
         .filter_map(|n| rounds.nth(n))
         .collect();
-    let accepted = accepted(&RunLog::open(vcs, root)?.events()?, unit);
+    let accepted = accepted(&RunLog::open(vcs, root)?.entries()?, unit);
     let secrets = finding::secrets();
     let found: Vec<Value> = outcomes(&texts, accepted)
         .iter()
         .map(|raised| raised.to_json(&secrets))
         .collect();
     let store = RunLog::sibling_open(vcs, root, FINDINGS_FILE)?;
-    let kept = store.events()?;
-    let before = kept.iter().rfind(|e| e["unit"] == unit);
-    let said = before.and_then(|e| e["findings"].as_array());
+    let kept: Vec<Line> = store.read()?;
+    let before = kept.iter().rfind(|line| line.unit.as_deref() == Some(unit));
+    let said = before.and_then(|line| line.findings.as_ref());
     if said.map_or(found.is_empty(), |said| *said == found) {
         return Ok(());
     }
@@ -270,28 +296,24 @@ impl Row {
     }
 }
 
-pub fn rows(lines: &[Value], now: i64, weeks: u32) -> Vec<Row> {
-    let units: BTreeMap<&str, &Value> = lines
+pub fn rows(lines: &[Line], now: i64, weeks: u32) -> Vec<Row> {
+    let units: BTreeMap<&str, &Line> = lines
         .iter()
-        .filter_map(|line| Some((line["unit"].as_str()?, line)))
+        .filter_map(|line| Some((line.unit.as_deref()?, line)))
         .collect();
     let mut counted: BTreeMap<(String, Vec<String>), BTreeMap<Outcome, usize>> = BTreeMap::new();
     for line in units.into_values() {
-        let Some(week) = line["at"].as_i64().and_then(week_of) else {
+        let Some(week) = line.at.and_then(week_of) else {
             continue;
         };
-        for found in line["findings"].as_array().into_iter().flatten() {
-            let mut areas: Vec<String> = found["areas"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|area| area.as_str().map(String::from))
-                .collect();
+        for found in line.findings.iter().flatten() {
+            let found: Found = loose::object_read(found.clone()).unwrap_or_default();
+            let mut areas = found.areas.unwrap_or_default();
             if areas.is_empty() {
-                areas.extend(found["session"].as_str().map(String::from));
+                areas.extend(found.session);
             }
             // A later `ns` may know one that this one does not.
-            let outcome = found["outcome"].as_str().and_then(Outcome::parse);
+            let outcome = found.outcome.as_deref().and_then(Outcome::parse);
             *counted
                 .entry((week.clone(), areas))
                 .or_default()
@@ -555,7 +577,11 @@ mod tests {
             (vec![judged.clone(), decided("5", "close")], Accepted::No),
             (vec![], Accepted::No),
         ] {
-            assert_eq!(accepted(&events, "5"), expected, "{events:?}");
+            assert_eq!(
+                accepted(&loose::lines(&events), "5"),
+                expected,
+                "{events:?}"
+            );
         }
     }
 
@@ -603,6 +629,10 @@ mod tests {
                          - Verification: confirmed (2 of 3 verifiers confirmed it): confirmed, a",
             })
         );
+    }
+
+    fn rows(lines: &[Value], now: i64, weeks: u32) -> Vec<Row> {
+        super::rows(&loose::lines(lines), now, weeks)
     }
 
     fn line(unit: &str, at: i64, areas: &[&str], outcomes: &[&str]) -> Value {

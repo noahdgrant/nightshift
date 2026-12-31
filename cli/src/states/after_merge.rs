@@ -8,7 +8,8 @@
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
-use serde_json::{json, Value};
+use serde::Serialize;
+use serde_json::json;
 
 use super::proof::{self, Outstanding};
 use super::{session_run, Context};
@@ -17,7 +18,7 @@ use crate::forge::{self, DISCLOSURE};
 use crate::harness::{halt_of, unclaimed_of, Needs, Task, Writes};
 use crate::manifest::Place;
 use crate::os;
-use crate::runlog::{self, RunLog};
+use crate::runlog::{self, Entry, RunLog};
 use crate::state::State;
 
 const INSTRUCTIONS: &str = "You check what only a merge could show. The change of one unit has \
@@ -85,7 +86,7 @@ pub fn run(ctx: &mut Context, root: &Path) -> Result<()> {
     let done = results(&log, &id)?;
     let items: Vec<Outstanding> = proof::outstanding_list(&dir, &id)?
         .into_iter()
-        .filter(|item| !done.iter().any(|e| e["after_merge"] == item.id.as_str()))
+        .filter(|item| !done.iter().any(|e| e.after_merge.read() == Some(&item.id)))
         .collect();
     check(
         ctx,
@@ -102,12 +103,10 @@ pub fn run(ctx: &mut Context, root: &Path) -> Result<()> {
 
 pub fn later_find(log: &RunLog) -> Result<Vec<(u64, Vec<Outstanding>)>> {
     let mut by_unit: Vec<(String, Vec<(Outstanding, usize)>)> = Vec::new();
-    for e in log.events()? {
-        let (Some(unit), Some(id), Some(result)) = (
-            e["unit"].as_str(),
-            e["after_merge"].as_str(),
-            e["result"].as_str(),
-        ) else {
+    for e in log.entries()? {
+        let (Some(unit), Some(id), Some(result)) =
+            (e.unit.as_deref(), e.after_merge.text(), e.result.as_deref())
+        else {
             continue;
         };
         if !by_unit.iter().any(|(u, _)| u == unit) {
@@ -123,15 +122,15 @@ pub fn later_find(log: &RunLog) -> Result<Vec<(u64, Vec<Outstanding>)>> {
             }
             continue;
         }
-        let (Some(line), Some(section)) = (e["item"].as_str(), e["section"].as_str()) else {
+        let (Some(line), Some(section)) = (e.item, e.section) else {
             continue;
         };
         let tried = seen.map_or(0, |seen| items.remove(seen).1) + 1;
         items.push((
             Outstanding {
                 id: id.to_string(),
-                line: line.to_string(),
-                section: section.to_string(),
+                line,
+                section,
             },
             tried,
         ));
@@ -293,16 +292,25 @@ fn check(
     Ok(())
 }
 
-pub fn outstanding_shown(log: &RunLog, unit: &str) -> Result<Vec<Value>> {
-    let mut last: Vec<Value> = Vec::new();
+/// A requirement still unchecked, as `ns unit show` prints it.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Unchecked {
+    id: Option<String>,
+    item: Option<String>,
+    reason: Option<String>,
+}
+
+pub fn outstanding_shown(log: &RunLog, unit: &str) -> Result<Vec<Unchecked>> {
+    let mut last: Vec<Unchecked> = Vec::new();
     for e in results(log, unit)? {
-        last.retain(|o| o["id"] != e["after_merge"]);
-        if e["result"] == Found::Unchecked.name() {
-            last.push(json!({
-                "id": e["after_merge"],
-                "item": e["item"],
-                "reason": e["reason"],
-            }));
+        let id = e.after_merge.read().cloned();
+        last.retain(|o| o.id != id);
+        if e.result.as_deref() == Some(Found::Unchecked.name()) {
+            last.push(Unchecked {
+                id,
+                item: e.item,
+                reason: e.reason,
+            });
         }
     }
     Ok(last)
@@ -312,16 +320,17 @@ pub fn note(log: &RunLog, unit: &str) -> Result<String> {
     let said: Vec<String> = latest(log, unit)?
         .iter()
         .filter_map(|e| {
-            let id = e["after_merge"].as_str()?;
-            if e["result"] == Found::Failed.name() {
-                Some(match e["follow_up"].as_u64() {
+            let id = e.after_merge.text()?;
+            let result = e.result.as_deref();
+            if result == Some(Found::Failed.name()) {
+                Some(match e.follow_up {
                     Some(number) => format!("{id} failed after merge, filed as unit {number}"),
                     None => format!("{id} failed after merge and no unit could be filed"),
                 })
-            } else if e["result"] == Found::Unchecked.name() {
+            } else if result == Some(Found::Unchecked.name()) {
                 Some(format!(
                     "check {id} by hand: {}",
-                    e["item"].as_str().unwrap_or_default()
+                    e.item.as_deref().unwrap_or_default()
                 ))
             } else {
                 None
@@ -331,13 +340,10 @@ pub fn note(log: &RunLog, unit: &str) -> Result<String> {
     Ok(said.join("; "))
 }
 
-fn latest(log: &RunLog, unit: &str) -> Result<Vec<Value>> {
-    let mut last: Vec<Value> = Vec::new();
+fn latest(log: &RunLog, unit: &str) -> Result<Vec<Entry>> {
+    let mut last: Vec<Entry> = Vec::new();
     for e in results(log, unit)? {
-        match last
-            .iter_mut()
-            .find(|o| o["after_merge"] == e["after_merge"])
-        {
+        match last.iter_mut().find(|o| o.after_merge == e.after_merge) {
             Some(earlier) => *earlier = e,
             None => last.push(e),
         }
@@ -345,12 +351,10 @@ fn latest(log: &RunLog, unit: &str) -> Result<Vec<Value>> {
     Ok(last)
 }
 
-fn results(log: &RunLog, unit: &str) -> Result<Vec<Value>> {
-    Ok(log
-        .events()?
-        .into_iter()
-        .filter(|e| e["unit"] == unit && e.get("after_merge").is_some())
-        .collect())
+fn results(log: &RunLog, unit: &str) -> Result<Vec<Entry>> {
+    let mut results = log.entries_of(unit)?;
+    results.retain(|e| e.after_merge.is_there());
+    Ok(results)
 }
 
 fn follow_up_file(
@@ -492,7 +496,10 @@ mod tests {
         assert_eq!(note(&log, "5").unwrap(), "check R2 by hand: AFTER MERGE: x");
         let shown = outstanding_shown(&log, "5").unwrap();
         assert_eq!(shown.len(), 1);
-        assert_eq!(shown[0]["id"], "R2");
+        assert_eq!(
+            json!(shown[0]),
+            json!({"id": "R2", "item": "AFTER MERGE: x", "reason": "why"})
+        );
     }
 
     #[test]

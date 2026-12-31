@@ -5,15 +5,14 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use super::written::{
-    self, Block, BlockKind, Event, EventKind, MemoryPaths, TokenUsage, ToolInput,
-};
+use super::written::{Block, BlockKind, Event, EventKind, MemoryPaths, TokenUsage, ToolInput};
 use crate::harness::{Kinds, Message, Tokens, Usage};
+use crate::loose;
 
 const SHOWN_CHARS_MAX: usize = 200;
 
 fn events(raw: &str) -> impl DoubleEndedIterator<Item = Event> + '_ {
-    raw.lines().filter_map(written::parse)
+    raw.lines().filter_map(loose::parse)
 }
 
 /// A session that started agents in the background gives a result each time it goes on, and ends
@@ -40,7 +39,7 @@ pub fn interrupted(raw: &str) -> bool {
     const MARK: &str = "[Request interrupted by user";
     raw.lines()
         .filter(|line| line.contains(MARK))
-        .filter_map(written::parse::<Event>)
+        .filter_map(loose::parse::<Event>)
         .any(|event| {
             let text = event.content().first_text();
             event.kind == Some(EventKind::User)
@@ -69,7 +68,7 @@ pub fn skill_loaded(raw: &str, skill: &str) -> Option<bool> {
     let mut events = raw
         .lines()
         .filter(|line| line.contains(skill))
-        .filter_map(written::parse::<Event>);
+        .filter_map(loose::parse::<Event>);
     Some(events.any(|event| {
         match event.kind {
             Some(EventKind::Assistant) => event.content().blocks().iter().any(called),
@@ -107,14 +106,14 @@ pub struct Opening {
 
 /// Events of the hooks that run as a session starts come before it.
 pub fn opening_find(line: &[u8]) -> Option<Opening> {
-    let event = written::parse::<Event>(line).filter(Event::is_opening)?;
+    let event = loose::parse::<Event>(line).filter(Event::is_opening)?;
     Some(Opening {
         mode: event.permission_mode,
         tools: event.tools,
         remembers: event.memory_paths.is_some(),
         memory: event
             .memory_paths
-            .and_then(written::object_read::<MemoryPaths>)
+            .and_then(loose::object_read::<MemoryPaths>)
             .and_then(|paths| paths.auto),
         session: event.session_id,
     })
@@ -210,7 +209,7 @@ pub fn usage(raw: &str) -> Usage {
 pub fn readable(raw: &str) -> bool {
     let mut lines = raw.lines().filter(|l| !l.trim().is_empty()).peekable();
     lines.peek().is_some()
-        && lines.all(|l| written::parse::<Event>(l).is_some_and(|event| event.kind.is_some()))
+        && lines.all(|l| loose::parse::<Event>(l).is_some_and(|event| event.kind.is_some()))
 }
 
 /// The session goes on when the sandbox cannot run a command, with every command failing.
@@ -228,7 +227,7 @@ pub fn sandbox_failed(raw: &str) -> Option<String> {
 }
 
 pub fn tool_name(line: &[u8]) -> Option<String> {
-    let event: Event = written::parse(line)?;
+    let event: Event = loose::parse(line)?;
     if event.kind != Some(EventKind::Assistant) {
         return None;
     }

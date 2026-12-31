@@ -32,6 +32,7 @@ mod language_pack;
 mod layer;
 mod location;
 mod lock;
+mod loose;
 mod manifest;
 mod marker;
 mod merge_guard;

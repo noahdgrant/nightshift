@@ -13,12 +13,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{Datelike, NaiveDate};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::finding::{self, Intent, DECISION};
 use crate::forge::{Forge, Unit};
 use crate::harness::{Harness, Reply, Sessions};
+use crate::loose::plain;
 use crate::runlog::RunLog;
 use crate::states::{review, review_page, standards};
 use crate::token_totals::Sum;
@@ -114,11 +116,22 @@ fn code_size(path: &Path) -> Result<u64> {
 }
 
 /// Another scan on that date would only read the same part.
-pub fn is_done(date: NaiveDate, scans: &[Value]) -> bool {
+pub fn is_done(date: NaiveDate, scans: &[Line]) -> bool {
     let date = date.to_string();
-    scans
-        .iter()
-        .any(|scan| scan["date"] == date.as_str() && scan["scan"] == "scanned")
+    scans.iter().any(|line| {
+        line.date.as_deref() == Some(date.as_str()) && line.scan.as_deref() == Some("scanned")
+    })
+}
+
+/// One line of the scans kept, as far as `ns` reads it back. Another version of `ns` may have
+/// written it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Line {
+    #[serde(deserialize_with = "plain")]
+    date: Option<String>,
+    #[serde(deserialize_with = "plain")]
+    scan: Option<String>,
 }
 
 pub fn planned_line(date: NaiveDate, part: &Part) -> Value {
@@ -776,6 +789,7 @@ fn answer(reply: &Reply) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::loose::lines;
 
     const INTENT: &str = "INTENT:\n## What happens\na\n## What should happen\nb\n## How to reproduce it\nc\n## Impact\nd\n## Evidence\ne\n## Since when\nf\n";
 
@@ -828,11 +842,11 @@ mod tests {
         let kept = |scan: &str, date: NaiveDate| json!({ "scan": scan, "date": date.to_string() });
         assert!(is_done(
             date,
-            &[kept("scanned", other), kept("scanned", date)]
+            &lines(&[kept("scanned", other), kept("scanned", date)])
         ));
         assert!(!is_done(
             date,
-            &[kept("failed", date), kept("scanned", other)]
+            &lines(&[kept("failed", date), kept("scanned", other)])
         ));
     }
 

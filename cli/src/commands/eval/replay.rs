@@ -118,7 +118,7 @@ pub fn add(args: AddReplayArgs) -> Result<()> {
         bail!("the case {} already exists in {}", args.case, dir.display());
     }
     let unit = args.unit.to_string();
-    let lines = RunLog::sibling_open(&*vcs, &top, retrospective::GRADES_FILE)?.events()?;
+    let lines = RunLog::sibling_open(&*vcs, &top, retrospective::GRADES_FILE)?.read()?;
     if !grades::parse(&lines).iter().any(|e| e.unit == unit) {
         bail!("unit {unit} has no grade line in grades.jsonl");
     }
@@ -458,7 +458,7 @@ pub fn run(args: ReplayArgs) -> Result<()> {
     let passes = args.model.len() as u64 * efforts.len() as u64 * u64::from(args.runs);
     let replays = cases.len() as u64 * passes;
     let sessions = replays * 2;
-    let events = RunLog::sibling_open(&*vcs, &top, retrospective::GRADES_FILE)?.events()?;
+    let events = RunLog::sibling_open(&*vcs, &top, retrospective::GRADES_FILE)?.read()?;
     let (tokens, unknown) = estimate(&cases, &grades::parse(&events));
     let estimated = tokens * passes;
     eprintln!(

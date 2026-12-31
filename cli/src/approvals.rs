@@ -6,9 +6,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local};
-use serde_json::{json, Value};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{json, Map, Value};
 
 use crate::forge::ChangeRequestSeen;
+use crate::loose::{self, plain};
 use crate::runlog::RunLog;
 use crate::vcs::Vcs;
 
@@ -189,41 +191,123 @@ impl FileApprovals {
         })
     }
 
-    fn read(&self) -> Result<Value> {
-        match std::fs::read_to_string(&self.path) {
-            Ok(text) => serde_json::from_str(&text)
-                .with_context(|| format!("{} is not valid JSON", self.path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
-            Err(e) => Err(e).with_context(|| format!("cannot read {}", self.path.display())),
-        }
+    fn read(&self) -> Result<Kept> {
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Kept::default()),
+            Err(e) => {
+                return Err(e).with_context(|| format!("cannot read {}", self.path.display()))
+            }
+        };
+        let value: Value = serde_json::from_str(&text)
+            .with_context(|| format!("{} is not valid JSON", self.path.display()))?;
+        loose::object_read(value)
+            .with_context(|| format!("{} holds no JSON object", self.path.display()))
     }
 
     /// Renamed into place, so that a hook reading at the same moment never sees half.
-    fn write(&self, value: &Value) -> Result<()> {
+    fn write(&self, kept: &Kept) -> Result<()> {
         let dir = self.path.parent().context("approvals have no directory")?;
         std::fs::create_dir_all(dir)?;
         let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, value.to_string())
+        std::fs::write(&tmp, serde_json::to_string(kept)?)
             .with_context(|| format!("cannot write {}", tmp.display()))?;
         std::fs::rename(&tmp, &self.path)
             .with_context(|| format!("cannot write {}", self.path.display()))
     }
 }
 
-fn time_of(time: &Value) -> Option<DateTime<Local>> {
-    let time = DateTime::parse_from_rfc3339(time.as_str()?).ok()?;
-    Some(time.with_timezone(&Local))
+/// What the file holds. Two versions of `ns` may keep approvals in it, so what this one does not
+/// know is written back as it was.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Kept {
+    /// By the unit's number.
+    #[serde(deserialize_with = "map", skip_serializing_if = "Map::is_empty")]
+    units: Map<String, Value>,
+    #[serde(skip_serializing_if = "Value::is_null")]
+    all: Value,
+    /// By [`Repository::key`].
+    #[serde(deserialize_with = "map", skip_serializing_if = "Map::is_empty")]
+    change_requests: Map<String, Value>,
+    #[serde(flatten)]
+    others: Map<String, Value>,
 }
 
-fn note_of(note: &Value) -> Option<String> {
-    note.as_str().map(String::from)
+fn map<'de, D: Deserializer<'de>>(from: D) -> Result<Map<String, Value>, D::Error> {
+    Ok(plain(from)?.unwrap_or_default())
+}
+
+/// The approval of one unit counts however little it says.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct UnitKept {
+    #[serde(deserialize_with = "plain")]
+    note: Option<String>,
+    /// An older `ns` did not keep it.
+    #[serde(deserialize_with = "plain")]
+    given: Option<String>,
+}
+
+/// It covers nothing without `until`, and no change request `ns` did not make without
+/// `other_changes`.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct AllKept {
+    #[serde(deserialize_with = "plain")]
+    until: Option<String>,
+    #[serde(deserialize_with = "plain")]
+    note: Option<String>,
+    /// The name of the repository.
+    #[serde(deserialize_with = "plain", skip_serializing_if = "Option::is_none")]
+    other_changes: Option<String>,
+}
+
+/// It covers nothing without all but the note.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct ChangeRequestKept {
+    #[serde(deserialize_with = "plain")]
+    url: Option<String>,
+    #[serde(deserialize_with = "plain")]
+    commit: Option<String>,
+    #[serde(deserialize_with = "plain")]
+    base: Option<String>,
+    #[serde(deserialize_with = "plain")]
+    note: Option<String>,
+}
+
+impl ChangeRequestKept {
+    fn covers(&self, seen: &ChangeRequestSeen) -> bool {
+        self.url.as_ref() == Some(&seen.url)
+            && self.commit.as_ref() == Some(&seen.commit)
+            && self.base.as_ref() == Some(&seen.base)
+    }
+}
+
+impl Kept {
+    fn all_in_force(&self, now: DateTime<Local>) -> Option<(AllKept, DateTime<Local>)> {
+        let all: AllKept = loose::object_read(self.all.clone())?;
+        let until = time_of(all.until.as_deref()?).filter(|until| *until > now)?;
+        Some((all, until))
+    }
+}
+
+fn time_of(time: &str) -> Option<DateTime<Local>> {
+    let time = DateTime::parse_from_rfc3339(time).ok()?;
+    Some(time.with_timezone(&Local))
 }
 
 impl Approvals for FileApprovals {
     fn approval_unit_add(&self, unit: u64, note: Option<&str>, now: DateTime<Local>) -> Result<()> {
-        let mut all = self.read()?;
-        all["units"][unit.to_string()] = json!({ "note": note, "given": now.to_rfc3339() });
-        self.write(&all)
+        let mut kept = self.read()?;
+        let own = UnitKept {
+            note: note.map(String::from),
+            given: Some(now.to_rfc3339()),
+        };
+        kept.units
+            .insert(unit.to_string(), serde_json::to_value(own)?);
+        self.write(&kept)
     }
 
     fn approval_all_add(
@@ -232,13 +316,16 @@ impl Approvals for FileApprovals {
         note: Option<&str>,
         reach: &Reach,
     ) -> Result<()> {
-        let mut all = self.read()?;
-        all["all"] = json!({ "until": until.to_rfc3339(), "note": note });
-        match reach {
-            Reach::Units => {}
-            Reach::Repository(name) => all["all"]["other_changes"] = json!(name),
-        }
-        self.write(&all)
+        let mut kept = self.read()?;
+        kept.all = serde_json::to_value(AllKept {
+            until: Some(until.to_rfc3339()),
+            note: note.map(String::from),
+            other_changes: match reach {
+                Reach::Units => None,
+                Reach::Repository(name) => Some(name.clone()),
+            },
+        })?;
+        self.write(&kept)
     }
 
     fn approval_change_request_add(
@@ -248,51 +335,50 @@ impl Approvals for FileApprovals {
         seen: &ChangeRequestSeen,
         note: Option<&str>,
     ) -> Result<()> {
-        let mut all = self.read()?;
-        all["change_requests"][repository.key(number)] = json!({
-            "url": seen.url, "commit": seen.commit, "base": seen.base, "note": note,
-        });
-        self.write(&all)
+        let mut kept = self.read()?;
+        let own = ChangeRequestKept {
+            url: Some(seen.url.clone()),
+            commit: Some(seen.commit.clone()),
+            base: Some(seen.base.clone()),
+            note: note.map(String::from),
+        };
+        kept.change_requests
+            .insert(repository.key(number), serde_json::to_value(own)?);
+        self.write(&kept)
     }
 
     fn approval_change_request_revoke(&self, repository: &Repository, number: u64) -> Result<()> {
-        let mut all = self.read()?;
-        if let Some(own) = all["change_requests"].as_object_mut() {
-            own.remove(&repository.key(number));
-        }
-        self.write(&all)
+        let mut kept = self.read()?;
+        kept.change_requests.remove(&repository.key(number));
+        self.write(&kept)
     }
 
     fn approval_unit_revoke(&self, unit: u64) -> Result<()> {
-        let mut all = self.read()?;
-        if let Some(units) = all["units"].as_object_mut() {
-            units.remove(&unit.to_string());
-        }
-        self.write(&all)
+        let mut kept = self.read()?;
+        kept.units.remove(&unit.to_string());
+        self.write(&kept)
     }
 
     fn approval_revoke_all(&self) -> Result<()> {
-        self.write(&json!({}))
+        self.write(&Kept::default())
     }
 
     fn approval_find(&self, unit: u64, now: DateTime<Local>) -> Result<Option<Approval>> {
-        let all = self.read()?;
-        if let Some(own) = all["units"].get(unit.to_string()) {
+        let kept = self.read()?;
+        if let Some(own) = kept.units.get(&unit.to_string()) {
+            let own: UnitKept = loose::object_read(own.clone()).unwrap_or_default();
             return Ok(Some(Approval {
                 covers: Covers::Unit,
                 until: None,
-                given: time_of(&own["given"]),
-                note: note_of(&own["note"]),
+                given: own.given.as_deref().and_then(time_of),
+                note: own.note,
             }));
         }
-        let Some(until) = time_of(&all["all"]["until"]).filter(|until| *until > now) else {
-            return Ok(None);
-        };
-        Ok(Some(Approval {
+        Ok(kept.all_in_force(now).map(|(all, until)| Approval {
             covers: Covers::All,
             until: Some(until),
             given: None,
-            note: note_of(&all["all"]["note"]),
+            note: all.note,
         }))
     }
 
@@ -301,31 +387,30 @@ impl Approvals for FileApprovals {
         seen: &ChangeRequestSeen,
         now: DateTime<Local>,
     ) -> Result<Option<Approval>> {
-        let all = self.read()?;
-        let mut own = all["change_requests"]
-            .as_object()
-            .into_iter()
-            .flat_map(|o| o.values());
-        let own = own.find(|own| {
-            own["url"] == seen.url && own["commit"] == seen.commit && own["base"] == seen.base
-        });
+        let kept = self.read()?;
+        let own = kept
+            .change_requests
+            .values()
+            .filter_map(|own| loose::object_read::<ChangeRequestKept>(own.clone()))
+            .find(|own| own.covers(seen));
         if let Some(own) = own {
             return Ok(Some(Approval {
                 covers: Covers::ChangeRequest,
                 until: None,
                 given: None,
-                note: note_of(&own["note"]),
+                note: own.note,
             }));
         }
-        let here = all["all"]["other_changes"]
-            .as_str()
-            .is_some_and(|name| name.eq_ignore_ascii_case(&seen.repository));
-        let until = time_of(&all["all"]["until"]).filter(|until| here && *until > now);
-        Ok(until.map(|until| Approval {
+        let all = kept.all_in_force(now).filter(|(all, _)| {
+            all.other_changes
+                .as_ref()
+                .is_some_and(|name| name.eq_ignore_ascii_case(&seen.repository))
+        });
+        Ok(all.map(|(all, until)| Approval {
             covers: Covers::All,
             until: Some(until),
             given: None,
-            note: note_of(&all["all"]["note"]),
+            note: all.note,
         }))
     }
 }
@@ -425,7 +510,7 @@ pub mod tests {
             let all = (unit == "8").then_some(Covers::All);
             assert_eq!(found(&s), all, "one of every unit");
             let own = json!({"units": {"7": {"given": given.map(|t| t.to_rfc3339())}}});
-            s.write(&own).unwrap();
+            std::fs::write(&s.path, own.to_string()).unwrap();
             assert_eq!(found(&s), in_force.then_some(Covers::Unit), "{given:?}");
         }
     }
@@ -445,7 +530,94 @@ pub mod tests {
     fn a_file_that_is_not_json_is_an_error_and_not_an_approval() {
         let tmp = tempfile::tempdir().unwrap();
         let s = store(tmp.path());
-        std::fs::write(&s.path, "{").unwrap();
-        assert!(s.approval_find(7, at(1, 9)).is_err());
+        for text in ["{", "[]"] {
+            std::fs::write(&s.path, text).unwrap();
+            assert!(s.approval_find(7, at(1, 9)).is_err(), "{text}");
+            let all = s.approval_all_add(at(2, 6), None, &Reach::Units);
+            assert!(all.is_err(), "{text}");
+        }
+    }
+
+    fn seen() -> ChangeRequestSeen {
+        ChangeRequestSeen {
+            number: 9,
+            url: "https://forge/o/r/pull/9".into(),
+            commit: "abc".into(),
+            base: "main".into(),
+            repository: "o/r".into(),
+            files: 1,
+            head: crate::forge::HeadAndLabels {
+                branch: "b".into(),
+                own: true,
+                labels: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn an_approval_that_lacks_what_it_is_held_to_covers_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = store(tmp.path());
+        let until = at(2, 6).to_rfc3339();
+        for (kept, unit, change_request) in [
+            (
+                json!({"units": {"7": {"note": "an older ns"}}}),
+                true,
+                false,
+            ),
+            (json!({"units": {"8": {}}, "all": {}}), false, false),
+            (json!({"units": null, "all": {"until": until}}), true, false),
+            (
+                json!({"all": {"until": 5, "other_changes": "o/r"}}),
+                false,
+                false,
+            ),
+            (
+                json!({"all": {"until": until, "other_changes": "o/r"}}),
+                true,
+                true,
+            ),
+            (
+                json!({"all": {"until": until, "other_changes": 5}}),
+                true,
+                false,
+            ),
+            (json!({"all": [until], "units": []}), false, false),
+            (
+                json!({"change_requests": {"9": {}, "8": null}}),
+                false,
+                false,
+            ),
+            (
+                json!({"change_requests": {"9": {"url": seen().url, "commit": "abc"}}}),
+                false,
+                false,
+            ),
+            (
+                json!({"change_requests": {"9": {"url": seen().url, "commit": "abc", "base": "main"}, "8": 1}}),
+                false,
+                true,
+            ),
+        ] {
+            std::fs::write(&s.path, kept.to_string()).unwrap();
+            let found = s.approval_find(7, at(1, 9)).unwrap();
+            assert_eq!(found.is_some(), unit, "{kept}");
+            let found = s.approval_change_request_find(&seen(), at(1, 9)).unwrap();
+            assert_eq!(found.is_some(), change_request, "{kept}");
+        }
+    }
+
+    #[test]
+    fn what_a_later_ns_keeps_stays_when_this_one_writes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = store(tmp.path());
+        let later = json!({"new": 1, "units": {"7": {"note": null, "new": [2]}, "8": {}}});
+        std::fs::write(&s.path, later.to_string()).unwrap();
+        s.approval_unit_revoke(8).unwrap();
+        let text = std::fs::read_to_string(&s.path).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            json!({"new": 1, "units": {"7": {"note": null, "new": [2]}}})
+        );
     }
 }

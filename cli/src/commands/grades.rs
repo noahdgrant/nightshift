@@ -28,11 +28,11 @@ pub fn run(args: Args) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&std::env::current_dir()?)?;
     let level = manifest::retrospective_share_read(&root)?;
-    let events = RunLog::sibling_open(&*vcs, &root, GRADES_FILE)?.events()?;
-    let entries = grades::parse(&events);
+    let lines: Vec<grades::Line> = RunLog::sibling_open(&*vcs, &root, GRADES_FILE)?.read()?;
+    let entries = grades::parse(&lines);
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
-    let runs = RunLog::open(&*vcs, &root)?.events()?;
-    let findings = RunLog::sibling_open(&*vcs, &root, FINDINGS_FILE)?.events()?;
+    let runs = RunLog::open(&*vcs, &root)?.entries()?;
+    let findings = RunLog::sibling_open(&*vcs, &root, FINDINGS_FILE)?.read()?;
     let harness = harness::get();
     let transcripts = Transcripts::open(&*vcs, &root)?;
     let kept = |unit: &str| {
@@ -60,7 +60,7 @@ pub fn run(args: Args) -> Result<()> {
     };
     let report = grades::report(&entries, now, args.weeks)
         .with_stages(stages::rows(&runs, &intents, checks, now, args.weeks))
-        .with_reviews(&runs, &escapes::parse(&events), now, args.weeks)
+        .with_reviews(&runs, &escapes::parse(&lines), now, args.weeks)
         .with_findings(finding_outcomes::rows(&findings, now, args.weeks))
         .with_waits(&runs, now, args.weeks)
         .with_cycles(&runs, &entries, &kept, now, args.weeks, level);

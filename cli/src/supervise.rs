@@ -20,9 +20,9 @@ use crate::merge_holds::{CommitNamed, Held, ToolCall};
 use crate::os::{self, Os};
 use crate::record::Record;
 use crate::record_approval::{by_hand, MARKERS};
-use crate::runlog::RunLog;
+use crate::runlog::{Entry, RunLog};
 use crate::vcs::Vcs;
-use crate::{deploy_page, finish, workspace};
+use crate::{deploy_page, finish, loose, workspace};
 
 /// What every command of these hooks and those of `finish` contains, and no other hook's does: how
 /// `ns` tells its own apart from the rest of the settings when it replaces them.
@@ -358,7 +358,8 @@ impl Merging<'_> {
                 let Some(log) = self.log else { break };
                 if let Err(e) = log.append(entry) {
                     eprintln!("ns: cannot log the merge an approval allowed: {e:#}");
-                    recorded &= entry["unit"].is_string();
+                    let entry: Entry = loose::object_read(entry.clone()).unwrap_or_default();
+                    recorded &= entry.unit.is_some();
                 }
             }
             if recorded {

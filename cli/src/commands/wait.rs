@@ -80,12 +80,10 @@ pub fn run(args: Args) -> Result<()> {
     };
     match found {
         Some(found) => {
-            if found["move"] == "offer" {
-                if let Some(id) = found["offer"].as_str() {
-                    told.add(id, watch.offer_count(id)?)?;
-                }
+            if let Some(id) = &found.offer {
+                told.add(id, watch.offer_count(id)?)?;
             }
-            println!("{}", runlog::event_printed(&found));
+            println!("{}", runlog::event_printed(&found.event));
         }
         None => std::process::exit(1),
     }

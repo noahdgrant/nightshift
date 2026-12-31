@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Result};
 use chrono::{DateTime, Local};
+use serde::{Deserialize, Serialize};
 
 use crate::forge::{MergeAsked, Posted};
 
@@ -382,7 +383,7 @@ pub enum Message {
 }
 
 /// Kept apart: they cost differently and are not summed.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tokens {
     pub input: u64,
     pub output: u64,

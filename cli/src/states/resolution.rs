@@ -6,12 +6,14 @@
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
+use serde::{Deserialize, Serialize};
 
 use super::proof::KIND;
 use super::rounds::Rounds;
 use super::scope;
 use super::verdict::{self, Verdict};
 use crate::artifact;
+use crate::loose::{self, plain, texts};
 use crate::vcs::{Before, Conflict, Vcs};
 
 const CONFLICT: &str = "conflict.json";
@@ -107,12 +109,12 @@ pub(crate) fn conflict_keep(
             head: head.to_string(),
         }
     };
-    let kept = serde_json::json!({
-        "base": before.base,
-        "head": before.head,
-        "files": files,
-    });
-    artifact::write(dir, id, CONFLICT, &kept.to_string())?;
+    let kept = ConflictKept {
+        base: Some(before.base),
+        head: Some(before.head),
+        files: Some(files),
+    };
+    artifact::write(dir, id, CONFLICT, &serde_json::to_string(&kept)?)?;
     Ok(())
 }
 
@@ -286,41 +288,52 @@ fn conflict_compare(vcs: &dyn Vcs, dir: &Path, base: &str, conflict: &str, passe
     }
 }
 
+/// Where the change was before the rebase, and the files the conflict named.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct ConflictKept {
+    #[serde(deserialize_with = "plain")]
+    base: Option<String>,
+    #[serde(deserialize_with = "plain")]
+    head: Option<String>,
+    #[serde(deserialize_with = "texts")]
+    files: Option<Vec<String>>,
+}
+
 fn conflict_parse(kept: &str) -> Result<(Before, Vec<String>)> {
-    let value: serde_json::Value = serde_json::from_str(kept)?;
-    let text = |key: &str| {
-        value[key]
-            .as_str()
-            .map(String::from)
-            .with_context(|| format!("no `{key}`"))
+    let kept: ConflictKept = serde_json::from_str(kept)?;
+    let files = kept.files.context("no `files`")?;
+    let before = Before {
+        base: kept.base.context("no `base`")?,
+        head: kept.head.context("no `head`")?,
     };
-    let files = value["files"]
-        .as_array()
-        .context("no `files`")?
-        .iter()
-        .filter_map(|f| f.as_str().map(String::from))
-        .collect();
-    Ok((
-        Before {
-            base: text("base")?,
-            head: text("head")?,
-        },
-        files,
-    ))
+    Ok((before, files))
+}
+
+/// What [`lap_keep`] writes, as an older `ns` may have written it.
+#[derive(Deserialize)]
+struct LapKept {
+    lap: String,
+    #[serde(default, deserialize_with = "plain")]
+    why: Option<String>,
+    #[serde(default, deserialize_with = "plain")]
+    proven: Option<usize>,
+    #[serde(default, deserialize_with = "plain")]
+    reviewed: Option<usize>,
+    #[serde(default, deserialize_with = "plain")]
+    conflict: Option<String>,
 }
 
 /// `None` after an ordinary build, or when it cannot be read, and the review then does as after any
 /// rework.
 pub(crate) fn lap_read(vcs: &dyn Vcs, dir: &Path, id: &str, base: &str) -> Option<Lap> {
-    let value: serde_json::Value =
-        serde_json::from_str(&artifact::read(dir, id, LAP).ok()?).ok()?;
-    let round = |key: &str| usize::try_from(value[key].as_u64()?).ok();
-    let why = value["why"].as_str().unwrap_or_default().to_string();
-    match value["lap"].as_str()? {
+    let kept: LapKept = loose::parse(artifact::read(dir, id, LAP).ok()?)?;
+    let why = kept.why.unwrap_or_default();
+    match kept.lap.as_str() {
         "short" => {
-            let (proven, reviewed) = (round("proven")?, round("reviewed")?);
+            let (proven, reviewed) = (kept.proven?, kept.reviewed?);
             // An older `ns` kept only what it had found.
-            let Some(conflict) = value["conflict"].as_str() else {
+            let Some(conflict) = &kept.conflict else {
                 return Some(Lap::Full {
                     why: "ns did not keep where the change was before the rebase".into(),
                 });
@@ -328,7 +341,7 @@ pub(crate) fn lap_read(vcs: &dyn Vcs, dir: &Path, id: &str, base: &str) -> Optio
             let passed = Passed { proven, reviewed };
             Some(conflict_compare(vcs, dir, base, conflict, passed))
         }
-        "fix" => Some(fix_compare(vcs, dir, id, base, round("proven")?)),
+        "fix" => Some(fix_compare(vcs, dir, id, base, kept.proven?)),
         "fix_full" => Some(Lap::FixFull { why }),
         _ => Some(Lap::Full { why }),
     }

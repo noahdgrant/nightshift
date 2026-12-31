@@ -17,7 +17,7 @@ use crate::notify::{self, Facts, Move as Notice, Settings};
 use crate::offers::Offers;
 use crate::places::{self, Places};
 use crate::record_approval::{self, waits_of, Begun, Waits};
-use crate::runlog::{self, Decision, Move, Reason, Resume, RunLog};
+use crate::runlog::{self, Decision, Entry, Move, Reason, Resume, RunLog};
 use crate::state::{Outcome, State, RETIRED};
 use crate::states::clean_up::{self, CleanUp};
 use crate::states::merge_queue::Reservations;
@@ -29,8 +29,8 @@ use crate::states::{
 use crate::transcripts::Transcripts;
 use crate::vcs::Vcs;
 use crate::{
-    auto, config, finding_outcomes, forge, harness, manifest, os, record, status, two_approvals,
-    vcs, workspace,
+    auto, config, finding_outcomes, forge, harness, loose, manifest, os, record, status,
+    two_approvals, vcs, workspace,
 };
 
 #[derive(ClapArgs)]
@@ -541,21 +541,19 @@ pub fn run(mut args: Args) -> Result<()> {
     let found_changed =
         std::cell::Cell::new(left::person_edit(vcs::get().as_ref(), &dir, &unit, start)?.is_some());
     let mut sink = |mut event: Value| -> Result<()> {
-        if let Some(place) = event["from"]
-            .as_str()
-            .and_then(State::parse)
-            .and_then(session_place)
-        {
+        let moved: Entry = loose::object_read(event.clone()).unwrap_or_default();
+        let from = moved.from.as_deref().and_then(State::parse);
+        if let Some(place) = from.and_then(session_place) {
             let model = manifest::model_read(&root, place, args.options.model.as_deref())?;
             event["effort"] =
                 manifest::effort_read(&root, place, None, &*harness, model.as_deref())?.into();
             event["model"] = model.into();
         }
-        if event["from"] == State::Build.to_string() {
+        if from == Some(State::Build) {
             found_changed.set(false);
         }
-        if event["to"] == State::Stuck.to_string() && !found_changed.get() {
-            if let Some(stuck_in) = event["from"].as_str().and_then(State::parse) {
+        if moved.is_to(State::Stuck) && !found_changed.get() {
+            if let Some(stuck_in) = from {
                 left::keep(vcs::get().as_ref(), &dir, &unit, stuck_in);
             }
         }
@@ -1332,12 +1330,11 @@ fn finished_status_set(told: &Told, unit: &str) -> Result<()> {
 }
 
 fn not_merged_since(log: &RunLog, unit: &str, start: u64) -> Vec<String> {
-    log.events_from(start)
-        .map(|(events, _)| events)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|e| e["unit"] == unit)
-        .filter_map(|e| Some(e.get("not_merged")?.as_str()?.to_string()))
+    let (events, _) = log.events_from(start).unwrap_or_default();
+    let entries = events.into_iter().filter_map(loose::object_read);
+    entries
+        .filter(|e: &Entry| e.is_of(unit))
+        .filter_map(|e| e.not_merged.read().cloned())
         .collect()
 }
 

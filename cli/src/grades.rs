@@ -1,15 +1,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::escapes::{self, Defect};
 use crate::finding_outcomes;
 use crate::forge::EpochSeconds;
 use crate::harness::{Harness, Tokens, Usage};
+use crate::loose::{object, objects, plain, Field};
 use crate::review_rounds;
 use crate::rubric::Grade;
+use crate::runlog;
 use crate::stages;
+use crate::state::State;
 use crate::transcripts::Session;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,35 +30,68 @@ impl SessionUse {
             "state": self.state,
             "model": self.usage.model,
             "effort": self.effort,
-            "tokens": self.usage.tokens.map(|t| json!({
-                "input": t.input,
-                "output": t.output,
-                "cache_read": t.cache_read,
-                "cache_write": t.cache_write,
-            })),
+            "tokens": self.usage.tokens,
         })
     }
 
-    fn from_json(v: &Value) -> Option<SessionUse> {
-        let n = |t: &Value, key: &str| t[key].as_u64();
-        let tokens = v["tokens"].is_object().then(|| {
-            let t = &v["tokens"];
-            Some(Tokens {
-                input: n(t, "input")?,
-                output: n(t, "output")?,
-                cache_read: n(t, "cache_read")?,
-                cache_write: n(t, "cache_write")?,
-            })
-        });
+    fn of(line: &SessionLine) -> Option<SessionUse> {
         Some(SessionUse {
-            state: v["state"].as_str()?.to_string(),
+            state: line.state.clone()?,
             usage: Usage {
-                model: v["model"].as_str().map(String::from),
-                tokens: tokens.flatten(),
+                model: line.model.clone(),
+                tokens: line.tokens,
             },
-            effort: v["effort"].as_str().map(String::from),
+            effort: line.effort.clone(),
         })
     }
+}
+
+/// One line of `grades.jsonl`, which is a grade, or says where the defect a unit fixed came from.
+/// Another version of `ns` may have written it, so every field may be missing.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Line {
+    #[serde(deserialize_with = "plain")]
+    pub unit: Option<String>,
+    #[serde(deserialize_with = "plain")]
+    pub at: Option<EpochSeconds>,
+    #[serde(deserialize_with = "plain")]
+    pub version: Option<String>,
+
+    // Of a grade.
+    pub rubric: Field<String>,
+    #[serde(deserialize_with = "plain")]
+    pub score: Option<f64>,
+    #[serde(deserialize_with = "plain")]
+    pub pass: Option<bool>,
+    #[serde(deserialize_with = "plain")]
+    pub reason: Option<String>,
+    #[serde(deserialize_with = "objects")]
+    sessions: Vec<SessionLine>,
+
+    // Of a defect.
+    pub origin: Field<String>,
+    #[serde(deserialize_with = "plain")]
+    pub why: Option<String>,
+    #[serde(deserialize_with = "plain")]
+    pub commit: Option<String>,
+    #[serde(deserialize_with = "plain")]
+    pub introduced_in: Option<String>,
+    #[serde(deserialize_with = "plain")]
+    pub forge_silent: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct SessionLine {
+    #[serde(deserialize_with = "plain")]
+    state: Option<String>,
+    #[serde(deserialize_with = "plain")]
+    model: Option<String>,
+    #[serde(deserialize_with = "object")]
+    tokens: Option<Tokens>,
+    #[serde(deserialize_with = "plain")]
+    effort: Option<String>,
 }
 
 /// A transcript that cannot be read has no data: the grading session has already run by now, and a
@@ -139,20 +176,17 @@ pub fn line(unit: &str, grade: &Grade, pass: bool, base: &str, sessions: &[Sessi
     })
 }
 
-pub fn parse(events: &[Value]) -> Vec<Entry> {
-    events
+pub fn parse(lines: &[Line]) -> Vec<Entry> {
+    lines
         .iter()
-        .filter_map(|v| {
+        .filter_map(|line| {
             Some(Entry {
-                unit: v["unit"].as_str()?.to_string(),
-                rubric: v["rubric"].as_str()?.to_string(),
-                pass: v["pass"].as_bool()?,
-                at: v["at"].as_i64()?,
-                version: v["version"].as_str()?.to_string(),
-                sessions: v["sessions"]
-                    .as_array()
-                    .map(|a| a.iter().filter_map(SessionUse::from_json).collect())
-                    .unwrap_or_default(),
+                unit: line.unit.clone()?,
+                rubric: line.rubric.read().cloned()?,
+                pass: line.pass?,
+                at: line.at?,
+                version: line.version.clone()?,
+                sessions: line.sessions.iter().filter_map(SessionUse::of).collect(),
             })
         })
         .collect()
@@ -357,17 +391,17 @@ pub fn quantile(values: &[f64], q: f64) -> Option<f64> {
     Some(low + (high - low) * at.fract())
 }
 
-fn waits(events: &[Value], now: i64, weeks: u32) -> Vec<WaitRow> {
+fn waits(events: &[runlog::Entry], now: i64, weeks: u32) -> Vec<WaitRow> {
     let mut first: BTreeMap<&str, i64> = BTreeMap::new();
     let mut merged: BTreeMap<&str, i64> = BTreeMap::new();
     for e in events {
-        let (Some(unit), Some(at)) = (e["unit"].as_str(), e["at"].as_i64()) else {
+        let (Some(unit), Some(at)) = (e.unit.as_deref(), e.at) else {
             continue;
         };
-        if e.get("not_merged").is_some() {
+        if e.not_merged.is_there() {
             first.entry(unit).or_insert(at);
         }
-        if let Some(m) = e["merged_at"].as_i64() {
+        if let Some(m) = e.merged_at {
             merged.insert(unit, m);
         }
     }
@@ -445,7 +479,7 @@ pub fn kept_tokens(harness: &dyn Harness, transcripts: &[String]) -> Option<u64>
 /// A unit that never merged is one whose last move is into `stuck`, where a closed change request
 /// ends too. `kept` gives its tokens from the transcripts still kept.
 fn cycles(
-    events: &[Value],
+    events: &[runlog::Entry],
     entries: &[Entry],
     kept: &dyn Fn(&str) -> Option<u64>,
     now: i64,
@@ -456,12 +490,12 @@ fn cycles(
     let mut last: BTreeMap<&str, (i64, bool)> = BTreeMap::new();
     let merged = escapes::merges(events);
     for e in events {
-        let (Some(unit), Some(at)) = (e["unit"].as_str(), e["at"].as_i64()) else {
+        let (Some(unit), Some(at)) = (e.unit.as_deref(), e.at) else {
             continue;
         };
-        if let Some(to) = e["to"].as_str() {
+        if e.to.text().is_some() {
             first.entry(unit).or_insert(at);
-            last.insert(unit, (at, to == "stuck"));
+            last.insert(unit, (at, e.is_to(State::Stuck)));
         }
     }
     struct GradedUnit {
@@ -569,14 +603,14 @@ impl Report {
         self
     }
 
-    pub fn with_waits(mut self, events: &[Value], now: i64, weeks: u32) -> Report {
+    pub fn with_waits(mut self, events: &[runlog::Entry], now: i64, weeks: u32) -> Report {
         self.waits = waits(events, now, weeks);
         self
     }
 
     pub fn with_cycles(
         mut self,
-        events: &[Value],
+        events: &[runlog::Entry],
         entries: &[Entry],
         kept: &dyn Fn(&str) -> Option<u64>,
         now: i64,
@@ -590,7 +624,7 @@ impl Report {
 
     pub fn with_reviews(
         mut self,
-        events: &[Value],
+        events: &[runlog::Entry],
         defects: &[Defect],
         now: i64,
         weeks: u32,
@@ -855,6 +889,7 @@ pub fn grid(rows: Vec<Vec<String>>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::loose::{self, lines};
 
     // Friday 2026-11-06, in ISO week 45.
     const NOW: i64 = 1_794_000_000;
@@ -894,7 +929,7 @@ mod tests {
             serde_json::from_str(r#"{"state":"build","model":"opus","tokens":{"input":1}}"#)
                 .unwrap();
         assert_eq!(
-            SessionUse::from_json(&v),
+            SessionUse::of(&loose::object_read(v).unwrap()),
             Some(used("build", Some("opus"), None))
         );
     }
@@ -905,6 +940,10 @@ mod tests {
             sessions,
             ..entry("a", pass, 0, "1.0.0")
         }
+    }
+
+    fn waits(events: &[Value], now: i64, weeks: u32) -> Vec<WaitRow> {
+        super::waits(&lines(events), now, weeks)
     }
 
     fn log(unit: &str, at: i64, extra: Value) -> Value {
@@ -1018,7 +1057,7 @@ mod tests {
             not_merged("1", NOW - 10 * H),
             took_over("1", NOW, NOW - 4 * H),
         ];
-        let r = report(&entries, NOW, 1).with_waits(&events, NOW, 1);
+        let r = report(&entries, NOW, 1).with_waits(&lines(&events), NOW, 1);
         assert!(
             r.render()
                 .ends_with("\nHuman wait\nweek      approval of  units  median hours  p90 hours\n2026-W45  merge        1      6.0           6.0\n"),
@@ -1048,7 +1087,7 @@ mod tests {
             not_merged("1", NOW - 10 * H),
             took_over("1", NOW, NOW - 4 * H),
         ];
-        let r = report(&[], NOW, 1).with_waits(&events, NOW, 1);
+        let r = report(&[], NOW, 1).with_waits(&lines(&events), NOW, 1);
         assert_eq!(
             r.render(),
             "\nHuman wait\n\
@@ -1096,8 +1135,14 @@ mod tests {
         entries: &[Entry],
         kept: &dyn Fn(&str) -> Option<u64>,
     ) -> Report {
-        report(&[entry("a", true, 0, "1.0.0")], NOW, 1)
-            .with_cycles(events, entries, kept, NOW, 1, 25.0)
+        report(&[entry("a", true, 0, "1.0.0")], NOW, 1).with_cycles(
+            &lines(events),
+            entries,
+            kept,
+            NOW,
+            1,
+            25.0,
+        )
     }
 
     #[test]
@@ -1198,8 +1243,14 @@ mod tests {
                 ],
             ));
         }
-        let r = report(&[entry("a", true, 0, "1.0.0")], NOW, 2)
-            .with_cycles(&events, &entries, &no_kept, NOW, 2, 25.0);
+        let r = report(&[entry("a", true, 0, "1.0.0")], NOW, 2).with_cycles(
+            &lines(&events),
+            &entries,
+            &no_kept,
+            NOW,
+            2,
+            25.0,
+        );
         assert_eq!(r.cycles[0].retro_share, Some(20.0));
         assert!(!r.cycles[0].above_level);
         assert_eq!(r.cycles[1].retro_share, Some(30.0));
@@ -1555,7 +1606,7 @@ mod tests {
         }
         let kept = |_: &str| Some(7);
         let r = report(&[entry("a", true, 0, "1.0.0")], NOW, 4).with_cycles(
-            &events,
+            &lines(&events),
             &[],
             &kept,
             NOW,
@@ -1636,7 +1687,7 @@ mod tests {
         );
         written["at"] = 100.into();
         assert_eq!(
-            parse(&[written]),
+            parse(&lines(&[written])),
             [Entry {
                 unit: "u1".into(),
                 rubric: "tests".into(),
@@ -1651,7 +1702,7 @@ mod tests {
     #[test]
     fn a_line_written_before_sessions_were_recorded_reads_with_none() {
         let old = json!({"unit": "u", "rubric": "a", "pass": true, "at": 5, "version": "1"});
-        assert_eq!(parse(&[old])[0].sessions, []);
+        assert_eq!(parse(&lines(&[old]))[0].sessions, []);
     }
 
     #[test]
@@ -1752,7 +1803,7 @@ mod tests {
             json!({"rubric": "a"}),
             json!({"unit": "u", "rubric": "a", "pass": true, "at": 5, "version": "1"}),
         ];
-        assert_eq!(parse(&events).len(), 1);
+        assert_eq!(parse(&lines(&events)).len(), 1);
     }
 
     #[test]

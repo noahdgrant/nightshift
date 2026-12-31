@@ -6,11 +6,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use super::Context;
 use crate::forge::ChangeState;
 use crate::lock::{self, Lock};
+use crate::loose::{self, plain};
 use crate::notify::{self, Move};
 use crate::runlog::{self, RunLog};
 use crate::workspace;
@@ -59,11 +61,12 @@ impl Reservations {
         let path = self.path(unit);
         // Renamed into place, so a unit that looks at the same moment never reads half of it.
         let tmp = path.with_extension("tmp");
-        std::fs::write(
-            &tmp,
-            json!({ "order": order, "ended_before": ended_before }).to_string(),
-        )
-        .with_context(|| format!("cannot write {}", tmp.display()))?;
+        let kept = ReservationKept {
+            order,
+            ended_before,
+        };
+        std::fs::write(&tmp, serde_json::to_string(&kept)?)
+            .with_context(|| format!("cannot write {}", tmp.display()))?;
         std::fs::rename(&tmp, &path).with_context(|| format!("cannot write {}", path.display()))
     }
 
@@ -106,15 +109,23 @@ impl Reservations {
     }
 }
 
+/// What the file of a reservation holds. Its name is the unit.
+#[derive(Serialize, Deserialize)]
+struct ReservationKept {
+    order: u64,
+    #[serde(default, deserialize_with = "plain")]
+    ended_before: Option<u64>,
+}
+
 fn reservation_read(path: &Path) -> Option<Reservation> {
     if path.extension()? != "json" {
         return None;
     }
-    let kept: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let kept: ReservationKept = loose::parse(std::fs::read(path).ok()?)?;
     Some(Reservation {
         unit: path.file_stem()?.to_str()?.parse().ok()?,
-        order: kept["order"].as_u64()?,
-        ended_before: kept["ended_before"].as_u64(),
+        order: kept.order,
+        ended_before: kept.ended_before,
     })
 }
 

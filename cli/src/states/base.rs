@@ -165,24 +165,19 @@ pub(super) fn refusals_logged(
     let mut holds: Vec<(String, String)> = Vec::new();
     // Also a commit whose hold has ended, for it may be refused again.
     let mut seen: Vec<String> = Vec::new();
-    for event in RunLog::open(vcs, root)?.events()? {
-        if event["unit"] != id {
-            continue;
-        }
-        if event["passed"] == true {
-            holds.retain(|(refused, _)| event["base_rechecked"] != *refused);
-        } else if let Some(refused) = event["base_refused"]
-            .as_str()
-            .or(event["base_rechecked"].as_str())
-        {
-            let why = if event["why"] == UNCHECKED_WHY {
+    for entry in RunLog::open(vcs, root)?.entries_of(id)? {
+        let rechecked = entry.base_rechecked.as_deref();
+        if entry.passed == Some(true) {
+            holds.retain(|(refused, _)| rechecked != Some(refused.as_str()));
+        } else if let Some(refused) = entry.base_refused.text().or(rechecked) {
+            let why = if entry.why.as_deref() == Some(UNCHECKED_WHY) {
                 UNCHECKED_HOLD.to_string()
             } else {
                 refused_hold(refused)
             };
             seen.push(refused.to_string());
             holds.push((refused.to_string(), why));
-        } else if let Some(why) = event["not_merged"].as_str() {
+        } else if let Some(why) = entry.not_merged.text() {
             // `ship` asked the remote, and it gives a refusal before any other reason.
             if why == UNCHECKED_HOLD {
                 let last = seen.last().cloned().unwrap_or_default();

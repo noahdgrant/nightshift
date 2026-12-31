@@ -69,7 +69,7 @@ unnested_or_patterns = "allow"  # 1 finding
 unreadable_literal = "allow"  # 6 findings
 unused_self = "allow"  # 2 findings
 # Can crash
-indexing_slicing = "allow"  # 235 findings
+indexing_slicing = "allow"  # 146 findings
 string_slice = "warn"
 unwrap_used = "allow"  # 9 findings
 expect_used = "allow"  # 9 findings
@@ -78,7 +78,7 @@ arithmetic_side_effects = "allow"  # 252 findings
 # Hides an error or a missed case
 let_underscore_must_use = "allow"  # 58 findings
 map_err_ignore = "allow"  # 6 findings
-wildcard_enum_match_arm = "allow"  # 36 findings
+wildcard_enum_match_arm = "allow"  # 34 findings
 # Unfinished or unexplained
 todo = "warn"
 unimplemented = "allow"  # 6 findings

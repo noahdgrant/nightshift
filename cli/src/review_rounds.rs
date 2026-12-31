@@ -4,7 +4,8 @@ use serde_json::{json, Value};
 
 use crate::escapes::{self, Defect, MadeFor, Merge, Origin};
 use crate::grades::{grid, quantile, week_of, weeks_back};
-use crate::runlog::Reason;
+use crate::runlog::{Entry, Reason};
+use crate::state::State;
 
 #[derive(Debug, PartialEq)]
 pub struct Row {
@@ -133,8 +134,8 @@ fn standing(defect: &Defect, merges: &BTreeMap<&str, Merge>) -> Standing {
 }
 
 /// A unit is counted by the week it merged, and a defect by the week its fix merged.
-pub fn left_out(events: &[Value], defects: &[Defect], now: i64, weeks: u32) -> LeftOut {
-    let merges = escapes::merges(events);
+pub fn left_out(entries: &[Entry], defects: &[Defect], now: i64, weeks: u32) -> LeftOut {
+    let merges = escapes::merges(entries);
     let keys = weeks_back(now, weeks);
     let shown = |at: i64| week_of(at).is_some_and(|w| keys.contains(&w));
     let mut out = LeftOut {
@@ -270,14 +271,14 @@ enum Judged {
 }
 
 /// It reads the move and not its `verdict`, which older lines lack.
-fn judged(event: &Value) -> Option<Judged> {
-    if event["state"] == "review" && event.get("summary_fix").is_some() {
+fn judged(entry: &Entry) -> Option<Judged> {
+    if entry.is_in(State::Review) && entry.summary_fix.is_there() {
         return Some(Judged::Failed);
     }
-    if event["from"] != "review" {
+    if !entry.is_from(State::Review) {
         return None;
     }
-    let Some(reason) = event["reason"].as_str() else {
+    let Some(reason) = entry.reason.as_deref() else {
         return Some(Judged::Passed);
     };
     // An older `ns` ran `verify` once more after some reviews that passed.
@@ -301,22 +302,22 @@ struct Reviewed {
     passed: bool,
 }
 
-pub fn rows(events: &[Value], defects: &[Defect], now: i64, weeks: u32) -> Vec<Row> {
+pub fn rows(entries: &[Entry], defects: &[Defect], now: i64, weeks: u32) -> Vec<Row> {
     let mut reviewed: BTreeMap<&str, Reviewed> = BTreeMap::new();
     let mut checked: BTreeMap<String, Checked> = BTreeMap::new();
     // The units rebased for a review that has not started. When the checks then fail, the unit
     // leaves `review` as `failed` with nothing judged, and older failed reviews look the same.
     let mut not_started: BTreeSet<&str> = BTreeSet::new();
-    for e in events {
-        let (Some(unit), Some(at)) = (e["unit"].as_str(), e["at"].as_i64()) else {
+    for e in entries {
+        let (Some(unit), Some(at)) = (e.unit.as_deref(), e.at) else {
             continue;
         };
-        if e["state"] == "review" && e.get("rebase").is_some() {
+        if e.is_in(State::Review) && e.rebase.is_there() {
             not_started.insert(unit);
-        } else if e["state"] == "review" && e.get("round").is_some() {
+        } else if e.is_in(State::Review) && e.round.is_there() {
             not_started.remove(unit);
         }
-        let unjudged = e.get("to").is_some() && not_started.remove(unit);
+        let unjudged = e.is_move() && not_started.remove(unit);
         if let Some(judged) = judged(e).filter(|_| !unjudged) {
             let unit = reviewed.entry(unit).or_insert(Reviewed {
                 first: at,
@@ -328,12 +329,9 @@ pub fn rows(events: &[Value], defects: &[Defect], now: i64, weeks: u32) -> Vec<R
                 unit.passed = judged == Judged::Passed;
             }
         }
-        if e["from"] == "review" {
-            if let (Some(stand), Some(not), Some(week)) = (
-                e["findings"].as_u64(),
-                e["not_confirmed"].as_u64(),
-                week_of(at),
-            ) {
+        if e.is_from(State::Review) {
+            if let (Some(stand), Some(not), Some(week)) = (e.findings, e.not_confirmed, week_of(at))
+            {
                 let week = checked.entry(week).or_default();
                 week.findings += (stand + not) as usize;
                 week.not_confirmed += not as usize;
@@ -346,7 +344,7 @@ pub fn rows(events: &[Value], defects: &[Defect], now: i64, weeks: u32) -> Vec<R
             by_week.entry(week).or_default().push(unit);
         }
     }
-    let merges = escapes::merges(events);
+    let merges = escapes::merges(entries);
     let mut escaped: BTreeMap<String, Escaped> = BTreeMap::new();
     let counted = merges.values().filter(|m| m.commit.is_some());
     for week in counted.filter_map(|m| week_of(m.at)) {
@@ -396,6 +394,15 @@ pub fn rows(events: &[Value], defects: &[Defect], now: i64, weeks: u32) -> Vec<R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::loose::lines;
+
+    fn rows(events: &[Value], defects: &[Defect], now: i64, weeks: u32) -> Vec<Row> {
+        super::rows(&lines(events), defects, now, weeks)
+    }
+
+    fn left_out(events: &[Value], defects: &[Defect], now: i64, weeks: u32) -> LeftOut {
+        super::left_out(&lines(events), defects, now, weeks)
+    }
 
     // Friday 2026-11-06, in ISO week 45.
     const NOW: i64 = 1_794_000_000;

@@ -7,10 +7,12 @@
 use std::path::Path;
 
 use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::forge::{self, Comment, EpochSeconds, Forge, Unit};
+use crate::loose::{object, plain};
 use crate::record::{self, Record, Records};
 use crate::{auto, brief};
 
@@ -360,18 +362,42 @@ pub fn spec_approve(forge: &dyn Forge, repo: &Path, number: u64, spec: &str) -> 
     .map(|_| ())
 }
 
-/// `approved` is `null` when nobody approved the record or had to.
-pub fn entry(unit: &Unit, comments: &[Comment]) -> Value {
+/// The spec and the plan a session was given, as the run log keeps them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecordsSeen {
+    #[serde(deserialize_with = "object")]
+    pub spec: Option<RecordSeen>,
+    #[serde(deserialize_with = "object")]
+    pub plan: Option<RecordSeen>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecordSeen {
+    #[serde(deserialize_with = "plain")]
+    pub fingerprint: Option<String>,
+    #[serde(deserialize_with = "plain")]
+    pub written: Option<EpochSeconds>,
+    /// `None` when nobody approved the record or had to.
+    #[serde(deserialize_with = "plain")]
+    pub approved: Option<EpochSeconds>,
+}
+
+pub fn seen(unit: &Unit, comments: &[Comment]) -> RecordsSeen {
     let records = Records::of(comments);
     let of = |record: Record| {
         let (comment, _) = record::current(comments, record)?;
-        Some(json!({
-            "fingerprint": record_fingerprint(unit, &records, record),
-            "written": comment.changed_at,
-            "approved": approval_find(unit, comments, &records, record).map(|given| given.at),
-        }))
+        Some(RecordSeen {
+            fingerprint: record_fingerprint(unit, &records, record),
+            written: Some(comment.changed_at),
+            approved: approval_find(unit, comments, &records, record).map(|given| given.at),
+        })
     };
-    json!({ "spec": of(Record::Spec), "plan": of(Record::Plan) })
+    RecordsSeen {
+        spec: of(Record::Spec),
+        plan: of(Record::Plan),
+    }
 }
 
 pub fn describe(unit: &Unit, comments: &[Comment]) -> Value {

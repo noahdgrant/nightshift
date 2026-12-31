@@ -11,8 +11,8 @@ use serde_json::{json, Value};
 
 use crate::forge::Forge;
 use crate::os::Os;
-use crate::runlog::RunLog;
-use crate::workspace;
+use crate::runlog::{Entry, RunLog};
+use crate::{loose, workspace};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -217,6 +217,14 @@ pub struct Watch<'a> {
     offset: u64,
 }
 
+#[derive(Debug, PartialEq)]
+pub struct Found {
+    /// As `ns unit wait` prints it.
+    pub event: Value,
+    /// The id of an offer.
+    pub offer: Option<String>,
+}
+
 impl<'a> Watch<'a> {
     pub fn start(log: &'a RunLog, units: Units, on: Vec<Move>, start: Start) -> Result<Watch<'a>> {
         let (offset, since) = match start {
@@ -232,7 +240,7 @@ impl<'a> Watch<'a> {
         })
     }
 
-    pub fn next(&mut self, timeout: Timeout, poll: Duration) -> Result<Option<Value>> {
+    pub fn next(&mut self, timeout: Timeout, poll: Duration) -> Result<Option<Found>> {
         let started = Instant::now();
         loop {
             let (events, offset) = self.log.events_from(self.offset)?;
@@ -256,12 +264,13 @@ impl<'a> Watch<'a> {
     ///
     /// A batch of offers is logged at once, so a wait started again after it reported one finds the
     /// rest here and not in what is logged after it starts.
-    pub fn offer_find(&self, wanted: impl Fn(&str, usize) -> bool) -> Result<Option<Value>> {
+    pub fn offer_find(&self, wanted: impl Fn(&str, usize) -> bool) -> Result<Option<Found>> {
         let (events, _) = self.log.events_from(0)?;
         let mut seen: std::collections::HashMap<String, usize> = Default::default();
         Ok(events.into_iter().find_map(|e| {
-            let id = e.get("offer")?.as_str()?.to_string();
-            if e.get("attention").is_some() {
+            let entry: Entry = loose::object_read(e.clone())?;
+            let id = entry.offer.read()?.clone();
+            if entry.attention.is_there() {
                 return None;
             }
             let times = seen.entry(id.clone()).or_default();
@@ -274,20 +283,23 @@ impl<'a> Watch<'a> {
     }
 
     pub fn offer_count(&self, id: &str) -> Result<usize> {
-        let (events, _) = self.log.events_from(0)?;
-        Ok(events
+        let entries = self.log.entries()?;
+        Ok(entries
             .iter()
-            .filter(|e| e.get("attention").is_none() && e["offer"].as_str() == Some(id))
+            .filter(|e| !e.attention.is_there() && e.offer.text() == Some(id))
             .count())
     }
 
-    fn matched(&self, mut event: Value) -> Option<Value> {
-        let mv = match (event.get("attention"), event.get("offer")) {
-            (Some(attention), _) => Move::parse(attention.as_str()?)?,
-            (None, Some(_)) => Move::Offer,
-            (None, None) => return None,
+    fn matched(&self, mut event: Value) -> Option<Found> {
+        let entry: Entry = loose::object_read(event.clone())?;
+        let mv = if entry.attention.is_there() {
+            Move::parse(entry.attention.text()?)?
+        } else if entry.offer.is_there() {
+            Move::Offer
+        } else {
+            return None;
         };
-        if !self.on.contains(&mv) || event["at"].as_u64().unwrap_or(0) < self.since {
+        if !self.on.contains(&mv) || entry.at_unsigned().unwrap_or(0) < self.since {
             return None;
         }
         let of_a_unit = match mv {
@@ -301,14 +313,24 @@ impl<'a> Watch<'a> {
             Move::NightEnded => false,
         };
         if let (Units::One(unit), true) = (self.units, of_a_unit) {
-            if event["unit"].as_str() != Some(unit.to_string().as_str()) {
+            if !entry.is_of(&unit.to_string()) {
                 return None;
             }
         }
         let fields = event.as_object_mut()?;
         fields.remove("attention");
         fields.insert("move".into(), mv.name().into());
-        Some(event)
+        let offer = match mv {
+            Move::Offer => entry.offer.read().cloned(),
+            Move::Stuck
+            | Move::WaitingForHuman
+            | Move::Merged
+            | Move::NightEnded
+            | Move::Stopped
+            | Move::NotMerged
+            | Move::WaitsForUnit => None,
+        };
+        Some(Found { event, offer })
     }
 }
 
@@ -609,9 +631,9 @@ mod tests {
         let mut watch = Watch::start(&f.log, Units::All, Move::ALL.to_vec(), Start::Now).unwrap();
         stuck(&f, 7);
         let found = watch.next(NO_WAIT, POLL).unwrap().unwrap();
-        assert!(found["at"].as_u64().unwrap() > 1_700_000_000);
+        assert!(found.event["at"].as_u64().unwrap() > 1_700_000_000);
         assert_eq!(
-            without_at(found),
+            without_at(found.event),
             json!({"move": "stuck", "unit": "7", "title": "Add a thing", "state": "stuck",
                    "reason": "failed", "url": "https://example.com/7"})
         );
@@ -626,7 +648,10 @@ mod tests {
         assert_eq!(now.next(NO_WAIT, POLL).unwrap(), None);
         let mut since =
             Watch::start(&f.log, Units::All, Move::ALL.to_vec(), Start::Since(0)).unwrap();
-        assert_eq!(since.next(NO_WAIT, POLL).unwrap().unwrap()["unit"], "7");
+        assert_eq!(
+            since.next(NO_WAIT, POLL).unwrap().unwrap().event["unit"],
+            "7"
+        );
         let mut later = Watch::start(
             &f.log,
             Units::All,
@@ -645,7 +670,10 @@ mod tests {
         stuck(&f, 7);
         assert_eq!(watch.next(NO_WAIT, POLL).unwrap(), None);
         stuck(&f, 8);
-        assert_eq!(watch.next(NO_WAIT, POLL).unwrap().unwrap()["unit"], "8");
+        assert_eq!(
+            watch.next(NO_WAIT, POLL).unwrap().unwrap().event["unit"],
+            "8"
+        );
         let summary = Path::new("/s.md");
         notify_within(
             os::get().as_ref(),
@@ -656,7 +684,7 @@ mod tests {
             LONG,
         );
         assert_eq!(
-            watch.next(NO_WAIT, POLL).unwrap().unwrap()["move"],
+            watch.next(NO_WAIT, POLL).unwrap().unwrap().event["move"],
             "night_ended"
         );
     }
@@ -683,6 +711,6 @@ mod tests {
         let mut watch = Watch::start(&f.log, Units::All, Move::ALL.to_vec(), Start::Now).unwrap();
         stuck(&f, 7);
         let found = watch.next(Timeout::Never, POLL).unwrap().unwrap();
-        assert_eq!(found["move"], "stuck");
+        assert_eq!(found.event["move"], "stuck");
     }
 }
