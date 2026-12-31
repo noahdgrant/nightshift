@@ -6,7 +6,11 @@ For a person who keeps a repository on `ns`: which `ns` runs there, where its sk
 
 `.nightshift/nightshift.toml` pins one version of `ns`. Whichever `ns` you start in the repository hands over to that one, so repositories on one machine can use different versions. `ns --version` prints the version that runs where you stand. `ns init`, `ns pin set`, `ns self install`, `ns forge set` and `ns doctor` do not hand over, so that they can repair a pin that does not work.
 
-`ns pin set` pins the version of the `ns` you started and, for that version, writes its skills and hooks, adds the settings the file lacks, and says which defaults changed and what `ns doctor` now fails. Commit what it changed. `ns pin set <version>` names another version, and then you run `ns repository sync` for its skills and hooks. Each machine that has not got the pinned version says so and stops: `ns self install <version>` installs it.
+`ns pin set` pins the version of the `ns` you started and, for that version, writes its skills and hooks, adds the settings the file lacks, and says which defaults changed and what `ns doctor` now fails. Commit what it changed. `ns pin set <version>` names another version, and then you run `ns repository sync` for its skills and hooks.
+
+A repository with a language pack also hears which lints the pack has that its settings lack, and how to add them. `ns` takes a `Cargo.toml` to hold the Rust pack when it names most of the pack's lints and sets `overflow-checks` below `[profile.release]`, and looks at no crate that `cargo vendor` wrote. `ns pin set` adds none, for a lint turned on could fail the checks of code nobody changed. The list is that of the `ns` you started, so when you name another version, start `ns pin set` with that one to see its list.
+
+Each machine that has not got the pinned version says so and stops: `ns self install <version>` installs it.
 
 A repository pinned to a version before 0.12.0 has the old spelling of the commands, such as `ns run`. A new spelling stops there and changes nothing, until `ns pin set` moves the pin.
 

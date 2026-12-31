@@ -1,6 +1,6 @@
-//! A language pack is settings for the tools of one language, which `ns init` writes and `ns` never
-//! reads again. This module chooses where a pack goes and writes files; a language's own module
-//! says what goes into them.
+//! A language pack is settings for the tools of one language, which `ns init` writes. Afterwards
+//! `ns` only reads them, when `ns pin set` lists the lints they lack. This module chooses where a
+//! pack goes and writes files; a language's own module says what goes into them.
 
 pub mod rust;
 
@@ -435,6 +435,76 @@ pub fn settle(
         })?);
     }
     Ok(Packs { files, setups })
+}
+
+/// A place that holds a pack.
+pub struct Taken {
+    place: Place,
+    lints_lacking: LintsLacking,
+}
+
+/// The lints of this `ns`'s pack that the settings of a place do not name.
+enum LintsLacking {
+    Known(Vec<&'static str>),
+    /// Why the settings cannot be read.
+    Unknown(anyhow::Error),
+}
+
+/// `tracked` holds the repository's files.
+pub fn taken_list(root: &Path, tracked: &[PathBuf]) -> Vec<Taken> {
+    let files = Files::new(root);
+    Language::ALL
+        .into_iter()
+        .flat_map(|language| match language {
+            Language::Rust => rust::taken_list(&files, tracked),
+        })
+        .collect()
+}
+
+/// One word for a shell, bare where that is safe.
+fn word_quoted(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-=+,@".contains(c);
+    if word.chars().all(plain) {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
+impl Taken {
+    pub fn complete(&self) -> bool {
+        match &self.lints_lacking {
+            LintsLacking::Known(lints) => lints.is_empty(),
+            LintsLacking::Unknown(_) => false,
+        }
+    }
+
+    pub fn tell(&self) {
+        let label = self.place.language.label();
+        let directory = shown(&self.place.directory);
+        match &self.lints_lacking {
+            LintsLacking::Known(lints) => eprintln!(
+                "ns: the {label} language pack has lints that the settings in `{directory}` lack, and none was added: {}. To add them, run `ns init --language-pack {}`, which leaves those the code breaks off. One set to \"allow\" is not listed again",
+                lints.join(", "),
+                word_quoted(&format!("{}={directory}", self.place.language.key())),
+            ),
+            LintsLacking::Unknown(why) => eprintln!(
+                "ns: the lints the {label} language pack has and the settings in `{directory}` lack cannot be told: {why:#}"
+            ),
+        }
+    }
+
+    pub fn report(&self) -> serde_json::Value {
+        let lints = match &self.lints_lacking {
+            LintsLacking::Known(lints) => json!(lints),
+            LintsLacking::Unknown(_) => json!(null),
+        };
+        json!({
+            "language": self.place.language.key(),
+            "directory": shown(&self.place.directory),
+            "lints": lints,
+        })
+    }
 }
 
 #[cfg(test)]

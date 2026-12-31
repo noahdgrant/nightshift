@@ -428,3 +428,131 @@ fn a_move_says_what_the_new_version_asks_of_the_repository() {
     );
     assert!(!said(&repo, &[]).1.contains(NOTE));
 }
+
+/// What `ns init` writes for a workspace, without `dbg_macro` and with `todo` left off.
+const PACK_LACKS_ONE: &str = r#"[workspace]
+members = []
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+indexing_slicing = "warn"
+string_slice = "allow"  # 2 findings
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+arithmetic_side_effects = "warn"
+let_underscore_must_use = "warn"
+map_err_ignore = "warn"
+wildcard_enum_match_arm = "warn"
+todo = "allow"
+unimplemented = "warn"
+undocumented_unsafe_blocks = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+
+[profile.release]
+overflow-checks = true
+"#;
+
+fn cargo_manifest_commit(repo: &Repo, file: &str, text: &str) {
+    let path = repo.path.join(file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+    crate::common::git(&repo.path, &["add", "."]);
+    crate::common::git(&repo.path, &["commit", "-q", "-m", "code"]);
+}
+
+#[test]
+fn a_move_lists_the_lint_a_language_pack_has_and_the_settings_lack_and_adds_none() {
+    let repo = Repo::bare();
+    cargo_manifest_commit(&repo, "cli/Cargo.toml", PACK_LACKS_ONE);
+    // Clippy takes a lint's name with hyphens too.
+    let package = PACK_LACKS_ONE
+        .replace("[workspace.lints.clippy]", "[lints.clippy]")
+        .replace('_', "-");
+    cargo_manifest_commit(&repo, "Cargo.toml", &package);
+    let (report, err) = said(&repo, &[]);
+    assert_eq!(
+        report["language_pack_lints_lacking"],
+        serde_json::json!([
+            { "language": "rust", "directory": ".", "lints": ["dbg_macro"] },
+            { "language": "rust", "directory": "cli", "lints": ["dbg_macro"] },
+        ])
+    );
+    assert!(
+        err.contains("the settings in `cli` lack, and none was added: dbg_macro. To add them, run `ns init --language-pack rust=cli`"),
+        "{err}"
+    );
+    let read = |file: &str| std::fs::read_to_string(repo.path.join(file)).unwrap();
+    assert_eq!(read("cli/Cargo.toml"), PACK_LACKS_ONE);
+    assert_eq!(read("Cargo.toml"), package);
+
+    for (file, name) in [("Cargo.toml", "dbg-macro"), ("cli/Cargo.toml", "dbg_macro")] {
+        let left_off = read(file).replace("\ntodo", &format!("\n{name} = \"allow\"\ntodo"));
+        cargo_manifest_commit(&repo, file, &left_off);
+    }
+    let (report, err) = said(&repo, &[]);
+    assert_eq!(report["language_pack_lints_lacking"], serde_json::json!([]));
+    assert!(!err.contains("language pack"), "{err}");
+}
+
+#[test]
+fn a_move_to_another_version_says_that_it_does_not_know_the_lints_of_its_pack() {
+    let repo = Repo::bare();
+    cargo_manifest_commit(&repo, "Cargo.toml", PACK_LACKS_ONE);
+    let (report, err) = said(&repo, &["9.9.9"]);
+    assert_eq!(
+        report["language_pack_lints_lacking"],
+        serde_json::Value::Null
+    );
+    assert!(!err.contains("dbg_macro"), "{err}");
+    assert!(
+        err.contains("the language pack of ns 9.9.9 may have lints the settings lack; run `ns pin set` with that version"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_move_says_nothing_of_a_language_pack_to_a_repository_without_one() {
+    let repo = Repo::bare();
+    let own = "[workspace.lints.clippy]\npedantic = \"warn\"\nunwrap_used = \"warn\"\n";
+    cargo_manifest_commit(&repo, "Cargo.toml", own);
+    let by_hand = PACK_LACKS_ONE.replace("overflow-checks", "debug-assertions");
+    cargo_manifest_commit(&repo, "by_hand/Cargo.toml", &by_hand);
+    cargo_manifest_commit(&repo, "vendor/small/.cargo-checksum.json", "{}");
+    cargo_manifest_commit(&repo, "vendor/small/Cargo.toml", PACK_LACKS_ONE);
+    cargo_manifest_commit(&repo, "fixtures/broken/Cargo.toml", "[package\n");
+    let broken = format!("{by_hand}<<<<<<< ours\n");
+    cargo_manifest_commit(&repo, "fixtures/by_hand/Cargo.toml", &broken);
+    let bytes = repo.path.join("fixtures/bytes");
+    std::fs::create_dir(&bytes).unwrap();
+    std::fs::write(bytes.join("Cargo.toml"), b"\xff").unwrap();
+    crate::common::git(&repo.path, &["add", "."]);
+    let (report, err) = said(&repo, &[]);
+    assert_eq!(report["language_pack_lints_lacking"], serde_json::json!([]));
+    assert!(!err.contains("language pack"), "{err}");
+    let (_, err) = said(&repo, &["9.9.9"]);
+    assert!(!err.contains("language pack"), "{err}");
+}
+
+#[test]
+fn settings_of_a_language_pack_that_cannot_be_read_are_named_and_hide_no_other_list() {
+    let repo = Repo::bare();
+    let ours = "<<<<<<< ours\ntodo = \"allow\"\n=======\ntodo = \"warn\"\n>>>>>>> theirs\n";
+    let broken = PACK_LACKS_ONE.replace("todo = \"allow\"\n", ours);
+    cargo_manifest_commit(&repo, "a/Cargo.toml", &broken);
+    cargo_manifest_commit(&repo, "b/Cargo.toml", PACK_LACKS_ONE);
+    let (report, err) = said(&repo, &[]);
+    assert_eq!(report["synced"], true);
+    assert_eq!(
+        report["language_pack_lints_lacking"],
+        serde_json::json!([
+            { "language": "rust", "directory": "a", "lints": null },
+            { "language": "rust", "directory": "b", "lints": ["dbg_macro"] },
+        ])
+    );
+    assert!(
+        err.contains("the settings in `a` lack cannot be told: a/Cargo.toml is not valid TOML"),
+        "{err}"
+    );
+}

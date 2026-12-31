@@ -660,3 +660,62 @@ fn after_clippy_has_run_an_interrupt_ends_ns_as_before() {
     let said = String::from_utf8(out.stderr).unwrap();
     assert_eq!(out.status.signal(), Some(2), "{said}");
 }
+
+#[test]
+fn the_command_a_move_prints_adds_the_lints_and_the_next_move_lists_nothing() {
+    let repo = Repo::bare();
+    files_commit(
+        &repo,
+        &[
+            (
+                "it's my cli/Cargo.toml",
+                "[workspace]\nmembers = [\"a\", \"own\"]\nresolver = \"2\"\n",
+            ),
+            ("it's my cli/a/Cargo.toml", &package("a")),
+            ("it's my cli/a/src/lib.rs", "pub mod inner {}\n"),
+            ("it's my cli/own/Cargo.toml", &package("own")),
+            ("it's my cli/own/src/lib.rs", "pub mod inner {}\n"),
+        ],
+    );
+    let main = "it's my cli/Cargo.toml";
+    assert!(init(&repo, &["--language-pack", "rust=it's my cli"]).ok);
+    let lacks = read(&repo, main).replace("dbg_macro = \"warn\"\n", "");
+    let (_, lints) = lacks.split_once("[workspace.lints.clippy]\n").unwrap();
+    let (lints, _) = lints.split_once("\n[profile.release]").unwrap();
+    let own = format!("{}\n[lints.clippy]\n{lints}", package("own"));
+    files_commit(
+        &repo,
+        &[(main, &lacks), ("it's my cli/own/Cargo.toml", &own)],
+    );
+    let ns = framework_command(&repo);
+    let bin = Path::new(ns.get_program()).parent().unwrap().to_path_buf();
+    let (_, path) = ns.get_envs().find(|(name, _)| *name == "PATH").unwrap();
+    let path = format!("{}:{}", bin.display(), path.unwrap().to_str().unwrap());
+    let run = |script: &str| {
+        let out = Command::new("sh")
+            .args(["-c", script])
+            .env("PATH", &path)
+            .current_dir(&repo.path)
+            .output()
+            .unwrap();
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(out.status.success(), "{script}: {said}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        (report["language_pack_lints_lacking"].clone(), said)
+    };
+    let (listed, said) = run("ns pin set");
+    assert_eq!(
+        listed,
+        serde_json::json!([{
+            "language": "rust",
+            "directory": "it's my cli",
+            "lints": ["dbg_macro"],
+        }])
+    );
+    let (_, command) = said.split_once("To add them, run `").unwrap();
+    let (command, _) = command.split_once('`').unwrap();
+    run(command);
+    assert_eq!(read(&repo, "it's my cli/own/Cargo.toml"), own);
+    let (listed, said) = run("ns pin set");
+    assert_eq!(listed, serde_json::json!([]), "{said}");
+}
