@@ -28,6 +28,7 @@ mod harness;
 mod improve;
 mod instructions;
 mod labels;
+mod language_pack;
 mod layer;
 mod location;
 mod lock;

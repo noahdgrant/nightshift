@@ -14,8 +14,8 @@ use crate::harness::Link;
 use crate::layer::{self, Layer, Recorded};
 use crate::manifest::InitTemplates;
 use crate::{
-    conventions, deploy_page, enforcement, finish, forge, harness, instructions, labels, manifest,
-    settings, status, supervise, sync, vcs,
+    conventions, deploy_page, enforcement, finish, forge, harness, instructions, labels,
+    language_pack, manifest, os, settings, status, supervise, sync, vcs,
 };
 
 const FRAMEWORK_PAGES: [(&str, &str); 4] = [
@@ -131,6 +131,8 @@ pub struct Args {
     /// asked. `yes` changes nothing when the forge takes the repository for another than `origin`.
     #[arg(long, value_name = "ANSWER")]
     require_checks: Option<Choice>,
+    #[command(flatten)]
+    language_packs: language_pack::PackFlags,
 }
 
 fn layer_choose(recorded: Recorded, factory: bool) -> Result<Layer> {
@@ -207,6 +209,21 @@ fn templates_settle(root: &std::path::Path, given: Option<Choice>) -> Result<(Ch
     })
 }
 
+fn language_packs_settle(
+    root: &std::path::Path,
+    flags: &language_pack::PackFlags,
+) -> Result<language_pack::Packs> {
+    let vcs = vcs::get();
+    // The second list holds the files of a repository that has committed none yet.
+    let mut files: Vec<std::path::PathBuf> = vcs
+        .workspace_files_list(root)?
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .collect();
+    files.extend(vcs.workspace_uncommitted_list(root)?);
+    language_pack::settle(root, os::get().as_ref(), &files, flags, &mut line_ask)
+}
+
 /// The skills are left out, for they are no part of the repository's changes.
 fn files_possible(kinds: &[harness::Kind]) -> Vec<&'static str> {
     let mut files = vec![
@@ -244,7 +261,9 @@ pub fn run(args: Args) -> Result<()> {
     if layer == Layer::Factory {
         manifest::human_review_refuse(&root)?;
     }
-    let before = Before::read(&root, files_possible(&manifest::harness_read(&root)?));
+    let packs = language_packs_settle(&root, &args.language_packs)?;
+    let possible = files_possible(&manifest::harness_read(&root)?);
+    let before = Before::read(&root, possible.into_iter().chain(packs.files()));
     let (templates, templates_source) = templates_settle(&root, args.templates)?;
     check_write(&root, args.check, &mut check_ask)?;
     let hosting = enforcement::hosting(vcs::get().as_ref(), forge::get().as_ref(), &root, layer)?;
@@ -274,6 +293,7 @@ pub fn run(args: Args) -> Result<()> {
     settings::file_complete(&root, layer)?;
     finish::write(&root, before_finish)?;
     settings::flag_write(&root, "init", "templates", templates == Choice::Yes)?;
+    packs.write()?;
     let instruction_files = instructions::files_write(&root)?;
     answers.write(&root, !instruction_files.is_empty())?;
     // Before the skills and the hooks, which a repository with the page gets one more of.
@@ -377,6 +397,7 @@ pub fn run(args: Args) -> Result<()> {
                 "chosen": templates == Choice::Yes,
                 "source": templates_source.name(),
             },
+            "language_packs": packs.report(),
             "deploy_page": deploy_page.name(),
             "checks_required": offer.name(),
             "labels_created": ensured.created,

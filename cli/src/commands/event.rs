@@ -1,5 +1,4 @@
 use std::io::{ErrorKind, Write};
-use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
@@ -83,7 +82,7 @@ fn print(log: &RunLog, args: &ListArgs) -> Result<()> {
     let Some(interrupted) = interrupted else {
         return Ok(());
     };
-    while !interrupted.load(Ordering::Relaxed) {
+    while !interrupted.asked() {
         os.sleep(POLL)?;
         let (events, next) = log.events_from(offset)?;
         offset = next;
