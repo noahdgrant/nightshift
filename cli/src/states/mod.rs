@@ -320,7 +320,10 @@ pub(crate) fn sessions_run(
     let log = RunLog::open(ctx.vcs.as_ref(), &root)?;
     let first = kept.next(&unit, state)?;
     let emit: Rc<dyn Fn(serde_json::Value)> = Rc::new(move |event| {
-        // A reader that went away must not stop the session, so a failed write is ignored.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a reader that went away must not stop the session, and the log has the event"
+        )]
         let _ = writeln!(std::io::stdout(), "{}", runlog::event_printed(&event));
         if let Err(e) = log.append(&event) {
             eprintln!("ns: cannot log an event: {e:#}");
@@ -591,7 +594,7 @@ mod tests {
             _: &str,
             _: &str,
         ) -> Result<bool> {
-            unimplemented!()
+            unreachable!()
         }
         fn hooks_set(
             &self,
@@ -616,7 +619,7 @@ mod tests {
             unreachable!()
         }
         fn hook_post_read(&self, _: &str) -> Option<crate::forge::Posted> {
-            unimplemented!()
+            unreachable!()
         }
         fn hook_merge_read(&self, _: &str) -> Option<crate::harness::ToolMerge> {
             unreachable!()

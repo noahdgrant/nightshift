@@ -302,10 +302,10 @@ fn kept_during<T>(
     let before = transcripts.sessions(&id);
     let result = run();
     let after = transcripts.sessions(&id);
-    let tokens = match (before, after) {
-        (Ok(before), Ok(after)) => token_totals::read(harness, &new_sessions(&before, after)).all,
-        (before, after) => {
-            let e = before.err().or(after.err()).unwrap();
+    let new = before.and_then(|before| Ok(new_sessions(&before, after?)));
+    let tokens = match new {
+        Ok(new) => token_totals::read(harness, &new).all,
+        Err(e) => {
             eprintln!("ns: unit {unit}: its sessions cannot be counted: {e:#}");
             Sum {
                 unknown: 1,
@@ -1013,7 +1013,10 @@ impl<F: Fn(u64, UnitHold) -> UnitEnd + Sync> Crew for Threads<'_, '_, F> {
                     tokens: Sum::default(),
                     went_wrong: false,
                 });
-            // The night outlives the thread, so someone always receives it.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the night outlives the thread, so someone always receives it"
+            )]
             let _ = ends.send(end);
         });
         Ok(Start::Started)
@@ -1025,6 +1028,10 @@ impl<F: Fn(u64, UnitHold) -> UnitEnd + Sync> Crew for Threads<'_, '_, F> {
     }
 
     fn end_wait(&mut self) -> UnitEnd {
+        #[expect(
+            clippy::expect_used,
+            reason = "the crew holds a sender next to the receiver, so the channel never closes"
+        )]
         let end = self.ends.1.recv().expect("the crew keeps a sender");
         self.end_note(end)
     }

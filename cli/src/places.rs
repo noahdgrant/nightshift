@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use crate::lock::{self, Holder, UnitHold, UnitLock};
 use crate::os::{self, Os};
-use crate::{manifest, workspace};
+use crate::{leftover, manifest, workspace};
 
 /// Held while places are counted and taken, so two units never take the last.
 const PLACES_LOCK: &str = "places.lock";
@@ -244,7 +244,7 @@ impl Places {
             // lock.
             if ticket_parse(&name).is_some() && lock::lock_holder(&self.state_dir, &name).is_none()
             {
-                let _ = std::fs::remove_file(self.state_dir.join(&name));
+                leftover::file_sweep(&self.state_dir.join(&name));
             }
         }
         let last = tickets_list(&self.state_dir)?.last().map_or(0, |t| t.n);

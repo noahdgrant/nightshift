@@ -3,7 +3,7 @@
 
 use serde_json::{json, Value};
 
-use crate::common::{git, script, Repo};
+use crate::common::{file_clear, git, script, Repo};
 use crate::risk::{tools_kept, BARE};
 use crate::run::{
     base_advance_script, base_advanced, base_advanced_for_ship, base_moves_on_checks,
@@ -1155,7 +1155,7 @@ fn shipped_by_an_older_ns() -> (Repo, String) {
         content: "another thing\n",
         ..Fakes::passing()
     };
-    let _ = std::fs::remove_file(bin(&repo).join("verified"));
+    file_clear(&bin(&repo).join("verified"));
     let path = tools(&repo, &failing);
     let amend = "echo reworked > thing.txt; git add -A; \
                  git -c user.name=t -c user.email=t@t commit -q --amend --no-edit";
@@ -1532,7 +1532,7 @@ fn a_kept_commit_whose_file_a_later_build_fixes_ships_with_no_second_refusal() {
     let ran = run_with(&repo, &path, &[]);
     let (_, keep) = ways_out(&said_by(&ran));
     refused_for_theirs(&repo, ran);
-    let _ = std::fs::remove_file(bin(&repo).join("reviewed"));
+    file_clear(&bin(&repo).join("reviewed"));
     let fails_once = Fakes {
         first_review: FAIL,
         ..Fakes::passing()

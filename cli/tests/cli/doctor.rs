@@ -1,4 +1,4 @@
-use crate::common::{labels_json, script, Repo};
+use crate::common::{file_clear, labels_json, script, Repo};
 
 use assert_cmd::Command;
 use serde_json::Value;
@@ -139,7 +139,7 @@ impl Setup {
         let path = self.tmp().join("protection.json");
         match required {
             None => {
-                let _ = std::fs::remove_file(path);
+                file_clear(&path);
             }
             Some(names) => {
                 let json: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
@@ -159,7 +159,7 @@ impl Setup {
         let path = self.tmp().join("rules.json");
         match required {
             None => {
-                let _ = std::fs::remove_file(path);
+                file_clear(&path);
             }
             Some(names) => {
                 let json: Vec<String> = names
@@ -186,7 +186,7 @@ impl Setup {
                 std::fs::create_dir_all(&dir).unwrap();
                 std::fs::write(path, format!("on: [pull_request, merge_group]\njobs:\n  a:\n    name: {check}\n    runs-on: x\n    steps: [{{ run: a }}]\n")).unwrap();
             } else {
-                let _ = std::fs::remove_file(path);
+                file_clear(&path);
             }
         }
     }
@@ -1260,7 +1260,7 @@ fn instructions_linked_out_of_the_repository_fail_when_init_wrote_no_convention(
     let theirs = setup.tmp().join("shared.md");
     std::fs::write(&theirs, "theirs\n").unwrap();
     for name in ["AGENTS.md", "CLAUDE.md"] {
-        let _ = std::fs::remove_file(setup.repo.path.join(name));
+        file_clear(&setup.repo.path.join(name));
     }
     std::os::unix::fs::symlink(&theirs, setup.repo.path.join("CLAUDE.md")).unwrap();
     only_fails(&setup, "instructions", "outside the repository");
@@ -1575,7 +1575,10 @@ fn a_failing_tool_that_leaves_a_process_running_is_still_reported() {
     tools_set(&setup, r#"["tool"]"#);
     let (ok, report) = setup.doctor();
     let left = std::fs::read_to_string(&pid).unwrap();
-    let _ = std::process::Command::new("kill").arg(left.trim()).status();
+    std::process::Command::new("kill")
+        .arg(left.trim())
+        .status()
+        .unwrap();
     assert!(!ok, "{report}");
     assert_eq!(
         check(&report, "tools")["detail"],

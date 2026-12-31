@@ -416,6 +416,10 @@ pub fn first_unowned(
             free.push(path.to_string());
             continue;
         }
+        #[expect(
+            clippy::expect_used,
+            reason = "FIRST is a constant, and a test reads each of its patterns"
+        )]
         let pattern = Pattern::parse(first).expect("a pattern of FIRST can be read");
         let deeper = tracked.iter().filter(|f| pattern.matches(f) && is_free(f));
         free.extend(deeper.cloned());

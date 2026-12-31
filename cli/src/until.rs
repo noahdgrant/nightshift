@@ -11,7 +11,7 @@ pub fn deadline_find(now: DateTime<Local>, time: NaiveTime) -> DateTime<Local> {
 
 pub fn time_parse(text: &str) -> Result<NaiveTime, String> {
     NaiveTime::parse_from_str(text, "%H:%M")
-        .map_err(|_| format!("{text:?} is not a time of day like 06:30"))
+        .map_err(|e| format!("{text:?} is not a time of day like 06:30: {e}"))
 }
 
 #[cfg(test)]
@@ -50,5 +50,9 @@ mod tests {
         for bad in ["", "25:00", "06:30:00", "tomorrow"] {
             assert!(time_parse(bad).is_err(), "{bad}");
         }
+        assert_eq!(
+            time_parse("25:00").unwrap_err(),
+            "\"25:00\" is not a time of day like 06:30: input is out of range"
+        );
     }
 }

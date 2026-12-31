@@ -2,7 +2,7 @@ use crate::common;
 use crate::night::in_half_a_day;
 
 use assert_cmd::Command;
-use common::{git, lock_wait_seen, output_wait, script, Repo};
+use common::{file_clear, git, lock_wait_seen, output_wait, script, Repo};
 
 pub struct Fakes {
     pub first_verdict: &'static str,
@@ -229,7 +229,7 @@ pub fn tools(repo: &Repo, fakes: &Fakes) -> String {
     };
     let lint_fails = r#"echo '[{"name":"lint","bucket":"fail","state":"FAILURE","link":"https://github.com/o/r/actions/runs/7/job/1"}]'; exit 1"#;
     // Running the checks again looks at them once to find their runs.
-    let _ = std::fs::remove_file(bin.join("ci-looks"));
+    file_clear(&bin.join("ci-looks"));
     let cancelled = r#"echo '[{"name":"e2e","bucket":"cancel","state":"CANCELLED","link":"https://github.com/o/r/actions/runs/7/job/2"}]'; exit 1"#;
     let fails_for = |looks: u32, failed: &str| {
         format!(
@@ -8526,7 +8526,7 @@ fn without_a_local_recheck_a_refresh_that_timed_out_waits_for_the_checks_still_r
         ..Fakes::passing()
     };
     let path = tools(&repo, &slow);
-    let _ = std::fs::remove_file(repo.path.parent().unwrap().join("bin/looked"));
+    file_clear(&repo.path.parent().unwrap().join("bin/looked"));
     let looks = pr_checks_looks(&repo);
     let out = run_stdout(&repo, &path);
     assert_eq!(out[0]["refresh"], "rechecked", "{out:?}");
@@ -11355,7 +11355,7 @@ fn env_seen_after(
         ),
     );
     // Whether the run ends well is not what is looked at here.
-    let _ = Command::cargo_bin("ns")
+    Command::cargo_bin("ns")
         .unwrap()
         .args([
             "unit",
@@ -11373,7 +11373,8 @@ fn env_seen_after(
         .env("GIT_COMMITTER_NAME", "t")
         .env("GIT_COMMITTER_EMAIL", "t@example.com")
         .current_dir(&repo.path)
-        .assert();
+        .output()
+        .unwrap();
     let lines = |file: &std::path::Path| {
         std::fs::read_to_string(file)
             .unwrap_or_default()

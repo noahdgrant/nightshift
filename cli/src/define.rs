@@ -8,7 +8,7 @@ use crate::harness::Harness;
 use crate::plan::Planned;
 use crate::record::{self, Record, Records};
 use crate::vcs::Vcs;
-use crate::{auto, brief, plan, record_approval, skill, status};
+use crate::{auto, brief, leftover, plan, record_approval, skill, status};
 
 /// A bug nobody has reproduced is among them, for the session asked the person first whether to go
 /// on without a diagnosis.
@@ -41,7 +41,7 @@ pub fn run(
         .join(format!("{number}.md"));
     std::fs::create_dir_all(file.parent().context("the spec has no directory")?)?;
     // A spec left by an earlier session is not this one's.
-    let _ = std::fs::remove_file(&file);
+    leftover::file_gone(&file)?;
     let ended = harness.session_interact(root, &prompt(&unit, &described, &file)?)?;
     let mut spec = std::fs::read_to_string(&file).unwrap_or_default();
     if spec.trim().is_empty() {
@@ -67,7 +67,7 @@ pub fn run(
     if plan::status_kept(&unit, &MOVES_ON).is_none() {
         status::unit_status_set(forge, root, number, status::NEEDS_DEFINE)?;
     }
-    let _ = std::fs::remove_file(&file);
+    leftover::file_remove(&file);
     if !approved(spec.trim())? {
         return Ok(None);
     }

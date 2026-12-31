@@ -4,7 +4,7 @@ use assert_cmd::assert::Assert;
 use assert_cmd::Command;
 use serde_json::{json, Value};
 
-use crate::common::{git, script, Repo};
+use crate::common::{file_clear, git, path_with_git_alone, script, Repo};
 
 fn bin(repo: &Repo) -> PathBuf {
     repo.path.parent().unwrap().join("bin")
@@ -366,6 +366,22 @@ fn a_command_that_fails_or_takes_too_long_is_counted_apart_from_a_wrong_output()
         assert_eq!((&case["errors"], &case["wrong"]), (&json!(1), &json!(0)));
         assert!(stderr(&out).contains(why), "{}", stderr(&out));
     }
+}
+
+#[test]
+fn a_kill_that_cannot_run_is_said_once_and_stops_nothing() {
+    let repo = Repo::new();
+    file(&repo, "evals/shout/command", "read line; echo \"$line\"");
+    case(&repo, "shout", "loud", &[("holds", "says: make tea.\n")]);
+    let path = path_with_git_alone(&repo);
+    std::os::unix::fs::symlink("/bin/sh", path.join("sh")).unwrap();
+    let out = eval_command(&repo, "shout", "", &["--runs", "2"])
+        .env("PATH", path)
+        .assert()
+        .success();
+    assert_eq!(report(&out)["cases"][0]["matches"], 2);
+    let err = stderr(&out);
+    assert_eq!(err.matches("cannot run kill").count(), 1, "{err}");
 }
 
 #[test]
@@ -1155,7 +1171,7 @@ pwd > "$b/cwd"
 say tea"#;
     // Once from the main checkout and once from the other one.
     for from in [&repo.path, &beside] {
-        let _ = std::fs::remove_file(bin(&repo).join("claude.count"));
+        file_clear(&bin(&repo).join("claude.count"));
         let mut ns = eval_command(&repo, "tea", body, &["--runs", "1"]);
         ns.current_dir(from).env("PWD", from).env("OLDPWD", from);
         ns.assert().success();

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
+use crate::leftover;
 use crate::os::{self, Os};
 
 pub struct Lock {
@@ -19,11 +20,19 @@ pub struct Lock {
 impl Drop for Lock {
     fn drop(&mut self) {
         // Removed while still locked, so no one can take it between the two.
-        let _ = std::fs::remove_file(&self.path);
-        // Let go explicitly: a process another thread is starting may hold a copy of the
-        // descriptor until it execs, and the lock lasts until every copy is closed.
-        let _ = self.file.unlock();
+        leftover::file_sweep(&self.path);
+        let_go(&self.file);
     }
+}
+
+/// Not left to the close of `file`: a process another thread is starting may hold a copy of the
+/// descriptor until it execs, and the lock lasts until every copy is closed.
+fn let_go(file: &File) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the close of the file, which follows, lets go of what could not be unlocked"
+    )]
+    let _ = file.unlock();
 }
 
 pub fn lock_take(dir: &Path, name: &str, busy: &str) -> Result<Lock> {
@@ -88,7 +97,8 @@ impl Drop for UnitLock {
     fn drop(&mut self) {
         if let Some(hold) = &self.hold {
             os::stop_disarm();
-            let _ = std::fs::remove_file(&hold.stop);
+            // One that stays names this hold, so it stops no later one.
+            leftover::file_sweep(&hold.stop);
         }
     }
 }
@@ -172,16 +182,13 @@ impl Holder {
 
 pub fn lock_holder(dir: &Path, name: &str) -> Option<Holder> {
     let path = dir.join(name);
-    holder_probe(File::open(&path).ok()?, &path)
+    holder_probe(&File::open(&path).ok()?, &path)
 }
 
-fn holder_probe(file: File, path: &Path) -> Option<Holder> {
+fn holder_probe(file: &File, path: &Path) -> Option<Holder> {
     match file.try_lock_shared() {
-        // Let go at once, not when `file` drops: a process another thread is starting may hold a
-        // copy of the descriptor until it execs, and the shared lock lasts until every copy is
-        // closed.
         Ok(()) => {
-            let _ = file.unlock();
+            let_go(file);
             None
         }
         Err(TryLockError::WouldBlock) => {
@@ -512,7 +519,7 @@ mod tests {
         std::fs::write(&path, "").unwrap();
         let probe = File::open(&path).unwrap();
         let copy = probe.try_clone().unwrap();
-        assert_eq!(holder_probe(probe, &path), None);
+        assert_eq!(holder_probe(&probe, &path), None);
         File::open(&path).unwrap().try_lock().unwrap();
         drop(copy);
     }

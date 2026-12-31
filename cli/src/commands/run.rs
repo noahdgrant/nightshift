@@ -1634,10 +1634,11 @@ mod tests {
 
     fn events_with(gates: Gates, facts: impl Fn(State) -> Done) -> Vec<Value> {
         let mut events = Vec::new();
-        let _ = walk("u1", State::START, gates, 2, |s, _| facts(s), &mut |e| {
+        walk("u1", State::START, gates, 2, |s, _| facts(s), &mut |e| {
             events.push(e);
             Ok(())
-        });
+        })
+        .unwrap();
         events
     }
 
@@ -1668,7 +1669,7 @@ mod tests {
     #[test]
     fn a_waiting_event_repeats_the_facts_of_the_move_before_it() {
         let mut events = Vec::new();
-        let _ = walk(
+        walk(
             "u1",
             State::Review,
             Gates::Stop,
@@ -1678,7 +1679,8 @@ mod tests {
                 events.push(e);
                 Ok(())
             },
-        );
+        )
+        .unwrap();
         assert_eq!(
             events[2],
             json!({
@@ -1691,7 +1693,7 @@ mod tests {
     #[test]
     fn a_waiting_event_after_a_move_with_no_facts_has_only_unit_and_waiting() {
         let mut events = Vec::new();
-        let _ = walk(
+        walk(
             "u1",
             State::Setup,
             Gates::Stop,
@@ -1701,7 +1703,8 @@ mod tests {
                 events.push(e);
                 Ok(())
             },
-        );
+        )
+        .unwrap();
         assert_eq!(events[2], json!({ "unit": "u1", "waiting": "build" }));
     }
 
@@ -1721,7 +1724,7 @@ mod tests {
             }
         };
         let mut events = Vec::new();
-        let _ = walk(
+        walk(
             "u1",
             State::Review,
             Gates::Stop,
@@ -1731,7 +1734,8 @@ mod tests {
                 events.push(e);
                 Ok(())
             },
-        );
+        )
+        .unwrap();
         for event in &events[1..] {
             assert_eq!(event["sessions"][0]["name"], "Behavior", "{event}");
             assert_eq!(event["findings"], 2, "{event}");
@@ -1922,7 +1926,7 @@ mod tests {
     #[test]
     fn a_change_request_left_for_a_person_is_logged_as_waiting_for_human_not_failed() {
         let mut events = Vec::new();
-        let _ = walk(
+        walk(
             "u1",
             State::Ship,
             Gates::Auto,
@@ -1938,7 +1942,8 @@ mod tests {
                 events.push(e);
                 Ok(())
             },
-        );
+        )
+        .unwrap();
         assert_eq!(
             events[1],
             json!({
@@ -2032,7 +2037,7 @@ mod tests {
     #[test]
     fn every_move_logs_the_attempt_of_the_state_it_goes_to() {
         let mut events = Vec::new();
-        let _ = walk(
+        walk(
             "u1",
             State::START,
             Gates::Auto,
@@ -2048,7 +2053,8 @@ mod tests {
                 events.push(e);
                 Ok(())
             },
-        );
+        )
+        .unwrap_err();
         let seen: Vec<(String, u64)> = events
             .iter()
             .skip(1)
@@ -2135,7 +2141,7 @@ mod tests {
 
     fn reasons(outcome: fn() -> Outcome) -> Vec<String> {
         let mut events = Vec::new();
-        let _ = walk(
+        walk(
             "u1",
             State::START,
             Gates::Auto,
@@ -2145,7 +2151,8 @@ mod tests {
                 events.push(e);
                 Ok(())
             },
-        );
+        )
+        .unwrap_err();
         events
             .iter()
             .filter_map(|e| e["reason"].as_str().map(String::from))
@@ -2191,7 +2198,7 @@ mod tests {
             ]
         );
         let (mut events, mut ships) = (Vec::new(), 0);
-        let _ = walk(
+        walk(
             "u1",
             State::START,
             Gates::Auto,
@@ -2209,7 +2216,8 @@ mod tests {
                 events.push(e);
                 Ok(())
             },
-        );
+        )
+        .unwrap();
         assert_eq!(
             events[4],
             json!({
@@ -2297,7 +2305,7 @@ mod tests {
 
         let mut reviews = 0;
         let mut events = Vec::new();
-        let _ = walk(
+        walk(
             "u1",
             State::START,
             Gates::Auto,
@@ -2318,7 +2326,8 @@ mod tests {
                 events.push(e);
                 Ok(())
             },
-        );
+        )
+        .unwrap_err();
         let seen: Vec<String> = events
             .iter()
             .skip(1)
@@ -2367,7 +2376,7 @@ mod tests {
         );
         assert!(!finished);
         let mut events = Vec::new();
-        let _ = walk(
+        walk(
             "u1",
             State::Ship,
             Gates::Auto,
@@ -2377,7 +2386,8 @@ mod tests {
                 events.push(e);
                 Ok(())
             },
-        );
+        )
+        .unwrap_err();
         let reasons: Vec<_> = events.iter().filter_map(|e| e["reason"].as_str()).collect();
         assert_eq!(reasons, ["checks_infra", "checks_infra"]);
     }

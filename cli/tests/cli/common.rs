@@ -361,6 +361,14 @@ impl Repo {
     }
 }
 
+/// Removes the file, when there is one.
+pub fn file_clear(path: &Path) {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        removed => removed.unwrap(),
+    }
+}
+
 /// A child process writes the file, so this process never has it open for writing. If it did, a
 /// process another test thread started meanwhile would inherit that descriptor and keep the file
 /// busy until it execs, and running the script then fails with "text file busy".

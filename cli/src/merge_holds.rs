@@ -253,9 +253,10 @@ pub fn path_holds(forge: &dyn Forge, at: &Path, seen: &ChangeRequestSeen) -> Res
     let [first, second, third] = codeowners::PLACES;
     let files = [first, second, third, two_approvals::FILE];
     let found = forge.base_files_read(at, seen, &files)?;
-    let found: [Committed; 4] = found
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("the forge did not give every file asked for"))?;
+    let found: [Committed; 4] = found.try_into().map_err(|found: Vec<Committed>| {
+        let (given, asked) = (found.len(), files.len());
+        anyhow::anyhow!("the forge did not give every file asked for: {given} of {asked}")
+    })?;
     let [first, second, third, settings] = found;
     let rules = PathRules {
         two: two_approvals::of(settings),

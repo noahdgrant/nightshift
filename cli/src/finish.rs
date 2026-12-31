@@ -17,7 +17,7 @@ use crate::loose::{self, plain};
 use crate::manifest::{self, CheckBeforeFinish};
 use crate::os::Os;
 use crate::vcs::{EpochNanos, Vcs};
-use crate::{checks, settings};
+use crate::{checks, leftover, settings};
 
 pub const HOOKS: [Hook; 2] = [
     Hook {
@@ -255,7 +255,7 @@ fn old_remove(file: &Path) {
             .ok()
             .and_then(|t| t.elapsed().ok());
         if age.is_some_and(|age| age > KEPT) {
-            let _ = std::fs::remove_file(entry.path());
+            leftover::file_sweep(&entry.path());
         }
     }
 }

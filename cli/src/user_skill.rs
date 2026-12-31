@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 
 use crate::harness::{self, Kind};
-use crate::skill;
+use crate::{leftover, skill};
 
 /// How the line starts by which `ns` knows a copy it wrote, whatever its version. The line is a
 /// comment in the frontmatter, so a harness does not show it to a session.
@@ -70,9 +70,7 @@ fn place(dir: &Path, text: &str) -> Result<Placed> {
     let new = dir.join(format!(".SKILL.md.{}", std::process::id()));
     std::fs::write(&new, wanted)
         .and_then(|()| std::fs::rename(&new, &file))
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&new);
-        })
+        .inspect_err(|_| leftover::file_remove(&new))
         .with_context(failed)?;
     Ok(Placed::Written)
 }
