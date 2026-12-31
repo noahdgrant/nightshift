@@ -2197,7 +2197,7 @@ fn api_merge_read<'a>(words: impl Iterator<Item = &'a String>) -> Option<ChangeR
             .map(|short| short.joined)
             .or(long.map(|value| value.strip_prefix('=').unwrap_or(value)));
         let method = match joined {
-            Some("") => words.get(i + 1).copied(),
+            Some("") => words.iter().skip(i).nth(1).copied(),
             method => method,
         };
         method.is_some_and(|m| m.eq_ignore_ascii_case("PUT"))

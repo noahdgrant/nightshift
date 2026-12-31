@@ -125,7 +125,9 @@ pub fn later_find(log: &RunLog) -> Result<Vec<(u64, Vec<Outstanding>)>> {
         let (Some(line), Some(section)) = (e.item, e.section) else {
             continue;
         };
-        let tried = seen.map_or(0, |seen| items.remove(seen).1) + 1;
+        let tried = seen
+            .map_or(0, |seen| items.remove(seen).1)
+            .saturating_add(1);
         items.push((
             Outstanding {
                 id: id.to_string(),

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, Datelike, Duration, NaiveDate};
+use chrono::{DateTime, Datelike, Duration};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -9,6 +9,7 @@ use crate::finding_outcomes;
 use crate::forge::EpochSeconds;
 use crate::harness::{Harness, Tokens, Usage};
 use crate::loose::{object, objects, plain, Field};
+use crate::numbers::{float, percent, ratio};
 use crate::review_rounds;
 use crate::rubric::Grade;
 use crate::runlog;
@@ -201,14 +202,16 @@ pub fn weeks_back(now: i64, weeks: u32) -> Vec<String> {
     let Some(today) = DateTime::from_timestamp(now, 0).map(|t| t.date_naive()) else {
         return Vec::new();
     };
-    let monday: NaiveDate = today - Duration::days(today.weekday().num_days_from_monday().into());
-    (0..weeks)
-        .rev()
-        .map(|back| {
-            let week = (monday - Duration::weeks(back.into())).iso_week();
+    // No week is before the first date there is.
+    let mut keys: Vec<String> = (0..weeks)
+        .map_while(|back| today.checked_sub_signed(Duration::weeks(back.into())))
+        .map(|day| {
+            let week = day.iso_week();
             format!("{}-W{:02}", week.year(), week.week())
         })
-        .collect()
+        .collect();
+    keys.reverse();
+    keys
 }
 
 fn version_key(version: &str) -> Vec<u64> {
@@ -359,8 +362,8 @@ pub fn report(entries: &[Entry], now: i64, weeks: u32) -> Report {
         for k in &kept {
             let Some(period) = period_of(k) else { continue };
             let t = tally.entry((period, k.entry.rubric.clone())).or_default();
-            t.grades += 1;
-            t.passed += usize::from(k.entry.pass);
+            t.grades = t.grades.saturating_add(1);
+            t.passed = t.passed.saturating_add(usize::from(k.entry.pass));
         }
         tally
     };
@@ -405,10 +408,16 @@ const MERGE: &str = "merge";
 
 /// `values` are sorted. `None` when there are none.
 pub fn quantile(values: &[f64], q: f64) -> Option<f64> {
-    let at = q * values.len().saturating_sub(1) as f64;
-    let low = values.get(at.floor() as usize)?;
-    let high = values.get(at.ceil() as usize)?;
+    let at = q * float(values.len().saturating_sub(1) as u64);
+    let placed = || values.iter().zip((0_u32..).map(f64::from));
+    let (low, _) = placed().take_while(|(_, place)| *place <= at).last()?;
+    let (high, _) = placed().find(|(_, place)| *place >= at)?;
     Some(low + (high - low) * at.fract())
+}
+
+/// Zero for a time that ends before it starts.
+fn hours(seconds: i64) -> f64 {
+    float(u64::try_from(seconds).unwrap_or(0)) / 3600.0
 }
 
 fn waits(events: &[runlog::Entry], now: i64, weeks: u32) -> Vec<WaitRow> {
@@ -431,7 +440,7 @@ fn waits(events: &[runlog::Entry], now: i64, weeks: u32) -> Vec<WaitRow> {
             by_week
                 .entry((week, waited))
                 .or_default()
-                .push(seconds.max(0) as f64 / 3600.0);
+                .push(hours(seconds));
         }
     };
     for approved in stages::approvals(events) {
@@ -439,7 +448,7 @@ fn waits(events: &[runlog::Entry], now: i64, weeks: u32) -> Vec<WaitRow> {
     }
     for (unit, merged_at) in merged {
         if let Some(from) = first.get(unit) {
-            wait(MERGE, merged_at, merged_at - from);
+            wait(MERGE, merged_at, merged_at.saturating_sub(*from));
         }
     }
     weeks_back(now, weeks)
@@ -464,7 +473,7 @@ fn entry_tokens(sessions: &[SessionUse]) -> Option<u64> {
         .iter()
         .filter_map(|s| s.usage.tokens)
         .map(|t| t.billable())
-        .reduce(|a, b| a + b)
+        .reduce(u64::saturating_add)
 }
 
 pub fn unit_tokens(entries: &[Entry], unit: &str) -> Option<u64> {
@@ -481,7 +490,7 @@ fn retro_tokens(sessions: &[SessionUse]) -> u64 {
         .filter(|s| s.state == "retrospective")
         .filter_map(|s| s.usage.tokens)
         .map(|t| t.billable())
-        .sum()
+        .fold(0, u64::saturating_add)
 }
 
 pub fn kept_tokens(harness: &dyn Harness, transcripts: &[String]) -> Option<u64> {
@@ -554,7 +563,7 @@ fn cycles(
             .get(unit)
             .map_or((None, 0), |g| (g.tokens, g.retro_tokens));
         by_week.entry(week).or_default().push(MergedUnit {
-            hours: (merged_at - from).max(0) as f64 / 3600.0,
+            hours: hours(merged_at.saturating_sub(*from)),
             tokens,
             retro_tokens,
         });
@@ -564,20 +573,19 @@ fn cycles(
         .filter_map(|period| {
             let units = by_week.remove(period)?;
             let mut hours: Vec<f64> = units.iter().map(|u| u.hours).collect();
-            let mut tokens: Vec<f64> = units
-                .iter()
-                .filter_map(|u| u.tokens)
-                .map(|t| t as f64)
-                .collect();
+            let mut tokens: Vec<f64> = units.iter().filter_map(|u| u.tokens).map(float).collect();
             hours.sort_by(f64::total_cmp);
             tokens.sort_by(f64::total_cmp);
-            let all: u64 = units.iter().filter_map(|u| u.tokens).sum();
+            let all: u64 = units
+                .iter()
+                .filter_map(|u| u.tokens)
+                .fold(0, u64::saturating_add);
             let retro: u64 = units
                 .iter()
                 .filter(|u| u.tokens.is_some())
                 .map(|u| u.retro_tokens)
-                .sum();
-            let retro_share = (all > 0).then(|| 100.0 * retro as f64 / all as f64);
+                .fold(0, u64::saturating_add);
+            let retro_share = (all > 0).then(|| 100.0 * float(retro) / float(all));
             Some(CycleRow {
                 period: period.clone(),
                 units: units.len(),
@@ -585,7 +593,7 @@ fn cycles(
                 p90_hours: quantile(&hours, 0.9)?,
                 median_tokens: quantile(&tokens, 0.5),
                 p90_tokens: quantile(&tokens, 0.9),
-                no_tokens: units.len() - tokens.len(),
+                no_tokens: units.len().saturating_sub(tokens.len()),
                 retro_share,
                 above_level: retro_share.is_some_and(|s| s > level),
             })
@@ -600,8 +608,8 @@ fn cycles(
             continue;
         };
         let t = unmerged_by_week.entry(week).or_default();
-        t.0 += 1;
-        t.1 += tokens;
+        t.0 = t.0.saturating_add(1);
+        t.1 = t.1.saturating_add(tokens);
     }
     let unmerged = keys
         .into_iter()
@@ -784,7 +792,7 @@ impl Report {
                 "rubric": c.rubric,
                 "grades": c.grades,
                 "passed": c.passed,
-                "pass_rate": c.passed as f64 / c.grades as f64,
+                "pass_rate": ratio(c.passed, c.grades),
             })
         };
         let weeks = self.weeks.iter().map(|c| line("week", c));
@@ -875,11 +883,7 @@ fn table(title: &str, keys: &[String], rubrics: &[String], cells: &[Cell]) -> St
                     .iter()
                     .find(|c| &c.period == key && &c.rubric == rubric)
                     .map_or("-".to_string(), |c| {
-                        format!(
-                            "{:.0}% ({})",
-                            100.0 * c.passed as f64 / c.grades as f64,
-                            c.grades
-                        )
+                        format!("{:.0}% ({})", percent(c.passed, c.grades), c.grades)
                     }),
             );
         }
@@ -921,7 +925,7 @@ mod tests {
             unit: "1".into(),
             rubric: rubric.into(),
             pass,
-            at: NOW - days_ago * 86_400,
+            at: NOW.strict_sub(days_ago.strict_mul(86_400)),
             version: version.into(),
             sessions: Vec::new(),
         }
@@ -1664,6 +1668,24 @@ mod tests {
     fn the_weeks_end_with_the_week_of_now() {
         assert_eq!(week_of(NOW).unwrap(), "2026-W45");
         assert_eq!(weeks_back(NOW, 3), ["2026-W43", "2026-W44", "2026-W45"]);
+    }
+
+    #[test]
+    fn the_weeks_stop_at_the_first_date_there_is() {
+        let first = DateTime::<chrono::Utc>::MIN_UTC.timestamp();
+        assert_eq!(weeks_back(first, 3).len(), 1);
+    }
+
+    #[test]
+    fn a_wrong_token_count_ends_no_report() {
+        let tokens = Tokens {
+            input: u64::MAX,
+            output: 1,
+            ..Tokens::default()
+        };
+        let mut graded = entry("spec-followed", true, 0, "1");
+        graded.sessions = vec![used("build", None, Some(tokens)); 2];
+        assert_eq!(unit_tokens(&[graded], "1"), Some(u64::MAX));
     }
 
     #[test]

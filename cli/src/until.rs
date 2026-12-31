@@ -2,11 +2,13 @@ use chrono::{DateTime, Duration, Local, NaiveTime, TimeZone};
 
 pub fn deadline_find(now: DateTime<Local>, time: NaiveTime) -> DateTime<Local> {
     let today = now.date_naive();
-    [today, today + Duration::days(1)]
+    [Some(today), today.succ_opt()]
         .into_iter()
+        .flatten()
         .filter_map(|day| Local.from_local_datetime(&day.and_time(time)).earliest())
         .find(|at| *at > now)
-        .unwrap_or(now + Duration::days(1))
+        .or_else(|| now.checked_add_signed(Duration::days(1)))
+        .unwrap_or(now)
 }
 
 pub fn time_parse(text: &str) -> Result<NaiveTime, String> {

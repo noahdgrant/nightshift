@@ -527,13 +527,13 @@ fn night_run(
         Ok(Some(scan)) => {
             if scan.failed() {
                 eprintln!("ns: scan: {}", scan.describe());
-                failed += 1;
+                failed = failed.saturating_add(1);
             }
             scan_noted.replace(Some(scan.describe()));
         }
         Err(e) => {
             eprintln!("ns: scan: {e:#}");
-            failed += 1;
+            failed = failed.saturating_add(1);
             scan_noted.replace(Some(format!("It could not be made: {e:#}")));
         }
     }
@@ -547,7 +547,7 @@ fn night_run(
         .collect();
     let waiting: Vec<u64> = plan.triage.iter().map(|u| u.number).collect();
     let mut tried: HashSet<u64> = waiting.iter().copied().collect();
-    failed += triage::units_triage(
+    failed = failed.saturating_add(triage::units_triage(
         forge.as_ref(),
         harness.as_ref(),
         vcs,
@@ -555,7 +555,7 @@ fn night_run(
         &waiting,
         &triage_sessions,
         streak,
-    );
+    ));
     // Triage may have sent units to be reproduced.
     let open = forge.unit_list(root)?;
     let repro: Vec<u64> = auto::plan(&open, &HashMap::new(), &filter, &Taken::default())
@@ -563,7 +563,7 @@ fn night_run(
         .iter()
         .map(|u| u.number)
         .collect();
-    failed += troubleshoot::units_troubleshoot(
+    failed = failed.saturating_add(troubleshoot::units_troubleshoot(
         forge.as_ref(),
         harness.as_ref(),
         vcs,
@@ -571,8 +571,8 @@ fn night_run(
         &repro,
         &troubleshoot_sessions,
         streak,
-    );
-    failed += later_checks(args, log, root, deadline, streak);
+    ));
+    failed = failed.saturating_add(later_checks(args, log, root, deadline, streak));
     let limits = Night {
         first: approved,
         max_units: args.max_units,
@@ -645,11 +645,11 @@ fn night_run(
             eprintln!("ns: cannot remove the night's open offers: {e:#}");
         }
     }
-    Ok(failed + ran?)
+    Ok(failed.saturating_add(ran?))
 }
 
 fn signals_look(looker: &Looker, signals: &[Signal], noted: &mut Vec<Checked>) -> usize {
-    let mut failed = 0;
+    let mut failed = 0_usize;
     for signal in signals {
         if os::runner_stop_requested().is_some() {
             break;
@@ -659,7 +659,7 @@ fn signals_look(looker: &Looker, signals: &[Signal], noted: &mut Vec<Checked>) -
                 println!("{}", checked.line());
                 if checked.failed() {
                     eprintln!("ns: signal {}: {}", checked.signal, checked.describe());
-                    failed += 1;
+                    failed = failed.saturating_add(1);
                 }
                 noted.push(checked);
             }
@@ -702,7 +702,7 @@ fn later_checks(
             return 0;
         }
     };
-    let mut failed = 0;
+    let mut failed = 0_usize;
     for (unit, items) in later {
         if streak.reached() || os::runner_stop_requested().is_some() {
             break;
@@ -734,7 +734,7 @@ fn later_checks(
             if harness::halt_of(&e).is_some() {
                 streak.error_record(unit, &e, false);
             } else {
-                failed += 1;
+                failed = failed.saturating_add(1);
             }
         }
     }
@@ -1109,7 +1109,7 @@ fn units_run(
     crew: &mut dyn Crew,
     became_ready: &mut Vec<u64>,
 ) -> Result<usize> {
-    let mut failed = 0;
+    let mut failed = 0_usize;
     let mut tokens = Sum::default();
     let mut started = Started::default();
     let mut said: Option<Wait> = None;
@@ -1164,8 +1164,14 @@ fn units_run(
                         };
                     };
                     let now = os.time_now();
-                    let wait = (at - now).to_std().unwrap_or_default().min(limits.poll);
-                    let next_look = now + chrono::Duration::from_std(wait)?;
+                    let wait = at
+                        .signed_duration_since(now)
+                        .to_std()
+                        .unwrap_or_default()
+                        .min(limits.poll);
+                    let next_look = now
+                        .checked_add_signed(chrono::Duration::from_std(wait)?)
+                        .context("the next look is after the last date there is")?;
                     println!("{}", json!({ "idle": next_look.to_rfc3339() }));
                     eprintln!(
                         "ns: no unit is ready; looking again at {}",
@@ -1174,7 +1180,7 @@ fn units_run(
                     let end = pause(os, crew, wait)?;
                     if end.is_none() && os::runner_stop_requested().is_none() && os.time_now() < at
                     {
-                        failed += look(streak)?;
+                        failed = failed.saturating_add(look(streak)?);
                     }
                     Ok(end)
                 }
@@ -1231,7 +1237,11 @@ fn place_wait(
         if end.is_some()
             || os::runner_stop_requested().is_some()
             || limits.deadline.is_some_and(|at| now >= at)
-            || (now - began).to_std().unwrap_or_default() >= limits.poll
+            || now
+                .signed_duration_since(began)
+                .to_std()
+                .unwrap_or_default()
+                >= limits.poll
         {
             return Ok(end);
         }
@@ -1337,7 +1347,7 @@ fn pause(os: &dyn Os, crew: &mut dyn Crew, wait: Duration) -> Result<Option<Unit
             }
             return Err(e);
         }
-        left -= step;
+        left = left.saturating_sub(step);
     }
 }
 
@@ -1373,7 +1383,7 @@ fn end_settle(
         }
         Err(e) => {
             eprintln!("ns: unit {unit}: {e:#}");
-            *failed += 1;
+            *failed = failed.saturating_add(1);
             streak.error_record(unit, e, end.went_wrong);
         }
         Ok(()) => streak.record(unit, false),
@@ -1855,7 +1865,8 @@ mod tests {
             self.0.get()
         }
         fn sleep(&self, duration: Duration) -> Result<()> {
-            self.0.set(self.0.get() + Span::from_std(duration).unwrap());
+            let slept = Span::from_std(duration).unwrap();
+            self.0.set(self.0.get().checked_add_signed(slept).unwrap());
             Ok(())
         }
         fn runner_install(&self, _: &crate::os::Runner) -> Result<crate::os::Installed> {
@@ -1889,7 +1900,7 @@ mod tests {
             &mut |_| Ok(0),
             &mut |unit| {
                 started.borrow_mut().push(unit);
-                clock.0.set(clock.0.get() + each);
+                clock.0.set(clock.0.get().checked_add_signed(each).unwrap());
                 (Ok(()), Sum::default())
             },
             &mut |_| false,
@@ -1986,7 +1997,8 @@ mod tests {
             let (unit, how) = self.ends.remove(0);
             self.running.retain(|u| *u != unit);
             self.happened.push(format!("end {unit}"));
-            self.clock.0.set(self.clock.0.get() + Span::hours(1));
+            let later = self.clock.0.get().checked_add_signed(Span::hours(1));
+            self.clock.0.set(later.unwrap());
             UnitEnd {
                 unit,
                 ended: match how {
@@ -2050,7 +2062,7 @@ mod tests {
             poll: Duration::from_secs(300),
             ..Night::default()
         };
-        let mut looks = 0;
+        let mut looks = 0_usize;
         super::units_run(
             &forge,
             crew.clock,
@@ -2059,7 +2071,7 @@ mod tests {
             &mut Streak::new(0),
             &mut || Ok(Vec::new()),
             &mut |_| {
-                looks += 1;
+                looks = looks.strict_add(1);
                 Ok(0)
             },
             crew,
@@ -2105,7 +2117,7 @@ mod tests {
         let clock = crew.clock;
         let limits = Night {
             max_units: Some(1),
-            deadline: Some(start() + Span::hours(1)),
+            deadline: start().checked_add_signed(Span::hours(1)),
             poll: Duration::from_secs(300),
             ..Night::default()
         };
@@ -2922,7 +2934,7 @@ mod tests {
         };
         let clock = Clock(Cell::new(start()));
         let started = RefCell::new(Vec::new());
-        let end_of = |unit: u64| ends[unit as usize - 1];
+        let end_of = |unit: u64| (1..).zip(ends).find(|(n, _)| *n == unit).unwrap().1;
         let failed = units_run(
             &Ready::default(),
             &clock,

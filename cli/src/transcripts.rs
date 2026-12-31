@@ -40,14 +40,11 @@ impl Transcripts {
     }
 
     pub fn next(&self, unit: &str, state: State) -> Result<usize> {
-        Ok(self
-            .sessions(unit)?
-            .iter()
-            .filter(|s| s.state == state)
-            .map(|s| s.n)
-            .max()
-            .unwrap_or(0)
-            + 1)
+        let sessions = self.sessions(unit)?;
+        let kept = sessions.iter().filter(|s| s.state == state);
+        let last = kept.map(|s| s.n).max().unwrap_or(0);
+        last.checked_add(1)
+            .with_context(|| format!("no session of {state} can come after number {last}"))
     }
 
     #[cfg(test)]
@@ -297,10 +294,22 @@ mod tests {
         assert_eq!(t.sessions("7").unwrap().len(), 1);
     }
 
+    #[test]
+    fn a_session_with_the_highest_number_has_none_after_it() {
+        let (_tmp, t) = store();
+        t.keep_as("7", State::Build, usize::MAX, b"a", RunsOn::default())
+            .unwrap();
+        let error = t.next("7", State::Build).unwrap_err().to_string();
+        assert!(error.contains("no session of build can come"), "{error}");
+        assert_eq!(t.next("7", State::Review).unwrap(), 1);
+    }
+
     fn aged(t: &Transcripts, unit: &str, state: State, days: u64) -> PathBuf {
         t.keep(unit, state, b"x", None).unwrap();
         let path = t.sessions(unit).unwrap().pop().unwrap().path;
-        let at = now() - Duration::from_secs(days * 86_400);
+        let at = now()
+            .checked_sub(Duration::from_secs(days.strict_mul(86_400)))
+            .unwrap();
         std::fs::File::options()
             .write(true)
             .open(&path)
@@ -311,7 +320,9 @@ mod tests {
     }
 
     fn now() -> SystemTime {
-        SystemTime::UNIX_EPOCH + Duration::from_secs(100 * 86_400)
+        SystemTime::UNIX_EPOCH
+            .checked_add(Duration::from_secs(100 * 86_400))
+            .unwrap()
     }
 
     #[test]

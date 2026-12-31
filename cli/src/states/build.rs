@@ -161,7 +161,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             log.checks_fix_append(&id, "limit")?;
         } else if let Some(fixed) = checks_fix(ctx, &log, &dir, &id, &mut session, &problem)? {
             summary = summary_keep(ctx, &dir, &id, &fixed)?.or(summary);
-            fixes += 1;
+            fixes = fixes.saturating_add(1);
             continue;
         }
         artifact::write(&dir, &id, PROBLEM, &problem)?;

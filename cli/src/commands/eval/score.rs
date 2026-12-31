@@ -170,13 +170,17 @@ pub enum Change {
 /// most. With few runs it is rough: chance gives up to 12.5% at 2 runs, 7% at 4 and 8% at 8. One
 /// run never reaches it.
 pub fn apart_min(runs: u32) -> usize {
-    (1.96 * (f64::from(runs) / 2.0).sqrt()).ceil() as usize
+    let apart = 1.96 * (f64::from(runs) / 2.0).sqrt();
+    (0..u32::MAX).take_while(|n| f64::from(*n) < apart).count()
 }
 
 impl Change {
     /// By the right runs alone: a point that is counted decides nothing.
     pub fn of(before: &Score, now: &Score, runs: u32) -> Change {
-        let whole = |score: &Score| score.right() + score.outcomes(Outcome::Wrong) == runs as usize;
+        let whole = |score: &Score| {
+            let wrong = score.outcomes(Outcome::Wrong);
+            score.right().saturating_add(wrong) == runs as usize
+        };
         if !whole(before) || !whole(now) {
             return Change::Unclear;
         }

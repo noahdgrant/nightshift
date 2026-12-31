@@ -35,7 +35,10 @@ fn night_spawn(repo: &Repo, path: &str, extra: &[&str]) -> Child {
 }
 
 pub fn in_minutes(minutes: i64) -> String {
-    (chrono::Local::now() + chrono::Duration::minutes(minutes))
+    chrono::Local::now()
+        .time()
+        .overflowing_add_signed(chrono::Duration::minutes(minutes))
+        .0
         .format("%H:%M")
         .to_string()
 }
@@ -58,7 +61,11 @@ pub fn day_pass(repo: &Repo) {
 pub fn noon_set(repo: &Repo) {
     let now = chrono::Local::now().naive_local();
     let noon = now.date().and_hms_opt(12, 0, 0).unwrap();
-    std::fs::write(clock_file(repo), (noon - now).num_seconds().to_string()).unwrap();
+    std::fs::write(
+        clock_file(repo),
+        noon.signed_duration_since(now).num_seconds().to_string(),
+    )
+    .unwrap();
 }
 
 pub fn night_summary(repo: &Repo) -> String {

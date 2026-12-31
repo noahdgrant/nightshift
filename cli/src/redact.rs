@@ -108,7 +108,7 @@ fn plain(text: &str) -> String {
         while !rest.is_empty() {
             let (before, from) = split_before(rest, |c| c.is_control() && c != '\n' && c != '\t');
             out.push_str(before);
-            let ends = last_end.is_some_and(|end| end > line.len() - from.len());
+            let ends = last_end.is_some_and(|end| end > line.len().saturating_sub(from.len()));
             rest = control_strip(from, ends);
         }
     }
@@ -199,7 +199,7 @@ fn values_redact(line: &str) -> String {
     let mut out = String::new();
     let mut rest = line;
     while let Some(at) = rest.find(['=', ':']) {
-        let (before, after) = rest.split_at(at + 1);
+        let (before, after) = rest.split_at(at.saturating_add(1));
         out.push_str(before);
         rest = after;
         // The name may be quoted, as in JSON.

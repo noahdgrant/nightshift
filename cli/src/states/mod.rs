@@ -346,7 +346,7 @@ pub(crate) fn sessions_run(
             task.events = Some(Events {
                 unit: unit.clone(),
                 state: state.to_string(),
-                first: first + i,
+                first: first.saturating_add(i),
                 heartbeat: ctx.heartbeat,
                 emit: emit.clone(),
             });
@@ -430,9 +430,10 @@ pub(crate) fn sessions_run(
             },
         };
         for (j, raw) in raws.into_iter().enumerate() {
-            kept.keep_as(&unit, state, first + i + extra + j, raw, on)?;
+            let n = [i, extra, j].into_iter().fold(first, usize::saturating_add);
+            kept.keep_as(&unit, state, n, raw, on)?;
         }
-        extra += harness::earlier_count(result);
+        extra = extra.saturating_add(harness::earlier_count(result));
     }
     Ok(results)
 }
@@ -652,7 +653,7 @@ mod tests {
             unreachable!()
         }
         fn task_run(&self, task: &Task) -> Result<Reply> {
-            self.0.set(self.0.get() + 1);
+            self.0.set(self.0.get().strict_add(1));
             self.2
                 .borrow_mut()
                 .push((task.dir.clone(), task.env.get("SEEN").cloned()));

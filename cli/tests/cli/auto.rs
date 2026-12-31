@@ -461,7 +461,10 @@ fn a_unit_someone_is_running_is_reported_and_left_alone() {
 
 /// `--until` takes it to be tomorrow.
 pub fn a_minute_ago() -> String {
-    (chrono::Local::now() - chrono::Duration::minutes(1))
+    chrono::Local::now()
+        .time()
+        .overflowing_sub_signed(chrono::Duration::minutes(1))
+        .0
         .format("%H:%M")
         .to_string()
 }

@@ -192,7 +192,11 @@ pub fn retrospective_share_read(root: &Path) -> Result<f64> {
         return Ok(RETROSPECTIVE_SHARE_DEFAULT);
     };
     item.as_float()
-        .or_else(|| item.as_integer().map(|n| n as f64))
+        .or_else(|| {
+            item.as_integer()
+                .and_then(|n| u8::try_from(n).ok())
+                .map(f64::from)
+        })
         .filter(|n| (0.0..=100.0).contains(n))
         .with_context(|| {
             format!(

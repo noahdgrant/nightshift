@@ -75,10 +75,10 @@ pub fn sessions_max(subject: &Subject, case: &Case) -> usize {
     let own = match (subject, &case.talks) {
         (Subject::Command(_), _) => 0,
         (Subject::Skill(_), Talks::Once) => 1,
-        (Subject::Skill(_), Talks::With(answers)) => answers.len() + 3,
+        (Subject::Skill(_), Talks::With(answers)) => answers.len().saturating_add(3),
     };
     let is_asked = case.points.iter().any(points::Point::is_asked);
-    own + if is_asked { READINGS as usize } else { 0 }
+    own.saturating_add(if is_asked { READINGS as usize } else { 0 })
 }
 
 impl Bench<'_> {

@@ -180,9 +180,9 @@ fn transcript_find(offers: &Offers, id: &str) -> Result<Option<String>> {
         return Ok(None);
     };
     // A file system may keep a coarse time of writing, a second or two behind the claim.
-    let since = claimed_at.map_or(SystemTime::UNIX_EPOCH, |at| {
-        SystemTime::from(at) - Duration::from_secs(2)
-    });
+    let since = claimed_at
+        .and_then(|at| SystemTime::from(at).checked_sub(Duration::from_secs(2)))
+        .unwrap_or(SystemTime::UNIX_EPOCH);
     match harness::get().transcript_find(&token, since)? {
         Found::Missing => Ok(None),
         Found::Unreadable(path) => bail!(

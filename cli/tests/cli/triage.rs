@@ -777,7 +777,7 @@ fn a_risky_unit_or_one_whose_files_are_not_named_cannot_skip_the_spec() {
 fn said(minute: u32, login: &str, association: &str, body: &str) -> serde_json::Value {
     let at = format!("2026-11-05T10:{minute:02}:00Z");
     serde_json::json!({
-        "id": 100 + minute, "user": {"login": login}, "created_at": at, "updated_at": at,
+        "id": minute.strict_add(100), "user": {"login": login}, "created_at": at, "updated_at": at,
         "body": body, "author_association": association,
     })
 }

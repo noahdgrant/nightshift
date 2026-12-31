@@ -1040,20 +1040,21 @@ impl Harness for Claude {
     /// What a session changed before it is started again stays, as it does when a state runs again.
     fn task_run(&self, task: &Task) -> Result<Reply> {
         let earlier = RefCell::new(Vec::new());
-        let attempts = std::cell::Cell::new(0);
+        let attempts = std::cell::Cell::new(0_u32);
         let sessions = std::cell::Cell::new(0);
         let mut result = retry::retry(
             self.retry_delay,
             || {
-                let n = task.events.as_ref().map_or(0, |ev| ev.first) + sessions.get();
-                sessions.set(sessions.get() + 1);
+                let first = task.events.as_ref().map_or(0, |ev| ev.first);
+                let n = first.saturating_add(sessions.get());
+                sessions.set(sessions.get().saturating_add(1));
                 self.session_run(task, n)
             },
             |r| match r {
                 // A usage limit is no bad moment, and its text may hold a word of `TRANSIENT`.
                 Ok(reply) if usage_limit_find(reply).is_some() => None,
                 Ok(reply) if !reply.success && retry::says(&reply.text, &TRANSIENT) => {
-                    attempts.set(attempts.get() + 1);
+                    attempts.set(attempts.get().saturating_add(1));
                     if attempts.get() < retry::ATTEMPTS {
                         earlier.borrow_mut().push(reply.transcript.clone());
                     }
@@ -1769,8 +1770,8 @@ mod tests {
         let args: Vec<String> = args.lines().map(String::from).collect();
         // A second `--settings` could replace the first, so there is only one.
         assert_eq!(args.iter().filter(|a| *a == "--settings").count(), 1);
-        let at = args.iter().position(|a| a == "--settings").unwrap();
-        let settings = serde_json::from_str(&args[at + 1]).unwrap();
+        let settings = args.iter().skip_while(|a| *a != "--settings").nth(1);
+        let settings = serde_json::from_str(settings.unwrap()).unwrap();
         (args, settings)
     }
 

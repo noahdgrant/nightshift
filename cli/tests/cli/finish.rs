@@ -78,13 +78,16 @@ fn write_text(dir: &Path, file: &str, text: &str) {
     use std::os::unix::fs::MetadataExt;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos() as i64;
+        .unwrap();
     let path = dir.join(file);
     loop {
         std::fs::write(&path, text).unwrap();
         let m = path.metadata().unwrap();
-        if m.ctime() * 1_000_000_000 + m.ctime_nsec() > now {
+        let written = std::time::Duration::new(
+            m.ctime().try_into().unwrap(),
+            m.ctime_nsec().try_into().unwrap(),
+        );
+        if written > now {
             break;
         }
     }

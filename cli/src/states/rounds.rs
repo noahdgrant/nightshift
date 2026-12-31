@@ -19,11 +19,13 @@ impl<'a> Rounds<'a> {
     }
 
     pub fn so_far(&self) -> usize {
-        let mut n = 0;
-        while artifact::read(self.dir, self.unit, &self.file(n + 1)).is_ok() {
-            n += 1;
-        }
-        n
+        (1..usize::MAX)
+            .take_while(|n| artifact::read(self.dir, self.unit, &self.file(*n)).is_ok())
+            .count()
+    }
+
+    pub fn next(&self) -> usize {
+        self.so_far().saturating_add(1)
     }
 
     pub fn last(&self) -> Option<String> {
@@ -47,7 +49,7 @@ impl<'a> Rounds<'a> {
     }
 
     pub fn keep(&self, text: &str) -> anyhow::Result<std::path::PathBuf> {
-        artifact::write(self.dir, self.unit, &self.file(self.so_far() + 1), text)
+        artifact::write(self.dir, self.unit, &self.file(self.next()), text)
     }
 }
 

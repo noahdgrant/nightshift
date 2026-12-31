@@ -50,7 +50,7 @@ fn transcript_save(repo: &Repo, id: &str, token: &str, name: &str) -> PathBuf {
         json!({"type": "assistant", "isSidechain": true, "message": {
             "id": "m1", "model": SAVED_MODEL, "role": "assistant",
             "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": format!("ns session start {id}")}}],
-            "usage": {"input_tokens": i - 1, "output_tokens": o - 2, "cache_read_input_tokens": r - 3, "cache_creation_input_tokens": w - 4}}}),
+            "usage": {"input_tokens": i.strict_sub(1), "output_tokens": o.strict_sub(2), "cache_read_input_tokens": r.strict_sub(3), "cache_creation_input_tokens": w.strict_sub(4)}}}),
         json!({"type": "user", "isSidechain": true, "message": {"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": "t1", "content": format!("# Session {id}\n\ntoken: {token}")}]}}),
         json!({"type": "assistant", "isSidechain": true, "message": {
@@ -256,7 +256,7 @@ fn transcripts_kept_check(repo: &Repo, path: &str, seen: &[Value], known: u64, u
         assert_eq!(end["tokens"], tokens, "{end}");
     }
     let graded = grades(repo)[0]["sessions"].as_array().unwrap().clone();
-    assert_eq!(graded.len() as u64, known + unknown, "{graded:?}");
+    assert_eq!(graded.len() as u64, known.strict_add(unknown), "{graded:?}");
     let (with, without): (Vec<_>, Vec<_>) = graded.iter().partition(|s| !s["tokens"].is_null());
     assert_eq!(with.len() as u64, known, "{graded:?}");
     for session in with {
@@ -272,8 +272,8 @@ fn transcripts_kept_check(repo: &Repo, path: &str, seen: &[Value], known: u64, u
         total,
         json!({
             "known": known, "unknown": unknown,
-            "input": input * known, "output": output * known,
-            "cache_read": cache_read * known, "cache_write": cache_write * known,
+            "input": input.strict_mul(known), "output": output.strict_mul(known),
+            "cache_read": cache_read.strict_mul(known), "cache_write": cache_write.strict_mul(known),
         })
     );
 }

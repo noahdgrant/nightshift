@@ -25,8 +25,8 @@ fn proof_says(repo: &Repo, said: &[&str]) {
     let bin = repo.path.parent().unwrap().join("bin");
     let cases: String = said
         .iter()
-        .enumerate()
-        .map(|(i, text)| format!("{}) printf '{text}';;\n", i + 1))
+        .zip(1..)
+        .map(|(text, n)| format!("{n}) printf '{text}';;\n"))
         .collect();
     script(
         &bin,
@@ -287,7 +287,7 @@ fn proof_ends(repo: &Repo, n: usize, line: &str) {
     let (_, text) = text.split_once('\n').unwrap();
     let says = "    proven=\"${shown%x}checked it\n";
     assert_eq!(text.matches(says).count(), 1);
-    let ends = format!("    [ $n = {} ] && says='{line}'\n{says}", n - 1);
+    let ends = format!("    [ $n = {} ] && says='{line}'\n{says}", n.strict_sub(1));
     script(&bin, "claude", &text.replace(says, &ends));
 }
 

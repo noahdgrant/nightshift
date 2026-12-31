@@ -180,7 +180,7 @@ fn totals(raw: &str) -> Totals {
         counted
             .iter()
             .filter_map(|c| f(&c.kinds))
-            .fold(None, |sum, n| Some(sum.unwrap_or(0) + n))
+            .reduce(u64::saturating_add)
     };
     let tokens = (!counted.is_empty()).then(|| Kinds {
         input: sum(|k| k.input),

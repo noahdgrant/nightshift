@@ -77,7 +77,10 @@ impl Supervised {
         };
         let end = |since: Option<DateTime<Local>>, transcript: Option<&str>| {
             let now = self.os.time_now();
-            let ran = (now - since.unwrap_or(now)).to_std().unwrap_or_default();
+            let ran = now
+                .signed_duration_since(since.unwrap_or(now))
+                .to_std()
+                .unwrap_or_default();
             let used = transcript
                 .map(|t| self.inner.transcript_usage(t))
                 .unwrap_or_default();
@@ -114,7 +117,12 @@ impl Supervised {
             Status::Claimed => {
                 let now = self.os.time_now();
                 let since = *claimed_at.get_or_insert(now);
-                if (now - since).to_std().unwrap_or_default() < task.timeout {
+                if now
+                    .signed_duration_since(since)
+                    .to_std()
+                    .unwrap_or_default()
+                    < task.timeout
+                {
                     return None;
                 }
                 match self
@@ -157,11 +165,9 @@ impl Supervised {
                     return Some(Err(e));
                 }
                 end(*claimed_at, None);
-                let resets = resets.unwrap_or_else(|| self.os.time_now() + USAGE_LIMIT_HOLD);
-                Some(Err(UsageLimit {
-                    resets: Some(resets),
-                }
-                .into()))
+                let resets =
+                    resets.or_else(|| self.os.time_now().checked_add_signed(USAGE_LIMIT_HOLD));
+                Some(Err(UsageLimit { resets }.into()))
             }
             Status::TimedOut => Some(Err(anyhow::anyhow!(
                 "the offer {id} was counted as timed out by another run"
@@ -176,7 +182,8 @@ impl Supervised {
         }
         if waiting.started {
             let now = self.os.time_now();
-            let ran = (now - waiting.claimed_at.unwrap_or(now))
+            let ran = now
+                .signed_duration_since(waiting.claimed_at.unwrap_or(now))
                 .to_std()
                 .unwrap_or_default();
             events.session_end(events.first, ran, &Kinds::default(), None);
@@ -527,7 +534,9 @@ mod tests {
         }
         fn sleep(&self, d: Duration) -> Result<()> {
             self.0.slept.borrow_mut().push(d);
-            self.0.now.set(self.0.now.get() + d);
+            let slept = chrono::Duration::from_std(d).unwrap();
+            let now = self.0.now.get().checked_add_signed(slept);
+            self.0.now.set(now.unwrap());
             let step = self.0.steps.borrow_mut().pop_front();
             if let Some(step) = step {
                 step(&Offers::at(self.0.offers.clone()));

@@ -126,8 +126,8 @@ pub fn run(args: RunArgs) -> Result<()> {
         .iter()
         .map(|case| runs::sessions_max(&subject, case))
         .sum::<usize>()
-        * args.runs as usize
-        * versions.count();
+        .saturating_mul(args.runs as usize)
+        .saturating_mul(versions.count());
     let more = match &subject {
         Subject::Skill(_) => {
             ". A session makes as many model calls as its work needs, and can start agents"

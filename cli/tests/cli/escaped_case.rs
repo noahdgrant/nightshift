@@ -93,7 +93,7 @@ esac 2>/dev/null"#,
         };
         let before = merges();
         let err = self.units.merged_next(unit, file, line, Fakes::passing());
-        assert_eq!(merges(), before + 1);
+        assert_eq!(merges(), before.strict_add(1));
         let last = run_log(&self.units.repo)
             .into_iter()
             .rfind(|e| e["unit"] == unit && e.get("to").is_some());

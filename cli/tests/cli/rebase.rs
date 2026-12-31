@@ -1078,7 +1078,7 @@ fn refusals_backdate(repo: &Repo) {
         .map(|line| {
             let mut event: Value = serde_json::from_str(line).unwrap();
             if event.get("base_refused").is_some() {
-                event["at"] = (event["at"].as_u64().unwrap() - 3600).into();
+                event["at"] = event["at"].as_u64().unwrap().strict_sub(3600).into();
             }
             format!("{event}\n")
         })

@@ -8,7 +8,7 @@ use std::path::Path;
 pub fn lines_shown(diff: &str, path: &str) -> Vec<u32> {
     let mut shown = Vec::new();
     let mut inside = false;
-    let mut next = 0;
+    let mut next = 0_u32;
     for line in diff.lines() {
         if let Some(file) = line.strip_prefix("+++ b/") {
             // Git ends a name that has a space in it with a tab.
@@ -21,7 +21,7 @@ pub fn lines_shown(diff: &str, path: &str) -> Vec<u32> {
             next = first.parse().unwrap_or(0);
         } else if inside && next > 0 && !line.starts_with(['-', '\\']) {
             shown.push(next);
-            next += 1;
+            next = next.saturating_add(1);
         }
     }
     shown
@@ -222,5 +222,12 @@ mod tests {
         assert!(named("src/a.rs", "- `src/a.rs:99`"));
         assert!(named("src/a.rs", "- `src/a.rs`: `--all` is missing."));
         assert!(!named("src/a.rs", "- `--all` is missing."));
+    }
+
+    #[test]
+    fn a_hunk_that_starts_at_the_highest_line_shows_that_line() {
+        let diff = format!("+++ b/a.rs\n@@ -1 +{} @@\n+a\n+b\n", u32::MAX);
+        let shown = lines_shown(&diff, "a.rs");
+        assert_eq!(shown.first(), Some(&u32::MAX));
     }
 }

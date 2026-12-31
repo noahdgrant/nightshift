@@ -245,12 +245,12 @@ fn lock_open(dir: &Path, name: &str, busy: Option<&str>) -> Result<Lock> {
             Some(busy) => {
                 // A `lock_holder` probe holds the lock for an instant; a few tries step past it. A
                 // plain loop, not `retry::retry`, for the reason given in `holder_probe`.
-                let mut tries = 0;
+                let mut tries = 0_u32;
                 loop {
                     match file.try_lock() {
                         Ok(()) => break,
                         Err(TryLockError::WouldBlock) if tries < 5 => {
-                            tries += 1;
+                            tries = tries.saturating_add(1);
                             std::thread::sleep(std::time::Duration::from_millis(10));
                         }
                         Err(TryLockError::WouldBlock) => bail!("{busy}"),

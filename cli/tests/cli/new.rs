@@ -22,7 +22,7 @@ fn repo(forge: Forge) -> Repo {
     names.extend(["area:cli", "area:docs", "breaking change"]);
     std::fs::write(bin.join("labels.json"), labels_json(&names)).unwrap();
     let unit = |number: u64, status: &str| {
-        json!({"id": number * 100, "number": number, "title": format!("feat: unit {number}"),
+        json!({"id": number.strict_mul(100), "number": number, "title": format!("feat: unit {number}"),
                "body": "", "labels": [{"name": status}], "author_association": "OWNER",
                "html_url": format!("https://github.com/o/r/issues/{number}")})
     };

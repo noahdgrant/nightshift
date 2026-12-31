@@ -23,8 +23,8 @@ pub fn retry<T>(
             Some(why) if attempt < ATTEMPTS => {
                 eprintln!("ns: {why}; trying again in {}s", delay.as_secs());
                 std::thread::sleep(delay);
-                delay *= 2;
-                attempt += 1;
+                delay = delay.saturating_mul(2);
+                attempt = attempt.saturating_add(1);
             }
             _ => return result,
         }

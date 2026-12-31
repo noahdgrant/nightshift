@@ -32,9 +32,9 @@ pub struct Entry {
     #[serde(deserialize_with = "plain")]
     pub verdict: Option<String>,
     #[serde(deserialize_with = "plain")]
-    pub findings: Option<u64>,
+    pub findings: Option<usize>,
     #[serde(deserialize_with = "plain")]
-    pub not_confirmed: Option<u64>,
+    pub not_confirmed: Option<usize>,
     pub conflicts: Field<IgnoredAny>,
 
     // What a state did.

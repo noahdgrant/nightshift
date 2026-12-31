@@ -6,11 +6,11 @@ struct Fence {
 }
 
 fn indent(line: &str) -> usize {
-    let mut columns = 0;
+    let mut columns = 0_usize;
     for c in line.chars() {
         match c {
-            ' ' => columns += 1,
-            '\t' => columns += 4 - columns % 4,
+            ' ' => columns = columns.saturating_add(1),
+            '\t' => columns = columns.saturating_add(1).next_multiple_of(4),
             _ => break,
         }
     }
@@ -88,7 +88,7 @@ pub fn spans_removed(line: &str) -> String {
     while let Some(at) = rest.find('`') {
         let (before, from) = rest.split_at(at);
         let words = from.trim_start_matches('`');
-        let length = from.len() - words.len();
+        let length = from.len().saturating_sub(words.len());
         kept.push_str(before);
         rest = span_after(words, length).unwrap_or(words);
         kept.push(' ');

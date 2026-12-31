@@ -158,9 +158,9 @@ mod tests {
 
     fn settled(first: bool, given: Option<Choice>, typed: Option<&str>) -> (Page, usize) {
         let dir = tempfile::tempdir().unwrap();
-        let mut asked = 0;
+        let mut asked = 0_usize;
         let page = settle(dir.path(), first, given, &mut |_| {
-            asked += 1;
+            asked = asked.strict_add(1);
             Ok(typed.map(String::from))
         });
         (page.unwrap(), asked)

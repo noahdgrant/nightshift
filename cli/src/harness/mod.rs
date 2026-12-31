@@ -125,7 +125,12 @@ pub fn usage_limit_wait<T>(
             "ns: usage limit reached; waiting until {}",
             at.format("%Y-%m-%d %H:%M")
         );
-        sleep((at - now()).to_std().unwrap_or_default().max(MIN_WAIT))?;
+        sleep(
+            at.signed_duration_since(now())
+                .to_std()
+                .unwrap_or_default()
+                .max(MIN_WAIT),
+        )?;
     }
 }
 
@@ -246,10 +251,10 @@ pub trait Harness {
             }
             let mut task = task.clone();
             if let Some(events) = task.events.as_mut() {
-                events.first += extra;
+                events.first = events.first.saturating_add(extra);
             }
             let result = self.task_run(&task);
-            extra += earlier_count(&result);
+            extra = extra.saturating_add(earlier_count(&result));
             is_stopped = match &result {
                 Err(_) => true,
                 Ok(reply) => task.needs.is_check() && !reply.success,
@@ -391,18 +396,17 @@ pub struct Tokens {
     pub cache_write: u64,
 }
 
-impl std::ops::AddAssign for Tokens {
-    fn add_assign(&mut self, other: Tokens) {
-        self.input += other.input;
-        self.output += other.output;
-        self.cache_read += other.cache_read;
-        self.cache_write += other.cache_write;
-    }
-}
-
 impl Tokens {
+    /// Stops at the highest number there is, for a wrong count in a transcript must not end a run.
+    pub fn add(&mut self, other: Tokens) {
+        self.input = self.input.saturating_add(other.input);
+        self.output = self.output.saturating_add(other.output);
+        self.cache_read = self.cache_read.saturating_add(other.cache_read);
+        self.cache_write = self.cache_write.saturating_add(other.cache_write);
+    }
+
     pub fn billable(&self) -> u64 {
-        self.input + self.output
+        self.input.saturating_add(self.output)
     }
 }
 
@@ -717,14 +721,14 @@ mod tests {
         resets: Option<DateTime<Local>>,
         times: u32,
     ) -> (Result<&'static str>, u32, Vec<Duration>) {
-        let calls = std::cell::Cell::new(0);
+        let calls = std::cell::Cell::new(0_u32);
         let slept = std::cell::RefCell::new(Vec::new());
         let sleep = |d| {
             slept.borrow_mut().push(d);
             Ok(())
         };
         let result = usage_limit_wait(until, &|| at(10), &sleep, || {
-            calls.set(calls.get() + 1);
+            calls.set(calls.get().strict_add(1));
             if calls.get() <= times {
                 return Err(UsageLimit { resets }.into());
             }

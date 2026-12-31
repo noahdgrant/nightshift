@@ -154,7 +154,7 @@ impl Short {
         };
         let mut said = format!(
             "it waits for {} more of {NEEDED} approvals of commit {}: {given} counted so far{by}",
-            NEEDED - given,
+            NEEDED.saturating_sub(given),
             self.commit
         );
         if self.given.able < NEEDED {

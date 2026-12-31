@@ -159,7 +159,7 @@ pub fn prompt_keep(
         }
     }
     let transcript = prompt.transcript.as_deref();
-    let mut read = 0;
+    let mut read = 0_u64;
     let held = vcs
         .workspace_uncommitted_list(&top)?
         .into_iter()
@@ -167,7 +167,7 @@ pub fn prompt_keep(
             let file = top.join(&name);
             let mut held = Held::look(&file);
             if let Held::Text(size) = held {
-                read += size;
+                read = read.saturating_add(size);
                 if read > MAX_READ_BYTES {
                     held = Held::Size(size);
                 }
@@ -284,7 +284,7 @@ pub fn decide(os: &dyn Os, vcs: &dyn Vcs, finish: &Finish, dir: &Path) -> Result
         let tried = unchecked.ran_at.is_some_and(|ran| ran > kept.held_at)
             && unchecked.written_at > kept.held_at;
         if kept.holds == 0 || (kept.holds < MAX_HOLDS && tried) {
-            kept.holds += 1;
+            kept.holds = kept.holds.saturating_add(1);
             kept.held_at = now;
             // Before the session is held: a hold that is not kept could come again for ever.
             kept.write(&file)?;

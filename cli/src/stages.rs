@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use crate::auto::READY;
 use crate::forge::{Closed, EpochSeconds, Filed};
 use crate::grades::{grid, week_of, weeks_back};
+use crate::numbers::percent;
 use crate::runlog::Entry;
 use crate::state::State;
 use crate::status::{IN_PROGRESS, SPLIT, STUCK, WAIT};
@@ -68,19 +69,17 @@ struct Tally {
 
 impl Tally {
     fn add(&mut self, counted: usize) {
-        self.units += 1;
-        self.counted += counted;
+        self.units = self.units.saturating_add(1);
+        self.counted = self.counted.saturating_add(counted);
     }
 
     fn cell(self, stage: Stage) -> String {
         match stage {
             // One unit's spec can change more than once, so this is no share.
             Stage::Spec => format!("{} in {} units", self.counted, self.units),
-            Stage::Intent | Stage::Plan | Stage::Build => format!(
-                "{:.0}% ({})",
-                100.0 * self.counted as f64 / self.units as f64,
-                self.units
-            ),
+            Stage::Intent | Stage::Plan | Stage::Build => {
+                format!("{:.0}% ({})", percent(self.counted, self.units), self.units)
+            }
         }
     }
 }
@@ -173,7 +172,9 @@ pub fn rows(
             });
             unit.has_spec |= spec.is_some();
             unit.has_plan |= records.plan.is_some();
-            unit.spec_changes += usize::from(!first && spec != unit.spec);
+            unit.spec_changes = unit
+                .spec_changes
+                .saturating_add(usize::from(!first && spec != unit.spec));
             unit.spec = spec;
         }
         if let Some(departed) = e.departed {
@@ -303,7 +304,7 @@ pub fn approvals(entries: &[Entry]) -> Vec<Approved> {
                 out.push(Approved {
                     record: name,
                     at,
-                    seconds: at - from,
+                    seconds: at.saturating_sub(from),
                 });
             }
         }

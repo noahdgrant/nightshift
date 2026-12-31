@@ -260,7 +260,7 @@ impl Message {
 
     /// A message can wait for the session until its time is past, which would then mean tomorrow.
     fn time_check(&self, now: DateTime<Local>) -> Result<()> {
-        let ahead = |time| until::deadline_find(now, time) - now;
+        let ahead = |time| until::deadline_find(now, time).signed_duration_since(now);
         if self.args.until.is_some_and(|time| ahead(time) > FARTHEST) {
             bail!(
                 "its time has probably passed, for the next one is more than {} hours ahead",

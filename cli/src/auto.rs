@@ -409,7 +409,10 @@ mod tests {
             unit(5, &["status:needs-define"], "", true),
             unit(6, &["status:needs-define"], "", true),
         ];
-        let said = |n: u64| blockers_undocumented(&open[n as usize - 1], &open);
+        let said = |n: u64| {
+            let unit = open.iter().find(|u| u.number == n);
+            blockers_undocumented(unit.unwrap(), &open)
+        };
         assert_eq!(said(1), [5]);
         assert_eq!(said(2), [5, 6]);
         assert_eq!(said(3), [5, 6]);

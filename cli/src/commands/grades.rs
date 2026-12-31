@@ -1,6 +1,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use chrono::{DateTime, TimeDelta};
 use clap::Args as ClapArgs;
 
 use crate::finding_outcomes::{self, FINDINGS_FILE};
@@ -30,7 +31,7 @@ pub fn run(args: Args) -> Result<()> {
     let level = manifest::retrospective_share_read(&root)?;
     let lines: Vec<grades::Line> = RunLog::sibling_open(&*vcs, &root, GRADES_FILE)?.read()?;
     let entries = grades::parse(&lines);
-    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
+    let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
     let runs = RunLog::open(&*vcs, &root)?.entries()?;
     let findings = RunLog::sibling_open(&*vcs, &root, FINDINGS_FILE)?.read()?;
     let harness = harness::get();
@@ -45,7 +46,9 @@ pub fn run(args: Args) -> Result<()> {
             .collect();
         grades::kept_tokens(&*harness, &texts)
     };
-    let since = now - i64::from(args.weeks) * 7 * 86_400;
+    let since = now.saturating_sub(TimeDelta::weeks(args.weeks.into()).num_seconds());
+    DateTime::from_timestamp(since, 0)
+        .context("--weeks reaches back past the first date there is")?;
     let filed = forge::get().unit_filed_list(&root, since);
     let intents = match &filed {
         Ok(filed) => Intents::Filed(filed),

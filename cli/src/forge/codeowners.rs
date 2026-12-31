@@ -82,8 +82,7 @@ pub fn parse(place: &'static str, text: &str) -> Owners {
         };
     }
     let mut rules = Vec::new();
-    for (index, content) in text.lines().enumerate() {
-        let line = index + 1;
+    for (line, content) in (1..).zip(text.lines()) {
         match rule_parse(line, content) {
             Ok(rule) => rules.extend(rule),
             Err(why) => {

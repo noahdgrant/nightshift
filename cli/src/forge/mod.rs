@@ -329,17 +329,17 @@ pub fn thread(url: &str, comments: &[&Comment]) -> String {
     if comments.is_empty() {
         return String::new();
     }
-    let mut size = 0;
+    let mut size = 0_usize;
     let shown = comments
         .iter()
         .rev()
         .take_while(|c| {
-            size += c.body.chars().count();
+            size = size.saturating_add(c.body.chars().count());
             size <= COMMENTS_LIMIT
         })
         .count();
     let mut text = "\n\n# Comments from the team\n".to_string();
-    let cut = comments.len() - shown;
+    let cut = comments.len().saturating_sub(shown);
     if cut > 0 {
         text.push_str(&format!(
             "\n_Older comments left out: {cut}. Read them at {url}._\n"

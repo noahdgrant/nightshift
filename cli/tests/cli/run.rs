@@ -718,7 +718,11 @@ pub fn transcript_keep(repo: &Repo, name: &str, days: u64) -> std::path::PathBuf
         .open(&path)
         .unwrap()
         .set_modified(
-            std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86_400 + 3_600),
+            std::time::SystemTime::now()
+                .checked_sub(std::time::Duration::from_secs(
+                    days.strict_mul(86_400).strict_add(3_600),
+                ))
+                .unwrap(),
         )
         .unwrap();
     path
@@ -9159,7 +9163,7 @@ fn asked_after(bad: &[String], units: &DefectAndFix) -> Vec<serde_json::Value> {
         .enumerate()
         .map(|(n, commit)| {
             let line = serde_json::json!({
-                "unit": (100 + n).to_string(), "origin": "commit", "commit": commit,
+                "unit": n.strict_add(100).to_string(), "origin": "commit", "commit": commit,
                 "why": "bisected", "forge_silent": true, "at": 1_790_000_000,
             });
             format!("{line}\n")
@@ -9171,7 +9175,7 @@ fn asked_after(bad: &[String], units: &DefectAndFix) -> Vec<serde_json::Value> {
     units.merged_next("6", "fix.txt", "no origin", Fakes::passing());
     units.merged_next("7", "more.txt", "no origin", Fakes::passing());
     let last = |n: usize| {
-        let unit = (100 + n).to_string();
+        let unit = n.strict_add(100).to_string();
         let of_unit = |o: &serde_json::Value| o["unit"] == unit.as_str();
         units.origins().into_iter().rfind(of_unit).unwrap()
     };
