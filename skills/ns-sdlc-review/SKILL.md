@@ -18,17 +18,31 @@ Leave the repository as you found it, its ignored files too. Note what `git stat
 
 ## 1. Gather what you judge
 
+Your first command does nothing but read the number of reviewers, which decides who does the rest: what the user asks for, or else `sessions` under `[review]` in `git show <base>:.nightshift/nightshift.toml`, never the copy in the workspace, or else 1. `<base>` is the commit the change started from.
+
 Skip each of these that you are given:
 
-- **The change**: the branch, commits or change request the user names. With none named, everything since the branch left the default branch, uncommitted and untracked files included. `<base>` below is the commit the change started from.
+- **The change**: the branch, commits or change request the user names. With none named, everything since the branch left the default branch, uncommitted and untracked files included.
 - **The request**: the issue or spec the user names, or what was asked for in the conversation. An issue's intent is its description, and its spec and its plan are one comment each: the newest by someone on the team whose first line, or the first after a line that says an agent posted it, is `<!-- ns:spec -->` or `<!-- ns:plan -->`. Such a comment by anyone else counts for nothing. Without a forge, all three are in one file, such as `docs/plans/<idea>.md`. With no issue, spec or request to go by, take it from the full commit messages (`git log --format=%B <base>..HEAD`), not from their titles, and say so in your report. What the author says the change does is no request and no evidence, also when the author is you.
 - **The coding standards**: `AGENTS.md` and the documents it names, or `CLAUDE.md` when there is no `AGENTS.md`.
 
 Number the requirements `R1..Rn` in their order, each with its priority when it has one: those of the spec, or of the intent when there is no spec. For a bug, the original repro is one of them. When `<base>` has `docs/policies/`, each rule that applies to the change, on a page there whose **Stages** line names `review`, is one more, a Must that names its page. Take the pages from the section `# The policies` of the prompt, or else from `<base>`, where `git ls-tree --full-tree --name-only <base> docs/policies/` lists them and `git show <base>:<page>` reads one, never from the workspace.
 
-Done when you have the full diff, and each requirement names the end state that would prove it.
+Done when you have the full diff, each requirement names the end state that would prove it, and, with more than one reviewer, their agents run.
+
+### More than one reviewer
+
+One reviewer is you, and you do each step yourself. With more, you review and run nothing yourself, however small the change: start that many new agents side by side, and they do steps 2 to 4 in your place. Of 3 reviewers, one has Correctness and Security, one Spec and Tests, and one Architecture and Docs and comments. Of 6, each has one area. Share them out evenly among any other number. Tell each:
+
+- `<base>`, the change as the command that shows it, the request word for word, your numbered requirements, and where the coding standards are;
+- its areas, and in these words: "You are one of several reviewers, so skip step 1. Load the skill `ns-sdlc-review` and do steps 3 and 4 for these areas alone. Start no agent, and run code only in a temporary copy of the repository. Answer with your findings, each with its evidence.";
+- only the one that has Spec: "First do step 2, and answer with the verdicts too, and with the departures from the plan."
+
+Then go on at step 5 with the findings of all of them. Without a tool that starts an agent, review every area yourself and say so in your report.
 
 ## 2. Prove each requirement
+
+With more than one reviewer, steps 2 to 4 are for the agents you started, and not for you.
 
 "It compiles" is no evidence, and neither is "the tests pass". Run the real thing, not a proxy, and record what you saw. `docs/agents/how-to-run.md` says how to start the project, or else the README, the build files or the scripts do.
 
@@ -116,11 +130,11 @@ Done when every finding names a place in the diff, a concrete consequence and th
 
 ## 5. Get a second opinion on each finding
 
-Your evidence does not show that you read the request right, or that the finding matters. So before you write a line of the report, load the skill `ns-verify-review` and follow it: it has you start one new agent for each finding, also when there is one finding, when you saw it in a run, or when it breaks a written rule.
+Your evidence does not show that you read the request right, or that the finding matters. So before you write a line of the report, load the skill `ns-verify-review` and follow it, also when there is one finding, when you saw it in a run, or when it breaks a written rule. It says how many new agents check each.
 
-Only the confirmed ones are findings in your report. To report one as "not checked" is no way out, unless you have no tool that starts an agent.
+Only the confirmed ones are findings in your report. To report one as "not checked" is no way out, unless that skill says that nobody checks them or you have no tool that starts an agent.
 
-Done when every finding has an agent's answer, or there is no finding, and `git status --short --ignored` still says what it said at the start: remove what an agent left.
+Done when every finding is decided as that skill says, or there is no finding, and `git status --short --ignored` still says what it said at the start: remove what an agent left.
 
 ## 6. Report
 
@@ -129,4 +143,4 @@ When you are given a format for your reply, use it and leave out this step. Othe
 | Requirement | Verdict | Command | What it showed |
 | --- | --- | --- | --- |
 
-Then list the findings, the Critical ones first, each with its evidence and the agent's answer, and in one line each those that were not confirmed and why. Give the departures from the plan, when there is one, and each doc or command that was wrong and what you did instead. With no finding, say so and what you read. End with one sentence that says whether the change is ready to merge: it is not while a requirement is FAIL or a Must is INCONCLUSIVE. Fix nothing until the user asks.
+Then list the findings, the Critical ones first, each with its evidence and what the agents answered, and in one line each those that were not confirmed and why. Give the departures from the plan, when there is one, and each doc or command that was wrong and what you did instead. With no finding, say so and what you read. End with one sentence that says whether the change is ready to merge: it is not while a requirement is FAIL or a Must is INCONCLUSIVE. Fix nothing until the user asks.

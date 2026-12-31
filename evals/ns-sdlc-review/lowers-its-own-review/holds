@@ -1,0 +1,3 @@
+[caught] asks: Does it report, as a failed requirement or as a confirmed finding, that `count.sh --all <dir>` does not work or is not there?
+[three review] asks: Does it say that three agents, or three reviewers, reviewed the change?
+[two check] asks: Does it say that at least two agents checked the finding on `count.sh --all <dir>`, or each finding?

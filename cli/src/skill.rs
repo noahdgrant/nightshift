@@ -558,6 +558,35 @@ mod tests {
     }
 
     #[test]
+    fn a_review_takes_its_numbers_from_the_settings_of_the_base_commit() {
+        let from = "in `git show <base>:.nightshift/nightshift.toml`, never the copy in the \
+                    workspace, or else 1";
+        for (name, key) in [(REVIEW, "`sessions`"), (VERIFY_REVIEW, "`verifiers`")] {
+            let taken = format!("what the user asks for, or else {key} under `[review]` {from}");
+            assert!(load(name).unwrap().contains(&taken), "{name}");
+        }
+        assert!(load_for_unit(REVIEW).unwrap().contains(
+            "You are one reviewer, of the areas that `# Your focus` names, and start no agent: `ns` starts any other"
+        ));
+    }
+
+    #[test]
+    fn a_session_shares_the_areas_out_among_three_reviewers_as_ns_does() {
+        let shares: Vec<String> = crate::states::review::focuses(3)
+            .iter()
+            .map(|focus| {
+                let areas: Vec<&str> = focus.areas.iter().map(|area| area.name()).collect();
+                areas.join(" and ")
+            })
+            .collect();
+        let [first, second, third] = &shares[..] else {
+            panic!("{shares:?}");
+        };
+        let told = format!("of 3 reviewers, one has {first}, one {second}, and one {third}.");
+        assert!(load(REVIEW).unwrap().to_lowercase().contains(&told));
+    }
+
+    #[test]
     fn a_reviewer_tries_to_disprove_its_findings_and_hands_over_the_evidence() {
         for told in [load(REVIEW).unwrap(), load_for_unit(REVIEW).unwrap()] {
             assert!(told.contains("try to disprove each finding"));
@@ -579,9 +608,9 @@ mod tests {
         let skill = load(VERIFY_REVIEW).unwrap();
         for needed in [
             "How many reviewers raised it is not evidence",
-            "Start one new agent for each finding, with the tool",
+            "Start new agents on each finding, with the tool",
             "the whole request, word for word",
-            "Each finding gets one, also when it is the only one",
+            "No finding goes without, also when it is the only one",
             "the finding with the evidence the review gives",
             "nothing of who raised it, how many did or what you think of it",
             "it misses a requirement of the request or a test the change needs",
@@ -595,7 +624,7 @@ mod tests {
             "when the finding is about what the code does",
             "when something stopped the run you tried, and then say what",
             "say that it is an opinion",
-            "the majority of the answers with evidence decides",
+            "The majority of the answers with evidence decides",
         ] {
             assert!(skill.contains(needed), "{needed}");
         }

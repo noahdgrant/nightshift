@@ -127,7 +127,7 @@ pub fn max_attempts_read(root: &Path) -> Result<u32> {
         })
 }
 
-const REVIEW_SESSIONS_DEFAULT: u32 = 3;
+const REVIEW_SESSIONS_DEFAULT: u32 = 1;
 
 pub fn review_sessions_read(root: &Path) -> Result<u32> {
     let document = document_read(root)?;
@@ -145,7 +145,7 @@ pub fn review_sessions_read(root: &Path) -> Result<u32> {
         })
 }
 
-const REVIEW_VERIFIERS_DEFAULT: u32 = 3;
+const REVIEW_VERIFIERS_DEFAULT: u32 = 1;
 
 pub fn review_verifiers_read(root: &Path) -> Result<u32> {
     let document = document_read(root)?;
@@ -1427,13 +1427,13 @@ mod tests {
     #[test]
     fn review_sessions_is_the_setting_or_the_default() {
         let tmp = tempfile::tempdir().unwrap();
-        assert_eq!(review_sessions_read(tmp.path()).unwrap(), 3);
+        assert_eq!(review_sessions_read(tmp.path()).unwrap(), 1);
         std::fs::create_dir_all(tmp.path().join(".nightshift")).unwrap();
         for (text, sessions) in [
             ("[review]\nsessions = 1\n", 1),
             ("[review]\nsessions = 3\n", 3),
             ("[review]\nsessions = 6\n", 6),
-            ("[run]\nmax_attempts = 2\n", 3),
+            ("[run]\nmax_attempts = 2\n", 1),
         ] {
             std::fs::write(file_find(tmp.path()), text).unwrap();
             assert_eq!(
@@ -1467,15 +1467,15 @@ mod tests {
     }
 
     #[test]
-    fn review_verifiers_is_the_setting_or_3() {
+    fn review_verifiers_is_the_setting_or_1() {
         let tmp = tempfile::tempdir().unwrap();
-        assert_eq!(review_verifiers_read(tmp.path()).unwrap(), 3);
+        assert_eq!(review_verifiers_read(tmp.path()).unwrap(), 1);
         std::fs::create_dir_all(tmp.path().join(".nightshift")).unwrap();
         for (text, verifiers) in [
             ("[review]\nverifiers = 0\n", 0),
             ("[review]\nverifiers = 1\n", 1),
             ("[review]\nverifiers = 5\n", 5),
-            ("[review]\nsessions = 6\n", 3),
+            ("[review]\nsessions = 6\n", 1),
         ] {
             std::fs::write(file_find(tmp.path()), text).unwrap();
             assert_eq!(

@@ -98,7 +98,7 @@ A defect a unit's change merged with, that a later unit fixed. It belongs to the
 _Avoid_: Regression, leak
 
 **Review area**:
-One thing a review looks at: correctness, security, spec, tests, architecture, or docs and comments. A review session covers one, three or all six of them, as `[review] sessions` says.
+One thing a review looks at: correctness, security, spec, tests, architecture, or docs and comments. A reviewer covers one, two or all six of them, as `[review] sessions` says.
 _Avoid_: Axis, aspect, dimension
 
 **Finding name**:
@@ -110,7 +110,7 @@ What came of a review's finding: `fixed`, `wrong`, `accepted` by a person who ha
 _Avoid_: Resolution, disposition
 
 **Verifier**:
-A session that checks one finding of a review that it did not raise, and answers confirmed or not confirmed, with evidence or as an opinion. The majority of those with evidence decides whether the finding fails the review, and the opinions count only when that is level.
+A session, or an agent that a session starts, that checks one finding of a review that it did not raise, and answers confirmed or not confirmed, with evidence or as an opinion. The majority of those with evidence decides whether the finding fails the review, and the opinions count only when that is level.
 _Avoid_: Judge, voter
 
 **Proof**:

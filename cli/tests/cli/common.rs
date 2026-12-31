@@ -209,6 +209,20 @@ pub fn lock_wait_seen(ns: &mut Child) {
     });
 }
 
+/// The settings with three reviewers and three verifiers where they name no number, so that a test
+/// has a review with every kind of session in it.
+pub fn reviewed_by_three(settings: &str) -> String {
+    let lines: String = ["sessions", "verifiers"]
+        .iter()
+        .filter(|key| !settings.lines().any(|line| line.starts_with(*key)))
+        .map(|key| format!("{key} = 3\n"))
+        .collect();
+    match settings.split_once("[review]\n") {
+        Some((before, after)) => format!("{before}[review]\n{lines}{after}"),
+        None => format!("{settings}\n[review]\n{lines}"),
+    }
+}
+
 pub struct Repo {
     _tmp: TempDir,
     pub path: PathBuf,
@@ -220,7 +234,7 @@ impl Repo {
         std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
         std::fs::write(
             repo.path.join(".nightshift/nightshift.toml"),
-            "layer = \"factory\"\n",
+            reviewed_by_three("layer = \"factory\"\n"),
         )
         .unwrap();
         git(&repo.path, &["add", ".nightshift/nightshift.toml"]);

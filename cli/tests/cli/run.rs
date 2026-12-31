@@ -677,7 +677,11 @@ fn a_bad_setting_is_an_error_that_names_the_key_and_nothing_runs() {
 
 pub fn set_manifest(repo: &Repo, text: &str) {
     std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
-    std::fs::write(repo.path.join(".nightshift/nightshift.toml"), text).unwrap();
+    std::fs::write(
+        repo.path.join(".nightshift/nightshift.toml"),
+        common::reviewed_by_three(text),
+    )
+    .unwrap();
 }
 
 /// Of unit 9, which no run here touches.
@@ -3199,7 +3203,11 @@ fn codeowners_at(repo: &Repo, place: &str, text: &str) {
 
 pub fn manifest_set(repo: &Repo, text: &str) {
     std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
-    std::fs::write(repo.path.join(".nightshift/nightshift.toml"), text).unwrap();
+    std::fs::write(
+        repo.path.join(".nightshift/nightshift.toml"),
+        common::reviewed_by_three(text),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -3411,7 +3419,8 @@ fn a_change_touching_only_source_is_merged_when_other_files_have_an_owner() {
 #[test]
 fn a_repository_that_still_has_human_review_is_told_what_replaced_it_before_anything_runs() {
     let repo = Repo::new();
-    manifest_set(&repo, "[merge]\nhuman_review = [\"*.txt\"]\n");
+    let file = repo.path.join(".nightshift/nightshift.toml");
+    std::fs::write(&file, "[merge]\nhuman_review = [\"*.txt\"]\n").unwrap();
     let path = tools(&repo, &Fakes::passing());
     for args in [
         &["unit", "run", "5", "--merge"][..],
@@ -3427,7 +3436,7 @@ fn a_repository_that_still_has_human_review_is_told_what_replaced_it_before_anyt
             "{args:?}: {said}"
         );
     }
-    let kept = std::fs::read_to_string(repo.path.join(".nightshift/nightshift.toml")).unwrap();
+    let kept = std::fs::read_to_string(file).unwrap();
     assert_eq!(kept, "[merge]\nhuman_review = [\"*.txt\"]\n");
     assert!(!repo.workspace("5").exists());
 }
@@ -6184,7 +6193,7 @@ fn review_sessions_set(repo: &Repo, value: &str) {
     std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
     std::fs::write(
         repo.path.join(".nightshift/nightshift.toml"),
-        format!("[review]\nsessions = {value}\n"),
+        common::reviewed_by_three(&format!("[review]\nsessions = {value}\n")),
     )
     .unwrap();
     git(&repo.path, &["add", ".nightshift/nightshift.toml"]);
@@ -6428,7 +6437,7 @@ fn review_verifiers_set(repo: &Repo, value: &str) {
     std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
     std::fs::write(
         repo.path.join(".nightshift/nightshift.toml"),
-        format!("[review]\nverifiers = {value}\n"),
+        common::reviewed_by_three(&format!("[review]\nverifiers = {value}\n")),
     )
     .unwrap();
     git(&repo.path, &["add", ".nightshift/nightshift.toml"]);
@@ -6573,6 +6582,19 @@ fn one_verifier_decides_alone() {
         "- Verification: not confirmed (0 of 1 verifiers confirmed it): \
          not confirmed by a run, the code is right"
     ));
+}
+
+#[test]
+fn settings_that_name_no_number_give_one_reviewer_and_one_verifier() {
+    let repo = Repo::new();
+    let file = repo.path.join(".nightshift/nightshift.toml");
+    std::fs::write(file, "layer = \"factory\"\n").unwrap();
+    let fakes = Fakes {
+        review_fails_in: "All areas",
+        ..one_finding("n")
+    };
+    run(&repo, &tools(&repo, &fakes)).success();
+    assert_eq!((review_prompts(&repo), verifier_prompts(&repo)), (1, 1));
 }
 
 #[test]
@@ -7424,7 +7446,7 @@ GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/nul
 /// `extra`, when not empty, is a file the build also writes that the conflict did not name.
 pub fn conflict_resolved(repo: &Repo, extra: &str, fakes: &Fakes) -> Vec<u8> {
     counted_check(repo, false);
-    set_manifest(repo, "[review]\nsessions = 3\n");
+    set_manifest(repo, "");
     main_published(repo);
     let path = tools(repo, fakes);
     base_advanced_for_ship(repo, "thing.txt", "theirs");
