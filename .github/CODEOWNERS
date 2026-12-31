@@ -18,6 +18,7 @@ CODEOWNERS @noahdgrant
 /docs/agents/deploy.md @noahdgrant
 /docs/policies/ @noahdgrant
 /rust-toolchain.toml @noahdgrant
+/cli/clippy.toml @noahdgrant
 
 # The source that carries those decisions out: a mistake in one of these files lets a session run,
 # or lets `ns` or a session merge, what it should not.

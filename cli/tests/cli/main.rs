@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 mod approval;
 pub mod areas;
 pub mod auto;
