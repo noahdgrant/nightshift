@@ -102,7 +102,12 @@ impl State {
     pub fn on_fail(self) -> State {
         match self {
             State::Review | State::Ship => State::Build,
-            other => other,
+            State::Setup
+            | State::Build
+            | State::Retrospective
+            | State::CleanUp
+            | State::Done
+            | State::Stuck => self,
         }
     }
 }

@@ -164,7 +164,9 @@ pub fn run(mut args: Args) -> Result<()> {
         (Some(Decision::Accept | Decision::Close), Some(_)) => {
             bail!("--note goes only with --decide build")
         }
-        _ => {}
+        (Some(Decision::Build), Some(_))
+        | (Some(Decision::Accept | Decision::Close), None)
+        | (None, _) => {}
     }
     let notify = config::notify()?;
     let from = std::env::current_dir()?;
@@ -735,7 +737,12 @@ fn session_place(state: State) -> Option<Place> {
     match state {
         State::Build => Some(Place::Build),
         State::Review => Some(Place::Review),
-        _ => None,
+        State::Setup
+        | State::Ship
+        | State::Retrospective
+        | State::CleanUp
+        | State::Done
+        | State::Stuck => None,
     }
 }
 
@@ -1361,6 +1368,13 @@ fn walk<D: Into<Done>>(
         if matches!(outcome, Outcome::Halt | Outcome::Stop) {
             bail!("unit {unit} was stopped in {state}");
         }
+        let again_or_stuck = |back: State| {
+            if runs.get(&back).copied().unwrap_or(0) < max_attempts {
+                back
+            } else {
+                State::Stuck
+            }
+        };
         let to = match outcome {
             Outcome::Pass => next,
             Outcome::Unmerged => State::CleanUp,
@@ -1399,21 +1413,8 @@ fn walk<D: Into<Done>>(
                 }
                 State::Build
             }
-            Outcome::Fail
-            | Outcome::Unmet
-            | Outcome::Redo
-            | Outcome::Inconclusive
-            | Outcome::ChecksInfra => {
-                let back = match outcome {
-                    Outcome::Fail | Outcome::Unmet => state.on_fail(),
-                    _ => state,
-                };
-                if runs.get(&back).copied().unwrap_or(0) < max_attempts {
-                    back
-                } else {
-                    State::Stuck
-                }
-            }
+            Outcome::Fail | Outcome::Unmet => again_or_stuck(state.on_fail()),
+            Outcome::Redo | Outcome::Inconclusive | Outcome::ChecksInfra => again_or_stuck(state),
         };
         let to_attempt = runs.get(&to).copied().unwrap_or(0) + 1;
         let mut event = json!({
@@ -1560,9 +1561,10 @@ mod tests {
     }
 
     fn review_facts(s: State) -> Done {
-        match s {
-            State::Review => facts_of(check_of(Verdict::Pass, 2, "/w/.ns/1/review-1.md")),
-            _ => Outcome::Pass.into(),
+        if s == State::Review {
+            facts_of(check_of(Verdict::Pass, 2, "/w/.ns/1/review-1.md"))
+        } else {
+            Outcome::Pass.into()
         }
     }
 
@@ -1624,15 +1626,18 @@ mod tests {
 
     #[test]
     fn a_review_move_and_the_waiting_after_it_carry_its_sessions() {
-        let review = |s: State| match s {
-            State::Review => facts_of(Facts {
-                sessions: Some(vec![SessionVerdict {
-                    name: "Behavior".into(),
-                    verdict: Some(Verdict::Fail),
-                }]),
-                ..check_of(Verdict::Fail, 2, "/w/.ns/1/review-1.md")
-            }),
-            _ => Outcome::Pass.into(),
+        let review = |s: State| {
+            if s == State::Review {
+                facts_of(Facts {
+                    sessions: Some(vec![SessionVerdict {
+                        name: "Behavior".into(),
+                        verdict: Some(Verdict::Fail),
+                    }]),
+                    ..check_of(Verdict::Fail, 2, "/w/.ns/1/review-1.md")
+                })
+            } else {
+                Outcome::Pass.into()
+            }
         };
         let mut events = Vec::new();
         let _ = walk(
@@ -1656,12 +1661,15 @@ mod tests {
 
     #[test]
     fn a_build_move_has_an_artifact_and_no_verdict_or_findings() {
-        let events = events_with(Gates::Auto, |s| match s {
-            State::Build => facts_of(Facts {
-                artifact: Some("/w/.ns/1/build.md".into()),
-                ..Facts::default()
-            }),
-            _ => Outcome::Pass.into(),
+        let events = events_with(Gates::Auto, |s| {
+            if s == State::Build {
+                facts_of(Facts {
+                    artifact: Some("/w/.ns/1/build.md".into()),
+                    ..Facts::default()
+                })
+            } else {
+                Outcome::Pass.into()
+            }
         });
         assert_eq!(events[2]["artifact"], "/w/.ns/1/build.md");
         assert!(events[2].get("verdict").is_none() && events[2].get("findings").is_none());
@@ -1801,9 +1809,12 @@ mod tests {
             State::Ship,
             Gates::Stop,
             2,
-            |s, _| match s {
-                State::Ship => unmerged(),
-                _ => Outcome::Pass.into(),
+            |s, _| {
+                if s == State::Ship {
+                    unmerged()
+                } else {
+                    Outcome::Pass.into()
+                }
             },
             &mut |e| {
                 events.push(e);
@@ -1835,9 +1846,12 @@ mod tests {
             State::Ship,
             Gates::Auto,
             2,
-            |s, _| match s {
-                State::Ship => Outcome::Unmerged,
-                _ => Outcome::Pass,
+            |s, _| {
+                if s == State::Ship {
+                    Outcome::Unmerged
+                } else {
+                    Outcome::Pass
+                }
             },
             &mut |e| {
                 events.push(e);
@@ -1861,9 +1875,12 @@ mod tests {
             State::Build,
             Gates::Stop,
             2,
-            |s, _| match s {
-                State::Build => Outcome::Unchanged,
-                _ => Outcome::Pass,
+            |s, _| {
+                if s == State::Build {
+                    Outcome::Unchanged
+                } else {
+                    Outcome::Pass
+                }
             },
             &mut |e| {
                 events.push(e);
@@ -1980,9 +1997,12 @@ mod tests {
 
     #[test]
     fn a_state_that_goes_wrong_is_run_again_even_when_its_failure_goes_back() {
-        let (moves, ok) = moves(|s, attempt| match (s, attempt) {
-            (State::Review, 1) => Outcome::Redo,
-            _ => Outcome::Pass,
+        let (moves, ok) = moves(|s, attempt| {
+            if s == State::Review && attempt == 1 {
+                Outcome::Redo
+            } else {
+                Outcome::Pass
+            }
         });
         assert!(ok);
         assert_eq!(
@@ -2001,24 +2021,33 @@ mod tests {
 
     #[test]
     fn an_inconclusive_state_runs_again_and_one_that_is_unprovable_sticks() {
-        let (moves, ok) = moves(|s, attempt| match (s, attempt) {
-            (State::Review, 1) => Outcome::Inconclusive,
-            _ => Outcome::Pass,
+        let (moves, ok) = moves(|s, attempt| {
+            if s == State::Review && attempt == 1 {
+                Outcome::Inconclusive
+            } else {
+                Outcome::Pass
+            }
         });
         assert!(ok);
         assert_eq!(
             &moves[1..4],
             ["build>review", "review>review", "review>ship"]
         );
-        let (moves, ok) = moves_with(1, |s, _| match s {
-            State::Review => Outcome::Unprovable,
-            _ => Outcome::Pass,
+        let (moves, ok) = moves_with(1, |s, _| {
+            if s == State::Review {
+                Outcome::Unprovable
+            } else {
+                Outcome::Pass
+            }
         });
         assert!(!ok);
         assert_eq!(moves.last().unwrap(), "review>stuck");
-        let (moves, _) = self::moves(|s, _| match s {
-            State::Review => Outcome::Inconclusive,
-            _ => Outcome::Pass,
+        let (moves, _) = self::moves(|s, _| {
+            if s == State::Review {
+                Outcome::Inconclusive
+            } else {
+                Outcome::Pass
+            }
         });
         assert_eq!(moves.last().unwrap(), "review>stuck");
     }
@@ -2129,7 +2158,12 @@ mod tests {
                     Outcome::Pass
                 }
             }
-            _ => Outcome::Pass,
+            State::Setup
+            | State::Build
+            | State::Retrospective
+            | State::CleanUp
+            | State::Done
+            | State::Stuck => Outcome::Pass,
         });
         assert!(finished, "{moves:?}");
         assert_eq!(
@@ -2149,9 +2183,12 @@ mod tests {
 
     #[test]
     fn a_review_out_of_rounds_sticks_the_unit_at_once_as_max_rounds() {
-        let (moves, ok) = moves_with(3, |s, _| match s {
-            State::Review => Outcome::MaxRounds,
-            _ => Outcome::Pass,
+        let (moves, ok) = moves_with(3, |s, _| {
+            if s == State::Review {
+                Outcome::MaxRounds
+            } else {
+                Outcome::Pass
+            }
         });
         assert!(!ok);
         assert_eq!(moves, ["setup>build", "build>review", "review>stuck"]);
@@ -2161,16 +2198,17 @@ mod tests {
     #[test]
     fn a_review_that_fails_on_findings_alone_spends_no_attempt() {
         let mut rounds = 0;
-        let (moves, ok) = moves_with(3, |s, _| match s {
-            State::Review => {
+        let (moves, ok) = moves_with(3, |s, _| {
+            if s == State::Review {
                 rounds += 1;
                 if rounds < 5 {
                     Outcome::Fail
                 } else {
                     Outcome::Pass
                 }
+            } else {
+                Outcome::Pass
             }
-            _ => Outcome::Pass,
         });
         assert!(ok);
         assert_eq!(moves.iter().filter(|m| *m == "review>build").count(), 4);
@@ -2183,16 +2221,17 @@ mod tests {
             State::START,
             Gates::Auto,
             2,
-            |s, _| match s {
-                State::Review => {
+            |s, _| {
+                if s == State::Review {
                     reviews += 1;
                     if reviews == 1 {
                         Outcome::Fail
                     } else {
                         Outcome::Unmet
                     }
+                } else {
+                    Outcome::Pass
                 }
-                _ => Outcome::Pass,
             },
             &mut |e| {
                 events.push(e);
@@ -2227,9 +2266,12 @@ mod tests {
 
     #[test]
     fn checks_ci_failed_run_ship_again_and_never_send_the_unit_to_build() {
-        let (moves, finished) = moves_with(3, |s, _| match s {
-            State::Ship => Outcome::ChecksInfra,
-            _ => Outcome::Pass,
+        let (moves, finished) = moves_with(3, |s, _| {
+            if s == State::Ship {
+                Outcome::ChecksInfra
+            } else {
+                Outcome::Pass
+            }
         });
         assert_eq!(
             moves,

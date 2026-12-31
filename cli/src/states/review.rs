@@ -1450,7 +1450,7 @@ fn summary_fixable<'a>(kept: &[Section<'a>]) -> Option<Vec<Raised<'a>>> {
         match verdict::parse(&section.text) {
             Some(Verdict::Pass) => continue,
             Some(Verdict::Fail) => {}
-            _ => return None,
+            Some(Verdict::Inconclusive | Verdict::Error) | None => return None,
         }
         let findings = findings::standing(&section.text);
         if findings.is_empty() || !findings.iter().all(|f| findings::summary_only(f)) {

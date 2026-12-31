@@ -2891,6 +2891,17 @@ mod tests {
         vcs.change_same(dir, &from, &change(onto.to_string(), to))
     }
 
+    fn why_unknown(compared: Compared) -> String {
+        match compared {
+            Compared::Unknown(why) => why,
+            other @ (Compared::Same
+            | Compared::Reworded
+            | Compared::Recounted { .. }
+            | Compared::Another
+            | Compared::Conflict) => panic!("{other:?}"),
+        }
+    }
+
     type Set<'a> = &'a dyn Fn(&Path);
 
     fn compared_under(
@@ -3077,10 +3088,8 @@ mod tests {
         let to = vcs.workspace_head_find(&ws).unwrap();
         let tree = run(&ws, &["rev-parse", &format!("{from}^{{tree}}")]).unwrap();
         forge(&root, &tree, "no tree\n");
-        match same(&ws, &from, &to, &base).unwrap() {
-            Compared::Unknown(why) => assert_eq!(why.lines().count(), 1, "{why}"),
-            other => panic!("{other:?}"),
-        }
+        let why = why_unknown(same(&ws, &from, &to, &base).unwrap());
+        assert_eq!(why.lines().count(), 1, "{why}");
     }
 
     #[test]
@@ -3142,10 +3151,8 @@ mod tests {
         let left = run(&ws, &["show", "HEAD:f.txt"]).unwrap();
         assert!(left.contains("evil"), "{left}");
         let to = vcs.workspace_head_find(&ws).unwrap();
-        match same(&ws, &from, &to, &base).unwrap() {
-            Compared::Unknown(why) => assert!(why.contains(&id), "{why}"),
-            other => panic!("{other:?}"),
-        }
+        let why = why_unknown(same(&ws, &from, &to, &base).unwrap());
+        assert!(why.contains(&id), "{why}");
     }
 
     #[test]

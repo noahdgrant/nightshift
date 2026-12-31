@@ -157,7 +157,7 @@ fn branches_elsewhere(
             [Committed::Plain(text)] => text,
             [Committed::Other] => bail!("it is not a plain file"),
             [Committed::BehindLink] => bail!("a directory of its path is a link"),
-            _ => bail!("the forge did not give it"),
+            [] | [_, _, ..] => bail!("the forge did not give it"),
         };
         let lines = deploy_page::guarded_lines(page).unwrap_or_default();
         let unread = |line: &&&str| line.starts_with(MERGE) && guarded_read(os, line).is_none();

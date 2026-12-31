@@ -1,7 +1,7 @@
 //! A copy of a skill is a function of the version of `ns`, so it is kept out of the repository's
 //! changes and rewritten whenever it differs.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
 
@@ -164,11 +164,11 @@ fn link_target(root: &Path, dir: &str) -> Result<Option<String>> {
     let rest = rest.ok_or_else(outside)?;
     for part in rest.components() {
         match part {
-            std::path::Component::ParentDir => {
+            Component::ParentDir => {
                 parts.pop().ok_or_else(outside)?;
             }
-            std::path::Component::Normal(_) => parts.push(part),
-            _ => {}
+            Component::Normal(_) => parts.push(part),
+            Component::Prefix(_) | Component::RootDir | Component::CurDir => {}
         }
     }
     let target: std::path::PathBuf = parts.iter().collect();

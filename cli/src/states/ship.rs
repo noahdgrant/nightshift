@@ -696,7 +696,12 @@ pub fn open_refresh(ctx: &Context, tip: &str) -> Result<Refresh> {
     };
     match refresh(ctx, &root, &dir, &id, tip, &mut commit)? {
         Refresh::Refreshed => {}
-        other => return Ok(other),
+        ended @ (Refresh::Current
+        | Refresh::Rechecked
+        | Refresh::Failed
+        | Refresh::Conflicted(_)
+        | Refresh::Unreviewed
+        | Refresh::Unjudgeable) => return Ok(ended),
     }
     let number = publish(ctx, &dir, &branch, &id, &commit)?.number;
     open_checks_wait(ctx, &dir, number, &id, Refresh::Refreshed)

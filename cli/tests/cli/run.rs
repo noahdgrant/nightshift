@@ -135,6 +135,15 @@ pub enum BuildCommits {
     Opens(&'static str),
 }
 
+/// What the fake session of a build runs for one [`BuildCommits`].
+#[derive(Default)]
+struct BuildScript {
+    limited: String,
+    commit: &'static str,
+    squash: &'static str,
+    when_told: &'static str,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum CheckEdits {
     Never,
@@ -371,38 +380,52 @@ esac"#,
     } else {
         ""
     };
-    let commit = match fakes.build_commits {
-        BuildCommits::Always | BuildCommits::OneWithSession | BuildCommits::Opens(_) => {
-            r#"git add -A; git commit -q -m "feat: add a thing"; "#
-        }
-        BuildCommits::TwoUntilTold
-        | BuildCommits::TwoAlways
-        | BuildCommits::TwoWithoutSession
-        | BuildCommits::TwoResumeFails
-        | BuildCommits::TwoResumeLimited => {
-            r#"git add -A; git commit -q -m one; echo more > more.txt; git add -A; git commit -q -m two; "#
-        }
-        BuildCommits::OnlyWhenTold | BuildCommits::Never | BuildCommits::LimitedFarAhead => "",
-    };
-    let limited = match fakes.build_commits {
-        BuildCommits::LimitedFarAhead => {
-            "echo 'Claude AI usage limit reached|4102444800'; exit 1; ".to_string()
-        }
+    let one = r#"git add -A; git commit -q -m "feat: add a thing"; "#;
+    let two = r#"git add -A; git commit -q -m one; echo more > more.txt; git add -A; git commit -q -m two; "#;
+    let BuildScript {
+        limited,
+        commit,
+        squash,
+        when_told,
+    } = match fakes.build_commits {
+        BuildCommits::Always | BuildCommits::OneWithSession => BuildScript {
+            commit: one,
+            ..BuildScript::default()
+        },
+        BuildCommits::OnlyWhenTold => BuildScript {
+            when_told: one,
+            ..BuildScript::default()
+        },
+        BuildCommits::Never => BuildScript::default(),
+        BuildCommits::TwoUntilTold => BuildScript {
+            commit: two,
+            squash: r#"git reset -q --soft HEAD~2; git commit -q -m "feat: add a thing"; "#,
+            ..BuildScript::default()
+        },
+        BuildCommits::TwoAlways | BuildCommits::TwoWithoutSession => BuildScript {
+            commit: two,
+            ..BuildScript::default()
+        },
+        BuildCommits::TwoResumeFails => BuildScript {
+            commit: two,
+            squash: "exit 1; ",
+            ..BuildScript::default()
+        },
+        BuildCommits::TwoResumeLimited => BuildScript {
+            commit: two,
+            squash: "echo 'Claude AI usage limit reached'; exit 1; ",
+            ..BuildScript::default()
+        },
+        BuildCommits::LimitedFarAhead => BuildScript {
+            limited: "echo 'Claude AI usage limit reached|4102444800'; exit 1; ".to_string(),
+            ..BuildScript::default()
+        },
         // `ns` ends it here; one it lets go on ends by itself.
-        BuildCommits::Opens(event) => format!("printf '%s\\n' '{event}'; sleep 5; "),
-        _ => String::new(),
-    };
-    let squash = match fakes.build_commits {
-        BuildCommits::TwoUntilTold => {
-            r#"git reset -q --soft HEAD~2; git commit -q -m "feat: add a thing"; "#
-        }
-        BuildCommits::TwoResumeFails => "exit 1; ",
-        BuildCommits::TwoResumeLimited => "echo 'Claude AI usage limit reached'; exit 1; ",
-        _ => "",
-    };
-    let when_told = match fakes.build_commits {
-        BuildCommits::OnlyWhenTold => r#"git add -A; git commit -q -m "feat: add a thing"; "#,
-        _ => "",
+        BuildCommits::Opens(event) => BuildScript {
+            limited: format!("printf '%s\\n' '{event}'; sleep 5; "),
+            commit: one,
+            ..BuildScript::default()
+        },
     };
     let remark = |said: &str| {
         format!(
