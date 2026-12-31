@@ -162,6 +162,21 @@ fn a_native_type_replaces_the_type_label() {
 }
 
 #[test]
+fn native_types_that_cannot_be_read_are_said_and_a_repository_without_them_is_not() {
+    for (types, said) in [("[{}]", true), ("", false)] {
+        let repo = repo(Forge {
+            types,
+            ..Forge::default()
+        });
+        let out = ns(&repo, &["unit", "new", "fix: stop it", "unit.md"]).success();
+        assert_eq!(printed(&out)["type"], Value::Null);
+        let err = stderr(&out);
+        assert_eq!(err.contains("missing field `name`"), said, "{err}");
+        assert_eq!(err.contains("native types"), said, "{err}");
+    }
+}
+
+#[test]
 fn a_dry_run_prints_the_unit_and_files_nothing() {
     let repo = repo(Forge::default());
     let args = ["unit", "new", "fix: stop it", "unit.md", "--parent", "4"];

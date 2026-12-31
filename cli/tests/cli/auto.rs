@@ -18,7 +18,7 @@ pub fn dry_run(issues: &str) -> serde_json::Value {
     script(
         &bin,
         "gh",
-        &format!("case \"$*\" in\n{cleared}*) cat <<'EOF'\n[[{issues}]]\nEOF\n;;\nesac"),
+        &format!("case \"$*\" in\n{cleared}*dependencies/blocked_by*) echo '[[]]';;\n*) cat <<'EOF'\n[[{issues}]]\nEOF\n;;\nesac"),
     );
     let out = Command::cargo_bin("ns")
         .unwrap()
@@ -1131,6 +1131,8 @@ fn a_unit_the_forge_says_is_blocked_waits_and_is_named_in_the_dry_run() {
         unit(1, &["status:ready-for-agent"], "OWNER"),
         unit(2, &["status:ready-for-agent"], "OWNER"),
         unit(3, &["status:ready-for-agent"], "OWNER"),
+        unit(4, &["status:ready-for-agent"], "OWNER"),
+        unit(5, &["status:ready-for-agent"], "OWNER"),
     ]
     .join(",");
     let cleared = cleared_arms(&issues);
@@ -1142,6 +1144,8 @@ fn a_unit_the_forge_says_is_blocked_waits_and_is_named_in_the_dry_run() {
 {cleared}*issues/1/dependencies*) echo '[[{{"number":7,"state":"open"}},{{"number":8,"state":"closed"}}]]';;
 *issues/2/dependencies*) echo '[[{{"number":8,"state":"closed"}}]]';;
 *issues/3/dependencies*) echo 'HTTP 404' >&2; exit 1;;
+*issues/4/dependencies*) echo '[[{{"number":7,"state":"open"}},{{"number":8}}]]';;
+*issues/5/dependencies*) echo '[[{{"state":"open"}}]]';;
 *) echo '[[{issues}]]';;
 esac"#
         ),
@@ -1160,7 +1164,11 @@ esac"#
     assert_eq!(numbers(&plan["queue"]), [2, 3]);
     assert_eq!(
         plan["skipped"],
-        serde_json::json!([{ "unit": 1, "why": "blocked by #7" }])
+        serde_json::json!([
+            { "unit": 1, "why": "blocked by #7" },
+            { "unit": 4, "why": "cannot read what blocks unit 4: a blocker lacks a field: missing field `state`" },
+            { "unit": 5, "why": "cannot read what blocks unit 5: a blocker lacks a field: missing field `number`" },
+        ])
     );
 }
 

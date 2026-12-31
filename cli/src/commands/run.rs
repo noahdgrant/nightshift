@@ -746,7 +746,10 @@ fn blockers_check(forge: &dyn forge::Forge, log: &RunLog, root: &Path, unit: u64
     let Some(this) = open.iter().find(|u| u.number == unit) else {
         return Ok(());
     };
-    let native = HashMap::from([(unit, forge::blockers_get(forge, root, unit))]);
+    let native = forge::blockers_get(forge, root, unit).with_context(|| {
+        format!("unit {unit} is not started; run it anyway with --ignore-blockers")
+    })?;
+    let native = HashMap::from([(unit, native)]);
     let blockers = auto::blockers_of(this, &open, &native);
     if blockers.is_empty() {
         return Ok(());

@@ -69,7 +69,7 @@ unnested_or_patterns = "allow"  # 1 finding
 unreadable_literal = "allow"  # 6 findings
 unused_self = "allow"  # 2 findings
 # Can crash
-indexing_slicing = "allow"  # 284 findings
+indexing_slicing = "allow"  # 235 findings
 string_slice = "warn"
 unwrap_used = "allow"  # 9 findings
 expect_used = "allow"  # 9 findings

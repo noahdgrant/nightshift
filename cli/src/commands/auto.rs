@@ -424,12 +424,9 @@ fn night_run(
     let forge = forge::get();
     let filter = args.filter();
     let open = forge.unit_list(root)?;
-    let mut plan = auto::plan(
-        &open,
-        &blockers_read(forge.as_ref(), root, &open),
-        &filter,
-        &areas.taken(&open)?,
-    );
+    let blockers = blockers_read(forge.as_ref(), root, &open);
+    let mut plan = auto::plan(&open, &blockers.open, &filter, &areas.taken(&open)?);
+    plan.queue_hold(|unit| blockers.unreadable.get(&unit.number).cloned());
     plan.queue_hold(|unit| {
         Some(format!(
             "waits for an approval: {}",
@@ -846,11 +843,29 @@ fn night_lock(state_dir: &Path) -> Result<lock::Lock> {
     )
 }
 
-fn blockers_read(forge: &dyn Forge, root: &Path, open: &[forge::Unit]) -> HashMap<u64, Vec<u64>> {
-    open.iter()
-        .filter(|u| u.from_team && u.labels.iter().any(|l| l == auto::READY))
-        .map(|u| (u.number, forge::blockers_get(forge, root, u.number)))
-        .collect()
+#[derive(Default)]
+struct Blockers {
+    /// By the unit they block.
+    open: HashMap<u64, Vec<u64>>,
+    /// Why those of a unit cannot be read, which holds it.
+    unreadable: HashMap<u64, String>,
+}
+
+fn blockers_read(forge: &dyn Forge, root: &Path, open: &[forge::Unit]) -> Blockers {
+    let ready = |u: &&forge::Unit| u.from_team && u.labels.iter().any(|l| l == auto::READY);
+    let mut read = Blockers::default();
+    for unit in open.iter().filter(ready) {
+        match forge::blockers_get(forge, root, unit.number) {
+            Ok(blockers) => {
+                read.open.insert(unit.number, blockers);
+            }
+            Err(e) => {
+                eprintln!("ns: passed over #{}: {e:#}", unit.number);
+                read.unreadable.insert(unit.number, format!("{e:#}"));
+            }
+        }
+    }
+    read
 }
 
 fn approval_waits_find(forge: &dyn Forge, root: &Path, unit: &forge::Unit) -> Option<String> {
@@ -1253,7 +1268,8 @@ fn unit_next(
                     open = forge.unit_list(root)?;
                     let blockers = blockers_read(forge, root, &open);
                     let taken = crew.areas_taken(&open)?;
-                    let plan = auto::plan(&open, &blockers, &limits.filter, &taken);
+                    let mut plan = auto::plan(&open, &blockers.open, &limits.filter, &taken);
+                    plan.queue_hold(|unit| blockers.unreadable.get(&unit.number).cloned());
                     let passed_over = plan
                         .passed_over
                         .into_iter()
@@ -1403,6 +1419,10 @@ mod tests {
     #[derive(Default)]
     struct Ready {
         blocked: &'static [u64],
+        /// Those whose blockers the forge answers in a form that cannot be read.
+        unreadable: &'static [u64],
+        /// Those whose blockers the forge does not answer for.
+        unanswered: &'static [u64],
         get_fails: bool,
         /// Labels that replace a unit's, by number. A number above 3 is a unit of its own.
         labels: RefCell<HashMap<u64, Vec<String>>>,
@@ -1528,6 +1548,13 @@ mod tests {
             unreachable!()
         }
         fn unit_blockers_list(&self, _: &Path, number: u64) -> Result<Vec<u64>> {
+            if self.unreadable.contains(&number) {
+                return Err(anyhow::anyhow!("missing field `state`")
+                    .context(forge::Unreadable("a blocker lacks a field")));
+            }
+            if self.unanswered.contains(&number) {
+                anyhow::bail!("error connecting");
+            }
             Ok(if self.blocked.contains(&number) {
                 vec![99]
             } else {
@@ -2533,6 +2560,32 @@ mod tests {
     }
 
     #[test]
+    fn a_unit_whose_blockers_cannot_be_read_is_held_and_the_rest_of_the_night_goes_on() {
+        let started = RefCell::new(Vec::new());
+        let failed = units_run(
+            &Ready {
+                unreadable: &[1],
+                unanswered: &[2],
+                ..Ready::default()
+            },
+            &Clock(Cell::new(start())),
+            Path::new("."),
+            &Night::default(),
+            &mut Streak::new(0),
+            &mut || Ok(Vec::new()),
+            &mut |_| Ok(0),
+            &mut |unit| {
+                started.borrow_mut().push(unit);
+                (Ok(()), Sum::default())
+            },
+            &mut |_| false,
+            &mut Vec::new(),
+        );
+        assert_eq!(failed.unwrap(), 0);
+        assert_eq!(started.into_inner(), [2, 3]);
+    }
+
+    #[test]
     fn only_ready_units_of_the_team_are_asked_about() {
         let unit = |number, labels: &[&str], from_team| Unit {
             number,
@@ -2559,7 +2612,7 @@ mod tests {
             Path::new("."),
             &open,
         );
-        assert_eq!(read, HashMap::from([(1, Vec::new()), (2, vec![99])]));
+        assert_eq!(read.open, HashMap::from([(1, Vec::new()), (2, vec![99])]));
     }
 
     #[test]
