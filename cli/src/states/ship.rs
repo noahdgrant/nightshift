@@ -94,7 +94,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     };
     // Read again once the checks pass, for a person may give an approval while `ship` waits on
     // them.
-    let approval = approval_for(ctx, &root, &human);
+    let approval = approval_for(ctx, &root, human.as_deref());
     // Held from before the rebase until this function returns, whichever way it does. An approved
     // merge is one `ns` makes, so it goes in line too; one approved only later takes the lock then.
     let mut lock = if ctx.ship.queue && ctx.ship.merge && (human.is_none() || approval.is_some()) {
@@ -175,7 +175,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         } else {
             approvals_show(ctx, &dir, &cr, None)?;
         }
-        let mut approval = approval_for(ctx, &root, &human).filter(|_| short.is_none());
+        let mut approval = approval_for(ctx, &root, human.as_deref()).filter(|_| short.is_none());
         // An approval given while the checks ran: the merge goes in line, and the base branch is
         // looked at below under the lock.
         if ctx.ship.queue && lock.is_none() && approval.is_some() {
@@ -183,7 +183,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             // Another unit's whole `ship` may have passed, and an approval been withdrawn in it.
             tip = ctx.vcs.base_fetch(&root)?;
             short = approvals_look(ctx, &root, &dir, &cr, &commit, tip.as_deref())?;
-            approval = approval_for(ctx, &root, &human).filter(|_| short.is_none());
+            approval = approval_for(ctx, &root, human.as_deref()).filter(|_| short.is_none());
         }
         if let (Some(why), None) = (&human, &approval) {
             let mut label_is_new = false;
@@ -232,10 +232,8 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     }
 }
 
-fn approval_for(ctx: &Context, root: &Path, human: &Option<String>) -> Option<Approval> {
-    if human.is_none() {
-        return None;
-    }
+fn approval_for(ctx: &Context, root: &Path, human: Option<&str>) -> Option<Approval> {
+    human?;
     approval_find(ctx, root).unwrap_or_else(|e| {
         eprintln!("ns: cannot read the approvals, so the change request waits for a person: {e:#}");
         None
@@ -972,24 +970,24 @@ fn remote_look(
             }
         }
     }
-    let help = vcs.remote_commit_help(dir, name, &held, made_on);
-    let keep = match (checkout, help.bring) {
+    let commands = vcs.remote_commit_help(dir, name, &held, made_on);
+    let keep = match (checkout, commands.bring) {
         (Checkout::Main, _) => format!(
             "To keep {them}, put the branch on another name before that:\n  {}",
-            help.aside
+            commands.aside
         ),
         (Checkout::Workspace, bring) => {
             let bring = match bring {
                 Some(bring) => format!(
                     "bring all that changed there into the workspace:\n  {bring}\nLook at what of it is \
                      missing or different there. Nothing printed is nothing missing:\n  {}",
-                    help.show
+                    commands.show
                 ),
                 None => format!(
                     "make the changes you want in the workspace yourself, and commit them there: ns cannot \
                      tell which commit of its own they were made on. This shows what would make the \
                      workspace the same as the branch on the remote:\n  {}",
-                    help.show
+                    commands.show
                 ),
             };
             format!(
@@ -1048,58 +1046,55 @@ fn publish(
         .forge
         .change_request_get(dir, branch)?
         .filter(|cr| cr.state != ChangeState::Closed);
-    let change_request = match existing {
-        Some(existing) => {
-            let open = match existing.state {
-                ChangeState::Open => true,
-                ChangeState::Merged | ChangeState::Closed => false,
-            };
-            if open && existing.title != subject {
-                ctx.forge
-                    .change_request_title_set(dir, existing.number, &subject)?;
-            }
-            // The review since the change request opened took its own screenshots, and any
-            // the description shows are of pages as an earlier build left them.
-            if open {
-                let shown = screenshots_publish(ctx, dir, id)?.map(|s| risk::markers_off(&s));
-                let body = match summary_find(ctx, dir, id)? {
-                    Some(build) => summary_section::update(&existing.body, &build),
-                    None => existing.body.clone(),
-                };
-                let body = body_splice(&body, shown.as_deref());
-                if body != existing.body {
-                    ctx.forge
-                        .change_request_body_set(dir, existing.number, &body)?;
-                }
-                // The section names the commit that was pushed before, and its count.
-                if existing.body.contains(APPROVALS_START) {
-                    let root = ctx.vcs.root_find(&ctx.from)?;
-                    let tip = ctx.vcs.base_fetch(&root)?;
-                    approvals_look(ctx, &root, dir, &existing, commit, tip.as_deref())?;
-                }
-            }
-            existing
-        }
-        None => {
-            // Read only here: a taken-over unit has a change request already and may have no `build.md`.
-            let unit = ctx.forge.unit_get(dir, ctx.unit)?;
-            let build = artifact::read(dir, id, "build.md")?;
-            let shown = screenshots_publish(ctx, dir, id)?;
-            let body = body_write(&build, shown.as_deref());
-            // `status:` labels say where the unit is, so only the unit carries them.
-            let labels: Vec<String> = unit
-                .labels
-                .iter()
-                .filter(|l| {
-                    ["type:", "area:", "priority:"]
-                        .iter()
-                        .any(|p| l.starts_with(p))
-                })
-                .cloned()
-                .collect();
+    let change_request = if let Some(existing) = existing {
+        let open = match existing.state {
+            ChangeState::Open => true,
+            ChangeState::Merged | ChangeState::Closed => false,
+        };
+        if open && existing.title != subject {
             ctx.forge
-                .change_request_create(dir, branch, ctx.unit, &subject, &body, &labels)?
+                .change_request_title_set(dir, existing.number, &subject)?;
         }
+        // The review since the change request opened took its own screenshots, and any
+        // the description shows are of pages as an earlier build left them.
+        if open {
+            let shown = screenshots_publish(ctx, dir, id)?.map(|s| risk::markers_off(&s));
+            let body = match summary_find(ctx, dir, id)? {
+                Some(build) => summary_section::update(&existing.body, &build),
+                None => existing.body.clone(),
+            };
+            let body = body_splice(&body, shown.as_deref());
+            if body != existing.body {
+                ctx.forge
+                    .change_request_body_set(dir, existing.number, &body)?;
+            }
+            // The section names the commit that was pushed before, and its count.
+            if existing.body.contains(APPROVALS_START) {
+                let root = ctx.vcs.root_find(&ctx.from)?;
+                let tip = ctx.vcs.base_fetch(&root)?;
+                approvals_look(ctx, &root, dir, &existing, commit, tip.as_deref())?;
+            }
+        }
+        existing
+    } else {
+        // Read only here: a taken-over unit has a change request already and may have no `build.md`.
+        let unit = ctx.forge.unit_get(dir, ctx.unit)?;
+        let build = artifact::read(dir, id, "build.md")?;
+        let shown = screenshots_publish(ctx, dir, id)?;
+        let body = body_write(&build, shown.as_deref());
+        // `status:` labels say where the unit is, so only the unit carries them.
+        let labels: Vec<String> = unit
+            .labels
+            .iter()
+            .filter(|l| {
+                ["type:", "area:", "priority:"]
+                    .iter()
+                    .any(|p| l.starts_with(p))
+            })
+            .cloned()
+            .collect();
+        ctx.forge
+            .change_request_create(dir, branch, ctx.unit, &subject, &body, &labels)?
     };
     // The assignee is for people to read; a unit does not depend on it.
     if let Err(e) = ctx
@@ -1417,7 +1412,7 @@ mod tests {
     }
 
     fn names(names: &[&str]) -> Vec<String> {
-        names.iter().map(|n| n.to_string()).collect()
+        names.iter().map(ToString::to_string).collect()
     }
 
     #[test]

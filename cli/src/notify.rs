@@ -2,6 +2,7 @@
 //! goes wrong with it is logged and `ns` goes on. Every move is also written to the run log, whether
 //! or not a command is set, so that `ns unit wait` in another process sees it.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -278,7 +279,7 @@ impl<'a> Watch<'a> {
     /// rest here and not in what is logged after it starts.
     pub fn offer_find(&self, wanted: impl Fn(&str, usize) -> bool) -> Result<Option<Found>> {
         let (events, _) = self.log.events_from(0)?;
-        let mut seen: std::collections::HashMap<String, usize> = Default::default();
+        let mut seen: HashMap<String, usize> = HashMap::new();
         Ok(events.into_iter().find_map(|e| {
             let entry: Entry = loose::object_read(e.clone())?;
             let id = entry.offer.read()?.clone();
@@ -436,7 +437,7 @@ mod tests {
         notify_within(os::get().as_ref(), &f.log, Some(s), mv, facts, timeout);
     }
 
-    const LONG: Duration = Duration::from_secs(60);
+    const LONG: Duration = Duration::from_mins(1);
 
     fn dump_command(f: &Fixture) -> String {
         let out = f.tmp.path().join("out");

@@ -320,22 +320,21 @@ pub fn approve(
         }
     }
     let given = approval_find(&unit, &comments, &records, record);
-    let by = match &given {
-        Some(given) => given.by.clone(),
-        None => {
-            let by = forge.login_get(repo)?;
-            let words = note.map_or(String::new(), |note| {
-                let lines: Vec<String> = note.lines().map(|l| format!("> {l}")).collect();
-                format!(" Their words:\n\n{}", lines.join("\n"))
-            });
-            let text = format!(
-                "{}\nA person approved the {name} of this unit, `{of}`, in a session or on a terminal, \
-                 and `ns` recorded it as `{by}`.{words}\n",
-                marker(Word::Approved, Subject::Record(record), &of)
-            );
-            forge::unit_comment_post(forge, repo, number, &text)?;
-            by
-        }
+    let by = if let Some(given) = &given {
+        given.by.clone()
+    } else {
+        let by = forge.login_get(repo)?;
+        let words = note.map_or(String::new(), |note| {
+            let lines: Vec<String> = note.lines().map(|l| format!("> {l}")).collect();
+            format!(" Their words:\n\n{}", lines.join("\n"))
+        });
+        let text = format!(
+            "{}\nA person approved the {name} of this unit, `{of}`, in a session or on a terminal, \
+             and `ns` recorded it as `{by}`.{words}\n",
+            marker(Word::Approved, Subject::Record(record), &of)
+        );
+        forge::unit_comment_post(forge, repo, number, &text)?;
+        by
     };
     let ready = unit.labels.iter().any(|l| l == auto::READY);
     let next = match record {

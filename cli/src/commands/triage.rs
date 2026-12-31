@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -5,7 +6,9 @@ use anyhow::{bail, Result};
 use clap::Args as ClapArgs;
 use serde_json::json;
 
+use crate::areas::Taken;
 use crate::auto::Streak;
+use crate::filter::Filter;
 use crate::forge::Forge;
 use crate::harness::{Harness, Sessions};
 use crate::manifest::{self, Place};
@@ -35,24 +38,23 @@ pub fn run(args: Args) -> Result<()> {
     let model = manifest::model_read(&root, Place::Triage, args.model.as_deref())?;
     let (forge, harness) = (forge::get(), harness::get());
     let effort = manifest::effort_read(&root, Place::Triage, None, &*harness, model.as_deref())?;
-    let units: Vec<u64> = match args.unit {
-        Some(unit) => vec![unit],
-        None => {
-            let open = forge.unit_list(&root)?;
-            let waiting = auto::plan(
-                &open,
-                &Default::default(),
-                &Default::default(),
-                &Default::default(),
-            )
-            .triage;
-            let count = if args.all {
-                waiting.len()
-            } else {
-                args.max_units
-            };
-            waiting.iter().take(count).map(|u| u.number).collect()
-        }
+    let units: Vec<u64> = if let Some(unit) = args.unit {
+        vec![unit]
+    } else {
+        let open = forge.unit_list(&root)?;
+        let waiting = auto::plan(
+            &open,
+            &HashMap::new(),
+            &Filter::default(),
+            &Taken::default(),
+        )
+        .triage;
+        let count = if args.all {
+            waiting.len()
+        } else {
+            args.max_units
+        };
+        waiting.iter().take(count).map(|u| u.number).collect()
     };
     let failed = units_triage(
         forge.as_ref(),
@@ -99,7 +101,7 @@ pub fn units_triage(
                         "why": triaged.why,
                         "blocked_by": triaged.blocked_by,
                     })
-                )
+                );
             }
             Err(e) if os::stopped_of(&e).is_some() => {
                 eprintln!("ns: unit {unit} was not triaged: {e:#}");

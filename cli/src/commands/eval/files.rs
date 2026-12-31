@@ -19,14 +19,15 @@ struct File {
 }
 
 impl File {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the file is closed before its mode is set, and only the `ns` process does this, never a test thread"
+    )]
     fn write(&self, to: &Path) -> std::io::Result<()> {
         std::fs::write(to, &self.text)?;
         if self.is_executable {
             let mut permissions = std::fs::metadata(to)?.permissions();
-            // It is closed by now, and only the `ns` process does this, never a test thread.
-            #[allow(clippy::disallowed_methods)]
             permissions.set_mode(permissions.mode() | 0o111);
-            #[allow(clippy::disallowed_methods)]
             std::fs::set_permissions(to, permissions)?;
         }
         Ok(())
@@ -51,9 +52,10 @@ impl Laid {
             remove(&to)?;
             for (name, file) in files.iter().flatten() {
                 // A file is laid under an empty name, and joining that would end the path in a slash.
-                let to = match name.as_os_str().is_empty() {
-                    true => to.clone(),
-                    false => to.join(name),
+                let to = if name.as_os_str().is_empty() {
+                    to.clone()
+                } else {
+                    to.join(name)
                 };
                 std::fs::create_dir_all(to.parent().context("the file has no directory")?)?;
                 file.write(&to)
@@ -285,8 +287,9 @@ pub fn tree_copy(top: &Path, from: &Path, to: &Path) -> Result<()> {
 }
 
 fn file_copy(from: &Path, to: &Path) -> std::io::Result<u64> {
-    // Only the `ns` process runs this on a program, never a test thread, so no other test's child
-    // can inherit the open file.
-    #[allow(clippy::disallowed_methods)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "only the `ns` process runs this on a program, never a test thread, so no other test's child can inherit the open file"
+    )]
     std::fs::copy(from, to)
 }

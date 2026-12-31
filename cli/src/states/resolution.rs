@@ -136,7 +136,7 @@ pub(crate) fn lap_decide(
                 why: no_base_why(&e),
             },
         }),
-        Err(_) => fix_decide(vcs, dir, id, base)?,
+        Err(_) => fix_decide(vcs, dir, id, base),
     };
     if let Some(lap) = &lap {
         lap_keep(dir, id, lap)?;
@@ -176,19 +176,17 @@ fn fix_decide(
     dir: &Path,
     id: &str,
     base: impl FnOnce() -> Result<String>,
-) -> Result<Option<Lap>> {
+) -> Option<Lap> {
     if Rounds::new(dir, id, "review").so_far() == 0 || round_passed(dir, id, "review").is_some() {
-        return Ok(None);
+        return None;
     }
-    let Some(proven) = round_passed(dir, id, KIND) else {
-        return Ok(None);
-    };
-    Ok(Some(match base() {
+    let proven = round_passed(dir, id, KIND)?;
+    Some(match base() {
         Ok(base) => fix_compare(vcs, dir, id, &base, proven),
         Err(e) => Lap::FixFull {
             why: no_base_why(&e),
         },
-    }))
+    })
 }
 
 fn fix_compare(vcs: &dyn Vcs, dir: &Path, id: &str, base: &str, proven: usize) -> Lap {
@@ -246,7 +244,7 @@ fn decide(vcs: &dyn Vcs, dir: &Path, id: &str, base: &str, kept: &str) -> Lap {
 
 fn conflict_compare(vcs: &dyn Vcs, dir: &Path, base: &str, conflict: &str, passed: Passed) -> Lap {
     let (before, named) = match conflict_parse(conflict) {
-        Ok(parsed) => parsed,
+        Ok(kept) => kept,
         Err(e) => {
             return Lap::Full {
                 why: format!("ns could not read where the change was before the rebase: {e}"),
@@ -468,8 +466,8 @@ mod tests {
         tmp
     }
 
-    fn full(why: &str) -> Option<Lap> {
-        Some(Lap::Full { why: why.into() })
+    fn full(why: &str) -> Lap {
+        Lap::Full { why: why.into() }
     }
 
     #[test]
@@ -489,8 +487,11 @@ mod tests {
         let vcs = crate::vcs::get();
         let lap = lap_decide(vcs.as_ref(), tmp.path(), "5", || Ok("c".into())).unwrap();
         let why = "the unit has no proof and review that passed to carry forward";
-        assert_eq!(lap, full(why));
-        assert_eq!(lap_read(vcs.as_ref(), tmp.path(), "5", "c"), full(why));
+        assert_eq!(lap, Some(full(why)));
+        assert_eq!(
+            lap_read(vcs.as_ref(), tmp.path(), "5", "c"),
+            Some(full(why))
+        );
         assert!(artifact::read(tmp.path(), "5", CONFLICT).is_err());
     }
 
@@ -501,7 +502,9 @@ mod tests {
         let lap = lap_decide(vcs.as_ref(), tmp.path(), "5", || Ok("c".into())).unwrap();
         assert_eq!(
             lap,
-            full("ns could not read where the change was before the rebase: no `head`")
+            Some(full(
+                "ns could not read where the change was before the rebase: no `head`"
+            ))
         );
     }
 
@@ -512,8 +515,11 @@ mod tests {
         let decided =
             |dir: &Path| lap_decide(vcs.as_ref(), dir, "5", || anyhow::bail!("no network"));
         let tmp = kept(r#"{"base":"a","head":"b","files":["x"]}"#, true);
-        assert_eq!(decided(tmp.path()).unwrap(), full(why));
-        assert_eq!(lap_read(vcs.as_ref(), tmp.path(), "5", "c"), full(why));
+        assert_eq!(decided(tmp.path()).unwrap(), Some(full(why)));
+        assert_eq!(
+            lap_read(vcs.as_ref(), tmp.path(), "5", "c"),
+            Some(full(why))
+        );
 
         let tmp = tempfile::tempdir().unwrap();
         for (kind, said) in [(KIND, "VERDICT: PASS\n"), ("review", "VERDICT: FAIL\n")] {
@@ -549,7 +555,9 @@ mod tests {
         assert_eq!(read(r#"{"lap":"short","why":"w","comparison":"c"}"#), None);
         assert_eq!(
             read(r#"{"lap":"short","why":"w","comparison":"c","proven":2,"reviewed":1}"#),
-            full("ns did not keep where the change was before the rebase")
+            Some(full(
+                "ns did not keep where the change was before the rebase"
+            ))
         );
     }
 

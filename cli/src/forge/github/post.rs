@@ -255,7 +255,7 @@ mod tests {
     use super::*;
 
     fn read_line(line: &[&str]) -> Option<Posted> {
-        read(&line.iter().map(|w| w.to_string()).collect::<Vec<_>>())
+        read(&line.iter().map(ToString::to_string).collect::<Vec<_>>())
     }
 
     #[test]

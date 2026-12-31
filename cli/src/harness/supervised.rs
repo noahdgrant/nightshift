@@ -456,6 +456,7 @@ impl Harness for Supervised {
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
+    use std::collections::BTreeMap;
     use std::collections::VecDeque;
     use std::path::PathBuf;
     use std::process::Command;
@@ -573,7 +574,7 @@ mod tests {
     fn end() -> Step {
         Box::new(|o| {
             o.end(ID, "VERDICT: PASS", None, Some("m"), |_| Ok(false))
-                .unwrap()
+                .unwrap();
         })
     }
 
@@ -629,7 +630,7 @@ mod tests {
             }),
             needs: Needs::Verdict,
             keeps_workspace: false,
-            env: Default::default(),
+            env: BTreeMap::new(),
         };
         Run {
             harness: Supervised::new(
@@ -683,9 +684,9 @@ mod tests {
             o.end(ID, "VERDICT: PASS", Some(transcript), Some("m"), |_| {
                 Ok(false)
             })
-            .unwrap()
+            .unwrap();
         });
-        let run = run(Duration::from_secs(60), vec![claim(), wait(), ended]);
+        let run = run(Duration::from_mins(1), vec![claim(), wait(), ended]);
         let reply = run.session().unwrap();
         assert_eq!(reply.transcript, transcript.as_bytes());
         assert_eq!(reply.model, KeptModel::Named(Some("m".into())));
@@ -704,7 +705,7 @@ mod tests {
 
     #[test]
     fn a_session_ended_with_no_transcript_ends_with_no_tokens_and_no_model() {
-        let run = run(Duration::from_secs(60), vec![claim(), end()]);
+        let run = run(Duration::from_mins(1), vec![claim(), end()]);
         let reply = run.session().unwrap();
         assert!(reply.transcript.is_empty());
         let said = run.said.borrow();
@@ -730,7 +731,7 @@ mod tests {
 
     #[test]
     fn a_session_given_up_is_a_session_that_did_not_succeed() {
-        let run = run(Duration::from_secs(60), vec![claim(), stop(Stop::GiveUp)]);
+        let run = run(Duration::from_mins(1), vec![claim(), stop(Stop::GiveUp)]);
         let reply = run.session().unwrap();
         assert!(!reply.success);
         assert_eq!(
@@ -753,7 +754,7 @@ mod tests {
                 let offer = o.get(ID).unwrap().unwrap();
                 seen.set(Some((offer.write, offer.keeps_workspace)));
             });
-            let mut run = run(Duration::from_secs(60), vec![look, claim(), end()]);
+            let mut run = run(Duration::from_mins(1), vec![look, claim(), end()]);
             run.task.writes = writes;
             run.task.keeps_workspace = false;
             run.session().unwrap();
@@ -767,7 +768,7 @@ mod tests {
         let seen = env.clone();
         let look: Step =
             Box::new(move |o| *seen.borrow_mut() = Some(o.get(ID).unwrap().unwrap().env));
-        let mut run = run(Duration::from_secs(60), vec![look, claim(), end()]);
+        let mut run = run(Duration::from_mins(1), vec![look, claim(), end()]);
         run.task.env = [("SCCACHE_BASEDIRS".to_string(), "/w/5".to_string())].into();
         run.session().unwrap();
         assert_eq!(
@@ -781,7 +782,7 @@ mod tests {
         let elsewhere: Step = Box::new(|o| {
             assert!(o.time_out(ID, |_| Ok(false)).unwrap());
         });
-        let run = run(Duration::from_secs(60), vec![claim(), elsewhere]);
+        let run = run(Duration::from_mins(1), vec![claim(), elsewhere]);
         let error = run.session().unwrap_err();
         assert_eq!(
             format!("{error}"),
@@ -797,7 +798,7 @@ mod tests {
             claim(),
             end(),
         ];
-        let run = run(Duration::from_secs(60), steps);
+        let run = run(Duration::from_mins(1), steps);
         let reply = run.session().unwrap();
         assert_eq!(reply.text, "VERDICT: PASS");
         assert_eq!(*run.offered.borrow(), [ID, ID]);
@@ -811,7 +812,7 @@ mod tests {
 
     #[test]
     fn a_usage_limit_with_no_reset_is_waited_out_for_an_hour() {
-        usage_limit_check(None, Duration::from_secs(3600));
+        usage_limit_check(None, Duration::from_hours(1));
     }
 
     #[test]
@@ -823,7 +824,7 @@ mod tests {
             claim(),
             end(),
         ];
-        let run = run_until(Duration::from_secs(60), steps, Some(at(14)));
+        let run = run_until(Duration::from_mins(1), steps, Some(at(14)));
         assert_eq!(run.session().unwrap().text, "VERDICT: PASS");
         assert_eq!(*run.offered.borrow(), [ID, ID]);
     }
@@ -831,7 +832,7 @@ mod tests {
     #[test]
     fn a_usage_limit_that_resets_after_the_night_ends_is_the_error_and_is_not_waited_for() {
         let steps = vec![claim(), stop(Stop::UsageLimit(Some(at(13))))];
-        let run = run_until(Duration::from_secs(60), steps, Some(at(11)));
+        let run = run_until(Duration::from_mins(1), steps, Some(at(11)));
         let error = run.session().unwrap_err();
         assert_eq!(
             crate::harness::usage_limit_of(&error).unwrap().resets,
@@ -846,7 +847,7 @@ mod tests {
     fn an_offer_no_one_claims_by_the_end_of_the_night_is_removed_and_named() {
         let until = at(10) + chrono::TimeDelta::seconds(3);
         let steps: Vec<Step> = (0..10).map(|_| wait()).collect();
-        let run = run_until(Duration::from_secs(60), steps, Some(until));
+        let run = run_until(Duration::from_mins(1), steps, Some(until));
         let error = run.session().unwrap_err();
         assert_eq!(error.downcast_ref::<Unclaimed>().unwrap().offer, ID);
         assert_eq!(run.slept(), [SECOND; 3]);
@@ -858,7 +859,7 @@ mod tests {
     fn an_offer_claimed_by_the_end_of_the_night_runs_on() {
         let until = at(10) + chrono::TimeDelta::seconds(2);
         let steps = vec![claim(), wait(), wait(), wait(), end()];
-        let run = run_until(Duration::from_secs(60), steps, Some(until));
+        let run = run_until(Duration::from_mins(1), steps, Some(until));
         assert_eq!(run.session().unwrap().text, "VERDICT: PASS");
         assert_eq!(run.slept(), [SECOND; 5]);
     }
@@ -885,7 +886,7 @@ mod tests {
             })
         };
         let run = run(
-            Duration::from_secs(60),
+            Duration::from_mins(1),
             vec![
                 step(&[("5-review-3", None)]),
                 step(&[("5-review-2", Some(Stop::GiveUp))]),
@@ -945,7 +946,7 @@ mod tests {
             o.end("5-review-2", "VERDICT: PASS", None, None, |_| Ok(false))
                 .unwrap();
         });
-        let run = run(Duration::from_secs(60), vec![limit_one, none_open, again]);
+        let run = run(Duration::from_mins(1), vec![limit_one, none_open, again]);
         let dir = run.task.dir.clone();
         let out = Command::new("git")
             .args(["init", "-q"])

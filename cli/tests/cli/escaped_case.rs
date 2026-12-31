@@ -1,7 +1,9 @@
 use serde_json::Value;
 
 use crate::common::{git, script};
-use crate::run::{gh_log, manifest_append, origin, run_log, DefectAndFix, Fakes, MergedBy};
+use crate::run::{
+    gh_log, manifest_append, origin, prompts_of, run_log, DefectAndFix, Fakes, MergedBy,
+};
 
 const BRANCH: &str = "ns-eval-cases";
 const PUBLIC: &str = r#"{"private": false, "visibility": "public"}"#;
@@ -70,9 +72,7 @@ esac 2>/dev/null"#,
     }
 
     fn sessions(&self) -> usize {
-        (1..)
-            .take_while(|n| self.bin(&format!("escaped.prompt.{n}")).exists())
-            .count()
+        prompts_of(&self.units.repo, "escaped")
     }
 
     fn fixed(&self, unit: &str, commit: &str) {

@@ -403,7 +403,7 @@ mod tests {
     }
 
     fn check(rounds: &[&String], accepted: Accepted, expected: &[(&str, &str)]) {
-        let rounds: Vec<String> = rounds.iter().map(|round| round.to_string()).collect();
+        let rounds: Vec<String> = rounds.iter().map(|round| (*round).clone()).collect();
         let all = outcomes(&rounds, accepted);
         let found: Vec<(&str, &str)> = all
             .iter()

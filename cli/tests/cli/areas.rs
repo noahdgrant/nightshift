@@ -205,7 +205,7 @@ fn a_night_with_room_for_three_does_not_start_two_units_of_one_area() {
     let (seen, stderr, status) = night.ended();
     assert!(status.success(), "{stderr}");
     let mut ended = ran(&seen);
-    ended.sort();
+    ended.sort_unstable();
     assert_eq!(ended, [5, 7, 8]);
     assert!(seen.contains(&waits(6)), "{seen:?}");
 }

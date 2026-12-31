@@ -941,7 +941,7 @@ mod tests {
     fn a_section_that_mentions_check_is_read_by_the_check_line_grammar() {
         let check = |names: &[&str]| {
             Some(RequirementVerdict::Check(
-                names.iter().map(|n| n.to_string()).collect(),
+                names.iter().map(ToString::to_string).collect(),
             ))
         };
         let unreadable = Some(RequirementVerdict::Unreadable);

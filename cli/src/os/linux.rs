@@ -217,7 +217,7 @@ impl Os for Linux {
     }
 
     fn runner_check(&self, runner: &Runner) -> Result<RunnerState> {
-        systemd::check(&systemd::dir_find()?, runner)
+        Ok(systemd::check(&systemd::dir_find()?, runner))
     }
 }
 
@@ -668,7 +668,6 @@ fn document_read(chars: &mut Peekable<Chars>) -> Option<Document> {
     while let Some(c) = chars.next_if(|c| !ends(*c, open)) {
         match (c, open) {
             (c, Some(quote)) if c == quote => open = None,
-            (c, Some(_)) => end.push(c),
             ('\'' | '"', None) => {
                 quoted = true;
                 open = Some(c);
@@ -677,7 +676,7 @@ fn document_read(chars: &mut Peekable<Chars>) -> Option<Document> {
                 quoted = true;
                 end.extend(chars.next());
             }
-            (c, None) => end.push(c),
+            (c, _) => end.push(c),
         }
     }
     Some(Document { end, quoted, tabs })
@@ -1112,7 +1111,7 @@ mod tests {
             .process_stream(
                 sh(&script),
                 b"",
-                Duration::from_secs(300),
+                Duration::from_mins(5),
                 Duration::ZERO,
                 &mut |_| ControlFlow::Break(()),
             )

@@ -30,23 +30,23 @@ const HOWS: [&str; 6] = [
     "method",
     "stack",
 ];
+const NOT_MERGING: [&str; 10] = [
+    "can",
+    "cancel",
+    "check",
+    "conflicts",
+    "disable",
+    "get",
+    "is",
+    "list",
+    "read",
+    "status",
+];
 
 pub fn read(name: &str, input: &Value) -> Option<MergeAsked> {
     let (_, tool) = name.strip_prefix("mcp__")?.rsplit_once("__")?;
     let words = words_split(tool);
     let has = |word: &str| words.iter().any(|w| w == word);
-    const NOT_MERGING: [&str; 10] = [
-        "can",
-        "cancel",
-        "check",
-        "conflicts",
-        "disable",
-        "get",
-        "is",
-        "list",
-        "read",
-        "status",
-    ];
     let of_change = has("pr") || has("pullrequest") || (has("pull") && has("request"));
     if !has("merge") || !of_change || NOT_MERGING.iter().any(|other| has(other)) {
         return None;

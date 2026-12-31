@@ -844,13 +844,13 @@ fn areas_take(
 }
 
 fn stuck_comment_add(ctx: &Context, log: &RunLog, root: &Path, unit: &str) -> Result<()> {
-    let reason = match log.last_move(unit)? {
-        Some(Move {
-            to: State::Stuck,
-            reason: Some(reason),
-            ..
-        }) => reason,
-        _ => return Ok(()),
+    let Some(Move {
+        to: State::Stuck,
+        reason: Some(reason),
+        ..
+    }) = log.last_move(unit)?
+    else {
+        return Ok(());
     };
     let (note, what): (fn(&Path, &str) -> Result<String>, _) = match reason {
         Reason::Inconclusive => (

@@ -498,8 +498,8 @@ fn an_approval_of_a_unit_covers_none_of_that_number_elsewhere() {
 
 #[test]
 fn what_cannot_be_approved_beforehand_is_not_approved_elsewhere_either() {
-    let release = json!({ "headRefName": "release-please--main" });
     type Change = fn(&Repo);
+    let release = json!({ "headRefName": "release-please--main" });
     let cases: [(Change, Value, &str); 11] = [
         (
             |_| (),

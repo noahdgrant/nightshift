@@ -387,6 +387,7 @@ fn a_move_names_the_files_it_changed() {
 
 #[test]
 fn a_move_says_what_the_new_version_asks_of_the_repository() {
+    const NOTE: &str = "only a run of `ns check` counts";
     let repo = Repo::bare();
     let write = |path: &str, text: &str| {
         let path = repo.path.join(path);
@@ -413,7 +414,6 @@ fn a_move_says_what_the_new_version_asks_of_the_repository() {
         )),
         "{err}"
     );
-    const NOTE: &str = "only a run of `ns check` counts";
     assert!(err.contains(NOTE), "{err}");
 
     write("docs/agents/deploy.md", "# Deploy\n\n```guarded\n```\n");

@@ -1097,7 +1097,10 @@ enum Step {
     NoneReady,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is a seam a test puts its own in or a count the caller keeps, and a struct would only list them again"
+)]
 fn units_run(
     forge: &dyn Forge,
     os: &dyn Os,
@@ -1271,45 +1274,42 @@ fn unit_next(
     // Only a unit from the queue starts for the first time, and takes its areas.
     let mut open = Vec::new();
     let first = limits.first.iter().copied().find(|n| !ran(n) && free(n));
-    let next = match first {
-        Some(unit) => Some((unit, Source::First)),
-        None => {
-            let merge = |n: &u64| !started.for_merge.contains(n) && free(n);
-            match merged()?.into_iter().find(merge) {
-                Some(unit) => Some((unit, Source::Merged)),
-                None => {
-                    // Read again: triage and the units just run change what is ready and what is
-                    // blocked.
-                    open = forge.unit_list(root)?;
-                    let blockers = blockers_read(forge, root, &open);
-                    let taken = crew.areas_taken(&open)?;
-                    let mut plan = auto::plan(&open, &blockers.open, &limits.filter, &taken);
-                    plan.queue_hold(|unit| blockers.unreadable.get(&unit.number).cloned());
-                    let passed_over = plan
-                        .passed_over
-                        .into_iter()
-                        .map(|(u, waits)| (u.number, waits))
-                        .filter(|(n, _)| !ran(n) && free(n))
-                        .collect();
-                    let ready: Vec<&forge::Unit> = plan
-                        .queue
-                        .into_iter()
-                        .filter(|u| !ran(&u.number) && free(&u.number))
-                        .collect();
-                    started.passed_over_say(passed_over);
-                    let mut next = None;
-                    for unit in ready {
-                        match approval_waits_find(forge, root, unit) {
-                            Some(why) => started.unapproved_say(unit.number, &why),
-                            None => {
-                                next = Some((unit.number, Source::Queue));
-                                break;
-                            }
-                        }
-                    }
-                    next
+    let next = if let Some(unit) = first {
+        Some((unit, Source::First))
+    } else {
+        let merge = |n: &u64| !started.for_merge.contains(n) && free(n);
+        if let Some(unit) = merged()?.into_iter().find(merge) {
+            Some((unit, Source::Merged))
+        } else {
+            // Read again: triage and the units just run change what is ready and what is
+            // blocked.
+            open = forge.unit_list(root)?;
+            let blockers = blockers_read(forge, root, &open);
+            let taken = crew.areas_taken(&open)?;
+            let mut plan = auto::plan(&open, &blockers.open, &limits.filter, &taken);
+            plan.queue_hold(|unit| blockers.unreadable.get(&unit.number).cloned());
+            let passed_over = plan
+                .passed_over
+                .into_iter()
+                .map(|(u, waits)| (u.number, waits))
+                .filter(|(n, _)| !ran(n) && free(n))
+                .collect();
+            let ready: Vec<&forge::Unit> = plan
+                .queue
+                .into_iter()
+                .filter(|u| !ran(&u.number) && free(&u.number))
+                .collect();
+            started.passed_over_say(passed_over);
+            let mut next = None;
+            for unit in ready {
+                if let Some(why) = approval_waits_find(forge, root, unit) {
+                    started.unapproved_say(unit.number, &why);
+                } else {
+                    next = Some((unit.number, Source::Queue));
+                    break;
                 }
             }
+            next
         }
     };
     let Some((unit, source)) = next else {
@@ -1588,7 +1588,7 @@ mod tests {
         fn unit_list(&self, _: &Path) -> Result<Vec<Unit>> {
             let labels = self.labels.borrow();
             let mut numbers: Vec<u64> = (1..=3).chain(labels.keys().copied()).collect();
-            numbers.sort();
+            numbers.sort_unstable();
             numbers.dedup();
             Ok(numbers
                 .into_iter()
@@ -1779,7 +1779,10 @@ mod tests {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "it takes what the function it wraps takes, with the crew in its two parts"
+    )]
     fn units_run(
         forge: &dyn Forge,
         os: &dyn Os,
@@ -2059,7 +2062,7 @@ mod tests {
         }
         let limits = Night {
             deadline,
-            poll: Duration::from_secs(300),
+            poll: Duration::from_mins(5),
             ..Night::default()
         };
         let mut looks = 0_usize;
@@ -2118,7 +2121,7 @@ mod tests {
         let limits = Night {
             max_units: Some(1),
             deadline: start().checked_add_signed(Span::hours(1)),
-            poll: Duration::from_secs(300),
+            poll: Duration::from_mins(5),
             ..Night::default()
         };
         let mut chosen = Vec::new();
@@ -2229,7 +2232,7 @@ mod tests {
         let mut crew = SideBySide::new(&clock, 2, &[(1, Well), (2, Well)]);
         let limits = Night {
             deadline: Some(start() + Span::minutes(30)),
-            poll: Duration::from_secs(300),
+            poll: Duration::from_mins(5),
             ..Night::default()
         };
         crew.night(&Ready::default(), &limits, &mut Streak::new(0))
@@ -2345,7 +2348,7 @@ mod tests {
             let text = transcript(input, output);
             transcripts
                 .keep(unit, State::Build, text.as_bytes(), None)
-                .unwrap()
+                .unwrap();
         };
         let (eight, seven) = kept_during(&transcripts, harness.as_ref(), 7, || {
             keep("7", 1, 2);
@@ -2608,7 +2611,7 @@ mod tests {
             number,
             title: String::new(),
             body: String::new(),
-            labels: labels.iter().map(|l| l.to_string()).collect(),
+            labels: labels.iter().map(ToString::to_string).collect(),
             milestone: None,
             native_type: None,
             from_team,
@@ -2699,7 +2702,7 @@ mod tests {
                 approved: &[],
                 became_ready: &[],
                 filter: None,
-                before: Default::default(),
+                before: summary::Before::default(),
             },
             &|_| None,
         )
@@ -2890,7 +2893,7 @@ mod tests {
         std::fs::write(tmp.path().join("7"), "").unwrap();
         let transcripts = Transcripts::at(tmp.path().to_path_buf());
         let harness = harness::get();
-        let (_, tokens) = kept_during(&transcripts, harness.as_ref(), 7, || ());
+        let ((), tokens) = kept_during(&transcripts, harness.as_ref(), 7, || ());
         assert_eq!(tokens.json(), json!({"known": 0, "unknown": 1}));
     }
 
@@ -3007,28 +3010,31 @@ mod tests {
         assert!(streak.halt().is_some());
     }
 
-    fn moved(to: State, reason: Option<Reason>, at: u64) -> Option<Move> {
-        Some(Move {
+    fn moved(to: State, reason: Option<Reason>, at: u64) -> Move {
+        Move {
             from: Some(State::Build),
             to,
             at: Some(at),
             reason,
-        })
+        }
     }
 
     #[test]
     fn only_a_new_move_into_stuck_for_a_wrong_state_counts_as_going_wrong() {
-        let wrong = || moved(State::Stuck, Some(Reason::WentWrong), 2);
+        let wrong = || Some(moved(State::Stuck, Some(Reason::WentWrong), 2));
         assert!(went_wrong_since(None, wrong()));
-        assert!(went_wrong_since(moved(State::Review, None, 1), wrong()));
+        assert!(went_wrong_since(
+            Some(moved(State::Review, None, 1)),
+            wrong()
+        ));
         assert!(!went_wrong_since(
             None,
-            moved(State::Stuck, Some(Reason::Failed), 2)
+            Some(moved(State::Stuck, Some(Reason::Failed), 2))
         ));
-        assert!(!went_wrong_since(None, moved(State::Done, None, 2)));
+        assert!(!went_wrong_since(None, Some(moved(State::Done, None, 2))));
         assert!(!went_wrong_since(None, None));
         assert!(!went_wrong_since(
-            moved(State::Stuck, Some(Reason::WentWrong), 2),
+            Some(moved(State::Stuck, Some(Reason::WentWrong), 2)),
             wrong()
         ));
     }
@@ -3102,7 +3108,7 @@ mod tests {
             Path::new("."),
             &Night {
                 deadline,
-                poll: Duration::from_secs(300),
+                poll: Duration::from_mins(5),
                 ..Night::default()
             },
             &mut Streak::new(0),
@@ -3181,7 +3187,7 @@ mod tests {
             &Night {
                 // Not a whole number of five-minute waits, so the last wait is cut to two minutes.
                 deadline: Some(start() + Span::minutes(62)),
-                poll: Duration::from_secs(300),
+                poll: Duration::from_mins(5),
                 ..Night::default()
             },
             &mut Streak::new(0),

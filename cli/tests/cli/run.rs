@@ -381,7 +381,7 @@ esac"#,
         ""
     };
     let one = r#"git add -A; git commit -q -m "feat: add a thing"; "#;
-    let two = r#"git add -A; git commit -q -m one; echo more > more.txt; git add -A; git commit -q -m two; "#;
+    let two = r"git add -A; git commit -q -m one; echo more > more.txt; git add -A; git commit -q -m two; ";
     let BuildScript {
         limited,
         commit,
@@ -547,11 +547,11 @@ exit {exit}"#,
             finding = match (fakes.finding, fakes.fix_in) {
                 (false, _) => String::new(),
                 (true, "") => {
-                    r#"printf '\n- thing.txt:1 the thing is wrong\n- Fix level: none\n\n'; "#
+                    r"printf '\n- thing.txt:1 the thing is wrong\n- Fix level: none\n\n'; "
                         .to_string()
                 }
                 (true, fix_in) => format!(
-                    r#"printf '\n- thing.txt:1 the thing is wrong\n- Fix level: none\n- Fix in: {fix_in}\n\n'; "#
+                    r"printf '\n- thing.txt:1 the thing is wrong\n- Fix level: none\n- Fix in: {fix_in}\n\n'; "
                 ),
             },
             drop = if fakes.first_build_dropped {
@@ -796,7 +796,7 @@ fn a_transcript_that_cannot_be_deleted_does_not_stop_the_run() {
     std::fs::create_dir(&stuck).unwrap();
     std::fs::File::open(&stuck)
         .unwrap()
-        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(9 * 86_400))
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_hours(9 * 24))
         .unwrap();
     let other = transcript_keep(&repo, "review-1.jsonl", 8);
     run_unset(&repo, &tools(&repo, &Fakes::passing())).success();
@@ -2151,9 +2151,9 @@ fn a_rework_that_changes_code_runs_every_session_again() {
     script(
         &bin,
         "on-rebuild",
-        r#"echo 'let more = 1;' >> src/thing.rs
+        r"echo 'let more = 1;' >> src/thing.rs
 git add -A
-git -c user.name=t -c user.email=t@t commit -q --amend --no-edit"#,
+git -c user.name=t -c user.email=t@t commit -q --amend --no-edit",
     );
     run(&repo, &path).success();
     assert_eq!(review_prompts(&repo), 6);
@@ -2176,9 +2176,9 @@ fn a_rework_that_amends_the_commit_still_gets_the_diff_since_the_last_review() {
     script(
         &bin,
         "on-rebuild",
-        r#"echo second > second.txt
+        r"echo second > second.txt
 git add -A
-git -c user.name=t -c user.email=t@t commit -q --amend --no-edit"#,
+git -c user.name=t -c user.email=t@t commit -q --amend --no-edit",
     );
     run(&repo, &path).success();
     let later = review_prompt(&repo, 4);
@@ -3843,9 +3843,9 @@ fn a_return_from_ship_that_changes_the_code_is_proven_and_reviewed_since_the_pas
     script(
         &bin,
         "on-rebuild",
-        r#"echo second > second.txt
+        r"echo second > second.txt
 git add -A
-git -c user.name=t -c user.email=t@t commit -q --amend --no-edit"#,
+git -c user.name=t -c user.email=t@t commit -q --amend --no-edit",
     );
     let out = run(&repo, &path).success().get_output().stdout.clone();
     let moves = moves(out);
@@ -4144,11 +4144,11 @@ fn stuck_after_a_conflict_build(repo: &Repo) -> (String, String) {
     script(
         &repo.path.parent().unwrap().join("bin"),
         "on-rebuild",
-        r#"git fetch -q origin main
+        r"git fetch -q origin main
 git rebase origin/main >/dev/null 2>&1
 echo resolved > thing.txt
 git add -A
-GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/null"#,
+GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/null",
     );
     run_with(repo, &path, &["--merge"]).failure();
     let last = run_log(repo).last().unwrap().clone();
@@ -6493,15 +6493,7 @@ fn review_verifiers_set(repo: &Repo, value: &str) {
 }
 
 fn verifier_prompts(repo: &Repo) -> usize {
-    (1..)
-        .take_while(|n| {
-            repo.path
-                .parent()
-                .unwrap()
-                .join(format!("bin/verifier.prompt.{n}"))
-                .exists()
-        })
-        .count()
+    prompts_of(repo, "verifier")
 }
 
 fn one_finding(verifiers: &'static str) -> Fakes {
@@ -7433,11 +7425,11 @@ fn a_conflict_another_merge_caused_sends_the_unit_back_to_build_without_spending
     script(
         &bin,
         "on-rebuild",
-        r#"git fetch -q origin main
+        r"git fetch -q origin main
 git rebase origin/main >/dev/null 2>&1
 echo resolved > thing.txt
 git add -A
-GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/null"#,
+GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/null",
     );
     let out = run_with(&repo, &path, &["--max-attempts", "1"])
         .success()
@@ -7469,11 +7461,11 @@ fn a_build_that_resolves_a_conflict_is_given_the_summary_the_earlier_build_left(
     script(
         &bin,
         "on-rebuild",
-        r#"git fetch -q origin main
+        r"git fetch -q origin main
 git rebase origin/main >/dev/null 2>&1
 echo resolved > thing.txt
 git add -A
-GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/null"#,
+GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/null",
     );
     run(&repo, &path).success();
     let prompt = rebuild_prompt(&repo);
@@ -7508,11 +7500,11 @@ pub fn conflict_resolved(repo: &Repo, extra: &str, fakes: &Fakes) -> Vec<u8> {
         &bin,
         "on-rebuild",
         &format!(
-            r#"git fetch -q origin main
+            r"git fetch -q origin main
 git rebase origin/main >/dev/null 2>&1
 echo resolved > thing.txt
 {extra}git add -A
-GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/null"#
+GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/null"
         ),
     );
     run(repo, &path).get_output().stdout.clone()
@@ -7641,8 +7633,8 @@ fn with_the_queue_off_nothing_is_rebased_no_lock_is_taken_and_the_merge_names_th
     // A held lock would stop the run, were it asked for.
     let lock = repo.path.join(".git/ns/merge.lock");
     std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
-    let held = std::fs::File::create(&lock).unwrap();
-    held.lock().unwrap();
+    let lock = std::fs::File::create(&lock).unwrap();
+    lock.lock().unwrap();
     run_with(&repo, &path, &["--merge"]).success();
     assert_ne!(git(&origin(&repo), &["rev-parse", "ns/5~1"]).trim(), old);
     assert_eq!(check_runs(&repo), 1);
@@ -8312,11 +8304,11 @@ fn a_conflict_resolved_by_the_build_on_a_base_that_moved_by_two_commits_ends_wit
     script(
         &bin,
         "on-rebuild",
-        r#"git fetch -q origin main
+        r"git fetch -q origin main
 git rebase origin/main >/dev/null 2>&1
 echo resolved > thing.txt
 git add -A
-GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/null"#,
+GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/null",
     );
     run_stdout(&repo, &path);
     let next = run(&repo, &path);
@@ -8344,12 +8336,12 @@ fn a_base_that_moves_again_after_the_build_rebases_does_not_count_the_commits_be
         &bin,
         "on-rebuild",
         &format!(
-            r#"git fetch -q origin main
+            r"git fetch -q origin main
 git rebase origin/main >/dev/null 2>&1
 echo resolved > thing.txt
 git add -A
 GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/null
-({})"#,
+({})",
             base_advance_script(&repo, "later.txt", "later")
         ),
     );
@@ -10009,14 +10001,14 @@ fn the_waiting_event_at_a_gate_repeats_the_facts_of_the_move_before_it() {
     }
 }
 
-fn prompts_of(repo: &Repo, kind: &str) -> usize {
-    (1..)
-        .take_while(|n| {
-            repo.path
-                .parent()
-                .unwrap()
-                .join(format!("bin/{kind}.prompt.{n}"))
-                .exists()
+pub fn prompts_of(repo: &Repo, kind: &str) -> usize {
+    let bin = repo.path.parent().unwrap().join("bin");
+    let start = format!("{kind}.prompt.");
+    std::fs::read_dir(bin)
+        .unwrap()
+        .filter(|file| {
+            let name = file.as_ref().unwrap().file_name();
+            name.to_str().unwrap().starts_with(&start)
         })
         .count()
 }

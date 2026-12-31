@@ -543,19 +543,18 @@ fn check_write(
     if path.symlink_metadata().is_ok() {
         return Ok(());
     }
-    let command = match given {
-        Some(c) => c,
-        None => {
-            let found = check_detect(root);
-            match ask(found)? {
-                Some(c) => c,
-                None => match found {
-                    Some(c) => c.to_string(),
-                    None => anyhow::bail!(
-                        "no checks command found and no terminal to ask on; pass `--check '<command>'` or create {COMMAND_FILE}"
-                    ),
-                },
-            }
+    let command = if let Some(c) = given {
+        c
+    } else {
+        let found = check_detect(root);
+        match ask(found)? {
+            Some(c) => c,
+            None => match found {
+                Some(c) => c.to_string(),
+                None => anyhow::bail!(
+                    "no checks command found and no terminal to ask on; pass `--check '<command>'` or create {COMMAND_FILE}"
+                ),
+            },
         }
     };
     let command = command.trim();
@@ -578,39 +577,36 @@ fn codeowners_write(
     let there = codeowners::PLACES
         .into_iter()
         .find(|place| root.join(place).symlink_metadata().is_ok());
-    let place = match there {
-        Some(place) => {
-            let text =
-                std::fs::read(root.join(place)).with_context(|| format!("cannot read {place}"))?;
-            let text = String::from_utf8_lossy(&text);
-            let free = codeowners::first_unowned(place, &text, &found, tracked);
-            if !free.is_empty() {
-                eprintln!(
-                    "ns: {place} does not give an owner to all of {}, so `ns` may merge a change there with no person; give each an owner",
-                    free.join(", ")
-                );
-            }
-            place
+    let place = if let Some(place) = there {
+        let text =
+            std::fs::read(root.join(place)).with_context(|| format!("cannot read {place}"))?;
+        let text = String::from_utf8_lossy(&text);
+        let free = codeowners::first_unowned(place, &text, &found, tracked);
+        if !free.is_empty() {
+            eprintln!(
+                "ns: {place} does not give an owner to all of {}, so `ns` may merge a change there with no person; give each an owner",
+                free.join(", ")
+            );
         }
-        None => {
-            let place = codeowners::PLACES[0];
-            let owner = login().with_context(|| {
-                format!(
-                    "the first {place} needs an owner; run `ns init --factory` again, or write the file yourself"
-                )
-            })?;
-            files_write(root, &[(place, &codeowners::first_version(&owner, &found))])?;
-            let scripts = if found.is_empty() {
-                format!("no script of {COMMAND_FILE}, for it found none")
-            } else {
-                format!(
-                    "what {COMMAND_FILE} runs: {}. Add the scripts these call",
-                    found.join(", ")
-                )
-            };
-            eprintln!("ns: wrote {place}, which says what a person must merge. It holds {scripts}");
-            place
-        }
+        place
+    } else {
+        let place = codeowners::PLACES[0];
+        let owner = login().with_context(|| {
+            format!(
+                "the first {place} needs an owner; run `ns init --factory` again, or write the file yourself"
+            )
+        })?;
+        files_write(root, &[(place, &codeowners::first_version(&owner, &found))])?;
+        let scripts = if found.is_empty() {
+            format!("no script of {COMMAND_FILE}, for it found none")
+        } else {
+            format!(
+                "what {COMMAND_FILE} runs: {}. Add the scripts these call",
+                found.join(", ")
+            )
+        };
+        eprintln!("ns: wrote {place}, which says what a person must merge. It holds {scripts}");
+        place
     };
     if !not_found.is_empty() {
         eprintln!(

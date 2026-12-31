@@ -114,7 +114,7 @@ fn page(path: String, text: String) -> Option<Page> {
         .rsplit('/')
         .next()
         .is_some_and(|name| name.eq_ignore_ascii_case("README.md"));
-    let is_markdown = path.ends_with(".md");
+    let is_markdown = matches!(path.rsplit_once('.'), Some((_, "md")));
     let page = Page { path, text };
     let is_policy = [OWNER, STAGES].iter().any(|l| page.field(l).is_some());
     (is_markdown && (is_policy || !is_readme)).then_some(page)
@@ -163,9 +163,10 @@ pub fn section(pages: &[Page], stage: &str) -> String {
         .filter(|page| page.names(stage) || (stage == "review" && page.names(RETIRED_STAGE)))
         .map(|page| format!("## {}\n\n{}", page.path, page.text.trim_end()))
         .collect();
-    let text = match naming.is_empty() {
-        true => "The repository has none for this stage.".to_string(),
-        false => naming.join("\n\n"),
+    let text = if naming.is_empty() {
+        "The repository has none for this stage.".to_string()
+    } else {
+        naming.join("\n\n")
     };
     format!("# The policies\n\n{text}")
 }

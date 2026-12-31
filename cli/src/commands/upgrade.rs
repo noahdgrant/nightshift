@@ -138,11 +138,11 @@ fn report(
     own: &str,
     changes: &[settings::DefaultChange],
 ) -> Result<(settings::Completed, Vec<settings::Changed>)> {
-    let changed = match old {
+    let new_defaults = match old {
         Some(old) => settings::defaults_changed(changes, &manifest::document_read(root)?, old, own),
         None => Vec::new(),
     };
-    Ok((settings::file_complete(root, layer)?, changed))
+    Ok((settings::file_complete(root, layer)?, new_defaults))
 }
 
 #[cfg(test)]

@@ -181,7 +181,7 @@ pub struct Previous {
 
 impl Previous {
     pub fn read(text: &str, mut names: Names) -> Previous {
-        let named = findings::named(text, &mut names);
+        let with_names = findings::named(text, &mut names);
         let mut open = Vec::new();
         // Before there were names, a status could be in any words, and a session could pass with one
         // still open.
@@ -190,9 +190,10 @@ impl Previous {
             is_later && !findings::has_names(text) && said.to_lowercase().contains("still open")
         };
         for session in text.lines().filter_map(|line| line.strip_prefix(SECTION)) {
-            let (Some(before), Some(section)) =
-                (section_named(text, session), section_named(&named, session))
-            else {
+            let (Some(before), Some(section)) = (
+                section_named(text, session),
+                section_named(&with_names, session),
+            ) else {
                 continue;
             };
             let verdict = verdict::parse(section);
@@ -228,7 +229,10 @@ impl Previous {
             }
             open.append(&mut found);
         }
-        Previous { text: named, open }
+        Previous {
+            text: with_names,
+            open,
+        }
     }
 
     fn shared_out(&self, focuses: &[Focus]) -> Vec<Vec<&Open>> {
@@ -613,7 +617,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let (since, focuses, change) = match &resolved {
         Some((comparison, _)) => (None, &ALL[..], comparison.as_str()),
         None => (
-            since_read(ctx, &dir, &id, round, &base)?,
+            since_read(ctx, &dir, &id, round, &base),
             focuses(sessions),
             diff.as_str(),
         ),
@@ -630,8 +634,11 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         .iter()
         .zip(&asked)
         .map(|(focus, asked)| {
-            let held = kept(last.as_deref(), since.as_deref(), focus);
-            (focus, held.filter(|_| asked.is_empty() && !focus.proves()))
+            let section = kept(last.as_deref(), since.as_deref(), focus);
+            (
+                focus,
+                section.filter(|_| asked.is_empty() && !focus.proves()),
+            )
         })
         .collect();
     let names = |keeps: bool| -> Vec<&str> {
@@ -744,8 +751,8 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let mut prover = Some((prover, &prover_told));
     let mut answers: Vec<SessionAnswer> = Vec::new();
     for ((focus, held), asked) in plan.into_iter().zip(&asked) {
-        answers.push(match held {
-            Some(section) => SessionAnswer {
+        let answer = if let Some(section) = held {
+            SessionAnswer {
                 focus,
                 answered: Answered {
                     text: section.to_string(),
@@ -754,23 +761,23 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
                 },
                 ran: false,
                 session: None,
-            },
-            None => {
-                let next = if focus.proves() {
-                    prover.take()
-                } else {
-                    said.next()
-                };
-                let (evidence, told) = next.context("a review session gave no evidence")?;
-                let session = evidence.session.clone().map(|id| (id, told.as_str()));
-                SessionAnswer {
-                    focus,
-                    answered: statuses_settle(ctx, told, evidence, asked)?,
-                    ran: true,
-                    session,
-                }
             }
-        });
+        } else {
+            let next = if focus.proves() {
+                prover.take()
+            } else {
+                said.next()
+            };
+            let (evidence, told) = next.context("a review session gave no evidence")?;
+            let session = evidence.session.clone().map(|id| (id, told.as_str()));
+            SessionAnswer {
+                focus,
+                answered: statuses_settle(ctx, told, evidence, asked)?,
+                ran: true,
+                session,
+            }
+        };
+        answers.push(answer);
     }
     let checked_with = |answer: &SessionAnswer| Checked {
         told: &verifier,
@@ -943,7 +950,10 @@ struct JudgedEvent<'a> {
     departed: Option<bool>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "its one caller has each as a value of its own, and a struct would only list them again"
+)]
 fn conclude(
     dir: &std::path::Path,
     id: &str,
@@ -1510,41 +1520,31 @@ fn since_read(
     id: &str,
     round: usize,
     base: &str,
-) -> Result<Option<String>> {
+) -> Option<String> {
     if round == 1 {
-        return Ok(None);
+        return None;
     }
-    let Ok(seen) = artifact::read(dir, id, HEAD_FILE) else {
-        return Ok(None);
-    };
+    let seen = artifact::read(dir, id, HEAD_FILE).ok()?;
     // A review that kept no base is not known to be on this one.
     if artifact::read(dir, id, BASE_FILE).map_or(true, |kept| kept.trim() != base) {
-        return Ok(None);
+        return None;
     }
     let seen = seen.trim();
     // The rework rewrites the unit's one commit, so `seen` is rarely an ancestor of the head; the
     // diff still reads between any two commits.
-    Ok(ctx.vcs.change_diff(dir, seen, "HEAD").ok())
+    ctx.vcs.change_diff(dir, seen, "HEAD").ok()
 }
 
 /// The commit the last review passed, when the code at the head is still the code it passed.
-pub(crate) fn passed_unchanged(
-    ctx: &Context,
-    dir: &std::path::Path,
-    id: &str,
-) -> Result<Option<String>> {
+pub(crate) fn passed_unchanged(ctx: &Context, dir: &std::path::Path, id: &str) -> Option<String> {
     let last = Rounds::new(dir, id, "review").last();
     if last.as_deref().and_then(verdict::parse) != Some(Verdict::Pass) {
-        return Ok(None);
+        return None;
     }
-    let Ok(seen) = artifact::read(dir, id, HEAD_FILE) else {
-        return Ok(None);
-    };
+    let seen = artifact::read(dir, id, HEAD_FILE).ok()?;
     let seen = seen.trim();
-    let Ok(diff) = ctx.vcs.change_diff(dir, seen, "HEAD") else {
-        return Ok(None);
-    };
-    Ok((!AREAS.iter().any(|&area| reaches(&diff, area))).then(|| seen.to_string()))
+    let diff = ctx.vcs.change_diff(dir, seen, "HEAD").ok()?;
+    (!AREAS.iter().any(|&area| reaches(&diff, area))).then(|| seen.to_string())
 }
 
 pub(crate) fn passed_seen(dir: &std::path::Path, id: &str) -> Option<crate::vcs::Before> {

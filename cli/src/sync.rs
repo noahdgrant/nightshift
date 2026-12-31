@@ -117,7 +117,7 @@ fn one(root: &Path, kind: Kind) -> Result<Synced> {
         // list of files.
         match vcs::get().workspace_files_list(&base.canonicalize()?) {
             Ok(committed) => {
-                stale.retain(|(name, _)| !committed.iter().any(|f| Path::new(f).starts_with(name)))
+                stale.retain(|(name, _)| !committed.iter().any(|f| Path::new(f).starts_with(name)));
             }
             Err(e) => {
                 eprintln!("ns: left the skills of an earlier ns in {dir}, for it is not known whether they are committed: {e:#}");

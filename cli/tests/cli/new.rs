@@ -254,7 +254,7 @@ fn a_repository_without_the_labels_is_told_what_creates_them() {
 #[test]
 fn a_unit_filed_without_one_of_its_links_is_printed_and_said_not_to_be_filed_again() {
     let repo = repo(Forge {
-        first: r#"*sub_issues*|*/parent) echo 'HTTP 403' >&2; exit 1;;"#,
+        first: r"*sub_issues*|*/parent) echo 'HTTP 403' >&2; exit 1;;",
         ..Forge::default()
     });
     let args = [

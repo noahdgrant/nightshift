@@ -215,7 +215,7 @@ impl Contradiction {
                     name(r)
                 )),
                 Some(RequirementVerdict::Inconclusive) if !is_optional => {
-                    found.unproven.push(name(r))
+                    found.unproven.push(name(r));
                 }
                 Some(
                     RequirementVerdict::Pass

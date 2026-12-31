@@ -321,7 +321,7 @@ mod tests {
 
     fn now() -> SystemTime {
         SystemTime::UNIX_EPOCH
-            .checked_add(Duration::from_secs(100 * 86_400))
+            .checked_add(Duration::from_hours(100 * 24))
             .unwrap()
     }
 
@@ -389,7 +389,7 @@ mod tests {
         std::fs::create_dir_all(&stuck).unwrap();
         std::fs::File::open(&stuck)
             .unwrap()
-            .set_modified(now() - Duration::from_secs(30 * 86_400))
+            .set_modified(now() - Duration::from_hours(30 * 24))
             .unwrap();
         let other = aged(&t, "8", State::Build, 30);
         t.prune(Keep::Days(7), now());

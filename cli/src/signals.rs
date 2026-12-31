@@ -345,6 +345,8 @@ fn prompt(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
     use crate::{brief, forge, record};
 
@@ -378,7 +380,7 @@ mod tests {
 
     #[test]
     fn only_the_exit_status_for_it_is_health_or_a_crossing() {
-        const LONG: Duration = Duration::from_secs(60);
+        const LONG: Duration = Duration::from_mins(1);
         assert_eq!(read("echo fine", LONG), Reading::Healthy);
         assert_eq!(
             read("echo 7 errors; exit 110", LONG),
@@ -404,7 +406,7 @@ mod tests {
     #[test]
     fn a_process_the_command_leaves_behind_does_not_hold_it() {
         // Not over before the test's own time limit if `ns` waited for it.
-        let read = read("sleep 600 & echo $!; exit 110", Duration::from_secs(60));
+        let read = read("sleep 600 & echo $!; exit 110", Duration::from_mins(1));
         let Reading::Crossed(pid) = read else {
             panic!("{read:?}");
         };
@@ -488,7 +490,7 @@ mod tests {
                 let mut open = unit("");
                 open.number = 5;
                 let open = [open, filed];
-                let blockers = crate::auto::blockers_of(&open[1], &open, &Default::default());
+                let blockers = crate::auto::blockers_of(&open[1], &open, &HashMap::new());
                 assert!(blockers.is_empty(), "{blockers:?}");
                 assert!(is_of(&open[1], &signal("x")));
                 assert!(crate::improve::markers_open(&open).is_empty());
@@ -503,7 +505,7 @@ mod tests {
                         body: shown.join("\n"),
                         from_team: true,
                     };
-                    assert_eq!(record::Records::of(&[comment]), Default::default());
+                    assert_eq!(record::Records::of(&[comment]), record::Records::default());
                 }
             }
         }

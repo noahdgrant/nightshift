@@ -1,5 +1,5 @@
 //! The file is looked for, and its lines matched, as GitHub does it:
-//! https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners.
+//! <https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners>.
 //! GitHub skips a line it cannot read, which would free the paths the line was to hold. Here such a
 //! line holds every change instead.
 

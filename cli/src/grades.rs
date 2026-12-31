@@ -515,6 +515,16 @@ fn cycles(
     weeks: u32,
     level: f64,
 ) -> (Vec<CycleRow>, Vec<UnmergedRow>) {
+    struct GradedUnit {
+        at: i64,
+        tokens: Option<u64>,
+        retro_tokens: u64,
+    }
+    struct MergedUnit {
+        hours: f64,
+        tokens: Option<u64>,
+        retro_tokens: u64,
+    }
     let mut first: BTreeMap<&str, i64> = BTreeMap::new();
     let mut last: BTreeMap<&str, (i64, bool)> = BTreeMap::new();
     let merged = escapes::merges(events);
@@ -526,16 +536,6 @@ fn cycles(
             first.entry(unit).or_insert(at);
             last.insert(unit, (at, e.is_to(State::Stuck)));
         }
-    }
-    struct GradedUnit {
-        at: i64,
-        tokens: Option<u64>,
-        retro_tokens: u64,
-    }
-    struct MergedUnit {
-        hours: f64,
-        tokens: Option<u64>,
-        retro_tokens: u64,
     }
     let mut graded: BTreeMap<&str, GradedUnit> = BTreeMap::new();
     for entry in entries {
@@ -858,7 +858,7 @@ impl Report {
             .chain(
                 self.stages
                     .iter()
-                    .flat_map(|r| r.to_json())
+                    .flat_map(stages::Row::to_json)
                     .map(|line| line.to_string()),
             )
             .chain(self.reviews.iter().map(|r| r.to_json().to_string()))
@@ -1213,13 +1213,13 @@ mod tests {
         );
     }
 
-    fn tok(input: u64, output: u64) -> Option<Tokens> {
-        Some(Tokens {
+    fn tok(input: u64, output: u64) -> Tokens {
+        Tokens {
             input,
             output,
             cache_read: 9_999,
             cache_write: 9_999,
-        })
+        }
     }
 
     fn graded_unit(unit: &str, build: u64, retro: u64) -> (Vec<Value>, Entry) {
@@ -1232,8 +1232,8 @@ mod tests {
                 unit,
                 true,
                 vec![
-                    used("build", None, tok(build, 0)),
-                    used("retrospective", None, tok(retro, 0)),
+                    used("build", None, Some(tok(build, 0))),
+                    used("retrospective", None, Some(tok(retro, 0))),
                 ],
             ),
         )
@@ -1264,8 +1264,8 @@ mod tests {
                 unit,
                 true,
                 vec![
-                    used("build", None, tok(build, 0)),
-                    used("retrospective", None, tok(retro, 0)),
+                    used("build", None, Some(tok(build, 0))),
+                    used("retrospective", None, Some(tok(retro, 0))),
                 ],
             ));
         }
@@ -1321,7 +1321,7 @@ mod tests {
         let (events, g) = graded_unit("1", 100, 0);
         let g = Entry {
             sessions: vec![
-                used("build", None, tok(100, 0)),
+                used("build", None, Some(tok(100, 0))),
                 used("retrospective", None, None),
             ],
             ..g
@@ -1383,8 +1383,7 @@ mod tests {
         let kept = |unit: &str| match unit {
             "1" => Some(40),
             "2" => Some(2),
-            "3" => Some(1_000),
-            "4" => Some(1_000),
+            "3" | "4" => Some(1_000),
             _ => None,
         };
         let r = cycle_report(&events, &[], &kept);
@@ -1462,7 +1461,7 @@ mod tests {
         );
     }
 
-    /// Reads a transcript that is "<input> <output> <cache_read> <cache_write>", or "none".
+    /// Reads a transcript that is `<input> <output> <cache_read> <cache_write>`, or `none`.
     struct Fake;
 
     impl Harness for Fake {
@@ -1639,7 +1638,7 @@ mod tests {
             4,
             25.0,
         );
-        let periods = |v: Vec<&str>| v.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        let periods = |v: Vec<&str>| v.iter().map(ToString::to_string).collect::<Vec<_>>();
         assert_eq!(
             r.cycles
                 .iter()

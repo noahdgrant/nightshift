@@ -92,7 +92,7 @@ pub fn run(forge: &dyn Forge, root: &Path, draft: &Draft, mode: Mode) -> Result<
     }
 
     let mut blocked_by = draft.blocked_by.clone();
-    blocked_by.sort();
+    blocked_by.sort_unstable();
     blocked_by.dedup();
     let mut filed = Filed {
         title: draft.title.clone(),
@@ -140,7 +140,7 @@ pub fn run(forge: &dyn Forge, root: &Path, draft: &Draft, mode: Mode) -> Result<
                 };
                 filed
                     .faults
-                    .push(format!("it is not under its parent {parent}{still}: {e:#}"))
+                    .push(format!("it is not under its parent {parent}{still}: {e:#}"));
             }
         }
         if let Err(e) = labeled {

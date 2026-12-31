@@ -134,7 +134,7 @@ mod tests {
             number: 1,
             title: String::new(),
             body: String::new(),
-            labels: labels.iter().map(|l| l.to_string()).collect(),
+            labels: labels.iter().map(ToString::to_string).collect(),
             milestone: None,
             native_type: None,
             from_team: true,
@@ -144,7 +144,7 @@ mod tests {
     }
 
     fn strings(values: &[&str]) -> Vec<String> {
-        values.iter().map(|v| v.to_string()).collect()
+        values.iter().map(ToString::to_string).collect()
     }
 
     #[test]

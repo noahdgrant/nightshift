@@ -752,7 +752,7 @@ fn a_runner_stopped_lets_its_unit_finish_then_starts_no_other() {
                 r#"[ -e "{bin}/hung" ] && exit 0; touch "{bin}/hung"; echo $$ > "{bin}/build.pid.new"; mv "{bin}/build.pid.new" "{bin}/build.pid"; while [ ! -e "{bin}/go" ]; do sleep 0.05; done"#,
                 bin = self::bin(repo).display()
             ),
-        )
+        );
     });
     hung_build(&repo);
     let asked = runner_stop(&repo, &path, &[]).success();

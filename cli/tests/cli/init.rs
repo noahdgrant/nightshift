@@ -736,12 +736,12 @@ fn an_agents_file_that_cannot_be_read_fails_init_and_is_left_as_it_is() {
 
 #[test]
 fn init_writes_the_check_of_each_chosen_convention_and_no_other() {
+    const SCRIPT: &str = ".github/scripts/check-conventions.sh";
     let workflows = |repo: &Repo| -> Vec<String> {
         let all = changes(repo).into_iter();
         all.filter(|f| f.starts_with(".github/") && !f.to_lowercase().contains("_template"))
             .collect()
     };
-    const SCRIPT: &str = ".github/scripts/check-conventions.sh";
     for (flags, written) in [
         (
             &["--closes-issue", "no", "--one-commit", "no"][..],

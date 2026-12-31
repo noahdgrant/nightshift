@@ -738,13 +738,13 @@ mod tests {
             resume: None,
             needs: crate::harness::Needs::Anything,
             keeps_workspace: false,
-            env: Default::default(),
+            env: BTreeMap::new(),
             events: None,
         };
         let reply = session_run(&ctx, State::Build, &task).unwrap();
         assert_eq!(reply.text, "done");
         assert_eq!(calls.get(), 2);
-        assert_eq!(*slept.borrow(), [Duration::from_secs(3 * 3600)]);
+        assert_eq!(*slept.borrow(), [Duration::from_hours(3)]);
         // Each session's start was in the run log while the session still ran, not after it.
         assert_eq!(*logged.borrow(), [1, 2]);
         let log = RunLog::open(ctx.vcs.as_ref(), repo.path()).unwrap();
@@ -782,7 +782,7 @@ mod tests {
             resume: None,
             needs: crate::harness::Needs::Anything,
             keeps_workspace: false,
-            env: Default::default(),
+            env: BTreeMap::new(),
             events: None,
         };
         let results =
@@ -794,7 +794,7 @@ mod tests {
         // The first session hit the limit, so the others were not started until the reset; then
         // all three ran, one after another.
         assert_eq!(calls.get(), 4);
-        assert_eq!(*slept.borrow(), [Duration::from_secs(3 * 3600)]);
+        assert_eq!(*slept.borrow(), [Duration::from_hours(3)]);
         let log = RunLog::open(ctx.vcs.as_ref(), repo.path()).unwrap();
         let started: Vec<_> = log
             .events()
@@ -844,7 +844,7 @@ mod tests {
             resume: None,
             needs: crate::harness::Needs::Anything,
             keeps_workspace: false,
-            env: Default::default(),
+            env: BTreeMap::new(),
             events: None,
         };
         sessions_run(

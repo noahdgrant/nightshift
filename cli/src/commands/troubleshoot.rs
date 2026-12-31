@@ -76,7 +76,7 @@ pub fn units_troubleshoot(
                 println!(
                     "{}",
                     json!({ "unit": unit, "route": diagnosis.route.name() })
-                )
+                );
             }
             Err(e) if os::stopped_of(&e).is_some() => {
                 eprintln!("ns: unit {unit} was not troubleshot: {e:#}");

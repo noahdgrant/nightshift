@@ -116,9 +116,9 @@ mod tests {
     #[test]
     fn a_duration_is_a_whole_number_and_a_unit_of_time() {
         assert_eq!(duration_parse("45s"), Ok(Duration::from_secs(45)));
-        assert_eq!(duration_parse("30m"), Ok(Duration::from_secs(1_800)));
-        assert_eq!(duration_parse("6h"), Ok(Duration::from_secs(21_600)));
-        assert_eq!(duration_parse("2d"), Ok(Duration::from_secs(172_800)));
+        assert_eq!(duration_parse("30m"), Ok(Duration::from_mins(30)));
+        assert_eq!(duration_parse("6h"), Ok(Duration::from_hours(6)));
+        assert_eq!(duration_parse("2d"), Ok(Duration::from_hours(2 * 24)));
     }
 
     #[test]

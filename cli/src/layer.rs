@@ -74,14 +74,13 @@ pub fn read(root: &Path) -> Result<Recorded> {
 
 pub fn write(root: &Path, layer: Layer) -> Result<()> {
     let mut document = manifest::document_read(root)?;
-    match document.get_mut(KEY) {
+    if let Some(item) = document.get_mut(KEY) {
         // Replacing the item, not the key, keeps the comment above the key.
-        Some(item) => *item = value(layer.name()),
-        None => {
-            document.insert(KEY, value(layer.name()));
-            if let Some(mut key) = document.key_mut(KEY) {
-                key.leaf_decor_mut().set_prefix(format!("# {COMMENT}\n"));
-            }
+        *item = value(layer.name());
+    } else {
+        document.insert(KEY, value(layer.name()));
+        if let Some(mut key) = document.key_mut(KEY) {
+            key.leaf_decor_mut().set_prefix(format!("# {COMMENT}\n"));
         }
     }
     let file = manifest::file_find(root);

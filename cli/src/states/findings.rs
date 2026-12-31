@@ -320,7 +320,7 @@ pub fn answer_read(answer: &str) -> Answer {
     Answer {
         is_settled: (says_none || !found.is_empty())
             && !rest.iter().skip(usize::from(says_none)).any(may_raise),
-        rest: rest.iter().map(|line| line.to_string()).collect(),
+        rest: rest.iter().map(ToString::to_string).collect(),
         found: found.iter().map(Span::text).collect(),
     }
 }
@@ -514,7 +514,11 @@ pub fn standing(text: &str) -> Vec<String> {
 pub fn unmet(text: &str) -> Vec<String> {
     super::verdict::requirements(text)
         .into_iter()
-        .filter(|r| r.verdict.as_ref().is_some_and(|v| v.unmet()))
+        .filter(|r| {
+            r.verdict
+                .as_ref()
+                .is_some_and(verdict::RequirementVerdict::unmet)
+        })
         .map(|r| r.section)
         .collect()
 }

@@ -11,7 +11,7 @@ pub fn read(root: &std::path::Path) -> String {
     let mut text = format!("## {name}\n\n{}\n\n", pointers.trim_end());
     let mut seen = vec![name.as_ref()];
     for path in pointers.split('`').skip(1).step_by(2) {
-        let skip = !path.ends_with(".md")
+        let skip = !matches!(path.rsplit_once('.'), Some((_, "md")))
             || std::path::Path::new(path).is_absolute()
             || path.contains("..")
             || seen.contains(&path);

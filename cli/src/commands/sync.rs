@@ -16,7 +16,7 @@ pub struct Args {}
 /// `.nightshift/nightshift.toml`, when there is one, the settings it lacks and removes those `ns`
 /// no longer reads. Run again, it changes only what differs. A repository with only the framework
 /// gets neither those for a session that supervises `ns` nor the factory's settings. In a unit's
-/// own session, which runs it from the committed SessionStart hook, the harness settings and
+/// own session, which runs it from the committed `SessionStart` hook, the harness settings and
 /// `.nightshift/nightshift.toml` are left as committed: a change there would be an uncommitted
 /// change in the unit's workspace.
 pub fn run(_args: Args) -> Result<()> {

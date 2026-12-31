@@ -68,11 +68,7 @@ fn fetch(tmp: &Path, version: &str, target: &Path, forge: &dyn Forge, os: &dyn O
     }
     let mut untar = os.shell_command("tar -xzf \"$0\" -C \"$1\"");
     untar.arg(tmp.join(&tarball)).arg(tmp);
-    if os
-        .process_run(untar, b"", Duration::from_secs(120))?
-        .success
-        != Some(true)
-    {
+    if os.process_run(untar, b"", Duration::from_mins(2))?.success != Some(true) {
         bail!("cannot unpack {tarball}");
     }
     let unpacked = tmp.join(tarball.trim_end_matches(".tar.gz")).join("ns");

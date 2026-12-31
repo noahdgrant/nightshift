@@ -354,7 +354,7 @@ mod tests {
         Filed {
             at,
             from_team: true,
-            labels: labels.iter().map(|l| l.to_string()).collect(),
+            labels: labels.iter().map(ToString::to_string).collect(),
             closed,
         }
     }

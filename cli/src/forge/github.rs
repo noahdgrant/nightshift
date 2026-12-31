@@ -309,7 +309,7 @@ impl GitHub {
 
     fn gh_once(&self, repo: &Path, args: &[&str]) -> Result<String> {
         let mut cmd = self.command(repo, args)?;
-        self.output(args, cmd.output())
+        output(args, cmd.output())
     }
 
     fn repository_get(&self, repo: &Path) -> Result<String> {
@@ -341,7 +341,7 @@ impl GitHub {
             .map_err(not_run)?;
         let stdin = child.stdin.take().context("gh has no stdin")?;
         os::child_feed(stdin, body.to_string().as_bytes());
-        self.output(&args, child.wait_with_output())
+        output(&args, child.wait_with_output())
     }
 
     fn command(&self, repo: &Path, args: &[&str]) -> Result<Command> {
@@ -352,19 +352,19 @@ impl GitHub {
         }
         Ok(cmd)
     }
+}
 
-    fn output(&self, args: &[&str], ran: std::io::Result<Output>) -> Result<String> {
-        let out = ran.map_err(not_run)?;
-        if !out.status.success() {
-            let said = String::from_utf8_lossy(&out.stderr);
-            let said = format!("gh {} failed: {}", args.join(" "), said.trim());
-            if out.status.code() == Some(NO_LOGIN_EXIT) {
-                return Err(NotSetUp(said).into());
-            }
-            bail!(said);
+fn output(args: &[&str], ran: std::io::Result<Output>) -> Result<String> {
+    let out = ran.map_err(not_run)?;
+    if !out.status.success() {
+        let said = String::from_utf8_lossy(&out.stderr);
+        let said = format!("gh {} failed: {}", args.join(" "), said.trim());
+        if out.status.code() == Some(NO_LOGIN_EXIT) {
+            return Err(NotSetUp(said).into());
         }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        bail!(said);
     }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 impl Forge for GitHub {
@@ -495,7 +495,7 @@ impl Forge for GitHub {
         let mut missing: Vec<String> = wanted
             .iter()
             .filter(|name| lacks(&required, name))
-            .map(|name| name.to_string())
+            .map(ToString::to_string)
             .collect();
         if !missing.is_empty() {
             if let Protection::Requires(names) = self.protection_get(repo, branch)? {
@@ -988,13 +988,12 @@ impl Forge for GitHub {
 
     fn change_request_action_sure(&self, dir: &Path, words: &[String]) -> bool {
         match sure_read(words) {
-            None => false,
+            // The host of a named repository depends on the environment.
+            None | Some(Named::MergeWithRepository(_)) => false,
             Some(Named::Close) => true,
             // `gh` takes the repository of this variable before the one of `dir`.
             Some(_) if std::env::var_os("GH_REPO").is_some_and(|v| !v.is_empty()) => false,
             Some(Named::MergeHere) => true,
-            // Its host depends on the environment.
-            Some(Named::MergeWithRepository(_)) => false,
             Some(Named::MergeIn(repository)) => self
                 .repository_name_get(dir)
                 .is_ok_and(|here| here.eq_ignore_ascii_case(repository)),
@@ -1775,7 +1774,7 @@ fn committed_from(
     directory: Option<&answer::Object>,
     blob: Option<&answer::Object>,
 ) -> Result<Committed> {
-    const PLAIN: [u64; 2] = [0o100644, 0o100755];
+    const PLAIN: [u64; 2] = [0o100_644, 0o100_755];
     let name = file.rsplit('/').next().unwrap_or(file);
     let mut entries = directory
         .and_then(|d| d.entries.as_ref())
@@ -3679,7 +3678,7 @@ esac
     }
 
     fn approvals(by: &[&str], able: usize) -> ApprovalsGiven {
-        let by = by.iter().map(|b| b.to_string()).collect();
+        let by = by.iter().map(ToString::to_string).collect();
         ApprovalsGiven { by, able }
     }
 

@@ -61,9 +61,10 @@ impl Part {
         let mut code = Vec::new();
         let mut bytes = 0_u64;
         for path in vcs.workspace_files_list(root)? {
-            let size = match review::is_doc(&path) {
-                true => 0,
-                false => code_size(&root.join(&path))?,
+            let size = if review::is_doc(&path) {
+                0
+            } else {
+                code_size(&root.join(&path))?
             };
             if size > 0 {
                 bytes = bytes.saturating_add(size);
@@ -355,9 +356,12 @@ impl Scan {
     }
 
     pub fn describe(&self) -> String {
-        let list = |named: Vec<String>| match named.is_empty() {
-            true => "none".to_string(),
-            false => named.join(", "),
+        let list = |named: Vec<String>| {
+            if named.is_empty() {
+                "none".to_string()
+            } else {
+                named.join(", ")
+            }
         };
         let units = |units: Vec<u64>| units.iter().map(|u| format!("#{u}")).collect::<Vec<_>>();
         let paths = |paths: Vec<&PathBuf>| -> Vec<String> {
@@ -465,7 +469,7 @@ impl Scanner<'_> {
                 .push(Judged::known(&name, saw, &scan.part.files, kept));
         }
         let nothing_read = read.findings.is_empty();
-        let first_fault = read.faults.first().map(|f| f.to_string());
+        let first_fault = read.faults.first().cloned();
         let start = scan.findings.len();
         for found in &read.findings {
             scan.findings.push(Judged {
@@ -543,12 +547,13 @@ impl Scanner<'_> {
         // Either session's word is enough to keep it from everyone who reads the repository.
         let kind = found.kind.max(kind_of(&reply.text));
         // A text that says something of a withheld finding is not published either.
-        let kind = match [&found.intent.title, &found.intent.text, &reply.text]
+        let kind = if [&found.intent.title, &found.intent.text, &reply.text]
             .iter()
             .any(|text| withheld::is_named_in(text))
         {
-            true => Kind::Security,
-            false => kind,
+            Kind::Security
+        } else {
+            kind
         };
         let title = &found.intent.title;
         Ok(Outcome::New(
@@ -654,9 +659,10 @@ fn file_of(unit: &Unit) -> Option<&str> {
 /// What stands where the name of a withheld finding should be may be words about it, and is not
 /// kept.
 fn taken_for_none(name: &str) -> String {
-    match withheld::is_named_in(name) {
-        true => "it was taken for a withheld finding that is not there".to_string(),
-        false => format!("it was taken for {name:?}, which is none"),
+    if withheld::is_named_in(name) {
+        "it was taken for a withheld finding that is not there".to_string()
+    } else {
+        format!("it was taken for {name:?}, which is none")
     }
 }
 
@@ -690,9 +696,10 @@ enum Kind {
 
 fn kind_of(text: &str) -> Kind {
     let mut said = text.lines().filter_map(is_drift).peekable();
-    match said.peek().is_some() && said.all(|drift| drift) {
-        true => Kind::Drift,
-        false => Kind::Security,
+    if said.peek().is_some() && said.all(|drift| drift) {
+        Kind::Drift
+    } else {
+        Kind::Security
     }
 }
 

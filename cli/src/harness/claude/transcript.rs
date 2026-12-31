@@ -298,8 +298,7 @@ fn input_short(input: &Value) -> String {
     .into_iter()
     .flatten()
     .next()
-    .map(|text| short(&text))
-    .unwrap_or_else(|| short(&input.to_string()))
+    .map_or_else(|| short(&input.to_string()), |text| short(&text))
 }
 
 fn short(text: &str) -> String {

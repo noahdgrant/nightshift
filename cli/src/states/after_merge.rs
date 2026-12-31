@@ -5,6 +5,7 @@
 //! later change request, is left `unchecked`, and the runner checks it again each night with no
 //! unit running.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
@@ -229,7 +230,7 @@ fn check(
                 resume: None,
                 needs: Needs::Anything,
                 keeps_workspace: true,
-                env: Default::default(),
+                env: BTreeMap::new(),
                 events: None,
             },
         );
@@ -430,11 +431,11 @@ fn answer_find(reply: &str, id: &str) -> Option<Answer> {
 mod tests {
     use super::*;
 
-    fn answer(found: Found, reason: &str) -> Option<Answer> {
-        Some(Answer {
+    fn answer(found: Found, reason: &str) -> Answer {
+        Answer {
             found,
             reason: reason.into(),
-        })
+        }
     }
 
     #[test]
@@ -444,9 +445,12 @@ mod tests {
                      OUTSTANDING: R2: FAILED: no listing\n\
                      OUTSTANDING: R10 UNCHECKED only a release shows it\n";
         for (id, expected) in [
-            ("R1", answer(Found::Confirmed, "the run passed")),
-            ("R2", answer(Found::Failed, "no listing")),
-            ("R10", answer(Found::Unchecked, "only a release shows it")),
+            ("R1", Some(answer(Found::Confirmed, "the run passed"))),
+            ("R2", Some(answer(Found::Failed, "no listing"))),
+            (
+                "R10",
+                Some(answer(Found::Unchecked, "only a release shows it")),
+            ),
             ("R3", None),
         ] {
             assert_eq!(answer_find(reply, id), expected, "{id}");

@@ -44,7 +44,7 @@ const RECORD_TRIES: u32 = 100;
 const STAGED: &str = "ns: work staged and not committed, held for a rebase";
 const UNSTAGED: &str = "ns: work not staged, held for a rebase";
 
-const COMMIT_FETCH_LIMIT: Duration = Duration::from_secs(5 * 60);
+const COMMIT_FETCH_LIMIT: Duration = Duration::from_mins(5);
 
 const RECORD_DELAY: Duration = Duration::from_millis(20);
 
@@ -111,53 +111,6 @@ impl Git {
         bail!("{}\nIt printed:\n{printed}", failure(&out))
     }
 
-    /// Without `base`, the commit has no parent and holds only `files`.
-    fn commit_make(
-        &self,
-        path: &Path,
-        base: Option<&str>,
-        files: &[Added],
-        message: &str,
-    ) -> Result<String> {
-        // A scratch index, so that the workspace's own is left alone.
-        let git_dir = run(path, &["rev-parse", "--absolute-git-dir"])?;
-        let index = Path::new(&git_dir).join("ns-publish-index");
-        leftover::file_remove(&index);
-        let commit = (|| {
-            if let Some(base) = base {
-                run_with(path, &["read-tree", base], &index)?;
-            }
-            for file in files {
-                let blob = run(
-                    path,
-                    &[
-                        "hash-object",
-                        "-w",
-                        "--no-filters",
-                        "--",
-                        &file.from.to_string_lossy(),
-                    ],
-                )?;
-                run_with(
-                    path,
-                    &[
-                        "update-index",
-                        "--add",
-                        "--cacheinfo",
-                        &format!("100644,{blob},{}", file.to),
-                    ],
-                    &index,
-                )?;
-            }
-            let tree = run_with(path, &["write-tree"], &index)?;
-            let mut args = vec!["commit-tree", &tree, "-m", message];
-            args.extend(base.iter().flat_map(|base| ["-p", *base]));
-            run(path, &args)
-        })();
-        leftover::file_remove(&index);
-        commit
-    }
-
     fn commit_fetch(&self, path: &Path, commit: &str) -> Result<()> {
         if !succeeds(path, &["cat-file", "-e", &format!("{commit}^{{commit}}")]) {
             let args = ["fetch", "-q", "--no-recurse-submodules", "origin", commit];
@@ -174,6 +127,47 @@ impl Git {
 /// For a repository whose files somebody else may have written: the user's settings can name a
 /// directory of the repository itself as that of the hooks.
 const NO_HOOKS: &str = "core.hooksPath=/dev/null";
+
+/// Without `base`, the commit has no parent and holds only `files`.
+fn commit_make(path: &Path, base: Option<&str>, files: &[Added], message: &str) -> Result<String> {
+    // A scratch index, so that the workspace's own is left alone.
+    let git_dir = run(path, &["rev-parse", "--absolute-git-dir"])?;
+    let index = Path::new(&git_dir).join("ns-publish-index");
+    leftover::file_remove(&index);
+    let commit = (|| {
+        if let Some(base) = base {
+            run_with(path, &["read-tree", base], &index)?;
+        }
+        for file in files {
+            let blob = run(
+                path,
+                &[
+                    "hash-object",
+                    "-w",
+                    "--no-filters",
+                    "--",
+                    &file.from.to_string_lossy(),
+                ],
+            )?;
+            run_with(
+                path,
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    &format!("100644,{blob},{}", file.to),
+                ],
+                &index,
+            )?;
+        }
+        let tree = run_with(path, &["write-tree"], &index)?;
+        let mut args = vec!["commit-tree", &tree, "-m", message];
+        args.extend(base.iter().flat_map(|base| ["-p", *base]));
+        run(path, &args)
+    })();
+    leftover::file_remove(&index);
+    commit
+}
 
 impl Vcs for Git {
     /// Every push, not only a forced one: `ns` pushes a unit's branch itself.
@@ -214,16 +208,16 @@ impl Vcs for Git {
     fn remote_addresses_list(&self, path: &Path) -> Result<Vec<String>> {
         // `git remote` also lists a name that only the user's own settings mention, such as one with
         // `remote.origin.prune`; a remote that exists has an address.
-        let named = [
+        let by_address = [
             "config",
             "--name-only",
             "--get-regexp",
             r"^remote\..*\.url$",
         ];
-        if !succeeds(path, &named) {
+        if !succeeds(path, &by_address) {
             return Ok(Vec::new());
         }
-        let keys = run(path, &named)?;
+        let keys = run(path, &by_address)?;
         let names = keys
             .lines()
             .filter_map(|key| key.strip_prefix("remote.")?.strip_suffix(".url"));
@@ -364,7 +358,7 @@ impl Vcs for Git {
                 &now,
             ],
         )?;
-        let patch = |range: &str| {
+        let files_of = |range: &str| {
             run(
                 path,
                 &[
@@ -379,7 +373,7 @@ impl Vcs for Git {
             )
             .map(|text| patch_files(&text))
         };
-        let (was, now) = (patch(&was)?, patch(&now)?);
+        let (was, now) = (files_of(&was)?, files_of(&now)?);
         let mut files: Vec<String> = was
             .keys()
             .chain(now.keys())
@@ -631,14 +625,13 @@ impl Vcs for Git {
                 // A time too far off for nanoseconds is still after, or before, every other.
                 seconds.saturating_mul(1_000_000_000).saturating_add(nanos)
             };
-            let (at, gone) = match there.symlink_metadata() {
+            let (at, gone) = if let Ok(m) = there.symlink_metadata() {
                 // Not the time of its text, which a copy or a move can keep.
-                Ok(m) => (nanos(m.ctime(), m.ctime_nsec()), false),
-                Err(_) => {
-                    let there = there.ancestors().skip(1).find_map(|d| d.metadata().ok());
-                    let there = there.context("the workspace is gone")?;
-                    (nanos(there.mtime(), there.mtime_nsec()), true)
-                }
+                (nanos(m.ctime(), m.ctime_nsec()), false)
+            } else {
+                let there = there.ancestors().skip(1).find_map(|d| d.metadata().ok());
+                let there = there.context("the workspace is gone")?;
+                (nanos(there.mtime(), there.mtime_nsec()), true)
             };
             if gone || at >= since {
                 let committed = !uncommitted.contains(&file);
@@ -726,7 +719,7 @@ impl Vcs for Git {
                 to: name.to_string_lossy().to_string(),
             });
         }
-        let commit = self.commit_make(path, None, &added, message)?;
+        let commit = commit_make(path, None, &added, message)?;
         let held = self.branch_published_find(path, branch)?;
         if let Some(held) = &held {
             self.commit_fetch(path, held)?;
@@ -749,7 +742,7 @@ impl Vcs for Git {
         files: &[Added],
         message: &str,
     ) -> Result<String> {
-        self.commit_make(path, Some(base), files, message)
+        commit_make(path, Some(base), files, message)
     }
 
     fn branch_published_find(&self, root: &Path, branch: &str) -> Result<Option<String>> {
@@ -1054,9 +1047,8 @@ impl Vcs for Git {
         let head = run(path, &["rev-parse", "HEAD"])?;
         // A setting can choose the `apply` backend, which goes by the lines around a change and can
         // put it in the wrong place.
-        let failed = match run(path, &["-c", "rebase.backend=merge", "rebase", onto]) {
-            Ok(_) => return Ok(Rebase::Done),
-            Err(e) => e,
+        let Err(failed) = run(path, &["-c", "rebase.backend=merge", "rebase", onto]) else {
+            return Ok(Rebase::Done);
         };
         let files = unmerged_list(path)?;
         let keep = on_conflict == OnConflict::Keep && !files.is_empty();
@@ -1797,7 +1789,7 @@ fn commits_made(path: &Path, since: i64) -> Result<Vec<(Option<String>, String)>
             "commit" | "cherry-pick" | "revert" | "am" | "rebase"
                 if !ends.iter().any(|end| action.contains(end)) =>
             {
-                made.push((before, id.to_string()))
+                made.push((before, id.to_string()));
             }
             "merge" | "pull" => {}
             _ => break,
@@ -2155,7 +2147,7 @@ mod tests {
         assert_eq!(lines.remove(0), user);
         lines.sort();
         let want: Vec<String> = (0..WRITERS).map(|n| format!("/{n}/")).collect();
-        assert_eq!(lines, want.iter().map(|l| l.as_bytes()).collect::<Vec<_>>());
+        assert_eq!(lines, want.iter().map(String::as_bytes).collect::<Vec<_>>());
     }
 
     #[test]
