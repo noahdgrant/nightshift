@@ -731,12 +731,12 @@ fn body_splice(body: &str, shown: Option<&str>) -> String {
 
 fn section_splice(body: &str, start_line: &str, end_line: &str, shown: Option<&str>) -> String {
     // The last one: the build summary above the section may quote the line.
-    let section = body.rfind(start_line).and_then(|start| {
-        let end = body[start..].find(end_line)?;
-        Some((start, start + end + end_line.len()))
+    let around = body.rsplit_once(start_line).and_then(|(before, section)| {
+        let (_, after) = section.split_once(end_line)?;
+        Some((before, after))
     });
-    let (before, after) = match (section, shown) {
-        (Some((start, end)), _) => (&body[..start], &body[end..]),
+    let (before, after) = match (around, shown) {
+        (Some(around), _) => around,
         (None, None) => return body.to_string(),
         (None, Some(_)) => body.split_at(body.rfind("\nCloses #").unwrap_or(body.len())),
     };

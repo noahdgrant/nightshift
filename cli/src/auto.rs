@@ -202,13 +202,13 @@ pub fn blocked_by_line(line: &str) -> Vec<u64> {
     const WORDS: &str = "blocked by";
     let decoration = |c: char| matches!(c, '-' | '*' | '_') || c.is_whitespace();
     let line = line.trim_start_matches(decoration);
-    let Some(head) = line.get(..WORDS.len()) else {
+    let Some((head, rest)) = line.split_at_checked(WORDS.len()) else {
         return Vec::new();
     };
     if !head.eq_ignore_ascii_case(WORDS) {
         return Vec::new();
     }
-    let rest = line[WORDS.len()..].trim_start_matches(|c: char| decoration(c) || c == ':');
+    let rest = rest.trim_start_matches(|c: char| decoration(c) || c == ':');
     let mut numbers = Vec::new();
     for word in rest.split(|c: char| c.is_whitespace() || c == ',') {
         let word = word.trim_end_matches(['.', ';', '*', '_']);

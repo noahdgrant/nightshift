@@ -611,10 +611,10 @@ fn triage_with_a_bad_model_table_names_the_key_and_runs_nothing() {
 
 fn comment(repo: &Repo) -> String {
     let log = gh_log(repo);
-    let start = log
-        .find("issue comment 4 --body ")
+    let (_, body) = log
+        .split_once("issue comment 4 --body ")
         .unwrap_or_else(|| panic!("no comment on unit 4: {log}"));
-    log[start + "issue comment 4 --body ".len()..].to_string()
+    body.to_string()
 }
 
 #[test]
@@ -719,7 +719,7 @@ fn a_unit_triaged_again_to_build_gets_a_comment_with_the_new_route() {
     )
     .success();
     let log = gh_log(&repo);
-    let last = &log[log.rfind("issue comment 4 --body ").expect(&log)..];
+    let (_, last) = log.rsplit_once("issue comment 4 --body ").expect(&log);
     assert!(last.contains("**build**"), "{log}");
     assert!(last.contains("`status:ready-for-agent`"), "{log}");
     assert!(last.contains("Now it says what done looks like."), "{log}");

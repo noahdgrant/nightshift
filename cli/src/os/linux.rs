@@ -252,7 +252,8 @@ fn text_run(text: &Text, commands: &[Simple]) -> bool {
         let first = command.words.first();
         first.is_none_or(|word| CLOSERS.contains(&word.as_str()))
     };
-    let Some(own) = commands.get(text.of) else {
+    let (Some(own), Some(group)) = (commands.get(text.of), commands.get(text.of..text.until))
+    else {
         return true;
     };
     if shell_runs(&own.words)
@@ -266,7 +267,7 @@ fn text_run(text: &Text, commands: &[Simple]) -> bool {
     // group they stand in.
     let mut files = Vec::new();
     let mut piped = true;
-    for command in &commands[text.of..text.until] {
+    for command in group {
         if piped || closes(command) {
             files.extend(&command.targets);
             if command.words.iter().any(|word| word == "tee") {
@@ -327,18 +328,17 @@ fn wraps(word: &str) -> bool {
 
 /// The words that may name the program that a command which [`wraps`] another runs.
 fn wrapped(words: &[String]) -> &[String] {
-    if !words.first().is_some_and(|word| wraps(word)) {
+    let Some((_, rest)) = words.split_first().filter(|(word, _)| wraps(word)) else {
         return &[];
-    }
-    let taken = |at: usize| {
-        let word = &words[at];
+    };
+    let taken = |(before, word): (&String, &String)| {
         word.starts_with(|c: char| c == '-' || c.is_ascii_digit())
-            || words[at - 1].starts_with('-')
+            || before.starts_with('-')
             || super::assigns(word)
             || wraps(word)
     };
-    let last = (1..words.len()).find(|at| !taken(*at));
-    &words[1..last.map_or(words.len(), |at| at + 1)]
+    let last = words.iter().zip(rest).position(|pair| !taken(pair));
+    last.and_then(|at| rest.get(..=at)).unwrap_or(rest)
 }
 
 fn shell_runs(words: &[String]) -> bool {
@@ -543,8 +543,9 @@ fn simples_split(script: &str) -> (Vec<Simple>, Vec<Text>) {
                                     after.clone().skip_while(|c| *c != '\n').collect();
                                 document.length(below.get(1..).unwrap_or_default()) > 0
                             });
-                            let open =
-                                substitution.is_some_and(|from| substitution_open(&w[from..]));
+                            let open = substitution
+                                .and_then(|from| w.get(from..))
+                                .is_some_and(substitution_open);
                             w.push_str("<<");
                             if let Some(document) = document.filter(|_| open) {
                                 // Quotes in the end mark are none of the word's.
@@ -556,11 +557,14 @@ fn simples_split(script: &str) -> (Vec<Simple>, Vec<Text>) {
                         // A quote in the text of a here-document ends nothing.
                         '\n' => {
                             // A comment may stand before the text.
-                            let open = substitution.is_some_and(|from| {
-                                let line = w[from..].rsplit('\n').next().unwrap_or_default();
-                                let read = w[from..].len() - line.len();
-                                let line = line.split_once(" #").map_or(line, |(line, _)| line);
-                                substitution_open(&w[from..from + read + line.len()])
+                            let inside = substitution.and_then(|from| w.get(from..));
+                            let open = inside.is_some_and(|inside| {
+                                let line = inside.rsplit('\n').next().unwrap_or_default();
+                                let comment = line.split_once(" #").map(|(_, comment)| comment);
+                                let read = comment
+                                    .and_then(|comment| inside.strip_suffix(comment))
+                                    .and_then(|read| read.strip_suffix(" #"));
+                                substitution_open(read.unwrap_or(inside))
                             });
                             w.push('\n');
                             for document in inner.drain(..) {

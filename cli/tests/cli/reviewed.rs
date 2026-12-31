@@ -815,10 +815,9 @@ fn followed(repo: &Repo, path: &str, steps: &[String]) {
 /// An attempt that goes wrong is made again, so the message may be there more than once: this is
 /// the last.
 fn ways_out(said: &str) -> (Vec<String>, Vec<String>) {
-    let last = said
-        .rfind("the branch ns/5 on the remote is at ")
+    let (_, said) = said
+        .rsplit_once("the branch ns/5 on the remote is at ")
         .expect(said);
-    let said = &said[last..];
     let (drop, keep) = said.split_once("\nTo keep ").expect(said);
     assert!(keep.contains("the remote no longer has "), "{said}");
     let commands = |text: &str| -> Vec<String> {
@@ -1217,7 +1216,7 @@ fn a_unit_with_no_workspace_ships_after_either_way_out() {
                 followed(&repo, &path, &drop);
                 run_with(&repo, &path, options).success();
                 merged_with(&repo, false);
-                let aside = format!("refs/heads/ns-5-kept-{}", &theirs[..12]);
+                let aside = format!("refs/heads/ns-5-kept-{}", theirs.get(..12).unwrap());
                 let kept = git(&repo.path, &["ls-remote", "origin", &aside]);
                 assert_eq!(kept.starts_with(&theirs), keeps, "{kept}");
             }

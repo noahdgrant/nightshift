@@ -522,7 +522,8 @@ impl RunLog {
             .iter()
             .rposition(|b| *b == b'\n')
             .map_or(0, |at| at + 1);
-        let events = String::from_utf8_lossy(&bytes[..whole])
+        bytes.truncate(whole);
+        let events = String::from_utf8_lossy(&bytes)
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .collect();

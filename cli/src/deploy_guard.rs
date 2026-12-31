@@ -63,7 +63,9 @@ pub fn line_fault(os: &dyn Os, line: &str) -> Option<&'static str> {
         None => Some(PLAIN),
         Some(Guarded::Merge(_)) => None,
         Some(Guarded::Command(words)) => {
-            let program = &words[0];
+            let Some(program) = words.first() else {
+                return Some(PLAIN);
+            };
             // The mark or number of a list, another word than `merge:`, or a line quoted whole.
             let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
             let no_program = program == "*"
@@ -378,13 +380,14 @@ pub fn command_find(os: &dyn Os, words: Vec<String>, script_length: usize) -> Ve
         .first()
         .is_some_and(|w| RUNNERS.contains(&file_name(w)) || COMPOUND_WORDS.contains(&w.as_str()))
     {
-        for (at, word) in words.iter().enumerate().skip(1) {
-            found.push(words[at..].to_vec());
+        let mut left = words.as_slice();
+        let mut in_shell = false;
+        while let Some((passed, after @ [word, ..])) = left.split_first() {
+            left = after;
+            in_shell |= shell_named(passed);
+            found.push(after.to_vec());
             // Shorter than the script, so this ends.
-            if words[..at].iter().any(|w| shell_named(w))
-                && word.contains(char::is_whitespace)
-                && word.len() < script_length
-            {
+            if in_shell && word.contains(char::is_whitespace) && word.len() < script_length {
                 found.extend(commands_find(os, word));
             }
         }

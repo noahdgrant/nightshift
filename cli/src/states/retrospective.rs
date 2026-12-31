@@ -321,19 +321,12 @@ pub(super) fn cut_middle(text: &str, limit: usize) -> String {
     if text.len() <= limit {
         return text.to_string();
     }
-    let mut head = limit / 2;
-    while !text.is_char_boundary(head) {
-        head -= 1;
-    }
-    let mut tail = text.len() - (limit - limit / 2);
-    while !text.is_char_boundary(tail) {
-        tail += 1;
-    }
+    let (head, rest) = text.split_at(text.floor_char_boundary(limit / 2));
+    let tail_at = rest.len().saturating_sub(limit.div_ceil(2));
+    let (cut, tail) = rest.split_at(rest.ceil_char_boundary(tail_at));
     format!(
-        "{}\n[... {} bytes cut from the middle ...]\n{}",
-        &text[..head],
-        tail - head,
-        &text[tail..]
+        "{head}\n[... {} bytes cut from the middle ...]\n{tail}",
+        cut.len()
     )
 }
 

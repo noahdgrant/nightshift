@@ -1,8 +1,6 @@
 //! The marker that opens the section has the fingerprint of the summary it was written from, so
 //! `ship` can tell a summary that has changed since from a section that someone has edited.
 
-use std::ops::Range;
-
 use super::risk;
 use crate::marker::{
     BUILD_SUMMARY_END as END, BUILD_SUMMARY_OPEN as OPEN, SCREENSHOTS_END, SCREENSHOTS_START,
@@ -53,35 +51,34 @@ pub fn update(body: &str, build: &str) -> String {
     } else {
         format!("\n\n<details>\n<summary>{EDITED}</summary>\n\n{text}\n\n</details>")
     };
-    format!(
-        "{}{new}{edited}{}",
-        &body[..have.at.start],
-        &body[have.at.end..]
-    )
+    format!("{}{new}{edited}{}", have.before, have.after)
 }
 
 struct Section<'a> {
-    at: Range<usize>,
+    before: &'a str,
     fingerprint: &'a str,
     text: &'a str,
+    after: &'a str,
 }
 
 /// The last one, for a marker someone left alone above it opens none.
 fn find(body: &str) -> Option<Section<'_>> {
-    let starts = body.rmatch_indices(OPEN).map(|(at, _)| at);
-    // A marker within a line is text that someone shows.
-    let mut starts = starts.filter(|at| *at == 0 || body[..*at].ends_with('\n'));
-    starts.find_map(|start| {
-        let (fingerprint, rest) = body[start + OPEN.len()..].split_once(" -->")?;
+    body.rmatch_indices(OPEN).find_map(|(at, _)| {
+        let (before, from) = body.split_at_checked(at)?;
+        // A marker within a line is text that someone shows.
+        if !before.is_empty() && !before.ends_with('\n') {
+            return None;
+        }
+        let (fingerprint, rest) = from.strip_prefix(OPEN)?.split_once(" -->")?;
         if !fingerprint.chars().all(|c| c.is_ascii_hexdigit()) {
             return None;
         }
-        let end = rest.find(END)?;
-        let text_at = body.len() - rest.len();
+        let (text, after) = rest.split_once(END)?;
         Some(Section {
-            at: start..text_at + end + END.len(),
+            before,
             fingerprint,
-            text: &rest[..end],
+            text,
+            after,
         })
     })
 }

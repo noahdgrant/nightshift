@@ -195,8 +195,8 @@ pub fn review_area(name: &str) -> Result<String> {
     let (_, from) = skill
         .split_once(&format!("\n### {name}\n"))
         .with_context(|| format!("the review skill has no area {name}"))?;
-    let end = from.find("\n### ").unwrap_or(from.len());
-    Ok(from[..end].trim().to_string())
+    let area = from.split("\n### ").next().unwrap_or(from);
+    Ok(area.trim().to_string())
 }
 
 #[cfg(test)]
@@ -1242,10 +1242,13 @@ mod tests {
     fn the_stages_after_the_plan_and_the_plan_itself_are_told_alike_where_the_records_are() {
         let told = |name: &str| {
             let skill = load(name).unwrap();
-            let at = skill.find("An issue's intent is its description").unwrap();
-            let end = "`docs/plans/<idea>.md`.";
-            let len = skill[at..].find(end).unwrap() + end.len();
-            skill[at..at + len].to_string()
+            let (start, end) = (
+                "An issue's intent is its description",
+                "`docs/plans/<idea>.md`.",
+            );
+            let (_, after) = skill.split_once(start).unwrap();
+            let (told, _) = after.split_once(end).unwrap();
+            told.to_string()
         };
         for name in [BUILD, REVIEW] {
             assert_eq!(told(name), told(PLAN), "{name}");
@@ -1347,7 +1350,8 @@ mod tests {
                 line(&format!("- **{route}**: ")).contains(judged),
                 "{route}"
             );
-            let judgement = format!("- **{}{}**", judged[..1].to_uppercase(), &judged[1..]);
+            let (first, rest) = judged.split_at(1);
+            let judgement = format!("- **{}{rest}**", first.to_uppercase());
             assert!(line(&judgement).contains(says), "{judged}");
         }
     }

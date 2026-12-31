@@ -14,9 +14,10 @@ pub enum Plan {
 }
 
 pub fn diagnosis(text: &str) -> Option<String> {
-    let lines: Vec<&str> = text.lines().collect();
-    let at = lines.iter().position(|l| l.trim() == DIAGNOSIS)?;
-    Some(lines[at + 1..].join("\n").trim().to_string())
+    let mut lines = text.lines();
+    lines.find(|l| l.trim() == DIAGNOSIS)?;
+    let after: Vec<&str> = lines.collect();
+    Some(after.join("\n").trim().to_string())
 }
 
 pub fn spec_diagnosed(spec: &str, diagnosis: &str) -> String {
@@ -38,19 +39,22 @@ pub fn changes_section(plan: &str) -> Vec<&str> {
 }
 
 pub fn plan_parse(reply: &str) -> Result<Plan> {
-    let lines: Vec<&str> = reply.lines().map(str::trim_end).collect();
-    let Some(start) = lines.iter().position(|l| [SLICES, CHILD_UNITS].contains(l)) else {
+    let lines: Vec<&str> = reply
+        .lines()
+        .map(str::trim_end)
+        .skip_while(|l| ![SLICES, CHILD_UNITS].contains(l))
+        .collect();
+    let Some((&first, rest)) = lines.split_first() else {
         bail!("the answer is no plan:\n{}", reply.trim());
     };
-    let (first, rest) = (lines[start], &lines[start + 1..]);
     let numbered = rest.iter().take_while(|l| !l.starts_with("## ")).any(|l| {
-        let digits = l.chars().take_while(char::is_ascii_digit).count();
-        digits > 0 && l[digits..].starts_with(". ")
+        let after = l.trim_start_matches(|c: char| c.is_ascii_digit());
+        after.len() < l.len() && after.starts_with(". ")
     });
     if !numbered {
         bail!("the {first} section of the plan lists nothing");
     }
-    let text = lines[start..].join("\n").trim().to_string();
+    let text = lines.join("\n").trim().to_string();
     if first == CHILD_UNITS {
         return Ok(Plan::ChildUnits(text));
     }

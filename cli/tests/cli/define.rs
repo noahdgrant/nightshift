@@ -49,7 +49,7 @@ fn define_on_a_terminal(repo: &Repo, answer: &str) -> (bool, String) {
 }
 
 fn event_in(text: &str) -> serde_json::Value {
-    let line = text.lines().find_map(|l| l.find('{').map(|at| &l[at..]));
+    let line = text.lines().find_map(|l| l.get(l.find('{')?..));
     serde_json::from_str(line.unwrap_or_else(|| panic!("no event: {text}"))).unwrap()
 }
 
@@ -76,7 +76,10 @@ fn a_defined_unit_has_its_spec_and_its_plan_as_comments_and_is_ready() {
     let line = approval_line("approved", "spec", &["Goal: do the thing."]);
     let approved = log.find(&line).unwrap();
     assert!(spec < approved && approved < plan, "{log}");
-    assert!(log[spec..plan].contains("<!-- ns:spec -->\n\nGoal: do the thing.\n"));
+    assert!(log
+        .get(spec..plan)
+        .unwrap()
+        .contains("<!-- ns:spec -->\n\nGoal: do the thing.\n"));
     assert!(!log.contains("issue edit 4 --body"), "{log}");
     assert!(
         log.contains("--add-label status:ready-for-agent --remove-label status:needs-define"),
@@ -163,9 +166,10 @@ fn a_unit_defined_again_has_its_spec_changed_where_it_stands_and_keeps_its_diagn
         std::fs::read_to_string(repo.path.parent().unwrap().join("bin/session.prompt")).unwrap();
     assert!(prompt.contains("# The spec\n") && prompt.contains("INTRODUCED BY: NONE"));
     let log = gh_log(&repo);
-    let edit = log.find("issues/comments/31 --raw-field body=").unwrap();
+    let edit = "issues/comments/31 --raw-field body=";
+    let (_, edited) = log.split_once(edit).unwrap();
     assert!(
-        log[edit..].contains(
+        edited.contains(
             "Goal: do the thing.\n\n## Diagnosis\n\nINTRODUCED BY: NONE it never worked\n"
         ),
         "{log}"

@@ -156,7 +156,7 @@ esac 2>/dev/null"#,
 }
 
 fn name(commit: &str) -> String {
-    format!("escaped-{}", &commit[..12])
+    format!("escaped-{}", commit.get(..12).unwrap())
 }
 
 #[test]

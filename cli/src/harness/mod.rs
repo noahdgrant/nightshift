@@ -237,12 +237,9 @@ pub trait Harness {
     fn tasks_run(&self, tasks: &[Task]) -> Vec<Result<Reply>> {
         let mut results = Vec::new();
         let mut extra = 0;
-        for (i, task) in tasks.iter().enumerate() {
-            let stopped = |r: &Result<Reply>| match r {
-                Err(_) => true,
-                Ok(reply) => tasks[i - 1].needs.is_check() && !reply.success,
-            };
-            if results.last().is_some_and(stopped) {
+        let mut is_stopped = false;
+        for task in tasks {
+            if is_stopped {
                 results.push(Err(NotRun.into()));
                 continue;
             }
@@ -252,6 +249,10 @@ pub trait Harness {
             }
             let result = self.task_run(&task);
             extra += earlier_count(&result);
+            is_stopped = match &result {
+                Err(_) => true,
+                Ok(reply) => task.needs.is_check() && !reply.success,
+            };
             results.push(result);
         }
         results

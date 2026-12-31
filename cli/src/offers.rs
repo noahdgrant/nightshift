@@ -74,7 +74,7 @@ fn token_new(id: &str) -> String {
         .chain_update(std::process::id().to_le_bytes())
         .chain_update(seed.finish().to_le_bytes())
         .finalize();
-    let hex: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+    let hex: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
     format!("ns-session-{hex}")
 }
 

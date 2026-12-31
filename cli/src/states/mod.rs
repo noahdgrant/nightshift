@@ -319,28 +319,30 @@ pub(crate) fn sessions_run(
             task
         })
         .collect();
-    let mut results: Vec<Option<Result<Reply>>> = tasks.iter().map(|_| None).collect();
-    let mut pending: Vec<usize> = (0..tasks.len()).collect();
+    let mut results: BTreeMap<usize, Result<Reply>> = BTreeMap::new();
+    let mut pending: Vec<(usize, &Task)> = tasks.iter().enumerate().collect();
     let ran = harness::usage_limit_wait(
         ctx.until,
         &|| ctx.os.time_now(),
         &|d| ctx.os.sleep(d),
         || {
-            let batch: Vec<Task> = pending.iter().map(|&i| tasks[i].clone()).collect();
+            let batch: Vec<Task> = pending.iter().map(|(_, task)| (*task).clone()).collect();
             let mut again = Vec::new();
             let mut limited = Vec::new();
-            for (&i, result) in pending.iter().zip(ctx.harness.tasks_run(&batch)) {
+            for (&(i, task), result) in pending.iter().zip(ctx.harness.tasks_run(&batch)) {
                 match &result {
-                    Err(e) if e.downcast_ref::<harness::NotRun>().is_some() => again.push(i),
+                    Err(e) if e.downcast_ref::<harness::NotRun>().is_some() => {
+                        again.push((i, task));
+                    }
                     Err(e) => {
                         if let Some(limit) = harness::usage_limit_of(e) {
                             limited.push(limit.resets);
-                            again.push(i);
+                            again.push((i, task));
                         }
                     }
                     Ok(_) => {}
                 }
-                results[i] = Some(result);
+                results.insert(i, result);
             }
             pending = again;
             if limited.is_empty() {
@@ -357,17 +359,18 @@ pub(crate) fn sessions_run(
     if let Err(e) = ran {
         if harness::usage_limit_of(&e).is_none() {
             // The run was stopped while it waited.
-            for (k, &i) in pending.iter().enumerate() {
-                results[i] = Some(Err(if k == 0 {
+            for (k, (i, _)) in pending.iter().enumerate() {
+                let error = if k == 0 {
                     anyhow::anyhow!("{e:#}")
                 } else {
                     anyhow::anyhow!("the run was stopped")
-                }));
+                };
+                results.insert(*i, Err(error));
             }
         }
     }
-    let results: Vec<Result<Reply>> = results
-        .into_iter()
+    let results: Vec<Result<Reply>> = (0..tasks.len())
+        .map(|i| results.remove(&i))
         .map(|r| r.unwrap_or_else(|| Err(harness::NotRun.into())))
         .collect();
     let mut extra = 0;

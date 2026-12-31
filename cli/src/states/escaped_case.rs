@@ -773,7 +773,7 @@ mod tests {
         let units: Vec<_> = found.iter().map(|p| p.fixed_by.as_str()).collect();
         assert_eq!(units, ["7", "3", "2"]);
         assert_eq!(
-            (&found[0].fix[..], &found[1].introduced_in),
+            (found[0].fix.as_str(), &found[1].introduced_in),
             ("fix7", &None)
         );
     }

@@ -385,7 +385,7 @@ pub fn rows(events: &[Value], defects: &[Defect], now: i64, weeks: u32) -> Vec<R
                 units: units.len(),
                 passed_first: passed_within(1),
                 passed_by_second: passed_within(2),
-                median_rounds: (!rounds.is_empty()).then(|| quantile(&rounds, 0.5)),
+                median_rounds: quantile(&rounds, 0.5),
                 checked,
                 escaped,
             })

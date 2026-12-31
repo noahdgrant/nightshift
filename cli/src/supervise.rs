@@ -187,10 +187,10 @@ const APPROVE: &str = "This records that a person approved the spec or the plan 
 pub fn approves(forge: &dyn Forge, script: &str, commands: &[Vec<String>]) -> bool {
     let by_ns = commands.iter().any(|words| {
         let after = words.windows(2).position(|w| w == ["unit", "approve"]);
-        after.is_some_and(|at| {
-            let mut rest = words[at..].iter();
-            rest.any(|w| w.starts_with("--spec") || w.starts_with("--plan"))
-        })
+        let after = after.and_then(|at| words.get(at..)).unwrap_or_default();
+        after
+            .iter()
+            .any(|w| w.starts_with("--spec") || w.starts_with("--plan"))
     });
     let marked = MARKERS.iter().any(|m| script.contains(m))
         || [Record::Spec, Record::Plan]
@@ -235,11 +235,11 @@ pub fn other_approval_decide(
             return true;
         }
         !revokes
-            && after.is_some_and(|at| {
-                words[at..]
-                    .iter()
-                    .any(|w| w.starts_with("--other-changes") || w.starts_with("--change-request"))
-            })
+            && after
+                .and_then(|at| words.get(at..))
+                .unwrap_or_default()
+                .iter()
+                .any(|w| w.starts_with("--other-changes") || w.starts_with("--change-request"))
     });
     gives.then(|| person_ask(place, prompts, APPROVE_OTHER, APPROVE_OTHER_YES))
 }

@@ -436,7 +436,8 @@ impl Scanner<'_> {
                 checked += 1;
                 self.check(scan, found, &known, &rules, &secrets)?
             };
-            scan.findings[at].outcome = outcome;
+            let judged = scan.findings.get_mut(at);
+            judged.context("a finding is not in the scan")?.outcome = outcome;
         }
         Ok(())
     }
@@ -729,8 +730,8 @@ fn finding_parse(lines: &[&str], secrets: &[String]) -> Result<Finding> {
         bail!("a finding has a title that is no Conventional Commit title");
     }
     // The lines below `INTENT:` may quote anything, so no field is read there.
-    let at = lines.iter().position(|l| l.trim() == "INTENT:");
-    let head = &lines[..at.unwrap_or(lines.len())];
+    let mut parts = lines.split(|l| l.trim() == "INTENT:");
+    let head = parts.next().unwrap_or(lines);
     let field = |name: &str| {
         finding::field(head, name).with_context(|| format!("a finding has no {name} line"))
     };

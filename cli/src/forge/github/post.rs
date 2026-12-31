@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use crate::forge::Posted;
 
 pub fn read(words: &[String]) -> Option<Posted> {
-    let first = words.first()?;
+    let (first, rest) = words.split_first()?;
     // The splitter ends a command at an unquoted `$(…)`, and what follows it starts the next.
     let after = ["/issues", "/pulls", "/comments", "/reviews"];
     if after.iter().any(|part| first.starts_with(part)) {
@@ -12,7 +12,7 @@ pub fn read(words: &[String]) -> Option<Posted> {
     if first.rsplit('/').next() != Some("gh") || super::help_asked(words) {
         return None;
     }
-    let mut rest = words[1..].iter();
+    let mut rest = rest.iter();
     let noun = super::after_options(&mut rest)?;
     if noun == "api" {
         return api_read(&rest.map(String::as_str).collect::<Vec<_>>());
@@ -74,7 +74,8 @@ const BODY: Options = Options {
 impl Options {
     fn read(&self, words: &[&str]) -> Option<Posted> {
         words.iter().enumerate().find_map(|(at, word)| {
-            if at > 0 && matches!(words[at - 1], "-t" | "--title") {
+            let before = at.checked_sub(1).and_then(|before| words.get(before));
+            if matches!(before, Some(&("-t" | "--title"))) {
                 return None;
             }
             let next = words.get(at + 1).copied();

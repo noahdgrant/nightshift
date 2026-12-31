@@ -134,8 +134,9 @@ fn look(
     needs: Needs,
 ) -> Result<Reply> {
     let task = task_of(ctx, place, writes, prompt, resume, needs)?;
-    let mut replies = looks_run(ctx, state, vec![task])?;
-    Ok(replies.remove(0))
+    looks_run(ctx, state, vec![task])?
+        .pop()
+        .context("the check has no reply")
 }
 
 fn looks(

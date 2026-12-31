@@ -69,8 +69,8 @@ fn transcript_save(repo: &Repo, id: &str, token: &str, name: &str) -> PathBuf {
 
 fn token_of(brief: &str) -> String {
     let at = brief.find("ns-session-").expect(brief);
-    brief[at..]
-        .chars()
+    let from = brief.get(at..).unwrap();
+    from.chars()
         .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
         .collect()
 }

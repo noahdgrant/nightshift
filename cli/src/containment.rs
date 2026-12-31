@@ -218,7 +218,7 @@ mod tests {
     fn every_command_is_either_allowed_or_refused_in_a_session_and_nothing_else_is_listed() {
         let commands = commands_list();
         for command in &commands {
-            let allowed = NS_ALLOWED.contains(&&command[3..]);
+            let allowed = NS_ALLOWED.contains(&command.strip_prefix("ns ").unwrap());
             let refused = NS_REFUSED.contains(&command.as_str());
             let merging = NS_MERGING.contains(&command.as_str());
             let lists = [allowed, refused, merging].iter().filter(|l| **l).count();
