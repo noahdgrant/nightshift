@@ -38,21 +38,21 @@ pub fn workflows(root: &Path, chosen: &[Convention]) -> Result<Vec<Workflow>> {
     chosen
         .iter()
         .map(|convention| {
-            Ok(match conventions::own_check(root, *convention)? {
-                Some(OwnCheck { workflow, name }) => Workflow {
+            let own = conventions::own_check(root, *convention)?;
+            Ok(if let Some(OwnCheck { workflow, name }) = own {
+                Workflow {
                     convention: *convention,
                     path: workflow,
                     check: name,
                     origin: Origin::Repository,
-                },
-                None => {
-                    let Written { path, text, check } = written_of(*convention);
-                    Workflow {
-                        convention: *convention,
-                        path: path.to_string(),
-                        check: check.to_string(),
-                        origin: Origin::Ns { text },
-                    }
+                }
+            } else {
+                let Written { path, text, check } = written_of(*convention);
+                Workflow {
+                    convention: *convention,
+                    path: path.to_string(),
+                    check: check.to_string(),
+                    origin: Origin::Ns { text },
                 }
             })
         })

@@ -48,9 +48,8 @@ pub fn of(found: Committed) -> Paths {
 
 pub fn parse(text: &str) -> Paths {
     let unreadable = |why: String| Paths::Unreadable { why };
-    let document = match text.parse::<DocumentMut>() {
-        Ok(document) => document,
-        Err(_) => return unreadable(format!("{FILE} is not valid TOML")),
+    let Ok(document) = text.parse::<DocumentMut>() else {
+        return unreadable(format!("{FILE} is not valid TOML"));
     };
     let Some(item) = document.get("merge").and_then(|m| m.get("two_approvals")) else {
         return Paths::Unset;
@@ -191,7 +190,7 @@ mod tests {
     use super::*;
 
     fn holds(text: &str, files: &[&str]) -> Vec<String> {
-        let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
+        let files: Vec<String> = files.iter().map(ToString::to_string).collect();
         parse(text).holds(&files)
     }
 
@@ -242,7 +241,7 @@ mod tests {
     #[test]
     fn a_change_says_how_many_approvals_it_waits_for_and_when_they_cannot_come() {
         let short = |by: &[&str], able| {
-            let by = by.iter().map(|b| b.to_string()).collect();
+            let by = by.iter().map(ToString::to_string).collect();
             Short::find("why".into(), "abc", ApprovalsGiven { by, able })
         };
         assert_eq!(short(&["ann", "bob"], 2), None);

@@ -326,7 +326,7 @@ impl Session {
             // An approval is for a merge a person must make, not for what else is asked about here.
             let approvals: &dyn Approvals = match (&state, asked, self.place) {
                 (Ok((approvals, ..)), None, Place::Outside) => approvals,
-                (Ok(_), _, _) | (Err(_), _, _) => &NoApprovals,
+                (Ok(_) | Err(_), _, _) => &NoApprovals,
             };
             supervise::Merging {
                 os: os.as_ref(),

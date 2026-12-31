@@ -1511,8 +1511,8 @@ fn what_a_person_did_to_the_change_ships_when_they_keep_it_as_told() {
                     listed.is_some_and(|l| l.starts_with(mode)),
                     "{case}: {files}"
                 );
-                let held = git(&repo.path, &["show", &format!("{head}:{name}")]);
-                assert_eq!(held.trim(), text, "{case}");
+                let on_remote = git(&repo.path, &["show", &format!("{head}:{name}")]);
+                assert_eq!(on_remote.trim(), text, "{case}");
             }
             for name in &gone {
                 assert!(!files.contains(&format!("\t{name}\n")), "{case}: {files}");

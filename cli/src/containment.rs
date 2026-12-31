@@ -205,7 +205,10 @@ mod tests {
         let cli = crate::Cli::command();
         let mut list = Vec::new();
         for noun in cli.get_subcommands() {
-            let verbs: Vec<_> = noun.get_subcommands().map(|v| v.get_name()).collect();
+            let verbs: Vec<_> = noun
+                .get_subcommands()
+                .map(clap::Command::get_name)
+                .collect();
             if verbs.is_empty() {
                 list.push(format!("ns {}", noun.get_name()));
             }

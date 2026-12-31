@@ -196,11 +196,11 @@ pub fn render(
         match &e.outcome {
             Outcome::Merged => merged.push(format!("- #{}\n  Tokens: {tokens}\n", e.unit)),
             Outcome::Waiting(r) => {
-                waiting.push(format!("- #{}: {r}\n  Tokens: {tokens}\n", e.unit))
+                waiting.push(format!("- #{}: {r}\n  Tokens: {tokens}\n", e.unit));
             }
             Outcome::Stuck(r) => stuck.push(format!("- #{}: {r}\n  Tokens: {tokens}\n", e.unit)),
             Outcome::Stopped(r) => {
-                stopped_units.push(format!("- #{}: {r}\n  Tokens: {tokens}\n", e.unit))
+                stopped_units.push(format!("- #{}: {r}\n  Tokens: {tokens}\n", e.unit));
             }
         }
     }
@@ -407,7 +407,7 @@ mod tests {
     }
 
     fn labels_of(l: &[&str]) -> Vec<String> {
-        l.iter().map(|s| s.to_string()).collect()
+        l.iter().map(ToString::to_string).collect()
     }
 
     #[test]

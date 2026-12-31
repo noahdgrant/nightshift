@@ -1,5 +1,5 @@
 //! Where GitHub looks for issue forms and what they hold:
-//! https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/syntax-for-issue-forms.
+//! <https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/syntax-for-issue-forms>.
 
 use std::io::ErrorKind;
 use std::path::Path;
@@ -106,7 +106,7 @@ mod tests {
     use yaml_rust2::{Yaml, YamlLoader};
 
     fn strings(names: &[&str]) -> Vec<String> {
-        names.iter().map(|n| n.to_string()).collect()
+        names.iter().map(ToString::to_string).collect()
     }
 
     fn parsed(have: &[&str], native: &[&str]) -> Vec<Yaml> {

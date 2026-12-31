@@ -131,7 +131,7 @@ const BARE_TOOLS: [&str; 3] = ["Bash", "Edit", "Read"];
 /// `claude` answers this itself, so a probe asks no model even when it is not ended in time.
 const PROBE_PROMPT: &str = "/context";
 
-const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
+const PROBE_TIMEOUT: Duration = Duration::from_mins(1);
 
 /// Only both signs together are taken for bare mode: an `agent` setting or deny rules can leave a
 /// full session as few tools, and a setting can turn its memory off.
@@ -176,7 +176,9 @@ fn start_of(opening: &transcript::Opening) -> Start {
 
 fn warn_once(why: String) {
     static SAID: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    let mut said = SAID
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if !said.contains(&why) {
         eprintln!("ns: {why}");
         said.insert(why);
@@ -317,7 +319,7 @@ fn hidden_list(top: &Path) -> Result<Vec<PathBuf>> {
 
 /// `claude` refuses its file tools the rest of the machine, and its sandbox hides all but the
 /// system and the user's toolchains from the shell. The sandbox's filter of Unix sockets is off,
-/// since it cannot start under the AppArmor profile Ubuntu ships for the sandbox's program, and
+/// since it cannot start under the `AppArmor` profile Ubuntu ships for the sandbox's program, and
 /// then no command runs at all.
 fn confine(
     settings: &mut SessionSettings,
@@ -590,7 +592,8 @@ impl Claude {
                     if let Some(opening) = transcript::opening_find(line) {
                         match start_of(&opening) {
                             Start::Reduced(why) => {
-                                refused = Some(format!("ns ended the session as it started: {why}"))
+                                refused =
+                                    Some(format!("ns ended the session as it started: {why}"));
                             }
                             Start::Unclear(why) => warn_once(why),
                             Start::Full => {}
@@ -1176,6 +1179,7 @@ fn hooks_merged(settings: &Settings, hooks: &[Hook], owned: &str) -> Result<Sett
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::path::Path;
     use std::time::Duration;
 
@@ -1197,9 +1201,10 @@ mod tests {
     }
 
     fn writes_of(write: bool) -> Writes {
-        match write {
-            true => Writes::Workspace,
-            false => Writes::Nothing,
+        if write {
+            Writes::Workspace
+        } else {
+            Writes::Nothing
         }
     }
 
@@ -1214,7 +1219,7 @@ mod tests {
             resume: None,
             needs: crate::harness::Needs::Anything,
             keeps_workspace: false,
-            env: Default::default(),
+            env: BTreeMap::new(),
             events: None,
         }
     }
@@ -1504,7 +1509,7 @@ mod tests {
         let init = MANUAL.lines().next().unwrap();
         for write in [true, false] {
             let mut late = task(tmp.path(), write);
-            late.timeout = Duration::from_secs(300);
+            late.timeout = Duration::from_mins(5);
             let claude = streaming(tmp.path(), init, &tail);
             let err = claude.task_run(&late).unwrap_err();
             assert!(err.to_string().contains("in its default mode"), "{err}");
@@ -1529,7 +1534,7 @@ mod tests {
     fn a_bare_session_is_ended_as_it_starts_and_the_error_says_what_to_do() {
         let tmp = tempfile::tempdir().unwrap();
         let mut late = task(tmp.path(), false);
-        late.timeout = Duration::from_secs(300);
+        late.timeout = Duration::from_mins(5);
         let err = streaming(tmp.path(), BARE, &endless(tmp.path()))
             .task_run(&late)
             .unwrap_err();
@@ -1842,9 +1847,10 @@ mod tests {
         };
         let run = |stream: &str, confined: bool| {
             let claude = streaming(tmp.path(), stream, "");
-            let claude = match confined {
-                true => claude.confined(Given::FilesOnly, Vec::new()),
-                false => claude,
+            let claude = if confined {
+                claude.confined(Given::FilesOnly, Vec::new())
+            } else {
+                claude
             };
             claude.task_run(&task(tmp.path(), false))
         };
@@ -2107,7 +2113,7 @@ mod tests {
         heartbeat: Duration,
         hook: impl Fn(&serde_json::Value) + 'static,
     ) -> (Events, Seen) {
-        let seen: Seen = Default::default();
+        let seen: Seen = Seen::default();
         let sink = seen.clone();
         let ev = Events {
             unit: "7".into(),
@@ -2116,7 +2122,7 @@ mod tests {
             heartbeat,
             emit: std::rc::Rc::new(move |e| {
                 hook(&e);
-                sink.borrow_mut().push(e)
+                sink.borrow_mut().push(e);
             }),
         };
         (ev, seen)

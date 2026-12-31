@@ -43,7 +43,7 @@ const MAX_HOLDS: u64 = 3;
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 
 /// How long what is kept of a session stays once no prompt comes in.
-const KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+const KEPT: Duration = Duration::from_hours(30 * 24);
 
 pub fn settle(root: &Path, given: Option<Choice>, ask: Ask) -> Result<(Choice, Source)> {
     let saved = manifest::document_read(root)?

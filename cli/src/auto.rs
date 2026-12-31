@@ -287,7 +287,7 @@ mod tests {
             number,
             title: format!("unit {number}"),
             body: body.into(),
-            labels: labels.iter().map(|l| l.to_string()).collect(),
+            labels: labels.iter().map(ToString::to_string).collect(),
             milestone: None,
             native_type: None,
             from_team,

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -69,7 +70,7 @@ pub fn run(
         resume: None,
         needs: crate::harness::Needs::Anything,
         keeps_workspace: false,
-        env: Default::default(),
+        env: BTreeMap::new(),
         events: None,
     });
     workspace::discard(vcs, root, &scratch)?;

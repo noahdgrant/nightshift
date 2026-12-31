@@ -15,7 +15,7 @@ use crate::skill::SHIP;
 use crate::vcs::Vcs;
 
 /// The harness lets a command run when its hook takes too long, so the hook answers before that.
-const LIMIT: Duration = Duration::from_secs(60);
+const LIMIT: Duration = Duration::from_mins(1);
 
 const NAMES_SHOWN: usize = 12;
 const NAME_LENGTH: usize = 80;

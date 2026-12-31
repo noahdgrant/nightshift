@@ -74,24 +74,24 @@ fn case_load(vcs: &dyn Vcs, root: &Path, dir: &Path, name: &str) -> Result<Case>
     for role in Role::ALL {
         points.extend(points::read(&case, role)?);
     }
-    let check = match given("check") {
-        true => {
-            points.push(Point::check());
-            Some(command_parse(&read("check")?).context("`check`")?)
-        }
-        false => None,
+    let check = if given("check") {
+        points.push(Point::check());
+        Some(command_parse(&read("check")?).context("`check`")?)
+    } else {
+        None
     };
     if points.iter().all(|point| point.role == Role::Counts) {
         bail!("nothing says what is right: it has none of `holds`, `lacks` and `check`");
     }
-    let talks = match given("answers") {
-        true => Talks::With(
+    let talks = if given("answers") {
+        Talks::With(
             points::lines(&read("answers")?)
                 .map(answer_parse)
                 .collect::<Result<_>>()
                 .context("`answers`")?,
-        ),
-        false => Talks::Once,
+        )
+    } else {
+        Talks::Once
     };
     let start = match given("commit") {
         true if given("repo") || given("change.diff") => {

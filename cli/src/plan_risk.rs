@@ -206,9 +206,9 @@ pub fn judge(
         model: model.as_deref(),
         effort: effort.as_deref(),
     };
-    let room = risk::room_make(vcs)?;
+    let empty = risk::room_make(vcs)?;
     let prompt = risk::prompt_not_built(page.as_deref(), text);
-    let reply = harness.task_run(&risk::task(room.path(), prompt, &limits))?;
+    let reply = harness.task_run(&risk::task(empty.path(), prompt, &limits))?;
     if !reply.success {
         bail!("the harness did not finish judging the risk of the change");
     }

@@ -1,6 +1,6 @@
 //! Where the forges read a change request's template from:
-//! https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/creating-a-pull-request-template-for-your-repository
-//! and https://docs.gitlab.com/user/project/description_templates/.
+//! <https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/creating-a-pull-request-template-for-your-repository>
+//! and <https://docs.gitlab.com/user/project/description_templates/>.
 
 use std::io::ErrorKind;
 use std::path::Path;

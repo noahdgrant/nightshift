@@ -56,11 +56,11 @@ fn bin(repo: &Repo) -> PathBuf {
     repo.path.parent().unwrap().join("bin")
 }
 
-const RESOLVE: &str = r#"git fetch -q origin main
+const RESOLVE: &str = r"git fetch -q origin main
 git rebase origin/main >/dev/null 2>&1
 echo resolved > thing.txt
 git add -A
-GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/null"#;
+GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/null";
 
 #[test]
 fn a_unit_resumed_in_review_on_a_base_that_moved_is_rebased_and_checked_first() {

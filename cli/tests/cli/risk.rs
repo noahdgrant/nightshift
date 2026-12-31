@@ -400,11 +400,11 @@ fn with_the_setting_on_a_hold_leaves_the_change_for_a_person_and_an_approval_mer
         "{log}"
     );
     let printed = lines(&out.get_output().stdout);
-    let held: Vec<_> = printed
+    let not_merged: Vec<_> = printed
         .iter()
         .filter_map(|e| e["not_merged"].as_str())
         .collect();
-    assert_eq!(held, [HELD]);
+    assert_eq!(not_merged, [HELD]);
     assert_eq!(printed.last().unwrap()["waiting"], "merge");
     let shown = run_args(&repo, &path, &["unit", "show", "5"]).success();
     let shown: Value = serde_json::from_slice(&shown.get_output().stdout).unwrap();

@@ -252,15 +252,27 @@ pub enum Forge {
 /// `None` for a command that runs in any repository.
 fn layer_needed(command: &Command) -> Option<Layer> {
     match command {
-        Command::Unit(Unit::Stop(_)) => None,
+        Command::Unit(Unit::Stop(_))
+        | Command::Init(_)
+        | Command::Check(_)
+        | Command::Doctor(_)
+        | Command::Repository(_)
+        | Command::Pin(_)
+        | Command::Hook(_)
+        | Command::Self_(_)
+        | Command::Forge(_) => None,
         Command::Unit(Unit::Approve(args)) => Some(args.layer_needed()),
-        Command::Unit(_) => Some(Layer::Factory),
+        Command::Unit(_)
+        | Command::Session(_)
+        | Command::Signal(_)
+        | Command::Scan(_)
+        | Command::Grade(_)
+        | Command::Replay(_)
+        | Command::Event(_) => Some(Layer::Factory),
         Command::Workspace(verb) => match verb {
             Workspace::New(_) => Some(Layer::Factory),
             Workspace::Remove(_) | Workspace::Prune(_) => None,
         },
-        Command::Session(_) | Command::Signal(_) | Command::Scan(_) => Some(Layer::Factory),
-        Command::Grade(_) | Command::Replay(_) | Command::Event(_) => Some(Layer::Factory),
         Command::Runner(verb) => match verb {
             Runner::Start(_) | Runner::Install => Some(Layer::Factory),
             Runner::Stop(_) | Runner::Remove => None,
@@ -268,9 +280,6 @@ fn layer_needed(command: &Command) -> Option<Layer> {
         Command::Eval(verb) => match verb {
             Eval::Run(_) => None,
         },
-        Command::Init(_) | Command::Check(_) | Command::Doctor(_) => None,
-        Command::Repository(_) | Command::Pin(_) | Command::Hook(_) => None,
-        Command::Self_(_) | Command::Forge(_) => None,
     }
 }
 

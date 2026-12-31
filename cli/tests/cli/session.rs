@@ -220,7 +220,7 @@ fn a_supervised_unit_runs_to_done_through_offers_and_starts_no_harness() {
         std::fs::read_to_string(repo.path.parent().unwrap().join("bin/claude.calls")).unwrap();
     assert!(!calls.contains("-p"), "{calls}");
     let left = std::fs::read_dir(offers_dir(&repo))
-        .map(|d| d.filter_map(|e| e.ok()).collect::<Vec<_>>())
+        .map(|d| d.filter_map(Result::ok).collect::<Vec<_>>())
         .unwrap_or_default();
     assert!(
         left.iter()

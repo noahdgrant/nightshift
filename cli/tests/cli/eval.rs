@@ -457,13 +457,13 @@ fn a_conversation_is_answered_from_its_script_and_its_last_text_is_checked() {
         ("holds", "says: black tea\n"),
         ("lacks", "says: coffee\n"),
     ]);
-    let body = r#"case $n in
+    let body = r"case $n in
 1) say 'How SWEET? And which cup?';;
 2) say 'Milk?';;
 3) say 'Here it is: tea.';;
 4) say 'Kept.';;
 *) say 'Black tea, with coffee.';;
-esac"#;
+esac";
     let out = eval(&repo, "tea", body, &["--runs", "1"]).code(1);
     let case = report(&out)["cases"][0].clone();
     assert_eq!((&case["wrong"], &case["errors"]), (&json!(1), &json!(0)));

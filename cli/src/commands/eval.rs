@@ -183,9 +183,12 @@ fn hidden_list(vcs: &dyn Vcs, root: &Path) -> Result<Vec<PathBuf>> {
     let temp = std::fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
     let mut tops = vcs.workspaces_list(root)?;
     tops.push(root.to_path_buf());
-    let hidden = tops.into_iter().map(|top| match temp.starts_with(&top) {
-        true => top.join(EVALS),
-        false => top,
+    let hidden = tops.into_iter().map(|top| {
+        if temp.starts_with(&top) {
+            top.join(EVALS)
+        } else {
+            top
+        }
     });
     Ok(hidden.collect())
 }
@@ -196,9 +199,10 @@ fn subject_find(root: &Path, skills_dir: &str, name: &str) -> Result<Subject> {
     if !improve::is_word(name) || name == REPLAY || !dir.is_dir() {
         let mut names = case_names_list(&evals, None).unwrap_or_default();
         names.retain(|name| name != REPLAY);
-        let there = match names.is_empty() {
-            true => "there is none".to_string(),
-            false => format!("there are {}", names.join(", ")),
+        let there = if names.is_empty() {
+            "there is none".to_string()
+        } else {
+            format!("there are {}", names.join(", "))
         };
         bail!(
             "there is no eval named {name}. Its cases would be in {}, and {there}. \
@@ -224,9 +228,10 @@ fn subject_find(root: &Path, skills_dir: &str, name: &str) -> Result<Subject> {
         }
         (None, false) => {
             let skills = files::skills_list(root, skills_dir);
-            let there = match skills.is_empty() {
-                true => "no skill".to_string(),
-                false => skills.join(", "),
+            let there = if skills.is_empty() {
+                "no skill".to_string()
+            } else {
+                skills.join(", ")
             };
             bail!(
                 "evals/{name} has no `command`, and the project has no skill named {name}: skills/ \
@@ -286,10 +291,11 @@ impl Versions {
         against: Option<String>,
     ) -> Result<Versions> {
         let list = root.join(EVALS).join(name).join("from-project");
-        let named = match list.exists() {
-            true => std::fs::read_to_string(&list)
-                .with_context(|| format!("cannot read {}", list.display()))?,
-            false => String::new(),
+        let named = if list.exists() {
+            std::fs::read_to_string(&list)
+                .with_context(|| format!("cannot read {}", list.display()))?
+        } else {
+            String::new()
         };
         let read = |project: &Path| -> Result<Laid> {
             let mut laid = Laid::default();

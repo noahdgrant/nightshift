@@ -167,9 +167,9 @@ pub fn run(args: ReplayArgs) -> Result<()> {
         let mut tally = Tally::default();
         for change in &changes {
             for _ in 0..args.runs {
-                let room = risk::room_make(&*vcs)?;
+                let empty = risk::room_make(&*vcs)?;
                 let prompt = risk::prompt(page.as_deref(), &change.diff);
-                let task = risk::task(room.path(), prompt, &limits);
+                let task = risk::task(empty.path(), prompt, &limits);
                 let said =
                     session(&env, &task, &mut tally.tokens)?.map(|r| risk::answer_read(&r.text));
                 tally.sessions = tally.sessions.saturating_add(1);

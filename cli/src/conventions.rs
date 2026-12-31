@@ -205,7 +205,9 @@ pub fn own_check(root: &Path, convention: Convention) -> Result<Option<OwnCheck>
     // The forge runs a workflow only from this directory itself.
     let runs = workflow
         .strip_prefix(".github/workflows/")
-        .is_some_and(|f| !f.contains('/') && (f.ends_with(".yml") || f.ends_with(".yaml")));
+        .is_some_and(|f| {
+            !f.contains('/') && matches!(f.rsplit_once('.'), Some((_, "yml" | "yaml")))
+        });
     if !runs || name.trim().is_empty() || table.len() != 2 {
         bail!(shape());
     }

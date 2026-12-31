@@ -415,7 +415,7 @@ impl RunLog {
                 }
                 judged.bases.insert(to.clone(), entry.base.clone());
             } else if entry.is_accepted() {
-                judged.reviewed = last.clone();
+                judged.reviewed.clone_from(&last);
                 judged.taken_over = false;
             }
         }

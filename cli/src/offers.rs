@@ -522,6 +522,7 @@ impl Offers {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use chrono::TimeZone;
 
     fn refused_of(error: &anyhow::Error) -> Option<&Refused> {
         error.downcast_ref::<Refused>()
@@ -886,7 +887,6 @@ pub(crate) mod tests {
             .unwrap_err();
         assert_eq!(refused_of(&again), Some(&Refused::Ended));
 
-        use chrono::TimeZone;
         let at = Local.with_ymd_and_hms(2026, 3, 10, 13, 0, 0).unwrap();
         for (n, resets) in [(2, Some(at)), (3, None)] {
             offers.make(&offer(5, "build", n)).unwrap();
@@ -905,7 +905,6 @@ pub(crate) mod tests {
     #[test]
     fn a_stop_and_a_time_out_put_the_workspace_back_with_what_the_claim_held() {
         let (_tmp, offers) = store();
-        use chrono::TimeZone;
         let at = Local.with_ymd_and_hms(2026, 3, 10, 13, 0, 0).unwrap();
         for (n, how) in [
             (1, Some(Stop::GiveUp)),

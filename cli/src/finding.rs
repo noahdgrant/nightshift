@@ -1,6 +1,7 @@
 //! What `ns` finds by itself, through a signal or a scan. A unit of one that is closed as not
 //! planned is a dismissal, whose finding is not filed again.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
@@ -76,9 +77,12 @@ pub fn text_clean(text: &str, secrets: &[String]) -> String {
         // Every marker is a comment, those to come too.
         .replace("<!--", "&lt;!--")
         .lines()
-        .map(|line| match own(line) {
-            true => format!("> {line}"),
-            false => line.to_string(),
+        .map(|line| {
+            if own(line) {
+                format!("> {line}")
+            } else {
+                line.to_string()
+            }
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -133,9 +137,10 @@ pub fn bodies_section<'a>(units: impl IntoIterator<Item = &'a Unit>) -> String {
         .into_iter()
         .map(|u| format!("## #{}: {}\n\n{}\n\n", u.number, u.title, u.body.trim()))
         .collect();
-    match shown.is_empty() {
-        true => "(none)\n".to_string(),
-        false => shown,
+    if shown.is_empty() {
+        "(none)\n".to_string()
+    } else {
+        shown
     }
 }
 
@@ -156,7 +161,7 @@ pub fn session_run(
             resume: None,
             needs: Needs::Anything,
             keeps_workspace: false,
-            env: Default::default(),
+            env: BTreeMap::new(),
             events: None,
         })
         .map_err(harness::session_failed)
@@ -184,6 +189,8 @@ pub fn file(forge: &dyn Forge, root: &Path, title: String, description: String) 
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
 
     #[test]
@@ -216,7 +223,7 @@ mod tests {
             closed: false,
         };
         let open = [unit(5, String::new()), unit(6, text_clean(blocked, &[]))];
-        let blockers = auto::blockers_of(&open[1], &open, &Default::default());
+        let blockers = auto::blockers_of(&open[1], &open, &HashMap::new());
         assert_eq!(blockers, [0; 0], "{}", open[1].body);
         assert_eq!(
             brief::diagnosis(&text_clean("a\n ## Diagnosis\nb", &[])),

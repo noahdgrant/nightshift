@@ -131,9 +131,7 @@ fn replay(repo: &Repo, extra: &[&str]) -> assert_cmd::assert::Assert {
 }
 
 fn calls(repo: &Repo) -> usize {
-    std::fs::read_to_string(bin(repo).join("claude.count"))
-        .map(|s| s.lines().count())
-        .unwrap_or(0)
+    std::fs::read_to_string(bin(repo).join("claude.count")).map_or(0, |s| s.lines().count())
 }
 
 fn stdout(out: &assert_cmd::assert::Assert) -> String {

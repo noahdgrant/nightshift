@@ -135,8 +135,8 @@ fn a_unit_past_the_limit_names_those_that_run_and_starts_when_one_dies() {
         go(&repo, unit);
     }
     for run in [six, seven] {
-        let (seen, stderr, status) = run.ended();
-        assert!(status.success(), "{seen:?} {stderr}");
+        let (events, stderr, status) = run.ended();
+        assert!(status.success(), "{events:?} {stderr}");
     }
     let logged = run_log(&repo);
     assert!(logged.iter().any(|e| e["unit"] == "7" && waits(e)));
@@ -227,7 +227,7 @@ fn a_night_runs_two_units_at_once_and_a_stop_lets_both_finish() {
         .filter(|l| l["ok"] == true)
         .map(|l| l["unit"].as_u64().unwrap())
         .collect();
-    ended.sort();
+    ended.sort_unstable();
     assert_eq!(ended, [5, 6], "{seen:?}");
     assert_eq!(seen.last().unwrap()["stopped"], "runner_stop");
     let (_, of_units) = seen.split_last().unwrap();
@@ -592,12 +592,11 @@ fn a_supervised_night_offers_the_sessions_of_two_units_before_either_is_claimed(
             Some(line) => line,
             None => night.until(|l| l.get("offer").is_some() || l.get("ok").is_some()),
         };
-        match line["offer"].as_str() {
-            Some(id) => offer_run(&repo, &path, id, Some("sub-model")),
-            None => {
-                assert_eq!(line["ok"], true, "{line}");
-                ended += 1;
-            }
+        if let Some(id) = line["offer"].as_str() {
+            offer_run(&repo, &path, id, Some("sub-model"));
+        } else {
+            assert_eq!(line["ok"], true, "{line}");
+            ended += 1;
         }
     }
     assert!(night.ended().2.success());

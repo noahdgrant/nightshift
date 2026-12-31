@@ -117,14 +117,14 @@ mod tests {
 
     fn ui(paths: &[&str]) -> Ui {
         Ui {
-            paths: paths.iter().map(|p| p.to_string()).collect(),
+            paths: paths.iter().map(ToString::to_string).collect(),
             app: None,
             tests: Some("npm test".into()),
         }
     }
 
     fn files(names: &[&str]) -> Vec<String> {
-        names.iter().map(|n| n.to_string()).collect()
+        names.iter().map(ToString::to_string).collect()
     }
 
     #[test]

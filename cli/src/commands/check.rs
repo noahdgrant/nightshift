@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use anyhow::{bail, Result};
@@ -32,7 +33,7 @@ pub fn run(args: Args) -> Result<()> {
         os::get().as_ref(),
         &root,
         &top,
-        &Default::default(),
+        &BTreeMap::new(),
         true,
         Duration::from_secs(args.timeout_seconds),
     )?

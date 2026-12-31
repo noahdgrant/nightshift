@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
-#[allow(dead_code)]
 pub const LABEL_DESCRIPTIONS: [(&str, &str); 28] = [
     ("status:needs-triage", "Nobody has looked at this yet"),
     (
@@ -65,7 +64,6 @@ pub const LABEL_DESCRIPTIONS: [(&str, &str); 28] = [
 
 /// `word` is `approved` or `cleared`. For a plan, `texts` holds the spec (or else the title and the
 /// description) and then the plan.
-#[allow(dead_code)]
 pub fn approval_line(word: &str, subject: &str, texts: &[&str]) -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
@@ -80,7 +78,6 @@ pub fn approval_line(word: &str, subject: &str, texts: &[&str]) -> String {
     format!("<!-- ns:{word} {subject} {of} -->")
 }
 
-#[allow(dead_code)]
 pub fn cleared_arms(issues: &str) -> String {
     let issues: Vec<serde_json::Value> = serde_json::from_str(&format!("[{issues}]")).unwrap();
     issues
@@ -98,7 +95,6 @@ pub fn cleared_arms(issues: &str) -> String {
         .collect()
 }
 
-#[allow(dead_code)]
 pub fn labels_json(labels: &[&str]) -> String {
     let items: Vec<String> = labels
         .iter()
@@ -113,7 +109,7 @@ pub fn labels_json(labels: &[&str]) -> String {
     format!("[{}]", items.join(","))
 }
 
-const HANG_GUARD: Duration = Duration::from_secs(600);
+const HANG_GUARD: Duration = Duration::from_mins(10);
 
 pub fn wait_until(running: &mut [&mut Child], what: &str, mut there: impl FnMut() -> bool) {
     let started = Instant::now();
@@ -287,7 +283,6 @@ impl Repo {
     }
 
     /// As a pinned repository has them, so that a sync leaves the working tree as it was.
-    #[allow(dead_code)]
     pub fn hooks_commit(&self) {
         std::fs::create_dir_all(self.path.join(".claude")).unwrap();
         std::fs::write(

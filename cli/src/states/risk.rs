@@ -1,5 +1,6 @@
 //! The risk classifier can add a hold and never remove one.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -25,7 +26,7 @@ const ANSWER: &str = "RISK:";
 
 /// Short, for the unit is ready to merge, and when it holds a reservation every other unit waits
 /// for it too.
-const SESSION_LIMIT: Duration = Duration::from_secs(5 * 60);
+const SESSION_LIMIT: Duration = Duration::from_mins(5);
 
 const REASON_LIMIT: usize = 300;
 
@@ -350,7 +351,7 @@ pub fn task(room: &Path, prompt: String, limits: &Sessions) -> Task {
         resume: None,
         needs: Needs::Anything,
         keeps_workspace: true,
-        env: Default::default(),
+        env: BTreeMap::new(),
         events: None,
     }
 }

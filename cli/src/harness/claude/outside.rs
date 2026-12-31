@@ -43,7 +43,8 @@ pub fn reads(raw: &str, bounds: &Bounds) -> Vec<String> {
         let failed = result.is_some_and(|result| result.is_error == Some(true));
         if failed {
             continue;
-        } else if ELSEWHERE.contains(&tool) || tool.starts_with("mcp__") {
+        }
+        if ELSEWHERE.contains(&tool) || tool.starts_with("mcp__") {
             found.push(format!("{tool}: {input}"));
         } else if READERS.contains(&tool) {
             let read = file_reads(tool, ToolInput::read(input), bounds);

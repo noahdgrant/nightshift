@@ -321,18 +321,17 @@ pub fn keep(ctx: &Context, root: &Path, id: &str, dir: &Path) -> Result<()> {
         return Ok(());
     }
     let summary = BuildSummary::read(dir, id).ok();
-    let stated = match summary.and_then(|s| stated(s.as_str())) {
-        Some(stated) => stated,
-        None => {
-            let unit = crate::forge::unit_recorded_get(ctx.forge.as_ref(), root, ctx.unit)?;
-            match brief::diagnosis(&unit.body).as_deref().and_then(stated) {
-                Some(stated) => stated,
-                None if is_fix(&unit) => Stated {
-                    origin: Named::NotKnown,
-                    why: "the build did not say".to_string(),
-                },
-                None => return Ok(()),
-            }
+    let stated = if let Some(stated) = summary.and_then(|s| stated(s.as_str())) {
+        stated
+    } else {
+        let unit = crate::forge::unit_recorded_get(ctx.forge.as_ref(), root, ctx.unit)?;
+        match brief::diagnosis(&unit.body).as_deref().and_then(stated) {
+            Some(stated) => stated,
+            None if is_fix(&unit) => Stated {
+                origin: Named::NotKnown,
+                why: "the build did not say".to_string(),
+            },
+            None => return Ok(()),
         }
     };
     let (origin, why) = match stated.origin {

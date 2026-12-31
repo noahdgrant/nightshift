@@ -401,7 +401,7 @@ fn a_unit_is_run_once_even_when_it_is_still_ready_afterwards() {
         &repo,
         &stuck_ready,
         &["--merge"],
-        Some(Duration::from_secs(120)),
+        Some(Duration::from_mins(2)),
     )
     .success();
     let ran = events(&out)
@@ -728,7 +728,7 @@ fn a_usage_limit_that_resets_after_until_stops_ns_auto_at_once() {
         &repo,
         &fakes,
         &["--until", &in_half_a_day()],
-        Some(Duration::from_secs(120)),
+        Some(Duration::from_mins(2)),
     )
     .success();
     let stop = events(&out)
@@ -886,7 +886,7 @@ fn failing_proofs_of_two_units() -> Fakes {
 fn auto_gives_every_unit_the_setting_of_the_repository() {
     let repo = Repo::new();
     set_manifest(&repo, "[run]\nmax_attempts = 4\n");
-    let guard = Some(Duration::from_secs(120));
+    let guard = Some(Duration::from_mins(2));
     auto_run(&repo, &failing_proofs_of_two_units(), &[], guard, true, &[]).failure();
     assert_eq!(review_runs(&repo, "1"), 4);
     assert_eq!(review_runs(&repo, "2"), 4);
@@ -895,7 +895,7 @@ fn auto_gives_every_unit_the_setting_of_the_repository() {
 #[test]
 fn auto_with_no_setting_gives_every_unit_three_attempts() {
     let repo = Repo::new();
-    let guard = Some(Duration::from_secs(120));
+    let guard = Some(Duration::from_mins(2));
     auto_run(&repo, &failing_proofs_of_two_units(), &[], guard, true, &[]).failure();
     assert_eq!(review_runs(&repo, "1"), 3);
     assert_eq!(review_runs(&repo, "2"), 3);
@@ -1285,7 +1285,7 @@ fn auto_leaves_an_open_change_request_alone_however_far_behind_its_base_is() {
     base_advanced(&repo, "other.txt", "other");
     let pushed = crate::common::git(&origin(&repo), &["rev-parse", "ns/5"]);
     let looks = gh_log(&repo).matches("pr checks").count();
-    let out = auto_by(&repo, &stays_ready, &[], Some(Duration::from_secs(120))).success();
+    let out = auto_by(&repo, &stays_ready, &[], Some(Duration::from_mins(2))).success();
     assert!(
         events(&out).iter().all(|e| e.get("refresh").is_none()),
         "{:?}",

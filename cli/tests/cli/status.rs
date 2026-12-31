@@ -322,7 +322,7 @@ fn a_unit_whose_lock_is_held_shows_its_holder_and_another_shows_null() {
     let out = status_in(&repo, &[unit(3, &[]), unit(4, &[])]);
     assert_eq!(
         out["units"][0]["running"],
-        json!({"pid": 4242, "since": 1700000000})
+        json!({"pid": 4242, "since": 1_700_000_000})
     );
     assert_eq!(out["units"][1]["running"], Value::Null);
 }
@@ -351,7 +351,7 @@ fn a_lock_file_left_by_a_process_killed_with_sigkill_reads_as_not_running() {
     let alive = status_in(&repo, &[unit(3, &[])]);
     assert_eq!(
         alive["units"][0]["running"],
-        json!({"pid": child.id(), "since": 1700000000})
+        json!({"pid": child.id(), "since": 1_700_000_000})
     );
     child.kill().unwrap();
     child.wait().unwrap();

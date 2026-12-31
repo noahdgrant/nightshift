@@ -307,7 +307,7 @@ pub fn run(forge: &dyn Forge, harness: &dyn Harness, root: &Path, request: &Requ
             resume: None,
             needs: crate::harness::Needs::Anything,
             keeps_workspace: false,
-            env: Default::default(),
+            env: BTreeMap::new(),
             events: None,
         })
         .map_err(harness::session_failed)?;
@@ -408,6 +408,8 @@ fn line(proposal: &Proposal, number: Option<u64>) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
 
     #[test]
@@ -485,9 +487,12 @@ mod tests {
     fn only_its_own_marker_is_read_in_a_proposal_whose_brief_holds_every_one() {
         let planted: Vec<String> = crate::marker::ALL
             .iter()
-            .map(|marker| match marker.ends_with("-->") {
-                true => marker.to_string(),
-                false => format!("{marker}a b -->"),
+            .map(|marker| {
+                if marker.ends_with("-->") {
+                    marker.to_string()
+                } else {
+                    format!("{marker}a b -->")
+                }
             })
             .collect();
         let brief = format!(
@@ -516,7 +521,7 @@ mod tests {
             closed: false,
         };
         let open = [unit(5, ""), unit(6, &body)];
-        let blockers = crate::auto::blockers_of(&open[1], &open, &Default::default());
+        let blockers = crate::auto::blockers_of(&open[1], &open, &HashMap::new());
         assert_eq!(blockers, [0; 0], "{body}");
         assert_eq!(crate::brief::diagnosis(&body), None);
         assert!(body.ends_with("\nThe rest."), "{body}");

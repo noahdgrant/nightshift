@@ -156,21 +156,21 @@ fn without_path(service: &str) -> String {
         .join("\n")
 }
 
-pub fn check(dir: &Path, runner: &Runner) -> Result<RunnerState> {
+pub fn check(dir: &Path, runner: &Runner) -> RunnerState {
     let (_, service, timer) = files_of(dir, &runner.root);
     let read = |file: &Path| std::fs::read_to_string(file).ok();
     let (have_service, have_timer) = (read(&service), read(&timer));
     if have_service.is_none() && have_timer.is_none() {
-        return Ok(RunnerState::NotInstalled);
+        return RunnerState::NotInstalled;
     }
     let current = have_service.as_deref().map(without_path)
         == Some(without_path(&service_text(runner)))
         && have_timer.as_deref() == Some(timer_text(runner).as_str());
-    Ok(if current {
+    if current {
         RunnerState::Current
     } else {
         RunnerState::Differs
-    })
+    }
 }
 
 #[cfg(test)]
@@ -312,7 +312,7 @@ mod tests {
                 .unwrap()
                 .changed
         );
-        assert_eq!(check(tmp.path(), &later).unwrap(), RunnerState::Current);
+        assert_eq!(check(tmp.path(), &later), RunnerState::Current);
     }
 
     #[test]
@@ -349,7 +349,7 @@ mod tests {
             &mut recorder(&mut calls)
         )
         .unwrap());
-        assert_eq!(check(tmp.path(), &other).unwrap(), RunnerState::Current);
+        assert_eq!(check(tmp.path(), &other), RunnerState::Current);
     }
 
     #[test]
@@ -364,20 +364,17 @@ mod tests {
     fn check_tells_a_missing_runner_from_a_current_one_and_one_that_differs() {
         let tmp = tempfile::tempdir().unwrap();
         let r = runner("/work/repo", "22:00", "06:00");
-        assert_eq!(check(tmp.path(), &r).unwrap(), RunnerState::NotInstalled);
+        assert_eq!(check(tmp.path(), &r), RunnerState::NotInstalled);
         let mut calls = Vec::new();
         install(tmp.path(), &r, &mut recorder(&mut calls)).unwrap();
-        assert_eq!(check(tmp.path(), &r).unwrap(), RunnerState::Current);
+        assert_eq!(check(tmp.path(), &r), RunnerState::Current);
         let mut moved = runner("/work/repo", "22:00", "06:00");
         moved.ns = PathBuf::from("/elsewhere/ns");
-        assert_eq!(check(tmp.path(), &moved).unwrap(), RunnerState::Differs);
+        assert_eq!(check(tmp.path(), &moved), RunnerState::Differs);
         let later = runner("/work/repo", "21:00", "06:00");
-        assert_eq!(check(tmp.path(), &later).unwrap(), RunnerState::Differs);
+        assert_eq!(check(tmp.path(), &later), RunnerState::Differs);
         let mut other_path = runner("/work/repo", "22:00", "06:00");
         other_path.path = "/somewhere/else".into();
-        assert_eq!(
-            check(tmp.path(), &other_path).unwrap(),
-            RunnerState::Current
-        );
+        assert_eq!(check(tmp.path(), &other_path), RunnerState::Current);
     }
 }

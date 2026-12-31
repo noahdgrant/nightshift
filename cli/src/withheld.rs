@@ -94,9 +94,10 @@ pub fn section(found: &[Withheld]) -> String {
         .iter()
         .filter_map(|w| Some(format!("- {}: `{}`\n", w.name(), w.place()?)))
         .collect();
-    match known.is_empty() {
-        true => "(none)\n".to_string(),
-        false => known,
+    if known.is_empty() {
+        "(none)\n".to_string()
+    } else {
+        known
     }
 }
 

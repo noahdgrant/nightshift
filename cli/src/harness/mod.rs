@@ -102,7 +102,7 @@ pub fn halt_of(error: &anyhow::Error) -> Option<Halt> {
 }
 
 /// So that a limit that still holds after its reset is not asked again in a tight loop.
-const MIN_WAIT: Duration = Duration::from_secs(60);
+const MIN_WAIT: Duration = Duration::from_mins(1);
 
 pub fn usage_limit_wait<T>(
     until: Option<DateTime<Local>>,
@@ -709,6 +709,8 @@ pub fn of(kind: Kind) -> Box<dyn Harness> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
 
     fn at(hour: u32) -> DateTime<Local> {
@@ -742,14 +744,14 @@ mod tests {
         let (result, calls, slept) = waited(None, Some(at(13)), 1);
         assert_eq!(result.unwrap(), "done");
         assert_eq!(calls, 2);
-        assert_eq!(slept, [Duration::from_secs(3 * 3600)]);
+        assert_eq!(slept, [Duration::from_hours(3)]);
     }
 
     #[test]
     fn a_reset_already_past_is_waited_a_minute_not_none() {
         let (result, _, slept) = waited(None, Some(at(9)), 1);
         assert!(result.is_ok());
-        assert_eq!(slept, [Duration::from_secs(60)]);
+        assert_eq!(slept, [Duration::from_mins(1)]);
     }
 
     #[test]
@@ -964,7 +966,7 @@ mod tests {
             resume: None,
             needs,
             keeps_workspace: false,
-            env: Default::default(),
+            env: BTreeMap::new(),
             events: Some(Events {
                 unit: "7".into(),
                 state: "review".into(),
@@ -978,7 +980,7 @@ mod tests {
     fn scripted(results: Vec<Result<Reply>>) -> Scripted {
         Scripted {
             results: std::collections::VecDeque::from(results).into(),
-            seen: Default::default(),
+            seen: std::cell::RefCell::default(),
         }
     }
 

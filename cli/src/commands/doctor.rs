@@ -835,7 +835,7 @@ fn scan(root: &Path) -> Option<Check> {
     match manifest::scan_nights_read(root) {
         Ok(nights) if nights.is_empty() => None,
         Ok(nights) => {
-            let nights: Vec<String> = nights.iter().map(|n| n.to_string()).collect();
+            let nights: Vec<String> = nights.iter().map(ToString::to_string).collect();
             Some(pass(NAME, nights.join(", ")))
         }
         Err(e) => Some(fail(NAME, format!("{e:#}"))),

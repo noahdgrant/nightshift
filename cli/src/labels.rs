@@ -229,7 +229,7 @@ mod tests {
     }
 
     fn native(names: &[&str]) -> Vec<String> {
-        names.iter().map(|n| n.to_string()).collect()
+        names.iter().map(ToString::to_string).collect()
     }
 
     #[test]
@@ -314,9 +314,9 @@ mod tests {
             "revert",
         ];
         let mut types: Vec<&str> = TYPES.iter().map(|(name, _)| *name).collect();
-        types.sort();
+        types.sort_unstable();
         let mut allowed = allowed.to_vec();
-        allowed.sort();
+        allowed.sort_unstable();
         assert_eq!(types, allowed);
     }
 }

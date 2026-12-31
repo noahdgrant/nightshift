@@ -12,7 +12,7 @@ use crate::states::{retrospective, Context};
 use crate::{lock, status, vcs, workspace};
 
 /// The default of `ns unit grade`.
-const HARNESS_TIMEOUT: Duration = Duration::from_secs(3600);
+const HARNESS_TIMEOUT: Duration = Duration::from_hours(1);
 
 #[derive(ClapArgs)]
 pub struct NewArgs {

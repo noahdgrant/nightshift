@@ -1366,7 +1366,7 @@ mod tests {
                     asked,
                     at: Some(dir.to_path_buf()),
                 };
-                Some(look.merge_see(&merge)).filter(|held| held.for_a_person())
+                Some(look.merge_see(&merge)).filter(crate::merge_holds::Held::for_a_person)
             })
             .collect();
         let merging = Merging {

@@ -291,7 +291,7 @@ impl Message {
         }
         let mut said = Vec::new();
         merges_approve(&self.args, dir, now, &mut |event| {
-            said.push(event.to_string())
+            said.push(event.to_string());
         })?;
         said.extend(warning.map(|warning| format!("But {warning}")));
         Ok(said.join(" "))

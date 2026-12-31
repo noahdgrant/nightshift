@@ -130,7 +130,9 @@ pub fn run(args: Args) -> Result<()> {
             )?);
         }
         if args.json {
-            items.iter().for_each(|item| println!("{}", json!(item)));
+            for item in &items {
+                println!("{}", json!(item));
+            }
         } else if items.is_empty() {
             println!("Nothing needs a person.");
         } else {
@@ -494,7 +496,7 @@ fn attention_find(
                 &format!("ns unit show {n}"),
             )));
         };
-        let reason = stopped.reason.map(|r| r.name());
+        let reason = stopped.reason.map(Reason::name);
         let state = stopped.from.map(|s| s.to_string());
         let why = match (reason, &state) {
             (Some(reason), Some(state)) => format!(": {reason} in {state}"),
@@ -569,12 +571,13 @@ fn attention_find(
                 Some(names) => format!("failing: {}", names.join(", ")),
                 None => checks.state.to_string(),
             };
-            let why = match dir.exists() {
-                true => match ship::holds_list(vcs, root, &dir, &id) {
+            let why = if dir.exists() {
+                match ship::holds_list(vcs, root, &dir, &id) {
                     Ok(holds) => holds.into_iter().next(),
                     Err(e) => Some(format!("its reasons could not be read: {e:#}")),
-                },
-                false => None,
+                }
+            } else {
+                None
             };
             let why = why.map(|why| format!("; {why}")).unwrap_or_default();
             let found = item(
@@ -698,7 +701,7 @@ fn unit_detail(
     let last = log.last_move(&id)?;
     let stuck = last.filter(|m| m.to == State::Stuck);
     let stopped = stuck.as_ref().map(|m| StoppedIn {
-        reason: m.reason.map(|r| r.name()),
+        reason: m.reason.map(Reason::name),
         state: m.from.map(|s| s.to_string()),
         next: repair_command(vcs, root, &id, m.from),
     });

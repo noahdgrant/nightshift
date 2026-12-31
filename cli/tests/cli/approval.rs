@@ -340,8 +340,8 @@ fn a_spec_edited_while_the_unit_is_built_stops_the_run_for_a_person_and_an_appro
         edit.contains("--add-label status:waiting-for-human"),
         "{edit}"
     );
-    let list = ["unit", "list", "--attention", "--json"];
-    let item: Value = self::printed(&run_args(&repo, &path, &list).success());
+    let attention = ["unit", "list", "--attention", "--json"];
+    let item: Value = self::printed(&run_args(&repo, &path, &attention).success());
     assert_eq!(item["action"], "approve");
 
     let path = tools(&repo, &fakes(&[edited, "/approve spec"]));
@@ -349,8 +349,8 @@ fn a_spec_edited_while_the_unit_is_built_stops_the_run_for_a_person_and_an_appro
     let moved = lines(&out.get_output().stdout);
     assert_eq!(moved[0]["state"], "review", "{moved:?}");
 
-    let list = run_args(&repo, &path, &["grade", "list", "--json"]).success();
-    let stage = lines(&list.get_output().stdout)
+    let grades = run_args(&repo, &path, &["grade", "list", "--json"]).success();
+    let stage = lines(&grades.get_output().stdout)
         .into_iter()
         .find(|l| l["stage"] == "spec")
         .unwrap();

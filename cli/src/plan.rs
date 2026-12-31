@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -129,7 +130,7 @@ pub fn unit_plan(
         resume: None,
         needs: crate::harness::Needs::Anything,
         keeps_workspace: false,
-        env: Default::default(),
+        env: BTreeMap::new(),
         events: None,
     })?;
     if !reply.success {
@@ -166,7 +167,10 @@ pub fn unit_plan(
 }
 
 /// `said` is what the plan was made from besides the description and the records.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "its one caller has each as a value of its own, and a struct would only list them again"
+)]
 fn slices_settle(
     forge: &dyn Forge,
     harness: &dyn Harness,

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context as _, Result};
@@ -172,7 +173,7 @@ fn task_of(
         resume,
         needs,
         keeps_workspace: true,
-        env: Default::default(),
+        env: BTreeMap::new(),
         events: None,
     })
 }

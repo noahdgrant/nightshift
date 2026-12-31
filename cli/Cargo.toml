@@ -29,41 +29,12 @@ assert_cmd = "2"
 # it when it is one of `pedantic`, once nothing breaks it.
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
-assigning_clones = "allow"  # 1 finding
-case_sensitive_file_extension_comparisons = "allow"  # 4 findings
-default_trait_access = "allow"  # 33 findings
-doc_markdown = "allow"  # 12 findings
-duration_suboptimal_units = "allow"  # 50 findings
 float_cmp = "allow"  # 2 findings
 format_collect = "allow"  # 41 findings
 format_push_string = "allow"  # 61 findings
-ignored_unit_patterns = "allow"  # 27 findings
-implicit_clone = "allow"  # 2 findings
-items_after_statements = "allow"  # 12 findings
-manual_let_else = "allow"  # 3 findings
-map_unwrap_or = "allow"  # 2 findings
-match_bool = "allow"  # 22 findings
-match_same_arms = "allow"  # 9 findings
-maybe_infinite_iter = "allow"  # 3 findings
-missing_panics_doc = "allow"  # 68 findings
-must_use_candidate = "allow"  # 81 findings
-needless_continue = "allow"  # 1 finding
-needless_for_each = "allow"  # 1 finding
 needless_pass_by_value = "allow"  # 58 findings
-needless_raw_string_hashes = "allow"  # 15 findings
-redundant_closure_for_method_calls = "allow"  # 33 findings
-ref_option = "allow"  # 1 finding
-semicolon_if_nothing_returned = "allow"  # 15 findings
-similar_names = "allow"  # 16 findings
-single_match_else = "allow"  # 14 findings
-stable_sort_primitive = "allow"  # 6 findings
 struct_excessive_bools = "allow"  # 4 findings
 too_many_lines = "allow"  # 26 findings
-uninlined_format_args = "allow"  # 1 finding
-unnecessary_wraps = "allow"  # 8 findings
-unnested_or_patterns = "allow"  # 1 finding
-unreadable_literal = "allow"  # 6 findings
-unused_self = "allow"  # 2 findings
 # Can crash
 indexing_slicing = "warn"
 string_slice = "warn"
@@ -80,8 +51,8 @@ todo = "warn"
 unimplemented = "warn"
 dbg_macro = "warn"
 undocumented_unsafe_blocks = "warn"
-allow_attributes = "allow"  # 12 findings
-allow_attributes_without_reason = "allow"  # 12 findings
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
 
 [profile.release]
 overflow-checks = true

@@ -153,7 +153,7 @@ pub fn base_files(files: &[(&str, u32, &str)]) -> String {
     json!({ "data": { "repository": base } }).to_string()
 }
 
-pub const PLAIN: u32 = 0o100644;
+pub const PLAIN: u32 = 0o100_644;
 
 pub fn two_people(repo: &Repo) {
     let two = "[merge]\ntwo_approvals = [\"/src/\"]\n";
@@ -871,7 +871,7 @@ fn a_merge_asks_when_the_owners_or_the_files_cannot_be_told() {
         "{}".to_string(),
         gone,
         truncated,
-        base_files(&[("CODEOWNERS", 0o120000, "x")]),
+        base_files(&[("CODEOWNERS", 0o120_000, "x")]),
         base_files(&[("CODEOWNERS", PLAIN, "/docs/ me\n")]),
     ] {
         forge_says(&repo, "base.json", &base);
@@ -1495,12 +1495,12 @@ fn every_merge_by_a_tool_is_let_through_told_what_it_lacks_or_asked_by_what_cove
             let repo = merge_repo(held, page);
             let expected = match (layer, held) {
                 _ if approval.is_empty() => unapproved,
-                (Factory, _) | (Framework, Nothing | Owned) => approved,
                 (Framework, Unit) if approval == ALL_OTHER => approved,
-                (Framework, Unit) => unapproved,
-                // Given while the repository had the factory.
-                (Unreadable | NotSetUp, Unit) => approved,
-                (Unreadable | NotSetUp, Nothing | Owned) => unapproved,
+                // One for a unit was given while the repository had the factory.
+                (Factory, _) | (Framework, Nothing | Owned) | (Unreadable | NotSetUp, Unit) => {
+                    approved
+                }
+                (Framework, Unit) | (Unreadable | NotSetUp, Nothing | Owned) => unapproved,
             };
             if layer == Framework {
                 layer_set(&repo, layer);

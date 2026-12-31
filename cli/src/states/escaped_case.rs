@@ -5,6 +5,7 @@
 //! Everyone who can read the repository can read a case, so one about a security fault goes only
 //! where that is nobody else.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context as _, Result};
@@ -373,7 +374,7 @@ fn session(ctx: &Context, prompt: String) -> Result<Result<String, String>> {
             resume: None,
             needs: Needs::Anything,
             keeps_workspace: false,
-            env: Default::default(),
+            env: BTreeMap::new(),
             events: None,
         },
     );
@@ -433,10 +434,7 @@ fn answer_parse(text: &str, diff: &str) -> Answer {
         return Answer::Unread("its answer does not say what is wrong");
     };
     Answer::Fair(Said {
-        kind: match other {
-            true => Kind::Other,
-            false => Kind::Security,
-        },
+        kind: if other { Kind::Other } else { Kind::Security },
         at,
         wrong: wrong.to_string(),
     })
@@ -554,7 +552,7 @@ fn propose(ctx: &Context, root: &Path, log: &RunLog, kept: &Path) -> Result<()> 
     let mut names = Vec::new();
     for case in &cases {
         let name = name_of(case);
-        let to = format!("{}/{name}", DIR);
+        let to = format!("{DIR}/{name}");
         // Merged from an earlier change request that `ns` did not see it had opened.
         let file = format!("{to}/{COMMIT}");
         if ctx.vcs.workspace_file_read(root, &base, &file)?.is_some() {

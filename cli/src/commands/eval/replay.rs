@@ -1,5 +1,6 @@
 mod risk;
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -248,7 +249,7 @@ fn replay_one(env: &Env, case: &Case, on: RunsOn) -> Result<Replayed> {
             resume: None,
             needs: crate::harness::Needs::Anything,
             keeps_workspace: false,
-            env: Default::default(),
+            env: BTreeMap::new(),
             events: None,
         },
         &mut tokens,
@@ -261,7 +262,7 @@ fn replay_one(env: &Env, case: &Case, on: RunsOn) -> Result<Replayed> {
         &*crate::os::get(),
         env.root,
         &path,
-        &Default::default(),
+        &BTreeMap::new(),
         false,
         env.timeout,
     );
@@ -284,7 +285,7 @@ fn replay_one(env: &Env, case: &Case, on: RunsOn) -> Result<Replayed> {
         &[],
         &[],
     );
-    let graded = session(
+    let reply = session(
         env,
         &Task {
             dir: path,
@@ -296,15 +297,15 @@ fn replay_one(env: &Env, case: &Case, on: RunsOn) -> Result<Replayed> {
             resume: None,
             needs: crate::harness::Needs::Anything,
             keeps_workspace: false,
-            env: Default::default(),
+            env: BTreeMap::new(),
             events: None,
         },
         &mut tokens,
     )?;
-    let Some(graded) = graded else {
+    let Some(reply) = reply else {
         return fail(tokens);
     };
-    let (grades, missing) = rubric::grades_parse(&graded.text, env.rubrics);
+    let (grades, missing) = rubric::grades_parse(&reply.text, env.rubrics);
     let passed = missing.is_empty()
         && grades.iter().all(|g| {
             env.rubrics

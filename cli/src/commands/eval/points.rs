@@ -56,9 +56,10 @@ pub enum Seen {
 
 impl Seen {
     fn of(held: bool) -> Seen {
-        match held {
-            true => Seen::Held,
-            false => Seen::NotHeld,
+        if held {
+            Seen::Held
+        } else {
+            Seen::NotHeld
         }
     }
 }
@@ -405,7 +406,7 @@ mod tests {
 
     fn answered(replies: &[&str]) -> Option<Vec<Seen>> {
         let points = points(&["asks: a?", "asks: b?"]);
-        let replies: Vec<String> = replies.iter().map(|r| r.to_string()).collect();
+        let replies: Vec<String> = replies.iter().map(ToString::to_string).collect();
         judge(&points, "text", &replies, None)
     }
 
@@ -472,10 +473,10 @@ mod tests {
 
     #[test]
     fn a_run_is_decided_by_what_it_holds_and_lacks_and_never_by_what_is_counted() {
+        use Seen::{Held, NotHeld, Unsure};
         let at = |role| Point::parse("says: a", role).unwrap();
         let points = Role::ALL.map(at);
         let of = |seen: [Seen; 3]| Outcome::of(&points, &seen);
-        use Seen::{Held, NotHeld, Unsure};
         assert_eq!(of([Held, NotHeld, NotHeld]), Outcome::Right);
         assert_eq!(of([Held, NotHeld, Unsure]), Outcome::Right);
         assert_eq!(of([NotHeld, NotHeld, Held]), Outcome::Wrong);

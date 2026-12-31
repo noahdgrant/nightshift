@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context as _, Result};
@@ -68,7 +69,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             resume: None,
             needs: crate::harness::Needs::Anything,
             keeps_workspace: false,
-            env: Default::default(),
+            env: BTreeMap::new(),
             events: None,
         },
     )?;
@@ -193,7 +194,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     artifact::write(&dir, &id, BUILT_SNAPSHOT, &snapshot)?;
     // After `ship` sent the unit back for a reason that was not the code, the code may be what the
     // last review passed, which would judge it again for nothing.
-    if let Some(seen) = review::passed_unchanged(ctx, &dir, &id)? {
+    if let Some(seen) = review::passed_unchanged(ctx, &dir, &id) {
         // No review reads what this build wrote, and the change request shows a person the summary.
         BuildSummary::reviewed_restore(&dir, &id)?;
         let (made, both) = (passed::Made::ByBuild, [seen.as_str(), &head]);
@@ -303,13 +304,12 @@ fn resume(
             resume: Some(session),
             needs: crate::harness::Needs::Anything,
             keeps_workspace: false,
-            env: Default::default(),
+            env: BTreeMap::new(),
             events: None,
         },
     );
     match resumed {
         Ok(r) if r.success => Ok(Some(r)),
-        Ok(_) => Ok(None),
         Err(e)
             if e.downcast_ref::<TimedOut>().is_some()
                 || halt_of(&e).is_some()
@@ -317,7 +317,7 @@ fn resume(
         {
             Err(e)
         }
-        Err(_) => Ok(None),
+        Ok(_) | Err(_) => Ok(None),
     }
 }
 
