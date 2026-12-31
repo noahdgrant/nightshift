@@ -639,12 +639,11 @@ fn unknown_say(name: &str, unknown: &str) -> String {
 fn template_fill(template: &str, at: &UnitPlace) -> std::result::Result<String, String> {
     let mut out = String::new();
     let mut rest = template;
-    while let Some(open) = rest.find('{') {
-        let Some(close) = rest[open..].find('}').map(|c| open + c) else {
+    while let Some((before, from)) = rest.split_once('{') {
+        let Some((name, after)) = from.split_once('}') else {
             break;
         };
-        out.push_str(&rest[..open]);
-        let name = &rest[open + 1..close];
+        out.push_str(before);
         match name {
             "unit" => out.push_str(at.unit),
             "workspace" => out.push_str(&at.workspace.to_string_lossy()),
@@ -653,7 +652,7 @@ fn template_fill(template: &str, at: &UnitPlace) -> std::result::Result<String, 
                 None => return Err(name.to_string()),
             },
         }
-        rest = &rest[close + 1..];
+        rest = after;
     }
     out.push_str(rest);
     Ok(out)

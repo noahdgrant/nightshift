@@ -615,7 +615,10 @@ fn check_scripts_find(root: &std::path::Path, command: &str) -> CheckScripts {
         .filter(|word| !word.is_empty())
         .collect();
     let mut dirs = vec![""];
-    dirs.extend(words.windows(2).filter(|w| w[0] == "cd").map(|w| w[1]));
+    dirs.extend(words.windows(2).filter_map(|w| match w {
+        ["cd", dir] => Some(*dir),
+        _ => None,
+    }));
     let tasks = TASKS
         .iter()
         .filter(|(runner, _)| words.contains(runner))

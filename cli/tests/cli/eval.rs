@@ -917,7 +917,7 @@ fn against_counts_each_point_with_the_skill_as_it_was_and_as_it_is_now() {
     assert!(err.contains("at most 4 times"), "{err}");
     let line = format!(
         "ns: green: 0 of 2 right at {}, 2 of 2 now: better\n",
-        &before[..7]
+        before.get(..7).unwrap()
     );
     assert!(err.contains(&line), "{err}");
     assert!(
@@ -1135,7 +1135,7 @@ fn the_long_help_says_how_a_case_is_written() {
 /// What the sandbox of the last session's shell hides, and what it opens again.
 fn sandbox(repo: &Repo) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let args = seen(repo, "args.1");
-    let from = &args[args.find("--settings ").unwrap() + "--settings ".len()..];
+    let (_, from) = args.split_once("--settings ").unwrap();
     let mut read = serde_json::Deserializer::from_str(from).into_iter::<Value>();
     let settings = read.next().unwrap().unwrap();
     let files = &settings["sandbox"]["filesystem"];

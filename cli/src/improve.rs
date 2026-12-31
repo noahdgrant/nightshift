@@ -145,32 +145,23 @@ pub fn markers_open(units: &[Unit]) -> BTreeSet<String> {
 
 pub fn parse(reply: &str) -> Result<Vec<Proposal>> {
     let lines: Vec<&str> = reply.lines().collect();
-    let starts: Vec<usize> = (0..lines.len())
-        .filter(|&i| lines[i].trim() == "PROPOSAL")
-        .collect();
-    if starts.is_empty() {
+    let proposals: Vec<&[&str]> = lines.split(|l| l.trim() == "PROPOSAL").skip(1).collect();
+    if proposals.is_empty() {
         if lines.iter().any(|l| l.trim() == NOTHING) {
             return Ok(Vec::new());
         }
         bail!("the answer has neither a {NOTHING} line nor a PROPOSAL");
     }
-    let mut ends: Vec<usize> = starts[1..].to_vec();
-    ends.push(lines.len());
-    starts
-        .iter()
-        .zip(ends)
-        .map(|(&start, end)| proposal_parse(&lines[start + 1..end]))
-        .collect()
+    proposals.into_iter().map(proposal_parse).collect()
 }
 
 fn proposal_parse(lines: &[&str]) -> Result<Proposal> {
-    let brief_at = lines
-        .iter()
-        .position(|l| l.trim() == "BRIEF:")
-        .context("a proposal has no BRIEF: line")?;
+    let mut parts = lines.splitn(2, |l| l.trim() == "BRIEF:");
+    let (Some(head), Some(brief)) = (parts.next(), parts.next()) else {
+        bail!("a proposal has no BRIEF: line");
+    };
     let field = |name: &str| -> Result<String> {
-        lines[..brief_at]
-            .iter()
+        head.iter()
             .find_map(|l| l.trim().strip_prefix(name))
             .map(|v| v.trim().to_string())
             .with_context(|| format!("a proposal has no {name} line"))
@@ -193,7 +184,7 @@ fn proposal_parse(lines: &[&str]) -> Result<Proposal> {
         .map(|l| l.trim().to_string())
         .filter(|l| CHOSEN_PREFIXES.iter().any(|p| l.starts_with(p)))
         .collect();
-    let brief = lines[brief_at + 1..].join("\n").trim().to_string();
+    let brief = brief.join("\n").trim().to_string();
     if brief.is_empty() {
         bail!("the proposal {title:?} has an empty brief");
     }

@@ -334,7 +334,7 @@ pub fn thread(url: &str, comments: &[&Comment]) -> String {
             "\n_Older comments left out: {cut}. Read them at {url}._\n"
         ));
     }
-    for c in &comments[cut..] {
+    for c in comments.iter().skip(cut) {
         let date = chrono::DateTime::from_timestamp(c.at, 0)
             .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
             .unwrap_or_default();
@@ -498,9 +498,11 @@ impl ChangeRequestPlace {
     pub fn names_repository_of(&self, seen: &ChangeRequestSeen) -> bool {
         let by_address = match &self.name {
             ChangeRequestName::Given(name) if name.contains("://") => {
-                let same = name.get(..seen.url.len());
-                same.is_some_and(|same| same.eq_ignore_ascii_case(&seen.url))
-                    && !name[seen.url.len()..].starts_with(|c: char| c.is_ascii_digit())
+                let parts = name.split_at_checked(seen.url.len());
+                parts.is_some_and(|(same, rest)| {
+                    same.eq_ignore_ascii_case(&seen.url)
+                        && !rest.starts_with(|c: char| c.is_ascii_digit())
+                })
             }
             ChangeRequestName::Given(_) | ChangeRequestName::CurrentBranch => {
                 self.repository.is_some()
@@ -755,7 +757,7 @@ mod tests {
         ];
         let text = described("b", "https://f/7", &comments);
         let once = |part: &str| assert_eq!(text.matches(part).count(), 1, "{part}");
-        once(&spec["<!-- ns:spec -->\n".len()..]);
+        once(spec.strip_prefix("<!-- ns:spec -->\n").unwrap());
         once("The order.");
         once("_Older comments left out: 1. Read them at https://f/7._");
         for gone in ["An older goal.", "Outsider.", "first", "ns:spec"] {

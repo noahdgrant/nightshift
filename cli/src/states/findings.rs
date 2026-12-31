@@ -71,7 +71,8 @@ fn name_of(round: usize, n: usize) -> String {
     let tag: String = hash
         .iter()
         .take(3)
-        .map(|byte| char::from(LETTERS[usize::from(*byte) % LETTERS.len()]))
+        .filter_map(|byte| LETTERS.get(usize::from(*byte) % LETTERS.len()))
+        .map(|letter| char::from(*letter))
         .collect();
     format!("F{round}-{tag}")
 }
@@ -153,8 +154,8 @@ pub fn open_unasked<'a>(text: &'a str, asked: &[&str]) -> Vec<&'a str> {
         .filter(|line| {
             let name = bare(line);
             let name = name.trim_start_matches(|c: char| !c.is_alphabetic());
-            let end = name.find(|c: char| !c.is_ascii_alphanumeric() && c != '-');
-            let name = &name[..end.unwrap_or(name.len())];
+            let mut words = name.split(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+            let name = words.next().unwrap_or(name);
             !line.starts_with('>')
                 && is_name(&name.to_uppercase())
                 && !asked.contains(&name)
@@ -187,10 +188,10 @@ pub fn unread(text: &str) -> Vec<&str> {
     let mut unread = Vec::new();
     let mut under = Under::Nothing;
     for (i, &line) in lines.iter().enumerate() {
-        if let Some(span) = found.iter().find(|span| span.contains(&i)) {
+        if let Some(span) = found.iter().find(|span| span.at.contains(&i)) {
             under = Under::Nothing;
-            if i == span.start {
-                unread.extend(crowded(&lines[span.clone()]));
+            if i == span.at.start {
+                unread.extend(crowded(span.lines));
             }
         } else if line.trim().is_empty() {
             under = match under {
@@ -204,9 +205,8 @@ pub fn unread(text: &str) -> Vec<&str> {
             };
         } else if status_given(line) {
             under = Under::Status;
-        } else if bare(line).starts_with(super::review::DEPARTURES) {
-            let rest = bare(line)[super::review::DEPARTURES.len()..].len();
-            under = if rest > 1 {
+        } else if let Some(rest) = bare(line).strip_prefix(super::review::DEPARTURES) {
+            under = if rest.len() > 1 {
                 Under::Departed
             } else {
                 Under::Departures
@@ -260,8 +260,12 @@ fn crowded<'a>(finding: &[&'a str]) -> Vec<&'a str> {
         let last = body
             .iter()
             .rposition(|line| !line.trim().is_empty() && !labels(line));
-        last.and_then(|last| body[..last].iter().rposition(|line| line.trim().is_empty()))
-            .map_or(0, |blank| blank + 1)
+        last.and_then(|last| {
+            body.iter()
+                .take(last)
+                .rposition(|line| line.trim().is_empty())
+        })
+        .map_or(0, |blank| blank + 1)
     };
     let (before, own) = body.split_at(own);
     let places = own.iter().filter(|line| at_place(line)).count();
@@ -296,9 +300,11 @@ pub fn answer_read(answer: &str) -> Answer {
         .filter(|line| !line.starts_with("```") && !line.trim().is_empty())
         .collect();
     let found = spans(&lines);
-    let rest: Vec<&str> = (0..lines.len())
-        .filter(|i| !found.iter().any(|span| span.contains(i)))
-        .map(|i| lines[i])
+    let rest: Vec<&str> = lines
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !found.iter().any(|span| span.at.contains(i)))
+        .map(|(_, line)| *line)
         .collect();
     let says_none = rest.first().is_some_and(|line| {
         let line = bare(line).to_lowercase();
@@ -315,10 +321,7 @@ pub fn answer_read(answer: &str) -> Answer {
         is_settled: (says_none || !found.is_empty())
             && !rest.iter().skip(usize::from(says_none)).any(may_raise),
         rest: rest.iter().map(|line| line.to_string()).collect(),
-        found: found
-            .into_iter()
-            .map(|span| lines[span].join("\n"))
-            .collect(),
+        found: found.iter().map(Span::text).collect(),
     }
 }
 
@@ -529,8 +532,8 @@ pub fn review(text: &str) -> Vec<Session> {
         .into_iter()
         .map(|(name, lines)| {
             let (findings, not_confirmed) = spans(&lines)
-                .into_iter()
-                .map(|span| lines[span].join("\n"))
+                .iter()
+                .map(Span::text)
                 .partition(|f| confirmed(f));
             Session {
                 name,
@@ -543,10 +546,7 @@ pub fn review(text: &str) -> Vec<Session> {
 
 pub fn split(text: &str) -> Vec<String> {
     let lines: Vec<&str> = text.lines().collect();
-    spans(&lines)
-        .into_iter()
-        .map(|span| lines[span].join("\n"))
-        .collect()
+    spans(&lines).iter().map(Span::text).collect()
 }
 
 pub fn confirmed(finding: &str) -> bool {
@@ -560,7 +560,7 @@ pub fn mark(text: &str, marks: &[String]) -> String {
 
 fn marked(text: &str, marks: &[Option<String>]) -> String {
     let lines: Vec<&str> = text.lines().collect();
-    let ends: Vec<usize> = spans(&lines).into_iter().map(|span| span.end).collect();
+    let ends: Vec<usize> = spans(&lines).into_iter().map(|span| span.at.end).collect();
     let mut out = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         if let Some(k) = ends.iter().position(|&end| end == i) {
@@ -578,12 +578,12 @@ pub fn unconfirmed_removed(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let dropped: Vec<_> = spans(&lines)
         .into_iter()
-        .filter(|span| !confirmed(&lines[span.clone()].join("\n")))
+        .filter(|span| !confirmed(&span.text()))
         .collect();
     let kept: Vec<&str> = lines
         .iter()
         .enumerate()
-        .filter(|(i, _)| !dropped.iter().any(|span| span.contains(i)))
+        .filter(|(i, _)| !dropped.iter().any(|span| span.at.contains(i)))
         .map(|(_, line)| *line)
         .collect();
     joined(text, &kept)
@@ -643,14 +643,33 @@ fn wall(line: &str) -> bool {
     line.starts_with("# ") || line.starts_with("VERDICT:")
 }
 
-fn spans(lines: &[&str]) -> Vec<std::ops::Range<usize>> {
+/// Where a finding stands in the lines of a text.
+struct Span<'a, 't> {
+    at: std::ops::Range<usize>,
+    lines: &'a [&'t str],
+}
+
+impl<'a, 't> Span<'a, 't> {
+    /// All of `lines` when there is no such place in them, for no finding may be lost.
+    fn new(lines: &'a [&'t str], at: std::ops::Range<usize>) -> Span<'a, 't> {
+        Span {
+            lines: lines.get(at.clone()).unwrap_or(lines),
+            at,
+        }
+    }
+
+    fn text(&self) -> String {
+        self.lines.join("\n")
+    }
+}
+
+fn spans<'a, 't>(lines: &'a [&'t str]) -> Vec<Span<'a, 't>> {
     let mut found = Vec::new();
     let mut from = 0;
     let mut titled = None;
     let mut last_status = None;
     let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i];
+    while let Some(&line) = lines.get(i) {
         if line.trim().is_empty() {
             if last_status.take().is_some() {
                 from = i + 1;
@@ -664,11 +683,10 @@ fn spans(lines: &[&str]) -> Vec<std::ops::Range<usize>> {
             last_status = Some(i);
         } else if labelled(line, "Fix level:") {
             let mut start = titled.or(last_status).unwrap_or(from);
-            while lines[start].trim().is_empty() {
-                start += 1;
-            }
+            let blank = |line: &&&str| line.trim().is_empty();
+            start += lines.iter().skip(start).take_while(blank).count();
             let end = finding_end(lines, i);
-            found.push(start..end);
+            found.push(Span::new(lines, start..end));
             from = end;
             titled = None;
             last_status = None;
@@ -683,9 +701,12 @@ fn spans(lines: &[&str]) -> Vec<std::ops::Range<usize>> {
     found
 }
 
+fn bullet(line: &str) -> Option<&str> {
+    line.strip_prefix("- ").or_else(|| line.strip_prefix("* "))
+}
+
 fn finding_end(lines: &[&str], at: usize) -> usize {
-    let bulleted = |line: &str| line.starts_with("- ") || line.starts_with("* ");
-    let in_list = bulleted(lines[at]);
+    let in_list = lines.get(at).is_some_and(|line| bullet(line).is_some());
     let mut end = at + 1;
     for (i, &line) in lines.iter().enumerate().skip(at + 1) {
         if line.trim().is_empty() {
@@ -698,7 +719,8 @@ fn finding_end(lines: &[&str], at: usize) -> usize {
             || labelled(line, VERIFICATION)
             || labelled(line, NAME);
         let indented = line.starts_with([' ', '\t']);
-        let bold_bullet = in_list && bulleted(line) && line[2..].trim_start().starts_with("**");
+        let is_bold = |item: &str| item.trim_start().starts_with("**");
+        let bold_bullet = in_list && bullet(line).is_some_and(is_bold);
         if label || (follows && (indented || bold_bullet)) {
             end = i + 1;
         } else {

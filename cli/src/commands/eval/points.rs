@@ -204,9 +204,9 @@ pub fn plain(text: &str) -> String {
 pub fn says(text: &str, phrases: &[String]) -> bool {
     phrases.iter().any(|phrase| {
         text.match_indices(phrase.as_str()).any(|(at, _)| {
-            !text[..at]
-                .chars()
-                .next_back()
+            !text
+                .get(..at)
+                .and_then(|before| before.chars().next_back())
                 .is_some_and(char::is_alphanumeric)
         })
     })
@@ -249,12 +249,14 @@ pub fn judge(
     is_check_right: Option<bool>,
 ) -> Option<Vec<Seen>> {
     let asked = points.iter().filter(|point| point.is_asked()).count();
-    let answers: Vec<Vec<String>> = replies
+    let mut answers: Vec<_> = replies
         .iter()
-        .map(|reply| answers_find(reply, asked))
+        .map(|reply| Some(answers_find(reply, asked)?.into_iter()))
         .collect::<Option<_>>()?;
+    // What each reply answers to the next question.
+    let mut said_next =
+        || -> Option<Vec<String>> { answers.iter_mut().map(Iterator::next).collect() };
     let plain_text = plain(text);
-    let mut question = 0;
     points
         .iter()
         .map(|point| match &point.kind {
@@ -262,15 +264,15 @@ pub fn judge(
             Kind::At(places) => Some(Seen::of(location::is_named(places, text))),
             Kind::Check => is_check_right.map(Seen::of),
             Kind::Asks(_) => {
-                question += 1;
-                same(answers.iter().map(|of| yes_read(&of[question - 1])))
+                let said = said_next()?;
+                same(said.iter().map(|answer| yes_read(answer)))
             }
             Kind::Number(_) => {
-                question += 1;
-                let mut said = answers.iter().map(|of| &of[question - 1]);
-                if said.clone().any(|answer| !starts_with_digit(answer)) {
+                let said = said_next()?;
+                if said.iter().any(|answer| !starts_with_digit(answer)) {
                     return None;
                 }
+                let mut said = said.iter();
                 let first = number_read(said.next()?, &plain_text);
                 let all = said.all(|answer| number_read(answer, &plain_text) == first);
                 Some(first.filter(|_| all).map_or(Seen::Unsure, Seen::Number))
@@ -332,8 +334,8 @@ fn number_read(answer: &str, plain_text: &str) -> Option<u64> {
     if number == 0 {
         return Some(0);
     }
-    let from = rest.find('"')?;
-    let mut quoted: Vec<&str> = rest[from..]
+    let mut quoted: Vec<&str> = rest
+        .get(rest.find('"')?..)?
         .split(" | ")
         .map(|quote| quote.trim().trim_matches('"'))
         .collect();

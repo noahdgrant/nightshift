@@ -349,11 +349,12 @@ pub fn report(entries: &[Entry], now: i64, weeks: u32) -> Report {
 
 const MERGE: &str = "merge";
 
-/// `values` are sorted, and not empty.
-pub fn quantile(values: &[f64], q: f64) -> f64 {
-    let at = q * (values.len() - 1) as f64;
-    let (low, high) = (at.floor() as usize, at.ceil() as usize);
-    values[low] + (values[high] - values[low]) * (at - low as f64)
+/// `values` are sorted. `None` when there are none.
+pub fn quantile(values: &[f64], q: f64) -> Option<f64> {
+    let at = q * values.len().saturating_sub(1) as f64;
+    let low = values.get(at.floor() as usize)?;
+    let high = values.get(at.ceil() as usize)?;
+    Some(low + (high - low) * at.fract())
 }
 
 fn waits(events: &[Value], now: i64, weeks: u32) -> Vec<WaitRow> {
@@ -397,8 +398,8 @@ fn waits(events: &[Value], now: i64, weeks: u32) -> Vec<WaitRow> {
                 period,
                 waited,
                 units: hours.len(),
-                median_hours: quantile(&hours, 0.5),
-                p90_hours: quantile(&hours, 0.9),
+                median_hours: quantile(&hours, 0.5)?,
+                p90_hours: quantile(&hours, 0.9)?,
             })
         })
         .collect()
@@ -526,10 +527,10 @@ fn cycles(
             Some(CycleRow {
                 period: period.clone(),
                 units: units.len(),
-                median_hours: quantile(&hours, 0.5),
-                p90_hours: quantile(&hours, 0.9),
-                median_tokens: (!tokens.is_empty()).then(|| quantile(&tokens, 0.5)),
-                p90_tokens: (!tokens.is_empty()).then(|| quantile(&tokens, 0.9)),
+                median_hours: quantile(&hours, 0.5)?,
+                p90_hours: quantile(&hours, 0.9)?,
+                median_tokens: quantile(&tokens, 0.5),
+                p90_tokens: quantile(&tokens, 0.9),
                 no_tokens: units.len() - tokens.len(),
                 retro_share,
                 above_level: retro_share.is_some_and(|s| s > level),
@@ -832,8 +833,11 @@ fn table(title: &str, keys: &[String], rubrics: &[String], cells: &[Cell]) -> St
 }
 
 pub fn grid(rows: Vec<Vec<String>>) -> String {
-    let widths: Vec<usize> = (0..rows[0].len())
-        .map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0))
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let width = |cell: &String| cell.chars().count();
+    let widths: Vec<usize> = (0..columns)
+        .map(|i| rows.iter().filter_map(|r| r.get(i)).map(width).max())
+        .map(Option::unwrap_or_default)
         .collect();
     let mut out = String::new();
     for row in rows {
@@ -979,6 +983,20 @@ mod tests {
         let w = &waits(&events, NOW, 1)[0];
         assert_eq!((w.units, w.median_hours), (5, 3.0));
         assert!((w.p90_hours - 7.6).abs() < 1e-9, "{}", w.p90_hours);
+    }
+
+    #[test]
+    fn no_values_have_no_quantile() {
+        assert_eq!(quantile(&[], 0.5), None);
+        assert_eq!(quantile(&[2.0], 0.9), Some(2.0));
+    }
+
+    #[test]
+    fn a_grid_may_be_empty_or_have_rows_of_different_lengths() {
+        let rows = [vec!["a"], vec!["bcd", "e", "f"], vec!["g", "hi"]];
+        let rows = rows.map(|row| row.into_iter().map(String::from).collect());
+        assert_eq!(grid(rows.to_vec()), "a\nbcd  e   f\ng    hi\n");
+        assert_eq!(grid(Vec::new()), "");
     }
 
     #[test]

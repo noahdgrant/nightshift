@@ -874,7 +874,8 @@ fn lists_verify(line: &str) -> bool {
         .collect();
     let is_stage = |item: &str| crate::skill::stages().any(|stage| stage == item);
     items.windows(2).any(|pair| {
-        (pair[0] == "verify" && is_stage(pair[1])) || (is_stage(pair[0]) && pair[1] == "verify")
+        matches!(pair, [one, next]
+            if (*one == "verify" && is_stage(next)) || (is_stage(one) && *next == "verify"))
     })
 }
 

@@ -333,10 +333,12 @@ fn summarize(model: &str, effort: Option<&str>, runs: &[Vec<Replayed>]) -> Summa
     let all: Vec<&Replayed> = runs.iter().flatten().collect();
     let mut tokens: Vec<u64> = all.iter().filter_map(|r| r.tokens).collect();
     tokens.sort_unstable();
-    let median_tokens = match tokens.len() {
-        0 => None,
-        n if n % 2 == 1 => Some(tokens[n / 2]),
-        n => Some((tokens[n / 2 - 1] + tokens[n / 2]) / 2),
+    // One of an odd number, two of an even one.
+    let middle = tokens.get(tokens.len().saturating_sub(1) / 2..=tokens.len() / 2);
+    let median_tokens = match middle {
+        Some([one]) => Some(*one),
+        Some([low, high]) => Some((low + high) / 2),
+        Some(_) | None => None,
     };
     Summary {
         model: model.to_string(),

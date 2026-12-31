@@ -189,8 +189,9 @@ pub fn judge(
         }
         // A link or a variable can stand before the path of a file there. Not in a word that is
         // itself the path of another file.
-        for (slash, _) in word.match_indices('/') {
-            let end = &word[slash + 1..];
+        let mut rest = word.as_str();
+        while let Some((_, end)) = rest.split_once('/') {
+            rest = end;
             let why = owners.reasons(&[end.to_string()]);
             if !why.is_empty() && is_file(end)? && !paths.contains(&word) && !is_file(&word)? {
                 return mentioned(why);

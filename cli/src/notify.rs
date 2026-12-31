@@ -523,12 +523,11 @@ mod tests {
 
     fn variables(text: &str) -> std::collections::BTreeSet<String> {
         let mut names = std::collections::BTreeSet::new();
-        for (at, _) in text.match_indices("NS_NOTIFY_") {
-            let name: String = text[at..]
-                .chars()
-                .take_while(|c| c.is_ascii_uppercase() || *c == '_')
-                .collect();
-            names.insert(name);
+        for after in text.split("NS_NOTIFY_").skip(1) {
+            let name = after
+                .split(|c: char| !c.is_ascii_uppercase() && c != '_')
+                .next();
+            names.insert(format!("NS_NOTIFY_{}", name.unwrap()));
         }
         names
     }
@@ -536,7 +535,7 @@ mod tests {
     #[test]
     fn the_help_of_runner_start_shows_the_variables_the_command_gets_and_the_moves() {
         let code = include_str!("notify.rs");
-        let code = &code[..code.find("#[cfg(test)]").unwrap()];
+        let (code, _) = code.split_once("#[cfg(test)]").unwrap();
         let help = crate::commands::auto::HELP;
         assert_eq!(variables(help), variables(code));
         assert_eq!(variables(code).len(), 7);

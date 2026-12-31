@@ -378,25 +378,23 @@ impl Harness for Supervised {
 
     /// Makes every offer before it waits on any, so a supervisor can run them at once.
     fn tasks_run(&self, tasks: &[Task]) -> Vec<Result<Reply>> {
-        let mut results: Vec<Option<Result<Reply>>> = tasks.iter().map(|_| None).collect();
+        let mut results: Vec<Option<Result<Reply>>> = Vec::new();
         let mut waits: Vec<Option<Waiting>> = Vec::new();
-        for (i, task) in tasks.iter().enumerate() {
-            match self.offer_make(task) {
-                Ok((id, _)) => waits.push(Some(Waiting::new(&id))),
-                Err(e) => {
-                    results[i] = Some(Err(e));
-                    waits.push(None);
-                }
-            }
+        for task in tasks {
+            let (waiting, result) = match self.offer_make(task) {
+                Ok((id, _)) => (Some(Waiting::new(&id)), None),
+                Err(e) => (None, Some(Err(e))),
+            };
+            waits.push(waiting);
+            results.push(result);
         }
         while results.iter().any(Option::is_none) {
-            for (i, task) in tasks.iter().enumerate() {
-                let (Some(waiting), Some(events)) = (waits[i].as_mut(), task.events.as_ref())
-                else {
+            for ((task, waiting), result) in tasks.iter().zip(&mut waits).zip(&mut results) {
+                let (Some(waiting), Some(events)) = (waiting.as_mut(), task.events.as_ref()) else {
                     continue;
                 };
-                if results[i].is_none() {
-                    results[i] = self.offer_step(waiting, task, events);
+                if result.is_none() {
+                    *result = self.offer_step(waiting, task, events);
                 }
             }
             if results.iter().all(Option::is_some) {
@@ -404,16 +402,16 @@ impl Harness for Supervised {
             }
             if let Err(e) = self.os.sleep(POLL) {
                 let mut error = Some(e);
-                for (i, task) in tasks.iter().enumerate() {
-                    if results[i].is_some() {
+                for ((task, waiting), result) in tasks.iter().zip(&waits).zip(&mut results) {
+                    if result.is_some() {
                         continue;
                     }
-                    if let (Some(waiting), Some(events)) = (&waits[i], task.events.as_ref()) {
+                    if let (Some(waiting), Some(events)) = (waiting, task.events.as_ref()) {
                         self.offer_abandon(waiting, events);
                     }
-                    results[i] = Some(Err(error
-                        .take()
-                        .unwrap_or_else(|| anyhow::anyhow!("the wait for the offer was stopped"))));
+                    *result = Some(Err(error.take().unwrap_or_else(|| {
+                        anyhow::anyhow!("the wait for the offer was stopped")
+                    })));
                 }
             }
         }

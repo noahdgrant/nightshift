@@ -300,7 +300,9 @@ impl Pattern {
             (_, End::Nothing) => return false,
             (parts, End::Something | End::Anything) => parts,
         };
-        (0..=dir.len()).any(|depth| parts_match(parts, &End::Nothing, &dir[..depth]))
+        (0..=dir.len())
+            .filter_map(|depth| dir.get(..depth))
+            .any(|above| parts_match(parts, &End::Nothing, above))
     }
 
     fn matches_some_in(&self, dir: &[&str]) -> bool {
@@ -322,6 +324,11 @@ fn parts_match_some_in(parts: &[Part], end: &End, dir: &[&str]) -> bool {
     }
 }
 
+/// What is left of `all` with none of it skipped, then with the first, and so on until nothing is.
+fn left<T>(all: &[T]) -> impl Iterator<Item = &[T]> {
+    (0..=all.len()).filter_map(|skipped| all.get(skipped..))
+}
+
 fn parts_match(parts: &[Part], end: &End, names: &[&str]) -> bool {
     match parts.split_first() {
         None => match end {
@@ -329,9 +336,7 @@ fn parts_match(parts: &[Part], end: &End, names: &[&str]) -> bool {
             End::Something => !names.is_empty(),
             End::Anything => true,
         },
-        Some((Part::Directories, rest)) => {
-            (0..=names.len()).any(|skipped| parts_match(rest, end, &names[skipped..]))
-        }
+        Some((Part::Directories, rest)) => left(names).any(|names| parts_match(rest, end, names)),
         Some((Part::Name(pattern), rest)) => names.split_first().is_some_and(|(name, below)| {
             name_matches(
                 &pattern.chars().collect::<Vec<_>>(),
@@ -344,7 +349,7 @@ fn parts_match(parts: &[Part], end: &End, names: &[&str]) -> bool {
 fn name_matches(pattern: &[char], name: &[char]) -> bool {
     match pattern.split_first() {
         None => name.is_empty(),
-        Some(('*', rest)) => (0..=name.len()).any(|skipped| name_matches(rest, &name[skipped..])),
+        Some(('*', rest)) => left(name).any(|name| name_matches(rest, name)),
         Some((c, rest)) => name
             .split_first()
             .is_some_and(|(n, left)| (*c == '?' || c == n) && name_matches(rest, left)),

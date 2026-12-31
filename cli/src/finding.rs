@@ -38,11 +38,11 @@ impl Intent {
     }
 
     pub fn parse(lines: &[&str]) -> Option<Result<Intent>> {
-        let at = lines.iter().position(|l| l.trim() == "INTENT:")?;
+        let mut parts = lines.splitn(2, |l| l.trim() == "INTENT:");
+        let (head, below) = (parts.next()?, parts.next()?);
         let read = || {
-            let title =
-                field(&lines[..at], "TITLE:").context("the session's intent has no TITLE: line")?;
-            let text = lines[at + 1..].join("\n");
+            let title = field(head, "TITLE:").context("the session's intent has no TITLE: line")?;
+            let text = below.join("\n");
             let found: Vec<&str> = text
                 .lines()
                 .filter_map(|l| l.strip_prefix("## "))
@@ -197,7 +197,10 @@ mod tests {
             for planted in [&whole, &split, &format!("a\n{whole}\r\nb")] {
                 let clean = text_clean(planted, &[]);
                 assert!(!clean.contains(marker), "{clean}");
-                assert!(clean.contains(&marker["<!--".len()..]), "{clean}");
+                assert!(
+                    clean.contains(marker.strip_prefix("<!--").unwrap()),
+                    "{clean}"
+                );
             }
         }
         let blocked = "Blocked by: #5\n- **BLOCKED BY** #5\n\tblocked by #5\rblocked by #5";

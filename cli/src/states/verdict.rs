@@ -86,11 +86,15 @@ pub fn evidence_split(text: &str) -> Option<EvidenceSplit> {
         .filter_map(|(i, (line, _))| Some((i, evidence_verdict(line)?)))
         .collect();
     match found.as_slice() {
-        [(at, verdict)] => Some(EvidenceSplit {
-            evidence: lines[..*at].join("\n"),
-            verdict: verdict.clone(),
-            rest: lines[at + 1..].join("\n").trim_start().to_string(),
-        }),
+        [(at, verdict)] => {
+            let (before, from) = lines.split_at_checked(*at)?;
+            let (_, after) = from.split_first()?;
+            Some(EvidenceSplit {
+                evidence: before.join("\n"),
+                verdict: verdict.clone(),
+                rest: after.join("\n").trim_start().to_string(),
+            })
+        }
         _ => None,
     }
 }

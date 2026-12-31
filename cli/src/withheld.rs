@@ -109,12 +109,14 @@ pub fn place_of(text: &str, file: &str) -> Option<String> {
     paths.extend((name != file).then_some(name));
     for path in paths {
         for (at, _) in text.match_indices(path) {
-            let before = &text[..at];
+            let Some((before, from)) = text.split_at_checked(at) else {
+                continue;
+            };
             let before = before.strip_suffix("./").unwrap_or(before);
             // The end of a longer path is another file.
             let longer = |c: char| c.is_alphanumeric() || matches!(c, '/' | '.' | '-' | '_');
             if !before.ends_with(longer) {
-                for line in lines_read(&text[at + path.len()..]) {
+                for line in lines_read(from.strip_prefix(path).unwrap_or(from)) {
                     if !lines.contains(&line) {
                         lines.push(line);
                     }

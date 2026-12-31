@@ -168,11 +168,11 @@ fn a_unit_is_planned_from_its_spec_and_its_old_plan_is_changed_where_it_stands()
     );
     ns(&repo, &["unit", "plan", "4"]).success();
     let prompt = session_prompt(&repo);
-    let spec = prompt.find("\n# The spec\n").unwrap();
-    let plan = prompt.find("\n# The plan\n").unwrap();
-    assert!(prompt[..spec].ends_with("## unit 4\n\nVague.\n"));
-    assert!(prompt[spec..plan].contains("Do it."), "{prompt}");
-    assert!(prompt[plan..].contains("The old order."), "{prompt}");
+    let (intent, rest) = prompt.split_once("\n# The spec\n").unwrap();
+    let (spec, plan) = rest.split_once("\n# The plan\n").unwrap();
+    assert!(intent.ends_with("## unit 4\n\nVague.\n"));
+    assert!(spec.contains("Do it."), "{prompt}");
+    assert!(plan.contains("The old order."), "{prompt}");
     assert!(!prompt.contains("Delete it all."), "{prompt}");
     let log = gh_log(&repo);
     assert!(

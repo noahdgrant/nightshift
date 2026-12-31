@@ -279,7 +279,8 @@ impl Evidence {
 }
 
 fn description(signal: &Signal, intent: &str, evidence: &Evidence) -> Result<String> {
-    let since = format!("## {}", SECTIONS[SECTIONS.len() - 1]);
+    let [.., last] = SECTIONS;
+    let since = format!("## {last}");
     let (before, after) = intent
         .split_once(&format!("\n{since}"))
         .with_context(|| format!("the session's intent has no {since}"))?;

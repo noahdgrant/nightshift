@@ -1586,7 +1586,7 @@ fn ruleset_problem(ruleset: &Value, branch: &str, rules: &[&Value]) -> Option<St
         return Some("was read without all of its rules".into());
     }
     let checks: Vec<&Value> = have.iter().filter(|r| r["type"] == CHECKS_RULE).collect();
-    if checks.len() != 1 || !checks[0]["parameters"][CHECKS_RULE].is_array() {
+    if !matches!(checks[..], [check] if check["parameters"][CHECKS_RULE].is_array()) {
         return Some("does not hold one list of required checks".into());
     }
     let ours = [DEFAULT_BRANCH.to_string(), format!("refs/heads/{branch}")];
@@ -2035,11 +2035,12 @@ fn expands(word: &str) -> bool {
 }
 
 fn merge_read(words: &[String]) -> Option<MergeAsked> {
-    if words.first()?.rsplit('/').next() != Some("gh") {
+    let (program, rest) = words.split_first()?;
+    if program.rsplit('/').next() != Some("gh") {
         return None;
     }
     let mut read = MergeWords::default();
-    let mut rest = words[1..].iter().map(String::as_str);
+    let mut rest = rest.iter().map(String::as_str);
     while let Some(word) = rest.next() {
         read.word_read(word, &mut rest);
     }
@@ -2122,8 +2123,9 @@ impl<'a> MergeWords<'a> {
     }
 
     fn short_read(&mut self, options: &'a str, rest: &mut impl Iterator<Item = &'a str>) {
-        for (at, letter) in options.char_indices() {
-            let after = &options[at + letter.len_utf8()..];
+        let mut letters = options.chars();
+        while let Some(letter) = letters.next() {
+            let after = letters.as_str();
             match letter {
                 'd' | 'm' | 'r' | 's' if after.starts_with('=') => return,
                 'd' | 'm' | 'r' | 's' => {}
@@ -2571,7 +2573,7 @@ esac
             let mut ruleset = ruleset();
             match ruleset.pointer_mut(path) {
                 Some(at) => *at = value,
-                None => ruleset[&path[1..]] = value,
+                None => ruleset[path.strip_prefix('/').unwrap()] = value,
             }
             ruleset
         };

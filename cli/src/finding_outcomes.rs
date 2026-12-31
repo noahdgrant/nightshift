@@ -116,7 +116,8 @@ fn outcomes(rounds: &[String], accepted: Accepted) -> Vec<Raised> {
     let mut all: Vec<Raised> = Vec::new();
     for (round, text) in (1..).zip(rounds) {
         // As the review after it reads it, so what has a name only there has the same one here.
-        let names = Names::new(round, rounds[..round].join("\n"));
+        let so_far: Vec<&str> = rounds.iter().take(round).map(String::as_str).collect();
+        let names = Names::new(round, so_far.join("\n"));
         let review = review::Previous::read(text, names);
         for section in review::sections(&review.text) {
             let statuses = findings::statuses(&section.text);

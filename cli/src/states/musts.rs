@@ -50,8 +50,7 @@ fn priority(text: &str) -> Option<(Priority, &str)> {
     ]
     .into_iter()
     .find_map(|(word, priority)| {
-        let said = text.get(..word.len())?;
-        let rest = &text[word.len()..];
+        let (said, rest) = text.split_at_checked(word.len())?;
         let rest = rest.strip_prefix('s').unwrap_or(rest);
         let is_word = !rest.starts_with(|c: char| c.is_alphanumeric());
         (is_word && said.to_lowercase() == word)
@@ -64,7 +63,7 @@ pub(super) fn own_id(text: &str) -> Option<(&str, &str)> {
     while let Some(after) = after_number(rest, '.') {
         rest = after;
     }
-    Some((&text[..text.len() - rest.len()], rest))
+    Some((text.strip_suffix(rest)?, rest))
 }
 
 fn after_number(text: &str, mark: char) -> Option<&str> {
@@ -96,8 +95,8 @@ fn own_priority(said: &str) -> Option<Priority> {
     let rest = own_id(start).map_or(said, |(_, rest)| rest);
     let word = rest.trim_start_matches(|c| " :.([-–—".contains(c) || MARKS.contains(&c));
     let (found, after) = priority(word)?;
-    let is_emphasized =
-        rest[..rest.len() - word.len()].ends_with(MARKS) && after.starts_with(MARKS);
+    let before = rest.strip_suffix(word)?;
+    let is_emphasized = before.ends_with(MARKS) && after.starts_with(MARKS);
     let next = after.trim_start_matches(MARKS);
     let is_apart = next.starts_with([':', ')', ']', ','])
         || next

@@ -187,8 +187,9 @@ fn execute(
 }
 
 pub fn tail(output: &str, lines: usize) -> String {
-    let all: Vec<&str> = output.lines().collect();
-    all[all.len().saturating_sub(lines)..].join("\n")
+    let mut last: Vec<&str> = output.lines().rev().take(lines).collect();
+    last.reverse();
+    last.join("\n")
 }
 
 #[cfg(test)]

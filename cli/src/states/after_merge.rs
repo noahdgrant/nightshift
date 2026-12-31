@@ -110,14 +110,12 @@ pub fn later_find(log: &RunLog) -> Result<Vec<(u64, Vec<Outstanding>)>> {
         ) else {
             continue;
         };
-        let at = match by_unit.iter().position(|(u, _)| u == unit) {
-            Some(at) => at,
-            None => {
-                by_unit.push((unit.to_string(), Vec::new()));
-                by_unit.len() - 1
-            }
+        if !by_unit.iter().any(|(u, _)| u == unit) {
+            by_unit.push((unit.to_string(), Vec::new()));
+        }
+        let Some((_, items)) = by_unit.iter_mut().find(|(u, _)| u == unit) else {
+            continue;
         };
-        let items = &mut by_unit[at].1;
         let seen = items.iter().position(|(o, _)| o.id == id);
         if result != Found::Unchecked.name() {
             if let Some(seen) = seen {
@@ -337,10 +335,10 @@ fn latest(log: &RunLog, unit: &str) -> Result<Vec<Value>> {
     let mut last: Vec<Value> = Vec::new();
     for e in results(log, unit)? {
         match last
-            .iter()
-            .position(|o| o["after_merge"] == e["after_merge"])
+            .iter_mut()
+            .find(|o| o["after_merge"] == e["after_merge"])
         {
-            Some(at) => last[at] = e,
+            Some(earlier) => *earlier = e,
             None => last.push(e),
         }
     }
@@ -396,10 +394,10 @@ fn answer_find(reply: &str, id: &str) -> Option<Answer> {
             return None;
         }
         let rest = rest.trim_start_matches(marks);
-        let found = Found::ALL
+        let (found, reason) = Found::ALL
             .into_iter()
-            .find(|f| rest.starts_with(f.answer()))?;
-        let reason = rest[found.answer().len()..]
+            .find_map(|f| Some((f, rest.strip_prefix(f.answer())?)))?;
+        let reason = reason
             .trim_start_matches(|c: char| marks(c) || ":,.".contains(c))
             .trim_end();
         Some(Answer {

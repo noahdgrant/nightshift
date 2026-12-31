@@ -823,10 +823,12 @@ impl Vcs for Git {
             return false;
         };
         // A setting can have it run any program.
-        let set = words[..words.len() - rest.len()].iter().any(|w| w == "-c");
-        !set && (READS.contains(&command)
-            || (command == "branch" && matches!(rest, [only] if only == "--show-current"))
-            || (command == "remote" && matches!(rest, [only] if only == "-v")))
+        let before = words.strip_suffix(rest);
+        let sets = before.is_none_or(|before| before.iter().any(|w| w == "-c"));
+        !sets
+            && (READS.contains(&command)
+                || (command == "branch" && matches!(rest, [only] if only == "--show-current"))
+                || (command == "remote" && matches!(rest, [only] if only == "-v")))
     }
 
     fn commits_only_list(
@@ -1441,7 +1443,7 @@ fn rebase_compare(path: &Path, from: &Before, to: &Before) -> Result<Compared> {
 
 fn ask(dir: &Path, args: &[&str]) -> Result<String> {
     let out = command(dir, args).output().context("cannot run git")?;
-    let printed = said(args[0], out)?;
+    let printed = said(args.first().unwrap_or(&""), out)?;
     Ok(String::from_utf8_lossy(&printed).trim().to_string())
 }
 
@@ -1558,7 +1560,7 @@ impl Clean {
     }
 
     fn run(&self, args: &[&str], stdin: Option<File>) -> Result<Vec<u8>> {
-        said(args[0], self.output(args, stdin)?)
+        said(args.first().unwrap_or(&""), self.output(args, stdin)?)
     }
 
     fn parents_list(&self, commits: &[String]) -> Result<HashMap<String, Vec<String>>> {
@@ -1705,10 +1707,10 @@ fn changes_find(path: &Path) -> Result<Vec<PathBuf>> {
     )?;
     let paths = entries.iter().map(|entry| {
         // The fields before the path, by the kind of the entry.
-        let fields = match entry[0] {
-            b'1' => 8,
-            b'u' => 10,
-            _ => 1,
+        let fields = match entry.first() {
+            Some(b'1') => 8,
+            Some(b'u') => 10,
+            Some(_) | None => 1,
         };
         let name = entry.splitn(fields + 1, |b| *b == b' ').nth(fields);
         name.map(path_of).context("git printed a bad status")
@@ -1823,13 +1825,11 @@ fn output(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<Output> {
 fn end_keep(text: &str, limit: usize) -> String {
     let text = text.trim();
     let start = text.ceil_char_boundary(text.len().saturating_sub(limit));
-    if start == 0 {
-        return text.to_string();
+    let (cut, end) = text.split_at(start);
+    if cut.is_empty() {
+        return end.to_string();
     }
-    format!(
-        "[... {start} bytes cut from the start ...]\n{}",
-        &text[start..]
-    )
+    format!("[... {start} bytes cut from the start ...]\n{end}")
 }
 
 fn run_within(dir: &Path, args: &[&str], limit: Duration) -> Result<String> {
@@ -3119,7 +3119,10 @@ mod tests {
         std::fs::write(root.join("forged"), text).unwrap();
         let other = run(root, &["hash-object", "-w", "forged"]).unwrap();
         std::fs::remove_file(root.join("forged")).unwrap();
-        let object = |id: &str| root.join(".git/objects").join(&id[..2]).join(&id[2..]);
+        let object = |id: &str| {
+            let (dir, name) = id.split_at(2);
+            root.join(".git/objects").join(dir).join(name)
+        };
         let bytes = std::fs::read(object(&other)).unwrap();
         std::fs::remove_file(object(id)).unwrap();
         std::fs::write(object(id), bytes).unwrap();

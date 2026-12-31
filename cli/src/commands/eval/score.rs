@@ -41,7 +41,10 @@ impl Score {
     }
 
     fn count(&self, at: usize, point: &Point) -> Count {
-        let seen = || self.done().map(|run| run.seen[at]);
+        let seen = || {
+            self.done()
+                .map(|run| run.seen.get(at).copied().unwrap_or(Seen::Unsure))
+        };
         if point.is_number() {
             let number = |seen| match seen {
                 Seen::Number(number) => Some(number),

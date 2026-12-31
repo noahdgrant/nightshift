@@ -241,8 +241,8 @@ fn silent_lines(events: &[Value]) -> Vec<Silent> {
                 return None;
             };
             let said = |e: &Value| e["unit"] == defect.fixed_by.as_str() && e["commit"] == commit;
-            let tried = events.iter().rposition(said)?;
-            let mut line = events[tried].clone();
+            let (tried, line) = events.iter().enumerate().rfind(|(_, e)| said(e))?;
+            let mut line = line.clone();
             line.as_object_mut()?.remove("forge_silent");
             let fixed_by = defect.fixed_by;
             Some(Silent {

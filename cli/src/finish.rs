@@ -292,11 +292,10 @@ pub fn decide(os: &dyn Os, vcs: &dyn Vcs, finish: &Finish, dir: &Path) -> Result
         Background::Working => return Ok(None),
         Background::Nothing => {}
     }
-    let mut tops = vec![vcs.workspace_find(dir)?];
-    if kept.workspace != tops[0] && kept.workspace.is_dir() {
-        tops.push(kept.workspace.clone());
-    }
-    for top in tops {
+    let top = vcs.workspace_find(dir)?;
+    let has_other = kept.workspace != top && kept.workspace.is_dir();
+    let other = has_other.then(|| kept.workspace.clone());
+    for top in std::iter::once(top).chain(other) {
         let Some(unchecked) = unchecked_find(vcs, &kept, &top)? else {
             continue;
         };

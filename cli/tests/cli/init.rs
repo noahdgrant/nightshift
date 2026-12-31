@@ -69,7 +69,7 @@ fn framework_in(repo: &Repo) -> serde_json::Value {
 fn changes(repo: &Repo) -> Vec<String> {
     crate::common::git(&repo.path, &["status", "--porcelain", "-uall"])
         .lines()
-        .map(|l| l[3..].to_string())
+        .map(|l| l.split_at(3).1.to_string())
         .collect()
 }
 
@@ -316,7 +316,7 @@ fn the_skills_init_writes_are_not_changes_but_the_manifest_hook_agents_file_stan
     init_in(&repo);
     let status = crate::common::git(&repo.path, &["status", "--porcelain", "-uall"]);
     assert_eq!(
-        status.lines().map(|l| &l[3..]).collect::<Vec<_>>(),
+        status.lines().map(|l| l.split_at(3).1).collect::<Vec<_>>(),
         [
             ".claude/settings.json",
             ".github/CODEOWNERS",

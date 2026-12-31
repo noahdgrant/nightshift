@@ -111,7 +111,8 @@ impl Merging<'_> {
         let mut at = Some(self.dir.to_path_buf());
         let mut merges = Vec::new();
         for words in &commands {
-            if matches!(words[0].as_str(), "cd" | "pushd" | "popd") {
+            let program = words.first().map(String::as_str);
+            if matches!(program, Some("cd" | "pushd" | "popd")) {
                 at = at.and_then(|at| directory_find(&at, words));
             }
             if let Some(mut asked) = self.forge.change_request_merge_read(words) {
@@ -167,15 +168,17 @@ impl Merging<'_> {
 
     fn only_reads(&self, words: &[String]) -> bool {
         let mut words = compound_strip(words);
-        while let Some((_, rest)) = words
+        while let Some((_, mut rest)) = words
             .split_first()
             .filter(|(first, _)| RUNNERS.contains(&file_name(first)) && !shell_named(first))
         {
             // The runner's options and their values.
-            let own = rest.iter().take_while(|word| {
+            while let Some((_, after)) = rest.split_first().filter(|(word, _)| {
                 word.starts_with(|c: char| c == '-' || c.is_ascii_digit()) || assigns(word)
-            });
-            words = &rest[own.count()..];
+            }) {
+                rest = after;
+            }
+            words = rest;
         }
         words.first().is_none_or(|first| {
             READS.contains(&file_name(first)) || PARTS.contains(&first.as_str())

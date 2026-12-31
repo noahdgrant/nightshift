@@ -22,7 +22,7 @@ fn fence_opened(line: &str) -> Option<Fence> {
     let line = line.trim();
     let mark = line.chars().next().filter(|c| ['`', '~'].contains(c))?;
     let length = line.chars().take_while(|c| *c == mark).count();
-    let words = &line[length..];
+    let words = line.trim_start_matches(mark);
     (length >= 3 && !(mark == '`' && words.contains('`'))).then_some(Fence { mark, length })
 }
 
@@ -90,23 +90,20 @@ pub fn spans_removed(line: &str) -> String {
         let words = from.trim_start_matches('`');
         let length = from.len() - words.len();
         kept.push_str(before);
-        match span_end(words, length) {
-            Some(end) => rest = &words[end..],
-            None => rest = words,
-        }
+        rest = span_after(words, length).unwrap_or(words);
         kept.push(' ');
     }
     kept + rest
 }
 
-fn span_end(words: &str, length: usize) -> Option<usize> {
-    let mut at = 0;
-    while let Some(next) = words[at..].find('`') {
-        let start = at + next;
-        let run = words[start..].chars().take_while(|c| *c == '`').count();
-        at = start + run;
+/// What follows the run of `length` backticks that closes the span `words` starts in.
+fn span_after(words: &str, length: usize) -> Option<&str> {
+    let mut rest = words;
+    while let Some(from) = rest.find('`').and_then(|at| rest.get(at..)) {
+        let run = from.chars().take_while(|c| *c == '`').count();
+        rest = from.trim_start_matches('`');
         if run == length {
-            return Some(at);
+            return Some(rest);
         }
     }
     None

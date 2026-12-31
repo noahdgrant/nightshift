@@ -105,13 +105,12 @@ fn plain(text: &str) -> String {
         // Looked for once: a line of nothing but starts would else be read again for each.
         let last_end = STRING_ENDS.iter().filter_map(|end| line.rfind(end)).max();
         let mut rest = line;
-        while let Some(at) = rest.find(|c: char| c.is_control() && c != '\n' && c != '\t') {
-            out.push_str(&rest[..at]);
-            rest = &rest[at..];
-            let ends = last_end.is_some_and(|end| end > line.len() - rest.len());
-            rest = &rest[control_len(rest, ends)..];
+        while !rest.is_empty() {
+            let (before, from) = split_before(rest, |c| c.is_control() && c != '\n' && c != '\t');
+            out.push_str(before);
+            let ends = last_end.is_some_and(|end| end > line.len() - from.len());
+            rest = control_strip(from, ends);
         }
-        out.push_str(rest);
     }
     out
 }
@@ -119,45 +118,50 @@ fn plain(text: &str) -> String {
 /// What ends a sequence that holds a text, such as a title.
 const STRING_ENDS: [&str; 3] = ["\u{7}", "\u{1b}\\", "\u{9c}"];
 
-/// `ends` says whether one of [`STRING_ENDS`] comes later in `text`, which is one line.
-fn control_len(text: &str, ends: bool) -> usize {
-    let first = text.chars().next().map_or(0, char::len_utf8);
+/// What follows the first character that `is_end` says yes to starts with that character.
+fn split_before(text: &str, is_end: impl Fn(char) -> bool) -> (&str, &str) {
+    text.find(is_end)
+        .and_then(|at| text.split_at_checked(at))
+        .unwrap_or((text, ""))
+}
+
+/// `text` without the sequence or the control character it starts with. `ends` says whether one of
+/// [`STRING_ENDS`] comes later in `text`, which is one line.
+fn control_strip(text: &str, ends: bool) -> &str {
+    let mut chars = text.chars();
+    let first = chars.next();
+    let after = chars.as_str();
     // Each kind has a form of one character and one of an escape and a letter.
-    let (kind, start) = match (&text[..first], text[first..].chars().next()) {
-        ("\u{1b}", Some(kind)) if kind.is_ascii_graphic() || kind == ' ' => (kind, first + 1),
-        ("\u{9b}", _) => ('[', first),
-        ("\u{9d}", _) => (']', first),
-        ("\u{90}" | "\u{98}" | "\u{9e}" | "\u{9f}", _) => ('P', first),
-        _ => return first,
-    };
-    let body = &text[start..];
-    let while_in = |from: &str, set: std::ops::RangeInclusive<char>| {
-        from.find(|c| !set.contains(&c)).unwrap_or(from.len())
-    };
-    let last = |from: &str, set: std::ops::RangeInclusive<char>| {
-        usize::from(from.starts_with(|c| set.contains(&c)))
+    let (kind, body) = match (first, chars.next()) {
+        (Some('\u{1b}'), Some(kind)) if kind.is_ascii_graphic() || kind == ' ' => {
+            (kind, chars.as_str())
+        }
+        (Some('\u{9b}'), _) => ('[', after),
+        (Some('\u{9d}'), _) => (']', after),
+        (Some('\u{90}' | '\u{98}' | '\u{9e}' | '\u{9f}'), _) => ('P', after),
+        _ => return after,
     };
     match kind {
         '[' => {
-            let mut end = while_in(body, '0'..='?');
-            end += while_in(&body[end..], ' '..='/');
-            start + end + last(&body[end..], '@'..='~')
+            let rest = body.trim_start_matches(|c| ('0'..='?').contains(&c));
+            let rest = rest.trim_start_matches(|c| (' '..='/').contains(&c));
+            rest.strip_prefix(|c| ('@'..='~').contains(&c))
+                .unwrap_or(rest)
         }
         // A title or a link, up to its end. One that does not end on its line hides nothing.
         ']' | 'P' | 'X' | '^' | '_' if ends => body
             .char_indices()
             .find_map(|(at, _)| {
-                let end = STRING_ENDS
-                    .iter()
-                    .find(|end| body[at..].starts_with(**end))?;
-                Some(start + at + end.len())
+                let from = body.get(at..)?;
+                STRING_ENDS.iter().find_map(|end| from.strip_prefix(end))
             })
-            .unwrap_or(start),
+            .unwrap_or(body),
         ' '..='/' => {
-            let end = while_in(body, ' '..='/');
-            start + end + last(&body[end..], '0'..='~')
+            let rest = body.trim_start_matches(|c| (' '..='/').contains(&c));
+            rest.strip_prefix(|c| ('0'..='~').contains(&c))
+                .unwrap_or(rest)
         }
-        _ => start,
+        _ => body,
     }
 }
 
@@ -199,30 +203,29 @@ fn values_redact(line: &str) -> String {
         out.push_str(before);
         rest = after;
         // The name may be quoted, as in JSON.
-        let left = before[..at].trim_end_matches([' ', '"', '\'']);
-        let name = &left[left.trim_end_matches(is_name_char).len()..];
+        let left = before.strip_suffix(['=', ':']).unwrap_or(before);
+        let left = left.trim_end_matches([' ', '"', '\'']);
+        let name = left.rsplit(|c| !is_name_char(c)).next().unwrap_or(left);
         if !is_secret_name(name) {
             continue;
         }
         let value = rest.trim_start();
-        out.push_str(&rest[..rest.len() - value.len()]);
-        let (open, end) = match value.chars().next() {
-            _ if name.eq_ignore_ascii_case("authorization") => (0, value.len()),
-            Some(quote @ ('"' | '\'')) => {
-                (1, value[1..].find(quote).map_or(value.len(), |end| end + 1))
+        out.push_str(rest.strip_suffix(value).unwrap_or_default());
+        let quoted = ['"', '\'']
+            .into_iter()
+            .find_map(|quote| Some((quote, value.strip_prefix(quote)?)));
+        let (secret, after) = match quoted {
+            _ if name.eq_ignore_ascii_case("authorization") => (value, ""),
+            Some((quote, value)) => {
+                out.push(quote);
+                split_before(value, |c| c == quote)
             }
-            _ => (
-                0,
-                value
-                    .find(|c: char| c.is_whitespace() || ",;&\"'".contains(c))
-                    .unwrap_or(value.len()),
-            ),
+            None => split_before(value, |c| c.is_whitespace() || ",;&\"'".contains(c)),
         };
-        out.push_str(&value[..open]);
-        if end > open {
+        if !secret.is_empty() {
             out.push_str(REMOVED);
         }
-        rest = &value[end..];
+        rest = after;
     }
     out + rest
 }
@@ -231,21 +234,24 @@ fn words_redact(line: &str) -> String {
     let in_word = |c: char| is_name_char(c) || ".@:%+~/".contains(c);
     let mut out = String::new();
     let mut rest = line;
-    while let Some(start) = rest.find(in_word) {
-        out.push_str(&rest[..start]);
-        let word = &rest[start..];
-        let end = word.find(|c| !in_word(c)).unwrap_or(word.len());
-        out.push_str(&word_redact(&word[..end]));
-        rest = &word[end..];
+    while !rest.is_empty() {
+        let (before, from) = split_before(rest, in_word);
+        let (word, after) = split_before(from, |c| !in_word(c));
+        out.push_str(before);
+        out.push_str(&word_redact(word));
+        rest = after;
     }
-    out + rest
+    out
 }
 
 fn word_redact(word: &str) -> String {
     if let Some((scheme, address)) = word.split_once("://") {
-        let host_end = address.find('/').unwrap_or(address.len());
-        return match address[..host_end].rfind('@') {
-            Some(at) => format!("{scheme}://{REMOVED}{}", parts_redact(&address[at..])),
+        let (host, path) = split_before(address, |c| c == '/');
+        return match host.rsplit_once('@') {
+            Some((_, host)) => {
+                let shown = parts_redact(&format!("@{host}{path}"));
+                format!("{scheme}://{REMOVED}{shown}")
+            }
             None => format!("{scheme}://{}", parts_redact(address)),
         };
     }
@@ -264,7 +270,7 @@ fn parts_redact(word: &str) -> String {
         .map(|part| {
             let token = part.trim_end_matches(is_end);
             if is_token(token) {
-                format!("{REMOVED}{}", &part[token.len()..])
+                format!("{REMOVED}{}", part.strip_prefix(token).unwrap_or_default())
             } else {
                 part.to_string()
             }

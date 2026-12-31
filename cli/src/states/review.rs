@@ -231,20 +231,20 @@ impl Previous {
     }
 
     fn shared_out(&self, focuses: &[Focus]) -> Vec<Vec<&Open>> {
-        let mut asked = vec![Vec::new(); focuses.len()];
-        for open in &self.open {
+        let taken_by = |open: &Open| {
             let areas = areas_of(&open.session);
-            let to = focuses
+            focuses
                 .iter()
                 .position(|f| f.name == open.session)
                 .or_else(|| {
                     let shares = |f: &Focus| f.areas.iter().any(|a| areas.contains(a));
                     focuses.iter().position(shares)
                 })
-                .unwrap_or(0);
-            asked[to].push(open);
-        }
-        asked
+                .unwrap_or(0)
+        };
+        (0..focuses.len())
+            .map(|at| self.open.iter().filter(|o| taken_by(o) == at).collect())
+            .collect()
     }
 
     fn shown(&self, focus: &Focus, asked: &[&Open]) -> Option<String> {
@@ -366,7 +366,9 @@ pub fn raising_read(
     if !answer.found.is_empty() {
         let mut found = answer.found.join("\n\n");
         if verifiers > 0 {
-            found = findings_verify(verifiers, &[(checked, found)], ask)?.remove(0);
+            found = findings_verify(verifiers, &[(checked, found)], ask)?
+                .pop()
+                .context("the verifiers left out the finding")?;
         }
         text = before_verdict(&text, &found);
     }
@@ -394,6 +396,16 @@ impl Settled {
             Status::Fixed | Status::Withdrawn => false,
         }
     }
+}
+
+/// What one session of the round answers.
+struct SessionAnswer<'a> {
+    focus: &'static Focus,
+    answered: Answered,
+    /// Whether it ran in this round. If not, its section of the last one is kept.
+    ran: bool,
+    /// The session to ask again, with what it was told.
+    session: Option<(String, &'a str)>,
 }
 
 struct Answered {
@@ -659,8 +671,11 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         base: base.clone(),
         head: head.clone(),
     };
-    let first = focuses.iter().position(Focus::proves);
-    let first = first.context("no review session covers the area spec")?;
+    let (spec_focus, spec_asked) = focuses
+        .iter()
+        .zip(&asked)
+        .find(|(focus, _)| focus.proves())
+        .context("no review session covers the area spec")?;
     let to_prove = proof::Change {
         dir: &dir,
         root: &root,
@@ -670,11 +685,11 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         lap: lap.as_ref(),
         since_last_review: since
             .as_deref()
-            .filter(|_| judged(last.as_deref(), &focuses[first])),
+            .filter(|_| judged(last.as_deref(), spec_focus)),
         base_refused,
     };
     let wanted = proof::want(ctx, &to_prove)?;
-    let prover_told = told(&focuses[first], &asked[first]) + &wanted.section;
+    let prover_told = told(spec_focus, spec_asked) + &wanted.section;
     passed::as_built_check(ctx, &dir, &id, &head)?;
     let mut prover = check::batch(
         ctx,
@@ -684,7 +699,8 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         vec![prover_told.clone()],
         Needs::Evidence,
     )?
-    .remove(0);
+    .pop()
+    .context("the review session that proves the change gave no evidence")?;
     let ask = proof::ask(&to_prove, &prover_told, &prover.text);
     if let (Some(ask), Some(session)) = (ask, prover.session.clone()) {
         let reply = check::session_resume_look(
@@ -723,21 +739,21 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             Needs::Verdict,
         )?
     };
-    let held: Vec<bool> = plan.iter().map(|(_, held)| held.is_some()).collect();
     let mut said = others.into_iter().zip(&prompts);
     let mut prover = Some((prover, &prover_told));
-    let mut answers: Vec<(&Focus, Answered)> = Vec::new();
-    let mut sessions: Vec<Option<(String, &String)>> = Vec::new();
+    let mut answers: Vec<SessionAnswer> = Vec::new();
     for ((focus, held), asked) in plan.into_iter().zip(&asked) {
-        let answered = match held {
-            Some(section) => {
-                sessions.push(None);
-                Answered {
+        answers.push(match held {
+            Some(section) => SessionAnswer {
+                focus,
+                answered: Answered {
                     text: section.to_string(),
                     settled: Vec::new(),
                     left: Vec::new(),
-                }
-            }
+                },
+                ran: false,
+                session: None,
+            },
             None => {
                 let next = if focus.proves() {
                     prover.take()
@@ -745,58 +761,62 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
                     said.next()
                 };
                 let (evidence, told) = next.context("a review session gave no evidence")?;
-                sessions.push(evidence.session.clone().map(|session| (session, told)));
-                statuses_settle(ctx, told, evidence, asked)?
+                let session = evidence.session.clone().map(|id| (id, told.as_str()));
+                SessionAnswer {
+                    focus,
+                    answered: statuses_settle(ctx, told, evidence, asked)?,
+                    ran: true,
+                    session,
+                }
             }
-        };
-        answers.push((focus, answered));
+        });
     }
-    let ran: Vec<usize> = (0..answers.len()).filter(|&i| !held[i]).collect();
-    let checked_with = |(focus, answered): &(&'static Focus, Answered)| Checked {
+    let checked_with = |answer: &SessionAnswer| Checked {
         told: &verifier,
-        focus,
+        focus: answer.focus,
         title: &unit.title,
         body: &unit.body,
         build: &build,
         diff: change,
         standards: &standards,
-        leaves_open: answered.leaves_open(),
+        leaves_open: answer.answered.leaves_open(),
     };
-    let failed: Vec<usize> = ran
-        .iter()
-        .copied()
-        .filter(|&i| verdict::parse(&answers[i].1.text) == Some(Verdict::Fail))
+    let mut failed: Vec<&mut SessionAnswer> = answers
+        .iter_mut()
+        .filter(|a| a.ran && verdict::parse(&a.answered.text) == Some(Verdict::Fail))
         .collect();
     if verifiers > 0 {
         let texts = findings_verify(
             verifiers,
             &failed
                 .iter()
-                .map(|&i| (checked_with(&answers[i]), answers[i].1.text.clone()))
+                .map(|answer| (checked_with(answer), answer.answered.text.clone()))
                 .collect::<Vec<_>>(),
             |prompts| verifiers_look(ctx, prompts),
         )?;
-        for (&i, text) in failed.iter().zip(texts) {
-            answers[i].1.text = text;
+        for (answer, text) in failed.iter_mut().zip(texts) {
+            answer.answered.text = text;
         }
     }
-    for i in failed {
-        let checked = checked_with(&answers[i]);
-        let answered = &mut answers[i].1;
+    for answer in failed {
+        let checked = checked_with(answer);
+        let SessionAnswer {
+            answered, session, ..
+        } = answer;
         let still_open: Vec<&str> = answered
             .settled
             .iter()
             .filter(|s| s.is_open())
             .map(|s| s.open.text.as_str())
             .collect();
-        let told = sessions[i].as_ref().map_or("", |(_, told)| told.as_str());
+        let told = session.as_ref().map_or("", |(_, told)| *told);
         let ask = raising_ask(&answered.text, told, &still_open);
         let Some(ask) = ask.filter(|_| answered.left.is_empty()) else {
             answered.unread_keep();
             continue;
         };
         let mut answer = String::new();
-        if let Some((session, _)) = sessions[i].clone() {
+        if let Some((session, _)) = session.clone() {
             let reply = check::session_resume_look(
                 ctx,
                 State::Review,
@@ -817,9 +837,9 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     }
     let mut kept: Vec<Section> = answers
         .iter()
-        .map(|(focus, answered)| Section {
-            focus,
-            text: answered.kept(),
+        .map(|answer| Section {
+            focus: answer.focus,
+            text: answer.answered.kept(),
         })
         .collect();
     names_give(&mut kept, round, &said_before(&reviews));
@@ -1197,7 +1217,8 @@ pub fn findings_verify(
         .flat_map(|((checked, _), findings)| findings.iter().map(|f| verifier_prompt(checked, f)))
         .collect();
     let votes = votes_collect(prompts.len(), verifiers, |batch| {
-        Ok(ask(batch.iter().map(|&i| prompts[i].clone()).collect())?
+        let batch: Option<Vec<String>> = batch.iter().map(|&i| prompts.get(i).cloned()).collect();
+        Ok(ask(batch.context("there is no such finding to verify")?)?
             .into_iter()
             .map(|reply| {
                 if reply.success {
@@ -1234,16 +1255,18 @@ fn votes_collect(
 ) -> Result<Vec<Vec<Vote>>> {
     let mut votes = vec![Vec::new(); findings];
     loop {
-        let batch: Vec<usize> = votes
+        let next: Vec<i64> = votes.iter().map(|v| verifiers_next(v, verifiers)).collect();
+        let batch: Vec<usize> = next
             .iter()
             .enumerate()
-            .flat_map(|(i, votes)| (0..verifiers_next(votes, verifiers)).map(move |_| i))
+            .flat_map(|(i, more)| (0..*more).map(move |_| i))
             .collect();
         if batch.is_empty() {
             return Ok(votes);
         }
-        for (&i, vote) in batch.iter().zip(ask(&batch)?) {
-            votes[i].push(vote);
+        let mut given = ask(&batch)?.into_iter();
+        for (votes, more) in votes.iter_mut().zip(next) {
+            votes.extend((0..more).map_while(|_| given.next()));
         }
     }
 }
@@ -1598,15 +1621,13 @@ fn section<'a>(text: &'a str, focus: &Focus) -> Option<&'a str> {
 
 fn section_named<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let heading = format!("{SECTION}{name}\n");
-    let from = if text.starts_with(&heading) {
-        0
-    } else {
-        text.find(&format!("\n{heading}"))? + 1
+    let section = match text.strip_prefix(&heading) {
+        Some(section) => section,
+        None => text.split_once(&format!("\n{heading}"))?.1,
     };
-    let section = &text[from + heading.len()..];
     // The last section is followed by the review's own verdict line, which is not its.
-    let section = match section.find(&format!("\n{SECTION}")) {
-        Some(end) => &section[..end],
+    let section = match section.split_once(&format!("\n{SECTION}")) {
+        Some((own, _)) => own,
         None => section
             .trim_end()
             .rsplit_once('\n')

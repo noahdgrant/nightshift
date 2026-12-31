@@ -82,9 +82,9 @@ fn file_reads<'a>(
 }
 
 fn home_expanded(path: &str, bounds: &Bounds) -> PathBuf {
-    match (path.strip_prefix('~'), &bounds.home) {
-        (Some(""), Some(home)) => home.clone(),
-        (Some(rest), Some(home)) if rest.starts_with('/') => home.join(&rest[1..]),
+    match (path.strip_prefix("~/"), &bounds.home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        (None, Some(home)) if path == "~" => home.clone(),
         (Some(_) | None, _) => PathBuf::from(path),
     }
 }

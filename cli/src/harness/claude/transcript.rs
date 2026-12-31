@@ -23,9 +23,8 @@ pub fn result_find(raw: &str) -> Option<String> {
         .filter(|event| event.kind == Some(EventKind::Result))
         .filter_map(|event| event.result)
         .collect();
-    let said = results.iter().rposition(|text| !text.trim().is_empty());
-    let last = results.len().checked_sub(1);
-    said.or(last).map(|at| results[at].clone())
+    let said = results.iter().rfind(|text| !text.trim().is_empty());
+    said.or(results.last()).cloned()
 }
 
 /// `claude` can exit cleanly after an error, such as a prompt the model refuses for its length.
@@ -306,8 +305,9 @@ fn input_short(input: &Value) -> String {
 
 fn short(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match line.char_indices().nth(SHOWN_CHARS_MAX) {
-        Some((end, _)) => format!("{}…", &line[..end]),
+    let end = line.char_indices().nth(SHOWN_CHARS_MAX);
+    match end.and_then(|(end, _)| line.get(..end)) {
+        Some(start) => format!("{start}…"),
         None => line,
     }
 }

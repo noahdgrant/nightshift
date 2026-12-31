@@ -1166,7 +1166,7 @@ fn a_check_of_the_repositorys_own_takes_the_place_of_the_one_init_writes() {
     let dir = setup.repo.path.join(".github/workflows");
     std::fs::remove_file(dir.join("closes-unit.yml")).unwrap();
     let example = "# closes_issue_check = { workflow = \".github/workflows/closes-issue.yml\", name = \"Closes an issue\" }";
-    setup.manifest_edit(example, &example[2..]);
+    setup.manifest_edit(example, example.strip_prefix("# ").unwrap());
     setup.protection(Some(&[
         "Conventional Commit title",
         "Closes an issue",

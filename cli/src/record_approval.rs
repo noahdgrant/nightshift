@@ -61,7 +61,7 @@ pub(crate) fn fingerprint(texts: &[&str]) -> String {
         hash.update(text.as_bytes());
     }
     let hash = hash.finalize();
-    hash[..8].iter().map(|b| format!("{b:02x}")).collect()
+    hash.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
 /// The body of `unit` is its description alone, here and in what follows.

@@ -881,8 +881,8 @@ pub fn runs_on(repo: &Repo, kind: &str) -> Vec<String> {
         .map(|args| {
             ["--model ", "--effort "]
                 .iter()
-                .find_map(|flag| args.find(flag))
-                .map_or("", |at| &args[at..])
+                .find_map(|flag| args.get(args.find(flag)?..))
+                .unwrap_or_default()
                 .trim_end()
                 .to_string()
         })
@@ -3145,12 +3145,11 @@ fn the_build_prompt_carries_the_standards_the_review_prompt_carries() {
     let build = build_prompt(&repo);
     let review = review_prompt(&repo, 1);
     let standards = |prompt: &str| {
-        let start = prompt.find("# The coding standards\n\n").expect(prompt);
-        let end = start
-            + prompt[start..]
-                .find("the repository's own rules")
-                .expect(prompt);
-        prompt[start..end].to_string()
+        let start = "# The coding standards\n\n";
+        let (_, after) = prompt.split_once(start).expect(prompt);
+        let end = "the repository's own rules";
+        let (standards, _) = after.split_once(end).expect(prompt);
+        standards.to_string()
     };
     assert_eq!(standards(&build), standards(&review));
     assert!(
@@ -7432,7 +7431,7 @@ GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/nul
     run(&repo, &path).success();
     let prompt = rebuild_prompt(&repo);
     assert!(prompt.contains(&format!("{EARLIER}\n\n")), "{prompt}");
-    let after = &prompt[prompt.find(EARLIER).unwrap()..];
+    let (_, after) = prompt.split_once(EARLIER).unwrap();
     assert!(
         after.contains(
             "Yours replaces it, so it must still describe the unit's whole change: keep what \
@@ -7579,7 +7578,7 @@ fn a_build_that_fixes_a_finding_is_given_the_summary_the_earlier_build_left() {
     };
     run(&repo, &tools(&repo, &fakes)).success();
     let prompt = rebuild_prompt(&repo);
-    let after = &prompt[prompt.find(EARLIER).expect(&prompt)..];
+    let (_, after) = prompt.split_once(EARLIER).expect(&prompt);
     assert!(after.contains("\n\nbuilt the thing\n"), "{prompt}");
 }
 
@@ -8818,7 +8817,8 @@ fn origins_after(repo: &Repo, fakes: &Fakes, line: &str) -> Vec<serde_json::Valu
 fn the_change_that_introduced_the_defect_is_kept_with_the_unit_its_commit_closes() {
     let repo = Repo::new();
     let commit = main_commit(&repo, "feat: guard\n\nWhy.\n\nCloses #3\n");
-    let line = format!("INTRODUCED BY: {} it dropped the guard", &commit[..9]);
+    let short = commit.get(..9).unwrap();
+    let line = format!("INTRODUCED BY: {short} it dropped the guard");
     let kept = origins_after(&repo, &Fakes::passing(), &line);
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(kept[0]["unit"], "5");
