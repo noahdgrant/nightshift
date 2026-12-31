@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use clap::Args as ClapArgs;
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::approvals::{approval_in_force, FileApprovals};
@@ -9,12 +10,16 @@ use crate::offers::{self, Offers};
 use crate::record_approval::{self, Begun, Waits};
 use crate::runlog::{Reason, Resume, RunLog};
 use crate::state::State;
+use crate::states::after_merge::{self, Unchecked};
 use crate::states::{self, findings, left, ship};
 use crate::transcripts::Transcripts;
 use crate::vcs::Vcs;
 use crate::{
     artifact, auto, forge, harness, lock, manifest, places, status, token_totals, vcs, workspace,
 };
+
+/// The state of a change request that can still merge.
+const OPEN: &str = "open";
 
 #[derive(Clone, Copy, PartialEq)]
 enum ChecksRead {
@@ -107,6 +112,7 @@ pub fn run(args: Args) -> Result<()> {
                 FindingsText::CountsOnly
             },
         )?;
+        let detail = json!(detail);
         println!("{detail}");
         return Ok(());
     }
@@ -124,18 +130,17 @@ pub fn run(args: Args) -> Result<()> {
             )?);
         }
         if args.json {
-            items.iter().for_each(|item| println!("{item}"));
+            items.iter().for_each(|item| println!("{}", json!(item)));
         } else if items.is_empty() {
             println!("Nothing needs a person.");
         } else {
             for item in &items {
-                let text = |key: &str| terminal_safe(item[key].as_str().unwrap_or_default());
                 println!(
                     "#{} {}\n    {}: {}",
-                    item["unit"],
-                    text("title"),
-                    text("what"),
-                    text("where")
+                    item.unit,
+                    terminal_safe(&item.title),
+                    terminal_safe(&item.what),
+                    terminal_safe(&item.place)
                 );
             }
         }
@@ -164,28 +169,26 @@ pub(crate) fn units_list(root: &std::path::Path) -> Result<Vec<Value>> {
                 unit,
                 ChecksRead::Skip,
             )?;
-            area_waits_describe(&mut described, unit, &taken);
+            described.waits_for_areas = area_waits_describe(unit, &taken);
             let named: Vec<String> = auto::blockers_undocumented(unit, &open)
                 .iter()
                 .map(|n| format!("#{n}"))
                 .collect();
             if !named.is_empty() {
-                described["blocker_note"] = format!(
+                described.blocker_note = Some(format!(
                     "blocked by {} in a line that is not in the documented form, a `Blocked by: #a, #b` first line",
                     named.join(", ")
-                )
-                .into();
+                ));
             }
-            Ok(described)
+            Ok(json!(described))
         })
         .collect()
 }
 
-fn area_waits_describe(described: &mut Value, unit: &Unit, taken: &Taken) {
+fn area_waits_describe(unit: &Unit, taken: &Taken) -> Option<Value> {
     let waits = taken.waits_of(unit);
-    if !waits.is_empty() && unit.labels.iter().any(|l| l == auto::READY) {
-        described["waits_for_areas"] = areas::waits_json(&waits);
-    }
+    (!waits.is_empty() && unit.labels.iter().any(|l| l == auto::READY))
+        .then(|| areas::waits_json(&waits))
 }
 
 /// Anyone who opens an issue chooses its title, which must not send control sequences to the
@@ -248,6 +251,58 @@ fn repair_command(
     }
 }
 
+/// A unit as `ns unit list` prints it.
+#[derive(Serialize)]
+struct Described {
+    unit: u64,
+    title: String,
+    status: Option<String>,
+    state: Option<String>,
+    moved_at: Option<u64>,
+    change_request: Option<ChangeRequestDescribed>,
+    approved: Option<Value>,
+    running: Option<Running>,
+    /// Only ever `true`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stale: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    offer: Option<OfferDescribed>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waits_for_areas: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blocker_note: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ChangeRequestDescribed {
+    url: String,
+    state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checks: Option<ChecksDescribed>,
+    /// Whether the unit has the newest base branch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+struct ChecksDescribed {
+    state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failing: Option<Vec<String>>,
+}
+
+#[derive(Serialize)]
+struct Running {
+    pid: u32,
+    since: u64,
+}
+
+#[derive(Serialize)]
+struct OfferDescribed {
+    id: String,
+    claimed: bool,
+}
+
 fn unit_describe(
     forge: &dyn Forge,
     vcs: &dyn Vcs,
@@ -256,7 +311,7 @@ fn unit_describe(
     queue: bool,
     unit: &Unit,
     checks: ChecksRead,
-) -> Result<Value> {
+) -> Result<Described> {
     let id = unit.number.to_string();
     let last = log.last_move(&id)?;
     let wanted = workspace::locate(root, &id)?;
@@ -264,22 +319,26 @@ fn unit_describe(
         None => None,
         Some(cr) => {
             let state = match cr.state {
-                ChangeState::Open => "open",
+                ChangeState::Open => OPEN,
                 ChangeState::Merged => "merged",
                 ChangeState::Closed => "closed",
             };
-            let mut described = json!({ "url": cr.url, "state": state });
+            let mut described = ChangeRequestDescribed {
+                url: cr.url,
+                state,
+                checks: None,
+                base: None,
+            };
             if checks == ChecksRead::Read && cr.state == ChangeState::Open {
-                described["checks"] =
-                    checks_describe(forge.change_request_checks_get(root, cr.number)?);
+                let checks = forge.change_request_checks_get(root, cr.number)?;
+                described.checks = Some(checks_describe(checks));
             }
             if queue && cr.state == ChangeState::Open && wanted.path.exists() {
-                described["base"] = match ship::base_behind(vcs, log, root, &wanted.path, &id) {
+                described.base = Some(match ship::base_behind(vcs, log, root, &wanted.path, &id) {
                     Ok(Some(_)) => "behind",
                     Ok(None) => "current",
                     Err(_) => "unknown",
-                }
-                .into();
+                });
             }
             Some(described)
         }
@@ -290,44 +349,45 @@ fn unit_describe(
         .labels
         .iter()
         .find(|l| l.starts_with(auto::STATE_PREFIX));
-    let open = change_request
-        .as_ref()
-        .is_some_and(|cr| cr["state"] == "open");
+    let open = change_request.as_ref().is_some_and(|cr| cr.state == OPEN);
     let approved = if open {
         let approvals = FileApprovals::open(vcs, root)?;
         approval_in_force(&approvals, log, unit.number, chrono::Local::now())?.map(|a| a.json())
     } else {
         None
     };
-    let mut described = json!({
-        "unit": unit.number,
-        "title": unit.title,
-        "status": label,
-        "state": last.as_ref().map(|m| m.to.to_string()),
-        "moved_at": last.and_then(|m| m.at),
-        "change_request": change_request,
-        "approved": approved,
-        "running": running.as_ref().map(|h| json!({ "pid": h.pid, "since": h.since })),
-    });
-    if running.is_none() && is_stale(forge, root, &state_dir, unit)? {
-        described["stale"] = true.into();
-    }
-    let offers = Offers::of(&state_dir).list()?;
-    if let Some(offer) = offers.iter().find(|o| o.unit == unit.number) {
-        described["offer"] =
-            json!({ "id": offer.id, "claimed": offer.status == offers::Status::Claimed });
-    }
-    Ok(described)
+    let stale = running.is_none() && is_stale(forge, root, &state_dir, unit)?;
+    let mut offers = Offers::of(&state_dir).list()?.into_iter();
+    let offer = offers.find(|o| o.unit == unit.number);
+    Ok(Described {
+        unit: unit.number,
+        title: unit.title.clone(),
+        status: label.cloned(),
+        state: last.as_ref().map(|m| m.to.to_string()),
+        moved_at: last.and_then(|m| m.at),
+        change_request,
+        approved,
+        running: running.map(|h| Running {
+            pid: h.pid,
+            since: h.since,
+        }),
+        stale: stale.then_some(true),
+        offer: offer.map(|o| OfferDescribed {
+            claimed: o.status == offers::Status::Claimed,
+            id: o.id,
+        }),
+        waits_for_areas: None,
+        blocker_note: None,
+    })
 }
 
-fn checks_describe(checks: Checks) -> Value {
-    match checks {
-        Checks::Passed(_) => json!({ "state": "passing" }),
-        Checks::Failed(names) | Checks::Infra(names) => {
-            json!({ "state": "failing", "failing": names })
-        }
-        Checks::Pending | Checks::NoneReported => json!({ "state": "pending" }),
-    }
+fn checks_describe(checks: Checks) -> ChecksDescribed {
+    let (state, failing) = match checks {
+        Checks::Passed(_) => ("passing", None),
+        Checks::Failed(names) | Checks::Infra(names) => ("failing", Some(names)),
+        Checks::Pending | Checks::NoneReported => ("pending", None),
+    };
+    ChecksDescribed { state, failing }
 }
 
 fn approval_waits_find(
@@ -351,17 +411,53 @@ fn approval_waits_find(
     Ok(record_approval::waits_find(unit, &comments, begun))
 }
 
+/// A unit a person must act on.
+#[derive(Serialize)]
+struct Item {
+    unit: u64,
+    title: String,
+    action: &'static str,
+    what: String,
+    #[serde(rename = "where")]
+    place: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stopped: Option<StoppedIn>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checks: Option<ChecksDescribed>,
+    /// The state it waits to run, at a gate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting: Option<String>,
+}
+
+/// Where a unit got stuck.
+#[derive(Serialize)]
+struct StoppedIn {
+    reason: Option<&'static str>,
+    state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next: Option<String>,
+}
+
 fn attention_find(
     forge: &dyn Forge,
     vcs: &dyn Vcs,
     log: &RunLog,
     root: &std::path::Path,
     unit: &Unit,
-) -> Result<Option<Value>> {
+) -> Result<Option<Item>> {
     let has = |label: &str| unit.labels.iter().any(|l| l == label);
     let n = unit.number;
     let id = n.to_string();
-    let item = |action: &str, what: &str, place: &str| json!({ "unit": n, "title": unit.title, "action": action, "what": what, "where": place });
+    let item = |action: &'static str, what: &str, place: &str| Item {
+        unit: n,
+        title: unit.title.clone(),
+        action,
+        what: what.to_string(),
+        place: place.to_string(),
+        stopped: None,
+        checks: None,
+        waiting: None,
+    };
     if has(status::NEEDS_INFO) {
         return Ok(Some(item(
             "decide",
@@ -413,26 +509,27 @@ fn attention_find(
         let moved = moved
             .and_then(|e| Some(format!("; {}", e.why?)))
             .unwrap_or_default();
-        let mut told = json!({ "reason": reason, "state": state });
-        let mut found = match repair_command(vcs, root, &id, stopped.from) {
-            Some(command) => {
-                told["next"] = command.as_str().into();
-                item(
-                    "stuck",
-                    &format!(
-                        "its workspace was changed since it got stuck{why}{moved}; build on that"
-                    ),
-                    &command,
-                )
-            }
+        let next = repair_command(vcs, root, &id, stopped.from);
+        let found = match &next {
+            Some(command) => item(
+                "stuck",
+                &format!("its workspace was changed since it got stuck{why}{moved}; build on that"),
+                command,
+            ),
             None => item(
                 "stuck",
                 &format!("read why it got stuck{why}{moved}"),
                 &format!("ns unit show {n}"),
             ),
         };
-        found["stopped"] = told;
-        return Ok(Some(found));
+        return Ok(Some(Item {
+            stopped: Some(StoppedIn {
+                reason,
+                state,
+                next,
+            }),
+            ..found
+        }));
     }
     if is_stale(forge, root, &vcs.state_dir_find(root)?, unit)? {
         return Ok(Some(
@@ -468,12 +565,9 @@ fn attention_find(
         }
         Some(cr) if cr.state == ChangeState::Open => {
             let checks = checks_describe(forge.change_request_checks_get(root, cr.number)?);
-            let said = match checks["failing"].as_array() {
-                Some(names) => {
-                    let names: Vec<&str> = names.iter().filter_map(Value::as_str).collect();
-                    format!("failing: {}", names.join(", "))
-                }
-                None => checks["state"].as_str().unwrap_or_default().to_string(),
+            let said = match &checks.failing {
+                Some(names) => format!("failing: {}", names.join(", ")),
+                None => checks.state.to_string(),
             };
             let why = match dir.exists() {
                 true => match ship::holds_list(vcs, root, &dir, &id) {
@@ -483,13 +577,15 @@ fn attention_find(
                 false => None,
             };
             let why = why.map(|why| format!("; {why}")).unwrap_or_default();
-            let mut found = item(
+            let found = item(
                 "merge",
                 &format!("merge the change request; checks {said}{why}"),
                 &cr.url,
             );
-            found["checks"] = checks;
-            return Ok(Some(found));
+            return Ok(Some(Item {
+                checks: Some(checks),
+                ..found
+            }));
         }
         Some(_) | None => {}
     }
@@ -503,7 +599,7 @@ fn attention_find(
         .filter(|s| s.next().is_some());
     Ok(Some(match gate {
         Some(next) => {
-            let mut found = match repair_command(vcs, root, &id, cut_off_in(log, &id)) {
+            let found = match repair_command(vcs, root, &id, cut_off_in(log, &id)) {
                 Some(command) => item(
                     "gate",
                     &format!(
@@ -517,8 +613,10 @@ fn attention_find(
                     &format!("ns unit run {n}"),
                 ),
             };
-            found["waiting"] = next.to_string().into();
-            found
+            Item {
+                waiting: Some(next.to_string()),
+                ..found
+            }
         }
         None => item(
             "decide",
@@ -526,6 +624,48 @@ fn attention_find(
             &unit.url,
         ),
     }))
+}
+
+/// A unit as `ns unit show` prints it.
+#[derive(Serialize)]
+struct Detail {
+    #[serde(flatten)]
+    described: Described,
+    records: Value,
+    attempt: Option<u32>,
+    max_attempts: u32,
+    conflict_returns: usize,
+    tokens: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waits_for_approval: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waits_for: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stopped: Option<StoppedIn>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unreviewed: Option<UnreviewedCommit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    after_merge: Option<Vec<Unchecked>>,
+    #[serde(flatten)]
+    in_workspace: Option<InWorkspace>,
+}
+
+#[derive(Serialize)]
+struct UnreviewedCommit {
+    commit: Option<String>,
+    why: Option<String>,
+}
+
+/// What only the workspace says of a unit, so none of it is there once that is removed.
+#[derive(Serialize)]
+struct InWorkspace {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    needs: Option<Value>,
+    artifacts: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    findings: Option<Value>,
 }
 
 fn unit_detail(
@@ -536,74 +676,89 @@ fn unit_detail(
     queue: bool,
     unit: &Unit,
     text: FindingsText,
-) -> Result<Value> {
+) -> Result<Detail> {
     let id = unit.number.to_string();
     let mut described = unit_describe(forge, vcs, log, root, queue, unit, ChecksRead::Read)?;
     let areas = Areas::open(vcs, root)?;
     if unit.labels.iter().any(|l| l == auto::READY) && areas.due(unit.number)? {
-        area_waits_describe(&mut described, unit, &areas.taken(&forge.unit_list(root)?)?);
+        described.waits_for_areas =
+            area_waits_describe(unit, &areas.taken(&forge.unit_list(root)?)?);
     }
     let comments = forge.unit_comments_list(root, unit.number)?;
-    described["records"] = record_approval::describe(unit, &comments);
-    if let Some(waits) = approval_waits_find(forge, log, root, unit)? {
-        described["waits_for_approval"] = waits.why.into();
-        described["next"] = waits.next.into();
-    }
-    described["attempt"] = json!(log.attempt(&id)?);
-    described["max_attempts"] = manifest::max_attempts_read(root)?.into();
-    described["conflict_returns"] = log.conflict_returns(&id)?.into();
-    if let Some(since) = described["running"]["since"].as_u64() {
-        if let Some(other) = log.waits_for(&id, since)? {
-            described["waits_for"] = other.into();
-        }
-    }
+    let waits = approval_waits_find(forge, log, root, unit)?;
+    let (waits_for_approval, mut next) = waits.map(|w| (w.why, w.next)).unzip();
+    let attempt = log.attempt(&id)?;
+    let max_attempts = manifest::max_attempts_read(root)?;
+    let conflict_returns = log.conflict_returns(&id)?;
+    let waits_for = match &described.running {
+        Some(running) => log.waits_for(&id, running.since)?,
+        None => None,
+    };
     let kept = Transcripts::open(vcs, root)?.sessions(&id)?;
-    described["tokens"] = token_totals::read(&*harness::get(), &kept).json();
     let last = log.last_move(&id)?;
     let stuck = last.filter(|m| m.to == State::Stuck);
-    if let Some(m) = &stuck {
-        described["stopped"] = json!({
-            "reason": m.reason.map(|r| r.name()),
-            "state": m.from.map(|s| s.to_string()),
-        });
-        if let Some(command) = repair_command(vcs, root, &id, m.from) {
-            described["stopped"]["next"] = command.into();
-        }
-    }
-    if stuck.is_none() && described["running"].is_null() && described.get("next").is_none() {
+    let stopped = stuck.as_ref().map(|m| StoppedIn {
+        reason: m.reason.map(|r| r.name()),
+        state: m.from.map(|s| s.to_string()),
+        next: repair_command(vcs, root, &id, m.from),
+    });
+    if stuck.is_none() && described.running.is_none() && next.is_none() {
         let repair = repair_command(vcs, root, &id, cut_off_in(log, &id));
-        let resume = || (described["stale"] == true).then(|| format!("ns unit run {id}"));
-        if let Some(command) = repair.or_else(resume) {
-            described["next"] = command.into();
-        }
+        let resume = || described.stale.map(|_| format!("ns unit run {id}"));
+        next = repair.or_else(resume);
     }
-    if let Some(entry) = log.unreviewed_last(&id)? {
-        described["unreviewed"] = json!({ "commit": entry.unreviewed.read(), "why": entry.why });
-    }
-    let left = states::after_merge::outstanding_shown(log, &id)?;
-    if !left.is_empty() {
-        described["after_merge"] = json!(left);
-    }
+    let unreviewed = log.unreviewed_last(&id)?.map(|entry| UnreviewedCommit {
+        commit: entry.unreviewed.read().cloned(),
+        why: entry.why,
+    });
+    let left = after_merge::outstanding_shown(log, &id)?;
     let wanted = workspace::locate(root, &id)?;
-    if !wanted.path.exists() {
-        return Ok(described);
-    }
-    let dir = wanted.path;
-    let open = described["change_request"]["state"] == "open";
-    let waiting = described["status"] == status::WAITING_FOR_HUMAN;
+    let in_workspace = wanted
+        .path
+        .exists()
+        .then(|| workspace_describe(vcs, root, &wanted.path, &described, stuck, text))
+        .transpose()?;
+    Ok(Detail {
+        described,
+        records: record_approval::describe(unit, &comments),
+        attempt,
+        max_attempts,
+        conflict_returns,
+        tokens: token_totals::read(&*harness::get(), &kept).json(),
+        waits_for_approval,
+        next,
+        waits_for,
+        stopped,
+        unreviewed,
+        after_merge: (!left.is_empty()).then_some(left),
+        in_workspace,
+    })
+}
+
+fn workspace_describe(
+    vcs: &dyn Vcs,
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    described: &Described,
+    stuck: Option<crate::runlog::Move>,
+    text: FindingsText,
+) -> Result<InWorkspace> {
+    let id = described.unit.to_string();
+    let open = described
+        .change_request
+        .as_ref()
+        .is_some_and(|cr| cr.state == OPEN);
+    let waiting = described.status.as_deref() == Some(status::WAITING_FOR_HUMAN);
     let held = if open && waiting {
         ReviewHold::Held
     } else {
         ReviewHold::NotHeld
     };
-    if let Some(needs) = needs_find(vcs, root, &dir, &id, stuck, held)? {
-        described["needs"] = needs;
-    }
-    described["artifacts"] = artifacts_list(&dir, &id);
-    if let Some(found) = findings_read(&dir, &id, text) {
-        described["findings"] = found;
-    }
-    Ok(described)
+    Ok(InWorkspace {
+        needs: needs_find(vcs, root, dir, &id, stuck, held)?,
+        artifacts: artifacts_list(dir, &id),
+        findings: findings_read(dir, &id, text),
+    })
 }
 
 fn needs_find(

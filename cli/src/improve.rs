@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{anyhow, bail, Context, Result};
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::auto::NEEDS_TRIAGE;
@@ -380,19 +381,29 @@ fn file(
     Ok(number)
 }
 
+#[derive(Serialize)]
+struct ProposalLine<'a> {
+    title: &'a str,
+    rubric: &'a str,
+    cause: &'a str,
+    layer: &'static str,
+    labels: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unit: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dry_run: Option<bool>,
+}
+
 fn line(proposal: &Proposal, number: Option<u64>) -> Value {
-    let mut line = json!({
-        "title": proposal.title,
-        "rubric": proposal.rubric,
-        "cause": proposal.cause,
-        "layer": proposal.layer.name(),
-        "labels": proposal.labels,
-    });
-    match number {
-        Some(number) => line["unit"] = number.into(),
-        None => line["dry_run"] = true.into(),
-    }
-    line
+    json!(ProposalLine {
+        title: &proposal.title,
+        rubric: &proposal.rubric,
+        cause: &proposal.cause,
+        layer: proposal.layer.name(),
+        labels: &proposal.labels,
+        unit: number,
+        dry_run: number.is_none().then_some(true),
+    })
 }
 
 #[cfg(test)]

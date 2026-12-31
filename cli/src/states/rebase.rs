@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
+use serde::Serialize;
 use serde_json::json;
 
 use super::{
@@ -262,6 +263,17 @@ fn evidence_join(dir: &Path, id: &str, first: &str, told: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(Serialize)]
+struct Event<'a> {
+    unit: &'a str,
+    state: String,
+    rebase: &'static str,
+    onto: &'a str,
+    base: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<&'static str>,
+}
+
 fn event_log(
     ctx: &Context,
     root: &Path,
@@ -270,20 +282,19 @@ fn event_log(
     went: Went,
     moved: &Moved,
 ) -> Result<()> {
-    let mut event = json!({
-        "unit": id,
-        "state": state.to_string(),
-        "rebase": match went {
-            Went::Clean => "clean",
-            Went::Conflict => "conflict",
-            Went::Skipped(_) => "skipped",
-        },
-        "onto": moved.onto,
-        "base": moved.base,
+    let (rebase, why) = match went {
+        Went::Clean => ("clean", None),
+        Went::Conflict => ("conflict", None),
+        Went::Skipped(why) => ("skipped", Some(why)),
+    };
+    let event = json!(Event {
+        unit: id,
+        state: state.to_string(),
+        rebase,
+        onto: &moved.onto,
+        base: &moved.base,
+        why,
     });
-    if let Went::Skipped(why) = went {
-        event["why"] = why.into();
-    }
     println!("{}", runlog::event_printed(&event));
     RunLog::open(ctx.vcs.as_ref(), root)?.append(&event)
 }

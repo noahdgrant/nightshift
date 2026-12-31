@@ -1,7 +1,8 @@
 use std::path::Path;
 
 use anyhow::{anyhow, bail, Context as _, Result};
-use serde_json::json;
+use serde::Serialize;
+use serde_json::{json, Value};
 
 use super::build_summary::{BuildSummary, REVIEWED};
 use super::left::LEFT_SNAPSHOT;
@@ -9,7 +10,7 @@ use super::{after_merge, escaped_case, session_run, Context, BUILT_SNAPSHOT};
 use crate::approvals::{Approvals, FileApprovals};
 use crate::artifact::{self, DIR};
 use crate::escapes;
-use crate::forge::{ChangeRequest, ChangeState, Forge};
+use crate::forge::{ChangeRequest, ChangeState, EpochSeconds, Forge};
 use crate::grades;
 use crate::harness::{halt_of, unclaimed_of, Task, Writes};
 use crate::manifest::{self, Retrospective};
@@ -158,6 +159,14 @@ pub fn merged_grade(ctx: &mut Context) -> Result<Late> {
     })
 }
 
+#[derive(Serialize)]
+struct MergedEvent<'a> {
+    unit: &'a str,
+    merged: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merged_at: Option<EpochSeconds>,
+}
+
 /// `ns grade list` counts a unit as merged by the `merged_at` logged here.
 pub fn merged_note(
     log: &RunLog,
@@ -168,12 +177,21 @@ pub fn merged_note(
     if let Ok(number) = unit.parse() {
         approvals.approval_unit_revoke(number)?;
     }
-    let mut event = json!({ "unit": unit, "merged": cr.number });
-    if let Some(merged_at) = cr.merged_at {
-        event["merged_at"] = merged_at.into();
-    }
+    let event = json!(MergedEvent {
+        unit,
+        merged: cr.number,
+        merged_at: cr.merged_at,
+    });
     println!("{}", runlog::event_printed(&event));
     log.append(&event)
+}
+
+#[derive(Serialize)]
+struct GradeLine<'a> {
+    #[serde(flatten)]
+    line: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<&'a str>,
 }
 
 fn grade(
@@ -267,11 +285,10 @@ fn grade(
             .iter()
             .find(|r| r.name == grade.rubric)
             .is_some_and(|r| grade.score >= r.pass);
-        let mut line = grades::line(&id, &grade, pass, &base, &used);
-        if let Some(model) = &model {
-            line["model"] = model.as_str().into();
-        }
-        store.append(&line)?;
+        store.append(&json!(GradeLine {
+            line: grades::line(&id, &grade, pass, &base, &used),
+            model: model.as_deref(),
+        }))?;
     }
     Ok(())
 }

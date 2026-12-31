@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::forge::{self, Forge, Unit, DISCLOSURE};
@@ -39,21 +40,32 @@ pub struct Filed {
     pub faults: Vec<String>,
 }
 
+#[derive(Serialize)]
+struct Line<'a> {
+    title: &'a str,
+    labels: &'a [String],
+    #[serde(rename = "type")]
+    native_type: Option<&'a str>,
+    parent: Option<u64>,
+    blocked_by: &'a [u64],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unit: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dry_run: Option<bool>,
+}
+
 impl Filed {
     /// `faults` are left out: they are for a person.
     pub fn line(&self) -> Value {
-        let mut line = json!({
-            "title": self.title,
-            "labels": self.labels,
-            "type": self.native_type,
-            "parent": self.parent,
-            "blocked_by": self.blocked_by,
-        });
-        match self.unit {
-            Some(unit) => line["unit"] = unit.into(),
-            None => line["dry_run"] = true.into(),
-        }
-        line
+        json!(Line {
+            title: &self.title,
+            labels: &self.labels,
+            native_type: self.native_type.as_deref(),
+            parent: self.parent,
+            blocked_by: &self.blocked_by,
+            unit: self.unit,
+            dry_run: self.unit.is_none().then_some(true),
+        })
     }
 }
 

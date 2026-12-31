@@ -7,7 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde::Serialize;
+use serde_json::{json, Value};
 
 use crate::loose;
 use crate::record_approval::RecordsSeen;
@@ -198,14 +199,29 @@ impl Reason {
     }
 }
 
+#[derive(Serialize)]
+struct Printed<'a> {
+    #[serde(flatten)]
+    event: &'a Value,
+    /// Last, so it takes the place of the one in `event`.
+    unit: u64,
+}
+
+#[derive(Serialize)]
+struct Kept<'a> {
+    #[serde(flatten)]
+    event: &'a Value,
+    at: u64,
+}
+
 /// The run log keeps `unit` as the string it has always held there, so its readers and the logs
 /// already written agree.
 pub fn event_printed(event: &Value) -> Value {
-    let mut printed = event.clone();
-    if let Some(number) = event["unit"].as_str().and_then(|u| u.parse::<u64>().ok()) {
-        printed["unit"] = number.into();
+    let unit = event.get("unit").and_then(Value::as_str);
+    match unit.and_then(|u| u.parse().ok()) {
+        Some(unit) => json!(Printed { event, unit }),
+        None => event.clone(),
     }
-    printed
 }
 
 impl RunLog {
@@ -242,9 +258,8 @@ impl RunLog {
     }
 
     pub fn append(&self, event: &Value) -> Result<()> {
-        let mut event = event.clone();
         let at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-        event["at"] = at.into();
+        let event = json!(Kept { event, at });
         std::fs::create_dir_all(self.path.parent().context("the run log has no directory")?)?;
         let mut file = std::fs::OpenOptions::new()
             .create(true)

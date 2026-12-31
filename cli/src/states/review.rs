@@ -1,4 +1,5 @@
 use anyhow::{Context as _, Result};
+use serde::Serialize;
 
 use super::build_summary::{self, BuildSummary, Missing};
 use super::findings::{self, Names, Said, Status};
@@ -929,6 +930,19 @@ fn screenshots_section(shots: &Screenshots) -> String {
     )
 }
 
+#[derive(Serialize)]
+struct JudgedEvent<'a> {
+    unit: &'a str,
+    state: &'static str,
+    round: usize,
+    judged: &'a str,
+    base: &'a str,
+    verdict: &'static str,
+    /// Not there when no session said whether the change departs from the plan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    departed: Option<bool>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn conclude(
     dir: &std::path::Path,
@@ -974,15 +988,16 @@ fn conclude(
     )?;
     let path = reviews.keep(&text)?;
     seen.keep(dir, id)?;
-    let mut entry = serde_json::json!({
-        "unit": id, "state": "review", "round": round,
-        "judged": seen.head, "base": seen.base, "verdict": verdict.word(),
-    });
     let said: Vec<bool> = kept.iter().filter_map(|s| departed(&s.text)).collect();
-    if !said.is_empty() {
-        entry["departed"] = said.contains(&true).into();
-    }
-    log.append(&entry)?;
+    log.append(&serde_json::json!(JudgedEvent {
+        unit: id,
+        state: "review",
+        round,
+        judged: seen.head,
+        base: seen.base,
+        verdict: verdict.word(),
+        departed: (!said.is_empty()).then(|| said.contains(&true)),
+    }))?;
     let mut facts = facts(kept, &text, &path);
     facts.requirements = Some(proof.verdict.clone());
     facts.outstanding = (!proof.outstanding.is_empty()).then(|| proof.outstanding.clone());

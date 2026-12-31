@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{Datelike, NaiveDate};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -79,10 +79,6 @@ impl Part {
             files: code,
         })
     }
-
-    fn json(&self) -> Value {
-        json!({ "part": self.number, "parts": self.of, "files": self.files })
-    }
 }
 
 fn parts_count(bytes: u64) -> u64 {
@@ -135,10 +131,13 @@ pub struct Line {
 }
 
 pub fn planned_line(date: NaiveDate, part: &Part) -> Value {
-    let mut line = part.json();
-    line["scan"] = "planned".into();
-    line["date"] = date.to_string().into();
-    line
+    json!({
+        "part": part.number,
+        "parts": part.of,
+        "files": part.files,
+        "scan": "planned",
+        "date": date.to_string(),
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -225,22 +224,23 @@ impl Judged {
     /// A finding that is withheld is told by its file, and one that was taken for it by its own
     /// place too, for it may be another.
     fn json(&self) -> Value {
-        let (result, more) = match &self.outcome {
-            Outcome::New(Kept::Unit(unit)) => ("filed", json!({ "unit": unit })),
-            Outcome::Known(Kept::Unit(unit)) => ("known", json!({ "unit": unit })),
-            Outcome::New(Kept::Withheld(path)) => {
-                return json!({ "result": "withheld", "withheld": path })
+        let title = &self.title;
+        match &self.outcome {
+            Outcome::New(Kept::Unit(unit)) => {
+                json!({ "result": "filed", "unit": unit, "title": title })
             }
+            Outcome::Known(Kept::Unit(unit)) => {
+                json!({ "result": "known", "unit": unit, "title": title })
+            }
+            Outcome::New(Kept::Withheld(path)) => json!({ "result": "withheld", "withheld": path }),
             Outcome::Known(Kept::Withheld(path)) => {
-                return json!({ "result": "known", "withheld": path, "place": self.place })
+                json!({ "result": "known", "withheld": path, "place": self.place })
             }
-            Outcome::Rejected(why) => ("rejected", json!({ "reason": why })),
-            Outcome::LeftOut(why) => ("left_out", json!({ "reason": why })),
-        };
-        let mut line = more;
-        line["result"] = result.into();
-        line["title"] = self.title.as_str().into();
-        line
+            Outcome::Rejected(why) => {
+                json!({ "result": "rejected", "reason": why, "title": title })
+            }
+            Outcome::LeftOut(why) => json!({ "result": "left_out", "reason": why, "title": title }),
+        }
     }
 }
 
@@ -253,6 +253,27 @@ pub struct Scan {
     cost: Sum,
     stopped: bool,
     failure: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ScanLine<'a> {
+    part: u64,
+    parts: u64,
+    files: &'a [String],
+    scan: &'static str,
+    date: String,
+    filed: Vec<u64>,
+    withheld: Vec<&'a PathBuf>,
+    known: Vec<u64>,
+    known_withheld: Vec<&'a PathBuf>,
+    rejected: usize,
+    left_out: usize,
+    tokens: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
+    /// Only in the line this machine keeps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    findings: Option<Vec<Value>>,
 }
 
 impl Scan {
@@ -299,32 +320,35 @@ impl Scan {
 
     /// As it is printed: with no word of what a finding is about.
     pub fn line(&self) -> Value {
-        let mut line = self.part.json();
-        line["scan"] = match (self.failed(), self.stopped) {
-            (true, _) => "failed",
-            (false, true) => "stopped",
-            (false, false) => "scanned",
-        }
-        .into();
-        line["date"] = self.date.to_string().into();
-        line["filed"] = self.filed().into();
-        line["withheld"] = json!(self.withheld());
-        line["known"] = self.known().into();
-        line["known_withheld"] = json!(self.known_withheld());
-        line["rejected"] = self.rejected().into();
-        line["left_out"] = self.left_out().into();
-        line["tokens"] = self.cost.json();
-        if let Some(why) = &self.failure {
-            line["reason"] = why.as_str().into();
-        }
-        line
+        json!(self.line_build(None))
     }
 
     /// As this machine keeps it, with each finding.
     fn line_kept(&self) -> Value {
-        let mut line = self.line();
-        line["findings"] = self.findings.iter().map(Judged::json).collect();
-        line
+        json!(self.line_build(Some(self.findings.iter().map(Judged::json).collect())))
+    }
+
+    fn line_build(&self, findings: Option<Vec<Value>>) -> ScanLine<'_> {
+        ScanLine {
+            part: self.part.number,
+            parts: self.part.of,
+            files: &self.part.files,
+            scan: match (self.failed(), self.stopped) {
+                (true, _) => "failed",
+                (false, true) => "stopped",
+                (false, false) => "scanned",
+            },
+            date: self.date.to_string(),
+            filed: self.filed(),
+            withheld: self.withheld(),
+            known: self.known(),
+            known_withheld: self.known_withheld(),
+            rejected: self.rejected(),
+            left_out: self.left_out(),
+            tokens: self.cost.json(),
+            reason: self.failure.as_deref(),
+            findings,
+        }
     }
 
     pub fn describe(&self) -> String {

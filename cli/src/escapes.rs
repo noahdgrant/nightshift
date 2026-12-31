@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::Result;
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::forge::{ChangeRequest, ChangeState, EpochSeconds, Unit};
@@ -147,6 +148,16 @@ pub fn merge_keep(ctx: &Context, root: &Path, id: &str) -> Result<()> {
     }
 }
 
+#[derive(Serialize)]
+struct MergedEvent<'a> {
+    unit: &'a str,
+    change_request: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merged_at: Option<EpochSeconds>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merged_as: Option<&'a str>,
+}
+
 fn merged_keep(ctx: &Context, root: &Path, id: &str, cr: &ChangeRequest) -> Result<()> {
     let log = RunLog::open(ctx.vcs.as_ref(), root)?;
     let kept = match (&cr.merged_as, cr.merged_at) {
@@ -159,14 +170,12 @@ fn merged_keep(ctx: &Context, root: &Path, id: &str, cr: &ChangeRequest) -> Resu
     if kept {
         return Ok(());
     }
-    let mut event = json!({ "unit": id, "change_request": cr.number });
-    if let Some(at) = cr.merged_at {
-        event["merged_at"] = at.into();
-    }
-    if let Some(commit) = &cr.merged_as {
-        event["merged_as"] = commit.as_str().into();
-    }
-    log.append(&event)
+    log.append(&json!(MergedEvent {
+        unit: id,
+        change_request: cr.number,
+        merged_at: cr.merged_at,
+        merged_as: cr.merged_as.as_deref(),
+    }))
 }
 
 fn is_fix(unit: &Unit) -> bool {

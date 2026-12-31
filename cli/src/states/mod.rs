@@ -40,6 +40,8 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Local};
+use serde::Serialize;
+use serde_json::{json, Value};
 
 use crate::forge::{self, Forge, Unit};
 use crate::harness::{self, Events, Harness, KeptModel, Reply, RunsOn, Task, TimedOut};
@@ -142,6 +144,65 @@ pub struct SessionVerdict {
     pub verdict: Option<verdict::Verdict>,
 }
 
+/// An event with the facts, as they are printed and logged.
+#[derive(Serialize)]
+struct WithFacts<'a> {
+    #[serde(flatten)]
+    event: &'a Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verdict: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    findings: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    not_confirmed: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    requirements: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outstanding: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    change_request: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conflicts: Option<Vec<ConflictSeen<'a>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    artifact: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sessions: Option<Vec<SessionSeen<'a>>>,
+}
+
+#[derive(Serialize)]
+struct ConflictSeen<'a> {
+    file: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    commit: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct SessionSeen<'a> {
+    name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verdict: Option<&'static str>,
+}
+
+impl ConflictSeen<'_> {
+    fn of(conflict: &crate::vcs::Conflict) -> ConflictSeen<'_> {
+        ConflictSeen {
+            file: &conflict.file,
+            commit: conflict.commit.as_deref(),
+        }
+    }
+}
+
+impl SessionSeen<'_> {
+    fn of(session: &SessionVerdict) -> SessionSeen<'_> {
+        SessionSeen {
+            name: &session.name,
+            verdict: session.verdict.as_ref().map(verdict::Verdict::word),
+        }
+    }
+}
+
 /// A harness can write `VERDICT: ERROR` itself, and that word never reaches an event.
 pub(crate) fn reported(verdict: Option<verdict::Verdict>) -> Option<verdict::Verdict> {
     verdict.filter(|v| *v != verdict::Verdict::Error)
@@ -167,57 +228,27 @@ impl Facts {
         }
     }
 
-    pub fn onto(&self, event: &mut serde_json::Value) {
-        if let Some(v) = &self.verdict {
-            event["verdict"] = v.word().into();
-        }
-        if let Some(n) = self.findings {
-            event["findings"] = n.into();
-        }
-        if let Some(n) = self.not_confirmed {
-            event["not_confirmed"] = n.into();
-        }
-        if let Some(v) = &self.requirements {
-            event["requirements"] = v.word().into();
-        }
-        if let Some(ids) = &self.outstanding {
-            event["outstanding"] = ids.clone().into();
-        }
-        if let Some(url) = &self.change_request {
-            event["change_request"] = url.as_str().into();
-        }
-        if let Some(error) = &self.error {
-            event["error"] = error.as_str().into();
-        }
-        if let Some(conflicts) = &self.conflicts {
-            event["conflicts"] = conflicts
-                .iter()
-                .map(|c| {
-                    let mut entry = serde_json::json!({ "file": c.file });
-                    if let Some(commit) = &c.commit {
-                        entry["commit"] = commit.as_str().into();
-                    }
-                    entry
-                })
-                .collect::<Vec<_>>()
-                .into();
-        }
-        if let Some(path) = &self.artifact {
-            event["artifact"] = path.display().to_string().into();
-        }
-        if let Some(sessions) = &self.sessions {
-            event["sessions"] = sessions
-                .iter()
-                .map(|s| {
-                    let mut entry = serde_json::json!({ "name": s.name });
-                    if let Some(v) = &s.verdict {
-                        entry["verdict"] = v.word().into();
-                    }
-                    entry
-                })
-                .collect::<Vec<_>>()
-                .into();
-        }
+    pub fn onto(&self, event: &mut Value) {
+        let word = |v: &Option<verdict::Verdict>| v.as_ref().map(verdict::Verdict::word);
+        *event = json!(WithFacts {
+            event,
+            verdict: word(&self.verdict),
+            findings: self.findings,
+            not_confirmed: self.not_confirmed,
+            requirements: word(&self.requirements),
+            outstanding: self.outstanding.as_deref(),
+            change_request: self.change_request.as_deref(),
+            error: self.error.as_deref(),
+            conflicts: self
+                .conflicts
+                .as_ref()
+                .map(|conflicts| conflicts.iter().map(ConflictSeen::of).collect()),
+            artifact: self.artifact.as_ref().map(|p| p.display().to_string()),
+            sessions: self
+                .sessions
+                .as_ref()
+                .map(|sessions| sessions.iter().map(SessionSeen::of).collect()),
+        });
     }
 }
 

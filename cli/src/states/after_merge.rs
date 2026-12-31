@@ -172,6 +172,20 @@ struct Checked<'a> {
     heading: &'a str,
 }
 
+#[derive(Serialize)]
+struct ResultEvent<'a> {
+    unit: &'a str,
+    after_merge: &'a str,
+    result: &'static str,
+    item: &'a str,
+    reason: &'a str,
+    /// A later check of one left unchecked needs it, once the workspace it was read from is gone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    section: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    follow_up: Option<u64>,
+}
+
 fn check(
     ctx: &mut Context,
     root: &Path,
@@ -247,17 +261,7 @@ fn check(
             found: Found::Unchecked,
             reason: unanswered.clone(),
         });
-        let mut event = json!({
-            "unit": id,
-            "after_merge": item.id,
-            "result": answer.found.name(),
-            "item": item.line,
-            "reason": answer.reason,
-        });
-        // A later check needs it, once the workspace the section was read from is gone.
-        if answer.found == Found::Unchecked {
-            event["section"] = item.section.clone().into();
-        }
+        let mut follow_up = None;
         let mut said = format!(
             "- **{}** {}: {}\n  {}",
             item.id,
@@ -268,7 +272,7 @@ fn check(
         match answer.found {
             Found::Failed => match follow_up_file(ctx, root, &url, item, &answer.reason) {
                 Ok(number) => {
-                    event["follow_up"] = number.into();
+                    follow_up = Some(number);
                     said.push_str(&format!("\n  Filed as #{number}."));
                 }
                 Err(e) => {
@@ -281,6 +285,15 @@ fn check(
             },
             Found::Confirmed | Found::Unchecked => {}
         }
+        let event = json!(ResultEvent {
+            unit: &id,
+            after_merge: &item.id,
+            result: answer.found.name(),
+            item: &item.line,
+            reason: &answer.reason,
+            section: (answer.found == Found::Unchecked).then_some(item.section.as_str()),
+            follow_up,
+        });
         println!("{}", runlog::event_printed(&event));
         log.append(&event)?;
         report.push(said);

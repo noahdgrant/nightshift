@@ -6,6 +6,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::finding::{self, Intent, DECISION, SECTIONS};
@@ -54,6 +55,16 @@ pub struct Checked {
     pub outcome: Outcome,
 }
 
+#[derive(Serialize)]
+struct CheckedLine<'a> {
+    signal: &'a str,
+    result: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unit: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
+}
+
 impl Checked {
     pub fn line(&self) -> Value {
         let result = match &self.outcome {
@@ -65,17 +76,19 @@ impl Checked {
             Outcome::Dismissed(_) => "dismissed",
             Outcome::NotFiled(_) => "not_filed",
         };
-        let mut line = json!({ "signal": self.signal, "result": result });
-        match &self.outcome {
-            Outcome::Healthy | Outcome::Crossed => {}
+        let (unit, reason) = match &self.outcome {
+            Outcome::Healthy | Outcome::Crossed => (None, None),
             Outcome::Filed(unit) | Outcome::Open(unit) | Outcome::Dismissed(unit) => {
-                line["unit"] = (*unit).into()
+                (Some(*unit), None)
             }
-            Outcome::CouldNotRun(why) | Outcome::NotFiled(why) => {
-                line["reason"] = why.as_str().into()
-            }
-        }
-        line
+            Outcome::CouldNotRun(why) | Outcome::NotFiled(why) => (None, Some(why.as_str())),
+        };
+        json!(CheckedLine {
+            signal: &self.signal,
+            result,
+            unit,
+            reason,
+        })
     }
 
     pub fn describe(&self) -> String {

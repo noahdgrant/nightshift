@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::harness::{Harness, Reply, TimedOut, Tokens};
@@ -11,6 +12,21 @@ pub struct Sum {
     pub tokens: Tokens,
     pub known: usize,
     pub unknown: usize,
+}
+
+#[derive(Serialize)]
+struct SumLine {
+    known: usize,
+    unknown: usize,
+    #[serde(flatten)]
+    tokens: Option<Tokens>,
+}
+
+#[derive(Serialize)]
+struct TotalsLine<'a> {
+    #[serde(flatten)]
+    all: Value,
+    by_state: BTreeMap<&'a str, Value>,
 }
 
 impl Sum {
@@ -53,14 +69,11 @@ impl Sum {
     }
 
     pub fn json(&self) -> Value {
-        let mut v = json!({ "known": self.known, "unknown": self.unknown });
-        if self.known > 0 {
-            v["input"] = self.tokens.input.into();
-            v["output"] = self.tokens.output.into();
-            v["cache_read"] = self.tokens.cache_read.into();
-            v["cache_write"] = self.tokens.cache_write.into();
-        }
-        v
+        json!(SumLine {
+            known: self.known,
+            unknown: self.unknown,
+            tokens: (self.known > 0).then_some(self.tokens),
+        })
     }
 
     pub fn text(&self) -> String {
@@ -90,14 +103,13 @@ pub struct Totals {
 
 impl Totals {
     pub fn json(&self) -> Value {
-        let mut v = self.all.json();
-        v["by_state"] = Value::Object(
-            self.by_state
-                .iter()
-                .map(|(state, sum)| (state.clone(), sum.json()))
+        let by_state = self.by_state.iter();
+        json!(TotalsLine {
+            all: self.all.json(),
+            by_state: by_state
+                .map(|(state, sum)| (state.as_str(), sum.json()))
                 .collect(),
-        );
-        v
+        })
     }
 }
 

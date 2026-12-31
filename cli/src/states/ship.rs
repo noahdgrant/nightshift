@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context as _, Result};
-use serde_json::json;
+use serde::Serialize;
+use serde_json::{json, Value};
 
 use super::base::{self, Base};
 use super::merge_queue;
@@ -44,6 +45,15 @@ pub struct Options {
     /// Without it the change request's checks are the only ones a rebased branch gets.
     pub recheck_locally: bool,
     pub risk: risk::Mode,
+}
+
+#[derive(Serialize)]
+struct NotMergedEvent<'a> {
+    unit: &'a str,
+    state: &'static str,
+    not_merged: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approvals: Option<String>,
 }
 
 /// The merge lock does not keep out a merge from outside `ns`, so the base branch is fetched again
@@ -187,14 +197,12 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             if label_is_new {
                 log.risk_label_append(&id, number, RiskLabel::Added)?;
             }
-            let mut event = json!({
-                "unit": id,
-                "state": "ship",
-                "not_merged": why,
+            let event = json!(NotMergedEvent {
+                unit: &id,
+                state: "ship",
+                not_merged: why,
+                approvals: short.as_ref().map(Short::waits_say),
             });
-            if let Some(short) = &short {
-                event["approvals"] = short.waits_say().into();
-            }
             println!("{}", runlog::event_printed(&event));
             log.append(&event)?;
             holds_note(ctx, &root, &dir, &commit, Some(why), tip)?;
@@ -1134,6 +1142,14 @@ fn evidence_fail_write(dir: &Path, id: &str, evidence: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(Serialize)]
+struct ShipNote<'a> {
+    unit: &'a str,
+    state: &'static str,
+    #[serde(flatten)]
+    note: Value,
+}
+
 /// A check the last proof left a requirement to did not run when it has not passed once the others
 /// have finished, or none is reported, after the first check had time to start.
 ///
@@ -1149,9 +1165,12 @@ fn checks_wait(ctx: &Context, dir: &Path, number: u64, id: &str) -> Result<Waite
         &|d| ctx.os.sleep(d),
         || ctx.forge.change_request_checks_get(dir, number),
         || ctx.forge.change_request_checks_rerun(dir, number),
-        |mut note| {
-            note["unit"] = id.into();
-            note["state"] = "ship".into();
+        |note| {
+            let note = json!(ShipNote {
+                unit: id,
+                state: "ship",
+                note,
+            });
             println!("{}", runlog::event_printed(&note));
             log.append(&note)
         },

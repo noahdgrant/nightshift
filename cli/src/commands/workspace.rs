@@ -1,9 +1,10 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{bail, Result};
 use clap::Args as ClapArgs;
-use serde_json::{json, Value};
+use serde::Serialize;
+use serde_json::json;
 
 use crate::forge::{self, ChangeState};
 use crate::states::clean_up::{self, CleanUp};
@@ -77,11 +78,11 @@ pub fn prune(args: PruneArgs) -> Result<()> {
         match unit_prune(&from, &root, forge.as_ref(), unit, args.dry_run) {
             Ok(None) => {}
             Ok(Some(line)) => {
-                if let Some(size) = line["bytes"].as_u64() {
+                if let Some(size) = line.bytes {
                     count += 1;
                     bytes += size;
                 }
-                println!("{line}");
+                println!("{}", json!(line));
             }
             Err(e) => {
                 eprintln!("ns: unit {unit}: {e:#}");
@@ -102,27 +103,51 @@ pub fn prune(args: PruneArgs) -> Result<()> {
     Ok(())
 }
 
+#[derive(Serialize)]
+struct Pruned {
+    unit: u64,
+    path: PathBuf,
+    prune: &'static str,
+    /// Not there when the workspace was skipped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
+}
+
 fn unit_prune(
     from: &Path,
     root: &Path,
     forge: &dyn forge::Forge,
     unit: u64,
     dry_run: bool,
-) -> Result<Option<Value>> {
+) -> Result<Option<Pruned>> {
     let vcs = vcs::get();
     let wanted = workspace::locate(root, &unit.to_string())?;
     let cr = match forge.change_request_get(root, &wanted.branch)? {
         Some(cr) if cr.state == ChangeState::Merged => cr,
         Some(_) | None => return Ok(None),
     };
-    let mut line = json!({ "unit": unit, "path": wanted.path });
+    let pruned = |prune, bytes| Pruned {
+        unit,
+        path: wanted.path.clone(),
+        prune,
+        bytes: Some(bytes),
+        why: None,
+    };
+    let skipped = |why| Pruned {
+        unit,
+        path: wanted.path.clone(),
+        prune: "skipped",
+        bytes: None,
+        why: Some(why),
+    };
     if let Some(why) = clean_up::unsaved_work_find(vcs.as_ref(), &wanted.path, &cr.head)? {
-        return Ok(Some(skipped(line, why)));
+        return Ok(Some(skipped(why)));
     }
-    line["bytes"] = workspace::size(&wanted.path)?.into();
+    let bytes = workspace::size(&wanted.path)?;
     if dry_run {
-        line["prune"] = "would_remove".into();
-        return Ok(Some(line));
+        return Ok(Some(pruned("would_remove", bytes)));
     }
     let _lock = lock::unit_lock_take(&vcs.state_dir_find(root)?, &unit.to_string())?;
     let mut ctx = Context {
@@ -132,19 +157,9 @@ fn unit_prune(
     retrospective::merged_grade(&mut ctx)?;
     match clean_up::merged_clean_up(&mut ctx)? {
         CleanUp::Removed => {}
-        CleanUp::Kept(why) => return Ok(Some(skipped(line, why))),
+        CleanUp::Kept(why) => return Ok(Some(skipped(why))),
         CleanUp::Open => bail!("the change request is open again"),
     }
     status::unit_status_clear(ctx.forge.as_ref(), root, unit)?;
-    line["prune"] = "removed".into();
-    Ok(Some(line))
-}
-
-fn skipped(mut line: Value, why: String) -> Value {
-    if let Some(map) = line.as_object_mut() {
-        map.remove("bytes");
-    }
-    line["prune"] = "skipped".into();
-    line["why"] = why.into();
-    line
+    Ok(Some(pruned("removed", bytes)))
 }

@@ -274,17 +274,18 @@ fn place_table_read(root: &Path, name: &str) -> Result<BTreeMap<String, String>>
     Ok(values)
 }
 
-fn place_key_find(table: &BTreeMap<String, String>, place: Place) -> Option<&str> {
+/// The key and its value.
+fn place_entry_find(table: &BTreeMap<String, String>, place: Place) -> Option<(&String, &String)> {
     [place.key(), PLACE_DEFAULT_KEY]
         .into_iter()
-        .find(|key| table.contains_key(*key))
+        .find_map(|key| table.get_key_value(key))
 }
 
 pub fn model_read(root: &Path, place: Place, option: Option<&str>) -> Result<Option<String>> {
     let table = place_table_read(root, "model")?;
     Ok(option
         .map(str::to_string)
-        .or_else(|| place_key_find(&table, place).map(|key| table[key].clone())))
+        .or_else(|| place_entry_find(&table, place).map(|(_, model)| model.clone())))
 }
 
 pub fn effort_read(
@@ -301,9 +302,9 @@ pub fn effort_read(
             .effort_check(value, None)
             .with_context(|| format!("{} cannot be used", named(key)))?;
     }
-    let (source, effort) = match (option, place_key_find(&table, place)) {
+    let (source, effort) = match (option, place_entry_find(&table, place)) {
         (Some(option), _) => ("`--effort`".to_string(), option),
-        (None, Some(key)) => (named(key), table[key].as_str()),
+        (None, Some((key, effort))) => (named(key), effort.as_str()),
         (None, None) => return Ok(None),
     };
     harness

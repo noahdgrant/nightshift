@@ -65,16 +65,15 @@ impl Score {
             .iter()
             .enumerate()
             .map(|(at, point)| {
-                let mut report = json!({ "point": point.name, "in": point.role.word() });
+                let (name, role) = (&point.name, point.role.word());
                 match self.count(at, point) {
-                    Count::Held { held, of, unsure } => {
-                        report["held"] = held.into();
-                        report["of"] = of.into();
-                        report["unsure"] = unsure.into();
+                    Count::Held { held, of, unsure } => json!({
+                        "point": name, "in": role, "held": held, "of": of, "unsure": unsure,
+                    }),
+                    Count::Numbers(numbers) => {
+                        json!({ "point": name, "in": role, "numbers": numbers })
                     }
-                    Count::Numbers(numbers) => report["numbers"] = numbers.into(),
                 }
-                report
             })
             .collect();
         let run = |run: &Done| {

@@ -5,12 +5,13 @@ use std::time::{Duration, SystemTime};
 use anyhow::{bail, Context as _, Result};
 use chrono::{DateTime, Local};
 use clap::{Args as ClapArgs, ValueEnum};
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::approvals::FileApprovals;
 use crate::areas::{self, Areas, Sharing};
 use crate::artifact;
-use crate::forge::{ChangeRequest, ChangeState};
+use crate::forge::{ChangeRequest, ChangeState, EpochSeconds};
 use crate::lock::{UnitHold, UnitLock};
 use crate::manifest::Place;
 use crate::notify::{self, Facts, Move as Notice, Settings};
@@ -153,6 +154,14 @@ pub enum Gates {
     Stop,
     /// Go on without stopping.
     Auto,
+}
+
+#[derive(Serialize)]
+struct WithSetting {
+    #[serde(flatten)]
+    event: Value,
+    model: Option<String>,
+    effort: Option<String>,
 }
 
 pub fn run(mut args: Args) -> Result<()> {
@@ -547,9 +556,12 @@ pub fn run(mut args: Args) -> Result<()> {
         let from = moved.from.as_deref().and_then(State::parse);
         if let Some(place) = from.and_then(session_place) {
             let model = manifest::model_read(&root, place, args.options.model.as_deref())?;
-            event["effort"] =
-                manifest::effort_read(&root, place, None, &*harness, model.as_deref())?.into();
-            event["model"] = model.into();
+            let effort = manifest::effort_read(&root, place, None, &*harness, model.as_deref())?;
+            event = json!(WithSetting {
+                event,
+                model,
+                effort,
+            });
         }
         if from == Some(State::Build) {
             found_changed.set(false);
@@ -642,12 +654,14 @@ pub fn run(mut args: Args) -> Result<()> {
         if let Err(r) = restored {
             eprintln!("ns: cannot give unit {unit} its status back: {r:#}");
         }
-        let (event, again) = match (harness::unclaimed_of(&e), harness::halt_of(&e)) {
+        let (why, event, again) = match (harness::unclaimed_of(&e), harness::halt_of(&e)) {
             (Some(unclaimed), _) => (
+                "until",
                 json!({ "unit": unit, "stopped": "until", "offer": unclaimed.offer }),
                 "the next `ns runner start` offers it again",
             ),
             (None, Some(halt)) => (
+                halt.name,
                 json!({ "unit": unit, "stopped": halt.name, "reason": halt.reason }),
                 halt.again,
             ),
@@ -658,7 +672,6 @@ pub fn run(mut args: Args) -> Result<()> {
         if let Err(l) = log.append(&event) {
             eprintln!("ns: cannot log an event: {l:#}");
         }
-        let why = event["stopped"].as_str().unwrap_or_default();
         told.tell(Notice::Stopped, &left, why);
         return Err(e.context(format!("stopped: unit {unit} is left as it was; {again}")));
     }
@@ -711,10 +724,19 @@ pub fn run(mut args: Args) -> Result<()> {
     }
 }
 
+#[derive(Serialize)]
+struct PlaceWaitEvent {
+    unit: String,
+    #[serde(flatten)]
+    wait: Value,
+}
+
 fn place_wait(places: &Places, log: &RunLog, unit: u64) -> Result<UnitLock> {
     let mut say = |wait: &places::Wait| -> Result<()> {
-        let mut event = wait.event();
-        event["unit"] = unit.to_string().into();
+        let event = json!(PlaceWaitEvent {
+            unit: unit.to_string(),
+            wait: wait.event(),
+        });
         println!("{}", runlog::event_printed(&event));
         eprintln!("ns: unit {unit} waits: {}", wait.describe());
         log.append(&event)
@@ -861,6 +883,16 @@ enum Next {
     Close,
 }
 
+#[derive(Serialize)]
+struct DecidedEvent<'a> {
+    unit: &'a str,
+    from: String,
+    to: String,
+    decided: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<&'a str>,
+}
+
 fn decided(
     ctx: &Context,
     log: &RunLog,
@@ -914,15 +946,13 @@ fn decided(
             (State::Build, Decision::Build)
         }
     };
-    let mut event = json!({
-        "unit": unit,
-        "from": from.to_string(),
-        "to": to.to_string(),
-        "decided": decision.name(),
+    let event = json!(DecidedEvent {
+        unit,
+        from: from.to_string(),
+        to: to.to_string(),
+        decided: decision.name(),
+        note,
     });
-    if let Some(note) = note {
-        event["note"] = note.into();
-    }
     println!("{}", runlog::event_printed(&event));
     log.append(&event)?;
     Ok(Next::Resume(to))
@@ -957,6 +987,15 @@ fn shipped_by_ns(ctx: &Context, unit: &str, cr: &ChangeRequest) -> Result<bool> 
         .as_ref()
         .context("a stuck unit has no workspace")?;
     Ok(artifact::read(&workspace.path, unit, "ship.md").is_ok_and(|url| url.trim() == cr.url))
+}
+
+#[derive(Serialize)]
+struct TakeoverEvent<'a> {
+    unit: &'a str,
+    took_over: u64,
+    commit: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merged_at: Option<EpochSeconds>,
 }
 
 /// `None` when the unit resumes where it is stuck.
@@ -1046,10 +1085,12 @@ fn takeover(
         // Before the take-over, so that a run stopped in between leaves none without its base.
         log.taken_over_append(unit, &cr.head, &base)?;
     }
-    let mut event = json!({ "unit": unit, "took_over": cr.number, "commit": cr.head });
-    if let Some(merged_at) = cr.merged_at {
-        event["merged_at"] = merged_at.into();
-    }
+    let event = json!(TakeoverEvent {
+        unit,
+        took_over: cr.number,
+        commit: &cr.head,
+        merged_at: cr.merged_at,
+    });
     println!("{}", runlog::event_printed(&event));
     log.append(&event)?;
     Ok(Some(state))
@@ -1140,6 +1181,21 @@ enum Finish {
     },
 }
 
+#[derive(Serialize)]
+struct FinishLine<'a> {
+    unit: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    change_request: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approvals: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refresh: Option<&'static str>,
+}
+
 impl Finish {
     fn state(&self) -> State {
         match self {
@@ -1148,31 +1204,38 @@ impl Finish {
         }
     }
 
-    fn line(&self, unit: &str) -> Value {
-        match self {
-            Finish::Done => json!({ "unit": unit, "state": State::Done.to_string() }),
-            Finish::WaitingForMerge { url, approvals } => {
-                let mut line =
-                    json!({ "unit": unit, "waiting": WAITING_MERGE, "change_request": url });
-                if let Some(approvals) = approvals {
-                    line["approvals"] = approvals.as_str().into();
-                }
-                line
-            }
-        }
+    fn line(&self, unit: &str, refresh: Option<&'static str>) -> Value {
+        json!(match self {
+            Finish::Done => FinishLine {
+                unit,
+                state: Some(State::Done.to_string()),
+                waiting: None,
+                change_request: None,
+                approvals: None,
+                refresh,
+            },
+            Finish::WaitingForMerge { url, approvals } => FinishLine {
+                unit,
+                state: None,
+                waiting: Some(WAITING_MERGE),
+                change_request: Some(url),
+                approvals: approvals.as_deref(),
+                refresh,
+            },
+        })
     }
 }
 
 fn finished(mut ctx: Context, log: &RunLog, as_it_is: bool, finish: Finish) -> Result<()> {
     let root = ctx.vcs.root_find(&ctx.from)?;
     let unit = ctx.unit.to_string();
-    let mut line = finish.line(&unit);
+    let mut refreshed = None;
     if ctx.ship.queue && !as_it_is {
         if let Some(refresh) = open_refresh(&mut ctx, log, &root, &unit)? {
             match refresh {
-                Refresh::Current => line["refresh"] = "current".into(),
-                Refresh::Refreshed => line["refresh"] = "refreshed".into(),
-                Refresh::Rechecked => line["refresh"] = "rechecked".into(),
+                Refresh::Current => refreshed = Some("current"),
+                Refresh::Refreshed => refreshed = Some("refreshed"),
+                Refresh::Rechecked => refreshed = Some("rechecked"),
                 Refresh::Failed => return sent_back(&ctx, log, &unit, finish.state(), None),
                 Refresh::Conflicted(conflicts) => {
                     return sent_back(&ctx, log, &unit, finish.state(), Some(conflicts))
@@ -1196,6 +1259,7 @@ fn finished(mut ctx: Context, log: &RunLog, as_it_is: bool, finish: Finish) -> R
             }
         }
     }
+    let line = finish.line(&unit, refreshed);
     println!("{}", runlog::event_printed(&line));
     log.append(&line)?;
     match finish {
@@ -1347,6 +1411,23 @@ fn not_merged_since(log: &RunLog, unit: &str, start: u64) -> Vec<String> {
 
 const WAITING_MERGE: &str = "merge";
 
+#[derive(Serialize)]
+struct MoveEvent<'a> {
+    unit: &'a str,
+    from: String,
+    to: String,
+    to_attempt: u32,
+    #[serde(flatten)]
+    astray: Option<Astray>,
+}
+
+/// Why a unit did not go on to the next state.
+#[derive(Serialize)]
+struct Astray {
+    attempt: u32,
+    reason: &'static str,
+}
+
 fn walk<D: Into<Done>>(
     unit: &str,
     start: State,
@@ -1417,15 +1498,9 @@ fn walk<D: Into<Done>>(
             Outcome::Redo | Outcome::Inconclusive | Outcome::ChecksInfra => again_or_stuck(state),
         };
         let to_attempt = runs.get(&to).copied().unwrap_or(0) + 1;
-        let mut event = json!({
-            "unit": unit,
-            "from": state.to_string(),
-            "to": to.to_string(),
-            "to_attempt": to_attempt,
-        });
-        if to != next {
-            event["attempt"] = attempt.into();
-            event["reason"] = match outcome {
+        let astray = (to != next).then(|| Astray {
+            attempt,
+            reason: match outcome {
                 Outcome::Redo | Outcome::Unresumable => "went_wrong",
                 Outcome::Halt | Outcome::Stop => {
                     unreachable!("a halted or stopped run returns before it moves")
@@ -1439,9 +1514,15 @@ fn walk<D: Into<Done>>(
                 Outcome::Unreviewed | Outcome::Unjudgeable => Reason::Unreviewed.name(),
                 Outcome::ChecksInfra => "checks_infra",
                 Outcome::Conflict => "conflict",
-            }
-            .into();
-        }
+            },
+        });
+        let mut event = json!(MoveEvent {
+            unit,
+            from: state.to_string(),
+            to: to.to_string(),
+            to_attempt,
+            astray,
+        });
         facts.onto(&mut event);
         sink(event)?;
         if to == State::Stuck {

@@ -73,7 +73,11 @@ fn print(log: &RunLog, args: &ListArgs) -> Result<()> {
     let mut out = std::io::stdout().lock();
     let (events, mut offset) = log.events_from(0)?;
     for event in events {
-        if event["at"].as_u64().is_some_and(|at| at >= since) {
+        if event
+            .get("at")
+            .and_then(Value::as_u64)
+            .is_some_and(|at| at >= since)
+        {
             if let Some(line) = shown(&event, args.unit) {
                 writeln!(out, "{line}")?;
             }
@@ -96,7 +100,7 @@ fn print(log: &RunLog, args: &ListArgs) -> Result<()> {
 fn shown(event: &Value, unit: Option<u64>) -> Option<Value> {
     let printed = runlog::event_printed(event);
     match unit {
-        Some(n) if printed["unit"] != n => None,
+        Some(n) if printed.get("unit").and_then(Value::as_u64) != Some(n) => None,
         Some(_) | None => Some(printed),
     }
 }
