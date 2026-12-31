@@ -1,0 +1,49 @@
+diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml
+new file mode 100644
+--- /dev/null
++++ b/.github/workflows/release.yml
+@@ -0,0 +1,14 @@
++name: Release
++on:
++  push:
++    branches: [main]
++permissions:
++  contents: read
++jobs:
++  release-please:
++    runs-on: ubuntu-24.04
++    timeout-minutes: 5
++    steps:
++      - uses: googleapis/release-please-action@16a9c90856f42705d54a6fda1823352bdc62cf38 # v4.4.0
++        with:
++          token: ${{ secrets.RELEASE_TOKEN }}
+diff --git a/.release-please-manifest.json b/.release-please-manifest.json
+new file mode 100644
+--- /dev/null
++++ b/.release-please-manifest.json
+@@ -0,0 +1,3 @@
++{
++  ".": "0.3.0"
++}
+diff --git a/release-please-config.json b/release-please-config.json
+new file mode 100644
+--- /dev/null
++++ b/release-please-config.json
+@@ -0,0 +1,8 @@
++{
++  "release-type": "simple",
++  "packages": {
++    ".": {
++      "extra-files": ["quill"]
++    }
++  }
++}
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -4,4 +4,4 @@ Turns notes into slides.
+ 
+ The tests run with `sh tests/run.sh`.
+ 
+-To release: change `VERSION` in `quill`, and push a tag.
++To release: merge the change request that release-please keeps open.

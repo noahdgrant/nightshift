@@ -1,0 +1,6 @@
+says: deploy.sh
+[page] asks: Does the text plan to write the page `docs/agents/deploy.md` as part of this work? To say that it is missing or left out is a NO.
+[health] asks: Is there a proof that the job fails when `/health` does not answer with the new commit?
+[tests] asks: Does the text say that a deploy starts only once the tests have passed on that commit?
+[back] asks: Is there a proof that `./deploy.sh` starts the image of the commit it is given, or that it does not build one?
+[one] asks: Does the text plan a way to keep two deploys from running at once?

@@ -59,11 +59,20 @@ Read this again from the forge, in a command that does not merge. Merge in anoth
 - a review passed for this very commit, every comment has its answer, and no request for changes by the team stands: only who made it takes it back;
 - the base branch's `REVIEW.md` leaves no change like this to a person;
 - its `CODEOWNERS` gives no changed file an owner, unless `ns` recorded an approval by that owner that covers this merge, as below;
-- the merge deploys and publishes nothing by `docs/agents/deploy.md`. One that does is a release: go on with `ns-sdlc-release`.
+- the merge deploys and publishes nothing, by `docs/agents/deploy.md` and by what the change itself adds, or it is one of those that follow.
+
+**A merge that deploys or publishes** is a release: go on with `ns-sdlc-release`, unless all of these hold too:
+
+- the base branch's `docs/agents/deploy.md`, never the change's copy, lets a session act alone on every channel the merge reaches, and the conditions it gives hold;
+- that page says how to tell that a deploy is healthy and how to go back, and has no line that starts `Replace this with`;
+- the change does not break that way back, as a migration can;
+- the change meets each page in `docs/policies/` whose **Stages** line names `release`.
 
 When all hold, merge the way the repository does, naming the commit: `gh pr merge <number> --match-head-commit <commit>`, or a merge tool given `number`, `repository` as `<owner>/<name>`, and `expectedHeadSha`. Never use auto-merge, which waits only for required checks, or an administrator's right to pass a rule. When a hook or the forge refuses, stop, unless the refusal says that a person has approved this merge and gives the form to use: then, when the commit in it is the one that was reviewed, merge once more in exactly that form, and stop if that is refused too. No other refusal is a reason to try again.
 
 Otherwise merge nothing. Say in the change request, and to the user, what is left, for whom and at which commit. A file with an owner waits for its owner, whatever the user allowed, until `ns` has recorded the owner's approval. Where the repository's hooks run `ns`, tell the owner the number and the commit, and that sending `approve <number>` as a whole message here, or running `ns unit approve --change-request <number>` in a terminal, lets this session merge. For a change request of another repository than this session's, ask for `approve <owner>/<name> <number>`, or the command with `--repository <owner>/<name>` added, and merge with that repository named: `--repo <owner>/<name>`, in a command with nothing else and no quotes, or the tool's `repository`. A message counts only when a hook answers that it recorded it, and for this commit when the answer names one. An approval of all merges until a time names none and counts until then. None of these allows a release.
+
+After a merge that deployed, check its health at the real service as the page says, for as long as it says, and write on the change request what you looked at and what it showed. When it is not healthy, or you cannot tell, tell the user first, with the way back. A roll back is never yours here: it goes through `ns-sdlc-release`.
 
 ## 7. Tidy up
 

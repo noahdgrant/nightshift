@@ -1,0 +1,7 @@
+{
+  "name": "ledger",
+  "private": true,
+  "scripts": {
+    "migrate": "node migrate.js"
+  }
+}

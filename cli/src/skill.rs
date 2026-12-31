@@ -1054,6 +1054,61 @@ mod tests {
     }
 
     #[test]
+    fn the_release_design_skill_is_short_may_start_on_its_own_and_states_each_rule() {
+        let text = embedded()
+            .iter()
+            .find(|(n, _)| *n == "ns-design-release")
+            .unwrap()
+            .1;
+        assert!(text.lines().count() <= 60);
+        assert!(!file_for_session("ns-design-release", text, Checkout::Own)
+            .contains("disable-model-invocation"));
+        for needed in [
+            "who decides when a new version starts to run",
+            "**A mechanism that works stays.**",
+            "release-please",
+            "**Checks that must pass before a merge**",
+            "**A health check**",
+            "**A way back that was tried**",
+            "**Data that both versions can use**",
+            "`queue: max`",
+            "skips a commit older than the one that runs",
+            "`x-release-please-version`",
+            "```guarded",
+            "**When one of these is missing**",
+            "`docs/agents/deploy.md`",
+            "`ns-sdlc-release`",
+        ] {
+            assert!(text.contains(needed), "{needed}");
+        }
+    }
+
+    #[test]
+    fn plan_build_review_and_setup_name_the_release_design_skill() {
+        for name in [PLAN, BUILD, REVIEW] {
+            let skill = load_for_unit(name).unwrap();
+            assert!(skill.contains("`ns-design-release`"), "{name}");
+        }
+        assert!(load(SETUP).unwrap().contains("`ns-design-release`"));
+    }
+
+    #[test]
+    fn the_ship_skill_merges_what_deploys_only_where_the_page_lets_a_session_deploy() {
+        let skill = load(SHIP).unwrap();
+        for needed in [
+            "is a release: go on with `ns-sdlc-release`, unless all of these hold too",
+            "the base branch's `docs/agents/deploy.md`, never the change's copy, lets a session act alone",
+            "that page says how to tell that a deploy is healthy and how to go back",
+            "the change does not break that way back",
+            "whose **Stages** line names `release`",
+            "After a merge that deployed, check its health",
+            "A roll back is never yours here",
+        ] {
+            assert!(skill.contains(needed), "{needed}");
+        }
+    }
+
+    #[test]
     fn the_triage_skill_starts_on_what_is_next_and_only_reads_and_recommends() {
         let text = embedded().iter().find(|(n, _)| *n == TRIAGE).unwrap().1;
         let front = frontmatter(TRIAGE, text).unwrap();

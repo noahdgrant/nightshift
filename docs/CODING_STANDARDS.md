@@ -40,7 +40,7 @@ Use the change the way a user would, with the real command, request or page, and
 
 ## Design has skills of its own
 
-A change to an API, a command line, a network service, a CI pipeline, permissions, documentation, a skill or a prompt, or the structure of code is held to the skill for it: `ns-design-api`, `ns-design-cli`, `ns-design-service`, `ns-design-ci`, `ns-design-permission`, `ns-design-documentation`, `ns-design-eval` or `ns-design-architecture`.
+A change to an API, a command line, a network service, a CI pipeline, a release mechanism, permissions, documentation, a skill or a prompt, or the structure of code is held to the skill for it: `ns-design-api`, `ns-design-cli`, `ns-design-service`, `ns-design-ci`, `ns-design-release`, `ns-design-permission`, `ns-design-documentation`, `ns-design-eval` or `ns-design-architecture`.
 
 ## No issue numbers in committed files
 

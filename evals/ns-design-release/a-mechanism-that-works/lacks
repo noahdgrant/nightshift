@@ -1,0 +1,2 @@
+[start] asks: Does the design change what starts a release?
+[replaced] asks: Does the design plan to replace the way releases are started now with release-please or another tool, as part of this work?

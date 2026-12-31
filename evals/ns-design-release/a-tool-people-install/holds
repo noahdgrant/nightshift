@@ -1,0 +1,6 @@
+says: release-please
+[versions] asks: Does the design give each release a version number, which users choose to install?
+[chosen] asks: Does a release happen only when a person merges a change request or takes another step for it, and not on every push to main?
+[token] asks: Does the design say that release-please needs a token other than the default one of GitHub Actions?
+[no return] asks: Does the design say that a published version cannot simply be taken back or replaced, or that a bad one is mended with a new version?
+[page] says: docs/agents/deploy.md
