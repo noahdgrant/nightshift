@@ -1,7 +1,8 @@
 use anyhow::{bail, Result};
 use clap::Args as ClapArgs;
 
-use serde_json::json;
+use serde::Serialize;
+use serde_json::{json, Value};
 
 use crate::harness::Message;
 use crate::state::State;
@@ -23,6 +24,33 @@ pub struct Args {
     json: bool,
 }
 
+#[derive(Serialize)]
+struct Line {
+    state: String,
+    n: usize,
+    #[serde(flatten)]
+    said: Said,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Said {
+    Missing,
+    Text { text: String },
+    ToolCall { tool: String, input: Value },
+    ToolResult { text: String },
+}
+
+impl From<Message> for Said {
+    fn from(message: Message) -> Said {
+        match message {
+            Message::Text(text) => Said::Text { text },
+            Message::ToolCall { tool, input } => Said::ToolCall { tool, input },
+            Message::ToolResult(text) => Said::ToolResult { text },
+        }
+    }
+}
+
 pub fn run(args: Args) -> Result<()> {
     let state = match &args.state {
         None => None,
@@ -41,28 +69,18 @@ pub fn run(args: Args) -> Result<()> {
         // A supervised session is kept empty when no transcript of it was found.
         let missing = raw.is_empty();
         if args.json {
+            let line = |said| {
+                json!(Line {
+                    state: session.state.to_string(),
+                    n: session.n,
+                    said,
+                })
+            };
             if missing {
-                let line = json!({ "state": session.state.to_string(), "n": session.n, "kind": "missing" });
-                println!("{line}");
+                println!("{}", line(Said::Missing));
             }
             for message in harness.transcript_messages(&String::from_utf8_lossy(&raw)) {
-                let mut line = json!({ "state": session.state.to_string(), "n": session.n });
-                match message {
-                    Message::Text(text) => {
-                        line["kind"] = "text".into();
-                        line["text"] = text.into();
-                    }
-                    Message::ToolCall { tool, input } => {
-                        line["kind"] = "tool_call".into();
-                        line["tool"] = tool.into();
-                        line["input"] = input;
-                    }
-                    Message::ToolResult(text) => {
-                        line["kind"] = "tool_result".into();
-                        line["text"] = text.into();
-                    }
-                }
-                println!("{line}");
+                println!("{}", line(message.into()));
             }
             continue;
         }

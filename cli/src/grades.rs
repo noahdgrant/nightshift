@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::escapes::{self, Defect};
@@ -246,6 +246,26 @@ pub struct WaitRow {
     pub units: usize,
     pub median_hours: f64,
     pub p90_hours: f64,
+}
+
+#[derive(Serialize)]
+struct WaitLine<'a> {
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approval_of: Option<&'static str>,
+    period: &'a str,
+    units: usize,
+    median_hours: f64,
+    p90_hours: f64,
+}
+
+#[derive(Serialize)]
+struct ModelLine<'a> {
+    #[serde(flatten)]
+    line: Value,
+    /// Last, so it takes the place of the one in `line`.
+    period: &'a str,
+    effort: Option<&'a str>,
 }
 
 /// By the week the units merged in. The hours run from a unit's first move to its merge.
@@ -772,28 +792,30 @@ impl Report {
         let models = self.model_keys.iter().flat_map(|built| {
             let cells = self.models.iter().filter(|c| c.period == built.label());
             cells.map(|c| {
-                let mut line = line("model", c);
-                line["period"] = built.model.as_str().into();
-                line["effort"] = built.effort.as_deref().into();
-                line
+                json!(ModelLine {
+                    line: line("model", c),
+                    period: &built.model,
+                    effort: built.effort.as_deref(),
+                })
             })
         });
         let left_out = (!self.models.is_empty())
             .then(|| json!({"kind": "model_left_out", "units": self.unmodelled}).to_string());
         let waits = self.waits.iter().map(|w| {
-            let mut line = json!({
-                "kind": "human_wait",
-                "period": w.period,
-                "units": w.units,
-                "median_hours": w.median_hours,
-                "p90_hours": w.p90_hours,
-            });
             // `human_wait` has always been the wait for a merge alone, one line for each week.
-            if w.waited != MERGE {
-                line["kind"] = "approval_wait".into();
-                line["approval_of"] = w.waited.into();
-            }
-            line.to_string()
+            let (kind, approval_of) = match w.waited {
+                MERGE => ("human_wait", None),
+                waited => ("approval_wait", Some(waited)),
+            };
+            json!(WaitLine {
+                kind,
+                approval_of,
+                period: &w.period,
+                units: w.units,
+                median_hours: w.median_hours,
+                p90_hours: w.p90_hours,
+            })
+            .to_string()
         });
         let cycles = self.cycles.iter().map(|c| {
             json!({

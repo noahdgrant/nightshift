@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use anyhow::{anyhow, bail, Result};
+use serde::Serialize;
 use serde_json::json;
 
 use super::{check, Context, BUILT_SNAPSHOT};
@@ -60,6 +61,16 @@ pub(super) fn commit_find(ctx: &Context, root: &Path, dir: &Path, id: &str) -> R
     }))
 }
 
+#[derive(Serialize)]
+struct UnreviewedEvent<'a> {
+    unit: &'a str,
+    state: String,
+    unreviewed: &'a str,
+    why: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reviewed: Option<&'a str>,
+}
+
 /// Makes the workspace ready for whoever looks at the commit next. A check is held to what the last
 /// build left, so for `review` that becomes this commit. For a person, a rebase by `ns` is undone,
 /// so that the unit can be run again once what changed it is gone.
@@ -78,15 +89,13 @@ pub(super) fn unreviewed_note(
         why += &person_ready(vcs, dir, found)?;
         Next::Person
     };
-    let mut event = json!({
-        "unit": id,
-        "state": State::Ship.to_string(),
-        "unreviewed": found.head,
-        "why": why,
+    let event = json!(UnreviewedEvent {
+        unit: id,
+        state: State::Ship.to_string(),
+        unreviewed: &found.head,
+        why,
+        reviewed: found.reviewed.as_deref(),
     });
-    if let Some(reviewed) = &found.reviewed {
-        event["reviewed"] = reviewed.as_str().into();
-    }
     println!("{}", runlog::event_printed(&event));
     RunLog::open(ctx.vcs.as_ref(), root)?.append(&event)?;
     // The rebase before `review` finishes one that is unfinished, and takes its result for the

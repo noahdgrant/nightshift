@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::Result;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::forge::EpochSeconds;
@@ -268,6 +268,18 @@ pub struct Row {
     counts: BTreeMap<Outcome, usize>,
 }
 
+#[derive(Serialize)]
+struct RowLine<'a> {
+    kind: &'static str,
+    period: &'a str,
+    areas: &'a [String],
+    findings: usize,
+    few: bool,
+    /// One field for each outcome.
+    #[serde(flatten)]
+    counts: BTreeMap<&'static str, usize>,
+}
+
 impl Row {
     fn findings(&self) -> usize {
         self.counts.values().sum()
@@ -282,17 +294,15 @@ impl Row {
     }
 
     pub fn to_json(&self) -> Value {
-        let mut line = json!({
-            "kind": "finding_outcomes",
-            "period": self.period,
-            "areas": self.areas,
-            "findings": self.findings(),
-            "few": self.is_few(),
-        });
-        for outcome in OUTCOMES {
-            line[outcome.name()] = self.count(outcome).into();
-        }
-        line
+        let count = |outcome: Outcome| (outcome.name(), self.count(outcome));
+        json!(RowLine {
+            kind: "finding_outcomes",
+            period: &self.period,
+            areas: &self.areas,
+            findings: self.findings(),
+            few: self.is_few(),
+            counts: OUTCOMES.into_iter().map(count).collect(),
+        })
     }
 }
 

@@ -3,6 +3,7 @@ use std::path::Path;
 use anyhow::{bail, ensure, Context, Result};
 use chrono::{DateTime, Duration, Local, NaiveTime};
 use clap::Args as ClapArgs;
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::approvals::{Approvals, FileApprovals, Reach, Repository};
@@ -412,6 +413,24 @@ fn unanswerable_find(
     }))
 }
 
+#[derive(Serialize)]
+struct ChangeRequestRevoked {
+    change_request: u64,
+    revoked: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repository: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ChangeRequestApproved<'a> {
+    change_request: u64,
+    approved: &'static str,
+    commit: &'a str,
+    note: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repository: Option<&'a str>,
+}
+
 /// When one change request cannot be approved, none is.
 fn change_requests_approve(
     forge: &dyn Forge,
@@ -425,11 +444,11 @@ fn change_requests_approve(
     if args.revoke {
         for number in &args.change_request {
             approvals.approval_change_request_revoke(&repository, *number)?;
-            let mut event = json!({ "change_request": number, "revoked": true });
-            if let Some(named) = &args.repository {
-                event["repository"] = json!(named.to_string());
-            }
-            say(event);
+            say(json!(ChangeRequestRevoked {
+                change_request: *number,
+                revoked: true,
+                repository: args.repository.as_ref().map(ToString::to_string),
+            }));
         }
         return Ok(());
     }
@@ -438,11 +457,13 @@ fn change_requests_approve(
     let note = args.note.as_deref();
     for (number, seen) in &found {
         approvals.approval_change_request_add(&repository, *number, seen, note)?;
-        let mut event = json!({ "change_request": number, "approved": "change_request", "commit": seen.commit, "note": note });
-        if args.repository.is_some() {
-            event["repository"] = json!(seen.repository_short());
-        }
-        say(event);
+        say(json!(ChangeRequestApproved {
+            change_request: *number,
+            approved: "change_request",
+            commit: &seen.commit,
+            note,
+            repository: args.repository.as_ref().map(|_| seen.repository_short()),
+        }));
     }
     Ok(())
 }
@@ -472,15 +493,17 @@ fn approve(
             };
             let until = until::deadline_find(now, time);
             approvals.approval_all_add(until, note, reach)?;
-            let mut event = json!({ "approved": "all", "until": until.to_rfc3339(), "note": note });
-            match reach {
-                Reach::Units => {}
-                Reach::Repository(name) => {
-                    event["other_changes"] = json!(name);
-                    event["beware"] = json!(RELEASE);
-                }
-            }
-            say(event);
+            let until = until.to_rfc3339();
+            say(match reach {
+                Reach::Units => json!({ "approved": "all", "until": until, "note": note }),
+                Reach::Repository(name) => json!({
+                    "approved": "all",
+                    "until": until,
+                    "note": note,
+                    "other_changes": name,
+                    "beware": RELEASE,
+                }),
+            });
         }
         (false, false, units) if !units.is_empty() => {
             if args.until.is_some() {

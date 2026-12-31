@@ -11,6 +11,7 @@ use std::time::Duration;
 use anyhow::{bail, Context as _, Result};
 use clap::builder::NonEmptyStringValueParser;
 use clap::Args as ClapArgs;
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::harness::{halt_of, Given, Harness, Sessions};
@@ -155,26 +156,22 @@ pub fn run(args: RunArgs) -> Result<()> {
         },
     };
     let measured = measure(&bench, &versions, &cases, args.runs);
-    let mut report = json!({
-        "name": args.name,
-        "kind": kind,
-        "runs": args.runs,
-        "model": null,
-        "effort": null,
-        "judge_model": null,
+    let ok = measured.ok;
+    let (model, effort) = match subject {
+        Subject::Skill(_) => (model, effort),
+        Subject::Command(_) => (None, None),
+    };
+    let report = json!(Report {
+        name: args.name,
+        kind,
+        runs: args.runs,
+        model,
+        effort,
+        judge_model: judge_model.filter(|_| is_asked),
+        measured,
     });
-    if let Subject::Skill(_) = subject {
-        report["model"] = model.as_deref().into();
-        report["effort"] = effort.as_deref().into();
-    }
-    if is_asked {
-        report["judge_model"] = judge_model.as_deref().into();
-    }
-    for (key, value) in measured.as_object().into_iter().flatten() {
-        report[key] = value.clone();
-    }
     println!("{report}");
-    if report["ok"] != true {
+    if !ok {
         std::process::exit(1);
     }
     Ok(())
@@ -385,7 +382,58 @@ impl Versions {
     }
 }
 
-fn measure(bench: &Bench, versions: &Versions, cases: &[Case], runs: u32) -> Value {
+#[derive(Serialize)]
+struct Report {
+    name: String,
+    kind: &'static str,
+    runs: u32,
+    model: Option<String>,
+    effort: Option<String>,
+    judge_model: Option<String>,
+    #[serde(flatten)]
+    measured: Measured,
+}
+
+#[derive(Serialize)]
+struct Measured {
+    ok: bool,
+    cases: Vec<Value>,
+    #[serde(flatten)]
+    against: Option<Against>,
+    #[serde(flatten)]
+    stopped: Option<Stopped>,
+}
+
+#[derive(Serialize)]
+struct Against {
+    against: String,
+    not_compared: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Stopped {
+    stopped: &'static str,
+    reason: String,
+}
+
+#[derive(Serialize)]
+struct CaseNow<'a> {
+    case: &'a str,
+    #[serde(flatten)]
+    now: Value,
+}
+
+#[derive(Serialize)]
+struct CaseCompared<'a> {
+    case: &'a str,
+    against: Value,
+    now: Value,
+    change: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
+}
+
+fn measure(bench: &Bench, versions: &Versions, cases: &[Case], runs: u32) -> Measured {
     let mut ok = true;
     let mut stopped: Option<anyhow::Error> = None;
     let mut reports = Vec::new();
@@ -403,16 +451,16 @@ fn measure(bench: &Bench, versions: &Versions, cases: &[Case], runs: u32) -> Val
             }
             score
         };
-        let mut report = json!({ "case": case.name });
-        let told = match versions {
+        let (report, told) = match versions {
             Versions::Now(version) => {
                 let now = score(version);
                 ok &= now.right() == runs as usize;
-                for (key, value) in now.report(case).as_object().into_iter().flatten() {
-                    report[key] = value.clone();
-                }
                 eprintln!("ns: {}", now.told(case));
-                points_told(case, None, &now)
+                let report = json!(CaseNow {
+                    case: &case.name,
+                    now: now.report(case),
+                });
+                (report, points_told(case, None, &now))
             }
             Versions::Against {
                 commit,
@@ -445,13 +493,14 @@ fn measure(bench: &Bench, versions: &Versions, cases: &[Case], runs: u32) -> Val
                     why.as_ref()
                         .map_or(String::new(), |why| format!(" ({why})"))
                 );
-                report["against"] = before.report(case);
-                report["now"] = now.report(case);
-                report["change"] = change.word().into();
-                if let Some(why) = why {
-                    report["why"] = why.into();
-                }
-                points_told(case, Some(&before), &now)
+                let report = json!(CaseCompared {
+                    case: &case.name,
+                    against: before.report(case),
+                    now: now.report(case),
+                    change: change.word(),
+                    why,
+                });
+                (report, points_told(case, Some(&before), &now))
             }
         };
         for line in told {
@@ -459,25 +508,28 @@ fn measure(bench: &Bench, versions: &Versions, cases: &[Case], runs: u32) -> Val
         }
         reports.push(report);
     }
-    let mut report = json!({
-        "ok": ok && stopped.is_none(),
-        "cases": reports,
-    });
-    if let Versions::Against {
-        commit,
-        not_compared,
-        ..
-    } = versions
-    {
-        report["against"] = commit.as_str().into();
-        report["not_compared"] = not_compared.as_deref().into();
-    }
-    if let Some(e) = stopped {
+    if let Some(e) = &stopped {
         eprintln!("ns: the eval stopped: {e:#}");
-        report["stopped"] = halt_of(&e).map_or("usage_limit", |halt| halt.name).into();
-        report["reason"] = format!("{e:#}").into();
     }
-    report
+    Measured {
+        ok: ok && stopped.is_none(),
+        cases: reports,
+        against: match versions {
+            Versions::Now(_) => None,
+            Versions::Against {
+                commit,
+                not_compared,
+                ..
+            } => Some(Against {
+                against: commit.clone(),
+                not_compared: not_compared.clone(),
+            }),
+        },
+        stopped: stopped.map(|e| Stopped {
+            stopped: halt_of(&e).map_or("usage_limit", |halt| halt.name),
+            reason: format!("{e:#}"),
+        }),
+    }
 }
 
 fn case_name_check(case: &str) -> Result<()> {

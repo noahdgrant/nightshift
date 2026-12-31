@@ -30,18 +30,17 @@ pub fn run(args: Args) -> Result<()> {
         Duration::from_secs(args.harness_timeout_seconds),
         &mut |spec| spec_approved(args.unit, spec),
     )?;
-    let mut event = json!({ "unit": args.unit, "url": unit.url });
-    event = match &plan {
-        Some(plan) => planned(event, args.unit, plan),
-        None => {
-            event["waits_for_approval"] =
-                json!("no person has approved its spec, so it is not planned");
-            event["next"] = json!(format!(
+    let event = match &plan {
+        Some(plan) => planned(args.unit, Some(&unit.url), plan),
+        None => json!({
+            "unit": args.unit,
+            "url": unit.url,
+            "waits_for_approval": "no person has approved its spec, so it is not planned",
+            "next": format!(
                 "read it with `ns unit show {0}` and approve it with `ns unit approve`, then `ns unit plan {0}`",
                 args.unit
-            ));
-            event
-        }
+            ),
+        }),
     };
     println!("{event}");
     Ok(())

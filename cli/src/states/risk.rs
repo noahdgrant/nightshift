@@ -138,29 +138,26 @@ fn judge(
     }
     let page = ctx.vcs.workspace_file_read(dir, tip, review_page::PATH)?;
     let asked = session_ask(ctx, prompt(page.as_deref(), &diff));
-    let mut entry = json!({ "unit": id, "commit": commit, "base": base });
-    let risk = match (asked, ctx.ship.risk) {
-        (Ok(risk), _) => Some(risk),
+    let answer = match (asked, ctx.ship.risk) {
+        (Ok(risk), _) => Ok(risk),
         // Neither is an answer on the change, so nothing is recorded and it is asked about again.
         (Err(e), _) if os::stop_requested().is_some() || unfit_of(&e).is_some() => return Err(e),
         (Err(e), Mode::Hold) if usage_limit_of(&e).is_some() || unclaimed_of(&e).is_some() => {
             return Err(e)
         }
-        (Err(e), Mode::Hold) => Some(Risk::Hold(reason_clean(&format!(
+        (Err(e), Mode::Hold) => Ok(Risk::Hold(reason_clean(&format!(
             "the risk classifier gave no answer: {e:#}"
         )))),
-        (Err(e), Mode::Off | Mode::Record) => {
-            entry["risk"] = "failed".into();
-            entry["reason"] = reason_clean(&format!("{e:#}")).into();
-            None
-        }
+        (Err(e), Mode::Off | Mode::Record) => Err(reason_clean(&format!("{e:#}"))),
     };
-    if let Some(risk) = &risk {
-        entry["risk"] = risk.word().into();
-        entry["reason"] = risk.reason().into();
-    }
-    log.append(&entry)?;
-    Ok(risk)
+    let (word, reason) = match &answer {
+        Ok(risk) => (risk.word(), risk.reason()),
+        Err(why) => ("failed", why.as_str()),
+    };
+    log.append(&json!({
+        "unit": id, "commit": commit, "base": base, "risk": word, "reason": reason,
+    }))?;
+    Ok(answer.ok())
 }
 
 fn recorded(

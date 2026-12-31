@@ -7,6 +7,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::forge::Forge;
@@ -155,16 +156,27 @@ fn notify_within(
         }
     }
     if let Err(e) = command_run(os, settings, mv, facts, timeout) {
-        let mut event =
-            json!({ "notify": "failed", "move": mv.name(), "reason": format!("{e:#}") });
-        if let Some(unit) = unit {
-            event["unit"] = unit.into();
-        }
+        let event = json!(NotifyFailed {
+            notify: "failed",
+            mv: mv.name(),
+            reason: format!("{e:#}"),
+            unit,
+        });
         eprintln!("ns: the notify command failed: {e:#}");
         if let Err(e) = log.append(&event) {
             eprintln!("ns: cannot log it: {e:#}");
         }
     }
+}
+
+#[derive(Serialize)]
+struct NotifyFailed {
+    notify: &'static str,
+    #[serde(rename = "move")]
+    mv: &'static str,
+    reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unit: Option<String>,
 }
 
 fn attention_event(mv: Move, facts: &Facts) -> Value {
