@@ -1424,6 +1424,9 @@ mod tests {
         fn milestones_list(&self, _: &Path) -> Result<Vec<String>> {
             unreachable!()
         }
+        fn post_read(&self, _: &[String]) -> Option<crate::forge::Posted> {
+            unreachable!()
+        }
         fn change_request_merge_read(&self, _: &[String]) -> Option<crate::forge::MergeAsked> {
             unreachable!()
         }

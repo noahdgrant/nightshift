@@ -17,7 +17,8 @@ use crate::runlog::RunLog;
 use crate::states::risk;
 use crate::supervise::{MergeBy, OtherApprovals};
 use crate::{
-    deploy_guard, finish, forge, harness, manifest, merge_guard, merge_holds, os, supervise, vcs,
+    deploy_guard, disclosure, finish, forge, harness, manifest, merge_guard, merge_holds, os,
+    supervise, vcs,
 };
 
 #[derive(ClapArgs)]
@@ -106,6 +107,9 @@ fn pre_tool(input: String, place: Place) -> Result<Option<Decision>> {
         .any(|t| approve::Message::read(t).is_some())
     {
         return Ok(Some(Decision::Refuse(APPROVES.into())));
+    }
+    if let Some(posted) = harness.hook_post_read(&input) {
+        return Ok(disclosure::tool_decide(&posted));
     }
     let shell = harness.hook_shell_command_read(&input).map(Call::Shell);
     let Some(call) = shell.or_else(|| harness.hook_merge_read(&input).map(Call::Merge)) else {
@@ -216,17 +220,31 @@ impl Session {
         let approves =
             supervise::other_approval_decide(os.as_ref(), &call.script, self.place, self.prompts);
         let guarded = stronger(guarded, approves);
-        if self.rules == SuperviseHooks::Off || matches!(guarded, Some(Decision::Refuse(_))) {
+        if matches!(guarded, Some(Decision::Refuse(_))) {
             return guarded;
         }
-        let ruled = supervise::shell_command_decide(
+        let ruled = match self.rules {
+            SuperviseHooks::Off => None,
+            SuperviseHooks::On => supervise::shell_command_decide(
+                os.as_ref(),
+                vcs::get().as_ref(),
+                forge.as_ref(),
+                &call.script,
+                &self.dir,
+            ),
+        };
+        let decided = stronger(guarded, ruled);
+        if matches!(decided, Some(Decision::Refuse(_))) {
+            return decided;
+        }
+        let undisclosed = disclosure::decide(
             os.as_ref(),
-            vcs::get().as_ref(),
             forge.as_ref(),
+            self.rules,
             &call.script,
             &self.dir,
         );
-        stronger(guarded, ruled)
+        stronger(decided, undisclosed)
     }
 
     fn merge_decide(&self, call: &Call) -> Option<Decision> {

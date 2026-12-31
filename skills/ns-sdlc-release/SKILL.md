@@ -64,7 +64,7 @@ When it is not healthy, or you cannot tell, say that first. Then offer the way b
 
 ## 6. Record it
 
-Write one comment on the forge, on the change request that made the release, or on the issue the user names. With neither, open an issue titled `Release <version> to <channel>`, and close it when the release is healthy. It holds:
+Write one comment on the forge, on the change request that made the release, or on the issue the user names. With neither, open an issue titled `Release <version> to <channel>`, and close it when the release is healthy. It starts with the line `🤖 *Posted by nightshift, an AI agent.*` and an empty line, and holds:
 
 - the version, the commit, the channel and the time;
 - what went out;

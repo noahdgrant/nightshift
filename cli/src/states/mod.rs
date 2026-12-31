@@ -578,6 +578,9 @@ mod tests {
         fn hook_shell_command_read(&self, _: &str) -> Option<crate::harness::ShellCommand> {
             unreachable!()
         }
+        fn hook_post_read(&self, _: &str) -> Option<crate::forge::Posted> {
+            unimplemented!()
+        }
         fn hook_merge_read(&self, _: &str) -> Option<crate::harness::ToolMerge> {
             unreachable!()
         }

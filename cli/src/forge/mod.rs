@@ -4,11 +4,12 @@ mod github;
 pub mod issue_forms;
 pub mod workflow;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use chrono::{DateTime, Local};
 
+use crate::marker::POSTED;
 use crate::record::{self, Records};
 use crate::record_approval;
 use crate::vcs::Committed;
@@ -158,6 +159,9 @@ pub trait Forge {
 
     fn change_request_merge_read(&self, words: &[String]) -> Option<MergeAsked>;
 
+    /// What the command `words` posts for people to read: a comment, a review or a description.
+    fn post_read(&self, words: &[String]) -> Option<Posted>;
+
     /// False also when it is not known.
     fn command_only_reads(&self, words: &[String]) -> bool;
 
@@ -292,7 +296,7 @@ pub fn unit_comments_get(forge: &dyn Forge, repo: &Path, number: u64) -> Vec<Com
 }
 
 pub fn unit_comment_post(forge: &dyn Forge, repo: &Path, number: u64, text: &str) -> Result<()> {
-    forge.unit_comment_add(repo, number, &format!("{DISCLOSURE}\n\n{text}"))
+    forge.unit_comment_add(repo, number, &format!("{DISCLOSURE} {POSTED}\n\n{text}"))
 }
 
 pub const COMMENTS_LIMIT: usize = 20_000;
@@ -348,8 +352,18 @@ pub fn thread(url: &str, comments: &[&Comment]) -> String {
     text
 }
 
-/// Every post `ns` makes on the forge starts with this line, by which [`Comment::by_ns`] knows it.
+/// Every post that `ns` or a session makes on the forge starts with this line.
 pub const DISCLOSURE: &str = "🤖 *Posted by nightshift, an AI agent.*";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Posted {
+    Text(String),
+    File(PathBuf),
+    /// It holds what a call of the forge's API is given.
+    JsonFile(PathBuf),
+    /// Known only once the command runs.
+    Unseen,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Label {
@@ -416,7 +430,9 @@ pub struct Comment {
 
 impl Comment {
     pub fn by_ns(&self) -> bool {
-        self.body.starts_with(DISCLOSURE)
+        self.body
+            .strip_prefix(DISCLOSURE)
+            .is_some_and(|rest| rest.trim_start().starts_with(POSTED))
     }
 }
 
@@ -651,7 +667,7 @@ mod tests {
             comment(
                 "ns-bot",
                 1_793_957_400,
-                &format!("{DISCLOSURE}\n\nStuck."),
+                &format!("{DISCLOSURE} {POSTED}\n\nStuck."),
                 true,
             ),
             comment("bob", 1_794_000_000, "Use the second run.", true),
@@ -662,16 +678,29 @@ mod tests {
              # Comments from the team\n\n\
              ### ann, 2026-11-05 10:00 UTC\n\nBoth runs passed.\n\n\
              ### ns-bot, 2026-11-06 09:30 UTC, posted by ns itself\n\n\
-             🤖 *Posted by nightshift, an AI agent.*\n\nStuck.\n\n\
+             🤖 *Posted by nightshift, an AI agent.* <!-- ns:posted -->\n\nStuck.\n\n\
              ### bob, 2026-11-06 21:20 UTC\n\nUse the second run.\n"
         );
     }
 
     #[test]
-    fn a_comment_is_by_ns_when_it_starts_with_the_disclosure() {
-        let ns = comment("ann", 0, &format!("{DISCLOSURE}\n\nStuck."), true);
-        let person = comment("ann", 0, &format!("Quoting ns:\n{DISCLOSURE}"), true);
-        assert_eq!((ns.by_ns(), person.by_ns()), (true, false));
+    fn a_comment_is_by_ns_when_its_disclosure_has_the_marker() {
+        for (body, by_ns) in [
+            (
+                "🤖 *Posted by nightshift, an AI agent.* <!-- ns:posted -->\n\nStuck.",
+                true,
+            ),
+            (
+                "🤖 *Posted by nightshift, an AI agent.*\n\nThe second one.",
+                false,
+            ),
+            (
+                "Quoting ns:\n🤖 *Posted by nightshift, an AI agent.* <!-- ns:posted -->",
+                false,
+            ),
+        ] {
+            assert_eq!(comment("ann", 0, body, true).by_ns(), by_ns, "{body}");
+        }
     }
 
     #[test]
@@ -748,6 +777,9 @@ mod tests {
             unreachable!()
         }
         fn milestones_list(&self, _: &Path) -> Result<Vec<String>> {
+            unreachable!()
+        }
+        fn post_read(&self, _: &[String]) -> Option<crate::forge::Posted> {
             unreachable!()
         }
         fn change_request_merge_read(&self, _: &[String]) -> Option<crate::forge::MergeAsked> {
@@ -974,6 +1006,9 @@ mod tests {
             unreachable!()
         }
         fn milestones_list(&self, _: &Path) -> Result<Vec<String>> {
+            unreachable!()
+        }
+        fn post_read(&self, _: &[String]) -> Option<crate::forge::Posted> {
             unreachable!()
         }
         fn change_request_merge_read(&self, _: &[String]) -> Option<crate::forge::MergeAsked> {

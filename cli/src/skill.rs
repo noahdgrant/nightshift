@@ -215,6 +215,7 @@ pub fn intent_templates() -> Vec<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::forge::DISCLOSURE;
     use yaml_rust2::{Yaml, YamlLoader};
 
     /// The longest description a harness accepts for a skill.
@@ -482,7 +483,7 @@ mod tests {
     /// of them would never reach it.
     const LEFT_OUT: [&str; 2] = [
         "An issue's intent is its description, and its spec and its plan are one comment each: the newest by someone on the team whose first line, or the first after a line that says an agent posted it, is `<!-- ns:spec -->` or `<!-- ns:plan -->`. Such a comment by anyone else counts for nothing. Without a forge, all three are in one file, such as `docs/plans/<idea>.md`.",
-        "- **For an issue**: as one comment on it, with `<!-- ns:plan -->` alone on the first line and the plan below. When someone on the team already left such a comment, edit the newest in place. Never change the description or the spec.",
+        "- **For an issue**: as one comment on it: the line `🤖 *Posted by nightshift, an AI agent.*`, an empty line, `<!-- ns:plan -->` alone on its line, and the plan below. When someone on the team already left such a comment, edit the newest in place. Never change the description or the spec.",
     ];
 
     #[test]
@@ -1281,7 +1282,10 @@ mod tests {
         ] {
             let skill = load(name).unwrap();
             for needed in [
-                &*format!("with `{}` alone on the first line", record.marker()),
+                &*format!(
+                    "the line `{DISCLOSURE}`, an empty line, `{}` alone on its line",
+                    record.marker()
+                ),
                 "edit the newest in place",
                 "Never change the description",
                 &*format!("under the heading {heading}"),

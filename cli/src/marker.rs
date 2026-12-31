@@ -14,6 +14,9 @@ markers! {
     IMPROVE_OPEN = "<!-- ns:improve ";
     SPEC = "<!-- ns:spec -->";
     PLAN = "<!-- ns:plan -->";
+    /// On the line with which `ns` says that an agent posted a comment. A session writes that line too,
+    /// for a person as well, and only this tells the comments of `ns` itself from those.
+    POSTED = "<!-- ns:posted -->";
     /// A session writes this one: the build skill tells it to.
     SUMMARY = "<!-- ns:summary -->";
     /// The first goes on with the fingerprint of the summary.

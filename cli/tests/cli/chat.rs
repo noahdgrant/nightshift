@@ -216,7 +216,7 @@ fn a_session_cannot_send_what_a_message_approves_with() {
             }
         }
     }
-    let longer = json!({ "command": "gh pr comment 34 --body 'I would approve 34 now'" });
+    let longer = json!({ "command": "gh pr comment 34 --body '🤖 *Posted by nightshift, an AI agent.* I would approve 34 now'" });
     assert_eq!(tool(&repo, "Bash", &longer, "default"), None);
 }
 

@@ -493,7 +493,7 @@ fn a_close_that_is_not_read_whole_is_asked() {
     let repo = Repo::new();
     change_request(&repo, "fix-typo", &[]);
     for command in [
-        "gh pr close 34 --comment 'not now' -d",
+        "gh pr close 34 --comment '🤖 *Posted by nightshift, an AI agent.* Not now.' -d",
         "gh pr close fix-typo",
         "gh pr close 34 && gh pr close 35",
         "gh pr close https://github.com/other/repo/pull/34",
@@ -501,7 +501,7 @@ fn a_close_that_is_not_read_whole_is_asked() {
         assert_eq!(verdict(&repo, command), None, "{command}");
     }
     let unread = [
-        "gh pr close -dc 35 34",
+        "gh pr close -dc '🤖 *Posted by nightshift, an AI agent.* 35' 34",
         "gh pr close 35 34",
         "gh pr close 34 -R other/repo",
         "N=34; gh pr close $N",
@@ -633,7 +633,7 @@ fn a_script_that_only_mentions_a_merge_or_a_close_gets_no_question() {
         "until gh pr checks 34; do sleep 30; done",
         "{ date; gh pr list; } > out",
         "time cargo build && ! grep -q x f",
-        "for n in 34 35; do gh pr comment $n --body 'gh pr merge 34'; done",
+        "for n in 34 35; do gh pr comment $n --body '🤖 *Posted by nightshift, an AI agent.* gh pr merge 34'; done",
         "if grep -q 'gh pr merge' f; then echo 'then gh pr merge 34'; fi",
         "for n in 34; do echo \"gh pr merge $n\"; done",
         "for n in 34; do echo gh pr close $n; done",
@@ -652,9 +652,9 @@ fn a_script_that_only_mentions_a_merge_or_a_close_gets_no_question() {
         "git checkout -b x && cat > n.md <<'EOF'\nif gh pr close fails, say so\nEOF",
         "cat > n.md <<'EOF'\nif git push origin ns/12 fails\nEOF\nbash scripts/check.sh; ls | grep sh",
         "python3 - <<'EOF'\nx = 1\ngh pr merge 34\nEOF",
-        "cat > /tmp/n.md <<'EOF'\ngh pr merge 34\nEOF\ntimeout 60 gh pr create --body-file /tmp/n.md",
+        "cat > /tmp/n.md <<'EOF'\n🤖 *Posted by nightshift, an AI agent.*\ngh pr merge 34\nEOF\ntimeout 60 gh pr create --body-file /tmp/n.md",
         "cat > n.md <<'EOF'\ngh pr merge 34\nEOF\ncat > x.sh <<'EOF'\nls\nEOF\nbash x.sh",
-        "gh pr create --body-file - <<EOF\n$(date)\ngh pr merge 34 on \\`main\\`\nEOF",
+        "gh pr create --body-file - <<EOF\n🤖 *Posted by nightshift, an AI agent.*\n$(date)\ngh pr merge 34 on \\`main\\`\nEOF",
         "git commit -F - <<'EOF'\nfix: a loop\n\nif gh pr merge 34; then gh pr close 35; fi\nEOF",
         "git commit -m \"$(cat <<'EOF'\nfix: a loop\n\ndo gh pr merge $n; done\nEOF\n)\"",
     ];
@@ -685,8 +685,11 @@ fn the_question_of_a_close_says_what_its_comment_may_not_hold() {
     let repo = Repo::new();
     change_request(&repo, "fix-typo", &[]);
     for text in ["costs $5", "a > b", "a < b", "see `x`"] {
-        let (decision, reason) =
-            decide(&repo, &format!("gh pr close 34 --comment '{text}'")).unwrap();
+        let (decision, reason) = decide(
+            &repo,
+            &format!("gh pr close 34 --comment '{DISCLOSURE} {text}'"),
+        )
+        .unwrap();
         assert_eq!(decision, "ask", "{text}");
         assert!(
             reason.contains("holds no `$`, `>`, `<` or backtick"),
@@ -2441,7 +2444,7 @@ fn an_approval_of_a_spec_or_a_plan_is_asked_first_however_a_session_gives_it() {
     for command in [
         "ns unit approve 4",
         "ns unit show 4",
-        "gh issue comment 4 --body 'Please approve the spec.'",
+        "gh issue comment 4 --body '🤖 *Posted by nightshift, an AI agent.* Please approve the spec.'",
         "grep -rn '/approve spec' docs",
     ] {
         assert_eq!(decide(&repo, command), None, "{command}");
@@ -2574,7 +2577,7 @@ fn a_command_that_merges_nothing_asks_the_forge_nothing() {
         "gh pr view 34",
         "gh pr merge --help",
         "gh pr merge 34 --disable-auto",
-        "gh pr comment 34 --body merge",
+        "gh pr comment 34 --body '🤖 *Posted by nightshift, an AI agent.* merge'",
         "gh api repos/o/r/pulls/34/merge",
         "echo \"gh pr merge 34\"",
     ] {
@@ -3081,4 +3084,86 @@ fn a_session_that_loaded_the_ship_skill_or_cannot_be_read_is_not_told_to_load_it
         decided(&mut hook(&repo, "pre-tool", &input.to_string())),
         None
     );
+}
+
+const DISCLOSURE: &str = "🤖 *Posted by nightshift, an AI agent.*";
+
+#[test]
+fn a_post_that_does_not_say_an_agent_wrote_it_is_refused_with_the_line_to_add() {
+    let factory = Repo::new();
+    let framework = framework();
+    for repo in [&factory, &framework] {
+        std::fs::write(repo.path.join("plain.md"), "Done.").unwrap();
+        std::fs::write(repo.path.join("plain.json"), r#"{"body":"Done."}"#).unwrap();
+        for command in [
+            "gh issue comment 4 --body 'Done.'",
+            "gh issue comment 4 --body '<!-- ns:spec -->\nThe goal.'",
+            "gh issue comment 4 --body '🤖 *Posted by an AI agent.*'",
+            "gh pr create --title x --body \"$(cat <<'EOF'\nIt's done.\nEOF\n)\"",
+            "gh pr edit 4 --body-file plain.md",
+            "gh pr review 4 --approve --body-file missing.md",
+            "gh issue create --title x --body-file - <<'EOF'\nDone.\nEOF",
+            "gh api repos/o/r/pulls/4/comments/5/replies -f body=Done.",
+            "gh api repos/o/r/pulls/4/reviews --input plain.json",
+            "cd /tmp && for n in 4 5; do gh issue comment $n -b Done.; done",
+            "R=o/r; gh api \"repos/$R/issues/4/comments\" -f body=Done.",
+            "gh api repos/$(gh repo view --json nameWithOwner -q .nameWithOwner)/pulls/4/comments/5/replies -f body=Done.",
+        ] {
+            let reason = refusal(repo, command);
+            assert!(reason.contains(DISCLOSURE), "{command}: {reason}");
+        }
+    }
+}
+
+#[test]
+fn an_approval_that_nobody_is_asked_about_needs_the_line_too() {
+    let repo = framework();
+    let reason = refusal(&repo, "gh issue comment 4 --body '/approve spec'");
+    assert!(reason.contains(DISCLOSURE), "{reason}");
+}
+
+#[test]
+fn a_post_that_says_an_agent_wrote_it_runs() {
+    let repo = Repo::new();
+    let text = format!("{DISCLOSURE}\n\nDone.");
+    std::fs::write(repo.path.join("said.md"), &text).unwrap();
+    let given = json!({ "event": "COMMENT", "body": text });
+    std::fs::write(repo.path.join("said.json"), given.to_string()).unwrap();
+    std::fs::write(repo.path.join("labels.json"), r#"{"labels":["x"]}"#).unwrap();
+    for command in [
+        format!("gh issue comment 4 --body '{text}'"),
+        format!("gh pr create --title x --body \"$(cat <<'EOF'\n{text} It's so.\nEOF\n)\""),
+        format!("gh pr create --title x --body-file - <<'EOF'\n{text}\nEOF"),
+        format!("cat > new.md <<'EOF'\n{text}\nEOF\ngh pr edit 4 --body-file new.md"),
+        "gh pr edit 4 --body-file said.md".to_string(),
+        "gh api repos/o/r/pulls/4/reviews --input said.json".to_string(),
+        "gh api repos/o/r/issues/4/labels --input labels.json".to_string(),
+        "gh issue edit 4 --add-label x".to_string(),
+        "git commit -m 'gh issue comment 4 --body Done.'".to_string(),
+    ] {
+        assert_eq!(decide(&repo, &command), None, "{command}");
+    }
+}
+
+#[test]
+fn a_post_by_a_tool_is_held_to_the_line_too() {
+    let repo = framework();
+    let answer = |body: &str| {
+        let input = json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "mcp__t3-code__comment_on_issue",
+            "tool_input": { "key": "4", "body": body },
+            "cwd": repo.path,
+        });
+        let out = hook(&repo, "pre-tool", &input.to_string())
+            .assert()
+            .success();
+        String::from_utf8(out.get_output().stdout.clone()).unwrap()
+    };
+    let refused = answer("Done.");
+    assert!(
+        refused.contains("\"deny\"") && refused.contains(DISCLOSURE),
+        "{refused}"
+    );
+    assert_eq!(answer(&format!("{DISCLOSURE}\n\nDone.")), "");
 }

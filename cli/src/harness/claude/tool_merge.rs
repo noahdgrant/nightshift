@@ -146,7 +146,7 @@ fn target_read(input: &Value) -> Option<ChangeRequestPlace> {
     })
 }
 
-fn words_split(name: &str) -> Vec<String> {
+pub(super) fn words_split(name: &str) -> Vec<String> {
     let mut words = vec![String::new()];
     let mut small = false;
     for c in name.chars() {
