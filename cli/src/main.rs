@@ -1,3 +1,8 @@
+#![cfg_attr(
+    test,
+    expect(clippy::float_cmp, reason = "a test asserts the exact value")
+)]
+
 mod approvals;
 mod areas;
 mod artifact;
