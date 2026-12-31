@@ -29,7 +29,6 @@ assert_cmd = "2"
 # it when it is one of `pedantic`, once nothing breaks it.
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
-float_cmp = "allow"  # 2 findings
 format_collect = "allow"  # 41 findings
 format_push_string = "allow"  # 61 findings
 needless_pass_by_value = "allow"  # 58 findings
