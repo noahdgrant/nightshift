@@ -18,7 +18,7 @@ use super::{
 };
 use crate::containment::{self, Guarded};
 use crate::os::{Os, Streamed};
-use crate::{loose, retry};
+use crate::{leftover, loose, retry};
 
 use settings::{
     AutoMode, Permissions, Sandbox, SandboxFilesystem, SandboxNetwork, SessionSettings, Settings,
@@ -521,7 +521,7 @@ impl Claude {
         for file in &files {
             let name = file.file_name().unwrap_or_default().to_string_lossy();
             if name.starts_with(&start) {
-                let _ = std::fs::remove_file(file);
+                leftover::file_sweep(file);
             }
         }
     }

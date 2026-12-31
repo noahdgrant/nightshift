@@ -272,7 +272,13 @@ fn tool_problem(os: &dyn Os, root: &Path, tool: &str, timeout: Duration) -> Opti
     // may keep the pipe open, so the result is waited for only briefly below.
     thread::spawn(move || {
         let mut out = Vec::new();
-        let _ = said.take(64 * 1024).read_to_end(&mut out);
+        if let Err(e) = said.take(64 * 1024).read_to_end(&mut out) {
+            out.extend(format!("\nwhat it prints cannot be read: {e}").bytes());
+        }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only a tool that fails has its output waited for, and only briefly"
+        )]
         let _ = lines.send(out);
     });
     let done = match os.process_run(cmd, b"", timeout) {

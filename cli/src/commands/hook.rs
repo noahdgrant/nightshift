@@ -158,7 +158,10 @@ fn pre_tool(input: String, place: Place) -> Result<Option<Decision>> {
     }
     let (tell, told) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        // Nobody listens after the time is up.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "nobody listens after the time is up, and the hook has then answered"
+        )]
         let _ = tell.send(if held {
             session.merge_decide(&call)
         } else {

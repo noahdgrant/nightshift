@@ -866,7 +866,7 @@ mod tests {
             _: &str,
             _: &str,
         ) -> Result<bool> {
-            unimplemented!()
+            unreachable!()
         }
         fn hooks_set(&self, _: &std::path::Path, _: &[Hook], _: &str) -> anyhow::Result<bool> {
             unreachable!()
@@ -878,7 +878,7 @@ mod tests {
             unreachable!()
         }
         fn hook_post_read(&self, _: &str) -> Option<crate::forge::Posted> {
-            unimplemented!()
+            unreachable!()
         }
         fn hook_merge_read(&self, _: &str) -> Option<crate::harness::ToolMerge> {
             unreachable!()

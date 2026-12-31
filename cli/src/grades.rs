@@ -1508,7 +1508,7 @@ mod tests {
             _: &str,
             _: &str,
         ) -> anyhow::Result<bool> {
-            unimplemented!()
+            unreachable!()
         }
         fn repository_files(&self) -> Vec<&'static str> {
             unreachable!()
@@ -1536,7 +1536,7 @@ mod tests {
             unreachable!()
         }
         fn hook_post_read(&self, _: &str) -> Option<crate::forge::Posted> {
-            unimplemented!()
+            unreachable!()
         }
         fn hook_merge_read(&self, _: &str) -> Option<crate::harness::ToolMerge> {
             unreachable!()

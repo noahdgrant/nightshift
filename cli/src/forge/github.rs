@@ -1,7 +1,6 @@
 mod answer;
 
 use std::ffi::OsString;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
@@ -26,7 +25,7 @@ use super::{
 
 use crate::containment::Guarded;
 use crate::vcs::Committed;
-use crate::{config, retry};
+use crate::{config, os, retry};
 
 mod post;
 
@@ -340,10 +339,8 @@ impl GitHub {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(not_run)?;
-        let mut stdin = child.stdin.take().context("gh has no stdin")?;
-        // A `gh` that ends without reading it says why, and that is the error to report.
-        let _ = stdin.write_all(body.to_string().as_bytes());
-        drop(stdin);
+        let stdin = child.stdin.take().context("gh has no stdin")?;
+        os::child_feed(stdin, body.to_string().as_bytes());
         self.output(&args, child.wait_with_output())
     }
 

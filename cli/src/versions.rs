@@ -5,6 +5,7 @@ use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 
 use crate::forge::Forge;
+use crate::leftover;
 use crate::os::Os;
 
 const SOURCE: &str = "noahdgrant/nightshift";
@@ -45,10 +46,10 @@ pub fn install(home: &Path, version: &str, forge: &dyn Forge, os: &dyn Os) -> Re
         return Ok(target);
     }
     let tmp = home.join(format!("tmp-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    leftover::dir_remove(&tmp);
     std::fs::create_dir_all(&tmp)?;
     let result = fetch(&tmp, version, &target, forge, os);
-    let _ = std::fs::remove_dir_all(&tmp);
+    leftover::dir_remove(&tmp);
     result.map(|()| target)
 }
 

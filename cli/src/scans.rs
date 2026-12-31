@@ -777,6 +777,10 @@ fn path_parse(said: &str) -> &str {
 }
 
 fn finding_parse(lines: &[&str], secrets: &[String]) -> Result<Finding> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the cause quotes the session, and what cannot be read may name a vulnerability"
+    )]
     let intent = Intent::parse(lines)
         .context("a finding has no INTENT: line")?
         .map_err(|_| {
@@ -932,6 +936,7 @@ mod tests {
             &whole.replace("critical", "minor"),
             &whole.replace("FILE: src/a.rs\n", ""),
             &whole.replace("## Impact\nd\n", ""),
+            &whole.replace("## Impact", "## Any one can log in"),
             &whole.replace("INTENT:", ""),
             &whole.replace("fix: one", "Hole one"),
             &whole.replace("fix: one", "hole: one"),

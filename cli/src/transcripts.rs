@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Context, Result};
 
 use crate::harness::RunsOn;
+use crate::leftover;
 use crate::manifest::Keep;
 use crate::state::State;
 use crate::vcs::Vcs;
@@ -106,11 +107,10 @@ impl Transcripts {
                     .and_then(|m| m.modified())
                     .is_ok_and(|at| at < cutoff);
                 if old {
-                    let _ = std::fs::remove_file(file.path());
+                    leftover::file_sweep(&file.path());
                 }
             }
-            // Fails, and so keeps the directory, while anything is left in it.
-            let _ = std::fs::remove_dir(unit.path());
+            leftover::empty_dir_sweep(&unit.path());
         }
     }
 

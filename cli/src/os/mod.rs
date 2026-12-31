@@ -2,8 +2,9 @@ mod linux;
 mod systemd;
 
 use std::cell::RefCell;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{ChildStdin, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -149,6 +150,17 @@ pub struct Finished {
     /// `None` when it was killed, by `ns` or by a signal.
     pub code: Option<i32>,
     pub stdout: Vec<u8>,
+}
+
+/// Closes the input after it. A child that ends without reading all of it closes the pipe, which is
+/// no failure here: how the child ended tells its caller what came of it.
+pub fn child_feed(mut stdin: ChildStdin, input: &[u8]) {
+    match stdin.write_all(input) {
+        Err(e) if e.kind() != ErrorKind::BrokenPipe => {
+            eprintln!("ns: a process was not given all its input: {e}");
+        }
+        Ok(()) | Err(_) => {}
+    }
 }
 
 pub struct Interrupts {

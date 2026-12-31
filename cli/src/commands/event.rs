@@ -42,6 +42,10 @@ fn duration_parse(text: &str) -> Result<Duration, String> {
         "d" => 86_400,
         _ => return Err(bad()),
     };
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "what `bad` says names every form a duration can have, and the cause adds nothing"
+    )]
     let number: u64 = number.parse().map_err(|_| bad())?;
     number
         .checked_mul(seconds)

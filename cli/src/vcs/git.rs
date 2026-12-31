@@ -15,7 +15,7 @@ use super::{
     OnlyCommit, Rebase, RemoteCommitHelp, Rework, Unfinished, Vcs, Written,
 };
 use crate::containment::Guarded;
-use crate::{lock, os, retry};
+use crate::{leftover, lock, os, retry};
 
 const TRANSIENT: [&str; 10] = [
     "could not resolve host",
@@ -122,7 +122,7 @@ impl Git {
         // A scratch index, so that the workspace's own is left alone.
         let git_dir = run(path, &["rev-parse", "--absolute-git-dir"])?;
         let index = Path::new(&git_dir).join("ns-publish-index");
-        let _ = std::fs::remove_file(&index);
+        leftover::file_remove(&index);
         let commit = (|| {
             if let Some(base) = base {
                 run_with(path, &["read-tree", base], &index)?;
@@ -154,7 +154,7 @@ impl Git {
             args.extend(base.iter().flat_map(|base| ["-p", *base]));
             run(path, &args)
         })();
-        let _ = std::fs::remove_file(&index);
+        leftover::file_remove(&index);
         commit
     }
 
@@ -465,7 +465,7 @@ impl Vcs for Git {
     fn commit_find(&self, path: &Path, rev: &str) -> Result<String> {
         let spec = format!("{rev}^{{commit}}");
         run(path, &["rev-parse", "--verify", "--end-of-options", &spec])
-            .map_err(|_| anyhow::anyhow!("there is no commit {rev}"))
+            .with_context(|| format!("there is no commit {rev}"))
     }
 
     fn commit_gone(&self, path: &Path, commit: &str) -> Result<bool> {
@@ -576,7 +576,7 @@ impl Vcs for Git {
         // Each process has its own, for a hook can look while the checks start.
         let git_dir = git(&["rev-parse", "--absolute-git-dir"], &[], None)?;
         let index = Path::new(&git_dir).join(format!("ns-snapshot-index-{}", std::process::id()));
-        let _ = std::fs::remove_file(&index);
+        leftover::file_remove(&index);
         // Git adds a repository inside this one by its commit alone, and fails when it has none.
         let nested = nested_find(path, &changes_find(path)?);
         let tree = (|| {
@@ -595,7 +595,7 @@ impl Vcs for Git {
             }
             git(&["write-tree"], &[], Some(&index))
         })();
-        let _ = std::fs::remove_file(&index);
+        leftover::file_remove(&index);
         tree
     }
 
@@ -673,7 +673,7 @@ impl Vcs for Git {
         run(path, &["reset", "-q", head])?;
         let git_dir = run(path, &["rev-parse", "--absolute-git-dir"])?;
         let index = Path::new(&git_dir).join("ns-restore-index");
-        let _ = std::fs::remove_file(&index);
+        leftover::file_remove(&index);
         let restored = (|| {
             run_with(path, &["read-tree", tree], &index)?;
             run_with(path, &["checkout-index", "--all", "--force"], &index)?;
@@ -689,7 +689,7 @@ impl Vcs for Git {
             }
             Ok(())
         })();
-        let _ = std::fs::remove_file(&index);
+        leftover::file_remove(&index);
         restored.map(|()| true)
     }
 
@@ -1317,7 +1317,7 @@ fn exclude(root: &Path, pattern: &str) -> Result<()> {
     std::fs::create_dir_all(file.parent().context("no info directory")?)?;
     let new = file.with_extension("ns-new");
     // One a killed `ns` left may not be writable, for it has the mode of the file.
-    let _ = std::fs::remove_file(&new);
+    leftover::file_remove(&new);
     let write = || {
         let mut out = std::fs::File::create(&new)?;
         out.write_all(&text)?;
@@ -2530,7 +2530,9 @@ mod tests {
         let clone = tmp.path().join("clone");
         let gone = |commit: &str| Git::new().commit_gone(&clone, commit);
         assert!(!gone(&later).unwrap());
-        assert!(Git::new().commit_find(&clone, &first).is_err());
+        let error = format!("{:#}", Git::new().commit_find(&clone, &first).unwrap_err());
+        let says = format!("there is no commit {first}: git rev-parse");
+        assert!(error.starts_with(&says), "{error}");
         let none = format!("{:040}", 1);
         assert!(gone(&none).unwrap());
         let away = tmp.path().join("away");

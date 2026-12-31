@@ -71,17 +71,17 @@ unused_self = "allow"  # 2 findings
 # Can crash
 indexing_slicing = "warn"
 string_slice = "warn"
-unwrap_used = "allow"  # 9 findings
-expect_used = "allow"  # 9 findings
+unwrap_used = "warn"
+expect_used = "warn"
 panic = "warn"
 arithmetic_side_effects = "allow"  # 252 findings
 # Hides an error or a missed case
-let_underscore_must_use = "allow"  # 58 findings
-map_err_ignore = "allow"  # 6 findings
+let_underscore_must_use = "warn"
+map_err_ignore = "warn"
 wildcard_enum_match_arm = "warn"
 # Unfinished or unexplained
 todo = "warn"
-unimplemented = "allow"  # 6 findings
+unimplemented = "warn"
 dbg_macro = "warn"
 undocumented_unsafe_blocks = "warn"
 allow_attributes = "allow"  # 12 findings

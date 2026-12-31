@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 
 use crate::forge::codeowners;
+use crate::leftover;
 
 pub const STANDARDS_PATH: &str = "docs/CODING_STANDARDS.md";
 pub const STANDARDS: &str = include_str!("../../standards/CODING_STANDARDS.md");
@@ -75,7 +76,7 @@ fn create(path: &Path, text: &str) -> std::io::Result<()> {
         .create_new(true)
         .open(path)?;
     if let Err(e) = file.write_all(text.as_bytes()) {
-        let _ = std::fs::remove_file(path);
+        leftover::file_remove(path);
         return Err(e);
     }
     Ok(())
@@ -84,7 +85,7 @@ fn create(path: &Path, text: &str) -> std::io::Result<()> {
 fn pair_create(agents: &Path, claude: &Path) -> Result<()> {
     create(claude, CLAUDE_MD).context("CLAUDE.md was not written")?;
     if let Err(e) = create(agents, AGENTS_MD) {
-        let _ = std::fs::remove_file(claude);
+        leftover::file_remove(claude);
         return Err(e).context("AGENTS.md was not written");
     }
     Ok(())

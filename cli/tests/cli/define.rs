@@ -132,6 +132,46 @@ fn a_plan_that_fails_keeps_the_spec_and_says_how_to_plan_it_again() {
 }
 
 #[test]
+fn a_spec_of_an_earlier_session_that_cannot_be_removed_starts_no_session() {
+    let repo = Repo::new();
+    forge(&repo, "Vague idea.", &["status:needs-define"]);
+    claude(&repo, "Goal: do the thing.", PLAN);
+    let stale = repo.path.join(".git/ns/define/4.md");
+    std::fs::create_dir_all(&stale).unwrap();
+    let out = ns(&repo, &["unit", "define", "4"]).failure();
+    let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
+    let says = format!("cannot remove {}", stale.display());
+    assert!(err.contains(&says), "{err}");
+    let bin = repo.path.parent().unwrap().join("bin");
+    assert!(!bin.join("session.prompt").exists());
+}
+
+#[test]
+fn a_spec_that_cannot_be_removed_once_it_is_on_the_unit_is_said_and_stops_nothing() {
+    let repo = Repo::new();
+    forge(&repo, "Vague idea.", &["status:needs-define"]);
+    let bin = repo.path.parent().unwrap().join("bin");
+    script(
+        &bin,
+        "claude",
+        r#"[ "$1" = "-p" ] && exit 1
+path=$(printf %s "$1" | sed -n 's/^Write the spec to: //p')
+echo 'Goal: do the thing.' > "$path"
+chmod a-w "${path%/*}""#,
+    );
+    let out = ns(&repo, &["unit", "define", "4"]).success();
+    let dir = repo.path.join(".git/ns/define");
+    let writable = std::process::Command::new("chmod")
+        .args(["u+w".as_ref(), dir.as_os_str()])
+        .status();
+    assert!(writable.unwrap().success());
+    let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
+    let says = format!("ns: cannot remove {}", dir.join("4.md").display());
+    assert!(err.contains(&says), "{err}");
+    assert!(gh_log(&repo).contains("<!-- ns:spec -->\n\nGoal: do the thing."));
+}
+
+#[test]
 fn a_spec_left_by_an_earlier_session_is_not_used() {
     let repo = Repo::new();
     forge(&repo, "Vague idea.", &["status:needs-define"]);

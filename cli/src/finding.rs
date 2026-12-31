@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{bail, Context, Result};
 
 use crate::filing::{self, Draft};
 use crate::forge::{self, Forge, Unit};
@@ -87,7 +87,7 @@ pub fn text_clean(text: &str, secrets: &[String]) -> String {
 pub fn unit_parse(said: &str) -> Result<u64> {
     said.trim_start_matches('#')
         .parse()
-        .map_err(|_| anyhow!("the session says {said:?} covers it, which is no unit"))
+        .with_context(|| format!("the session says {said:?} covers it, which is no unit"))
 }
 
 pub fn secrets() -> Vec<String> {

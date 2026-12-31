@@ -160,6 +160,16 @@ fn known(table: &str, key: &str) -> bool {
     SETTINGS.iter().any(|s| s.table == table && s.key == key)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "each default is a constant in SETTINGS, and the tests write them all"
+)]
+fn default_parse(default: &'static str) -> toml_edit::Value {
+    default
+        .parse()
+        .expect("a default in SETTINGS is a TOML value")
+}
+
 /// The top of the file also holds keys that are not settings, like `version`, so no key there is
 /// removed.
 fn top_complete(document: &mut DocumentMut, done: &mut Completed) {
@@ -168,10 +178,7 @@ fn top_complete(document: &mut DocumentMut, done: &mut Completed) {
             continue;
         };
         if !document.contains_key(setting.key) {
-            let value: toml_edit::Value = default
-                .parse()
-                .expect("a default in SETTINGS is a TOML value");
-            document.insert(setting.key, Item::Value(value));
+            document.insert(setting.key, Item::Value(default_parse(default)));
             done.added.push(setting.name());
         }
         if let Some(key) = document.key_mut(setting.key) {
@@ -281,11 +288,11 @@ pub fn complete(document: &mut DocumentMut, layer: Layer) -> Completed {
 fn unset_lines_remove(document: &mut DocumentMut, setting: &Setting) {
     if let Some(line) = setting.unset_line() {
         let own = format!("# {}\n{line}\n", setting.comment);
-        *document = document
-            .to_string()
-            .replace(&own, "")
-            .parse()
-            .expect("TOML without two of its comment lines is TOML");
+        // A comment that a person moved behind a value ends that value's line, so the file cannot be
+        // read without it.
+        if let Ok(without) = document.to_string().replace(&own, "").parse() {
+            *document = without;
+        }
     }
 }
 
@@ -332,10 +339,7 @@ fn complete_retiring(document: &mut DocumentMut, layer: Layer, retired: &[Settin
             }
             match setting.default {
                 DefaultValue::Value(default) => {
-                    let value: toml_edit::Value = default
-                        .parse()
-                        .expect("a default in SETTINGS is a TOML value");
-                    table.insert(setting.key, Item::Value(value));
+                    table.insert(setting.key, Item::Value(default_parse(default)));
                     if let Some(mut key) = table.key_mut(setting.key) {
                         key.leaf_decor_mut()
                             .set_prefix(format!("# {}\n", setting.comment));
@@ -739,6 +743,20 @@ mod tests {
         assert!(text.contains("# verify = \"<model>\""), "{text}");
         assert!(text.contains("# verify = \"<effort>\""), "{text}");
         assert_eq!(completed(&text), (Completed::default(), reference()));
+    }
+
+    #[test]
+    fn a_comment_of_a_retired_key_that_ends_the_line_of_a_value_stays() {
+        for retired in RETIRED {
+            let (comment, line) = (retired.comment, retired.unset_line().unwrap());
+            let (_, text) = completed(&format!(
+                "[{}]\nbuild = \"opus\" # {comment}\n{line}\nrisk = \"fable\"\n",
+                retired.table
+            ));
+            let kept = format!("build = \"opus\" # {comment}\n");
+            assert!(text.contains(&kept) && text.contains(&line), "{text}");
+            assert!(text.contains("\nrisk = \"fable\"\n"), "{text}");
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::iter::Peekable;
 use std::ops::ControlFlow;
 use std::os::unix::process::CommandExt;
@@ -7,7 +7,7 @@ use std::process::Command;
 use std::str::Chars;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock, Once, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -153,13 +153,13 @@ impl Os for Linux {
     }
 
     fn stop_catch(&self) -> Result<()> {
-        static CAUGHT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-        if CAUGHT.get().is_some() {
+        static CAUGHT: AtomicBool = AtomicBool::new(false);
+        if CAUGHT.load(Ordering::Relaxed) {
             return Ok(());
         }
         signal_hook::flag::register(SIGUSR1, Arc::clone(&super::STOP))
             .context("cannot catch the signal that stops a unit")?;
-        let _ = CAUGHT.set(());
+        CAUGHT.store(true, Ordering::Relaxed);
         Ok(())
     }
 
@@ -174,8 +174,8 @@ impl Os for Linux {
     }
 
     fn runner_stop_catch(&self) -> Result<()> {
-        static CAUGHT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-        if CAUGHT.get().is_some() {
+        static CAUGHT: AtomicBool = AtomicBool::new(false);
+        if CAUGHT.load(Ordering::Relaxed) {
             return Ok(());
         }
         signal_hook::flag::register(SIGUSR2, Arc::clone(&super::RUNNER_AFTER_UNIT))
@@ -184,7 +184,7 @@ impl Os for Linux {
             signal_hook::flag::register(signal, Arc::clone(&super::RUNNER_NOW))
                 .context("cannot catch the signals that stop ns")?;
         }
-        let _ = CAUGHT.set(());
+        CAUGHT.store(true, Ordering::Relaxed);
         Ok(())
     }
 
@@ -698,12 +698,9 @@ fn run(
 ) -> Result<Finished> {
     cmd.process_group(0);
     let mut child = cmd.spawn().context("cannot start the process")?;
-    let feed = child.stdin.take().map(|mut stdin| {
+    let feed = child.stdin.take().map(|stdin| {
         let input = input.to_vec();
-        // A child that exits early closes the pipe, which is not this thread's problem.
-        thread::spawn(move || {
-            let _ = stdin.write_all(&input);
-        })
+        thread::spawn(move || super::child_feed(stdin, &input))
     });
     let (lines, arrived) = mpsc::channel::<Vec<u8>>();
     let reader = child.stdout.take().map(|stdout| {
@@ -790,20 +787,27 @@ fn run(
         });
     }
     if let Some(feed) = feed {
-        let _ = feed.join();
+        thread_end(feed);
     }
     for line in arrived {
         // The child is gone, so there is nothing left to end.
-        let _ = take(line, on);
+        let (ControlFlow::Continue(()) | ControlFlow::Break(())) = take(line, on);
     }
     if let Some(reader) = reader {
-        let _ = reader.join();
+        thread_end(reader);
     }
     Ok(Finished {
         success,
         code,
         stdout,
     })
+}
+
+/// A thread that panicked did half its work, which must not be taken for the whole.
+fn thread_end(thread: thread::JoinHandle<()>) {
+    if let Err(panic) = thread.join() {
+        std::panic::resume_unwind(panic);
+    }
 }
 
 struct GroupGuard(Option<u32>);
@@ -817,11 +821,16 @@ impl Drop for GroupGuard {
 }
 
 fn kill_group(pid: u32) {
-    let _ = Command::new("kill")
+    static SAID: Once = Once::new();
+    let ran = Command::new("kill")
         .args(["-s", "KILL", "--", &format!("-{pid}")])
-        // It says so when nothing of the group is left.
+        // It says so, and fails, when nothing of the group is left.
         .stderr(std::process::Stdio::null())
         .status();
+    if let Err(e) = ran {
+        // Once, for a night ends a group at each session and check.
+        SAID.call_once(|| eprintln!("ns: cannot run kill, so processes may be left running: {e}"));
+    }
 }
 
 #[cfg(test)]
@@ -1099,13 +1108,13 @@ mod tests {
         let mut cmd = sh("echo hi; sleep 20; echo lived >&2");
         cmd.stderr(writer);
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = Linux.process_stream(
+            Linux.process_stream(
                 cmd,
                 b"",
                 Duration::from_secs(30),
                 Duration::ZERO,
                 &mut |_| panic!("stdout is closed"),
-            );
+            )
         }));
         assert!(outcome.is_err());
         assert_eq!(said(stderr), "");
