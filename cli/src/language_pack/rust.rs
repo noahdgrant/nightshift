@@ -55,6 +55,7 @@ pub const LINTS: [Lints; 4] = [
         level: ON,
         names: &[
             "let_underscore_must_use",
+            "unused_result_ok",
             "map_err_ignore",
             "wildcard_enum_match_arm",
         ],
