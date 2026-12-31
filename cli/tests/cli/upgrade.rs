@@ -435,6 +435,8 @@ members = []
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
+format_collect = "allow"
+format_push_string = "allow"
 indexing_slicing = "warn"
 string_slice = "allow"  # 2 findings
 unwrap_used = "warn"

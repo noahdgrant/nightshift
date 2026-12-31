@@ -22,16 +22,25 @@ use crate::os::{Finished, Os, Streamed};
 pub const ADDS: &str = "strict clippy lints, with those the code breaks left off, and has a release build panic when integer math overflows";
 
 const PEDANTIC: &str = "pedantic";
+const ON: &str = "warn";
+const OFF: &str = "allow";
 
 pub struct Lints {
     pub comment: &'static str,
+    pub level: &'static str,
     pub names: &'static [&'static str],
 }
 
 /// Every lint of the pack but the group `pedantic`.
-pub const LINTS: [Lints; 3] = [
+pub const LINTS: [Lints; 4] = [
+    Lints {
+        comment: "# Only about speed, and clippy's fix drops an error unseen",
+        level: OFF,
+        names: &["format_collect", "format_push_string"],
+    },
     Lints {
         comment: "# Can crash",
+        level: ON,
         names: &[
             "indexing_slicing",
             "string_slice",
@@ -43,6 +52,7 @@ pub const LINTS: [Lints; 3] = [
     },
     Lints {
         comment: "# Hides an error or a missed case",
+        level: ON,
         names: &[
             "let_underscore_must_use",
             "map_err_ignore",
@@ -51,6 +61,7 @@ pub const LINTS: [Lints; 3] = [
     },
     Lints {
         comment: "# Unfinished or unexplained",
+        level: ON,
         names: &[
             "todo",
             "unimplemented",
@@ -263,15 +274,16 @@ fn lint_set<'a>(document: &'a DocumentMut, holder: Holder, name: &str) -> Option
         .map(|(_, item)| item)
 }
 
-/// In the order they are written in.
-fn pack_lints() -> impl Iterator<Item = &'static str> {
-    [PEDANTIC]
-        .into_iter()
-        .chain(LINTS.iter().flat_map(|group| group.names).copied())
+/// Each with its level, in the order they are written in.
+fn pack_lints() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let groups = LINTS.iter();
+    let named = groups.flat_map(|group| group.names.iter().map(|name| (*name, group.level)));
+    [(PEDANTIC, ON)].into_iter().chain(named)
 }
 
 fn lints_missing(document: &DocumentMut, holder: Holder) -> Vec<&'static str> {
     pack_lints()
+        .map(|(name, _)| name)
         .filter(|name| lint_set(document, holder, name).is_none())
         .collect()
 }
@@ -848,8 +860,16 @@ fn findings_count(
             );
         }
     }
+    // `pedantic` holds them too.
+    let off: BTreeSet<&str> = pack_lints()
+        .filter(|(_, level)| *level == OFF)
+        .map(|(name, _)| name)
+        .collect();
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for finding in read.findings {
+        if off.contains(finding.lint.as_str()) {
+            continue;
+        }
         if gap.lints.contains(finding.lint.as_str()) || pedantic.contains(&finding.lint) {
             let count = counts.entry(finding.lint).or_default();
             *count = count.saturating_add(1);
@@ -979,9 +999,9 @@ fn lints_add(
     counts: &BTreeMap<String, usize>,
 ) {
     let priority = lint_priority(table);
-    let mut add = |name: &str, comment: Option<&str>| {
+    let mut add = |name: &str, level: &str, comment: Option<&str>| {
         let findings = counts.get(name).copied();
-        let level = if findings.is_some() { "allow" } else { "warn" };
+        let level = if findings.is_some() { OFF } else { level };
         table.insert(name, value(lint_value(level, priority, findings)));
         if let (Some(comment), Some(mut key)) = (comment, table.key_mut(name)) {
             key.leaf_decor_mut().set_prefix(format!("{comment}\n"));
@@ -990,20 +1010,20 @@ fn lints_add(
     if missing.contains(PEDANTIC) {
         let ours: BTreeSet<&str> = LINTS.iter().flat_map(|g| g.names).copied().collect();
         for name in counts.keys().filter(|name| !ours.contains(name.as_str())) {
-            add(name, None);
+            add(name, ON, None);
         }
     }
     for group in &LINTS {
         let mut comment = Some(group.comment);
         for name in group.names.iter().filter(|name| missing.contains(*name)) {
-            add(name, comment.take());
+            add(name, group.level, comment.take());
         }
     }
 }
 
 fn pedantic_add(table: &mut Table) {
     let mut group = InlineTable::new();
-    group.insert("level", "warn".into());
+    group.insert("level", ON.into());
     group.insert("priority", (-1).into());
     table.insert(PEDANTIC, value(group));
 }
@@ -1012,14 +1032,14 @@ fn kept_read(files: &Files, workspace: &Workspace, gap: &Gap) -> Result<Vec<Kept
     let main = manifest_of(&workspace.directory);
     let document = document_read(files, &main)?;
     let mut kept = Vec::new();
-    for name in pack_lints() {
+    for (name, pack) in pack_lints() {
         let set = lint_set(&document, gap.holder, name);
-        if let Some(item) = set.filter(|item| level(item) != "warn") {
+        if let Some(item) = set.filter(|item| level(item) != pack) {
             kept.push(Kept {
                 file: main.clone(),
                 setting: name.to_string(),
                 value: level(item),
-                pack: "warn",
+                pack,
             });
         }
     }
