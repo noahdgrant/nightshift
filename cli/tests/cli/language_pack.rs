@@ -112,6 +112,7 @@ panic = \"warn\"
 arithmetic_side_effects = \"warn\"
 # Hides an error or a missed case
 let_underscore_must_use = \"warn\"
+unused_result_ok = \"warn\"
 map_err_ignore = \"warn\"
 wildcard_enum_match_arm = \"warn\"
 # Unfinished or unexplained
@@ -156,14 +157,21 @@ overflow-checks = true
     assert!(ok, "{said}");
     std::fs::write(
         repo.path.join("src/lib.rs"),
-        "pub fn later() {\n    todo!()\n}\n",
+        "pub fn later() {
+    std::fs::remove_file(\"a\").ok();
+    todo!()
+}
+",
     )
     .unwrap();
     let (ok, said) = clippy(&repo, ".");
-    assert!(
-        !ok && said.contains("`todo` should not be present"),
-        "{said}"
-    );
+    assert!(!ok, "{said}");
+    for finds in [
+        "ignoring a result with `.ok()`",
+        "`todo` should not be present",
+    ] {
+        assert!(said.contains(finds), "{finds}: {said}");
+    }
 
     git(&repo.path, &["add", "."]);
     let again = init(&repo, &["--language-pack", "rust=."]);
