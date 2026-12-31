@@ -1,4 +1,5 @@
 use std::io::IsTerminal;
+use std::path::Component;
 
 use anyhow::{Context, Result};
 use clap::Args as ClapArgs;
@@ -671,10 +672,13 @@ fn check_scripts_find(root: &std::path::Path, command: &str) -> CheckScripts {
             let path = std::path::Path::new(dir).join(word);
             let names: Option<Vec<&str>> = path
                 .components()
-                .filter(|part| *part != std::path::Component::CurDir)
+                .filter(|part| *part != Component::CurDir)
                 .map(|part| match part {
-                    std::path::Component::Normal(name) => name.to_str(),
-                    _ => None,
+                    Component::Normal(name) => name.to_str(),
+                    Component::Prefix(_)
+                    | Component::RootDir
+                    | Component::CurDir
+                    | Component::ParentDir => None,
                 })
                 .collect();
             let Some(names) = names else { continue };

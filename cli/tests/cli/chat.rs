@@ -298,9 +298,10 @@ fn a_change_that_no_approval_answers_for_is_approved_neither_by_a_message_nor_by
             ),
         ] {
             let repo = other_change();
-            match layer {
-                Layer::Framework => framework_hooked(&repo),
-                _ => repo.hooks_commit(),
+            if layer == Layer::Framework {
+                framework_hooked(&repo);
+            } else {
+                repo.hooks_commit();
             }
             if guarded {
                 change_request(&repo, "release-please--main", &[]);

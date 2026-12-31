@@ -244,7 +244,7 @@ pub fn run(ctx: &mut Context, state: State) -> Result<Done> {
         State::Ship => ship::run(ctx),
         State::Retrospective => retrospective::run(ctx).map(Done::from),
         State::CleanUp => clean_up::run(ctx).map(Done::from),
-        _ => Ok(Outcome::Pass.into()),
+        State::Done | State::Stuck => Ok(Outcome::Pass.into()),
     }
 }
 

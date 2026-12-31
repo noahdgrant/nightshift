@@ -147,12 +147,44 @@ enum Kept {
     Withheld(PathBuf),
 }
 
+impl Kept {
+    fn unit(&self) -> Option<u64> {
+        match self {
+            Kept::Unit(unit) => Some(*unit),
+            Kept::Withheld(_) => None,
+        }
+    }
+
+    fn withheld(&self) -> Option<&PathBuf> {
+        match self {
+            Kept::Withheld(path) => Some(path),
+            Kept::Unit(_) => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Outcome {
     New(Kept),
     Known(Kept),
     Rejected(String),
     LeftOut(String),
+}
+
+impl Outcome {
+    fn kept_new(&self) -> Option<&Kept> {
+        match self {
+            Outcome::New(kept) => Some(kept),
+            Outcome::Known(_) | Outcome::Rejected(_) | Outcome::LeftOut(_) => None,
+        }
+    }
+
+    fn kept_known(&self) -> Option<&Kept> {
+        match self {
+            Outcome::Known(kept) => Some(kept),
+            Outcome::New(_) | Outcome::Rejected(_) | Outcome::LeftOut(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,31 +264,19 @@ impl Scan {
     }
 
     fn filed(&self) -> Vec<u64> {
-        self.each(|o| match o {
-            Outcome::New(Kept::Unit(unit)) => Some(*unit),
-            _ => None,
-        })
+        self.each(|o| o.kept_new()?.unit())
     }
 
     pub fn withheld(&self) -> Vec<&PathBuf> {
-        self.each(|o| match o {
-            Outcome::New(Kept::Withheld(path)) => Some(path),
-            _ => None,
-        })
+        self.each(|o| o.kept_new()?.withheld())
     }
 
     fn known(&self) -> Vec<u64> {
-        self.each(|o| match o {
-            Outcome::Known(Kept::Unit(unit)) => Some(*unit),
-            _ => None,
-        })
+        self.each(|o| o.kept_known()?.unit())
     }
 
     fn known_withheld(&self) -> Vec<&PathBuf> {
-        self.each(|o| match o {
-            Outcome::Known(Kept::Withheld(path)) => Some(path),
-            _ => None,
-        })
+        self.each(|o| o.kept_known()?.withheld())
     }
 
     fn rejected(&self) -> usize {

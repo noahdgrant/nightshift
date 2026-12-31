@@ -448,7 +448,9 @@ mod tests {
     fn why_unreadable(text: &str) -> String {
         match parse(PLACE, text) {
             Owners::Unreadable { why } => why,
-            other => panic!("{text:?} was read: {other:?}"),
+            other @ (Owners::Missing | Owners::Read { .. }) => {
+                panic!("{text:?} was read: {other:?}")
+            }
         }
     }
 

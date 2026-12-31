@@ -121,7 +121,9 @@ fn target_read(input: &Value, how: &MergeInput) -> Option<ChangeRequestPlace> {
     let named = match named {
         Value::String(text) if !text.is_empty() && !text.starts_with('-') => text.clone(),
         Value::Number(number) => number.to_string(),
-        _ => return None,
+        Value::Null | Value::Bool(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => {
+            return None
+        }
     };
     let unknown = given.iter().any(|(key, _)| {
         *key != "owner"

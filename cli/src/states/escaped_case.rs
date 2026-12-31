@@ -705,7 +705,7 @@ mod tests {
     fn an_answer_with_no_place_or_a_reason_is_not_fair() {
         let unfair = |text: &str| match answer_parse(text, DIFF) {
             Answer::Unfair(why) => why,
-            other => panic!("{text}: {other:?}"),
+            other @ (Answer::Fair(_) | Answer::Unread(_)) => panic!("{text}: {other:?}"),
         };
         for at in ["", "AT: src/a.rs:40", "AT: src/a.rs", "AT: src/a.rs:12-11"] {
             let why = unfair(&said(&format!("KIND: other\n{at}")));
@@ -745,7 +745,7 @@ mod tests {
         ] {
             match answer_parse(&said(&format!("{kind}\nAT: b.rs:1")), DIFF) {
                 Answer::Fair(said) => assert_eq!(said.kind, is, "{kind}"),
-                other => panic!("{kind}: {other:?}"),
+                other @ (Answer::Unfair(_) | Answer::Unread(_)) => panic!("{kind}: {other:?}"),
             }
         }
     }

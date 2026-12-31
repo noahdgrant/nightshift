@@ -34,7 +34,6 @@ Every finding names a file and a line, or the screenshot that shows it, and says
 ## Always check
 
 - A tuple read as `.1` and `.2`: it should be a named struct.
-- A `match` that ends in `_` where it could name each case.
 - A bare `bool` argument: it should be a named type or two functions.
 - A lint's level that changes in `cli/Cargo.toml`, or an exemption in `cli/clippy.toml`: a lint turned off, or on for less code, needs a reason that holds.
 - The `reason` of each `#[expect]`: it says why the code is right as it is, not that the lint is in the way.
