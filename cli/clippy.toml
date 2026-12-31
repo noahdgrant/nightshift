@@ -1,3 +1,9 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-dbg-in-tests = true
+allow-indexing-slicing-in-tests = true
+
 # A test that makes a file executable itself, by setting its mode or by copying one that is, has it
 # open for writing in the test process, where a process another test starts can inherit it and keep
 # it busy. The test crate's program writer writes the file from a child process.
