@@ -9,7 +9,9 @@ use anyhow::Result;
 use serde_json::{json, Value};
 
 use crate::forge::{ChangeRequest, ChangeState, EpochSeconds, Unit};
-use crate::runlog::RunLog;
+use crate::grades::Line;
+use crate::runlog::{Entry, RunLog};
+use crate::state::State;
 use crate::states::build_summary::BuildSummary;
 use crate::states::retrospective::{change_base_find, GRADES_FILE};
 use crate::states::Context;
@@ -100,13 +102,13 @@ fn stated(text: &str) -> Option<Stated> {
 }
 
 fn made_for_find(ctx: &Context, root: &Path, commit: &str) -> Result<MadeFor> {
-    let events = RunLog::open(ctx.vcs.as_ref(), root)?.events()?;
-    let recorded = events
-        .iter()
-        .find(|e| e["merged_as"] == commit)
-        .and_then(|e| e["unit"].as_str());
+    let entries = RunLog::open(ctx.vcs.as_ref(), root)?.entries()?;
+    let recorded = entries
+        .into_iter()
+        .find(|e| e.merged_as.as_deref() == Some(commit))
+        .and_then(|e| e.unit);
     if let Some(unit) = recorded {
-        return Ok(MadeFor::Unit(unit.to_string()));
+        return Ok(MadeFor::Unit(unit));
     }
     let closed = |message: &str| closing_line::unit_find(message).map(|unit| unit.to_string());
     let (unit, without) = match ctx.forge.change_request_by_commit(root, commit) {
@@ -147,14 +149,12 @@ pub fn merge_keep(ctx: &Context, root: &Path, id: &str) -> Result<()> {
 
 fn merged_keep(ctx: &Context, root: &Path, id: &str, cr: &ChangeRequest) -> Result<()> {
     let log = RunLog::open(ctx.vcs.as_ref(), root)?;
-    let known = |key: &str, value: Value| {
-        log.events()
-            .map(|all| all.iter().any(|e| e["unit"] == id && e[key] == value))
-    };
     let kept = match (&cr.merged_as, cr.merged_at) {
-        (Some(commit), _) => known("merged_as", commit.as_str().into())?,
-        (None, Some(at)) => known("merged_at", at.into())?,
         (None, None) => true,
+        (commit, at) => log.entries_of(id)?.iter().any(|e| match commit {
+            Some(_) => e.merged_as == *commit,
+            None => e.merged_at == at,
+        }),
     };
     if kept {
         return Ok(());
@@ -192,28 +192,32 @@ pub fn last_keep(ctx: &Context, root: &Path, id: &str, cr: &ChangeRequest, dir: 
 /// costs one question.
 pub fn ask_again(ctx: &Context, root: &Path) -> Result<()> {
     let store = RunLog::sibling_open(&*ctx.vcs, root, GRADES_FILE)?;
-    for silent in silent_lines(&store.events()?)
+    for silent in silent_lines(&store.read::<Line>()?)
         .into_iter()
         .take(ASKED_AGAIN_MAX)
     {
-        let mut line = silent.line;
         let commit = &silent.commit;
         let found = made_for_find(ctx, root, commit);
         let mut unanswered = matches!(found, Ok(MadeFor::NotSaid));
-        match found {
-            Ok(made_for) => made_for_put(&mut line, &silent.fixed_by, commit, made_for),
+        let (origin, why) = match found {
+            Ok(made_for) => origin_find(&silent.fixed_by, commit, made_for, silent.why),
             Err(e) => match ctx.vcs.commit_gone(root, commit) {
-                Ok(true) => gone_put(&mut line, commit),
+                Ok(true) => (
+                    Origin::NotKnown,
+                    format!(
+                        "commit {commit} is no longer in the repository; the session said: {}",
+                        silent.why
+                    ),
+                ),
                 // It may have been fetched just now, and a later try reads it.
                 said @ (Ok(false) | Err(_)) => {
                     unanswered = said.is_err();
                     eprintln!("ns: cannot find the unit of commit {commit}: {e:#}");
-                    made_for_put(&mut line, &silent.fixed_by, commit, MadeFor::NotSaid);
+                    origin_find(&silent.fixed_by, commit, MadeFor::NotSaid, silent.why)
                 }
             },
-        }
-        line["version"] = env!("CARGO_PKG_VERSION").into();
-        store.append(&line)?;
+        };
+        store.append(&line(&silent.fixed_by, &origin, &why))?;
         if unanswered {
             break;
         }
@@ -226,11 +230,11 @@ struct Silent {
     tried: usize,
     fixed_by: String,
     commit: String,
-    line: Value,
+    why: String,
 }
 
-fn silent_lines(events: &[Value]) -> Vec<Silent> {
-    let mut silent: Vec<Silent> = parse(events)
+fn silent_lines(lines: &[Line]) -> Vec<Silent> {
+    let mut silent: Vec<Silent> = parse(lines)
         .into_iter()
         .filter_map(|defect| {
             let Origin::Commit {
@@ -240,16 +244,15 @@ fn silent_lines(events: &[Value]) -> Vec<Silent> {
             else {
                 return None;
             };
-            let said = |e: &Value| e["unit"] == defect.fixed_by.as_str() && e["commit"] == commit;
-            let (tried, line) = events.iter().enumerate().rfind(|(_, e)| said(e))?;
-            let mut line = line.clone();
-            line.as_object_mut()?.remove("forge_silent");
             let fixed_by = defect.fixed_by;
+            let (tried, line) = lines.iter().enumerate().rfind(|(_, line)| {
+                line.unit.as_ref() == Some(&fixed_by) && line.commit.as_ref() == Some(&commit)
+            })?;
             Some(Silent {
                 tried,
                 fixed_by,
                 commit,
-                line,
+                why: line.why.clone().unwrap_or_default(),
             })
         })
         .collect();
@@ -257,42 +260,54 @@ fn silent_lines(events: &[Value]) -> Vec<Silent> {
     silent
 }
 
-/// A commit made for unit `id` itself never merged with the defect.
-fn made_for_put(line: &mut Value, id: &str, commit: &str, made_for: MadeFor) {
-    line["origin"] = "commit".into();
-    line["commit"] = commit.into();
+/// A commit made for unit `id` itself never merged with the defect. `why` is what the session said.
+fn origin_find(id: &str, commit: &str, made_for: MadeFor, why: String) -> (Origin, String) {
     match made_for {
-        MadeFor::Unit(unit) if unit == id => own_put(line, commit),
-        MadeFor::Unit(unit) => line["introduced_in"] = unit.into(),
-        MadeFor::NoUnit => line["introduced_in"] = Value::Null,
-        MadeFor::NotSaid => line["forge_silent"] = true.into(),
+        MadeFor::Unit(unit) if unit == id => (Origin::NoChange, own_say(commit)),
+        MadeFor::Unit(_) | MadeFor::NoUnit | MadeFor::NotSaid => {
+            let commit = commit.to_string();
+            (Origin::Commit { commit, made_for }, why)
+        }
     }
 }
 
-fn own_put(line: &mut Value, commit: &str) {
-    line["origin"] = "no_change".into();
-    line["why"] = format!("commit {commit} is the unit's own").into();
-    if let Some(fields) = line.as_object_mut() {
-        fields.remove("commit");
-    }
+fn own_say(commit: &str) -> String {
+    format!("commit {commit} is the unit's own")
 }
 
-fn gone_put(line: &mut Value, commit: &str) {
-    let said = line["why"].as_str().unwrap_or_default();
-    let why = format!("commit {commit} is no longer in the repository; the session said: {said}");
-    line["origin"] = "not_known".into();
-    line["why"] = why.into();
-    if let Some(fields) = line.as_object_mut() {
-        fields.remove("commit");
+/// As [`origin_of`] reads it.
+fn line(unit: &str, origin: &Origin, why: &str) -> Value {
+    let version = env!("CARGO_PKG_VERSION");
+    match origin {
+        Origin::Commit { commit, made_for } => match made_for {
+            MadeFor::Unit(introduced_in) => json!({
+                "unit": unit, "origin": "commit", "why": why, "version": version,
+                "commit": commit, "introduced_in": introduced_in,
+            }),
+            MadeFor::NoUnit => json!({
+                "unit": unit, "origin": "commit", "why": why, "version": version,
+                "commit": commit, "introduced_in": null,
+            }),
+            MadeFor::NotSaid => json!({
+                "unit": unit, "origin": "commit", "why": why, "version": version,
+                "commit": commit, "forge_silent": true,
+            }),
+        },
+        Origin::NoChange => {
+            json!({ "unit": unit, "origin": "no_change", "why": why, "version": version })
+        }
+        Origin::NotKnown => {
+            json!({ "unit": unit, "origin": "not_known", "why": why, "version": version })
+        }
     }
 }
 
 pub fn keep(ctx: &Context, root: &Path, id: &str, dir: &Path) -> Result<()> {
     let store = RunLog::sibling_open(&*ctx.vcs, root, GRADES_FILE)?;
-    let kept = store.events()?;
+    let kept: Vec<Line> = store.read()?;
     if kept
         .iter()
-        .any(|e| e["unit"] == id && e.get("origin").is_some())
+        .any(|line| line.unit.as_deref() == Some(id) && line.origin.is_there())
     {
         return Ok(());
     }
@@ -311,23 +326,22 @@ pub fn keep(ctx: &Context, root: &Path, id: &str, dir: &Path) -> Result<()> {
             }
         }
     };
-    let mut line = json!({ "unit": id, "why": stated.why, "version": env!("CARGO_PKG_VERSION") });
-    match stated.origin {
-        Named::NoChange => line["origin"] = "no_change".into(),
-        Named::NotKnown => line["origin"] = "not_known".into(),
+    let (origin, why) = match stated.origin {
+        Named::NoChange => (Origin::NoChange, stated.why),
+        Named::NotKnown => (Origin::NotKnown, stated.why),
         Named::Commit(named) => match commit_check(ctx, root, dir, id, &named)? {
-            Checked::Refused(why) => {
-                line["origin"] = "not_known".into();
-                line["why"] = format!("{why}; the session said: {}", stated.why).into();
-            }
-            Checked::Own(commit) => own_put(&mut line, &commit),
+            Checked::Refused(why) => (
+                Origin::NotKnown,
+                format!("{why}; the session said: {}", stated.why),
+            ),
+            Checked::Own(commit) => (Origin::NoChange, own_say(&commit)),
             Checked::Commit(commit) => {
                 let made_for = made_for_find(ctx, root, &commit)?;
-                made_for_put(&mut line, id, &commit, made_for);
+                origin_find(id, &commit, made_for, stated.why)
             }
         },
-    }
-    store.append(&line)
+    };
+    store.append(&line(id, &origin, &why))
 }
 
 enum Checked {
@@ -357,18 +371,16 @@ fn commit_check(ctx: &Context, root: &Path, dir: &Path, id: &str, named: &str) -
     Ok(Checked::Commit(commit))
 }
 
-pub fn parse(events: &[Value]) -> Vec<Defect> {
+pub fn parse(lines: &[Line]) -> Vec<Defect> {
     let mut defects: Vec<Defect> = Vec::new();
-    for e in events {
-        let (Some(unit), Some(at), Some(origin)) =
-            (e["unit"].as_str(), e["at"].as_i64(), origin_of(e))
-        else {
+    for line in lines {
+        let (Some(unit), Some(at), Some(origin)) = (&line.unit, line.at, origin_of(line)) else {
             continue;
         };
-        match defects.iter_mut().find(|d| d.fixed_by == unit) {
+        match defects.iter_mut().find(|d| d.fixed_by == *unit) {
             Some(defect) => defect.origin = origin,
             None => defects.push(Defect {
-                fixed_by: unit.to_string(),
+                fixed_by: unit.clone(),
                 origin,
                 at,
             }),
@@ -377,13 +389,13 @@ pub fn parse(events: &[Value]) -> Vec<Defect> {
     defects
 }
 
-fn origin_of(line: &Value) -> Option<Origin> {
-    match line["origin"].as_str()? {
+fn origin_of(line: &Line) -> Option<Origin> {
+    match line.origin.text()? {
         "commit" => Some(Origin::Commit {
-            commit: line["commit"].as_str()?.to_string(),
-            made_for: match line["introduced_in"].as_str() {
-                Some(unit) => MadeFor::Unit(unit.to_string()),
-                None if line["forge_silent"] == true => MadeFor::NotSaid,
+            commit: line.commit.clone()?,
+            made_for: match &line.introduced_in {
+                Some(unit) => MadeFor::Unit(unit.clone()),
+                None if line.forge_silent == Some(true) => MadeFor::NotSaid,
                 None => MadeFor::NoUnit,
             },
         }),
@@ -400,18 +412,18 @@ pub struct Merge<'a> {
 }
 
 /// Only a merge leads to `retrospective`.
-pub fn merges(events: &[Value]) -> BTreeMap<&str, Merge<'_>> {
+pub fn merges(entries: &[Entry]) -> BTreeMap<&str, Merge<'_>> {
     let mut merges: BTreeMap<&str, Merge> = BTreeMap::new();
     let mut said: BTreeMap<&str, i64> = BTreeMap::new();
-    for e in events {
-        let (Some(unit), Some(at)) = (e["unit"].as_str(), e["at"].as_i64()) else {
+    for e in entries {
+        let (Some(unit), Some(at)) = (e.unit.as_deref(), e.at) else {
             continue;
         };
-        if e["to"] == "retrospective" || e["merged_at"].is_i64() || e["merged_as"].is_string() {
+        if e.is_to(State::Retrospective) || e.merged_at.is_some() || e.merged_as.is_some() {
             let merge = merges.entry(unit).or_insert(Merge { at, commit: None });
-            merge.commit = e["merged_as"].as_str().or(merge.commit);
+            merge.commit = e.merged_as.as_deref().or(merge.commit);
         }
-        if let Some(merged_at) = e["merged_at"].as_i64() {
+        if let Some(merged_at) = e.merged_at {
             said.insert(unit, merged_at);
         }
     }
@@ -426,6 +438,7 @@ pub fn merges(events: &[Value]) -> BTreeMap<&str, Merge<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::loose::lines;
 
     fn read(text: &str) -> (Named, String) {
         let stated = stated(text).unwrap();
@@ -501,13 +514,13 @@ mod tests {
 
     #[test]
     fn a_line_with_no_origin_is_no_defect() {
-        let lines = [
+        let kept = [
             json!({"unit": "1", "rubric": "a", "pass": true, "at": 5}),
             json!({"unit": "2", "origin": "commit", "commit": "abc", "introduced_in": null, "at": 6}),
             json!({"unit": "3", "origin": "later", "at": 7}),
         ];
         assert_eq!(
-            parse(&lines),
+            parse(&lines(&kept)),
             [Defect {
                 fixed_by: "2".into(),
                 origin: Origin::Commit {
@@ -522,24 +535,40 @@ mod tests {
     #[test]
     fn the_last_line_of_a_unit_says_the_origin_and_the_first_when_it_was_fixed() {
         let silent = |unit: &str, at: i64| json!({"unit": unit, "origin": "commit", "commit": "abc", "why": "a", "forge_silent": true, "at": at});
-        let mut lines = vec![silent("2", 6), silent("3", 7)];
-        let waiting = |lines: &[Value]| -> Vec<String> {
-            silent_lines(lines)
+        let mut kept = vec![silent("2", 6), silent("3", 7)];
+        let waiting = |kept: &[Value]| -> Vec<String> {
+            silent_lines(&lines(kept))
                 .into_iter()
                 .map(|s| s.fixed_by)
                 .collect()
         };
-        assert_eq!(waiting(&lines), ["2", "3"]);
-        let mut said = silent_lines(&lines).remove(0).line;
-        made_for_put(&mut said, "2", "abc", MadeFor::Unit("1".into()));
-        said["at"] = 90.into();
+        assert_eq!(waiting(&kept), ["2", "3"]);
+        let answered = |fixed_by: &str, made_for| {
+            let why = silent_lines(&lines(&kept)).remove(0).why;
+            let (origin, why) = origin_find(fixed_by, "abc", made_for, why);
+            line(fixed_by, &origin, &why)
+        };
+        let version = env!("CARGO_PKG_VERSION");
+        let mut said = answered("2", MadeFor::Unit("1".into()));
         assert_eq!(
             said,
-            json!({"unit": "2", "origin": "commit", "commit": "abc", "why": "a", "introduced_in": "1", "at": 90})
+            json!({"unit": "2", "origin": "commit", "commit": "abc", "why": "a", "introduced_in": "1", "version": version})
         );
-        lines.push(said);
-        assert_eq!(waiting(&lines), ["3"]);
-        let defects = parse(&lines);
+        assert_eq!(
+            answered("2", MadeFor::NoUnit),
+            json!({"unit": "2", "origin": "commit", "commit": "abc", "why": "a", "introduced_in": null, "version": version})
+        );
+        assert_eq!(
+            answered("2", MadeFor::NotSaid),
+            json!({"unit": "2", "origin": "commit", "commit": "abc", "why": "a", "forge_silent": true, "version": version})
+        );
+        let own = answered("3", MadeFor::Unit("3".into()));
+        assert_eq!(own["origin"], "no_change");
+        assert!(own.get("commit").is_none());
+        said["at"] = 90.into();
+        kept.push(said);
+        assert_eq!(waiting(&kept), ["3"]);
+        let defects = parse(&lines(&kept));
         assert_eq!(defects.len(), 2);
         assert_eq!(defects[0].at, 6);
         assert_eq!(
@@ -549,10 +578,6 @@ mod tests {
                 made_for: MadeFor::Unit("1".into())
             }
         );
-        let mut own = silent_lines(&lines).remove(0).line;
-        made_for_put(&mut own, "3", "abc", MadeFor::Unit("3".into()));
-        assert_eq!(own["origin"], "no_change");
-        assert!(own.get("commit").is_none());
     }
 
     #[test]
@@ -566,7 +591,7 @@ mod tests {
         ];
         let merge = |at, commit| Merge { at, commit };
         assert_eq!(
-            merges(&events),
+            merges(&lines(&events)),
             BTreeMap::from([("1", merge(10, None)), ("2", merge(5, Some("abc")))])
         );
     }

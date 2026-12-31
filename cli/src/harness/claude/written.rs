@@ -4,51 +4,10 @@
 
 use std::path::PathBuf;
 
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_json::Value;
 
-/// `None` when `raw` is not a JSON object.
-pub fn parse<T: DeserializeOwned>(raw: impl AsRef<[u8]>) -> Option<T> {
-    // By way of a `Value`, a key that is there twice counts once.
-    object_read(serde_json::from_slice(raw.as_ref()).ok()?)
-}
-
-/// `None` when `value` is no object: a type would also be read from a list, by position.
-pub fn object_read<T: DeserializeOwned>(value: Value) -> Option<T> {
-    if value.is_object() {
-        serde_json::from_value(value).ok()
-    } else {
-        None
-    }
-}
-
-fn plain<'de, D: Deserializer<'de>, T: DeserializeOwned>(from: D) -> Result<Option<T>, D::Error> {
-    Ok(serde_json::from_value(Value::deserialize(from)?).ok())
-}
-
-fn object<'de, D: Deserializer<'de>, T: DeserializeOwned>(from: D) -> Result<Option<T>, D::Error> {
-    Ok(object_read(Value::deserialize(from)?))
-}
-
-fn objects<'de, D, T>(from: D) -> Result<Vec<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: DeserializeOwned + Default,
-{
-    Ok(match Value::deserialize(from)? {
-        Value::Array(items) => objects_read(items),
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_) => {
-            Vec::new()
-        }
-    })
-}
-
-/// What is no object still takes its place, as one that says nothing.
-fn objects_read<T: DeserializeOwned + Default>(items: Vec<Value>) -> Vec<T> {
-    let read = |item| object_read(item).unwrap_or_default();
-    items.into_iter().map(read).collect()
-}
+use crate::loose::{object, object_read, objects, objects_read, plain};
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -357,6 +316,7 @@ pub struct RunningSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::loose::parse;
 
     fn event(raw: &str) -> Event {
         parse(raw).unwrap()

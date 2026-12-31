@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 use crate::auto::NEEDS_TRIAGE;
 use crate::forge::{self, EpochSeconds, Forge, Unit, DISCLOSURE};
+use crate::grades::Line;
 use crate::harness::{self, Harness, Sessions, Task, Writes};
 use crate::{finding, labels, redact};
 
@@ -31,17 +32,17 @@ pub struct Failure {
     pub at: EpochSeconds,
 }
 
-pub fn failures_parse(events: &[Value], since: i64) -> Vec<Failure> {
-    events
+pub fn failures_parse(lines: &[Line], since: i64) -> Vec<Failure> {
+    lines
         .iter()
-        .filter(|v| v["pass"].as_bool() == Some(false))
-        .filter_map(|v| {
+        .filter(|line| line.pass == Some(false))
+        .filter_map(|line| {
             Some(Failure {
-                unit: v["unit"].as_str()?.to_string(),
-                rubric: v["rubric"].as_str()?.to_string(),
-                score: v["score"].as_f64()?,
-                reason: v["reason"].as_str().unwrap_or_default().to_string(),
-                at: v["at"].as_i64()?,
+                unit: line.unit.clone()?,
+                rubric: line.rubric.read().cloned()?,
+                score: line.score?,
+                reason: line.reason.clone().unwrap_or_default(),
+                at: line.at?,
             })
         })
         .filter(|f| f.at >= since)
@@ -420,7 +421,7 @@ mod tests {
             event("3", "verbosity", false, 10),
             json!({"unit": "4"}),
         ];
-        let kept = failures_parse(&events, 50);
+        let kept = failures_parse(&crate::loose::lines(&events), 50);
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].unit, "1");
         assert_eq!(kept[0].reason, "too long");

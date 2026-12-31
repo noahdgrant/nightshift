@@ -222,7 +222,7 @@ impl Look<'_> {
             anyhow::Ok((
                 published == [commit],
                 log.holds_last(unit)?,
-                risk::hold_of_commit(&log.events()?, unit, commit, self.risk),
+                risk::hold_of_commit(&log.entries()?, unit, commit, self.risk),
             ))
         };
         let (left_here, noted, risk) = match read() {

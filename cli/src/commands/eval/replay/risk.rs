@@ -4,14 +4,15 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{bail, Context as _, Result};
-use serde_json::{json, Value};
+use serde_json::json;
 
 use super::{session, start_decided, Env, ReplayArgs};
 use crate::forge::codeowners::{self, Owners};
 use crate::forge::{ChangeState, Forge};
 use crate::harness::Sessions;
 use crate::manifest::{self, Place};
-use crate::runlog::RunLog;
+use crate::runlog::{Entry, RunLog};
+use crate::state::State;
 use crate::states::review_page;
 use crate::states::risk::{self, Risk};
 use crate::vcs::Vcs;
@@ -24,11 +25,11 @@ struct Merged {
     diff: String,
 }
 
-fn units_past(events: &[Value]) -> Vec<u64> {
-    let units: BTreeSet<u64> = events
+fn units_past(entries: &[Entry]) -> Vec<u64> {
+    let units: BTreeSet<u64> = entries
         .iter()
-        .filter(|e| e["to"] == "done" || e["merged"].is_u64())
-        .filter_map(|e| e["unit"].as_str()?.parse().ok())
+        .filter(|e| e.is_to(State::Done) || e.merged.read().is_some())
+        .filter_map(|e| e.unit.as_deref()?.parse().ok())
         .collect();
     units.into_iter().collect()
 }
@@ -99,7 +100,7 @@ pub fn run(args: ReplayArgs) -> Result<()> {
         on.push((model, effort));
     }
     let units = if args.unit.is_empty() {
-        units_past(&RunLog::open(&*vcs, &root)?.events()?)
+        units_past(&RunLog::open(&*vcs, &root)?.entries()?)
     } else {
         args.unit.clone()
     };

@@ -1,7 +1,7 @@
 use chrono::NaiveDate;
 
 use crate::os::Stop;
-use crate::runlog::Move;
+use crate::runlog::{self, ChangeRequestNamed, Move};
 use crate::signals::Checked;
 use crate::state::State;
 use crate::status;
@@ -124,24 +124,23 @@ pub struct ApprovedMerge {
     pub note: Option<String>,
 }
 
-pub fn approved_merges(events: &[serde_json::Value], since: u64) -> Vec<ApprovedMerge> {
-    events
+pub fn approved_merges(entries: &[runlog::Entry], since: u64) -> Vec<ApprovedMerge> {
+    entries
         .iter()
-        .filter(|e| e["attention"] == crate::supervise::MERGE_APPROVED)
-        .filter(|e| e["at"].as_u64().is_some_and(|at| at >= since))
+        .filter(|e| e.attention.text() == Some(crate::supervise::MERGE_APPROVED))
+        .filter(|e| e.at_unsigned().is_some_and(|at| at >= since))
         .filter_map(|e| {
-            let what = match e["unit"].as_str() {
-                Some(unit) => format!("#{unit}"),
-                None => format!(
-                    "{} at {}",
-                    e["change_request"].as_str()?,
-                    e["commit"].as_str()?
-                ),
+            let what = match (&e.unit, &e.change_request) {
+                (Some(unit), _) => format!("#{unit}"),
+                (None, Some(ChangeRequestNamed::Text(url))) => {
+                    format!("{url} at {}", e.commit.as_deref()?)
+                }
+                (None, Some(ChangeRequestNamed::Number(_)) | None) => return None,
             };
             Some(ApprovedMerge {
                 what,
-                approval: e["approval"].as_str()?.to_string(),
-                note: e["note"].as_str().map(String::from),
+                approval: e.approval.clone()?,
+                note: e.note.clone(),
             })
         })
         .collect()
@@ -466,7 +465,7 @@ mod tests {
             json!({"unit": "6", "merged": 9, "at": 101}),
             json!({"attention": "merge_approved", "change_request": "https://f/o/r/pull/34", "commit": "abc", "approval": "all", "note": null, "at": 102}),
         ];
-        let approved = approved_merges(&events, 100);
+        let approved = approved_merges(&crate::loose::lines(&events), 100);
         assert_eq!(
             approved,
             [

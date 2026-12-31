@@ -9,10 +9,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
 
 use crate::conventions::{self, Ask, Choice, Source};
 use crate::harness::{Background, Ending, Finish, Harness, Hook, HookEvent, Prompt};
+use crate::loose::{self, plain};
 use crate::manifest::{self, CheckBeforeFinish};
 use crate::os::Os;
 use crate::vcs::{EpochNanos, Vcs};
@@ -62,11 +63,13 @@ pub fn write(root: &Path, choice: Choice) -> Result<()> {
     settings::flag_write(root, TABLE, KEY, choice == Choice::Yes)
 }
 
+#[derive(Serialize, Deserialize)]
 struct Kept {
     workspace: PathBuf,
     /// What each file that was not committed held at the prompt, by [`Held::mark`].
     held: BTreeMap<String, String>,
     /// What the workspace's commit held at the prompt, by [`Vcs::commit_snapshot`].
+    #[serde(default, deserialize_with = "plain")]
     committed: Option<String>,
     /// When the prompt came in.
     at: EpochNanos,
@@ -79,38 +82,16 @@ struct Kept {
 
 impl Kept {
     fn read(file: &Path) -> Option<Kept> {
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
-        let held = v["held"].as_object()?.iter();
-        Some(Kept {
-            workspace: PathBuf::from(v["workspace"].as_str()?),
-            held: held
-                .map(|(file, mark)| Some((file.clone(), mark.as_str()?.to_string())))
-                .collect::<Option<_>>()?,
-            committed: v["committed"].as_str().map(String::from),
-            at: v["at"].as_i64()?,
-            transcript_from: v["transcript_from"].as_u64()?,
-            open: v["open"].as_bool()?,
-            holds: v["holds"].as_u64()?,
-            held_at: v["held_at"].as_i64()?,
-        })
+        loose::parse(std::fs::read(file).ok()?)
     }
 
     /// Renamed into place, so that a hook reading at the same moment never sees half.
     fn write(&self, file: &Path) -> Result<()> {
         let dir = file.parent().context("the file has no directory")?;
         std::fs::create_dir_all(dir)?;
-        let text = json!({
-            "workspace": self.workspace,
-            "held": self.held,
-            "committed": self.committed,
-            "at": self.at,
-            "transcript_from": self.transcript_from,
-            "open": self.open,
-            "holds": self.holds,
-            "held_at": self.held_at,
-        });
+        let text = serde_json::to_string(self)?;
         let new = tempfile::NamedTempFile::new_in(dir)?;
-        std::fs::write(new.path(), text.to_string())?;
+        std::fs::write(new.path(), text)?;
         new.persist(file)
             .with_context(|| format!("cannot write {}", file.display()))?;
         Ok(())

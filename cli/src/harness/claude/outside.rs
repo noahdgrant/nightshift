@@ -4,7 +4,8 @@
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
-use super::written::{self, Block, BlockKind, Event, ToolInput};
+use super::written::{Block, BlockKind, Event, ToolInput};
+use crate::loose;
 
 const ELSEWHERE: [&str; 2] = ["WebFetch", "WebSearch"];
 
@@ -27,7 +28,7 @@ pub struct Bounds<'a> {
 pub fn reads(raw: &str, bounds: &Bounds) -> Vec<String> {
     let blocks: Vec<Block> = raw
         .lines()
-        .filter_map(written::parse::<Event>)
+        .filter_map(loose::parse::<Event>)
         .flat_map(Event::into_blocks)
         .collect();
     let of = |kind: BlockKind| blocks.iter().filter(move |block| block.kind == Some(kind));

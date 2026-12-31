@@ -14,10 +14,11 @@ use super::retrospective::{cut_middle, GRADES_FILE};
 use super::{session_run, Context};
 use crate::escapes::{self, Defect, MadeFor, Origin};
 use crate::forge::{self, ChangeState, Unit, DISCLOSURE};
+use crate::grades::Line;
 use crate::harness::{halt_of, unclaimed_of, Needs, Task, Writes};
 use crate::location::{self, Lines, Location};
 use crate::manifest::{self, Place};
-use crate::runlog::RunLog;
+use crate::runlog::{Entry, RunLog};
 use crate::state::State;
 use crate::vcs::{Added, CommitChange};
 use crate::{finding, lock, os, redact};
@@ -94,11 +95,14 @@ pub fn run(ctx: &Context, root: &Path) -> Result<()> {
     )?;
     let log = RunLog::open(ctx.vcs.as_ref(), root)?;
     let grades = RunLog::sibling_open(&*ctx.vcs, root, GRADES_FILE)?;
-    let defects = escapes::parse(&grades.events()?);
+    let defects = escapes::parse(&grades.read::<Line>()?);
     let kept = state_dir.join(KEPT_DIR);
-    let events = log.events()?;
-    leftovers_remove(&kept, &events)?;
-    for pending in pending_find(&defects, &events).into_iter().take(JUDGED_MAX) {
+    let entries = log.entries()?;
+    leftovers_remove(&kept, &entries)?;
+    for pending in pending_find(&defects, &entries)
+        .into_iter()
+        .take(JUDGED_MAX)
+    {
         let outcome = match judge(ctx, root, &log, &kept, &pending) {
             Ok(outcome) => outcome,
             Err(e) if halt_of(&e).is_some() || unclaimed_of(&e).is_some() => return Err(e),
@@ -148,12 +152,12 @@ fn outcome_line(pending: &Pending, outcome: &Outcome) -> Value {
 /// The one fixed last comes first, so that one that cannot be judged for long does not hold up the
 /// next. A defect waits while the forge has not said which unit introduced it, or what the fix
 /// merged as.
-fn pending_find(defects: &[Defect], events: &[Value]) -> Vec<Pending> {
-    let merges = escapes::merges(events);
+fn pending_find(defects: &[Defect], entries: &[Entry]) -> Vec<Pending> {
+    let merges = escapes::merges(entries);
     let judged = |unit: &str| {
         let said = |word: &str| {
-            let of = |e: &&Value| e["unit"] == unit && e["eval_case"] == word;
-            events.iter().filter(of).count()
+            let of = |e: &&Entry| e.is_of(unit) && e.eval_case.as_deref() == Some(word);
+            entries.iter().filter(of).count()
         };
         said("kept") + said("left_out") > 0 || said("failed") >= TRIES_MAX
     };
@@ -182,14 +186,14 @@ fn pending_find(defects: &[Defect], events: &[Value]) -> Vec<Pending> {
     pending.into_iter().map(|(_, pending)| pending).collect()
 }
 
-fn review_passed(events: &[Value], unit: &str, commit: &str) -> bool {
-    let merged = escapes::merges(events)
+fn review_passed(entries: &[Entry], unit: &str, commit: &str) -> bool {
+    let merged = escapes::merges(entries)
         .get(unit)
         .is_some_and(|merge| merge.commit == Some(commit));
-    let last = events
+    let last = entries
         .iter()
-        .rfind(|e| e["unit"] == unit && e["state"] == "review" && e.get("judged").is_some());
-    merged && last.is_some_and(|e| e["verdict"] == "PASS")
+        .rfind(|e| e.is_of(unit) && e.is_judged_review());
+    merged && last.is_some_and(Entry::is_pass)
 }
 
 /// An error is for what may answer later, and for a halt.
@@ -201,20 +205,20 @@ fn judge(
     pending: &Pending,
 ) -> Result<Outcome> {
     let left_out = |why: &str| Ok(Outcome::LeftOut(why.to_string()));
-    let events = log.events()?;
+    let entries = log.entries()?;
     let commit = pending.introducing_commit.as_str();
     let unit = pending
         .introduced_in
         .as_ref()
-        .filter(|u| review_passed(&events, u, commit));
+        .filter(|u| review_passed(&entries, u, commit));
     let Some(number) = unit.and_then(|unit| unit.parse::<u64>().ok()) else {
         return left_out("the run log knows no review that passed the change that introduced it");
     };
     let secrets = finding::secrets();
     let clean = |text: &str| redact::redact(text, &secrets);
     let change = ctx.vcs.commit_show(root, commit)?;
-    let of_commit = |e: &Value| e["eval_case"] == "kept" && e["commit"] == commit;
-    if events.iter().any(of_commit) || is_case(root, commit)? {
+    let of_commit = |e: &Entry| is_kept(e) && e.commit.as_deref() == Some(commit);
+    if entries.iter().any(of_commit) || is_case(root, commit)? {
         return left_out("the change that introduced it is a case already");
     }
     if change.diff.len() > CHANGE_BYTES_MAX {
@@ -453,24 +457,28 @@ fn is_shown(at: &Location, diff: &str) -> bool {
 /// Removes each case in the form of an earlier `ns`, and each the run log does not say was kept,
 /// which a run that ended halfway left. Its defect is judged again, and may then make no case, or
 /// one about a security fault.
-fn leftovers_remove(kept: &Path, events: &[Value]) -> Result<()> {
+fn leftovers_remove(kept: &Path, entries: &[Entry]) -> Result<()> {
     for kind in [Kind::Other, Kind::Security] {
         for case in dirs_list(&kept.join(kind.dir()))? {
             let name = name_of(&case);
-            let said = |e: &Value| e["eval_case"] == "kept" && e["case"] == name.as_str();
+            let said = |e: &Entry| is_kept(e) && e.case.as_ref() == Some(&name);
             let is_read = case.join(COMMIT).is_file();
-            if events.iter().any(said) && !is_read {
+            if entries.iter().any(said) && !is_read {
                 eprintln!(
                     "ns: dropped the review case {name}, which an earlier ns kept in a form that is no \
                      longer read"
                 );
             }
-            if !events.iter().any(said) || !is_read {
+            if !entries.iter().any(said) || !is_read {
                 case_remove(&case)?;
             }
         }
     }
     Ok(())
+}
+
+fn is_kept(entry: &Entry) -> bool {
+    entry.eval_case.as_deref() == Some("kept")
 }
 
 fn name_of(case: &Path) -> String {
@@ -488,17 +496,22 @@ fn propose(ctx: &Context, root: &Path, log: &RunLog, kept: &Path) -> Result<()> 
     if cases.is_empty() && security.is_empty() {
         return Ok(());
     }
-    let events = log.events()?;
-    let said = |word: &'static str| events.iter().filter(move |e| e["eval_case"] == word);
-    let holds = |e: &Value, case: &Path| {
+    let entries = log.entries()?;
+    let said = |word: &'static str| {
+        let entries = entries.iter();
+        entries.filter(move |e| e.eval_case.as_deref() == Some(word))
+    };
+    let holds = |e: &Entry, case: &Path| {
         let name = name_of(case);
-        let names = e["cases"].as_array();
-        names.is_some_and(|names| names.iter().any(|n| *n == name))
+        e.cases.as_ref().is_some_and(|names| names.contains(&name))
     };
     let own = ctx.forge.change_request_own_list(root, BRANCH)?;
     // Proposed by a run that ended before it could remove them.
     let proposed = |case: &PathBuf| {
-        said("pushing").any(|e| holds(e, case) && own.iter().any(|cr| e["commit"] == *cr.head))
+        said("pushing").any(|e| {
+            let commit = e.commit.as_deref();
+            holds(e, case) && own.iter().any(|cr| commit == Some(cr.head.as_str()))
+        })
     };
     for of_kind in [&mut cases, &mut security] {
         for case in of_kind.extract_if(.., |case| proposed(case)) {
@@ -560,7 +573,7 @@ fn propose(ctx: &Context, root: &Path, log: &RunLog, kept: &Path) -> Result<()> 
         let over = ctx.vcs.branch_published_find(root, BRANCH)?;
         // A person may have changed the cases, and refused or merged them, and kept the branch.
         if let Some(at) = &over {
-            if !said("pushing").any(|e| e["commit"] == at.as_str()) {
+            if !said("pushing").any(|e| e.commit.as_ref() == Some(at)) {
                 bail!(
                     "the branch {BRANCH} on the remote is at {at}, which this ns did not push, so it \
                      proposes no review cases until a person deletes the branch"
@@ -618,7 +631,7 @@ fn propose(ctx: &Context, root: &Path, log: &RunLog, kept: &Path) -> Result<()> 
             return Err(e);
         }
         ctx.forge
-            .change_request_create(root, BRANCH, unit, TITLE, &body(&names, &events), &[])?;
+            .change_request_create(root, BRANCH, unit, TITLE, &body(&names, &entries), &[])?;
         let own = ctx.forge.change_request_own_list(root, BRANCH)?;
         eprintln!(
             "ns: opened {} with review cases for a person to judge: {}",
@@ -638,15 +651,15 @@ const UNIT_TEXT: &str = "Reviews passed changes that a later unit found a defect
      review cases and proposes them in the change request that closes this unit.\n\nA person merges or \
      refuses that change request: nothing builds this unit. To refuse it, close both.";
 
-fn body(names: &[String], events: &[Value]) -> String {
+fn body(names: &[String], entries: &[Entry]) -> String {
     let list: String = names
         .iter()
         .map(|name| {
-            let kept = events
+            let kept = entries
                 .iter()
-                .rfind(|e| e["eval_case"] == "kept" && e["case"] == name.as_str());
+                .rfind(|e| is_kept(e) && e.case.as_ref() == Some(name));
             let said = kept.and_then(|e| {
-                let (unit, fixed_by) = (e["introduced_in"].as_str()?, e["unit"].as_str()?);
+                let (unit, fixed_by) = (e.introduced_in.as_deref()?, e.unit.as_deref()?);
                 Some(format!(
                     ": the change of #{unit}, with a defect that #{fixed_by} fixed"
                 ))
@@ -668,6 +681,7 @@ fn body(names: &[String], events: &[Value]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::loose::lines;
 
     const DIFF: &str = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -10,3 +10,4 @@ fn a() {\n one\n-two\n+2\n+3\n four\ndiff --git a/b.rs b/b.rs\nnew file mode 100644\n--- /dev/null\n+++ b/b.rs\n@@ -0,0 +1 @@\n+x\n";
 
@@ -769,7 +783,7 @@ mod tests {
             said("6", "failed"),
             said("7", "failed"),
         ]);
-        let found = pending_find(&defects, &events);
+        let found = pending_find(&defects, &lines(&events));
         let units: Vec<_> = found.iter().map(|p| p.fixed_by.as_str()).collect();
         assert_eq!(units, ["7", "3", "2"]);
         assert_eq!(
@@ -783,7 +797,7 @@ mod tests {
         let judged = |verdict: &str| json!({"unit": "1", "state": "review", "judged": "c", "verdict": verdict, "at": 1});
         let merged = json!({"unit": "1", "merged_as": "abc", "at": 2});
         let accepted = json!({"unit": "1", "decided": "accept", "at": 2});
-        let passed = |events: &[Value]| review_passed(events, "1", "abc");
+        let passed = |events: &[Value]| review_passed(&lines(events), "1", "abc");
         assert!(passed(&[judged("FAIL"), judged("PASS"), merged.clone()]));
         assert!(!passed(&[
             judged("PASS"),

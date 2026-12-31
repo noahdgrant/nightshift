@@ -3,12 +3,14 @@
 use std::path::Path;
 
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 
 use super::proof::KIND;
-use crate::artifact;
 use crate::vcs::Before;
+use crate::{artifact, loose};
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum Scope {
     Full,
     Narrowed,
@@ -29,33 +31,34 @@ pub(crate) struct Record {
     pub scope: Scope,
 }
 
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    commit: String,
+    base: String,
+    scope: Scope,
+}
+
 fn file(round: usize) -> String {
     format!("{KIND}-{round}.json")
 }
 
 pub(crate) fn keep(dir: &Path, id: &str, round: usize, record: &Record) -> Result<()> {
-    let text = serde_json::json!({
-        "commit": record.judged.head,
-        "base": record.judged.base,
-        "scope": record.scope.name(),
-    });
-    artifact::write(dir, id, &file(round), &text.to_string())?;
+    let kept = Kept {
+        commit: record.judged.head.clone(),
+        base: record.judged.base.clone(),
+        scope: record.scope,
+    };
+    artifact::write(dir, id, &file(round), &serde_json::to_string(&kept)?)?;
     Ok(())
 }
 
 pub(crate) fn read(dir: &Path, id: &str, round: usize) -> Option<Record> {
-    let value: serde_json::Value =
-        serde_json::from_str(&artifact::read(dir, id, &file(round)).ok()?).ok()?;
-    let text = |key: &str| value[key].as_str().map(String::from);
+    let kept: Kept = loose::parse(artifact::read(dir, id, &file(round)).ok()?)?;
     Some(Record {
         judged: Before {
-            base: text("base")?,
-            head: text("commit")?,
+            base: kept.base,
+            head: kept.commit,
         },
-        scope: match value["scope"].as_str()? {
-            "full" => Scope::Full,
-            "narrowed" => Scope::Narrowed,
-            _ => return None,
-        },
+        scope: kept.scope,
     })
 }

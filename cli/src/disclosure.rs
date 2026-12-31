@@ -3,9 +3,13 @@
 
 use std::path::Path;
 
+use serde::Deserialize;
+use serde_json::Value;
+
 use crate::deploy_guard::commands_find;
 use crate::forge::{Forge, Posted, DISCLOSURE};
 use crate::harness::Decision;
+use crate::loose::{object_read, plain};
 use crate::manifest::SuperviseHooks;
 use crate::os::Os;
 use crate::supervise;
@@ -34,6 +38,15 @@ pub fn tool_decide(posted: &Posted) -> Option<Decision> {
     (!disclosed(posted, "", Path::new(""))).then(refusal)
 }
 
+/// What a file holds that a request to the forge is made of.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Given {
+    #[serde(deserialize_with = "plain")]
+    body: Option<String>,
+    comments: Option<Value>,
+}
+
 /// The script may write the file, or build the text, only once it runs. Then the line has to be
 /// somewhere in the script.
 fn disclosed(posted: &Posted, script: &str, dir: &Path) -> bool {
@@ -47,10 +60,13 @@ fn disclosed(posted: &Posted, script: &str, dir: &Path) -> bool {
         Posted::Text(text) => return opens(text),
         Posted::File(file) => read(file).is_some_and(|text| opens(&text)),
         Posted::JsonFile(file) => read(file)
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .is_some_and(|given| match given["body"].as_str() {
-                Some(text) => opens(text),
-                None => given["comments"].is_null(),
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .is_some_and(|given| {
+                let given: Given = object_read(given).unwrap_or_default();
+                match given.body {
+                    Some(text) => opens(&text),
+                    None => given.comments.is_none(),
+                }
             }),
         Posted::Unseen => false,
     };

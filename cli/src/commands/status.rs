@@ -411,7 +411,7 @@ fn attention_find(
             Some(_) | None => None,
         };
         let moved = moved
-            .and_then(|e| Some(format!("; {}", e["why"].as_str()?)))
+            .and_then(|e| Some(format!("; {}", e.why?)))
             .unwrap_or_default();
         let mut told = json!({ "reason": reason, "state": state });
         let mut found = match repair_command(vcs, root, &id, stopped.from) {
@@ -577,12 +577,12 @@ fn unit_detail(
             described["next"] = command.into();
         }
     }
-    if let Some(event) = log.unreviewed_last(&id)? {
-        described["unreviewed"] = json!({ "commit": event["unreviewed"], "why": event["why"] });
+    if let Some(entry) = log.unreviewed_last(&id)? {
+        described["unreviewed"] = json!({ "commit": entry.unreviewed.read(), "why": entry.why });
     }
     let left = states::after_merge::outstanding_shown(log, &id)?;
     if !left.is_empty() {
-        described["after_merge"] = left.into();
+        described["after_merge"] = json!(left);
     }
     let wanted = workspace::locate(root, &id)?;
     if !wanted.path.exists() {

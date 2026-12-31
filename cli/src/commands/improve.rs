@@ -31,7 +31,7 @@ pub struct Args {
 pub fn run(args: Args) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&std::env::current_dir()?)?;
-    let events = RunLog::sibling_open(&*vcs, &root, GRADES_FILE)?.events()?;
+    let events = RunLog::sibling_open(&*vcs, &root, GRADES_FILE)?.read()?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
     let failures = improve::failures_parse(&events, now - i64::from(args.since) * 86_400);
     let mode = if args.dry_run {

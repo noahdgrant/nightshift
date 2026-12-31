@@ -18,7 +18,7 @@ use super::{
 };
 use crate::containment::{self, Guarded};
 use crate::os::{Os, Streamed};
-use crate::retry;
+use crate::{loose, retry};
 
 use settings::{
     AutoMode, Permissions, Sandbox, SandboxFilesystem, SandboxNetwork, SessionSettings, Settings,
@@ -74,7 +74,7 @@ fn usage_limit_find(reply: &Reply) -> Option<UsageLimit> {
     let from_stream = || {
         String::from_utf8_lossy(&reply.transcript)
             .lines()
-            .filter_map(written::parse::<written::Event>)
+            .filter_map(loose::parse::<written::Event>)
             .filter(|event| event.kind == Some(written::EventKind::RateLimitEvent))
             .filter_map(|event| event.rate_limit_info)
             .filter(|limit| limit.status.as_deref() == Some("rejected"))
@@ -510,7 +510,7 @@ impl Claude {
             file.extension().is_some_and(|e| e == "json")
                 && std::fs::read(file)
                     .ok()
-                    .and_then(written::parse::<RunningSession>)
+                    .and_then(loose::parse::<RunningSession>)
                     .is_some_and(|said| said.session_id.as_ref() == Some(session))
         });
         // The file is `<pid>.json`, and its key `<pid>.<hash>.key`.
@@ -831,7 +831,7 @@ impl Harness for Claude {
     }
 
     fn hook_shell_command_read(&self, input: &str) -> Result<Option<ShellCommand>> {
-        let Some(input) = written::parse::<HookInput>(input) else {
+        let Some(input) = loose::parse::<HookInput>(input) else {
             return Ok(None);
         };
         let command = ToolInput::read(&input.tool_input).command;
@@ -853,7 +853,7 @@ impl Harness for Claude {
     }
 
     fn hook_merge_read(&self, input: &str) -> Option<ToolMerge> {
-        let input: HookInput = written::parse(input)?;
+        let input: HookInput = loose::parse(input)?;
         Some(ToolMerge {
             asked: tool_merge::read(input.tool_name.as_deref()?, &input.tool_input)?,
             prompts: prompts_read(&input),
@@ -862,12 +862,12 @@ impl Harness for Claude {
     }
 
     fn hook_post_read(&self, input: &str) -> Option<crate::forge::Posted> {
-        let input: HookInput = written::parse(input)?;
+        let input: HookInput = loose::parse(input)?;
         tool_post::read(input.tool_name.as_deref()?, &input.tool_input)
     }
 
     fn hook_session_read(&self, input: &str) -> Option<SavedSession> {
-        let input: HookInput = written::parse(input)?;
+        let input: HookInput = loose::parse(input)?;
         let main = input.transcript_path?;
         let agent = input.agent_id.as_ref().and_then(|agent| agent.as_str());
         let subagent = agent.map(|agent| {
@@ -904,7 +904,7 @@ impl Harness for Claude {
     }
 
     fn hook_prompt_read(&self, input: &str) -> Result<Option<Prompt>> {
-        let Some(input) = written::parse::<HookInput>(input) else {
+        let Some(input) = loose::parse::<HookInput>(input) else {
             return Ok(None);
         };
         let typed = input.prompt.filter(|_| input.agent_id.is_none());
@@ -917,7 +917,7 @@ impl Harness for Claude {
     }
 
     fn hook_finish_read(&self, input: &str) -> Result<Option<Finish>> {
-        let Some(input) = written::parse::<HookInput>(input) else {
+        let Some(input) = loose::parse::<HookInput>(input) else {
             return Ok(None);
         };
         let working = |task: &BackgroundTask| match task.kind {
@@ -963,7 +963,7 @@ impl Harness for Claude {
             }
         }
         let mut found = Vec::new();
-        if let Some(input) = written::parse::<HookInput>(input) {
+        if let Some(input) = loose::parse::<HookInput>(input) {
             texts(&input.tool_input, &mut found);
         }
         found

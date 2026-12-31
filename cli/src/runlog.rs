@@ -6,10 +6,17 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::loose;
+use crate::record_approval::RecordsSeen;
 use crate::state::{State, RETIRED};
 use crate::vcs::Vcs;
+
+mod entry;
+
+pub use entry::{ChangeRequestNamed, Entry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RiskLabel {
@@ -276,38 +283,30 @@ impl RunLog {
     }
 
     pub fn notified(&self, unit: &str, mv: &str) -> Result<bool> {
-        Ok(self
-            .events()?
-            .iter()
-            .any(|e| e["unit"] == unit && e["notified"] == mv))
+        let entries = self.entries_of(unit)?;
+        Ok(entries.iter().any(|e| e.notified.as_deref() == Some(mv)))
     }
 
     pub fn base_tested(&self, unit: &str) -> Result<Option<String>> {
-        Ok(self
-            .events()?
-            .iter()
-            .rfind(|e| e["unit"] == unit && e.get("base_tested").is_some())
-            .and_then(|e| e["base_tested"].as_str().map(String::from)))
+        let entries = self.entries_of(unit)?;
+        let last = entries.iter().rfind(|e| e.base_tested.is_there());
+        Ok(last.and_then(|e| e.base_tested.read().cloned()))
     }
 
     pub fn bases_refused(&self, unit: &str) -> Result<Vec<String>> {
-        Ok(self
-            .events()?
-            .iter()
-            .filter(|e| e["unit"] == unit)
-            .filter_map(|e| e["base_refused"].as_str().map(String::from))
-            .collect())
+        let entries = self.entries_of(unit)?;
+        let refused = entries.iter().filter_map(|e| e.base_refused.read());
+        Ok(refused.cloned().collect())
     }
 
     /// Whether the last check of `commit`, a recorded base of the unit, refused it. `None` when
     /// none ever did.
     pub fn base_refusal_stands(&self, unit: &str, commit: &str) -> Result<Option<bool>> {
-        Ok(self
-            .events()?
-            .iter()
-            .filter(|e| e["unit"] == unit)
-            .rfind(|e| e["base_refused"] == commit || e["base_rechecked"] == commit)
-            .map(|e| e["passed"] != true))
+        let entries = self.entries_of(unit)?;
+        let last = entries.iter().rfind(|e| {
+            e.base_refused.text() == Some(commit) || e.base_rechecked.as_deref() == Some(commit)
+        });
+        Ok(last.map(|e| e.passed != Some(true)))
     }
 
     pub fn taken_over_append(&self, unit: &str, commit: &str, base: &str) -> Result<()> {
@@ -318,21 +317,23 @@ impl RunLog {
     }
 
     pub fn published_append(&self, unit: &str, published: Published, commit: &str) -> Result<()> {
-        let mut event = serde_json::json!({ "unit": unit, "state": State::Ship.to_string() });
-        event[published.name()] = commit.into();
-        self.append(&event)
+        self.append(&serde_json::json!({
+            "unit": unit, "state": State::Ship.to_string(), published.name(): commit,
+        }))
     }
 
     /// The commits the unit's branch on the remote may be at when nobody but `ns` has moved it.
     pub fn published_list(&self, unit: &str) -> Result<Vec<String>> {
         let mut list = Vec::new();
-        for event in self.events()?.iter().filter(|e| e["unit"] == unit) {
-            let text = |key: &str| event[key].as_str().map(String::from);
-            let taken = (event["verdict"] == TAKEN_OVER).then(|| text("judged"));
-            let known = text(Published::Pushed.name()).or(taken.flatten());
-            if let Some(commit) = known {
+        for entry in self.entries_of(unit)? {
+            let taken = if entry.is_taken_over() {
+                entry.judged.read().cloned()
+            } else {
+                None
+            };
+            if let Some(commit) = entry.pushed.or(taken) {
                 list = vec![commit];
-            } else if let Some(commit) = text(Published::Pushing.name()) {
+            } else if let Some(commit) = entry.pushing {
                 list.push(commit);
             }
         }
@@ -348,21 +349,22 @@ impl RunLog {
     }
 
     pub fn put_back(&self, unit: &str, commit: &str) -> Result<bool> {
-        Ok(self
-            .events()?
+        let entries = self.entries_of(unit)?;
+        Ok(entries
             .iter()
-            .any(|e| e["unit"] == unit && e["put_back"] == commit))
+            .any(|e| e.put_back.as_deref() == Some(commit)))
     }
 
     /// A take-over from before the unit last left `setup` is of an earlier workspace, which
     /// `--fresh` threw away.
     pub fn took_over_at(&self, unit: &str, change_request: u64, commit: &str) -> Result<bool> {
-        Ok(self
-            .events()?
+        let entries = self.entries_of(unit)?;
+        let last = entries
             .iter()
-            .filter(|e| e["unit"] == unit)
-            .rfind(|e| e.get("took_over").is_some() || e["from"] == State::Setup.to_string())
-            .is_some_and(|e| e["took_over"] == change_request && e["commit"] == commit))
+            .rfind(|e| e.took_over.is_there() || e.is_from(State::Setup));
+        Ok(last.is_some_and(|e| {
+            e.took_over.read() == Some(&change_request) && e.commit.as_deref() == Some(commit)
+        }))
     }
 
     /// A commit `ns` made from a judged one, with the same change, stands for it, and so does the
@@ -372,35 +374,32 @@ impl RunLog {
         let mut judged = Judged::default();
         // What the last review judged, whatever it said, for a person may accept that.
         let mut last = None;
-        for event in self.events()?.iter().filter(|e| e["unit"] == unit) {
-            let text = |key: &str| event[key].as_str().map(String::from);
-            if let (Some(commit), true) = (text("judged"), event["verdict"] == TAKEN_OVER) {
-                judged.bases.insert(commit.clone(), text("base"));
-                judged.proven = Some(commit.clone());
-                judged.reviewed = Some(commit);
-                judged.taken_over = true;
-            } else if let Some(commit) = text("judged") {
-                let of_review = event["state"] == State::Review.to_string();
-                judged.bases.insert(commit.clone(), text("base"));
-                if of_review {
-                    judged.reviewed = (event["verdict"] == "PASS").then(|| commit.clone());
+        for entry in self.entries_of(unit)? {
+            if let Some(commit) = entry.judged.read().cloned() {
+                judged.bases.insert(commit.clone(), entry.base.clone());
+                if entry.is_taken_over() {
+                    judged.proven = Some(commit.clone());
+                    judged.reviewed = Some(commit);
+                    judged.taken_over = true;
+                } else if entry.is_in(State::Review) {
+                    judged.reviewed = entry.is_pass().then(|| commit.clone());
                     judged.taken_over = false;
                     last = Some(commit);
                 }
-            } else if let Some(commit) = text("proved") {
+            } else if let Some(commit) = entry.proved.clone() {
                 // What a later proof took its diff from is not what the review read.
                 if !matches!(judged.bases.get(&commit), Some(Some(_))) {
-                    judged.bases.insert(commit.clone(), text("base"));
+                    judged.bases.insert(commit.clone(), entry.base.clone());
                 }
-                judged.proven = (event["verdict"] == "PASS").then_some(commit);
-            } else if let (Some(from), Some(to)) = (text("carried_from"), text("carried_to")) {
+                judged.proven = entry.is_pass().then_some(commit);
+            } else if let (Some(from), Some(to)) = (&entry.carried_from, &entry.carried_to) {
                 for commit in [&mut judged.proven, &mut judged.reviewed, &mut last] {
-                    if commit.as_ref() == Some(&from) {
+                    if commit.as_ref() == Some(from) {
                         *commit = Some(to.clone());
                     }
                 }
-                judged.bases.insert(to, text("base"));
-            } else if event["decided"] == Decision::Accept.name() {
+                judged.bases.insert(to.clone(), entry.base.clone());
+            } else if entry.is_accepted() {
                 judged.reviewed = last.clone();
                 judged.taken_over = false;
             }
@@ -409,14 +408,12 @@ impl RunLog {
     }
 
     /// `None` also when a review has judged the branch since, or a person has decided on it.
-    pub fn unreviewed_last(&self, unit: &str) -> Result<Option<Value>> {
+    pub fn unreviewed_last(&self, unit: &str) -> Result<Option<Entry>> {
         let mut last = None;
-        for event in self.events()?.into_iter().filter(|e| e["unit"] == unit) {
-            if event.get("unreviewed").is_some() {
-                last = Some(event);
-            } else if (event["state"] == State::Review.to_string() && event.get("judged").is_some())
-                || event["decided"] == Decision::Accept.name()
-                || event.get("took_over").is_some()
+        for entry in self.entries_of(unit)? {
+            if entry.unreviewed.is_there() {
+                last = Some(entry);
+            } else if entry.is_judged_review() || entry.is_accepted() || entry.took_over.is_there()
             {
                 last = None;
             }
@@ -437,21 +434,17 @@ impl RunLog {
 
     /// `None` when the label is not `ns`'s.
     pub fn risk_label_last(&self, unit: &str, change_request: u64) -> Result<Option<RiskLabel>> {
-        let events = self.events()?;
-        let mut noted = events
-            .iter()
-            .rev()
-            .filter(|e| e["unit"] == unit && e["change_request"] == change_request);
-        Ok(noted.find_map(|e| RiskLabel::parse(e["risk_label"].as_str()?)))
+        let of = Some(ChangeRequestNamed::Number(change_request));
+        let entries = self.entries_of(unit)?;
+        let mut noted = entries.iter().rev().filter(|e| e.change_request == of);
+        Ok(noted.find_map(|e| RiskLabel::parse(e.risk_label.as_deref()?)))
     }
 
-    /// As `record_approval::entry` gives them.
-    pub fn records_last(&self, unit: &str) -> Result<Option<Value>> {
-        let events = self.events()?;
-        let last = events
-            .iter()
-            .rfind(|e| e["unit"] == unit && e.get("records").is_some());
-        Ok(last.map(|e| e["records"].clone()))
+    /// As `record_approval::seen` gives them.
+    pub fn records_last(&self, unit: &str) -> Result<Option<RecordsSeen>> {
+        let entries = self.entries_of(unit)?;
+        let last = entries.into_iter().rfind(|e| e.records.is_there());
+        Ok(last.and_then(|e| e.records.read().cloned()))
     }
 
     pub fn holds_append(&self, unit: &str, holds: &[String]) -> Result<()> {
@@ -462,12 +455,11 @@ impl RunLog {
     /// about may be another now.
     pub fn holds_last(&self, unit: &str) -> Result<Option<Vec<String>>> {
         let mut last = None;
-        for event in self.events()?.iter().filter(|e| e["unit"] == unit) {
-            if event["to"] == State::Build.to_string() {
+        for entry in self.entries_of(unit)? {
+            if entry.is_to(State::Build) {
                 last = None;
-            } else if let Some(holds) = event["holds"].as_array() {
-                let sentences = holds.iter().filter_map(|h| h.as_str().map(String::from));
-                last = Some(sentences.collect());
+            } else if entry.holds.is_some() {
+                last = entry.holds;
             }
         }
         Ok(last)
@@ -475,14 +467,30 @@ impl RunLog {
 
     /// In seconds since the epoch.
     pub fn base_refused_last(&self, unit: &str) -> Result<Option<u64>> {
-        Ok(self
-            .events()?
-            .iter()
-            .filter(|e| e["unit"] == unit && e.get("base_refused").is_some())
-            .filter_map(|e| e["at"].as_u64())
-            .max())
+        let entries = self.entries_of(unit)?;
+        let refused = entries.iter().filter(|e| e.base_refused.is_there());
+        Ok(refused.filter_map(Entry::at_unsigned).max())
     }
 
+    /// Read into types, but for a line that is no JSON object. A file beside the run log has lines of
+    /// another type.
+    pub fn read<T: DeserializeOwned>(&self) -> Result<Vec<T>> {
+        let events = self.events()?;
+        Ok(events.into_iter().filter_map(loose::object_read).collect())
+    }
+
+    pub fn entries(&self) -> Result<Vec<Entry>> {
+        self.read()
+    }
+
+    pub fn entries_of(&self, unit: &str) -> Result<Vec<Entry>> {
+        // The log is long, and to type each line takes longer than to look at its unit.
+        let events = self.events()?.into_iter();
+        let of_unit = events.filter(|e| e.get("unit").and_then(Value::as_str) == Some(unit));
+        Ok(of_unit.filter_map(loose::object_read).collect())
+    }
+
+    /// Each line as it was written, for `ns` prints some again.
     pub fn events(&self) -> Result<Vec<Value>> {
         let text = match std::fs::read(&self.path) {
             Ok(raw) => String::from_utf8_lossy(&raw).into_owned(),
@@ -555,108 +563,101 @@ impl RunLog {
     /// Whether `unit` waits at a gate or for a person's merge, and not after a stop, a limit or a
     /// kill.
     pub fn is_waiting(&self, unit: &str) -> Result<bool> {
-        Ok(self
-            .events()?
+        let entries = self.entries_of(unit)?;
+        let last = entries
             .iter()
-            .filter(|e| e["unit"] == unit && e.get("attention").is_none())
+            .filter(|e| !e.attention.is_there())
             .rfind(|e| {
-                ["waiting", "state", "to", "stopped"]
-                    .iter()
-                    .any(|k| e.get(k).is_some())
-            })
-            .is_some_and(|e| e.get("waiting").is_some()))
+                e.waiting.is_there() || e.state.is_there() || e.is_move() || e.stopped.is_there()
+            });
+        Ok(last.is_some_and(|e| e.waiting.is_there()))
     }
 
     /// Whether `unit` is, or got stuck, in a state this `ns` has no more.
     pub fn starts_over(&self, unit: &str) -> Result<bool> {
-        let events = self.events()?;
-        let last = events
-            .iter()
-            .rfind(|e| e["unit"] == unit && e.get("to").is_some());
+        let entries = self.entries_of(unit)?;
+        let last = entries.iter().rfind(|e| e.is_move());
         Ok(last.is_some_and(|e| {
-            let stuck = e["to"] == State::Stuck.to_string();
-            e[if stuck { "from" } else { "to" }] == RETIRED
+            let state = if e.is_to(State::Stuck) {
+                e.from.as_deref()
+            } else {
+                e.to.text()
+            };
+            state == Some(RETIRED)
         }))
     }
 
     pub fn last_move(&self, unit: &str) -> Result<Option<Move>> {
-        let last = self
-            .events()?
-            .into_iter()
-            .rfind(|e| e["unit"] == unit && e.get("to").is_some());
-        let Some(last) = last else {
+        let entries = self.entries_of(unit)?;
+        let Some(last) = entries.iter().rfind(|e| e.is_move()) else {
             return Ok(None);
         };
-        let to = last["to"]
-            .as_str()
-            .and_then(State::logged)
-            .with_context(|| format!("the run log holds a bad to state: {last}"))?;
+        let to = last.to_logged().with_context(|| {
+            format!(
+                "the run log holds a bad to state of unit {unit}: {}",
+                last.to.text().unwrap_or("not a text")
+            )
+        })?;
         Ok(Some(Move {
-            from: last["from"].as_str().and_then(State::logged),
+            from: last.left_logged(),
             to,
-            at: last["at"].as_u64(),
-            reason: last["reason"].as_str().and_then(Reason::parse),
+            at: last.at_unsigned(),
+            reason: last.reason.as_deref().and_then(Reason::parse),
         }))
     }
 
     pub fn conflict_returns(&self, unit: &str) -> Result<usize> {
-        Ok(self
-            .events()?
+        let entries = self.entries_of(unit)?;
+        let returns = entries
             .iter()
-            .filter(|e| e["unit"] == unit && e["to"] == "build")
+            .filter(|e| e.is_to(State::Build))
             // A refresh of an open change request gives the reason `failed`, with the files.
-            .filter(|e| e["reason"] == "conflict" || e.get("conflicts").is_some())
-            .count())
+            .filter(|e| e.reason.as_deref() == Some("conflict") || e.conflicts.is_there());
+        Ok(returns.count())
     }
 
     /// The unit that `unit` waits for in `ship`, because that one merges next. `since` is when the
     /// run of `unit` started, in seconds since the epoch.
     pub fn waits_for(&self, unit: &str, since: u64) -> Result<Option<u64>> {
-        Ok(self
-            .events()?
+        let entries = self.entries_of(unit)?;
+        let last = entries
             .iter()
-            .rfind(|e| e["unit"] == unit && (e.get("waits_for").is_some() || e.get("to").is_some()))
-            .filter(|e| e["at"].as_u64().is_some_and(|at| at >= since))
-            .and_then(|e| e["waits_for"].as_u64()))
+            .rfind(|e| e.waits_for.is_there() || e.is_move())
+            .filter(|e| e.at_unsigned().is_some_and(|at| at >= since));
+        Ok(last.and_then(|e| e.waits_for.read().copied()))
     }
 
     pub fn decision_last(&self, unit: &str) -> Result<Option<Decision>> {
-        let Some(last) = self
-            .events()?
-            .into_iter()
-            .rfind(|e| e["unit"] == unit && e.get("decided").is_some())
-        else {
+        let entries = self.entries_of(unit)?;
+        let Some(last) = entries.iter().rfind(|e| e.decided.is_there()) else {
             return Ok(None);
         };
-        last["decided"]
-            .as_str()
-            .and_then(Decision::parse)
-            .map(Some)
-            .with_context(|| format!("the run log holds a bad decision: {last}"))
+        let decided = last.decided.text().and_then(Decision::parse);
+        decided.map(Some).with_context(|| {
+            format!(
+                "the run log holds a bad decision on unit {unit}: {}",
+                last.decided.text().unwrap_or("not a text")
+            )
+        })
     }
 
     pub fn attempt(&self, unit: &str) -> Result<Option<u32>> {
-        let events = self.events()?;
-        let Some(last) = events
-            .iter()
-            .rfind(|e| e["unit"] == unit && e.get("to").is_some())
-        else {
+        let entries = self.entries_of(unit)?;
+        let Some(last) = entries.iter().rfind(|e| e.is_move()) else {
             return Ok(None);
         };
-        let field = match last["to"].as_str().and_then(State::logged) {
+        let attempt = match last.to_logged() {
             Some(State::Done) | None => return Ok(None),
             Some(State::Stuck) => {
-                if last["from"].as_str().and_then(State::logged).is_none() {
+                if last.left_logged().is_none() {
                     return Ok(None);
                 }
-                "attempt"
+                last.attempt
             }
-            Some(_) => "to_attempt",
+            Some(_) => last.to_attempt,
         };
         Ok(Some(
-            last[field]
-                .as_u64()
-                .map_or(1, |n| u32::try_from(n).unwrap_or(u32::MAX)),
+            attempt.map_or(1, |n| u32::try_from(n).unwrap_or(u32::MAX)),
         ))
     }
 }
@@ -683,6 +684,38 @@ mod tests {
             serde_json::json!({"unit": "8"}),
         ];
         assert_eq!(log.events().unwrap(), expected);
+    }
+
+    #[test]
+    fn an_odd_line_or_field_costs_only_itself() {
+        let (_tmp, log) = log_with(
+            "[\"unit\", \"7\"]\nnot json\n{\"unit\":7,\"to\":\"stuck\"}\n\
+             {\"unit\":\"7\",\"from\":3,\"to\":\"build\",\"to_attempt\":2,\"at\":\"late\",\"unknown\":{}}\n\
+             {\"unit\":\"7\",\"waits_for\":8,\"at\":20}\n",
+        );
+        let last = log.last_move("7").unwrap().unwrap();
+        assert_eq!((last.from, last.to, last.at), (None, State::Build, None));
+        assert_eq!(log.attempt("7").unwrap(), Some(2));
+        assert_eq!(log.waits_for("7", 10).unwrap(), Some(8));
+        log.append(&serde_json::json!({"unit": "7", "waits_for": null}))
+            .unwrap();
+        assert_eq!(log.waits_for("7", 10).unwrap(), None);
+    }
+
+    #[test]
+    fn a_state_or_a_decision_that_cannot_be_read_is_an_error_that_names_it() {
+        let (_tmp, log) = log_with(
+            "{\"unit\":\"7\",\"to\":\"later\",\"decided\":\"wait\"}\n{\"unit\":\"8\",\"to\":null}\n",
+        );
+        let said = log.last_move("7").unwrap_err().to_string();
+        assert!(
+            said.contains("to state") && said.contains("later"),
+            "{said}"
+        );
+        let said = log.decision_last("7").unwrap_err().to_string();
+        assert!(said.contains("decision") && said.contains("wait"), "{said}");
+        let said = log.last_move("8").unwrap_err().to_string();
+        assert!(said.ends_with("of unit 8: not a text"), "{said}");
     }
 
     #[test]

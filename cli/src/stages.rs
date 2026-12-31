@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 use crate::auto::READY;
 use crate::forge::{Closed, EpochSeconds, Filed};
 use crate::grades::{grid, week_of, weeks_back};
+use crate::runlog::Entry;
+use crate::state::State;
 use crate::status::{IN_PROGRESS, SPLIT, STUCK, WAIT};
 
 pub enum Intents<'a> {
@@ -110,16 +112,16 @@ enum FirstChecks {
     NotKnown,
 }
 
-fn first_checks(event: &Value) -> Option<FirstChecks> {
-    if event.get("checks_fix").is_some() {
+fn first_checks(entry: &Entry) -> Option<FirstChecks> {
+    if entry.checks_fix.is_there() {
         return Some(FirstChecks::Failed);
     }
-    if event["from"] != "build" {
+    if !entry.is_from(State::Build) {
         return None;
     }
-    match event["reason"].as_str() {
+    match entry.reason.as_deref() {
         None | Some("unchanged") => Some(FirstChecks::Passed),
-        Some("went_wrong") => match event["error"].as_str() {
+        Some("went_wrong") => match entry.error.as_deref() {
             None => Some(FirstChecks::NotKnown),
             Some(error) if error.contains("the checks failed") => Some(FirstChecks::Failed),
             // The build ended before its checks ran.
@@ -147,27 +149,34 @@ struct Reviewed {
 
 /// An intent is counted in the week it was filed, and a unit in the week its spec was first built
 /// from, its first review ended or its checks first ran, whatever happened to it later.
-pub fn rows(events: &[Value], intents: &Intents, checks: Checks, now: i64, weeks: u32) -> Vec<Row> {
+pub fn rows(
+    entries: &[Entry],
+    intents: &Intents,
+    checks: Checks,
+    now: i64,
+    weeks: u32,
+) -> Vec<Row> {
     let mut built: BTreeMap<&str, Built> = BTreeMap::new();
     let mut reviewed: BTreeMap<&str, Reviewed> = BTreeMap::new();
     let mut checked: BTreeMap<&str, (i64, FirstChecks)> = BTreeMap::new();
-    for e in events {
-        let (Some(unit), Some(at)) = (e["unit"].as_str(), e["at"].as_i64()) else {
+    for e in entries {
+        let (Some(unit), Some(at)) = (e.unit.as_deref(), e.at) else {
             continue;
         };
-        if let Some(records) = e.get("records") {
-            let spec = records["spec"]["fingerprint"].as_str().map(String::from);
+        if e.records.is_there() {
+            let records = e.records.read().cloned().unwrap_or_default();
+            let spec = records.spec.and_then(|spec| spec.fingerprint);
             let first = !built.contains_key(unit);
             let unit = built.entry(unit).or_insert(Built {
                 since: at,
                 ..Built::default()
             });
             unit.has_spec |= spec.is_some();
-            unit.has_plan |= records["plan"].is_object();
+            unit.has_plan |= records.plan.is_some();
             unit.spec_changes += usize::from(!first && spec != unit.spec);
             unit.spec = spec;
         }
-        if let Some(departed) = e["departed"].as_bool() {
+        if let Some(departed) = e.departed {
             let unit = reviewed.entry(unit).or_insert(Reviewed {
                 first: at,
                 departed: false,
@@ -269,21 +278,23 @@ pub struct Approved {
 }
 
 /// The wait for a plan starts no earlier than the approval of its spec.
-pub fn approvals(events: &[Value]) -> Vec<Approved> {
+pub fn approvals(entries: &[Entry]) -> Vec<Approved> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
-    for e in events {
-        let Some(unit) = e["unit"].as_str() else {
+    for e in entries {
+        let (Some(unit), Some(records)) = (e.unit.as_deref(), e.records.read()) else {
             continue;
         };
-        let (spec, plan) = (&e["records"]["spec"], &e["records"]["plan"]);
+        let (spec, plan) = (records.spec.as_ref(), records.plan.as_ref());
+        let spec_approved = spec.and_then(|spec| spec.approved);
         for (name, record, not_before) in [
             ("spec", spec, i64::MIN),
-            ("plan", plan, spec["approved"].as_i64().unwrap_or(i64::MIN)),
+            ("plan", plan, spec_approved.unwrap_or(i64::MIN)),
         ] {
-            let (Some(written), Some(at)) =
-                (record["written"].as_i64(), record["approved"].as_i64())
-            else {
+            let (Some(written), Some(at)) = (
+                record.and_then(|r| r.written),
+                record.and_then(|r| r.approved),
+            ) else {
                 continue;
             };
             let from = written.max(not_before);
@@ -303,6 +314,7 @@ pub fn approvals(events: &[Value]) -> Vec<Approved> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::loose::lines;
 
     // Friday 2026-11-06, in ISO week 45.
     const NOW: i64 = 1_794_000_000;
@@ -321,6 +333,10 @@ mod tests {
             when,
             json!({"records": {"spec": of(spec), "plan": of(plan)}}),
         )
+    }
+
+    fn rows(events: &[Value], intents: &Intents, checks: Checks, now: i64, weeks: u32) -> Vec<Row> {
+        super::rows(&lines(events), intents, checks, now, weeks)
     }
 
     fn cells(events: &[Value], intents: &Intents) -> Vec<Vec<String>> {
@@ -484,7 +500,7 @@ mod tests {
             seconds,
         };
         assert_eq!(
-            approvals(&events),
+            approvals(&lines(&events)),
             [wait("spec", 160, 60), wait("plan", 200, 40)]
         );
     }

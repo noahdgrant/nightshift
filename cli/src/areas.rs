@@ -7,7 +7,7 @@ use anyhow::Result;
 use serde_json::{json, Value};
 
 use crate::forge::Unit;
-use crate::runlog::RunLog;
+use crate::runlog::{Entry, RunLog};
 use crate::state::State;
 use crate::vcs::Vcs;
 use crate::{lock, manifest};
@@ -53,8 +53,8 @@ struct Holding {
 }
 
 impl Taken {
-    fn of(events: &[Value], open: &[Unit]) -> Taken {
-        let mut held = held_find(events);
+    fn of(entries: &[Entry], open: &[Unit]) -> Taken {
+        let mut held = held_find(entries);
         Taken(
             open.iter()
                 .filter_map(|unit| {
@@ -115,11 +115,11 @@ impl Areas {
         if !self.one_unit_per_area {
             return Ok(Taken::default());
         }
-        Ok(Taken::of(&self.log.events()?, open))
+        Ok(Taken::of(&self.log.entries()?, open))
     }
 
     pub fn due(&self, unit: u64) -> Result<bool> {
-        Ok(self.one_unit_per_area && !held_find(&self.log.events()?).contains_key(&unit))
+        Ok(self.one_unit_per_area && !held_find(&self.log.entries()?).contains_key(&unit))
     }
 
     /// Takes all of them, or changes nothing and returns those `unit` has to wait for.
@@ -131,12 +131,12 @@ impl Areas {
             return Ok(Vec::new());
         }
         let _lock = lock::lock_wait(&self.state_dir, AREAS_LOCK)?;
-        let events = self.log.events()?;
-        if held_find(&events).contains_key(&unit) {
+        let entries = self.log.entries()?;
+        if held_find(&entries).contains_key(&unit) {
             return Ok(Vec::new());
         }
         if sharing == Sharing::Refused {
-            let waits = Taken::of(&events, open).waits_of(this);
+            let waits = Taken::of(&entries, open).waits_of(this);
             if !waits.is_empty() {
                 return Ok(waits);
             }
@@ -162,26 +162,26 @@ enum Held {
 }
 
 /// A unit that was closed is still among them, for only the forge knows.
-fn held_find(events: &[Value]) -> HashMap<u64, Held> {
+fn held_find(entries: &[Entry]) -> HashMap<u64, Held> {
     let mut held = HashMap::new();
-    for event in events {
+    for entry in entries {
         // That a person was told something says nothing about where the unit is.
-        if event.get("attention").is_some() {
+        if entry.attention.is_there() {
             continue;
         }
-        let Some(unit) = event["unit"].as_str().and_then(|u| u.parse().ok()) else {
+        let Some(unit) = entry.unit.as_deref().and_then(|u| u.parse().ok()) else {
             continue;
         };
-        if let Some(areas) = event["areas"].as_array() {
-            let areas = areas.iter().filter_map(|a| a.as_str().map(String::from));
-            held.insert(unit, Held::Recorded(areas.collect()));
+        if let Some(areas) = &entry.areas {
+            held.insert(unit, Held::Recorded(areas.clone()));
             continue;
         }
-        let state = |key: &str| event[key].as_str().and_then(State::logged);
-        let at = state("to").or_else(|| state("state"));
-        if event.get("merged").is_some() || matches!(at, Some(State::Retrospective | State::Done)) {
+        let at = entry
+            .to_logged()
+            .or_else(|| entry.state.text().and_then(State::logged));
+        if entry.merged.is_there() || matches!(at, Some(State::Retrospective | State::Done)) {
             held.remove(&unit);
-        } else if at.is_some_and(before_merge) || state("from").is_some_and(before_merge) {
+        } else if at.is_some_and(before_merge) || entry.left_logged().is_some_and(before_merge) {
             held.entry(unit).or_insert(Held::AsLabeled);
         }
     }

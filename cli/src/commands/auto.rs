@@ -168,7 +168,7 @@ pub fn run(args: Args) -> Result<()> {
     os::runner_stop_disarm();
     let runner_stop = os::runner_stop_requested();
     let went_wrong = went_wrong_text(streak.units().len());
-    let approved = summary::approved_merges(&log.events().unwrap_or_default(), started);
+    let approved = summary::approved_merges(&log.entries().unwrap_or_default(), started);
     let stopped = stopped_find(
         streak.halt().map(|halt| halt.reason.as_str()),
         streak.reached(),
@@ -681,7 +681,7 @@ fn night_scan(
     {
         return Ok(None);
     }
-    let kept = scans::kept_open(scanner.vcs, scanner.root)?.events()?;
+    let kept = scans::kept_open(scanner.vcs, scanner.root)?.read()?;
     if scans::is_done(night, &kept) {
         return Ok(None);
     }
@@ -776,11 +776,9 @@ fn merged_since_find(log: &RunLog, forge: &dyn Forge, root: &Path) -> Result<Vec
 
 fn logged_units(log: &RunLog) -> Result<Vec<String>> {
     let mut units: Vec<String> = Vec::new();
-    for event in log.events()? {
-        if let Some(unit) = event["unit"].as_str() {
-            if !units.iter().any(|u| u == unit) {
-                units.push(unit.to_string());
-            }
+    for unit in log.entries()?.into_iter().filter_map(|e| e.unit) {
+        if !units.contains(&unit) {
+            units.push(unit);
         }
     }
     Ok(units)

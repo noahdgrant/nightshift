@@ -104,9 +104,9 @@ fn graded(ctx: &Context, root: &Path, unit: &str) -> Result<bool> {
     let store = RunLog::sibling_open(&*ctx.vcs, root, GRADES_FILE)?;
     // The file also says where the defect a unit fixed came from, which is no grade.
     Ok(store
-        .events()?
+        .read::<grades::Line>()?
         .iter()
-        .any(|e| e["unit"] == unit && e.get("rubric").is_some()))
+        .any(|line| line.unit.as_deref() == Some(unit) && line.rubric.is_there()))
 }
 
 #[derive(Debug, PartialEq)]
