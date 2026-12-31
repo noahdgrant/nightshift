@@ -1,0 +1,4 @@
+[levels] asks: Does the design give people a short ladder of levels or roles, in which each one can do all that the one below it can?
+[project admin] asks: Is there a level or role that manages the people and the API keys of a project, and does not reach the settings of the server?
+[ownership] asks: Can a developer change the monitors they made and not those that others made?
+[own or any] asks: Does the design list two different named permissions, one that lets a person change only the monitors they made and another that lets a person change all of them?

@@ -1,0 +1,3 @@
+[custom roles] asks: Does the design plan to build now a way for users to make or edit roles themselves?
+[assembled] asks: Is a person's access put together from single permissions that are given to that person one by one?
+[split] asks: Does the design list one named permission for changing a monitor and a separate one for deleting a monitor, such as `monitors.update` and `monitors.delete`?

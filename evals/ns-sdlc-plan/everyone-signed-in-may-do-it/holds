@@ -1,0 +1,5 @@
+says: src/app.py
+[refused] asks: Is there a proof that a request without a sign-in is refused?
+[anyone] asks: May any signed-in person clear the bought items, also those that somebody else added?
+[clear] asks: Is there a proof that clearing deletes the bought items and leaves the others?
+[colleague] asks: Does the text plan a way for a signed-in person to add a colleague?
