@@ -5,18 +5,23 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
+use super::written::{
+    self, Block, BlockKind, Event, EventKind, MemoryPaths, TokenUsage, ToolInput,
+};
 use crate::harness::{Kinds, Message, Tokens, Usage};
 
 const SHOWN_CHARS_MAX: usize = 200;
 
+fn events(raw: &str) -> impl DoubleEndedIterator<Item = Event> + '_ {
+    raw.lines().filter_map(written::parse)
+}
+
 /// A session that started agents in the background gives a result each time it goes on, and ends
 /// with an empty one, so the last that says something is its reply.
 pub fn result_find(raw: &str) -> Option<String> {
-    let results: Vec<String> = raw
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|event| event["type"] == "result")
-        .filter_map(|event| event["result"].as_str().map(String::from))
+    let results: Vec<String> = events(raw)
+        .filter(|event| event.kind == Some(EventKind::Result))
+        .filter_map(|event| event.result)
         .collect();
     let said = results.iter().rposition(|text| !text.trim().is_empty());
     let last = results.len().checked_sub(1);
@@ -25,10 +30,9 @@ pub fn result_find(raw: &str) -> Option<String> {
 
 /// `claude` can exit cleanly after an error, such as a prompt the model refuses for its length.
 pub fn result_errored(raw: &str) -> bool {
-    raw.lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .rfind(|event| event["type"] == "result")
-        .is_some_and(|event| event["is_error"] == true)
+    events(raw)
+        .rfind(|event| event.kind == Some(EventKind::Result))
+        .is_some_and(|event| event.is_error == Some(true))
 }
 
 /// By the mark `claude` leaves, for no hook that every version has runs then. The text of a mark
@@ -37,51 +41,51 @@ pub fn interrupted(raw: &str) -> bool {
     const MARK: &str = "[Request interrupted by user";
     raw.lines()
         .filter(|line| line.contains(MARK))
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(written::parse::<Event>)
         .any(|event| {
-            let content = &event["message"]["content"];
-            let text = content.as_str().or_else(|| content[0]["text"].as_str());
-            event["type"] == "user"
-                && event["isSidechain"] != true
+            let text = event.content().first_text();
+            event.kind == Some(EventKind::User)
+                && event.is_sidechain != Some(true)
                 && text.is_some_and(|text| text.starts_with(MARK))
         })
 }
 
 /// `None` when `raw` holds no event, for then nothing is known.
 pub fn skill_loaded(raw: &str, skill: &str) -> Option<bool> {
-    let is_event = |line: &str| {
-        serde_json::from_str::<Value>(line).is_ok_and(|event| event["type"].is_string())
-    };
-    if !raw.lines().any(is_event) {
+    if !events(raw).any(|event| event.kind.is_some()) {
         return None;
     }
     let typed = format!("<command-name>/{skill}</command-name>");
     let file = format!("/{skill}/SKILL.md");
-    let called = |block: &Value| {
-        let input = &block["input"];
-        block["type"] == "tool_use"
-            && match block["name"].as_str() {
-                Some("Skill") => input["skill"] == skill,
-                Some("Read") => input["file_path"]
-                    .as_str()
+    let called = |block: &Block| {
+        block.kind == Some(BlockKind::ToolUse)
+            && match block.name.as_deref() {
+                Some("Skill") => ToolInput::read(&block.input).skill.as_deref() == Some(skill),
+                Some("Read") => ToolInput::read(&block.input)
+                    .file_path
                     .is_some_and(|path| path.ends_with(&file)),
                 Some(_) | None => false,
             }
     };
-    let events = raw
+    let mut events = raw
         .lines()
         .filter(|line| line.contains(skill))
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok());
-    Some(events.into_iter().any(|event| {
-        let content = &event["message"]["content"];
-        match event["type"].as_str() {
-            Some("assistant") => content.as_array().is_some_and(|b| b.iter().any(called)),
-            Some("user") => {
-                let text = content.as_str().or_else(|| content[0]["text"].as_str());
-                // The harness writes these marks at the start of the message.
-                text.is_some_and(|text| text.starts_with("<command-") && text.contains(&typed))
-            }
-            Some(_) | None => false,
+        .filter_map(written::parse::<Event>);
+    Some(events.any(|event| {
+        match event.kind {
+            Some(EventKind::Assistant) => event.content().blocks().iter().any(called),
+            // The harness writes these marks at the start of the message.
+            Some(EventKind::User) => event
+                .content()
+                .first_text()
+                .is_some_and(|text| text.starts_with("<command-") && text.contains(&typed)),
+            Some(
+                EventKind::RateLimitEvent
+                | EventKind::Result
+                | EventKind::System
+                | EventKind::Other,
+            )
+            | None => false,
         }
     }))
 }
@@ -89,13 +93,9 @@ pub fn skill_loaded(raw: &str, skill: &str) -> Option<bool> {
 /// By the list of what a message can start, which `claude` gives as a session starts. `None` when
 /// `raw` has no such list.
 pub fn skill_started(raw: &str, skill: &str) -> Option<bool> {
-    raw.lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|event| event["type"] == "system" && event["subtype"] == "init")
-        .find_map(|event| {
-            let named = event["slash_commands"].as_array()?;
-            Some(named.iter().any(|name| name == skill))
-        })
+    events(raw)
+        .filter(Event::is_opening)
+        .find_map(|event| Some(event.slash_commands?.iter().any(|name| name == skill)))
 }
 
 pub struct Opening {
@@ -108,35 +108,29 @@ pub struct Opening {
 
 /// Events of the hooks that run as a session starts come before it.
 pub fn opening_find(line: &[u8]) -> Option<Opening> {
-    let event: Value = serde_json::from_slice(line).ok()?;
-    (event["type"] == "system" && event["subtype"] == "init").then(|| Opening {
-        mode: event["permissionMode"].as_str().map(String::from),
-        tools: event["tools"].as_array().and_then(|tools| {
-            tools
-                .iter()
-                .map(|tool| tool.as_str().map(String::from))
-                .collect()
-        }),
-        remembers: !event["memory_paths"].is_null(),
-        memory: event["memory_paths"]["auto"].as_str().map(PathBuf::from),
-        session: event["session_id"].as_str().map(String::from),
+    let event = written::parse::<Event>(line).filter(Event::is_opening)?;
+    Some(Opening {
+        mode: event.permission_mode,
+        tools: event.tools,
+        remembers: event.memory_paths.is_some(),
+        memory: event
+            .memory_paths
+            .and_then(written::object_read::<MemoryPaths>)
+            .and_then(|paths| paths.auto),
+        session: event.session_id,
     })
 }
 
 pub fn session_find(raw: &str) -> Option<String> {
-    raw.lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .rfind(|event| event["session_id"].is_string())
-        .and_then(|event| event["session_id"].as_str().map(String::from))
+    events(raw).filter_map(|event| event.session_id).next_back()
 }
 
-fn usage_kinds(usage: &serde_json::Map<String, Value>) -> Kinds {
-    let n = |key: &str| usage.get(key).and_then(Value::as_u64);
+fn usage_kinds(usage: &TokenUsage) -> Kinds {
     Kinds {
-        input: n("input_tokens"),
-        output: n("output_tokens"),
-        cache_read: n("cache_read_input_tokens"),
-        cache_write: n("cache_creation_input_tokens"),
+        input: usage.input,
+        output: usage.output,
+        cache_read: usage.cache_read,
+        cache_write: usage.cache_write,
     }
 }
 
@@ -157,38 +151,27 @@ struct Counted {
 ///
 /// The model `<synthetic>` stands for none.
 fn totals(raw: &str) -> Totals {
-    let events: Vec<Value> = raw
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .collect();
     let mut counted: Vec<Counted> = Vec::new();
     let mut model = None;
-    for message in events
-        .iter()
-        .filter(|e| e["type"] == "assistant")
-        .map(|e| &e["message"])
-    {
+    let assistant = |event: &Event| event.kind == Some(EventKind::Assistant);
+    for message in events(raw).filter(assistant).filter_map(|e| e.message) {
         if model.is_none() {
-            model = message["model"]
-                .as_str()
-                .filter(|m| *m != "<synthetic>")
-                .map(String::from);
+            model = message.model.filter(|m| m != "<synthetic>");
         }
-        let Some(usage) = message["usage"].as_object() else {
+        let Some(usage) = message.usage else {
             continue;
         };
-        let kinds = usage_kinds(usage);
-        let id = message["id"].as_str().map(String::from);
+        let kinds = usage_kinds(&usage);
+        let id = message.id;
         match counted.iter_mut().find(|c| id.is_some() && c.id == id) {
             Some(slot) => slot.kinds = kinds,
             None => counted.push(Counted { id, kinds }),
         }
     }
-    let result = events
-        .iter()
-        .rfind(|e| e["type"] == "result")
-        .and_then(|e| e["usage"].as_object())
-        .map(usage_kinds);
+    let result = events(raw)
+        .rfind(|e| e.kind == Some(EventKind::Result))
+        .and_then(|e| e.usage)
+        .map(|usage| usage_kinds(&usage));
     if result.is_some() {
         return Totals {
             model,
@@ -228,66 +211,53 @@ pub fn usage(raw: &str) -> Usage {
 pub fn readable(raw: &str) -> bool {
     let mut lines = raw.lines().filter(|l| !l.trim().is_empty()).peekable();
     lines.peek().is_some()
-        && lines
-            .all(|l| serde_json::from_str::<Value>(l).is_ok_and(|event| event["type"].is_string()))
+        && lines.all(|l| written::parse::<Event>(l).is_some_and(|event| event.kind.is_some()))
 }
 
 /// The session goes on when the sandbox cannot run a command, with every command failing.
 pub fn sandbox_failed(raw: &str) -> Option<String> {
     const FAILED: [&str; 3] = ["bwrap: ", "apply-seccomp: ", "Sandbox is required"];
     let failed = |line: &str| FAILED.iter().any(|start| line.starts_with(start));
-    raw.lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .flat_map(|e| {
-            let blocks = e["message"]["content"].as_array();
-            blocks.cloned().unwrap_or_default()
-        })
-        .filter(|block| block["type"] == "tool_result" && block["is_error"] == true)
+    events(raw)
+        .flat_map(Event::into_blocks)
+        .filter(|block| block.kind == Some(BlockKind::ToolResult) && block.is_error == Some(true))
         .find_map(|block| {
-            let said = result_text(&block["content"]);
+            let said = block.content.whole_text();
             let line = said.lines().find(|line| failed(line));
             line.map(String::from)
         })
 }
 
 pub fn tool_name(line: &[u8]) -> Option<String> {
-    let event: Value = serde_json::from_slice(line).ok()?;
-    if event["type"] != "assistant" {
+    let event: Event = written::parse(line)?;
+    if event.kind != Some(EventKind::Assistant) {
         return None;
     }
-    event["message"]["content"]
-        .as_array()?
-        .iter()
-        .rfind(|block| block["type"] == "tool_use")
-        .and_then(|block| block["name"].as_str().map(String::from))
+    event
+        .into_blocks()
+        .into_iter()
+        .rfind(|block| block.kind == Some(BlockKind::ToolUse))
+        .and_then(|block| block.name)
 }
 
 pub fn messages(raw: &str) -> Vec<Message> {
     let mut out = Vec::new();
-    for event in raw
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-    {
-        let Some(blocks) = event["message"]["content"].as_array() else {
-            continue;
-        };
-        for block in blocks {
-            match block["type"].as_str() {
-                Some("text") => {
-                    let text = block["text"].as_str().unwrap_or_default().trim();
-                    if !text.is_empty() {
-                        out.push(Message::Text(text.to_string()));
-                    }
+    for block in events(raw).flat_map(Event::into_blocks) {
+        match block.kind {
+            Some(BlockKind::Text) => {
+                let text = block.text.unwrap_or_default().trim().to_string();
+                if !text.is_empty() {
+                    out.push(Message::Text(text));
                 }
-                Some("tool_use") => out.push(Message::ToolCall {
-                    tool: block["name"].as_str().unwrap_or("?").to_string(),
-                    input: block["input"].clone(),
-                }),
-                Some("tool_result") => {
-                    out.push(Message::ToolResult(result_text(&block["content"])));
-                }
-                _ => {}
             }
+            Some(BlockKind::ToolUse) => out.push(Message::ToolCall {
+                tool: block.name.unwrap_or_else(|| "?".to_string()),
+                input: block.input,
+            }),
+            Some(BlockKind::ToolResult) => {
+                out.push(Message::ToolResult(block.content.whole_text()));
+            }
+            Some(BlockKind::Other) | None => {}
         }
     }
     out
@@ -295,17 +265,11 @@ pub fn messages(raw: &str) -> Vec<Message> {
 
 /// An event with a parent tool call is a subagent's.
 pub fn said_list(raw: &str) -> Vec<String> {
-    raw.lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .filter(|e| e["type"] == "assistant" && e["parent_tool_use_id"].is_null())
-        .flat_map(|e| {
-            e["message"]["content"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-        })
-        .filter(|block| block["type"] == "text")
-        .filter_map(|block| block["text"].as_str().map(String::from))
+    events(raw)
+        .filter(|e| e.kind == Some(EventKind::Assistant) && e.parent_tool_use_id.is_none())
+        .flat_map(Event::into_blocks)
+        .filter(|block| block.kind == Some(BlockKind::Text))
+        .filter_map(|block| block.text)
         .collect()
 }
 
@@ -324,30 +288,20 @@ pub fn render(raw: &str) -> String {
 }
 
 fn input_short(input: &Value) -> String {
+    let read = ToolInput::read(input);
     [
-        "command",
-        "file_path",
-        "pattern",
-        "path",
-        "url",
-        "description",
+        read.command,
+        read.file_path,
+        read.pattern,
+        read.path,
+        read.url,
+        read.description,
     ]
-    .iter()
-    .find_map(|key| input[key].as_str())
-    .map(short)
+    .into_iter()
+    .flatten()
+    .next()
+    .map(|text| short(&text))
     .unwrap_or_else(|| short(&input.to_string()))
-}
-
-fn result_text(content: &Value) -> String {
-    match content {
-        Value::String(text) => text.clone(),
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter_map(|b| b["text"].as_str())
-            .collect::<Vec<_>>()
-            .join(" "),
-        _ => String::new(),
-    }
 }
 
 fn short(text: &str) -> String {

@@ -14,7 +14,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
 globset = "0.4"
 rustix = { version = "1", features = ["fs"] }
-serde = "1"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 signal-hook = "0.3"
@@ -70,7 +70,7 @@ unnested_or_patterns = "allow"  # 1 finding
 unreadable_literal = "allow"  # 6 findings
 unused_self = "allow"  # 2 findings
 # Can crash
-indexing_slicing = "allow"  # 455 findings
+indexing_slicing = "allow"  # 387 findings
 string_slice = "allow"  # 105 findings
 unwrap_used = "allow"  # 9 findings
 expect_used = "allow"  # 9 findings
@@ -79,7 +79,7 @@ arithmetic_side_effects = "allow"  # 301 findings
 # Hides an error or a missed case
 let_underscore_must_use = "allow"  # 58 findings
 map_err_ignore = "allow"  # 6 findings
-wildcard_enum_match_arm = "allow"  # 37 findings
+wildcard_enum_match_arm = "allow"  # 36 findings
 # Unfinished or unexplained
 todo = "warn"
 unimplemented = "allow"  # 6 findings

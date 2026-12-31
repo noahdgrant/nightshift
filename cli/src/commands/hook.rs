@@ -60,7 +60,7 @@ pub fn run(args: Args) -> Result<()> {
         }
         (Event::Prompt, Place::Outside) => {
             let harness = harness::get();
-            let Some(prompt) = harness.hook_prompt_read(&input_read()?) else {
+            let Some(prompt) = harness.hook_prompt_read(&input_read()?)? else {
                 return Ok(());
             };
             let dir = dir_or_here(prompt.dir.clone())?;
@@ -78,7 +78,7 @@ pub fn run(args: Args) -> Result<()> {
         }
         (Event::Finish, Place::Outside) => {
             let harness = harness::get();
-            let Some(finish) = harness.hook_finish_read(&input_read()?) else {
+            let Some(finish) = harness.hook_finish_read(&input_read()?)? else {
                 return Ok(());
             };
             let dir = dir_or_here(finish.dir.clone())?;
@@ -111,7 +111,7 @@ fn pre_tool(input: String, place: Place) -> Result<Option<Decision>> {
     if let Some(posted) = harness.hook_post_read(&input) {
         return Ok(disclosure::tool_decide(&posted));
     }
-    let shell = harness.hook_shell_command_read(&input).map(Call::Shell);
+    let shell = harness.hook_shell_command_read(&input)?.map(Call::Shell);
     let Some(call) = shell.or_else(|| harness.hook_merge_read(&input).map(Call::Merge)) else {
         return Ok(None);
     };

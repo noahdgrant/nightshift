@@ -575,7 +575,10 @@ mod tests {
         ) -> anyhow::Result<bool> {
             unreachable!()
         }
-        fn hook_shell_command_read(&self, _: &str) -> Option<crate::harness::ShellCommand> {
+        fn hook_shell_command_read(
+            &self,
+            _: &str,
+        ) -> anyhow::Result<Option<crate::harness::ShellCommand>> {
             unreachable!()
         }
         fn hook_post_read(&self, _: &str) -> Option<crate::forge::Posted> {
@@ -593,10 +596,10 @@ mod tests {
         fn hook_decision_write(&self, _: &crate::harness::Decision) -> String {
             unreachable!()
         }
-        fn hook_prompt_read(&self, _: &str) -> Option<crate::harness::Prompt> {
+        fn hook_prompt_read(&self, _: &str) -> anyhow::Result<Option<crate::harness::Prompt>> {
             unreachable!()
         }
-        fn hook_finish_read(&self, _: &str) -> Option<crate::harness::Finish> {
+        fn hook_finish_read(&self, _: &str) -> anyhow::Result<Option<crate::harness::Finish>> {
             unreachable!()
         }
         fn hook_ending_write(&self, _: &crate::harness::Ending) -> String {

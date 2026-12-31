@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
-use serde_json::Value;
+use super::written::{self, Block, BlockKind, Event, ToolInput};
 
 const ELSEWHERE: [&str; 2] = ["WebFetch", "WebSearch"];
 
@@ -25,32 +25,27 @@ pub struct Bounds<'a> {
 }
 
 pub fn reads(raw: &str, bounds: &Bounds) -> Vec<String> {
-    let events: Vec<Value> = raw
+    let blocks: Vec<Block> = raw
         .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
+        .filter_map(written::parse::<Event>)
+        .flat_map(Event::into_blocks)
         .collect();
-    let blocks = || {
-        events
-            .iter()
-            .filter_map(|event| event["message"]["content"].as_array())
-            .flatten()
-    };
-    let results: HashMap<&str, &Value> = blocks()
-        .filter(|block| block["type"] == "tool_result")
-        .filter_map(|block| Some((block["tool_use_id"].as_str()?, block)))
+    let of = |kind: BlockKind| blocks.iter().filter(move |block| block.kind == Some(kind));
+    let results: HashMap<&str, &Block> = of(BlockKind::ToolResult)
+        .filter_map(|block| Some((block.tool_use_id.as_deref()?, block)))
         .collect();
     let mut found = Vec::new();
-    for call in blocks().filter(|block| block["type"] == "tool_use") {
-        let tool = call["name"].as_str().unwrap_or_default();
-        let input = &call["input"];
-        let result = call["id"].as_str().and_then(|id| results.get(id).copied());
-        let failed = result.is_some_and(|result| result["is_error"] == true);
+    for call in of(BlockKind::ToolUse) {
+        let tool = call.name.as_deref().unwrap_or_default();
+        let input = &call.input;
+        let result = call.id.as_deref().and_then(|id| results.get(id));
+        let failed = result.is_some_and(|result| result.is_error == Some(true));
         if failed {
             continue;
         } else if ELSEWHERE.contains(&tool) || tool.starts_with("mcp__") {
             found.push(format!("{tool}: {input}"));
         } else if READERS.contains(&tool) {
-            let read = file_reads(tool, input, bounds);
+            let read = file_reads(tool, ToolInput::read(input), bounds);
             found.extend(read.map(|path| format!("{tool}: {}", path.display())));
         }
     }
@@ -59,21 +54,28 @@ pub fn reads(raw: &str, bounds: &Bounds) -> Vec<String> {
 
 fn file_reads<'a>(
     tool: &str,
-    input: &'a Value,
+    input: ToolInput,
     bounds: &'a Bounds,
 ) -> impl Iterator<Item = PathBuf> + 'a {
-    let base = input["path"].as_str().unwrap_or_default();
+    let base = input.path.as_deref().unwrap_or_default();
     // The part of a pattern before its first wildcard is a directory it looks in.
     let pattern = (tool == "Glob")
-        .then(|| input["pattern"].as_str())
+        .then_some(input.pattern)
         .flatten()
         .map(|pattern| {
             let fixed = pattern.split(['*', '?', '[', '{']).next();
             Path::new(base).join(fixed.unwrap_or_default())
         });
-    ["file_path", "filePath", "notebook_path", "path"]
-        .iter()
-        .filter_map(|key| input[key].as_str().map(PathBuf::from))
+    let paths = [
+        input.file_path,
+        input.file_path_camel,
+        input.notebook_path,
+        input.path,
+    ];
+    paths
+        .into_iter()
+        .flatten()
+        .map(PathBuf::from)
         .chain(pattern)
         .map(|path| resolved(&home_expanded(&path.to_string_lossy(), bounds), bounds.dir))
         .filter(|path| !within(path, &bounds.given) && !path.starts_with(real(bounds.dir)))
@@ -119,7 +121,7 @@ fn resolved(path: &Path, cwd: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     use super::*;
 

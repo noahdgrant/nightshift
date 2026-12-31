@@ -2402,6 +2402,35 @@ fn a_page_or_an_input_the_hook_cannot_read_stops_no_command() {
 }
 
 #[test]
+fn an_input_that_lacks_what_the_hook_needs_is_an_error_that_names_it_and_decides_nothing() {
+    let repo = Repo::new();
+    for (event, input, field) in [
+        ("pre-tool", json!({ "tool": "Bash" }), "tool_name"),
+        (
+            "pre-tool",
+            json!({ "tool_name": "Bash", "tool_input": { "cmd": "x" } }),
+            "tool_input.command",
+        ),
+        ("prompt", json!({ "prompt": "hi" }), "session_id"),
+        ("finish", json!({ "session_id": 7 }), "session_id"),
+    ] {
+        hook(&repo, event, &input.to_string())
+            .assert()
+            .code(1)
+            .stdout("")
+            .stderr(format!(
+                "ns: claude gave a hook no `{field}` that ns can read\n"
+            ));
+    }
+    let watched = json!({ "tool_name": "Monitor", "tool_input": { "ws": {} } });
+    hook(&repo, "pre-tool", &watched.to_string())
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+}
+
+#[test]
 fn with_the_factory_the_deploy_page_and_the_rules_hold_together() {
     let repo = Repo::new();
     let manifest = repo.path.join(".nightshift/nightshift.toml");

@@ -1,5 +1,6 @@
 use serde_json::Value;
 
+use super::written::MergeInput;
 use crate::forge::{
     ChangeRequestName, ChangeRequestPlace, MergeAsked, MergeRead, MergeTarget, MergeWhen,
 };
@@ -50,19 +51,20 @@ pub fn read(name: &str, input: &Value) -> Option<MergeAsked> {
     if !has("merge") || !of_change || NOT_MERGING.iter().any(|other| has(other)) {
         return None;
     }
+    let how = MergeInput::read(input);
     Some(MergeAsked {
-        target: target_read(input).map_or(MergeTarget::Unknown, MergeTarget::Known),
-        when: if has("auto") || input["auto"] == true {
+        target: target_read(input, &how).map_or(MergeTarget::Unknown, MergeTarget::Known),
+        when: if has("auto") || how.auto == Some(Value::Bool(true)) {
             MergeWhen::RequirementsMet
         } else {
             MergeWhen::Now
         },
-        commit: input["expectedHeadSha"].as_str().map(String::from),
-        read: extent_read(input),
+        read: extent_read(input, &how),
+        commit: how.expected_head_sha,
     })
 }
 
-fn extent_read(input: &Value) -> MergeRead {
+fn extent_read(input: &Value, how: &MergeInput) -> MergeRead {
     let given: Vec<&str> = input
         .as_object()
         .into_iter()
@@ -72,12 +74,12 @@ fn extent_read(input: &Value) -> MergeRead {
         .collect();
     let count = |keys: &[&str]| given.iter().filter(|key| keys.contains(key)).count();
     let known = count(&NAMES) + count(&REPOSITORIES) + count(&HOWS) + count(&["owner"]);
-    let switch = |key: &str| input[key].is_null() || input[key].is_boolean();
+    let switch = |given: &Option<Value>| given.as_ref().is_none_or(Value::is_boolean);
     if known == given.len()
         && count(&NAMES) <= 1
         && count(&REPOSITORIES) <= 1
-        && switch("auto")
-        && switch("stack")
+        && switch(&how.auto)
+        && switch(&how.stack)
     {
         MergeRead::Whole
     } else {
@@ -85,7 +87,7 @@ fn extent_read(input: &Value) -> MergeRead {
     }
 }
 
-fn target_read(input: &Value) -> Option<ChangeRequestPlace> {
+fn target_read(input: &Value, how: &MergeInput) -> Option<ChangeRequestPlace> {
     // Words of a field that may say where the pull request is.
     const PLACES: [&str; 9] = [
         "environment",
@@ -99,7 +101,7 @@ fn target_read(input: &Value) -> Option<ChangeRequestPlace> {
         "workspace",
     ];
     // Those below it in its stack are merged too.
-    if input["stack"] == true {
+    if how.stack == Some(Value::Bool(true)) {
         return None;
     }
     let given: Vec<(&str, &Value)> = input

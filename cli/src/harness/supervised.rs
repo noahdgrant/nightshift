@@ -315,7 +315,7 @@ impl Harness for Supervised {
         self.inner.hooks_current(root, hooks, owned)
     }
 
-    fn hook_shell_command_read(&self, input: &str) -> Option<ShellCommand> {
+    fn hook_shell_command_read(&self, input: &str) -> Result<Option<ShellCommand>> {
         self.inner.hook_shell_command_read(input)
     }
 
@@ -339,11 +339,11 @@ impl Harness for Supervised {
         self.inner.hook_decision_write(decision)
     }
 
-    fn hook_prompt_read(&self, input: &str) -> Option<Prompt> {
+    fn hook_prompt_read(&self, input: &str) -> Result<Option<Prompt>> {
         self.inner.hook_prompt_read(input)
     }
 
-    fn hook_finish_read(&self, input: &str) -> Option<Finish> {
+    fn hook_finish_read(&self, input: &str) -> Result<Option<Finish>> {
         self.inner.hook_finish_read(input)
     }
 

@@ -1,6 +1,7 @@
 use serde_json::Value;
 
 use super::tool_merge::words_split;
+use super::written::PostInput;
 use crate::forge::Posted;
 
 pub fn read(name: &str, input: &Value) -> Option<Posted> {
@@ -12,12 +13,13 @@ pub fn read(name: &str, input: &Value) -> Option<Posted> {
     if !of_forge || has("merge") {
         return None;
     }
-    let text = input["body"].as_str();
+    let input = PostInput::read(input);
+    let text = input.body;
     if let Some(text) = text.filter(|text| !text.is_empty() || !has("review")) {
-        return Some(Posted::Text(text.to_string()));
+        return Some(Posted::Text(text));
     }
     // The review that holds them says it for all.
-    let inline = input["comments"].as_array().is_some_and(|c| !c.is_empty());
+    let inline = input.comments.is_some_and(|c| !c.is_empty());
     inline.then(|| Posted::Text(String::new()))
 }
 
