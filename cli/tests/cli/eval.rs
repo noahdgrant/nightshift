@@ -4,7 +4,9 @@ use assert_cmd::assert::Assert;
 use assert_cmd::Command;
 use serde_json::{json, Value};
 
-use crate::common::{file_clear, git, path_with_git_alone, script, Repo};
+use crate::common::{
+    file_clear, git, limit_reached, path_with_git_alone, script, Repo, HANG_GUARD,
+};
 
 fn bin(repo: &Repo) -> PathBuf {
     repo.path.parent().unwrap().join("bin")
@@ -76,7 +78,8 @@ is_judge() {{ grep -q '^# The questions' "$b/prompt"; }}
         .args(extra)
         .env("PATH", format!("{}:{path}", bin(repo).display()))
         .env("PWD", &repo.path)
-        .current_dir(&repo.path);
+        .current_dir(&repo.path)
+        .timeout(HANG_GUARD);
     ns
 }
 
@@ -388,15 +391,30 @@ fn a_kill_that_cannot_run_is_said_once_and_stops_nothing() {
 fn a_session_that_fails_is_counted_apart_from_a_wrong_output_and_its_directory_goes() {
     let ask = [("holds", "asks: Tea?\n")];
     let says = [("holds", "says: tea\n")];
-    for (files, body, why) in [
-        (&says, "say tea; exit 1", "did not end normally"),
-        (&says, "exec sleep 30", ""),
-        (&ask, "say tea", "did not answer every question"),
-    ] {
+    let run = |files, body: &str, limit: &[&str]| {
         let repo = tea(files);
         let body = format!("is_judge || pwd > \"$b/cwd\"\n{body}");
-        let args = ["--runs", "1", "--harness-timeout-seconds", "2"];
-        let out = eval(&repo, "tea", &body, &args).code(1);
+        let out = eval(&repo, "tea", &body, &[&["--runs", "1"], limit].concat()).code(1);
+        (repo, out)
+    };
+    let hung = limit_reached(|seconds| {
+        let limit = ["--harness-timeout-seconds", &seconds.to_string()];
+        let ran = run(&says, "touch \"$b/ready\"; exec sleep 600", &limit);
+        bin(&ran.0).join("ready").exists().then_some(ran)
+    });
+    for ((repo, out), body, why) in [
+        (
+            run(&says, "say tea; exit 1", &[]),
+            "say tea; exit 1",
+            "did not end normally",
+        ),
+        (hung, "sleep", "did not finish within"),
+        (
+            run(&ask, "say tea", &[]),
+            "say tea",
+            "did not answer every question",
+        ),
+    ] {
         let case = report(&out)["cases"][0].clone();
         assert_eq!(
             (&case["errors"], &case["wrong"]),
@@ -1389,26 +1407,25 @@ fn what_a_command_or_a_check_leaves_running_is_ended_with_it_and_its_output_take
 
 #[test]
 fn a_command_out_of_time_ends_with_all_it_started_and_counts_as_out_of_time() {
-    let repo = Repo::new();
-    let pid = repo.path.parent().unwrap().join("pid");
-    let command = format!("sleep 600 & echo $! > '{}'; echo tea; wait", pid.display());
-    file(&repo, "evals/shout/command", &command);
-    case(&repo, "shout", "loud", &[("holds", "says: tea\n")]);
-    let out = eval(
-        &repo,
-        "shout",
-        "",
-        &["--runs", "1", "--harness-timeout-seconds", "2"],
-    )
-    .code(1);
-    assert_eq!(report(&out)["cases"][0]["errors"], 1);
-    assert!(
-        stderr(&out).contains("did not finish within 2 seconds"),
-        "{}",
-        stderr(&out)
-    );
-    let ends = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while is_running(&std::fs::read_to_string(&pid).unwrap()) {
+    let started = limit_reached(|seconds| {
+        let repo = Repo::new();
+        let pid = repo.path.parent().unwrap().join("pid");
+        let command = format!(
+            "sleep 600 & echo $! > '{0}.new'; mv '{0}.new' '{0}'; echo tea; wait",
+            pid.display()
+        );
+        file(&repo, "evals/shout/command", &command);
+        case(&repo, "shout", "loud", &[("holds", "says: tea\n")]);
+        let limit = seconds.to_string();
+        let args = ["--runs", "1", "--harness-timeout-seconds", &limit];
+        let out = eval(&repo, "shout", "", &args).code(1);
+        assert_eq!(report(&out)["cases"][0]["errors"], 1);
+        let said = format!("did not finish within {seconds} seconds");
+        assert!(stderr(&out).contains(&said), "{}", stderr(&out));
+        std::fs::read_to_string(&pid).ok()
+    });
+    let ends = std::time::Instant::now() + HANG_GUARD;
+    while is_running(&started) {
         assert!(std::time::Instant::now() < ends);
         std::thread::yield_now();
     }

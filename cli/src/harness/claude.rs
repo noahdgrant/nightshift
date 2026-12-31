@@ -1902,14 +1902,32 @@ mod tests {
         );
     }
 
+    /// The limit doubles until it comes after the session got as far as the test needs, which takes
+    /// a slow machine longer. `reached` answers `None` when it came before.
+    fn limit_reached<T>(mut reached: impl FnMut(&Path, Duration) -> Option<T>) -> T {
+        let mut limit = Duration::from_secs(1);
+        loop {
+            let tmp = tempfile::tempdir().unwrap();
+            if let Some(told) = reached(tmp.path(), limit) {
+                return told;
+            }
+            limit = limit.saturating_mul(2);
+            assert!(limit < Duration::from_mins(10), "never got far enough");
+        }
+    }
+
+    const PRINTED_THEN_HANGS: &str = "touch printed; exec sleep 600";
+
     #[test]
     fn a_session_out_of_time_keeps_what_it_printed() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut late = task(tmp.path(), true);
-        late.timeout = Duration::from_secs(2);
-        let err = streaming(tmp.path(), STREAM, "exec sleep 30")
-            .task_run(&late)
-            .unwrap_err();
+        let err = limit_reached(|dir, limit| {
+            let mut late = task(dir, true);
+            late.timeout = limit;
+            let err = streaming(dir, STREAM, PRINTED_THEN_HANGS)
+                .task_run(&late)
+                .unwrap_err();
+            dir.join("printed").exists().then_some(err)
+        });
         let timed_out = err.downcast_ref::<TimedOut>().unwrap();
         assert_eq!(
             String::from_utf8_lossy(&timed_out.transcript),
@@ -1977,18 +1995,21 @@ mod tests {
 
     #[test]
     fn a_session_out_of_time_after_a_retry_keeps_the_earlier_transcripts() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("claude");
-        let calls = tmp.path().join("calls");
-        crate::testutil::program_write(&path, format!(
-                "#!/bin/sh\ncat >/dev/null\necho x >> '{calls}'\nif [ $(wc -l < '{calls}') -le 1 ]; then echo 'API Error: 529 Overloaded'; exit 1; fi\nexec sleep 30\n",
+        let err = limit_reached(|dir, limit| {
+            let path = dir.join("claude");
+            let calls = dir.join("calls");
+            crate::testutil::program_write(&path, format!(
+                "#!/bin/sh\ncat >/dev/null\necho x >> '{calls}'\nif [ $(wc -l < '{calls}') -le 1 ]; then echo 'API Error: 529 Overloaded'; exit 1; fi\nexec sleep 600\n",
                 calls = calls.display()
             ));
-        let mut claude = Claude::with_program(path, crate::os::get());
-        claude.retry_delay = Duration::ZERO;
-        let mut late = task(tmp.path(), true);
-        late.timeout = Duration::from_secs(2);
-        let err = claude.task_run(&late).unwrap_err();
+            let mut claude = Claude::with_program(path, crate::os::get());
+            claude.retry_delay = Duration::ZERO;
+            let mut late = task(dir, true);
+            late.timeout = limit;
+            let err = claude.task_run(&late).unwrap_err();
+            let calls = std::fs::read_to_string(calls).unwrap_or_default();
+            (calls.lines().count() == 2).then_some(err)
+        });
         let timed_out = err.downcast_ref::<TimedOut>().unwrap();
         assert_eq!(
             timed_out.earlier,
@@ -2175,14 +2196,16 @@ mod tests {
 
     #[test]
     fn a_session_out_of_time_still_prints_its_end_line() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (ev, seen) = events(Duration::ZERO);
-        let mut late = task(tmp.path(), true);
-        late.timeout = Duration::from_secs(1);
-        late.events = Some(ev);
-        streaming(tmp.path(), USED, "exec sleep 30")
-            .task_run(&late)
-            .unwrap_err();
+        let seen = limit_reached(|dir, limit| {
+            let (ev, seen) = events(Duration::ZERO);
+            let mut late = task(dir, true);
+            late.timeout = limit;
+            late.events = Some(ev);
+            streaming(dir, USED, PRINTED_THEN_HANGS)
+                .task_run(&late)
+                .unwrap_err();
+            dir.join("printed").exists().then_some(seen)
+        });
         let seen = seen.borrow();
         assert_eq!(
             seen.iter()

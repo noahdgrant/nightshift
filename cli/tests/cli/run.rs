@@ -2,7 +2,9 @@ use crate::common;
 use crate::night::in_half_a_day;
 
 use assert_cmd::Command;
-use common::{file_clear, git, lock_wait_seen, output_wait, script, Repo};
+use common::{
+    file_clear, git, lock_let_go, lock_wait_seen, output_wait, script, wait_until, Repo, HANG_GUARD,
+};
 
 pub struct Fakes {
     pub first_verdict: &'static str,
@@ -511,7 +513,7 @@ $r$says
   fail) exit 1;;
   limit) echo 'Claude AI usage limit reached'; exit 1;;
   bad) echo 'It went fine.';;
-  hang) echo $$ > "{bin}/retro.pid.new"; mv "{bin}/retro.pid.new" "{bin}/retro.pid"; exec sleep 30;;
+  hang) echo $$ > "{bin}/retro.pid.new"; mv "{bin}/retro.pid.new" "{bin}/retro.pid"; exec sleep 600;;
   line:*) echo "$(printf %s '{retro}' | cut -c6-)";;
   *) echo 'Looked at everything.'; echo 'GRADE: efficiency 0.8 one failed call, then straight on'; echo 'GRADE: redundant-tests 1 none'; echo 'GRADE: verbosity 0.9 tight'; echo 'GRADE: followed-the-brief 0.7 one extra';  if printf %s "$p" | grep -q '^## mine$'; then echo 'GRADE: mine 0.5 fine'; fi;;
   esac;;
@@ -869,6 +871,7 @@ pub fn run_args(repo: &Repo, path: &str, args: &[&str]) -> assert_cmd::assert::A
         .env("GIT_COMMITTER_NAME", "t")
         .env("GIT_COMMITTER_EMAIL", "t@example.com")
         .current_dir(&repo.path)
+        .timeout(HANG_GUARD)
         .assert()
 }
 
@@ -5729,7 +5732,7 @@ fn a_unit_already_being_run_is_not_run_again_and_nothing_of_it_is_touched() {
     assert!(err.contains("unit 5 is already being run"), "{err}");
     assert!(!repo.workspace("5").exists());
     assert!(!gh_log(&repo).contains("issue edit"));
-    drop(held);
+    lock_let_go(&held);
     run(&repo, &path).success();
 }
 
@@ -9579,25 +9582,39 @@ fn a_retrospective_that_times_out_is_skipped_and_costs_no_attempt() {
         retro: "hang",
         ..Fakes::passing()
     };
-    let out = run_merged(
-        &repo,
-        &fakes,
-        &["--harness-timeout-seconds", "2", "--max-attempts", "1"],
-    )
-    .success()
-    .get_output()
-    .stdout
-    .clone();
-    assert_eq!(moves(out).last().unwrap(), "clean_up>done");
+    codeowners_set(&repo, SOURCE_FREE);
+    let path = tools(&repo, &fakes);
+    repo.main_publish_first();
+    let args = ["unit", "run", "5", "--ci-poll-seconds", "0", "--merge"];
+    let args = [&args[..], &["--gates", "auto", "--max-attempts", "1"]].concat();
+    // Stopped there, and run again with a limit that only the retrospective is left to reach.
+    let mut ns = crate::stop::spawn(&repo, &path, &args);
+    let pid = repo.path.parent().unwrap().join("bin/retro.pid");
+    wait_until(&mut [&mut ns], "the retrospective ran", || pid.exists());
+    run_args(&repo, &path, &["unit", "stop", "5"]).success();
+    output_wait(ns);
+    let limit = ["--harness-timeout-seconds", "1"];
+    let out = run_args(&repo, &path, &[&args[..], &limit].concat())
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let started = lines(&out)
+        .iter()
+        .filter(|l| l["session"] == "start")
+        .count();
+    assert_eq!(started, 1);
     assert_eq!(
-        bin_file(&repo, "claude.calls")
-            .matches("retrospective")
-            .count(),
-        1
+        moves(out),
+        [
+            "start retrospective",
+            "retrospective>clean_up",
+            "clean_up>done"
+        ]
     );
     let skips = skipped(&repo);
     assert!(
-        skips[0]["reason"]
+        skips.last().unwrap()["reason"]
             .as_str()
             .unwrap()
             .contains("did not finish"),
