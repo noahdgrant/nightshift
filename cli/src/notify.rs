@@ -286,7 +286,7 @@ impl<'a> Watch<'a> {
                 return None;
             }
             let times = seen.entry(id.clone()).or_default();
-            *times += 1;
+            *times = times.saturating_add(1);
             if !wanted(&id, *times) {
                 return None;
             }

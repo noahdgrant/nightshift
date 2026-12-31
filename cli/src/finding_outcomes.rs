@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use crate::forge::EpochSeconds;
 use crate::grades::{grid, week_of, weeks_back};
 use crate::loose::{self, plain, texts};
+use crate::numbers::percent;
 use crate::runlog::{Entry, RunLog};
 use crate::states::findings::{self, Names, Said, Status, Votes};
 use crate::states::review;
@@ -324,11 +325,12 @@ pub fn rows(lines: &[Line], now: i64, weeks: u32) -> Vec<Row> {
             }
             // A later `ns` may know one that this one does not.
             let outcome = found.outcome.as_deref().and_then(Outcome::parse);
-            *counted
+            let count = counted
                 .entry((week.clone(), areas))
                 .or_default()
                 .entry(outcome.unwrap_or(Outcome::Unknown))
-                .or_default() += 1;
+                .or_default();
+            *count = count.saturating_add(1);
         }
     }
     let shown: BTreeSet<String> = weeks_back(now, weeks).into_iter().collect();
@@ -367,7 +369,7 @@ pub fn table(rows: &[Row]) -> String {
         .chain(
             OUTCOMES
                 .iter()
-                .map(|&o| format!("{:.0}%", 100.0 * row.count(o) as f64 / all as f64)),
+                .map(|&o| format!("{:.0}%", percent(row.count(o), all))),
         )
         .collect()
     });

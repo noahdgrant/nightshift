@@ -434,7 +434,7 @@ impl Offers {
             offer.status = Status::Failed(why.clone());
             Some(NotTaken::Failed(why))
         } else if let Some(missing) = offer.needs.missing(reply) {
-            offer.turned_down += 1;
+            offer.turned_down = offer.turned_down.saturating_add(1);
             if offer.turned_down >= TURN_DOWNS {
                 let why = format!("its reply was turned down {TURN_DOWNS} times: {missing}");
                 offer.status = Status::Failed(why.clone());
@@ -445,7 +445,7 @@ impl Offers {
                 offer.ran_on = None;
                 Some(NotTaken::TurnedDown {
                     missing,
-                    left: TURN_DOWNS - offer.turned_down,
+                    left: TURN_DOWNS.saturating_sub(offer.turned_down),
                 })
             }
         } else {

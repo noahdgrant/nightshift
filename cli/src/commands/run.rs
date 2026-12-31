@@ -1439,11 +1439,11 @@ fn walk<D: Into<Done>>(
     let mut state = start;
     let mut stuck_in = start;
     let mut runs: HashMap<State, u32> = HashMap::new();
-    let mut unreviewed = 0;
+    let mut unreviewed = 0_u32;
     sink(json!({ "unit": unit, "state": state.to_string() }))?;
     while let Some(next) = state.next() {
         let attempt = runs.entry(state).or_insert(0);
-        *attempt += 1;
+        *attempt = attempt.saturating_add(1);
         let attempt = *attempt;
         let Done { outcome, facts } = phase(state, attempt).into();
         if matches!(outcome, Outcome::Halt | Outcome::Stop) {
@@ -1472,7 +1472,7 @@ fn walk<D: Into<Done>>(
                 for again in [State::Review, State::Ship] {
                     runs.remove(&again);
                 }
-                unreviewed += 1;
+                unreviewed = unreviewed.saturating_add(1);
                 if unreviewed <= max_attempts {
                     State::Review
                 } else {
@@ -1497,7 +1497,7 @@ fn walk<D: Into<Done>>(
             Outcome::Fail | Outcome::Unmet => again_or_stuck(state.on_fail()),
             Outcome::Redo | Outcome::Inconclusive | Outcome::ChecksInfra => again_or_stuck(state),
         };
-        let to_attempt = runs.get(&to).copied().unwrap_or(0) + 1;
+        let to_attempt = runs.get(&to).copied().unwrap_or(0).saturating_add(1);
         let astray = (to != next).then(|| Astray {
             attempt,
             reason: match outcome {

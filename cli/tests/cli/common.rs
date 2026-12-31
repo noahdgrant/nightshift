@@ -169,7 +169,7 @@ pub fn output_wait(child: Child) -> Output {
 fn output_wait_for(mut child: Child, limit: Duration) -> Output {
     let stdout = Written::of(child.stdout.take().unwrap());
     let stderr = Written::of(child.stderr.take().unwrap());
-    let until = Instant::now() + limit;
+    let until = Instant::now().checked_add(limit).unwrap();
     let hung = |why: &str| -> ! {
         panic!(
             "{why}\nstdout: {}\nstderr: {}",

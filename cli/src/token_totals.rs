@@ -33,10 +33,10 @@ impl Sum {
     fn add(&mut self, tokens: Option<Tokens>) {
         match tokens {
             Some(t) => {
-                self.tokens += t;
-                self.known += 1;
+                self.tokens.add(t);
+                self.known = self.known.saturating_add(1);
             }
-            None => self.unknown += 1,
+            None => self.unknown = self.unknown.saturating_add(1),
         }
     }
 
@@ -59,13 +59,13 @@ impl Sum {
     }
 
     pub fn sessions(&self) -> usize {
-        self.known + self.unknown
+        self.known.saturating_add(self.unknown)
     }
 
     pub fn merge(&mut self, other: &Sum) {
-        self.tokens += other.tokens;
-        self.unknown += other.unknown;
-        self.known += other.known;
+        self.tokens.add(other.tokens);
+        self.unknown = self.unknown.saturating_add(other.unknown);
+        self.known = self.known.saturating_add(other.known);
     }
 
     pub fn json(&self) -> Value {
@@ -203,6 +203,13 @@ mod tests {
             total(&[]).json(),
             json!({"known": 0, "unknown": 0, "by_state": {}})
         );
+    }
+
+    #[test]
+    fn a_wrong_count_leaves_a_total_at_the_highest_number() {
+        let mut a = total(&[(State::Build, Some(t(u64::MAX, 2, 3, 4)))]).all;
+        a.merge(&total(&[(State::Build, Some(t(1, 20, 30, 40)))]).all);
+        assert_eq!(a.tokens, t(u64::MAX, 22, 33, 44));
     }
 
     #[test]

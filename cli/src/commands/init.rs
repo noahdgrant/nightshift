@@ -78,9 +78,9 @@ pub fn pages_unfilled(
         };
         let lines: Vec<usize> = have
             .lines()
-            .enumerate()
-            .filter(|(_, line)| placeholders(template).any(|asks| asks == line.trim()))
-            .map(|(index, _)| index + 1)
+            .zip(1..)
+            .filter(|(line, _)| placeholders(template).any(|asks| asks == line.trim()))
+            .map(|(_, number)| number)
             .collect();
         if !lines.is_empty() {
             unfilled.push((*rel, lines));
@@ -90,7 +90,7 @@ pub fn pages_unfilled(
 }
 
 fn files_write(root: &std::path::Path, files: &[(&str, &str)]) -> Result<usize> {
-    let mut written = 0;
+    let mut written = 0_usize;
     for (rel, text) in files {
         let path = root.join(rel);
         if path.symlink_metadata().is_ok() {
@@ -98,7 +98,7 @@ fn files_write(root: &std::path::Path, files: &[(&str, &str)]) -> Result<usize> 
         }
         std::fs::create_dir_all(path.parent().context("a file has no directory")?)?;
         std::fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))?;
-        written += 1;
+        written = written.saturating_add(1);
     }
     Ok(written)
 }

@@ -1142,21 +1142,20 @@ mod tests {
         for part in spans.flat_map(|span| span.split(['\n', '\'', '"'])) {
             let words: Vec<&str> = part.split_whitespace().collect();
             let (subs, rest): (Vec<(&str, &str)>, &[&str]) =
-                match words.iter().position(|w| *w == "ns") {
-                    Some(at) if at + 1 < words.len() => {
-                        let noun = words[at + 1];
+                match words.iter().position(|w| *w == "ns").map(|at| &words[at..]) {
+                    Some([_, noun, rest @ ..]) => {
                         let Some(command) = cli.find_subcommand(noun) else {
                             unknown.push(format!("ns {noun}"));
                             continue;
                         };
-                        let Some(verb) = words.get(at + 2) else {
+                        let Some(verb) = rest.first() else {
                             continue;
                         };
                         if command.find_subcommand(verb).is_none() {
                             unknown.push(format!("ns {noun} {verb}"));
                             continue;
                         }
-                        (vec![(noun, *verb)], &words[at + 3..])
+                        (vec![(noun, *verb)], &rest[1..])
                     }
                     _ if words.first().is_some_and(|w| w.starts_with("--")) => (
                         vec![("unit", "run"), ("unit", "log"), ("unit", "wait")],

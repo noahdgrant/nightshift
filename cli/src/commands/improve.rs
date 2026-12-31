@@ -1,6 +1,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
+use chrono::TimeDelta;
 use clap::Args as ClapArgs;
 
 use crate::harness::Sessions;
@@ -32,8 +33,9 @@ pub fn run(args: Args) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&std::env::current_dir()?)?;
     let events = RunLog::sibling_open(&*vcs, &root, GRADES_FILE)?.read()?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
-    let failures = improve::failures_parse(&events, now - i64::from(args.since) * 86_400);
+    let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
+    let since = now.saturating_sub(TimeDelta::days(args.since.into()).num_seconds());
+    let failures = improve::failures_parse(&events, since);
     let mode = if args.dry_run {
         Mode::DryRun
     } else {

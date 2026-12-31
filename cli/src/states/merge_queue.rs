@@ -56,7 +56,10 @@ impl Reservations {
         if held.iter().any(|r| r.unit == unit) {
             return Ok(());
         }
-        let order = held.iter().map(|r| r.order).max().unwrap_or(0) + 1;
+        let last = held.iter().map(|r| r.order).max().unwrap_or(0);
+        let order = last
+            .checked_add(1)
+            .with_context(|| format!("no reservation can come after number {last}"))?;
         std::fs::create_dir_all(self.dir())?;
         let path = self.path(unit);
         // Renamed into place, so a unit that looks at the same moment never reads half of it.
@@ -289,6 +292,18 @@ mod tests {
         assert_eq!(waited_for(&reservations, 9), None);
         assert_eq!(waited_for(&reservations, 5), Some(9));
         assert_eq!(waited_for(&reservations, 7), Some(9));
+    }
+
+    #[test]
+    fn a_reservation_with_the_highest_number_has_none_after_it() {
+        let state = running(&[5, 9]);
+        let reservations = Reservations::of(state.tmp.path());
+        reservations.add(9, None).unwrap();
+        let last = json!({"order": u64::MAX, "ended_before": null}).to_string();
+        std::fs::write(reservations.path(9), last).unwrap();
+        let error = reservations.add(5, None).unwrap_err().to_string();
+        assert!(error.contains("no reservation can come after"), "{error}");
+        assert_eq!(waited_for(&reservations, 5), Some(9));
     }
 
     #[test]

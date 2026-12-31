@@ -5,7 +5,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::str::Chars;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, LazyLock, Once, OnceLock};
 use std::thread;
@@ -21,7 +21,7 @@ use super::{
 
 pub struct Linux;
 
-static CLOCK_READS: AtomicU64 = AtomicU64::new(0);
+static CLOCK_READS: AtomicI64 = AtomicI64::new(0);
 
 #[derive(Default)]
 struct ClockShift {
@@ -45,13 +45,18 @@ impl ClockShift {
 
 fn clock_read(shift: &ClockShift) -> DateTime<Local> {
     let seconds = |text: Option<&str>| text.and_then(|t| t.trim().parse::<i64>().ok()).unwrap_or(0);
-    let reads = CLOCK_READS.fetch_add(1, Ordering::Relaxed) as i64;
+    let reads = CLOCK_READS.fetch_add(1, Ordering::Relaxed);
     let ahead = shift
         .ahead
         .as_ref()
         .and_then(|file| std::fs::read_to_string(file).ok());
-    let shifted = seconds(shift.tick.as_deref()) * reads + seconds(ahead.as_deref());
-    Local::now() + chrono::Duration::seconds(shifted)
+    let now = Local::now();
+    seconds(shift.tick.as_deref())
+        .checked_mul(reads)
+        .and_then(|ticked| ticked.checked_add(seconds(ahead.as_deref())))
+        .and_then(chrono::Duration::try_seconds)
+        .and_then(|shifted| now.checked_add_signed(shifted))
+        .unwrap_or(now)
 }
 
 impl Os for Linux {
@@ -102,12 +107,12 @@ impl Os for Linux {
     }
 
     fn sleep(&self, duration: Duration) -> Result<()> {
-        let end = Instant::now() + duration;
+        let started = Instant::now();
         loop {
             if let Some(stop) = super::stop_requested() {
                 return Err(super::Stopped(stop).into());
             }
-            let left = end.saturating_duration_since(Instant::now());
+            let left = duration.saturating_sub(started.elapsed());
             if left.is_zero() {
                 return Ok(());
             }
@@ -231,8 +236,8 @@ fn commands_split(script: &str) -> Vec<Vec<String>> {
         let (more, inner) = simples_split(&texts.swap_remove(at).body);
         let base = commands.len();
         texts.extend(inner.into_iter().map(|text| Text {
-            of: text.of + base,
-            until: text.until + base,
+            of: text.of.saturating_add(base),
+            until: text.until.saturating_add(base),
             ..text
         }));
         commands.extend(more);
@@ -397,11 +402,11 @@ fn substitutions_find(text: &str) -> Vec<String> {
             }
             '`' => found.push(chars.by_ref().take_while(|c| *c != '`').collect()),
             '$' if chars.next_if_eq(&'(').is_some() => {
-                let mut depth = 1;
+                let mut depth = 1_usize;
                 let inner = chars.by_ref().take_while(|c| {
                     match c {
-                        '(' => depth += 1,
-                        ')' => depth -= 1,
+                        '(' => depth = depth.saturating_add(1),
+                        ')' => depth = depth.saturating_sub(1),
                         _ => {}
                     }
                     depth > 0
@@ -630,9 +635,9 @@ impl Document {
     /// In characters, with the end line. `None` when nothing ends it: then the `<<` was a shift in
     /// arithmetic.
     fn length(&self, text: &str) -> usize {
-        let mut length = 0;
+        let mut length = 0_usize;
         for line in text.split_inclusive('\n') {
-            length += line.chars().count();
+            length = length.saturating_add(line.chars().count());
             let line = line.strip_suffix('\n').unwrap_or(line);
             let line = if self.tabs {
                 line.trim_start_matches('\t')
@@ -753,7 +758,7 @@ fn run(
         }
         if !tick.is_zero() && elapsed >= next_tick {
             next = on(Streamed::Tick(elapsed));
-            next_tick += tick;
+            next_tick = next_tick.saturating_add(tick);
             if next.is_break() {
                 continue;
             }
@@ -771,8 +776,8 @@ fn run(
     group.0 = None;
     if left == Left::Ended {
         kill_group(child.id());
-        let until = Instant::now() + LEFT_OUTPUT;
-        while let Some(rest) = until.checked_duration_since(Instant::now()) {
+        let ended = Instant::now();
+        while let Some(rest) = LEFT_OUTPUT.checked_sub(ended.elapsed()) {
             match arrived.recv_timeout(rest) {
                 // The child is gone, so there is nothing left to end.
                 Ok(line) => drop(take(line, on)),
@@ -957,6 +962,20 @@ mod tests {
         let first = ticking(Some("3600"));
         let second = ticking(Some("3600"));
         assert!(second - first >= chrono::Duration::minutes(59));
+    }
+
+    #[test]
+    fn a_shift_past_the_last_date_leaves_the_clock_as_it_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("ahead");
+        for ahead in [i64::MAX, i64::MAX / 1_000] {
+            std::fs::write(&file, ahead.to_string()).unwrap();
+            let read = clock_read(&ClockShift {
+                ahead: Some(file.clone()),
+                ..ClockShift::default()
+            });
+            assert_eq!((read - Local::now()).num_hours(), 0, "{ahead}");
+        }
     }
 
     #[test]

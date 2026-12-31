@@ -9,6 +9,7 @@
 
 use std::collections::BTreeSet;
 use std::io::{ErrorKind, Read};
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -58,14 +59,14 @@ pub struct Part {
 impl Part {
     pub fn find(vcs: &dyn Vcs, root: &Path, date: NaiveDate) -> Result<Part> {
         let mut code = Vec::new();
-        let mut bytes = 0;
+        let mut bytes = 0_u64;
         for path in vcs.workspace_files_list(root)? {
             let size = match review::is_doc(&path) {
                 true => 0,
                 false => code_size(&root.join(&path))?,
             };
             if size > 0 {
-                bytes += size;
+                bytes = bytes.saturating_add(size);
                 code.push(path);
             }
         }
@@ -74,15 +75,17 @@ impl Part {
         code.retain(|path| hash(path) % of == day % of);
         code.sort();
         Ok(Part {
-            number: day % of + 1,
-            of,
+            number: (day % of).saturating_add(1),
+            of: of.get(),
             files: code,
         })
     }
 }
 
-fn parts_count(bytes: u64) -> u64 {
-    bytes.div_ceil(PART_BYTES).next_power_of_two()
+fn parts_count(bytes: u64) -> NonZeroU64 {
+    NonZeroU64::new(bytes.div_ceil(PART_BYTES))
+        .and_then(NonZeroU64::checked_next_power_of_two)
+        .unwrap_or(NonZeroU64::MIN)
 }
 
 /// The same on every machine and in every version of `ns`.
@@ -311,7 +314,7 @@ impl Scan {
     }
 
     fn new_count(&self) -> usize {
-        self.filed().len() + self.withheld().len()
+        self.filed().len().saturating_add(self.withheld().len())
     }
 
     pub fn failed(&self) -> bool {
@@ -490,7 +493,7 @@ impl Scanner<'_> {
                 scan.stopped = true;
                 break;
             } else {
-                checked += 1;
+                checked = checked.saturating_add(1);
                 self.check(scan, found, &known, &rules, &secrets)?
             };
             let judged = scan.findings.get_mut(at);
@@ -847,18 +850,20 @@ mod tests {
 
     /// `of` gives the number of parts on each day.
     fn is_read(path: &str, days: impl Iterator<Item = i32>, of: impl Fn(i32) -> u64) -> bool {
-        days.into_iter()
-            .any(|day| hash(path) % of(day) == day as u64 % of(day))
+        days.into_iter().any(|day| {
+            let turn = |n: u64| n.checked_rem(of(day)).unwrap();
+            turn(hash(path)) == turn(day.try_into().unwrap())
+        })
     }
 
     #[test]
     fn the_number_of_parts_is_a_power_of_two_that_holds_the_code() {
         let kib = 1024;
         for (bytes, parts) in [(0, 1), (1, 1), (256 * kib, 1), (256 * kib + 1, 2)] {
-            assert_eq!(parts_count(bytes), parts, "{bytes}");
+            assert_eq!(parts_count(bytes).get(), parts, "{bytes}");
         }
-        assert_eq!(parts_count(600 * kib), 4);
-        assert_eq!(parts_count(3_500 * kib), 16);
+        assert_eq!(parts_count(600 * kib).get(), 4);
+        assert_eq!(parts_count(3_500 * kib).get(), 16);
     }
 
     #[test]

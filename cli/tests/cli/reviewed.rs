@@ -292,7 +292,7 @@ fn rebase_judged(repo: &Repo, path: &str, [name, text]: [&str; 2], because: &str
     assert!(why.contains("after its rebase"), "{why}");
     assert!(why.contains(because), "{why}");
     assert!(proof_prompts(repo) > proven);
-    assert_eq!(review_prompts(repo), reviewed + 3);
+    assert_eq!(review_prompts(repo), reviewed.strict_add(3));
     assert_eq!(merged(repo), [said[0]["unreviewed"].as_str().unwrap()]);
 }
 

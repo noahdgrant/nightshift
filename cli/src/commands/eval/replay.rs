@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use super::{case_name_check, case_names_list};
 use crate::grades::{self, Entry};
 use crate::harness::{halt_of, Harness, Reply, RunsOn, Task, TimedOut, Writes};
+use crate::numbers::ratio;
 use crate::runlog::RunLog;
 use crate::states::build_summary::BuildSummary;
 use crate::states::{build, retrospective};
@@ -182,7 +183,7 @@ fn session(env: &Env, task: &Task, tokens: &mut Option<u64>) -> Result<Option<Re
         for raw in raws {
             let used = env.harness.transcript_usage(&String::from_utf8_lossy(raw));
             if let Some(t) = used.tokens {
-                *tokens = Some(tokens.unwrap_or(0) + t.billable());
+                *tokens = Some(tokens.unwrap_or(0).saturating_add(t.billable()));
             }
         }
     };
@@ -328,7 +329,7 @@ struct Summary {
 
 /// `runs` is one entry for each run: the replays of every case in it.
 fn summarize(model: &str, effort: Option<&str>, runs: &[Vec<Replayed>]) -> Summary {
-    let rate = |r: &[Replayed]| r.iter().filter(|x| x.passed).count() as f64 / r.len() as f64;
+    let rate = |r: &[Replayed]| ratio(r.iter().filter(|x| x.passed).count(), r.len());
     let rates: Vec<f64> = runs.iter().map(|r| rate(r)).collect();
     let all: Vec<&Replayed> = runs.iter().flatten().collect();
     let mut tokens: Vec<u64> = all.iter().filter_map(|r| r.tokens).collect();
@@ -337,14 +338,14 @@ fn summarize(model: &str, effort: Option<&str>, runs: &[Vec<Replayed>]) -> Summa
     let middle = tokens.get(tokens.len().saturating_sub(1) / 2..=tokens.len() / 2);
     let median_tokens = match middle {
         Some([one]) => Some(*one),
-        Some([low, high]) => Some((low + high) / 2),
+        Some([low, high]) => Some(low.midpoint(*high)),
         Some(_) | None => None,
     };
     Summary {
         model: model.to_string(),
         effort: effort.map(str::to_string),
         replays: all.len(),
-        pass_rate: all.iter().filter(|r| r.passed).count() as f64 / all.len() as f64,
+        pass_rate: ratio(all.iter().filter(|r| r.passed).count(), all.len()),
         lowest: rates.iter().copied().fold(f64::INFINITY, f64::min),
         highest: rates.iter().copied().fold(f64::NEG_INFINITY, f64::max),
         median_tokens,
@@ -385,15 +386,15 @@ impl Summary {
 
 /// The tokens of one replay of every case, and how many cases have none recorded.
 fn estimate(cases: &[Case], entries: &[Entry]) -> (u64, usize) {
-    let mut total = 0;
-    let mut unknown = 0;
+    let mut total = 0_u64;
+    let mut unknown = 0_usize;
     for case in cases {
         match case
             .unit
             .and_then(|u| grades::unit_tokens(entries, &u.to_string()))
         {
-            Some(t) => total += t,
-            None => unknown += 1,
+            Some(t) => total = total.saturating_add(t),
+            None => unknown = unknown.saturating_add(1),
         }
     }
     (total, unknown)
@@ -455,12 +456,14 @@ pub fn run(args: ReplayArgs) -> Result<()> {
     } else {
         args.effort.iter().map(|e| Some(e.as_str())).collect()
     };
-    let passes = args.model.len() as u64 * efforts.len() as u64 * u64::from(args.runs);
-    let replays = cases.len() as u64 * passes;
-    let sessions = replays * 2;
+    let passes = (args.model.len() as u64)
+        .saturating_mul(efforts.len() as u64)
+        .saturating_mul(args.runs.into());
+    let replays = passes.saturating_mul(cases.len() as u64);
+    let sessions = replays.saturating_mul(2);
     let events = RunLog::sibling_open(&*vcs, &top, retrospective::GRADES_FILE)?.read()?;
     let (tokens, unknown) = estimate(&cases, &grades::parse(&events));
-    let estimated = tokens * passes;
+    let estimated = tokens.saturating_mul(passes);
     eprintln!(
         "{} cases on {} models{}, {} runs: {replays} replays, up to {sessions} sessions (a build and a grading session each).",
         cases.len(),

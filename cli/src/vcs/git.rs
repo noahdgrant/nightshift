@@ -627,7 +627,10 @@ impl Vcs for Git {
         let mut written = Vec::new();
         for file in files {
             let there = path.join(&file);
-            let nanos = |seconds: i64, nanos: i64| seconds * 1_000_000_000 + nanos;
+            let nanos = |seconds: i64, nanos: i64| {
+                // A time too far off for nanoseconds is still after, or before, every other.
+                seconds.saturating_mul(1_000_000_000).saturating_add(nanos)
+            };
             let (at, gone) = match there.symlink_metadata() {
                 // Not the time of its text, which a copy or a move can keep.
                 Ok(m) => (nanos(m.ctime(), m.ctime_nsec()), false),
@@ -1708,11 +1711,13 @@ fn changes_find(path: &Path) -> Result<Vec<PathBuf>> {
     let paths = entries.iter().map(|entry| {
         // The fields before the path, by the kind of the entry.
         let fields = match entry.first() {
-            Some(b'1') => 8,
+            Some(b'1') => 8_usize,
             Some(b'u') => 10,
             Some(_) | None => 1,
         };
-        let name = entry.splitn(fields + 1, |b| *b == b' ').nth(fields);
+        let name = entry
+            .splitn(fields.saturating_add(1), |b| *b == b' ')
+            .nth(fields);
         name.map(path_of).context("git printed a bad status")
     });
     paths.collect()
@@ -1994,9 +1999,10 @@ mod tests {
     }
 
     fn record_written(written: std::thread::JoinHandle<()>) {
-        let end = std::time::Instant::now() + Duration::from_secs(60);
+        let began = std::time::Instant::now();
         while !written.is_finished() {
-            assert!(std::time::Instant::now() < end, "git never read the record");
+            let waited = began.elapsed();
+            assert!(waited.as_secs() < 60, "git never read the record");
             std::thread::sleep(Duration::from_millis(5));
         }
         written.join().unwrap();
@@ -2150,6 +2156,18 @@ mod tests {
         lines.sort();
         let want: Vec<String> = (0..WRITERS).map(|n| format!("/{n}/")).collect();
         assert_eq!(lines, want.iter().map(|l| l.as_bytes()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_file_removed_at_a_time_past_what_nanoseconds_hold_is_written_since() {
+        let (_tmp, _root, ws) = repo_with_workspace();
+        std::fs::remove_file(ws.join("a.txt")).unwrap();
+        let far = Duration::from_secs(10_000_000_000);
+        let far = std::time::SystemTime::UNIX_EPOCH.checked_add(far).unwrap();
+        File::open(&ws).unwrap().set_modified(far).unwrap();
+        let written = Git::new().workspace_writes_list(&ws, 0).unwrap();
+        let gone = written.iter().find(|w| w.file == Path::new("a.txt"));
+        assert_eq!(gone.unwrap().at, i64::MAX);
     }
 
     #[test]
@@ -2398,21 +2416,19 @@ mod tests {
         // The table of chunks starts at 8, each a 4-byte name and an 8-byte offset. `OIDL` is the
         // ids in order, and `CDAT` for each its tree, its two parents by place, and 8 bytes more.
         let chunk = |name: &[u8; 4]| {
-            let entry = (8..).step_by(12).find(|i| &bytes[*i..i + 4] == name);
-            let at = entry.unwrap() + 4;
-            usize::try_from(u64::from_be_bytes(bytes[at..at + 8].try_into().unwrap())).unwrap()
+            let mut entries = bytes[8..].chunks(12);
+            let entry = entries.find(|entry| entry.starts_with(name)).unwrap();
+            usize::try_from(u64::from_be_bytes(entry[4..].try_into().unwrap())).unwrap()
         };
         let (ids, data) = (chunk(b"OIDL"), chunk(b"CDAT"));
         let place = |id: &str| {
-            let hex = |at: usize| -> String {
-                let id = &bytes[ids + at * 20..ids + at * 20 + 20];
-                id.iter().map(|b| format!("{b:02x}")).collect()
-            };
-            (0..(data - ids) / 20).find(|at| hex(*at) == id).unwrap()
+            let hex = |id: &[u8]| -> String { id.iter().map(|b| format!("{b:02x}")).collect() };
+            let mut ids = bytes[ids..data].chunks(20);
+            ids.position(|other| hex(other) == id).unwrap()
         };
         let (child, parent) = (place(child), place(parent));
-        let at = data + child * 36 + 20;
-        bytes[at..at + 4].copy_from_slice(&u32::try_from(parent).unwrap().to_be_bytes());
+        let row = bytes[data..].chunks_mut(36).nth(child).unwrap();
+        row[20..24].copy_from_slice(&u32::try_from(parent).unwrap().to_be_bytes());
         std::fs::remove_file(&file).unwrap();
         std::fs::write(&file, bytes).unwrap();
     }

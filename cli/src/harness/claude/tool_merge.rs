@@ -73,7 +73,13 @@ fn extent_read(input: &Value, how: &MergeInput) -> MergeRead {
         .map(|(key, _)| key.as_str())
         .collect();
     let count = |keys: &[&str]| given.iter().filter(|key| keys.contains(key)).count();
-    let known = count(&NAMES) + count(&REPOSITORIES) + count(&HOWS) + count(&["owner"]);
+    let counts = [
+        count(&NAMES),
+        count(&REPOSITORIES),
+        count(&HOWS),
+        count(&["owner"]),
+    ];
+    let known: usize = counts.iter().sum();
     let switch = |given: &Option<Value>| given.as_ref().is_none_or(Value::is_boolean);
     if known == given.len()
         && count(&NAMES) <= 1

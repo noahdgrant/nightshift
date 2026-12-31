@@ -282,7 +282,7 @@ impl Requirement {
             let after = line.split_once("PASS").map_or("", |(_, after)| after);
             let is_bare = !after.chars().any(char::is_alphanumeric);
             Some(carried_said(if is_bare {
-                lines.get(i + 1).copied().unwrap_or_default()
+                lines.iter().skip(i).nth(1).copied().unwrap_or_default()
             } else {
                 after
             }))

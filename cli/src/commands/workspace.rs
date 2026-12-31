@@ -73,20 +73,20 @@ pub fn prune(args: PruneArgs) -> Result<()> {
     let vcs = vcs::get();
     let root = vcs.root_find(&from)?;
     let forge = forge::get();
-    let (mut count, mut bytes, mut failed) = (0, 0, 0);
+    let (mut count, mut bytes, mut failed) = (0_usize, 0_u64, 0_usize);
     for unit in workspace::units_list(&root)? {
         match unit_prune(&from, &root, forge.as_ref(), unit, args.dry_run) {
             Ok(None) => {}
             Ok(Some(line)) => {
                 if let Some(size) = line.bytes {
-                    count += 1;
-                    bytes += size;
+                    count = count.saturating_add(1);
+                    bytes = bytes.saturating_add(size);
                 }
                 println!("{}", json!(line));
             }
             Err(e) => {
                 eprintln!("ns: unit {unit}: {e:#}");
-                failed += 1;
+                failed = failed.saturating_add(1);
             }
         }
     }

@@ -24,7 +24,7 @@ fn keep(repo: &Repo, rubric: &str, pass: bool, days: u64, version: &str) {
     writeln!(
         file,
         r#"{{"unit":"1","rubric":"{rubric}","score":0.5,"pass":{pass},"reason":"r","version":"{version}","base":"b","at":{}}}"#,
-        now() - days * 86_400
+        now().strict_sub(days.strict_mul(86_400))
     )
     .unwrap();
 }
@@ -65,6 +65,19 @@ fn the_tables_show_pass_rate_and_count_per_week_and_per_version_with_dashes() {
         tables[1].trim_end(),
         "version  efficiency  verbosity\n0.9.0    67% (3)     -\n0.10.0   -           100% (1)"
     );
+}
+
+#[test]
+fn more_weeks_than_there_are_dates_is_an_error() {
+    let repo = Repo::new();
+    let out = Command::cargo_bin("ns")
+        .unwrap()
+        .args(["grade", "list", "--weeks", "4294967295"])
+        .current_dir(&repo.path)
+        .assert()
+        .code(1);
+    let said = String::from_utf8_lossy(&out.get_output().stderr);
+    assert!(said.contains("--weeks reaches back past"), "{said}");
 }
 
 #[test]
@@ -216,7 +229,7 @@ fn review_rounds_are_shown_from_the_run_log_also_with_no_grades() {
         ),
     )
     .unwrap();
-    let week = chrono::DateTime::from_timestamp(at as i64, 0)
+    let week = chrono::DateTime::from_timestamp(at.try_into().unwrap(), 0)
         .unwrap()
         .iso_week();
     let week = format!("{}-W{:02}", week.year(), week.week());
@@ -333,7 +346,7 @@ fn the_stages_have_a_number_each_and_a_silent_forge_costs_only_the_intents() {
         format!("{{\"unit\":\"1\",\"from\":\"build\",\"to\":\"verify\",\"at\":{at}}}\n"),
     )
     .unwrap();
-    let time = chrono::DateTime::from_timestamp(at as i64, 0).unwrap();
+    let time = chrono::DateTime::from_timestamp(at.try_into().unwrap(), 0).unwrap();
     let node = |reason: &str| {
         format!(
             r#"{{"createdAt":"{}","authorAssociation":"OWNER","state":"CLOSED","stateReason":"{reason}","labels":{{"nodes":[]}}}}"#,

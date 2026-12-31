@@ -153,7 +153,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
                     return Ok(Outcome::Fail.into());
                 }
                 rebase = true;
-                moves += 1;
+                moves = moves.saturating_add(1);
                 continue;
             }
         }
@@ -228,7 +228,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
                 }
             }
         }
-        moves += 1;
+        moves = moves.saturating_add(1);
     }
 }
 
@@ -1021,7 +1021,7 @@ fn only_say(only: &[OnlyCommit]) -> String {
         said += &format!("\n- {} by {author}: {subject}", commit.id);
     }
     if only.len() > ONLY_SHOWN {
-        said += &format!("\n- and {} more", only.len() - ONLY_SHOWN);
+        said += &format!("\n- and {} more", only.len().saturating_sub(ONLY_SHOWN));
     }
     said
 }
@@ -1387,7 +1387,7 @@ mod tests {
         rerun: fn() -> Result<Rerun>,
     ) -> (Result<Ended>, usize, Vec<Value>) {
         let reported = RefCell::new(VecDeque::from(reported));
-        let reruns = RefCell::new(0);
+        let reruns = RefCell::new(0_usize);
         let mut notes = Vec::new();
         let ended = checks_settle(
             options,
@@ -1400,7 +1400,7 @@ mod tests {
                     .expect("looked once too often"))
             },
             || {
-                *reruns.borrow_mut() += 1;
+                reruns.replace_with(|n| n.strict_add(1));
                 rerun()
             },
             |note| {

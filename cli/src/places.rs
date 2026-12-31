@@ -5,10 +5,11 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
 use crate::lock::{self, Holder, UnitHold, UnitLock};
+use crate::numbers::float;
 use crate::os::{self, Os};
 use crate::{leftover, manifest, workspace};
 
@@ -89,7 +90,7 @@ impl Wait {
 }
 
 fn gigabytes(bytes: u64) -> f64 {
-    bytes as f64 / 1024_f64.powi(3)
+    float(bytes) / 1024_f64.powi(3)
 }
 
 pub enum Asked {
@@ -221,7 +222,7 @@ impl Places {
             .filter(|t| own.is_none_or(|own| t.n < own))
             .map(|t| t.unit)
             .collect();
-        if running.len() + ahead.len() >= self.max_running {
+        if running.len().saturating_add(ahead.len()) >= self.max_running {
             return Ok(Some(Wait::Place {
                 running: running.into_iter().collect(),
                 ahead,
@@ -248,7 +249,9 @@ impl Places {
             }
         }
         let last = tickets_list(&self.state_dir)?.last().map_or(0, |t| t.n);
-        let n = last + 1;
+        let n = last
+            .checked_add(1)
+            .with_context(|| format!("no ticket can come after place {last}"))?;
         let name = format!("place-{n}-{unit}.ticket");
         let id = unit.to_string();
         let hold = lock::stoppable_take(os, &self.state_dir, &name, &id, "the ticket is taken")?;
@@ -346,7 +349,7 @@ mod tests {
         }
         fn disk_free(&self, path: &Path) -> Result<u64> {
             assert_eq!(path, Path::new("/repo.workspaces"));
-            self.disk_reads.set(self.disk_reads.get() + 1);
+            self.disk_reads.set(self.disk_reads.get().strict_add(1));
             Ok(self.free.get())
         }
         fn interrupt_catch(&self) -> Result<crate::os::Interrupts> {
@@ -396,7 +399,7 @@ mod tests {
         }
         fn sleep(&self, _: Duration) -> Result<()> {
             let before = self.sleeps.get();
-            self.sleeps.set(before + 1);
+            self.sleeps.set(before.strict_add(1));
             (self.during.borrow_mut())(before);
             match os::stop_requested() {
                 Some(stop) => Err(os::Stopped(stop).into()),
@@ -696,6 +699,16 @@ mod tests {
         drop(lock);
         assert!(!tmp.path().join("unit-7.stop").exists());
         assert_eq!(os::stop_requested(), None);
+    }
+
+    #[test]
+    fn a_ticket_with_the_highest_number_has_none_after_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let name = format!("place-{}-8.ticket", u64::MAX);
+        let _last = lock::lock_take(tmp.path(), &name, "busy").unwrap();
+        let taken = places(tmp.path(), 1, None).ticket_take(os::get().as_ref(), 6);
+        let error = taken.err().unwrap().to_string();
+        assert!(error.contains("no ticket can come after"), "{error}");
     }
 
     #[test]

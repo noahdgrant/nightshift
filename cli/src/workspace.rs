@@ -114,9 +114,9 @@ pub fn size(path: &Path) -> Result<u64> {
     if !meta.is_dir() {
         return Ok(meta.len());
     }
-    let mut total = 0;
+    let mut total = 0_u64;
     for entry in std::fs::read_dir(path)? {
-        total += size(&entry?.path())?;
+        total = total.saturating_add(size(&entry?.path())?);
     }
     Ok(total)
 }

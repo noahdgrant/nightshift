@@ -166,13 +166,12 @@ fn printed_are_listed(repo: &Repo, out: &assert_cmd::assert::Assert) -> Vec<Valu
             e
         })
         .collect();
-    let mut rest = listed.as_slice();
+    let mut rest = listed.iter();
     for line in &printed {
-        let found = rest.iter().position(|e| e == line);
-        let Some(found) = found else {
-            panic!("{line} is not listed, in order, among {listed:#?}");
-        };
-        rest = &rest[found + 1..];
+        assert!(
+            rest.any(|e| e == line),
+            "{line} is not listed, in order, among {listed:#?}"
+        );
     }
     printed
 }

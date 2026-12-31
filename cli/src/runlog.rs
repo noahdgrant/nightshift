@@ -544,13 +544,13 @@ impl RunLog {
         let whole = bytes
             .iter()
             .rposition(|b| *b == b'\n')
-            .map_or(0, |at| at + 1);
+            .map_or(0, |at| at.saturating_add(1));
         bytes.truncate(whole);
         let events = String::from_utf8_lossy(&bytes)
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .collect();
-        Ok((events, offset + whole as u64))
+        Ok((events, offset.saturating_add(whole as u64)))
     }
 
     pub fn resume(&self, unit: &str) -> Result<Resume> {

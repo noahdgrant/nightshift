@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 
 use crate::escapes::{self, Defect, MadeFor, Merge, Origin};
 use crate::grades::{grid, quantile, week_of, weeks_back};
+use crate::numbers::percent;
 use crate::runlog::{Entry, Reason};
 use crate::state::State;
 
@@ -42,7 +43,7 @@ const RECENT_WEEKS: u32 = 4;
 impl Escaped {
     /// `None` when no unit merged in the week.
     fn per_100(&self) -> Option<f64> {
-        (self.merged > 0).then(|| 100.0 * self.defects as f64 / self.merged as f64)
+        (self.merged > 0).then(|| percent(self.defects, self.merged))
     }
 }
 
@@ -148,10 +149,10 @@ pub fn left_out(entries: &[Entry], defects: &[Defect], now: i64, weeks: u32) -> 
     for defect in defects.iter().filter(|d| shown(d.at)) {
         match standing(defect, &merges) {
             Standing::Counted(_) | Standing::NoChange => {}
-            Standing::UnitLeftOut => out.of_such_units += 1,
-            Standing::NoUnit => out.no_unit += 1,
-            Standing::ForgeSilent => out.forge_silent += 1,
-            Standing::NotKnown => out.not_known += 1,
+            Standing::UnitLeftOut => out.of_such_units = out.of_such_units.saturating_add(1),
+            Standing::NoUnit => out.no_unit = out.no_unit.saturating_add(1),
+            Standing::ForgeSilent => out.forge_silent = out.forge_silent.saturating_add(1),
+            Standing::NotKnown => out.not_known = out.not_known.saturating_add(1),
         }
     }
     out
@@ -224,7 +225,7 @@ fn share(part: usize, whole: usize) -> String {
     if whole == 0 {
         return "-".to_string();
     }
-    format!("{:.0}%", 100.0 * part as f64 / whole as f64)
+    format!("{:.0}%", percent(part, whole))
 }
 
 impl Row {
@@ -298,7 +299,7 @@ fn judged(entry: &Entry) -> Option<Judged> {
 
 struct Reviewed {
     first: i64,
-    rounds: usize,
+    rounds: u32,
     passed: bool,
 }
 
@@ -325,7 +326,7 @@ pub fn rows(entries: &[Entry], defects: &[Defect], now: i64, weeks: u32) -> Vec<
                 passed: false,
             });
             if !unit.passed {
-                unit.rounds += 1;
+                unit.rounds = unit.rounds.saturating_add(1);
                 unit.passed = judged == Judged::Passed;
             }
         }
@@ -333,8 +334,8 @@ pub fn rows(entries: &[Entry], defects: &[Defect], now: i64, weeks: u32) -> Vec<
             if let (Some(stand), Some(not), Some(week)) = (e.findings, e.not_confirmed, week_of(at))
             {
                 let week = checked.entry(week).or_default();
-                week.findings += (stand + not) as usize;
-                week.not_confirmed += not as usize;
+                week.findings = week.findings.saturating_add(stand).saturating_add(not);
+                week.not_confirmed = week.not_confirmed.saturating_add(not);
             }
         }
     }
@@ -348,12 +349,14 @@ pub fn rows(entries: &[Entry], defects: &[Defect], now: i64, weeks: u32) -> Vec<
     let mut escaped: BTreeMap<String, Escaped> = BTreeMap::new();
     let counted = merges.values().filter(|m| m.commit.is_some());
     for week in counted.filter_map(|m| week_of(m.at)) {
-        escaped.entry(week).or_default().merged += 1;
+        let week = escaped.entry(week).or_default();
+        week.merged = week.merged.saturating_add(1);
     }
     for defect in defects {
         if let Standing::Counted(at) = standing(defect, &merges) {
             if let Some(week) = week_of(at) {
-                escaped.entry(week).or_default().defects += 1;
+                let week = escaped.entry(week).or_default();
+                week.defects = week.defects.saturating_add(1);
             }
         }
     }
@@ -376,7 +379,7 @@ pub fn rows(entries: &[Entry], defects: &[Defect], now: i64, weeks: u32) -> Vec<
                     .filter(|u| u.passed && u.rounds <= rounds)
                     .count()
             };
-            let mut rounds: Vec<f64> = units.iter().map(|u| u.rounds as f64).collect();
+            let mut rounds: Vec<f64> = units.iter().map(|u| u.rounds.into()).collect();
             rounds.sort_by(f64::total_cmp);
             Some(Row {
                 period,
@@ -576,6 +579,17 @@ mod tests {
                 not_confirmed: 2
             })
         );
+    }
+
+    #[test]
+    fn a_wrong_count_of_findings_ends_no_report() {
+        let rows = rows(
+            &[with_findings(failed("1", NOW), usize::MAX, 1)],
+            &[],
+            NOW,
+            1,
+        );
+        assert_eq!(rows[0].checked.as_ref().unwrap().findings, usize::MAX);
     }
 
     #[test]

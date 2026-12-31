@@ -596,7 +596,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let skill = standards::instructions(&skill, &standards);
     let reviews = Rounds::new(&dir, &id, "review");
     let last = reviews.last();
-    let round = reviews.so_far() + 1;
+    let round = reviews.next();
     let seen = Seen {
         head: &head,
         base: &base,
@@ -621,7 +621,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let path_line = lap.as_ref().map(Lap::path_line).unwrap_or_default();
     let previous = reviews
         .last_unmet()
-        .map(|text| Previous::read(&text, Names::new(round - 1, said_before(&reviews))));
+        .map(|text| Previous::read(&text, Names::new(reviews.so_far(), said_before(&reviews))));
     let asked: Vec<Vec<&Open>> = previous.as_ref().map_or_else(
         || vec![Vec::new(); focuses.len()],
         |p| p.shared_out(focuses),
@@ -863,7 +863,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     // nothing is proven or read again of code that has not changed.
     let summary = summary_rewrite(ctx, &dir, &id, &raised, &build, &diff)?;
     log.append(&serde_json::json!({
-        "unit": id, "state": "review", "round": round + 1,
+        "unit": id, "state": "review", "round": round.saturating_add(1),
         "summary_fix": "rewritten",
         "rechecked": raised.iter().map(|r| r.focus.name).collect::<Vec<_>>(),
     }))?;
@@ -886,7 +886,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             section.text = again.kept();
         }
     }
-    names_give(&mut kept, round + 1, &said_before(&reviews));
+    names_give(&mut kept, round.saturating_add(1), &said_before(&reviews));
     let passed = kept
         .iter()
         .all(|s| verdict::parse(&s.text) == Some(Verdict::Pass));
@@ -969,7 +969,7 @@ fn conclude(
     };
     let text = format!("{path_line}{}", merge(kept, &verdict));
     // A review that rewrote the build summary kept a round of its own, so it counts toward the cap.
-    let round = reviews.so_far() + 1;
+    let round = reviews.next();
     // The build is told only the findings that stand; the kept review has them all.
     let unproven = match proof.verdict {
         Verdict::Pass => String::new(),
@@ -1288,15 +1288,20 @@ fn votes_collect(
 
 /// The fewest more that can settle the finding, whatever the others would answer.
 fn verifiers_next(votes: &[Vote], verifiers: u32) -> i64 {
-    let left = i64::from(verifiers) - votes.len() as i64;
+    let left = i64::from(verifiers).saturating_sub_unsigned(votes.len() as u64);
     let Lead { evidence, opinion } = Lead::of(votes);
     let confirms = |evidence: i64| Lead { evidence, opinion }.confirms();
-    let is_settled = |lead: i64, left: i64| confirms(lead - left) == confirms(lead + left);
+    let is_settled = |lead: i64, left: i64| {
+        confirms(lead.saturating_sub(left)) == confirms(lead.saturating_add(left))
+    };
     (0..left)
         .find(|more| {
-            [evidence + more, evidence - more]
-                .iter()
-                .any(|lead| is_settled(*lead, left - more))
+            [
+                evidence.saturating_add(*more),
+                evidence.saturating_sub(*more),
+            ]
+            .iter()
+            .any(|lead| is_settled(*lead, left.saturating_sub(*more)))
         })
         .unwrap_or(left)
 }
@@ -2356,7 +2361,7 @@ mod tests {
 
     /// `told` is what the session says when it is asked again.
     fn next(text: &str, round: usize, reply: &str, told: &str) -> String {
-        let previous = previous_read(text, round - 1);
+        let previous = previous_read(text, round.strict_sub(1));
         let asked = &previous.shared_out(&ALL)[0];
         let answered = settle(findings::own_lines_removed(reply), told, asked);
         let mut kept = [Section {
@@ -2778,7 +2783,7 @@ mod tests {
     fn asked(letters: &str) -> (Vec<Vote>, Vec<usize>) {
         let mut answers = votes_of(letters).into_iter();
         let mut batches = Vec::new();
-        let votes = votes_collect(1, letters.len() as u32, |batch| {
+        let votes = votes_collect(1, letters.len().try_into().unwrap(), |batch| {
             batches.push(batch.len());
             Ok(answers.by_ref().take(batch.len()).collect())
         })

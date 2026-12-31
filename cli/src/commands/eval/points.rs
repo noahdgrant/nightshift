@@ -220,8 +220,8 @@ pub fn questions_prompt(points: &[Point], text: &str) -> Option<String> {
             Kind::Asks(question) | Kind::Number(question) => Some(question),
             Kind::Says(_) | Kind::At(_) | Kind::Check => None,
         })
-        .enumerate()
-        .map(|(i, question)| format!("{}. {question}", i + 1))
+        .zip(1_usize..)
+        .map(|(question, n)| format!("{n}. {question}"))
         .collect();
     if numbered.is_empty() {
         return None;

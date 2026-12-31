@@ -84,8 +84,7 @@ impl Page {
         if !self.text.lines().map(str::trim).any(is_rule) {
             problems.push("no rule".to_string());
         }
-        for (index, line) in self.text.lines().enumerate() {
-            let number = index + 1;
+        for (number, line) in (1_usize..).zip(self.text.lines()) {
             if init::PLACEHOLDERS.iter().any(|asks| line.contains(asks)) {
                 problems.push(format!("text to replace is left on line {number}"));
             }

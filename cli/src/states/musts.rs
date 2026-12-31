@@ -121,7 +121,7 @@ pub fn read(body: &str) -> Marked {
     let mut group: Option<(Priority, usize)> = None;
     // Whether the list items here say more of the requirement in the heading above them.
     let mut is_detail = false;
-    let mut count = 0;
+    let mut count = 0_usize;
     let mut marked = Marked::default();
     for (line, is_code) in markdown::lines(text) {
         if is_code {
@@ -159,7 +159,7 @@ pub fn read(body: &str) -> Marked {
         if found == Priority::Wont {
             continue;
         }
-        count += 1;
+        count = count.saturating_add(1);
         let id = id.map_or_else(|| format!("R{count}"), str::to_string);
         match found {
             Priority::Must => marked.musts.push(Must {

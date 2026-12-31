@@ -53,7 +53,7 @@ fn move_all(
 ) -> Result<()> {
     let root = vcs::get().root_find(&std::env::current_dir()?)?;
     let forge = forge::get();
-    let mut failed = 0;
+    let mut failed = 0_usize;
     for unit in units {
         match step(forge.as_ref(), &root, *unit) {
             Ok(changed) => println!(
@@ -62,7 +62,7 @@ fn move_all(
             ),
             Err(e) => {
                 eprintln!("ns: {e:#}");
-                failed += 1;
+                failed = failed.saturating_add(1);
             }
         }
     }

@@ -82,7 +82,7 @@ pub fn units_triage(
     limits: &Sessions,
     streak: &mut Streak,
 ) -> usize {
-    let mut failed = 0;
+    let mut failed = 0_usize;
     for unit in units {
         if streak.reached() || os::runner_stop_requested().is_some() {
             break;
@@ -108,7 +108,7 @@ pub fn units_triage(
             Err(e) => {
                 eprintln!("ns: unit {unit} was not triaged: {e:#}");
                 streak.error_record(*unit, &e, harness::is_session_failure(&e));
-                failed += 1;
+                failed = failed.saturating_add(1);
             }
         }
     }

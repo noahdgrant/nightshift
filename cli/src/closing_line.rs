@@ -10,7 +10,9 @@ fn closed_by(line: &str) -> Option<u64> {
     let (word, rest) = line.split_once(' ')?;
     let word = word.strip_suffix(':').unwrap_or(word).to_lowercase();
     let rest = rest.trim_start().strip_prefix('#')?;
-    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let digits = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
     let (number, after) = rest.split_at(digits);
     let closes = KEYWORDS.contains(&word.as_str())
         && !after.starts_with(|c: char| c.is_alphanumeric() || c == '_');

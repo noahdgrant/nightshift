@@ -24,7 +24,7 @@ fn fail(repo: &Repo, unit: &str, rubric: &str, days: u64) {
     writeln!(
         file,
         r#"{{"unit":"{unit}","rubric":"{rubric}","score":0.25,"pass":false,"reason":"padded the summary","version":"1","base":"b","at":{}}}"#,
-        now() - days * 86_400
+        now().strict_sub(days.strict_mul(86_400))
     )
     .unwrap();
 }

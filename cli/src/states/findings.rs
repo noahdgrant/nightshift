@@ -50,7 +50,7 @@ impl Names {
 
     pub fn next(&mut self) -> String {
         loop {
-            self.count += 1;
+            self.count = self.count.saturating_add(1);
             let name = name_of(self.round, self.count);
             if !self.taken.contains(&name) {
                 self.taken.push_str(&format!("\n{name}"));
@@ -71,7 +71,7 @@ fn name_of(round: usize, n: usize) -> String {
     let tag: String = hash
         .iter()
         .take(3)
-        .filter_map(|byte| LETTERS.get(usize::from(*byte) % LETTERS.len()))
+        .filter_map(|byte| LETTERS.iter().cycle().nth(usize::from(*byte)))
         .map(|letter| char::from(*letter))
         .collect();
     format!("F{round}-{tag}")
@@ -265,7 +265,7 @@ fn crowded<'a>(finding: &[&'a str]) -> Vec<&'a str> {
                 .take(last)
                 .rposition(|line| line.trim().is_empty())
         })
-        .map_or(0, |blank| blank + 1)
+        .map_or(0, |blank| blank.saturating_add(1))
     };
     let (before, own) = body.split_at(own);
     let places = own.iter().filter(|line| at_place(line)).count();
@@ -274,7 +274,7 @@ fn crowded<'a>(finding: &[&'a str]) -> Vec<&'a str> {
         .skip(usize::from(is_titled))
         .filter(|line| !labels(line) && can_title(line))
         .count();
-    let has_two = places > 1 || titles + usize::from(is_titled) > 1;
+    let has_two = places > 1 || titles.saturating_add(usize::from(is_titled)) > 1;
     before
         .iter()
         .chain(if has_two { own } else { &[] })
@@ -497,7 +497,7 @@ fn evidence_removed<'a>(lines: &[&'a str]) -> Vec<&'a str> {
         .iter()
         .copied()
         .filter(|line| {
-            let indent = line.len() - line.trim_start().len();
+            let indent = line.len().saturating_sub(line.trim_start().len());
             if line.trim().is_empty() || evidence.is_some_and(|at| indent > at) {
                 return false;
             }
@@ -672,11 +672,11 @@ fn spans<'a, 't>(lines: &'a [&'t str]) -> Vec<Span<'a, 't>> {
     while let Some(&line) = lines.get(i) {
         if line.trim().is_empty() {
             if last_status.take().is_some() {
-                from = i + 1;
+                from = i.saturating_add(1);
                 titled = None;
             }
         } else if wall(line) {
-            from = i + 1;
+            from = i.saturating_add(1);
             titled = None;
             last_status = None;
         } else if status(line) {
@@ -684,7 +684,7 @@ fn spans<'a, 't>(lines: &'a [&'t str]) -> Vec<Span<'a, 't>> {
         } else if labelled(line, "Fix level:") {
             let mut start = titled.or(last_status).unwrap_or(from);
             let blank = |line: &&&str| line.trim().is_empty();
-            start += lines.iter().skip(start).take_while(blank).count();
+            start = start.saturating_add(lines.iter().skip(start).take_while(blank).count());
             let end = finding_end(lines, i);
             found.push(Span::new(lines, start..end));
             from = end;
@@ -696,7 +696,7 @@ fn spans<'a, 't>(lines: &'a [&'t str]) -> Vec<Span<'a, 't>> {
             titled = Some(i);
             last_status = None;
         }
-        i += 1;
+        i = i.saturating_add(1);
     }
     found
 }
@@ -707,8 +707,9 @@ fn bullet(line: &str) -> Option<&str> {
 
 fn finding_end(lines: &[&str], at: usize) -> usize {
     let in_list = lines.get(at).is_some_and(|line| bullet(line).is_some());
-    let mut end = at + 1;
-    for (i, &line) in lines.iter().enumerate().skip(at + 1) {
+    let next = at.saturating_add(1);
+    let mut end = next;
+    for (i, &line) in lines.iter().enumerate().skip(next) {
         if line.trim().is_empty() {
             continue;
         }
@@ -722,7 +723,7 @@ fn finding_end(lines: &[&str], at: usize) -> usize {
         let is_bold = |item: &str| item.trim_start().starts_with("**");
         let bold_bullet = in_list && bullet(line).is_some_and(is_bold);
         if label || (follows && (indented || bold_bullet)) {
-            end = i + 1;
+            end = i.saturating_add(1);
         } else {
             break;
         }

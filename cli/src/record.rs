@@ -109,7 +109,7 @@ fn unindented(text: &str) -> &str {
         from = rest;
     }
     let line = from.trim_start_matches(' ');
-    if line.starts_with('\t') || from.len() - line.len() >= 4 {
+    if line.starts_with('\t') || from.starts_with("    ") {
         return from;
     }
     line.trim_start()
@@ -154,7 +154,7 @@ mod tests {
 
     fn comment(at: i64, body: &str, from_team: bool) -> Comment {
         Comment {
-            id: at as u64,
+            id: at.try_into().unwrap(),
             author: "ann".into(),
             at,
             changed_at: at,

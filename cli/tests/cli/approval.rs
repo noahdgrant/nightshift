@@ -166,7 +166,7 @@ fn page(bodies: &[&str]) -> &'static str {
         .enumerate()
         .map(|(i, body)| {
             json!({
-                "id": 31 + i, "body": body, "author_association": "OWNER",
+                "id": i.strict_add(31), "body": body, "author_association": "OWNER",
                 "user": { "login": "ann" }, "created_at": format!("2026-11-05T10:00:{i:02}Z"),
             })
         })

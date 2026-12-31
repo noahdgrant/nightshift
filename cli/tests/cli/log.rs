@@ -29,7 +29,11 @@ fn keep(repo: &Repo, name: &str, age: u64, text: &str) {
         .write(true)
         .open(dir.join(name))
         .unwrap()
-        .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(age))
+        .set_modified(
+            SystemTime::UNIX_EPOCH
+                .checked_add(Duration::from_secs(age))
+                .unwrap(),
+        )
         .unwrap();
 }
 

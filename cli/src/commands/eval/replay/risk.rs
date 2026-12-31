@@ -109,24 +109,26 @@ pub fn run(args: ReplayArgs) -> Result<()> {
         None => vcs.commit_find(&root, "HEAD")?,
     };
     let owners: Owners = codeowners::read(&*vcs, &root, &tip)?;
-    let (mut changes, mut waiting, mut left_out) = (Vec::new(), 0, 0);
+    let (mut changes, mut waiting, mut left_out) = (Vec::new(), 0_usize, 0_usize);
     for unit in units {
         match merged_find(&*vcs, &*forge, &root, unit) {
             Ok(Some(merged)) if !owners.holds(&files_changed(&merged.diff)).is_empty() => {
-                waiting += 1;
+                waiting = waiting.saturating_add(1);
             }
             Ok(Some(merged)) => changes.push(merged),
             Ok(None) => {
                 eprintln!("ns: unit {unit} has no merged change request, so it is left out");
-                left_out += 1;
+                left_out = left_out.saturating_add(1);
             }
             Err(e) => {
                 eprintln!("ns: unit {unit} is left out: {e:#}");
-                left_out += 1;
+                left_out = left_out.saturating_add(1);
             }
         }
     }
-    let sessions = changes.len() as u64 * on.len() as u64 * u64::from(args.runs);
+    let sessions = (changes.len() as u64)
+        .saturating_mul(on.len() as u64)
+        .saturating_mul(args.runs.into());
     eprintln!(
         "{} merged units on {} models, {} runs: {sessions} sessions. {waiting} more wait for a person by CODEOWNERS as it is now, and {left_out} are left out.",
         changes.len(),
@@ -170,11 +172,11 @@ pub fn run(args: ReplayArgs) -> Result<()> {
                 let task = risk::task(room.path(), prompt, &limits);
                 let said =
                     session(&env, &task, &mut tally.tokens)?.map(|r| risk::answer_read(&r.text));
-                tally.sessions += 1;
+                tally.sessions = tally.sessions.saturating_add(1);
                 match &said {
-                    Some(Risk::Hold(_)) => tally.held += 1,
+                    Some(Risk::Hold(_)) => tally.held = tally.held.saturating_add(1),
                     Some(Risk::Pass(_)) => {}
-                    None => tally.failed += 1,
+                    None => tally.failed = tally.failed.saturating_add(1),
                 }
                 // Printed as it ends, so a run a usage limit stops keeps what it has.
                 said_print(change, model.as_deref(), said.as_ref(), args.json);

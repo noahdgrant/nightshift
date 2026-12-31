@@ -78,7 +78,7 @@ impl Options {
             if matches!(before, Some(&("-t" | "--title"))) {
                 return None;
             }
-            let next = words.get(at + 1).copied();
+            let next = words.get(at.saturating_add(1)).copied();
             if let Some(long) = word.strip_prefix("--") {
                 let (name, value) = match long.split_once('=') {
                     Some((name, value)) => (name, Some(value)),
@@ -132,7 +132,8 @@ fn api_read(words: &[&str]) -> Option<Posted> {
     }
     let mut inline = false;
     for (at, word) in words.iter().enumerate() {
-        let Some((option, value)) = api_option_read(word, words.get(at + 1).copied()) else {
+        let Some((option, value)) = api_option_read(word, words.get(at.saturating_add(1)).copied())
+        else {
             continue;
         };
         if option == ApiOption::Input && !graphql {
@@ -232,11 +233,11 @@ fn substitutions_shorten(word: &str) -> String {
                 short.push('$');
             }
             '$' if chars.next_if_eq(&'(').is_some() => {
-                let mut depth = 1;
+                let mut depth = 1_u32;
                 chars.by_ref().find(|c| {
                     match c {
-                        '(' => depth += 1,
-                        ')' => depth -= 1,
+                        '(' => depth = depth.saturating_add(1),
+                        ')' => depth = depth.saturating_sub(1),
                         _ => {}
                     }
                     depth == 0

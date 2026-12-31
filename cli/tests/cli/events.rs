@@ -422,7 +422,8 @@ fn auto_scenarios() -> Vec<Vec<Seen>> {
 /// Each read of the clock by `ns` is an hour later than the last, so a deadline three and a half
 /// hours ahead passes after the first unit.
 fn until_stop() -> Vec<Seen> {
-    let deadline = (chrono::Local::now() + chrono::Duration::minutes(210)).format("%H:%M");
+    let deadline = chrono::Local::now().checked_add_signed(chrono::Duration::minutes(210));
+    let deadline = deadline.unwrap().format("%H:%M");
     let repo = Repo::new();
     let fakes = Fakes {
         labels_follow_edits: false,
