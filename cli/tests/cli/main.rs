@@ -23,6 +23,7 @@ mod hold;
 mod hook;
 mod improve;
 mod init;
+mod language_pack;
 pub mod log;
 mod narrowed;
 mod new;

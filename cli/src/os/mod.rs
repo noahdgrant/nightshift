@@ -91,7 +91,9 @@ pub trait Os {
     /// Only what a user may still write, for a filesystem can keep some of its free space for root.
     fn disk_free(&self, path: &Path) -> Result<u64>;
 
-    fn interrupt_catch(&self) -> Result<Arc<AtomicBool>>;
+    /// Until the answer is dropped, an interrupt or a request to terminate does not end this
+    /// process. Fails while another one is held.
+    fn interrupt_catch(&self) -> Result<Interrupts>;
 
     fn stop_catch(&self) -> Result<()>;
 
@@ -147,6 +149,31 @@ pub struct Finished {
     /// `None` when it was killed, by `ns` or by a signal.
     pub code: Option<i32>,
     pub stdout: Vec<u8>,
+}
+
+pub struct Interrupts {
+    caught: Arc<AtomicBool>,
+    /// Whether such a signal ends the process.
+    ends: Arc<AtomicBool>,
+}
+
+impl Interrupts {
+    pub fn asked(&self) -> bool {
+        self.caught.load(Ordering::SeqCst)
+    }
+
+    /// Whether one came until now. The next one ends the process.
+    pub fn release(self) -> bool {
+        let caught = Arc::clone(&self.caught);
+        drop(self);
+        caught.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for Interrupts {
+    fn drop(&mut self) {
+        self.ends.store(true, Ordering::SeqCst);
+    }
 }
 
 /// The signal cannot say which unit it is for, so each thread then asks for its own.

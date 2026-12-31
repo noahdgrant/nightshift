@@ -183,7 +183,7 @@ mod tests {
         fn disk_free(&self, _: &Path) -> Result<u64> {
             unreachable!()
         }
-        fn interrupt_catch(&self) -> Result<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        fn interrupt_catch(&self) -> Result<crate::os::Interrupts> {
             unreachable!()
         }
         fn stop_catch(&self) -> Result<()> {

@@ -7,7 +7,7 @@ use std::process::Command;
 use std::str::Chars;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,9 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Local};
 use signal_hook::consts::{SIGINT, SIGTERM, SIGUSR1, SIGUSR2};
 
-use super::{systemd, Finished, Installed, Os, Runner, RunnerState, RunnerStop, Streamed};
+use super::{
+    systemd, Finished, Installed, Interrupts, Os, Runner, RunnerState, RunnerStop, Streamed,
+};
 
 pub struct Linux;
 
@@ -123,13 +125,31 @@ impl Os for Linux {
         Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
     }
 
-    fn interrupt_catch(&self) -> Result<Arc<AtomicBool>> {
-        let caught = Arc::new(AtomicBool::new(false));
-        for signal in [SIGINT, SIGTERM] {
-            signal_hook::flag::register(signal, Arc::clone(&caught))
-                .context("cannot catch the signals that stop ns")?;
+    fn interrupt_catch(&self) -> Result<Interrupts> {
+        static CAUGHT: LazyLock<Arc<AtomicBool>> = LazyLock::new(Arc::default);
+        static ENDS: LazyLock<Arc<AtomicBool>> = LazyLock::new(|| Arc::new(AtomicBool::new(true)));
+        static REGISTERED: OnceLock<()> = OnceLock::new();
+        anyhow::ensure!(
+            ENDS.swap(false, Ordering::SeqCst),
+            "the signals that stop ns are caught already"
+        );
+        let interrupts = Interrupts {
+            caught: Arc::clone(&CAUGHT),
+            ends: Arc::clone(&ENDS),
+        };
+        CAUGHT.store(false, Ordering::SeqCst);
+        if REGISTERED.get().is_none() {
+            for signal in [SIGINT, SIGTERM] {
+                signal_hook::flag::register(signal, Arc::clone(&CAUGHT))
+                    // Once a signal was caught, its default action never comes back by itself.
+                    .and_then(|_| {
+                        signal_hook::flag::register_conditional_default(signal, Arc::clone(&ENDS))
+                    })
+                    .context("cannot catch the signals that stop ns")?;
+            }
+            REGISTERED.get_or_init(|| ());
         }
-        Ok(caught)
+        Ok(interrupts)
     }
 
     fn stop_catch(&self) -> Result<()> {

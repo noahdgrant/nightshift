@@ -1,5 +1,6 @@
 use crate::common::{labels_json, script, Repo, LABEL_DESCRIPTIONS};
 
+use assert_cmd::cargo::CommandCargoExt;
 use assert_cmd::Command;
 
 fn gh(repo: &Repo) -> std::path::PathBuf {
@@ -48,10 +49,15 @@ fn remote_move(repo: &Repo, address: &str) {
     }
 }
 
-fn framework_cmd(repo: &Repo) -> Command {
+pub fn framework_cmd(repo: &Repo) -> Command {
+    Command::from_std(framework_command(repo))
+}
+
+/// For a test that needs the process while it runs.
+pub fn framework_command(repo: &Repo) -> std::process::Command {
     let bin = gh(repo);
     remote_move(repo, "https://github.com/o/r.git");
-    let mut cmd = Command::cargo_bin("ns").unwrap();
+    let mut cmd = std::process::Command::cargo_bin("ns").unwrap();
     cmd.args(["init", "--check", "true"])
         .env(
             "PATH",

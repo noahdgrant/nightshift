@@ -349,7 +349,7 @@ mod tests {
             self.disk_reads.set(self.disk_reads.get() + 1);
             Ok(self.free.get())
         }
-        fn interrupt_catch(&self) -> Result<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        fn interrupt_catch(&self) -> Result<crate::os::Interrupts> {
             unreachable!()
         }
         fn stop_catch(&self) -> Result<()> {
