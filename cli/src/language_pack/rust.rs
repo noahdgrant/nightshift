@@ -13,7 +13,10 @@ use anyhow::{bail, Context, Result};
 use serde_json::Value as Json;
 use toml_edit::{value, DocumentMut, InlineTable, Item, Table, Value};
 
-use super::{directory_split, shown, Files, Kept, LeftAlone, LintOff, Place, Setup};
+use super::{
+    directory_split, shown, Files, Kept, Language, LeftAlone, LintOff, LintsLacking, Place, Setup,
+    Taken,
+};
 use crate::os::{Finished, Os, Streamed};
 
 pub const ADDS: &str = "strict clippy lints, with those the code breaks left off, and has a release build panic when integer math overflows";
@@ -260,6 +263,26 @@ fn lint_set<'a>(document: &'a DocumentMut, holder: Holder, name: &str) -> Option
         .map(|(_, item)| item)
 }
 
+/// In the order they are written in.
+fn pack_lints() -> impl Iterator<Item = &'static str> {
+    [PEDANTIC]
+        .into_iter()
+        .chain(LINTS.iter().flat_map(|group| group.names).copied())
+}
+
+fn lints_missing(document: &DocumentMut, holder: Holder) -> Vec<&'static str> {
+    pack_lints()
+        .filter(|name| lint_set(document, holder, name).is_none())
+        .collect()
+}
+
+fn overflow_read(document: &DocumentMut) -> Overflow {
+    match item_at(document, &["profile", "release", "overflow-checks"]) {
+        Some(_) => Overflow::Set,
+        None => Overflow::Missing,
+    }
+}
+
 /// Zero when no table has a header.
 fn header_last(table: &Table) -> usize {
     let below = table.iter().map(|(_, item)| match item {
@@ -433,17 +456,8 @@ fn gap_read(files: &Files, workspace: &Workspace) -> Result<Gap> {
             }),
         }
     }
-    let names = LINTS.iter().flat_map(|group| group.names);
-    let lints = [PEDANTIC]
-        .iter()
-        .chain(names)
-        .copied()
-        .filter(|name| lint_set(&document, holder, name).is_none())
-        .collect();
-    let overflow = match item_at(&document, &["profile", "release", "overflow-checks"]) {
-        Some(_) => Overflow::Set,
-        None => Overflow::Missing,
-    };
+    let lints = lints_missing(&document, holder).into_iter().collect();
+    let overflow = overflow_read(&document);
     let exemptions = exemptions_read(files, &workspace.directory, &covered)?;
     Ok(Gap {
         holder,
@@ -454,6 +468,81 @@ fn gap_read(files: &Files, workspace: &Workspace) -> Result<Gap> {
         exemptions,
         overflow,
     })
+}
+
+/// Whether a `Cargo.toml` holds the pack.
+enum Holding {
+    NotShown,
+    Held(LintsLacking),
+}
+
+pub(super) fn taken_list(files: &Files, tracked: &[PathBuf]) -> Vec<Taken> {
+    let mut taken = Vec::new();
+    for manifest in manifests_own(&files.root, tracked) {
+        match holding_read(files, manifest) {
+            Holding::NotShown => {}
+            Holding::Held(lints_lacking) => taken.push(Taken {
+                place: Place {
+                    language: Language::Rust,
+                    directory: manifest.parent().unwrap_or(Path::new("")).to_path_buf(),
+                },
+                lints_lacking,
+            }),
+        }
+    }
+    taken
+}
+
+fn holding_read(files: &Files, manifest: &Path) -> Holding {
+    // What cannot be read as text shows no pack, and `ns pin set` is no check of such a file.
+    let Ok(Some(text)) = files.read(manifest) else {
+        return Holding::NotShown;
+    };
+    match document_read(files, manifest) {
+        Ok(document) => holding(&document),
+        Err(e) => match holding(&document_salvage(&text)) {
+            Holding::NotShown => Holding::NotShown,
+            Holding::Held(_) => Holding::Held(LintsLacking::Unknown(e)),
+        },
+    }
+}
+
+/// No file says that a pack was set up. `ns init` names each of its lints, on or off, and leaves
+/// `overflow-checks` set beside them, so settings with that and most of the lints hold it. A list
+/// of lints set by hand seldom has both.
+fn holding(document: &DocumentMut) -> Holding {
+    if overflow_read(document) == Overflow::Missing {
+        return Holding::NotShown;
+    }
+    for holder in [Holder::Workspace, Holder::Package] {
+        let missing = lints_missing(document, holder);
+        if missing.len() < pack_lints().count().saturating_sub(missing.len()) {
+            return Holding::Held(LintsLacking::Known(missing));
+        }
+    }
+    Holding::NotShown
+}
+
+/// What can still be told of a file that is not valid TOML, such as one with the marks of a merge
+/// conflict: its lines that are valid alone, each key once in its table.
+fn document_salvage(text: &str) -> DocumentMut {
+    let mut tables: BTreeMap<&str, BTreeMap<&str, &str>> = BTreeMap::new();
+    let mut header = "";
+    for line in text.lines().map(str::trim) {
+        if line.parse::<DocumentMut>().is_err() {
+            continue;
+        }
+        if line.starts_with('[') {
+            header = line;
+        } else if let Some((key, _)) = line.split_once('=') {
+            tables.entry(header).or_default().insert(key.trim(), line);
+        }
+    }
+    let lines: Vec<&str> = tables
+        .iter()
+        .flat_map(|(header, keys)| [*header].into_iter().chain(keys.values().copied()))
+        .collect();
+    lines.join("\n").parse().unwrap_or_default()
 }
 
 struct Answered {
@@ -538,13 +627,17 @@ fn vendored(root: &Path, manifest: &Path) -> bool {
         .any(|above| root.join(above).join(".cargo-checksum.json").is_file())
 }
 
-/// The workspaces that lack a part of the pack. `tracked` holds the repository's files.
-pub fn directories_lacking(root: &Path, os: &dyn Os, tracked: &[PathBuf]) -> Vec<PathBuf> {
-    let mut manifests: Vec<&PathBuf> = tracked
+/// Each `Cargo.toml` of the repository's own code.
+fn manifests_own<'a>(root: &'a Path, tracked: &'a [PathBuf]) -> impl Iterator<Item = &'a PathBuf> {
+    tracked
         .iter()
         .filter(|file| file.file_name().is_some_and(|name| name == "Cargo.toml"))
         .filter(|file| root.join(file).is_file() && !vendored(root, file))
-        .collect();
+}
+
+/// The workspaces that lack a part of the pack. `tracked` holds the repository's files.
+pub fn directories_lacking(root: &Path, os: &dyn Os, tracked: &[PathBuf]) -> Vec<PathBuf> {
+    let mut manifests: Vec<&PathBuf> = manifests_own(root, tracked).collect();
     if manifests.is_empty() {
         return Vec::new();
     }
@@ -919,10 +1012,7 @@ fn kept_read(files: &Files, workspace: &Workspace, gap: &Gap) -> Result<Vec<Kept
     let main = manifest_of(&workspace.directory);
     let document = document_read(files, &main)?;
     let mut kept = Vec::new();
-    let lints = [PEDANTIC]
-        .into_iter()
-        .chain(LINTS.iter().flat_map(|group| group.names).copied());
-    for name in lints {
+    for name in pack_lints() {
         let set = lint_set(&document, gap.holder, name);
         if let Some(item) = set.filter(|item| level(item) != "warn") {
             kept.push(Kept {
