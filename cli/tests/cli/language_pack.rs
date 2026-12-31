@@ -100,6 +100,9 @@ fn a_single_crate_gets_the_lints_with_those_it_breaks_off_and_a_second_run_chang
 [lints.clippy]
 pedantic = {{ level = \"warn\", priority = -1 }}
 must_use_candidate = \"allow\"  # 1 finding
+# Only about speed, and clippy's fix drops an error unseen
+format_collect = \"allow\"
+format_push_string = \"allow\"
 # Can crash
 indexing_slicing = \"warn\"
 string_slice = \"allow\"  # 1 finding
@@ -280,6 +283,64 @@ unwrap_used = {{ level = \"deny\", priority = 1 }}
     );
     let (ok, said) = clippy(&repo, "cli");
     assert!(ok, "{said}");
+}
+
+#[test]
+fn the_lints_whose_fix_the_pack_forbids_are_off_with_no_count_unless_the_repository_set_them() {
+    let code = "/// Lists.
+#[must_use]
+pub fn list(names: &[&str]) -> String {
+    let mut text: String = names.iter().map(|name| format!(\"{name},\")).collect();
+    text.push_str(&format!(\"{} in all\", names.len()));
+    text
+}
+";
+    let repo = Repo::bare();
+    let own = format!(
+        "{}\n[lints.clippy]\nformat_push_string = \"warn\" # we want it\n",
+        package("own")
+    );
+    files_commit(
+        &repo,
+        &[
+            ("none/Cargo.toml", &package("none")),
+            ("none/src/lib.rs", code),
+            ("own/Cargo.toml", &own),
+            ("own/src/lib.rs", "pub mod inner {}\n"),
+        ],
+    );
+    let ran = init(
+        &repo,
+        &[
+            "--language-pack",
+            "rust=none",
+            "--language-pack",
+            "rust=own",
+        ],
+    );
+    assert!(ran.ok, "{}", ran.said);
+    let packs = &ran.report["language_packs"];
+    assert_eq!(packs[0]["lints_off"], serde_json::json!({}));
+    assert_eq!(packs[0]["settings_kept"], serde_json::json!([]));
+    let now = read(&repo, "none/Cargo.toml");
+    assert!(
+        now.contains("\nformat_collect = \"allow\"\nformat_push_string = \"allow\"\n"),
+        "{now}"
+    );
+    let (ok, said) = clippy(&repo, "none");
+    assert!(ok, "{said}");
+
+    let now = read(&repo, "own/Cargo.toml");
+    assert!(
+        now.starts_with(&own) && now.contains("\nformat_collect = \"allow\"\n"),
+        "{now}"
+    );
+    assert_eq!(
+        packs[1]["settings_kept"],
+        serde_json::json!([
+            { "file": "own/Cargo.toml", "setting": "format_push_string", "value": "warn", "pack_value": "allow" },
+        ])
+    );
 }
 
 #[test]

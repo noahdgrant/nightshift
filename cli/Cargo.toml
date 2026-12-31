@@ -25,15 +25,16 @@ yaml-rust2 = { version = "0.13", default-features = false }
 [dev-dependencies]
 assert_cmd = "2"
 
-# A lint set to "allow" is one the code breaks, with how often it does. Set it to "warn", or delete
-# it when it is one of `pedantic`, once nothing breaks it.
+# A lint set to "allow" with a count is one the code breaks, with how often it does. Set it to
+# "warn", or delete it when it is one of `pedantic`, once nothing breaks it.
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
-format_collect = "allow"  # 41 findings
-format_push_string = "allow"  # 61 findings
 needless_pass_by_value = "allow"  # 58 findings
 struct_excessive_bools = "allow"  # 4 findings
 too_many_lines = "allow"  # 26 findings
+# Only about speed, and clippy's fix drops an error unseen
+format_collect = "allow"
+format_push_string = "allow"
 # Can crash
 indexing_slicing = "warn"
 string_slice = "warn"
