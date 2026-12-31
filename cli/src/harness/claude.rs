@@ -20,12 +20,19 @@ use crate::containment::{self, Guarded};
 use crate::os::{Os, Streamed};
 use crate::retry;
 
+use settings::{
+    AutoMode, Permissions, Sandbox, SandboxFilesystem, SandboxNetwork, SessionSettings, Settings,
+};
+use written::{BackgroundKind, BackgroundTask, HookInput, RunningSession, ToolInput};
+
 mod instructions;
 mod key_order;
 mod outside;
+mod settings;
 mod tool_merge;
 mod tool_post;
 mod transcript;
+mod written;
 
 const TRANSIENT: [&str; 7] = [
     "overloaded",
@@ -67,11 +74,11 @@ fn usage_limit_find(reply: &Reply) -> Option<UsageLimit> {
     let from_stream = || {
         String::from_utf8_lossy(&reply.transcript)
             .lines()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .filter(|event| event["type"] == "rate_limit_event")
-            .map(|event| event["rate_limit_info"].clone())
-            .filter(|info| info["status"] == "rejected")
-            .filter_map(|info| info["resetsAt"].as_i64())
+            .filter_map(written::parse::<written::Event>)
+            .filter(|event| event.kind == Some(written::EventKind::RateLimitEvent))
+            .filter_map(|event| event.rate_limit_info)
+            .filter(|limit| limit.status.as_deref() == Some("rejected"))
+            .filter_map(|limit| limit.resets_at)
             .next_back()
     };
     let resets = from_text
@@ -235,15 +242,21 @@ fn deny_rules(guarded: &[Guarded], config: Option<&Path>) -> Vec<String> {
 /// The deny rules hold in every permission mode, and the classifier reviews commands in both that
 /// `ns` asks for. `classifyAllShell` suspends the user's own allow rules for shell commands: they
 /// were made for a session they watch, and a command one of them matches is not reviewed.
-fn session_settings(writes: Writes, deny: &[String]) -> serde_json::Value {
-    let mut settings = serde_json::json!({
-        "permissions": { "deny": deny },
-        "autoMode": { "classifyAllShell": true, "hard_deny": CLASSIFIER_DENY },
-    });
-    if writes == Writes::Workspace {
-        settings["autoMode"]["allow"] = serde_json::json!(CLASSIFIER_ALLOW);
+fn session_settings(writes: Writes, deny: Vec<String>) -> SessionSettings {
+    SessionSettings {
+        permissions: Permissions {
+            deny,
+            block_reads_outside_working_directories: None,
+            block_writes_outside_working_directories: None,
+        },
+        auto_mode: AutoMode {
+            classify_all_shell: true,
+            hard_deny: &CLASSIFIER_DENY,
+            allow: (writes == Writes::Workspace).then_some(&CLASSIFIER_ALLOW),
+        },
+        sandbox: None,
+        disable_all_hooks: None,
     }
-    settings
 }
 
 pub struct Claude {
@@ -307,30 +320,33 @@ fn hidden_list(top: &Path) -> Result<Vec<PathBuf>> {
 /// since it cannot start under the AppArmor profile Ubuntu ships for the sandbox's program, and
 /// then no command runs at all.
 fn confine(
-    settings: &mut serde_json::Value,
+    settings: &mut SessionSettings,
     confined: &Confined,
     dir: &Path,
     scratch: &Path,
 ) -> Result<()> {
-    settings["permissions"]["blockReadsOutsideWorkingDirectories"] = true.into();
-    settings["permissions"]["blockWritesOutsideWorkingDirectories"] = true.into();
+    let permissions = &mut settings.permissions;
+    permissions.block_reads_outside_working_directories = Some(true);
+    permissions.block_writes_outside_working_directories = Some(true);
     match confined.given {
         Given::FilesOnly => {}
         Given::ShellAndSkills => {
             let open = TOOLCHAINS.map(|dir| PathBuf::from(format!("~/{dir}")));
-            let open = open.iter().map(PathBuf::as_path);
-            let open: Vec<_> = open.chain([dir, scratch]).collect();
+            let given = [dir, scratch].map(Path::to_path_buf);
             let mut denied = hidden_list(Path::new("/"))?;
             denied.push(std::env::temp_dir());
             denied.extend(confined.hidden.iter().cloned());
-            settings["sandbox"] = serde_json::json!({
-                "enabled": true,
-                "failIfUnavailable": true,
-                "allowUnsandboxedCommands": false,
-                "network": { "strictAllowlist": true, "allowAllUnixSockets": true },
-                "filesystem": {
-                    "denyRead": denied,
-                    "allowRead": open,
+            settings.sandbox = Some(Sandbox {
+                enabled: true,
+                fail_if_unavailable: true,
+                allow_unsandboxed_commands: false,
+                network: SandboxNetwork {
+                    strict_allowlist: true,
+                    allow_all_unix_sockets: true,
+                },
+                filesystem: SandboxFilesystem {
+                    deny_read: denied,
+                    allow_read: open.into_iter().chain(given).collect(),
                 },
             });
         }
@@ -439,7 +455,7 @@ impl Claude {
         Ok(())
     }
 
-    fn headless(&self, writes: Writes, settings: &serde_json::Value) -> Result<Command> {
+    fn headless(&self, writes: Writes, settings: &SessionSettings) -> Result<Command> {
         let mut cmd = self.command()?;
         // `claude` requires `--verbose` of `stream-json` in a headless session.
         cmd.args(["-p", "--output-format", "stream-json", "--verbose"])
@@ -448,7 +464,7 @@ impl Claude {
             cmd.args(["--permission-prompts", "none"]);
         }
         cmd.arg("--settings")
-            .arg(settings.to_string())
+            .arg(serde_json::to_value(settings)?.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
@@ -494,8 +510,8 @@ impl Claude {
             file.extension().is_some_and(|e| e == "json")
                 && std::fs::read(file)
                     .ok()
-                    .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
-                    .is_some_and(|said| said["sessionId"] == session.as_str())
+                    .and_then(written::parse::<RunningSession>)
+                    .is_some_and(|said| said.session_id.as_ref() == Some(session))
         });
         // The file is `<pid>.json`, and its key `<pid>.<hash>.key`.
         let Some(pid) = ours.and_then(|file| file.file_stem()) else {
@@ -517,7 +533,7 @@ impl Claude {
         if task.writes == Writes::Copy {
             deny.push(path_rule("Edit", &task.dir.join("").to_string_lossy()));
         }
-        let mut settings = session_settings(task.writes, &deny);
+        let mut settings = session_settings(task.writes, deny);
         // Its own, so that a file in it can be told from another session's.
         let confined = match &self.confined {
             Some(confined) => {
@@ -704,8 +720,8 @@ impl Harness for Claude {
     }
 
     fn session_probe(&self, root: &Path) -> Result<Start> {
-        let mut settings = session_settings(Writes::Nothing, &self.deny_get());
-        settings["disableAllHooks"] = serde_json::json!(true);
+        let mut settings = session_settings(Writes::Nothing, self.deny_get());
+        settings.disable_all_hooks = Some(true);
         let mut cmd = self.headless(Writes::Nothing, &settings)?;
         cmd.arg("--no-session-persistence").current_dir(root);
         let there = self.memory_dirs();
@@ -781,26 +797,9 @@ impl Harness for Claude {
     fn session_start_hook_install(&self, root: &Path, command: &str) -> Result<bool> {
         let file = settings_file(root);
         let mut settings = settings_read(&file)?;
-        let hooks = settings
-            .as_object_mut()
-            .context("settings.json is not an object")?
-            .entry("hooks")
-            .or_insert_with(|| serde_json::json!({}))
-            .as_object_mut()
-            .context("`hooks` in settings.json is not an object")?
-            .entry("SessionStart")
-            .or_insert_with(|| serde_json::json!([]))
-            .as_array_mut()
-            .context("`SessionStart` in settings.json is not a list")?;
-        let present = hooks.iter().any(|group| {
-            group["hooks"]
-                .as_array()
-                .is_some_and(|list| list.iter().any(|hook| hook["command"] == command))
-        });
-        if present {
+        if !settings.hook_ensure(SESSION_START, command)? {
             return Ok(false);
         }
-        hooks.push(serde_json::json!({ "hooks": [{ "type": "command", "command": command }] }));
         settings_write(&file, &settings)?;
         Ok(true)
     }
@@ -808,18 +807,7 @@ impl Harness for Claude {
     fn session_start_hook_replace(&self, root: &Path, old: &str, new: &str) -> Result<bool> {
         let file = settings_file(root);
         let mut settings = settings_read(&file)?;
-        let Some(groups) = settings["hooks"]["SessionStart"].as_array_mut() else {
-            return Ok(false);
-        };
-        let mut replaced = false;
-        for group in groups {
-            for hook in group["hooks"].as_array_mut().into_iter().flatten() {
-                if hook["command"] == old {
-                    hook["command"] = new.into();
-                    replaced = true;
-                }
-            }
-        }
+        let replaced = settings.hook_replace(SESSION_START, old, new)?;
         if replaced {
             settings_write(&file, &settings)?;
         }
@@ -842,37 +830,47 @@ impl Harness for Claude {
         Ok(hooks_merged(&settings, hooks, owned)? == settings)
     }
 
-    fn hook_shell_command_read(&self, input: &str) -> Option<ShellCommand> {
-        let v: serde_json::Value = serde_json::from_str(input).ok()?;
-        // The hooks for `Bash` also run for a command that is watched in the background.
-        if v["tool_name"] != "Bash" && v["tool_name"] != "Monitor" {
-            return None;
-        }
-        Some(ShellCommand {
-            script: v["tool_input"]["command"].as_str()?.to_string(),
-            dir: v["cwd"].as_str().map(std::path::PathBuf::from),
-            prompts: prompts_read(&v),
-        })
+    fn hook_shell_command_read(&self, input: &str) -> Result<Option<ShellCommand>> {
+        let Some(input) = written::parse::<HookInput>(input) else {
+            return Ok(None);
+        };
+        let command = ToolInput::read(&input.tool_input).command;
+        let script = match hook_needs(input.tool_name.as_deref(), "tool_name")? {
+            "Bash" => hook_needs(command, "tool_input.command")?,
+            // The hooks for `Bash` also run for one that is watched in the background, which can
+            // watch something else than a command.
+            "Monitor" => match command {
+                Some(command) => command,
+                None => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        Ok(Some(ShellCommand {
+            script,
+            prompts: prompts_read(&input),
+            dir: input.cwd,
+        }))
     }
 
     fn hook_merge_read(&self, input: &str) -> Option<ToolMerge> {
-        let v: serde_json::Value = serde_json::from_str(input).ok()?;
+        let input: HookInput = written::parse(input)?;
         Some(ToolMerge {
-            asked: tool_merge::read(v["tool_name"].as_str()?, &v["tool_input"])?,
-            dir: v["cwd"].as_str().map(std::path::PathBuf::from),
-            prompts: prompts_read(&v),
+            asked: tool_merge::read(input.tool_name.as_deref()?, &input.tool_input)?,
+            prompts: prompts_read(&input),
+            dir: input.cwd,
         })
     }
 
     fn hook_post_read(&self, input: &str) -> Option<crate::forge::Posted> {
-        let v: serde_json::Value = serde_json::from_str(input).ok()?;
-        tool_post::read(v["tool_name"].as_str()?, &v["tool_input"])
+        let input: HookInput = written::parse(input)?;
+        tool_post::read(input.tool_name.as_deref()?, &input.tool_input)
     }
 
     fn hook_session_read(&self, input: &str) -> Option<SavedSession> {
-        let v: serde_json::Value = serde_json::from_str(input).ok()?;
-        let main = PathBuf::from(v["transcript_path"].as_str()?);
-        let subagent = v["agent_id"].as_str().map(|agent| {
+        let input: HookInput = written::parse(input)?;
+        let main = input.transcript_path?;
+        let agent = input.agent_id.as_ref().and_then(|agent| agent.as_str());
+        let subagent = agent.map(|agent| {
             main.with_extension("")
                 .join("subagents")
                 .join(format!("agent-{agent}.jsonl"))
@@ -880,7 +878,7 @@ impl Harness for Claude {
         // An in-process teammate has an id too, and no such file.
         let subagent = subagent.filter(|file| file.is_file());
         Some(SavedSession {
-            id: v["session_id"].as_str()?.to_string(),
+            id: input.session_id?,
             transcripts: std::iter::once(main).chain(subagent).collect(),
         })
     }
@@ -905,41 +903,41 @@ impl Harness for Claude {
         .to_string()
     }
 
-    fn hook_prompt_read(&self, input: &str) -> Option<Prompt> {
-        let v: serde_json::Value = serde_json::from_str(input).ok()?;
-        Some(Prompt {
-            text: v["prompt"]
-                .as_str()
-                .filter(|_| v["agent_id"].is_null())
-                .unwrap_or_default()
-                .to_string(),
-            session: v["session_id"].as_str()?.to_string(),
-            dir: v["cwd"].as_str().map(std::path::PathBuf::from),
-            transcript: v["transcript_path"].as_str().map(std::path::PathBuf::from),
-        })
+    fn hook_prompt_read(&self, input: &str) -> Result<Option<Prompt>> {
+        let Some(input) = written::parse::<HookInput>(input) else {
+            return Ok(None);
+        };
+        let typed = input.prompt.filter(|_| input.agent_id.is_none());
+        Ok(Some(Prompt {
+            text: typed.unwrap_or_default(),
+            session: hook_needs(input.session_id, "session_id")?,
+            dir: input.cwd,
+            transcript: input.transcript_path,
+        }))
     }
 
-    fn hook_finish_read(&self, input: &str) -> Option<Finish> {
-        let v: serde_json::Value = serde_json::from_str(input).ok()?;
-        let working = |task: &serde_json::Value| match task["type"].as_str() {
-            Some("subagent" | "workflow") => true,
-            // A command can be a server that never ends, so only the checks themselves count.
-            Some("shell" | "monitor") => task["command"]
-                .as_str()
-                .is_some_and(|command| command.contains("ns check")),
-            _ => false,
+    fn hook_finish_read(&self, input: &str) -> Result<Option<Finish>> {
+        let Some(input) = written::parse::<HookInput>(input) else {
+            return Ok(None);
         };
-        // An older version does not list them.
-        let tasks = v["background_tasks"].as_array();
-        Some(Finish {
-            session: v["session_id"].as_str()?.to_string(),
-            dir: v["cwd"].as_str().map(std::path::PathBuf::from),
-            background: if tasks.is_some_and(|tasks| tasks.iter().any(working)) {
+        let working = |task: &BackgroundTask| match task.kind {
+            Some(BackgroundKind::Subagent | BackgroundKind::Workflow) => true,
+            // A command can be a server that never ends, so only the checks themselves count.
+            Some(BackgroundKind::Shell | BackgroundKind::Monitor) => task
+                .command
+                .as_ref()
+                .is_some_and(|command| command.contains("ns check")),
+            Some(BackgroundKind::Other) | None => false,
+        };
+        Ok(Some(Finish {
+            session: hook_needs(input.session_id, "session_id")?,
+            dir: input.cwd,
+            background: if input.background_tasks.iter().any(working) {
                 Background::Working
             } else {
                 Background::Nothing
             },
-        })
+        }))
     }
 
     fn hook_ending_write(&self, ending: &Ending) -> String {
@@ -965,8 +963,8 @@ impl Harness for Claude {
             }
         }
         let mut found = Vec::new();
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(input) {
-            texts(&v["tool_input"], &mut found);
+        if let Some(input) = written::parse::<HookInput>(input) {
+            texts(&input.tool_input, &mut found);
         }
         found
     }
@@ -1107,15 +1105,22 @@ fn saved_sessions(dir: &Path, since: SystemTime) -> Vec<(PathBuf, SystemTime)> {
     found
 }
 
+/// Without the field the hook would do nothing, as if there were nothing to do.
+fn hook_needs<T>(field: Option<T>, name: &str) -> Result<T> {
+    field.with_context(|| format!("claude gave a hook no `{name}` that ns can read"))
+}
+
 /// The documentation does not list a hook's question among what the mode `bypassPermissions` still
 /// asks.
-fn prompts_read(input: &serde_json::Value) -> Prompts {
-    if input["permission_mode"] == "bypassPermissions" {
+fn prompts_read(input: &HookInput) -> Prompts {
+    if input.permission_mode.as_deref() == Some("bypassPermissions") {
         Prompts::Skipped
     } else {
         Prompts::Shown
     }
 }
+
+const SESSION_START: &str = "SessionStart";
 
 const SETTINGS: &str = ".claude/settings.json";
 
@@ -1123,16 +1128,19 @@ fn settings_file(root: &Path) -> std::path::PathBuf {
     root.join(SETTINGS)
 }
 
-fn settings_read(file: &Path) -> Result<serde_json::Value> {
+fn settings_read(file: &Path) -> Result<Settings> {
     match std::fs::read_to_string(file) {
-        Ok(text) => serde_json::from_str(&text)
-            .with_context(|| format!("{} is not valid JSON", file.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::json!({})),
+        Ok(text) => Settings::read(
+            serde_json::from_str(&text)
+                .with_context(|| format!("{} is not valid JSON", file.display()))?,
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
         Err(e) => Err(e).with_context(|| format!("cannot read {}", file.display())),
     }
 }
 
-fn settings_write(file: &Path, settings: &serde_json::Value) -> Result<()> {
+fn settings_write(file: &Path, settings: &Settings) -> Result<()> {
+    let settings = &serde_json::to_value(settings)?;
     std::fs::create_dir_all(file.parent().context("settings.json has no directory")?)?;
     let text = match std::fs::read_to_string(file) {
         Ok(had) => key_order::write(settings, &had)?,
@@ -1146,7 +1154,7 @@ fn settings_write(file: &Path, settings: &serde_json::Value) -> Result<()> {
 
 fn hook_place(event: HookEvent) -> (&'static str, Option<&'static str>) {
     match event {
-        HookEvent::SessionStart => ("SessionStart", None),
+        HookEvent::SessionStart => (SESSION_START, None),
         HookEvent::ShellCommand => ("PreToolUse", Some("Bash")),
         // What only reads sends nothing, and is called most. A tool nobody thought of is looked at.
         HookEvent::ToolCall => ("PreToolUse", Some("^(?!(Bash|Read|Glob|Grep)$)")),
@@ -1155,64 +1163,12 @@ fn hook_place(event: HookEvent) -> (&'static str, Option<&'static str>) {
     }
 }
 
-/// A group or event left empty by taking ours out goes too, so settings that never had ours come
-/// back unchanged.
-fn hooks_merged(
-    settings: &serde_json::Value,
-    hooks: &[Hook],
-    owned: &str,
-) -> Result<serde_json::Value> {
+fn hooks_merged(settings: &Settings, hooks: &[Hook], owned: &str) -> Result<Settings> {
     let mut settings = settings.clone();
-    let root = settings
-        .as_object_mut()
-        .context("settings.json is not an object")?;
-    if let Some(events) = root.get_mut("hooks") {
-        let events = events
-            .as_object_mut()
-            .context("`hooks` in settings.json is not an object")?;
-        let mut emptied = Vec::new();
-        for (name, groups) in events.iter_mut() {
-            let groups = groups
-                .as_array_mut()
-                .with_context(|| format!("`{name}` in settings.json is not a list"))?;
-            let before = groups.len();
-            groups.retain_mut(|group| {
-                let Some(list) = group.get_mut("hooks").and_then(|l| l.as_array_mut()) else {
-                    return true;
-                };
-                let had = list.len();
-                list.retain(|hook| {
-                    !hook["command"]
-                        .as_str()
-                        .is_some_and(|command| command.contains(owned))
-                });
-                list.len() == had || !list.is_empty()
-            });
-            if groups.is_empty() && before > 0 {
-                emptied.push(name.clone());
-            }
-        }
-        for name in emptied {
-            events.remove(&name);
-        }
-    }
+    settings.hooks_remove(owned)?;
     for hook in hooks {
         let (event, matcher) = hook_place(hook.event);
-        let mut group = serde_json::json!({
-            "hooks": [{ "type": "command", "command": hook.command }]
-        });
-        if let Some(matcher) = matcher {
-            group["matcher"] = matcher.into();
-        }
-        root.entry("hooks")
-            .or_insert_with(|| serde_json::json!({}))
-            .as_object_mut()
-            .context("`hooks` in settings.json is not an object")?
-            .entry(event)
-            .or_insert_with(|| serde_json::json!([]))
-            .as_array_mut()
-            .with_context(|| format!("`{event}` in settings.json is not a list"))?
-            .push(group);
+        settings.hook_add(event, matcher, hook.command)?;
     }
     Ok(settings)
 }
@@ -1233,6 +1189,10 @@ mod tests {
             format!("#!/bin/sh\necho \"$@\"\ncat\nexit {exit}\n"),
         );
         Claude::with_program(path, crate::os::get())
+    }
+
+    fn settings_given(writes: Writes, deny: &[String]) -> serde_json::Value {
+        serde_json::to_value(session_settings(writes, deny.to_vec())).unwrap()
     }
 
     fn writes_of(write: bool) -> Writes {
@@ -1259,6 +1219,103 @@ mod tests {
     }
 
     #[test]
+    fn a_change_of_the_hooks_keeps_what_ns_does_not_know_and_gives_it_back_unchanged() {
+        let kept = serde_json::json!({
+            "model": "m", "ratio": 1.0, "nothing": null,
+            "hooks": {
+                "SessionStart": [
+                    "a text",
+                    { "hooks": "none" },
+                    { "matcher": "x", "new": [1], "hooks": [
+                        7,
+                        { "type": "prompt", "prompt": "p" },
+                        { "type": "command", "command": "mine", "timeout": 5, "if": null },
+                    ] },
+                ],
+                "Stop": [],
+                "NewEvent": [{ "matcher": null, "hooks": [] }],
+            },
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let claude = Claude::with_program("claude", crate::os::get());
+        let file = settings_file(tmp.path());
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, kept.to_string()).unwrap();
+        let now = || -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap()
+        };
+        let hooks = [HookEvent::ShellCommand, HookEvent::SessionStart].map(|event| Hook {
+            event,
+            command: "ns hook run x",
+        });
+        assert!(claude.hooks_set(tmp.path(), &hooks, "ns hook").unwrap());
+        assert!(claude.hooks_current(tmp.path(), &hooks, "ns hook").unwrap());
+        let mut wanted = kept.clone();
+        let ours = serde_json::json!({ "type": "command", "command": "ns hook run x" });
+        wanted["hooks"]["PreToolUse"] =
+            serde_json::json!([{ "matcher": "Bash", "hooks": [ours.clone()] }]);
+        let started = wanted["hooks"]["SessionStart"].as_array_mut().unwrap();
+        started.push(serde_json::json!({ "hooks": [ours] }));
+        assert_eq!(now(), wanted);
+        assert!(claude.hooks_set(tmp.path(), &[], "ns hook").unwrap());
+        assert_eq!(now(), kept);
+        assert!(claude
+            .session_start_hook_replace(tmp.path(), "mine", "new")
+            .unwrap());
+        wanted = kept;
+        wanted["hooks"]["SessionStart"][2]["hooks"][2]["command"] = "new".into();
+        assert_eq!(now(), wanted);
+        assert!(!claude
+            .session_start_hook_install(tmp.path(), "new")
+            .unwrap());
+    }
+
+    #[test]
+    fn settings_of_a_shape_ns_cannot_change_are_an_error_that_names_the_part() {
+        let tmp = tempfile::tempdir().unwrap();
+        let claude = Claude::with_program("claude", crate::os::get());
+        let file = settings_file(tmp.path());
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let replaced = || claude.session_start_hook_replace(tmp.path(), "a", "b");
+        let installed = || claude.session_start_hook_install(tmp.path(), "a");
+        for (text, wrong) in [
+            ("[1]", "settings.json is not an object"),
+            (
+                r#"{"hooks":[]}"#,
+                "`hooks` in settings.json is not an object",
+            ),
+        ] {
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(replaced().unwrap_err().to_string(), wrong);
+            assert_eq!(installed().unwrap_err().to_string(), wrong);
+        }
+        for (text, wrong) in [
+            (
+                r#"{"hooks":null}"#,
+                "`hooks` in settings.json is not an object",
+            ),
+            (
+                r#"{"hooks":{"SessionStart":{}}}"#,
+                "`SessionStart` in settings.json is not a list",
+            ),
+        ] {
+            std::fs::write(&file, text).unwrap();
+            assert!(!replaced().unwrap());
+            assert_eq!(installed().unwrap_err().to_string(), wrong);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        }
+        std::fs::write(&file, r#"{"hooks":{"Stop":1}}"#).unwrap();
+        assert!(installed().unwrap());
+        assert_eq!(
+            claude
+                .hooks_set(tmp.path(), &[], "ns hook")
+                .unwrap_err()
+                .to_string(),
+            "`Stop` in settings.json is not a list"
+        );
+    }
+
+    #[test]
     fn an_empty_config_directory_or_home_counts_as_unset() {
         let dir = |own: Option<&str>, home: Option<&str>| {
             config_dir(own.map(OsString::from), home.map(OsString::from))
@@ -1274,7 +1331,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let claude = fake(tmp.path(), 0);
         let read = claude.task_run(&task(tmp.path(), false)).unwrap();
-        let settings = session_settings(Writes::Nothing, &claude.deny_get());
+        let settings = settings_given(Writes::Nothing, &claude.deny_get());
         assert_eq!(
             read.text,
             format!(
@@ -1283,7 +1340,7 @@ mod tests {
             )
         );
         let write = claude.task_run(&task(tmp.path(), true)).unwrap();
-        let settings = session_settings(Writes::Workspace, &claude.deny_get());
+        let settings = settings_given(Writes::Workspace, &claude.deny_get());
         assert_eq!(
             write.text,
             format!(
@@ -1302,7 +1359,7 @@ mod tests {
         copy.writes = Writes::Copy;
         let mut deny = claude.deny_get();
         deny.push(format!("Edit(/{}/**)", tmp.path().display()));
-        let settings = session_settings(Writes::Nothing, &deny);
+        let settings = settings_given(Writes::Nothing, &deny);
         assert_eq!(
             claude.task_run(&copy).unwrap().text,
             format!(
@@ -1420,16 +1477,16 @@ mod tests {
     #[test]
     fn the_settings_of_every_task_suspend_the_users_allow_rules_and_keep_the_built_in_ones() {
         for write in [false, true] {
-            let settings = session_settings(writes_of(write), &[]);
+            let settings = settings_given(writes_of(write), &[]);
             assert_eq!(settings["autoMode"]["classifyAllShell"], true);
             assert_eq!(
                 settings["autoMode"]["hard_deny"],
                 serde_json::json!(CLASSIFIER_DENY)
             );
         }
-        let read = session_settings(Writes::Nothing, &[]);
+        let read = settings_given(Writes::Nothing, &[]);
         assert!(read["autoMode"].get("allow").is_none());
-        let write = session_settings(Writes::Workspace, &[]);
+        let write = settings_given(Writes::Workspace, &[]);
         assert_eq!(write["autoMode"]["allow"][0], "$defaults");
     }
 
@@ -1608,7 +1665,7 @@ mod tests {
         let claude = Claude::with_program(path, crate::os::get());
         let start = claude.session_probe(tmp.path()).unwrap();
         assert!(matches!(start, Start::Unclear(_)));
-        let mut settings = session_settings(Writes::Nothing, &claude.deny_get());
+        let mut settings = settings_given(Writes::Nothing, &claude.deny_get());
         settings["disableAllHooks"] = true.into();
         assert_eq!(
             std::fs::read_to_string(said).unwrap(),

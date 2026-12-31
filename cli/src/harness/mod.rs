@@ -186,8 +186,9 @@ pub trait Harness {
     fn hooks_current(&self, root: &Path, hooks: &[Hook], owned: &str) -> Result<bool>;
 
     /// `input` is what the harness gives a hook on stdin, here and below. `None` when the tool is
-    /// not the shell.
-    fn hook_shell_command_read(&self, input: &str) -> Option<ShellCommand>;
+    /// not the shell, or when `input` cannot be read at all. An error when it lacks what the harness
+    /// always gives, for then the hook would let everything pass without a word.
+    fn hook_shell_command_read(&self, input: &str) -> Result<Option<ShellCommand>>;
 
     /// `None` when the tool's name does not say that it merges a change request.
     fn hook_merge_read(&self, input: &str) -> Option<ToolMerge>;
@@ -204,11 +205,11 @@ pub trait Harness {
 
     fn hook_decision_write(&self, decision: &Decision) -> String;
 
-    /// `None` when `input` names no session.
-    fn hook_prompt_read(&self, input: &str) -> Option<Prompt>;
+    /// `None` when `input` cannot be read at all, and an error when it names no session.
+    fn hook_prompt_read(&self, input: &str) -> Result<Option<Prompt>>;
 
-    /// `None` when `input` names no session.
-    fn hook_finish_read(&self, input: &str) -> Option<Finish>;
+    /// `None` when `input` cannot be read at all, and an error when it names no session.
+    fn hook_finish_read(&self, input: &str) -> Result<Option<Finish>>;
 
     fn hook_ending_write(&self, ending: &Ending) -> String;
 
@@ -871,7 +872,7 @@ mod tests {
         fn hooks_current(&self, _: &std::path::Path, _: &[Hook], _: &str) -> anyhow::Result<bool> {
             unreachable!()
         }
-        fn hook_shell_command_read(&self, _: &str) -> Option<ShellCommand> {
+        fn hook_shell_command_read(&self, _: &str) -> anyhow::Result<Option<ShellCommand>> {
             unreachable!()
         }
         fn hook_post_read(&self, _: &str) -> Option<crate::forge::Posted> {
@@ -889,10 +890,10 @@ mod tests {
         fn hook_decision_write(&self, _: &Decision) -> String {
             unreachable!()
         }
-        fn hook_prompt_read(&self, _: &str) -> Option<Prompt> {
+        fn hook_prompt_read(&self, _: &str) -> anyhow::Result<Option<Prompt>> {
             unreachable!()
         }
-        fn hook_finish_read(&self, _: &str) -> Option<Finish> {
+        fn hook_finish_read(&self, _: &str) -> anyhow::Result<Option<Finish>> {
             unreachable!()
         }
         fn hook_ending_write(&self, _: &Ending) -> String {
