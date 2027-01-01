@@ -408,6 +408,7 @@ impl Vcs for Git {
         Ok(match entry.split(' ').next() {
             Some("") | None => FileKind::Missing,
             Some("100644" | "100755") => FileKind::Plain,
+            Some("040000") => FileKind::Directory,
             Some(_) => FileKind::Other,
         })
     }
@@ -995,8 +996,18 @@ impl Vcs for Git {
         Ok(())
     }
 
+    fn base_branch_find(&self, root: &Path) -> Result<Option<String>> {
+        let head = self.remote_run(root, &["ls-remote", "--symref", "origin", "HEAD"])?;
+        // Any ref whose name ends in `/HEAD` is listed too.
+        Ok(head.lines().find_map(|line| {
+            let (name, of) = line.strip_prefix("ref: ")?.split_once('\t')?;
+            let branch = name.strip_prefix("refs/heads/")?;
+            (of == "HEAD").then(|| branch.to_string())
+        }))
+    }
+
     fn base_fetch(&self, root: &Path) -> Result<Option<String>> {
-        let Some(branch) = head_branch_find(root)? else {
+        let Some(branch) = self.base_branch_find(root)? else {
             return Ok(None);
         };
         let Some(tip) = self.branch_published_find(root, &branch)? else {
@@ -1105,10 +1116,7 @@ impl Vcs for Git {
         Ok(())
     }
 
-    fn workspace_base_anchor(&self, root: &Path, path: &Path) -> Result<()> {
-        let Some(base_branch) = head_branch_find(root)? else {
-            return Ok(());
-        };
+    fn workspace_base_anchor(&self, path: &Path, base_branch: &str) -> Result<()> {
         let tracking = format!("refs/remotes/origin/{base_branch}");
         if !succeeds(path, &["rev-parse", "--verify", "--quiet", &tracking]) {
             return Ok(());
@@ -2477,10 +2485,29 @@ mod tests {
     }
 
     #[test]
-    fn a_checkout_on_no_branch_has_no_base_to_fetch() {
-        let (_tmp, root, _ws) = repo_with_workspace();
-        git(&root, &["checkout", "-q", "--detach"]);
-        assert_eq!(Git::new().base_fetch(&root).unwrap(), None);
+    fn the_base_branch_is_the_remotes_default_whatever_the_checkout_is_on() {
+        let (tmp, root, _ws) = repo_with_workspace();
+        let vcs = Git::new();
+        git(&root, &["push", "-q", "origin", "main:trunk"]);
+        let origin = tmp.path().join("origin.git");
+        git(&origin, &["symbolic-ref", "HEAD", "refs/heads/trunk"]);
+        // Another ref of that name, which the listing of `HEAD` holds too.
+        git(
+            &origin,
+            &["symbolic-ref", "refs/a/HEAD", "refs/heads/other"],
+        );
+        let tip = run(&root, &["rev-parse", "HEAD"]).unwrap();
+        for away in [
+            &["checkout", "-q", "-b", "mine"][..],
+            &["checkout", "-q", "--detach"],
+        ] {
+            git(&root, away);
+            commit_file(&root, &format!("{}.txt", away.len()), "mine\n");
+            assert_eq!(vcs.base_branch_find(&root).unwrap().unwrap(), "trunk");
+            assert_eq!(vcs.base_fetch(&root).unwrap().unwrap(), tip);
+        }
+        std::fs::remove_dir_all(origin).unwrap();
+        vcs.base_fetch(&root).unwrap_err();
     }
 
     /// Returns the commit the workspace was branched from and the one it is rebased onto.
@@ -2501,28 +2528,28 @@ mod tests {
         let vcs = Git::new();
         let (first, moved) = workspace_on_a_moved_base(&root, &ws);
         assert_eq!(vcs.workspace_base_find(&ws).unwrap(), first);
-        vcs.workspace_base_anchor(&root, &ws).unwrap();
+        vcs.workspace_base_anchor(&ws, "main").unwrap();
         assert_eq!(vcs.workspace_base_find(&ws).unwrap(), moved);
         assert_eq!(vcs.workspace_commits_count(&ws, &moved).unwrap(), 1);
     }
 
     #[test]
-    fn the_recorded_base_stays_when_the_main_checkout_is_on_no_branch() {
+    fn the_recorded_base_moves_also_when_the_main_checkout_is_on_no_branch() {
         let (_tmp, root, ws) = repo_with_workspace();
         let vcs = Git::new();
-        let (first, _) = workspace_on_a_moved_base(&root, &ws);
+        let (_, moved) = workspace_on_a_moved_base(&root, &ws);
         git(&root, &["checkout", "-q", "--detach"]);
-        vcs.workspace_base_anchor(&root, &ws).unwrap();
-        assert_eq!(vcs.workspace_base_find(&ws).unwrap(), first);
+        vcs.workspace_base_anchor(&ws, "main").unwrap();
+        assert_eq!(vcs.workspace_base_find(&ws).unwrap(), moved);
     }
 
     #[test]
     fn the_recorded_base_stays_when_the_remote_was_never_fetched() {
-        let (_tmp, root, ws) = repo_with_workspace();
+        let (_tmp, _root, ws) = repo_with_workspace();
         let vcs = Git::new();
         let first = vcs.workspace_base_find(&ws).unwrap();
         commit_file(&ws, "w.txt", "w\n");
-        vcs.workspace_base_anchor(&root, &ws).unwrap();
+        vcs.workspace_base_anchor(&ws, "main").unwrap();
         assert_eq!(vcs.workspace_base_find(&ws).unwrap(), first);
     }
 
@@ -3494,7 +3521,7 @@ mod tests {
         for (file, kind) in [
             ("f", FileKind::Plain),
             ("sub/a", FileKind::Plain),
-            ("sub", FileKind::Other),
+            ("sub", FileKind::Directory),
             ("link", FileKind::Other),
             ("g", FileKind::Missing),
         ] {

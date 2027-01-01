@@ -208,7 +208,8 @@ pub fn run(mut args: Args) -> Result<()> {
     let reserve_after_conflict = manifest::reserve_after_conflict_read(&root)?;
     let max_base_moves = manifest::max_base_moves_read(&root)?;
     let recheck_locally = manifest::recheck_locally_read(&root)?;
-    let risk = manifest::risk_mode_read(&root)?;
+    // Only so that a wrong value is told here: `ship` reads the base branch's.
+    manifest::risk_mode_read(&root)?;
     let rebase_on_resume = manifest::rebase_on_resume_read(&root)?;
     // Taken before anything of the unit's is read or deleted.
     let state_dir = vcs.state_dir_find(&root)?;
@@ -333,7 +334,6 @@ pub fn run(mut args: Args) -> Result<()> {
             max_base_moves,
             recheck_locally,
             reserve_after_conflict,
-            risk,
         },
         harness_timeout: Duration::from_secs(args.options.harness_timeout_seconds),
         checks_timeout: Duration::from_secs(args.options.checks_timeout_seconds),
@@ -372,9 +372,8 @@ pub fn run(mut args: Args) -> Result<()> {
                             && log.holds_last(&unit)?.iter().flatten().any(two);
                         let short = match log.judged(&unit)?.reviewed {
                             Some(commit) if needs_two => {
-                                let tip = ctx.vcs.base_fetch(&root)?;
-                                let tip = tip.as_deref();
-                                ship::approvals_look(&ctx, &root, &path, &cr, &commit, tip)?
+                                let base = ship::base_see(&ctx, &root, &path, &cr)?;
+                                ship::approvals_look(&ctx, &root, &path, &cr, &commit, &base)?
                             }
                             Some(_) | None => None,
                         };
@@ -1313,9 +1312,9 @@ fn open_refresh(
             Some(commit) => commit,
             None => ctx.vcs.workspace_head_find(&dir)?,
         };
-        let tip = ctx.vcs.base_fetch(root)?;
-        ship::approvals_look(ctx, root, &dir, &cr, &commit, tip.as_deref())?;
-        ship::holds_note(ctx, root, &dir, &commit, None, tip)?;
+        let base = ship::base_see(ctx, root, &dir, &cr)?;
+        ship::approvals_look(ctx, root, &dir, &cr, &commit, &base)?;
+        ship::holds_note(ctx, root, &dir, &commit, None, &base)?;
     }
     Ok(Some(refresh))
 }
@@ -1405,7 +1404,13 @@ fn not_merged_since(log: &RunLog, unit: &str, start: u64) -> Vec<String> {
     let entries = events.into_iter().filter_map(loose::object_read);
     entries
         .filter(|e: &Entry| e.is_of(unit))
-        .filter_map(|e| e.not_merged.read().cloned())
+        .filter_map(|e| {
+            let why = e.not_merged.read()?;
+            Some(match e.guarded.filter(|guarded| guarded != why) {
+                Some(guarded) => format!("{why}; {guarded}"),
+                None => why.clone(),
+            })
+        })
         .collect()
 }
 

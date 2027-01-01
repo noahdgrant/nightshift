@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use super::retrospective::{cut_middle, GRADES_FILE};
 use super::{session_run, Context};
 use crate::escapes::{self, Defect, MadeFor, Origin};
-use crate::forge::{self, ChangeState, Unit, DISCLOSURE};
+use crate::forge::{self, Branches, ChangeState, Unit, DISCLOSURE};
 use crate::grades::Line;
 use crate::harness::{halt_of, unclaimed_of, Needs, Task, Writes};
 use crate::location::{self, Lines, Location};
@@ -631,8 +631,19 @@ fn propose(ctx: &Context, root: &Path, log: &RunLog, kept: &Path) -> Result<()> 
             }
             return Err(e);
         }
-        ctx.forge
-            .change_request_create(root, BRANCH, unit, TITLE, &body(&names, &entries), &[])?;
+        let into = ctx.vcs.base_branch_find(root)?;
+        let branches = Branches {
+            head: BRANCH,
+            base: into.as_deref(),
+        };
+        ctx.forge.change_request_create(
+            root,
+            &branches,
+            unit,
+            TITLE,
+            &body(&names, &entries),
+            &[],
+        )?;
         let own = ctx.forge.change_request_own_list(root, BRANCH)?;
         eprintln!(
             "ns: opened {} with review cases for a person to judge: {}",

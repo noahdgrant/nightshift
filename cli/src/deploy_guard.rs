@@ -7,6 +7,7 @@
 //! settings. So it catches a mistake, and is no replacement for branch rules and for keeping
 //! credentials from sessions.
 
+use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
@@ -14,6 +15,7 @@ use globset::GlobBuilder;
 
 use crate::containment::Place;
 use crate::deploy_page;
+use crate::forge::codeowners;
 use crate::forge::{
     repository_hostless, ChangeRequestName, ChangeRequestSeen, ChangeRequestVerb, Forge,
     MergeAsked, MergeRead, MergeTarget,
@@ -21,9 +23,13 @@ use crate::forge::{
 use crate::harness::{Decision, Prompts, ShellCommand};
 use crate::merge_guard::reason_show;
 use crate::os::{shell_named, Os, COMPOUND_WORDS, RUNNERS};
-use crate::vcs::Committed;
+use crate::vcs::{Committed, Vcs};
+use crate::workspace;
 
 const MERGE: &str = "merge:";
+
+/// How each hold ends, by which [`is_hold`] knows it in the run log.
+const SO: &str = "so a person merges it, and no approval given beforehand covers that";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Guarded {
@@ -61,7 +67,8 @@ pub fn line_fault(os: &dyn Os, line: &str) -> Option<&'static str> {
     }
     match guarded_read(os, line) {
         None => Some(PLAIN),
-        Some(Guarded::Merge(_)) => None,
+        // No branch has one of these in its name, so they are meant to stand for a choice.
+        Some(Guarded::Merge(branch)) => branch.contains(['[', ']', '?']).then_some(PLAIN),
         Some(Guarded::Command(words)) => {
             let Some(program) = words.first() else {
                 return Some(PLAIN);
@@ -69,6 +76,7 @@ pub fn line_fault(os: &dyn Os, line: &str) -> Option<&'static str> {
             // The mark or number of a list, another word than `merge:`, or a line quoted whole.
             let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
             let no_program = program == "*"
+                || program.eq_ignore_ascii_case("merge")
                 || program.starts_with('-')
                 || program.ends_with(':')
                 || program.strip_suffix('.').is_some_and(number)
@@ -78,9 +86,9 @@ pub fn line_fault(os: &dyn Os, line: &str) -> Option<&'static str> {
     }
 }
 
-/// `None` when the page guards none of the commands, or cannot be read. A merge that
-/// names another repository is held to the page there instead, and asked about when that cannot be
-/// read.
+/// `None` when the page guards none of the commands. When it cannot be read whole, only what it can
+/// be read to guard and every merge are asked about. A merge that names another repository is held
+/// to the page there instead, and asked about when that cannot be read.
 pub fn decide(
     os: &dyn Os,
     forge: &dyn Forge,
@@ -89,10 +97,10 @@ pub fn decide(
     root: &Path,
     place: Place,
 ) -> Option<Decision> {
-    let guards = guards_read(os, root);
+    let page = PageHere::read(os, root);
     let mut merges = Merges::default();
     let found = commands_find(os, &call.script).iter().find_map(|words| {
-        let found = guard_find(os, forge, dir, &guards, &call.script, words, &mut merges);
+        let found = guard_find(os, forge, dir, &page, &call.script, words, &mut merges);
         merges.branch_moved |= words.iter().skip(1).any(|w| MOVES.contains(&w.as_str()));
         found
     })?;
@@ -101,23 +109,74 @@ pub fn decide(
 
 const YES: &str = "Say yes only if that page lets you authorize it and you know what goes out.";
 
-fn page_read(root: &Path) -> Option<String> {
+fn page_read(root: &Path) -> std::io::Result<String> {
     match std::fs::read(root.join(deploy_page::PATH)) {
-        Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
-        Err(e) => {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                eprintln!(
-                    "ns: cannot read {}, so it guards no command: {e}",
-                    deploy_page::PATH
-                );
-            }
-            None
+        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            Ok(String::new())
         }
+        Err(e) => Err(e),
     }
 }
 
-fn guards_read(os: &dyn Os, root: &Path) -> Vec<(String, Guarded)> {
-    guards_of(os, &page_read(root).unwrap_or_default())
+/// The deploy page as a checkout has it.
+#[derive(Default)]
+pub struct PageHere {
+    guards: Vec<(String, Guarded)>,
+    fault: Option<String>,
+}
+
+impl PageHere {
+    pub fn read(os: &dyn Os, root: &Path) -> PageHere {
+        match page_read(root) {
+            Ok(page) => PageHere {
+                guards: guards_of(os, &page),
+                fault: deploy_page::block_fault(&page),
+            },
+            Err(e) => PageHere {
+                guards: Vec::new(),
+                fault: Some(format!("{e:#}")),
+            },
+        }
+    }
+
+    fn merge_unread(&self) -> Option<String> {
+        let fault = self.fault.as_ref()?;
+        Some(format!(
+            "{} cannot be read, so it is not known whether it guards this merge: {fault}.",
+            deploy_page::PATH
+        ))
+    }
+
+    /// Why the approval of the merge of `unit` does not let `ns` make it.
+    pub fn approval_overruled(&self, unit: u64) -> Option<String> {
+        let branch = format!("{}{unit}", workspace::BRANCH_PREFIX);
+        self.overruled(
+            |guard| like(guard, &branch),
+            &format!("the change request of unit {unit}"),
+            "it",
+        )
+    }
+
+    /// As [`PageHere::approval_overruled`], when that holds for whatever unit.
+    pub fn approvals_overruled(&self) -> Option<String> {
+        self.overruled(
+            |guard| guard.ends_with('*') && like(guard, workspace::BRANCH_PREFIX),
+            "every unit's change request",
+            "them",
+        )
+    }
+
+    fn overruled(&self, met: impl Fn(&str) -> bool, what: &str, held: &str) -> Option<String> {
+        const LOCAL: &str = "The page is read here as the main checkout has it, while `ns` goes by the one on the base branch of the remote.";
+        let page = deploy_page::PATH;
+        if let Some(fault) = &self.fault {
+            return Some(format!("{page} cannot be read, so it is not known whether a person merges it all the same: {fault}. {LOCAL}"));
+        }
+        let branches = branches_guarded(&self.guards);
+        let guard = branches.into_iter().find(|guard| met(guard))?;
+        Some(format!("{page} guards `{MERGE} {guard}`, so a person merges {what} all the same, and this approval answers only what else holds {held}. {LOCAL}"))
+    }
 }
 
 fn guards_of(os: &dyn Os, page: &str) -> Vec<(String, Guarded)> {
@@ -142,6 +201,59 @@ fn page_elsewhere(seen: &ChangeRequestSeen) -> String {
     format!("{} of {}", deploy_page::PATH, seen.repository_short())
 }
 
+/// The branches whose merge the page guards, as a base branch has it.
+fn branches_committed(os: &dyn Os, found: &Committed) -> Result<Vec<String>> {
+    let page = match found {
+        Committed::Missing => "",
+        Committed::Plain(text) => text,
+        Committed::Other => bail!("it is not a plain file"),
+        Committed::BehindLink => bail!("a directory of its path is a link"),
+    };
+    if let Some(fault) = deploy_page::block_fault(page) {
+        bail!("{fault}");
+    }
+    let guards = guards_of(os, page);
+    let branches = branches_guarded(&guards);
+    Ok(branches.into_iter().map(String::from).collect())
+}
+
+/// Why `ns` itself does not merge the change request of `branch`: the page of `commit`, the base
+/// branch's newest, guards that, or cannot be read.
+pub fn merge_hold(
+    os: &dyn Os,
+    vcs: &dyn Vcs,
+    dir: &Path,
+    commit: &str,
+    branch: &str,
+) -> Result<Option<String>> {
+    let found = codeowners::committed_get(vcs, dir, commit, deploy_page::PATH)?;
+    Ok(match branches_committed(os, &found) {
+        Ok(branches) => branches
+            .iter()
+            .find(|guard| like(guard, branch))
+            .map(|guard| format!("{} guards `{MERGE} {guard}`, {SO}", deploy_page::PATH)),
+        Err(e) => Some(unread_hold(&format!("{e:#}"))),
+    })
+}
+
+/// As [`merge_hold`], where there is no page to read.
+pub fn unread_hold(why: &str) -> String {
+    format!(
+        "{} of the base branch cannot be read: {}, {SO}",
+        deploy_page::PATH,
+        reason_show(why)
+    )
+}
+
+/// The rules `ns` read are those of `base`, so it merges into no other branch.
+pub fn elsewhere_hold(into: &str, base: &str) -> String {
+    format!("the change request merges into `{into}` and not into the base branch `{base}`, {SO}")
+}
+
+pub fn is_hold(hold: &str) -> bool {
+    hold.ends_with(SO)
+}
+
 /// The branches whose merge is guarded by the deploy page of the repository of `seen`, as the base
 /// branch has it.
 fn branches_elsewhere(
@@ -152,21 +264,10 @@ fn branches_elsewhere(
 ) -> Result<Vec<String>> {
     let read = || {
         let found = forge.base_files_read(dir, seen, &[deploy_page::PATH])?;
-        let page = match found.as_slice() {
-            [Committed::Missing] => "",
-            [Committed::Plain(text)] => text,
-            [Committed::Other] => bail!("it is not a plain file"),
-            [Committed::BehindLink] => bail!("a directory of its path is a link"),
+        match found.as_slice() {
+            [found] => branches_committed(os, found),
             [] | [_, _, ..] => bail!("the forge did not give it"),
-        };
-        let lines = deploy_page::guarded_lines(page).unwrap_or_default();
-        let unread = |line: &&&str| line.starts_with(MERGE) && guarded_read(os, line).is_none();
-        if let Some(line) = lines.iter().find(unread) {
-            bail!("`{line}` names no one branch");
         }
-        let guards = guards_of(os, page);
-        let branches = branches_guarded(&guards);
-        Ok(branches.into_iter().map(String::from).collect())
     };
     read().with_context(|| format!("cannot read {}", page_elsewhere(seen)))
 }
@@ -280,20 +381,23 @@ pub fn tool_decide(
     place: Place,
     prompts: Prompts,
 ) -> Option<ToolGuarded> {
-    let guards = guards_read(os, root);
-    let branches = branches_guarded(&guards);
+    let page = PageHere::read(os, root);
+    let branches = branches_guarded(&page.guards);
     let ask = |found: &str| person_ask(place, prompts, found, YES);
     let sure = |seen: &ChangeRequestSeen| {
         asked.read == MergeRead::Whole
             && matches!(&asked.target, MergeTarget::Known(place) if place.names_repository_of(seen))
     };
     match elsewhere_find(os, forge, dir, asked, TOOL_FORM, &sure) {
-        Elsewhere::Unknown(why) if branches.is_empty() => {
+        Elsewhere::Unknown(why) if branches.is_empty() && page.fault.is_none() => {
             return Some(ToolGuarded::Asks(ask(&why)))
         }
         Elsewhere::Here | Elsewhere::Unknown(_) => {}
         Elsewhere::Unguarded => return None,
         Elsewhere::Asks(found) => return Some(ToolGuarded::Asks(ask(&found))),
+    }
+    if let Some(unread) = page.merge_unread() {
+        return Some(ToolGuarded::Asks(ask(&unread)));
     }
     if branches.is_empty() {
         return None;
@@ -337,11 +441,10 @@ fn merge_found(page: &str, branches: &[&str], branch: &str) -> Option<String> {
 
 /// Why a person is asked before any merge of the change request of `branch`.
 pub fn branch_guarded(os: &dyn Os, root: &Path, branch: &str) -> Option<String> {
-    merge_found(
-        deploy_page::PATH,
-        &branches_guarded(&guards_read(os, root)),
-        branch,
-    )
+    let page = PageHere::read(os, root);
+    let branches = branches_guarded(&page.guards);
+    page.merge_unread()
+        .or_else(|| merge_found(deploy_page::PATH, &branches, branch))
 }
 
 fn merge_unknown(page: &str, branches: &[&str], form: &str) -> String {
@@ -410,13 +513,13 @@ fn guard_find(
     os: &dyn Os,
     forge: &dyn Forge,
     dir: &Path,
-    guards: &[(String, Guarded)],
+    here: &PageHere,
     script: &str,
     words: &[String],
     merges: &mut Merges,
 ) -> Option<String> {
     let page = deploy_page::PATH;
-    for (line, guard) in guards {
+    for (line, guard) in &here.guards {
         match guard {
             Guarded::Command(guard) if command_meets(guard, words) => {
                 return Some(format!("{page} guards `{line}`, and this runs it."));
@@ -424,7 +527,7 @@ fn guard_find(
             Guarded::Command(_) | Guarded::Merge(_) => {}
         }
     }
-    let branches = branches_guarded(guards);
+    let branches = branches_guarded(&here.guards);
     let unknown = || merge_unknown(page, &branches, COMMAND_FORM);
     if let Some(asked) = forge.change_request_merge_read(words) {
         let sure = |seen: &ChangeRequestSeen| {
@@ -434,17 +537,22 @@ fn guard_find(
             Elsewhere::Here => {}
             Elsewhere::Unguarded => return None,
             Elsewhere::Asks(found) => return Some(found),
-            Elsewhere::Unknown(why) if branches.is_empty() => return Some(why),
-            Elsewhere::Unknown(_) => return Some(unknown()),
+            Elsewhere::Unknown(why) if branches.is_empty() && here.fault.is_none() => {
+                return Some(why)
+            }
+            Elsewhere::Unknown(_) => return Some(here.merge_unread().unwrap_or_else(unknown)),
         }
     }
-    if branches.is_empty() {
+    if here.fault.is_none() && branches.is_empty() {
         return None;
     }
     let action = forge.change_request_action_read(words)?;
     match action.verb {
         ChangeRequestVerb::Merge => {}
         ChangeRequestVerb::Close => return None,
+    }
+    if let Some(unread) = here.merge_unread() {
+        return Some(unread);
     }
     let known = merges
         .looked_up
@@ -583,6 +691,9 @@ mod tests {
             "merge: release-please--*",
             "merge: release # of each week",
             "git push origin v*",
+            "gh workflow run release[1].yml",
+            "git merge release",
+            "merge: {a,b}",
         ] {
             assert_eq!(line_fault(os.as_ref(), line), None, "{line}");
         }
@@ -590,6 +701,12 @@ mod tests {
             "merge:",
             "merge: a b",
             "Merge: release",
+            "merge : *",
+            "Merge release",
+            "MERGE",
+            "merge: v[1",
+            "merge: v1]",
+            "merge: v?",
             "- cargo publish",
             "* cargo publish",
             "1. cargo publish",

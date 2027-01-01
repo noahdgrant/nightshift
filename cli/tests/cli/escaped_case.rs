@@ -197,7 +197,8 @@ fn a_defect_that_got_past_review_is_proposed_as_a_case_in_one_commit_that_closes
     assert!(asked.contains(&format!("--title\n{title}\n")), "{asked}");
     let list = format!("- `{name}`: the change of #5, with a defect that #6 fixed\n");
     assert!(asked.contains(&list), "{asked}");
-    assert!(asked.trim_end().ends_with("Closes #12"), "{asked}");
+    assert!(asked.contains("\n\nCloses #12\n"), "{asked}");
+    assert!(asked.contains("--base\nmain\n"), "{asked}");
     assert!(gh_log(&cases.units.repo).contains("--label type:test,status:waiting-for-human"));
 
     let prompt = cases.read("escaped.prompt.1");

@@ -361,20 +361,15 @@ pub fn reserve_after_conflict_read(root: &Path) -> Result<bool> {
     })
 }
 
+/// As the main checkout has it. A merge is decided by `risk::Setting`, read from the base branch.
 pub fn risk_mode_read(root: &Path) -> Result<risk::Mode> {
     let document = document_read(root)?;
-    let Some(item) = document.get("merge").and_then(|m| m.get("risk")) else {
-        return Ok(risk::Mode::Record);
-    };
-    risk::Mode::ALL
-        .into_iter()
-        .find(|mode| item.as_str() == Some(mode.word()))
-        .with_context(|| {
-            format!(
-                "`merge.risk` in {} is not \"off\", \"record\" or \"hold\"",
-                file_find(root).display()
-            )
-        })
+    risk::Mode::read(&document).with_context(|| {
+        format!(
+            "`merge.risk` in {} is not \"off\", \"record\" or \"hold\"",
+            file_find(root).display()
+        )
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -75,23 +75,29 @@ pub fn exists(root: &Path) -> bool {
 pub fn guard_fault(root: &Path) -> Result<Option<String>> {
     let bytes = std::fs::read(root.join(PATH)).with_context(|| format!("cannot read {PATH}"))?;
     let page = String::from_utf8_lossy(&bytes);
-    let Some(lines) = guarded_lines(&page) else {
+    if guarded_lines(&page).is_none() {
         return Ok(Some(format!(
             "{PATH} does not list the commands a person must authorize, so nothing asks before a session runs one; add a block that starts with a line {GUARDED} and ends with a line ```, with one command to a line, such as `cargo publish`, or `merge: <branch>` for the merge of a change request, and leave it empty when a session may run them all"
         )));
-    };
+    }
+    Ok(block_fault(&page))
+}
+
+/// Why the guarded commands of `page` cannot all be read. `None` also for a page with no block.
+pub fn block_fault(page: &str) -> Option<String> {
+    let lines = guarded_lines(page)?;
     if page.lines().filter(|line| line.trim() == GUARDED).count() > 1 {
-        return Ok(Some(format!(
+        return Some(format!(
             "{PATH} has more than one block that starts with {GUARDED}, and only the first is read; put every line in that one"
-        )));
+        ));
     }
     let os = os::get();
-    Ok(lines.iter().find_map(|line| {
+    lines.iter().find_map(|line| {
         let fault = deploy_guard::line_fault(os.as_ref(), line)?;
         Some(format!(
             "`{line}` in the guarded commands of {PATH} {fault}"
         ))
-    }))
+    })
 }
 
 const POINTER: &str = "- **Deploy**: `docs/agents/deploy.md` says how the project is deployed, checked and rolled back, and the skill `ns-sdlc-release` makes a release by it. Never deploy or publish without the authorization it names.";

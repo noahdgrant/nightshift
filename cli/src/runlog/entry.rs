@@ -78,6 +78,8 @@ pub struct Entry {
     pub passed: Option<bool>,
     pub base_tested: Field<String>,
     pub not_merged: Field<String>,
+    #[serde(deserialize_with = "plain")]
+    pub guarded: Option<String>,
     #[serde(deserialize_with = "texts")]
     pub holds: Option<Vec<String>>,
     #[serde(deserialize_with = "plain")]

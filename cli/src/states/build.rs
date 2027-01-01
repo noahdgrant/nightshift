@@ -46,6 +46,8 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let earlier = BuildSummary::read(&dir, &id).ok();
     let base = ctx.vcs.workspace_base_find(&dir)?;
     let root = ctx.vcs.root_find(&ctx.from)?;
+    // Asked before the session, for a remote that fails then costs none.
+    let base_branch = ctx.vcs.base_branch_find(&root)?;
     let (skill, checks_note) = prompt_inputs(&dir, &root)?;
     let told = prompt(
         &skill,
@@ -83,7 +85,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     let mut session = reply.session.clone();
     // Asked before the checks, so whatever the asking changes is checked too.
     if summary.is_none() {
-        ctx.vcs.workspace_base_anchor(&root, &dir)?;
+        base_anchor(ctx, &dir, base_branch.as_deref())?;
         let base = ctx.vcs.workspace_base_find(&dir)?;
         let diff = ctx.vcs.change_diff(&dir, &base, "HEAD")?;
         let missing = Missing::Build {
@@ -117,7 +119,7 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
         }
         // The build may have rebased onto a base branch that moved, so the commits are counted
         // from where the branch now sits on it.
-        ctx.vcs.workspace_base_anchor(&root, &dir)?;
+        base_anchor(ctx, &dir, base_branch.as_deref())?;
         let base = ctx.vcs.workspace_base_find(&dir)?;
         if ctx.vcs.workspace_contains(&dir, &base)? {
             let n = ctx.vcs.workspace_commits_count(&dir, &base)?;
@@ -226,6 +228,13 @@ fn done(outcome: Outcome, summary: Option<PathBuf>) -> Done {
     let mut done = Done::from(outcome);
     done.facts.artifact = summary;
     done
+}
+
+fn base_anchor(ctx: &Context, dir: &Path, base_branch: Option<&str>) -> Result<()> {
+    match base_branch {
+        Some(base_branch) => ctx.vcs.workspace_base_anchor(dir, base_branch),
+        None => Ok(()),
+    }
 }
 
 fn squash(

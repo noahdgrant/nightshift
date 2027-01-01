@@ -399,6 +399,7 @@ mod tests {
             body: String::new(),
             state: ChangeState::Merged,
             head: "abc".into(),
+            base: Some("main".into()),
             merged_at: Some(100),
             merged_as: None,
         };

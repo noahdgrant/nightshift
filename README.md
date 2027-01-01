@@ -80,7 +80,7 @@ ns unit triage 12   # decides what the unit needs next, and says so on the issue
 ns unit run 12      # runs one state and stops, so you can look; run it again to go on
 ```
 
-The last state opens the change request and leaves the merge to you. When you trust it, `ns unit run 12 --gates auto` goes on without stopping, and `--merge` also merges once the checks pass, except for a path that has an owner in `.github/CODEOWNERS`. `ns init --factory` gives one to the files that decide whether a change passes. Add the paths you want to merge yourself.
+The last state opens the change request and leaves the merge to you. When you trust it, `ns unit run 12 --gates auto` goes on without stopping, and `--merge` also merges once the checks pass, except for a path that has an owner in `.github/CODEOWNERS` or a merge that `docs/agents/deploy.md` guards. `ns init --factory` gives one to the files that decide whether a change passes. Add the paths you want to merge yourself.
 
 You approve each spec, and the plan of a risky change, before anything is built from it. `ns unit list --attention` lists what waits for you and what to do. `ns unit define 12` works out a spec with you when an issue is too vague.
 

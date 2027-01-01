@@ -7,9 +7,10 @@ use crate::common::{file_clear, git, script, Repo};
 use crate::risk::{tools_kept, BARE};
 use crate::run::{
     base_advance_script, base_advanced, base_advanced_for_ship, base_moves_on_checks,
-    codeowners_set, conflict_resolved, forge_mark, gh_log, lines, main_published, manifest_set,
-    moves, origin, out_of_rounds, proof_prompts, read, review_prompt, review_prompts, run_args,
-    run_log, run_with, stuck_in, tools, Ci, Fakes, Summary, FAIL, INCONCLUSIVE, SOURCE_FREE,
+    codeowners_set, conflict_resolved, forge_mark, gh_log, lines, main_published,
+    manifest_committed, manifest_set, moves, origin, out_of_rounds, proof_prompts, read,
+    review_prompt, review_prompts, run_args, run_log, run_with, stuck_in, tools, Ci, Fakes,
+    Summary, FAIL, INCONCLUSIVE, SOURCE_FREE,
 };
 
 fn bin(repo: &Repo) -> std::path::PathBuf {
@@ -1952,7 +1953,7 @@ fn a_branch_moved_while_the_risk_classifier_runs_changes_neither_what_merges_nor
         main_published(&repo);
         codeowners_set(&repo, SOURCE_FREE);
         let path = tools_kept(&repo, &fakes);
-        manifest_set(&repo, "[merge]\nrisk = \"hold\"\n");
+        manifest_committed(&repo, "[merge]\nrisk = \"hold\"\n");
         script(&bin(&repo), "move-now", &move_script(&repo));
         let moves = format!("'{}/move-now';", bin(&repo).display());
         claude_hooked(&repo, &format!("printf '%b\\n' '{risk}'"), &moves);

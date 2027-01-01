@@ -7,11 +7,14 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::approvals::{Approvals, FileApprovals, Reach, Repository};
+use crate::deploy_guard::PageHere;
 use crate::forge::{ChangeRequestName, ChangeRequestPlace, ChangeRequestSeen, Forge};
 use crate::layer::{self, Layer};
 use crate::merge_guard::reason_show;
 use crate::merge_holds::{path_holds, two_people_find, unit_of};
 use crate::record::Record;
+use crate::runlog::RunLog;
+use crate::states::base;
 use crate::{deploy_guard, forge, merge_guard, os, record_approval, supervise, until, vcs};
 
 #[derive(ClapArgs, Default)]
@@ -89,8 +92,31 @@ pub fn run(args: Args) -> Result<()> {
     if let Some(warning) = warning_find(&args, &dir)? {
         eprintln!("ns: {warning}");
     }
+    let along = along_list(&args, &RunLog::open(vcs.as_ref(), &root)?)?;
     let now = os::get().time_now();
-    merges_approve(&args, &dir, now, &mut |event| println!("{event}"))
+    merges_approve(&args, &dir, now, &mut |event| {
+        println!("{event}");
+        if let Some(guarded) = event.get("guarded").and_then(Value::as_str) {
+            eprintln!("ns: {guarded}");
+        }
+    })?;
+    for said in along {
+        eprintln!("ns: {said}");
+    }
+    Ok(())
+}
+
+/// What merges with each unit named beside its own change.
+fn along_list(args: &Args, log: &RunLog) -> Result<Vec<String>> {
+    let mut along = Vec::new();
+    if args.revoke {
+        return Ok(along);
+    }
+    for unit in &args.units {
+        let noted = base::refusals_noted(log, &unit.to_string())?;
+        along.extend(noted.iter().map(|hold| format!("unit {unit}: {hold}")));
+    }
+    Ok(along)
 }
 
 /// Why this approval would answer for no change request that ns did not make.
@@ -121,7 +147,8 @@ fn merges_approve(
     } else {
         Reach::Units
     };
-    approve(&approvals, args, &reach, now, say)
+    let page = PageHere::read(os::get().as_ref(), &root);
+    approve(&approvals, args, &reach, &page, now, say)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -468,10 +495,27 @@ fn change_requests_approve(
     Ok(())
 }
 
+#[derive(Default, Serialize)]
+struct UnitsApproved<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unit: Option<u64>,
+    approved: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    until: Option<String>,
+    note: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    other_changes: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    beware: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    guarded: Option<String>,
+}
+
 fn approve(
     approvals: &dyn Approvals,
     args: &Args,
     reach: &Reach,
+    page: &PageHere,
     now: DateTime<Local>,
     say: &mut dyn FnMut(Value),
 ) -> Result<()> {
@@ -493,17 +537,19 @@ fn approve(
             };
             let until = until::deadline_find(now, time);
             approvals.approval_all_add(until, note, reach)?;
-            let until = until.to_rfc3339();
-            say(match reach {
-                Reach::Units => json!({ "approved": "all", "until": until, "note": note }),
-                Reach::Repository(name) => json!({
-                    "approved": "all",
-                    "until": until,
-                    "note": note,
-                    "other_changes": name,
-                    "beware": RELEASE,
-                }),
-            });
+            let (other_changes, beware) = match reach {
+                Reach::Units => (None, None),
+                Reach::Repository(name) => (Some(name.as_str()), Some(RELEASE)),
+            };
+            say(json!(UnitsApproved {
+                unit: None,
+                approved: "all",
+                until: Some(until.to_rfc3339()),
+                note,
+                other_changes,
+                beware,
+                guarded: page.approvals_overruled(),
+            }));
         }
         (false, false, units) if !units.is_empty() => {
             if args.until.is_some() {
@@ -511,7 +557,13 @@ fn approve(
             }
             for unit in units {
                 approvals.approval_unit_add(*unit, note, now)?;
-                say(json!({ "unit": unit, "approved": "unit", "note": note }));
+                say(json!(UnitsApproved {
+                    unit: Some(*unit),
+                    approved: "unit",
+                    note,
+                    guarded: page.approval_overruled(*unit),
+                    ..UnitsApproved::default()
+                }));
             }
         }
         (_, false, _) => bail!("name the units to approve, or use --all or --change-request"),
@@ -543,6 +595,7 @@ mod tests {
             &s,
             &parse(&["--all"]).unwrap(),
             &Reach::Units,
+            &PageHere::default(),
             at(1, 9),
             &mut |_| (),
         )
@@ -562,6 +615,7 @@ mod tests {
             &s,
             &parse(&["--all", "--until", "06:30"]).unwrap(),
             &Reach::Units,
+            &PageHere::default(),
             at(1, 22),
             &mut |_| (),
         )
@@ -604,6 +658,7 @@ mod tests {
             &store(tmp.path()),
             &args,
             &Reach::Units,
+            &PageHere::default(),
             at(1, 9),
             &mut |_| ()
         )
@@ -612,6 +667,7 @@ mod tests {
             &store(tmp.path()),
             &parse(&[]).unwrap(),
             &Reach::Units,
+            &PageHere::default(),
             at(1, 9),
             &mut |_| (),
         )

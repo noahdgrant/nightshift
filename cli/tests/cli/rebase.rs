@@ -4,6 +4,7 @@ use assert_cmd::Command;
 use serde_json::{json, Value};
 
 use crate::common::{git, script, Repo};
+use crate::deploy_hold::remote_down;
 use crate::night::in_half_a_day;
 use crate::run::origin;
 use crate::run::{
@@ -866,7 +867,7 @@ git update-ref refs/ns/base/ns/5 HEAD
 /// A rebase would put the unit's recorded base right.
 const REBASES_NOTHING: &str = "[merge]\nqueue = false\n[run]\nrebase_on_resume = false\n";
 
-fn review_needs(repo: &Repo, path: &str) -> Vec<String> {
+pub fn review_needs(repo: &Repo, path: &str) -> Vec<String> {
     let out = run_args(repo, path, &["unit", "show", "5"]).success();
     let shown: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
     let why = shown["needs"]["review"].as_array();
@@ -920,7 +921,7 @@ fn a_base_the_build_moved_is_refused_and_the_review_reads_the_whole_change_and_t
             .unwrap();
         assert_eq!(
             held,
-            format!("the unit's recorded base was {moved}, which is not a commit of the base branch, so a person merges it")
+            format!("the unit's recorded base was {moved}, which is not a commit of the base branch, so a person merges it: the change request also holds the commit between the base branch and that start, and merging or approving the unit merges it as well")
         );
         assert_eq!(events.last().unwrap()["waiting"], "merge");
         assert_eq!(review_needs(&repo, &path), [held.as_str().unwrap()], "{more}");
@@ -944,9 +945,13 @@ fn a_base_that_could_be_checked_after_all_is_not_shown_as_a_reason() {
     manifest_set(&repo, REBASES_NOTHING);
     let path = tools(&repo, &Fakes::passing());
     gates_to(&repo, &path, "review");
-    git(&repo.path, &["checkout", "-q", "--detach"]);
+    let main = git(&origin(&repo), &["rev-parse", "main"]);
+    git(&origin(&repo), &["update-ref", "-d", "refs/heads/main"]);
     gates_to(&repo, &path, "ship");
-    git(&repo.path, &["checkout", "-q", "main"]);
+    git(
+        &origin(&repo),
+        &["update-ref", "refs/heads/main", main.trim()],
+    );
     run_with(&repo, &path, &["--merge"]).success();
     assert!(run_log(&repo)
         .iter()
@@ -1088,25 +1093,20 @@ fn refusals_backdate(repo: &Repo) {
 
 #[test]
 fn a_unit_with_no_base_branch_to_check_against_is_left_for_a_person() {
-    let detach = |repo: &Repo| {
-        git(&repo.path, &["checkout", "-q", "--detach"]);
-    };
-    let delete = |repo: &Repo| {
-        git(&origin(repo), &["update-ref", "-d", "refs/heads/main"]);
-    };
-    for (gone, back, manifest) in [
-        (&detach as &dyn Fn(&Repo), false, ""),
-        (&detach, false, REBASES_NOTHING),
-        (&delete, false, ""),
-        (&delete, false, REBASES_NOTHING),
-        (&detach, true, ""),
-    ] {
+    let unread =
+        "docs/agents/deploy.md of the base branch cannot be read: the remote names none, so \
+                  a person merges it, and no approval given beforehand covers that";
+    for (back, manifest) in [(false, ""), (false, REBASES_NOTHING), (true, "")] {
         let (repo, path) = base_moved_by_the_build("", manifest);
         gates_to(&repo, &path, "review");
-        gone(&repo);
+        let main = git(&origin(&repo), &["rev-parse", "main"]);
+        git(&origin(&repo), &["update-ref", "-d", "refs/heads/main"]);
         gates_to(&repo, &path, "ship");
         if back {
-            git(&repo.path, &["checkout", "-q", "main"]);
+            git(
+                &origin(&repo),
+                &["update-ref", "refs/heads/main", main.trim()],
+            );
             git(&repo.path, &["update-ref", "refs/ns/base/ns/5", "main"]);
         }
         run_with(&repo, &path, &["--merge"]).success();
@@ -1117,10 +1117,149 @@ fn a_unit_with_no_base_branch_to_check_against_is_left_for_a_person() {
             .iter()
             .find_map(|e| e["not_merged"].as_str())
             .unwrap();
-        let unchecked = "for the remote has none or the main checkout is on no branch";
+        let unchecked = "for the remote names none";
         assert!(back || held.contains(unchecked), "{held}");
+        let also = (!back).then_some(unread);
+        let needs: Vec<&str> = [held].into_iter().chain(also).collect();
+        assert_eq!(review_needs(&repo, &path), needs);
+    }
+}
+
+#[test]
+fn what_else_merges_is_said_without_a_count_where_none_can_be_had() {
+    let (repo, path) = main_not_pushed(SOURCE_FREE, "");
+    gates_to(&repo, &path, "ship");
+    let start = git(&repo.path, &["rev-parse", "main"]);
+    let why = format!("the unit's recorded base was {}, which is not a commit of the base branch, so a person merges it: the change request may also hold commits between the base branch and that start, and merging or approving the unit merges them as well", start.trim());
+    // No `ship` has looked yet.
+    let out = run_args(&repo, &path, &["unit", "approve", "5"]).success();
+    let said = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+    assert_eq!(said, format!("ns: unit 5: {why}\n"));
+    run_args(&repo, &path, &["unit", "approve", "--revoke", "5"]).success();
+    // The rebase of `ship` gives the commits other names, and only the run that made it knows how
+    // many there were.
+    base_advanced(&repo, "other.txt", "other");
+    run_with(&repo, &path, &["--merge"]).success();
+    assert!(!gh_log(&repo).contains("pr merge"));
+    let counted = why.replace("may also hold commits", "also holds the commit");
+    let counted = counted.replace("merges them", "merges it");
+    assert_eq!(review_needs(&repo, &path), [counted]);
+}
+
+/// As `ns` wrote them before it named the commits that merge along.
+#[test]
+fn a_refusal_in_the_words_of_an_older_ns_is_still_read() {
+    let (repo, path) = main_not_pushed(SOURCE_FREE, "");
+    run_with(&repo, &path, &[]).success();
+    let start = git(&repo.path, &["rev-parse", "main"]);
+    let log = repo.path.join(".git/ns/runs.jsonl");
+    let ran = std::fs::read_to_string(&log).unwrap();
+    let ran: Vec<&str> = ran
+        .lines()
+        .filter(|l| !l.contains("\"base_refused\"") && !l.contains("\"holds\""))
+        .collect();
+    for (refused, held) in [
+        (
+            "the recorded base is not a commit of the base branch: a session moved it, or the unit started from commits that were not pushed, or the base branch was rewritten",
+            format!("the unit's recorded base was {}, which is not a commit of the base branch, so a person merges it", start.trim()),
+        ),
+        (
+            "the remote has no base branch to check the recorded base against, or the main checkout is on no branch",
+            "there was no base branch to check the unit's recorded base against, for the remote has none or the main checkout is on no branch, so a person merges it".to_string(),
+        ),
+    ] {
+        let refusal = json!({ "unit": "5", "state": "review", "base_refused": start.trim(), "why": refused, "at": 5 });
+        let left = json!({ "unit": "5", "state": "ship", "not_merged": held, "at": 6 });
+        std::fs::write(&log, format!("{}\n{refusal}\n", ran.join("\n"))).unwrap();
+        let needs = review_needs(&repo, &path);
+        assert_eq!(needs.len(), 1, "{needs:?}");
+        let (begins, _) = held.split_once(',').unwrap();
+        assert!(needs[0].starts_with(begins), "{needs:?}");
+        std::fs::write(&log, format!("{}\n{refusal}\n{left}\n", ran.join("\n"))).unwrap();
         assert_eq!(review_needs(&repo, &path), [held]);
     }
+}
+
+#[test]
+fn an_approval_says_what_else_merges_however_the_base_was_first_refused() {
+    let said = |repo: &Repo, path: &str| {
+        let out = run_args(repo, path, &["unit", "approve", "5"]).success();
+        String::from_utf8(out.get_output().stderr.clone()).unwrap()
+    };
+    let (repo, path) = main_not_pushed(SOURCE_FREE, "");
+    let main = git(&origin(&repo), &["rev-parse", "main"]);
+    let gone = format!(
+        "git --git-dir '{}' update-ref -d refs/heads/main",
+        origin(&repo).display()
+    );
+    script(&bin(&repo), "on-build", &gone);
+    run_with(&repo, &path, &["--merge"]).success();
+    let log = repo.path.join(".git/ns/runs.jsonl");
+    let ran = std::fs::read_to_string(&log).unwrap();
+    let unshipped: Vec<&str> = ran.lines().filter(|l| !l.contains("\"holds\"")).collect();
+    assert!(unshipped.len() < ran.lines().count());
+    for log_has in [unshipped.join("\n") + "\n", ran] {
+        std::fs::write(&log, log_has).unwrap();
+        let unchecked = said(&repo, &path);
+        assert!(unchecked.contains("no base branch to check"), "{unchecked}");
+        assert!(unchecked.contains("may also hold commits"), "{unchecked}");
+    }
+    run_args(&repo, &path, &["unit", "approve", "--revoke", "5"]).success();
+    git(
+        &origin(&repo),
+        &["update-ref", "refs/heads/main", main.trim()],
+    );
+    run_with(&repo, &path, &["--merge"]).success();
+    assert!(!gh_log(&repo).contains("pr merge"));
+    let counted = said(&repo, &path);
+    assert!(counted.contains("also holds the commit "), "{counted}");
+
+    // An older `ns` ended the hold before it said what merges along.
+    let ran = std::fs::read_to_string(&log).unwrap();
+    let tail = counted
+        .trim_end()
+        .split_once("a person merges it")
+        .unwrap()
+        .1;
+    assert!(ran.contains(tail), "{ran}");
+    std::fs::write(&log, ran.replace(tail, "")).unwrap();
+    let older = said(&repo, &path);
+    assert!(older.contains("may also hold commits"), "{older}");
+}
+
+#[test]
+fn a_remote_that_fails_after_a_build_that_rebased_changes_nothing_of_it() {
+    let repo = Repo::new();
+    main_published(&repo);
+    let down = bin(&repo).join("down").display().to_string();
+    repo.set_check(&format!("rm -f '{down}'"));
+    main_published(&repo);
+    let path = tools(&repo, &Fakes::passing());
+    remote_down(&repo, "");
+    let merged = |name| base_advance_script(&repo, name, "merged by another unit");
+    script(
+        &bin(&repo),
+        "on-build",
+        &format!(
+            "( {}; {} )\ngit fetch -q origin main && git rebase -q origin/main\ntouch '{down}'",
+            merged("one.txt"),
+            merged("two.txt"),
+        ),
+    );
+    let events = out_of(run(&repo, &path).success());
+    assert!(!PathBuf::from(&down).exists(), "the checks ran");
+    assert!(
+        events
+            .iter()
+            .all(|e| e.get("outcome").is_none_or(|o| o == "pass")),
+        "{events:?}"
+    );
+    assert!(!run_log(&repo)
+        .iter()
+        .any(|e| e.to_string().contains("squash")));
+    let prompt = review_prompt(&repo, 1);
+    assert!(prompt.contains("+++ b/thing.txt"), "{prompt}");
+    assert!(!prompt.contains("two.txt"), "{prompt}");
 }
 
 #[test]

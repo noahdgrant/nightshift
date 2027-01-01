@@ -2,23 +2,29 @@
 //! base, so nothing is judged from it: the base is worked out from the base branch as the remote
 //! has it, and a recorded base that is no commit of that branch is refused.
 
+use std::num::NonZeroUsize;
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
 use serde_json::json;
 
 use super::Context;
-use crate::runlog::{self, RunLog};
+use crate::runlog::{self, Entry, RunLog};
 use crate::state::State;
 use crate::vcs::Vcs;
 
 pub(super) const UNCHECKED_HOLD: &str =
-    "there was no base branch to check the unit's recorded base against, for the remote has none \
-     or the main checkout is on no branch, so a person merges it";
+    "there was no base branch to check the unit's recorded base against, for the remote names \
+     none, so a person merges it";
 
-const UNCHECKED_WHY: &str =
-    "the remote has no base branch to check the recorded base against, or the main checkout is on \
-     no branch";
+const UNCHECKED_WHY: &str = "the remote names no base branch to check the recorded base against";
+
+/// How each `ns` began [`UNCHECKED_HOLD`], for the run log keeps the words of an older one.
+const UNCHECKED_BEGINS: &str =
+    "there was no base branch to check the unit's recorded base against, ";
+
+/// What each `ns` wrote in [`UNCHECKED_WHY`], for the same reason.
+const UNCHECKED_SAYS: &str = "no base branch to check the recorded base against";
 
 pub(super) enum Base {
     /// Where the unit's branch leaves the base branch as the remote has it now, so that the diff
@@ -73,7 +79,8 @@ pub(super) fn recorded_check(
         state,
         recorded,
         "the recorded base is not a commit of the base branch: a session moved it, or the unit \
-         started from commits that were not pushed, or the base branch was rewritten",
+         started from commits that were not pushed or from another branch, or the base branch was \
+         rewritten",
     )
 }
 
@@ -112,22 +119,56 @@ fn refuse(ctx: &Context, root: &Path, state: State, recorded: &str, why: &str) -
     log.append(&event)
 }
 
-/// Leaves out a refused base that `base`, a commit of the base branch, holds: it was pushed since,
-/// as the commits of the main checkout a unit started from may be.
+/// Why a person merges `head`, for each refused base.
 pub(super) fn refusals_list(
     vcs: &dyn Vcs,
     root: &Path,
     dir: &Path,
     id: &str,
     base: &str,
+    head: &str,
 ) -> Result<Vec<String>> {
-    let mut why = Vec::new();
+    let refused = refused_find(vcs, root, dir, id, base)?.into_iter();
+    Ok(refused
+        .map(|refused| {
+            let along = along_count(vcs, dir, base, &refused, head);
+            refused_hold(&refused, along)
+        })
+        .collect())
+}
+
+/// Leaves out a refused base that `base`, a commit of the base branch, holds: it was pushed since,
+/// as the commits of the main checkout a unit started from may be.
+fn refused_find(
+    vcs: &dyn Vcs,
+    root: &Path,
+    dir: &Path,
+    id: &str,
+    base: &str,
+) -> Result<Vec<String>> {
+    let mut stand = Vec::new();
     for refused in RunLog::open(vcs, root)?.bases_refused(id)? {
         if !vcs.commit_contains(dir, base, &refused)? {
-            why.push(refused_hold(&refused));
+            stand.push(refused);
         }
     }
-    Ok(why)
+    Ok(stand)
+}
+
+/// How many commits of `head` are there only for the unit started from `refused`. `None` when
+/// `head` no longer holds `refused` itself, as after a rebase, or git cannot tell.
+fn along_count(
+    vcs: &dyn Vcs,
+    dir: &Path,
+    base: &str,
+    refused: &str,
+    head: &str,
+) -> Option<NonZeroUsize> {
+    if !vcs.commit_contains(dir, head, refused).ok()? {
+        return None;
+    }
+    let along = vcs.commits_only_list(dir, refused, &[base]).ok()?;
+    NonZeroUsize::new(along.len())
 }
 
 pub(super) fn refused(
@@ -139,17 +180,93 @@ pub(super) fn refused(
 ) -> Result<bool> {
     match base {
         Base::OfBranch { fork, .. } => {
-            Ok(!refusals_list(ctx.vcs.as_ref(), root, dir, id, fork)?.is_empty())
+            Ok(!refused_find(ctx.vcs.as_ref(), root, dir, id, fork)?.is_empty())
         }
         Base::Unchecked(_) => Ok(true),
     }
 }
 
-fn refused_hold(refused: &str) -> String {
+const REFUSED: &str = "the unit's recorded base was ";
+
+/// How each `ns` began [`refused_hold`]: an older one ended there.
+fn refused_begins(refused: &str) -> String {
     format!(
-        "the unit's recorded base was {refused}, which is not a commit of the base branch, so a \
+        "{REFUSED}{refused}, which is not a commit of the base branch, so a \
          person merges it"
     )
+}
+
+/// Whether both refuse one commit, whatever else they say of it.
+pub(super) fn refusal_same(one: &str, other: &str) -> bool {
+    let refused = |why: &str| {
+        let (refused, _) = why.strip_prefix(REFUSED)?.split_once(',')?;
+        Some(refused.to_string())
+    };
+    refused(one).is_some_and(|commit| refused(other) == Some(commit))
+}
+
+/// `along` is how many commits merge with the unit's own.
+fn refused_hold(refused: &str, along: Option<NonZeroUsize>) -> String {
+    let (holds, them) = match along.map(NonZeroUsize::get) {
+        Some(1) => ("also holds the commit".to_string(), "it"),
+        Some(n) => (format!("also holds the {n} commits"), "them"),
+        None => ("may also hold commits".to_string(), "them"),
+    };
+    format!(
+        "{}: the change request {holds} between the base branch and that start, and merging or \
+         approving the unit merges {them} as well",
+        refused_begins(refused)
+    )
+}
+
+/// The refusals of the unit, each with what else an approval merges, as far as the run log tells.
+pub fn refusals_noted(log: &RunLog, id: &str) -> Result<Vec<String>> {
+    let entries = log.entries_of(id)?;
+    if let Some(holds) = log.holds_last(id)? {
+        let refused: Vec<&str> = entries
+            .iter()
+            .filter_map(|e| e.base_refused.text())
+            .collect();
+        let noted = holds.into_iter().filter_map(|hold| {
+            if hold.starts_with(UNCHECKED_BEGINS) {
+                return Some(unchecked_noted(&hold));
+            }
+            let of = refused
+                .iter()
+                .find(|r| hold.starts_with(&refused_begins(r)))?;
+            // An older `ns` did not say what merges along.
+            let older = hold == refused_begins(of);
+            Some(if older { refused_hold(of, None) } else { hold })
+        });
+        return Ok(noted.collect());
+    }
+    let mut stand = Vec::new();
+    for entry in &entries {
+        let Some(refused) = entry.base_refused.text() else {
+            continue;
+        };
+        if log.base_refusal_stands(id, refused)? == Some(true) {
+            stand.push(if unchecked(entry) {
+                unchecked_noted(UNCHECKED_HOLD)
+            } else {
+                refused_hold(refused, None)
+            });
+        }
+    }
+    Ok(stand)
+}
+
+fn unchecked_noted(hold: &str) -> String {
+    format!(
+        "{hold}: the change request may also hold commits that are not the unit's own, and merging \
+         or approving the unit merges them as well"
+    )
+}
+
+/// Whether a refusal says only that there was no base branch to check the commit against.
+fn unchecked(refusal: &Entry) -> bool {
+    let why = refusal.why.as_deref();
+    why.is_some_and(|why| why.contains(UNCHECKED_SAYS))
 }
 
 /// The holds of [`refusals_list`] and [`UNCHECKED_HOLD`] as far as the run log tells, for a caller
@@ -170,20 +287,25 @@ pub(super) fn refusals_logged(
         if entry.passed == Some(true) {
             holds.retain(|(refused, _)| rechecked != Some(refused.as_str()));
         } else if let Some(refused) = entry.base_refused.text().or(rechecked) {
-            let why = if entry.why.as_deref() == Some(UNCHECKED_WHY) {
+            let why = if unchecked(&entry) {
                 UNCHECKED_HOLD.to_string()
             } else {
-                refused_hold(refused)
+                refused_hold(refused, None)
             };
             seen.push(refused.to_string());
             holds.push((refused.to_string(), why));
         } else if let Some(why) = entry.not_merged.text() {
             // `ship` asked the remote, and it gives a refusal before any other reason.
-            if why == UNCHECKED_HOLD {
+            let of_none = |why: &str| why.starts_with(UNCHECKED_BEGINS);
+            if of_none(why) {
+                let said = holds.iter_mut().filter(|(_, why)| of_none(why));
+                said.for_each(|(_, said)| *said = why.to_string());
                 let last = seen.last().cloned().unwrap_or_default();
                 holds.push((last, why.to_string()));
-            } else if let Some(refused) = seen.iter().find(|r| why == refused_hold(r)) {
-                holds.retain(|(_, why)| why != UNCHECKED_HOLD);
+            } else if let Some(refused) = seen.iter().find(|r| why.starts_with(&refused_begins(r)))
+            {
+                // What `ship` said of this commit knows how many commits there are.
+                holds.retain(|(of, why)| of != refused && !of_none(why));
                 holds.push((refused.clone(), why.to_string()));
             } else {
                 holds.clear();

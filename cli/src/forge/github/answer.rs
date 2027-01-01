@@ -371,6 +371,7 @@ pub struct PullListed {
     pub title: Option<String>,
     pub body: Option<String>,
     pub head_ref_oid: Option<String>,
+    pub base_ref_name: Option<String>,
     pub merged_at: Option<String>,
     pub merge_commit: Option<MergeCommit>,
 }

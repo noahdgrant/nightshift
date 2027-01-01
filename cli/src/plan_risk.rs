@@ -160,7 +160,9 @@ pub fn judge(
                     "the base branch has no file {path}, and it is not said to be new"
                 )))
             }
-            (FileKind::Other, _) => return Ok(Risk::Hold(format!("{path} is not a plain file"))),
+            (FileKind::Directory | FileKind::Other, _) => {
+                return Ok(Risk::Hold(format!("{path} is not a plain file")))
+            }
         }
     }
     let paths: Vec<String> = files.into_iter().map(|f| f.path).collect();
