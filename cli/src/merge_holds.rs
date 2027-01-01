@@ -99,6 +99,17 @@ impl Held {
         }
     }
 
+    /// Has it held also where nothing else holds it, so that the approval of a release answers for it
+    /// and is logged.
+    pub fn release_add(&mut self) {
+        match self {
+            Held::Untold(_) => {}
+            Held::For { reasons, .. } => {
+                reasons.push(format!("{} guards it", crate::deploy_page::PATH));
+            }
+        }
+    }
+
     /// Whether `ship` left it because the deploy page guards its merge.
     pub fn deploy_guarded(&self) -> bool {
         match self {

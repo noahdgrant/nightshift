@@ -6,7 +6,7 @@ use clap::Args as ClapArgs;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::approvals::{Approvals, FileApprovals, Reach, Repository};
+use crate::approvals::{Approvals, Covers, FileApprovals, Reach, Repository};
 use crate::deploy_guard::PageHere;
 use crate::forge::{ChangeRequestName, ChangeRequestPlace, ChangeRequestSeen, Forge};
 use crate::layer::{self, Layer};
@@ -42,6 +42,10 @@ pub struct Args {
     /// no later one. The merge must name that commit. Can be given more than once.
     #[arg(long, value_name = "NUMBER", conflicts_with_all = ["units", "all", "until", "spec", "plan"])]
     change_request: Vec<u64>,
+    /// Let sessions make the merge of the `--change-request` also where the deploy page guards it, as
+    /// that of a release. The page on its base branch must allow that.
+    #[arg(long, requires = "change_request", conflicts_with_all = ["all", "units", "repository", "revoke"])]
+    release: bool,
     /// The repository of the `--change-request`, when it is another: `owner/name`, or a name alone
     /// for the owner of this one.
     #[arg(long, value_parser = RepositoryNamed::parse, requires = "change_request")]
@@ -243,6 +247,15 @@ impl Message {
                 },
                 command: format!("ns unit approve --change-request {given}"),
             }),
+            // A repository of this name is written with its owner.
+            ["approve" | "Approve", "release", given] => Some(Message {
+                args: Args {
+                    change_request: vec![number_read(given)?],
+                    release: true,
+                    ..Args::default()
+                },
+                command: format!("ns unit approve --change-request {given} --release"),
+            }),
             ["approve" | "Approve", repository, given] => {
                 let repository = RepositoryNamed::parse(repository).ok()?;
                 Some(Message {
@@ -312,8 +325,7 @@ impl Message {
         if warning.is_some() && !covers_units {
             let forge = forge::get();
             let repository = repository_find(forge.as_ref(), &root, &self.args)?;
-            let numbers = &self.args.change_request;
-            change_requests_find(forge.as_ref(), &root, &checkout, &repository, numbers)?;
+            change_requests_find(forge.as_ref(), &root, &checkout, &repository, &self.args)?;
             return Err(Unanswerable(CHECKS_OFF.to_string()).into());
         }
         let mut said = Vec::new();
@@ -355,7 +367,7 @@ fn change_requests_find(
     root: &Path,
     checkout: &Path,
     repository: &Repository,
-    numbers: &[u64],
+    args: &Args,
 ) -> Result<Vec<(u64, ChangeRequestSeen)>> {
     let find = |number: &u64| {
         let place = ChangeRequestPlace {
@@ -377,12 +389,12 @@ fn change_requests_find(
                 seen
             }
         };
-        match unanswerable_find(forge, root, checkout, repository, *number, &seen)? {
+        match unanswerable_find(forge, root, checkout, repository, *number, &seen, args)? {
             Some(why) => Err(Unanswerable(why).into()),
             None => Ok((*number, seen)),
         }
     };
-    numbers.iter().map(find).collect()
+    args.change_request.iter().map(find).collect()
 }
 
 fn unanswerable_find(
@@ -392,6 +404,7 @@ fn unanswerable_find(
     repository: &Repository,
     number: u64,
     seen: &ChangeRequestSeen,
+    args: &Args,
 ) -> Result<Option<String>> {
     let named = match repository {
         Repository::Own => format!("change request {number}"),
@@ -417,14 +430,34 @@ fn unanswerable_find(
         return Ok(Some(format!("{named} is from a fork, and no approval given beforehand covers one: merge it yourself")));
     }
     let os = os::get();
-    let guard = match repository {
-        Repository::Own => deploy_guard::branch_guarded(os.as_ref(), checkout, &seen.head.branch),
-        Repository::Other(_) => deploy_guard::elsewhere_guarded(os.as_ref(), forge, root, seen)?,
-    };
-    if let Some(guard) = guard {
-        return Ok(Some(format!(
-            "no approval given beforehand covers {named}: {guard} Merge it yourself"
-        )));
+    let refusal = || deploy_guard::release_refusal(os.as_ref(), forge, root, seen);
+    if args.release {
+        if let Some(why) = refusal() {
+            return Ok(Some(format!(
+                "{named} is not approved as a release: {why}. Merge it yourself"
+            )));
+        }
+    } else {
+        let guard = match repository {
+            Repository::Own => {
+                deploy_guard::branch_guarded(os.as_ref(), checkout, &seen.head.branch)
+                    .map(|guard| (guard, refusal().is_none()))
+            }
+            Repository::Other(_) => {
+                deploy_guard::elsewhere_guarded(os.as_ref(), forge, root, seen)?
+                    .map(|guard| (guard, false))
+            }
+        };
+        if let Some((guard, in_chat)) = guard {
+            let instead = if in_chat {
+                format!("To release it, send `approve release {number}` as a whole message, or merge it yourself")
+            } else {
+                "Merge it yourself".to_string()
+            };
+            return Ok(Some(format!(
+                "no approval given beforehand covers {named}: {guard} {instead}"
+            )));
+        }
     }
     let holds = path_holds(forge, root, seen);
     let holds = match repository {
@@ -479,14 +512,19 @@ fn change_requests_approve(
         }
         return Ok(());
     }
-    let numbers = &args.change_request;
-    let found = change_requests_find(forge, root, checkout, &repository, numbers)?;
+    let found = change_requests_find(forge, root, checkout, &repository, args)?;
     let note = args.note.as_deref();
     for (number, seen) in &found {
-        approvals.approval_change_request_add(&repository, *number, seen, note)?;
+        let covers = if args.release {
+            approvals.approval_release_add(*number, seen, note)?;
+            Covers::Release
+        } else {
+            approvals.approval_change_request_add(&repository, *number, seen, note)?;
+            Covers::ChangeRequest
+        };
         say(json!(ChangeRequestApproved {
             change_request: *number,
-            approved: "change_request",
+            approved: covers.name(),
             commit: &seen.commit,
             note,
             repository: args.repository.as_ref().map(|_| seen.repository_short()),

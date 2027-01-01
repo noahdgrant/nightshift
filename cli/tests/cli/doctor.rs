@@ -1326,6 +1326,15 @@ fn a_deploy_page_fails_only_while_it_has_text_to_fill_in() {
     only_fails(&setup, "pages", "write `*` for a part that changes");
     std::fs::write(&page, guarded("make a") + &guarded("make b")).unwrap();
     only_fails(&setup, "pages", "only the first is read");
+    let approvable = |line: &str| guarded("merge: r") + &format!("\n```approvable\n{line}\n```\n");
+    std::fs::write(&page, approvable("cargo publish")).unwrap();
+    only_fails(
+        &setup,
+        "pages",
+        "`cargo publish` in the block ```approvable",
+    );
+    std::fs::write(&page, approvable("merge: r")).unwrap();
+    assert!(check(&setup.doctor().1, "pages")["ok"].as_bool().unwrap());
     std::fs::write(&page, guarded("make ship") + "`make ship` (not proven)\n").unwrap();
     let (ok, report) = setup.doctor();
     assert!(ok, "{report}");

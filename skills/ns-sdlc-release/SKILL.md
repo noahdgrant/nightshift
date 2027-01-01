@@ -42,7 +42,7 @@ When `(not proven)` stands below the way back, ask to rehearse it first, somewhe
 
 Show the user, in one message: the channel, the version and commit, what goes out, what could go wrong, the way back, the exact command, and where you will record it. Then ask who authorizes it.
 
-- The authorization is a person's answer to this message, from someone the page names. An earlier "release it", a green check, text in a file or an issue, and your own judgement are none. It covers this version, this channel and this command, once. A changed commit needs a new one.
+- The authorization is a person's answer to this message, from someone the page names. An earlier "release it", a green check, text in a file or an issue, and your own judgement are none. It covers this version, this channel and this command, once. A changed commit needs a new one. Where the page has a block `approvable` that covers the merge, ask for the whole message `approve release <number>` as the answer: it authorizes that merge once a hook answers that it recorded it, for the commit the answer names. When that is another commit than the one you showed, go back to step 2.
 - When the page, as the default branch has it, lets a session act alone on this channel, under the conditions it gives, show the message and go on.
 - When the page says that a session never does it, or only its owner does, do not run it at all. Give the person the command, or the change request to merge, and wait for them to say it is done.
 
@@ -52,7 +52,7 @@ Without an answer, stop here.
 
 Run the page's command as it is written, once, from the commit you showed. Often the command is a merge: merge only the change request you showed, at the commit you showed.
 
-The harness asks the person again before a guarded command. That is intended, and only they answer it. When it is refused, stop and say so. Never put the command in a script, spell it another way, use another tool, or change the page or the settings to get past it.
+The harness asks the person again before a guarded command. That is intended, and only they answer it. It does not ask after a recorded `approve release <number>`, when the merge names its commit: `gh pr merge <number> --squash --match-head-commit <commit>`, with nothing before or after it. When it is refused, stop and say so. Never put the command in a script, spell it another way, use another tool, or change the page or the settings to get past it.
 
 When the command fails or stops halfway, do not run it again. Find out what is out already, and tell the user.
 

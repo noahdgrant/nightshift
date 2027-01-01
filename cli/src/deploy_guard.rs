@@ -1,6 +1,7 @@
 //! Asks a person before a session runs a command that the deploy page guards. The harness's own
 //! question is the authorization: the session cannot answer it, and needs nothing kept that it
-//! could write itself.
+//! could write itself. Only for a merge in the block `approvable` of the page on the base branch is
+//! a kept approval enough, and a session with full access to the machine could write that one.
 //!
 //! It cannot see what a script or an alias runs, what a variable or a substitution stands for, or
 //! another spelling of the same command. A session can also edit the page or the harness's
@@ -86,6 +87,14 @@ pub fn line_fault(os: &dyn Os, line: &str) -> Option<&'static str> {
     }
 }
 
+/// The branch of a line `merge: <branch>` that has no fault.
+pub fn merge_branch_read(os: &dyn Os, line: &str) -> Option<String> {
+    match (line_fault(os, line), guarded_read(os, line)) {
+        (None, Some(Guarded::Merge(branch))) => Some(branch),
+        (Some(_), _) | (None, Some(Guarded::Command(_)) | None) => None,
+    }
+}
+
 /// `None` when the page guards none of the commands. When it cannot be read whole, only what it can
 /// be read to guard and every merge are asked about. A merge that names another repository is held
 /// to the page there instead, and asked about when that cannot be read.
@@ -94,13 +103,12 @@ pub fn decide(
     forge: &dyn Forge,
     call: &ShellCommand,
     dir: &Path,
-    root: &Path,
+    page: &PageHere,
     place: Place,
 ) -> Option<Decision> {
-    let page = PageHere::read(os, root);
     let mut merges = Merges::default();
     let found = commands_find(os, &call.script).iter().find_map(|words| {
-        let found = guard_find(os, forge, dir, &page, &call.script, words, &mut merges);
+        let found = guard_find(os, forge, dir, page, &call.script, words, &mut merges);
         merges.branch_moved |= words.iter().skip(1).any(|w| MOVES.contains(&w.as_str()));
         found
     })?;
@@ -124,6 +132,8 @@ fn page_read(root: &Path) -> std::io::Result<String> {
 pub struct PageHere {
     guards: Vec<(String, Guarded)>,
     fault: Option<String>,
+    /// The branch whose merge a person approved as a release.
+    approved: Option<String>,
 }
 
 impl PageHere {
@@ -132,12 +142,29 @@ impl PageHere {
             Ok(page) => PageHere {
                 guards: guards_of(os, &page),
                 fault: deploy_page::block_fault(&page),
+                approved: None,
             },
             Err(e) => PageHere {
                 guards: Vec::new(),
                 fault: Some(format!("{e:#}")),
+                approved: None,
             },
         }
+    }
+
+    /// The page with the merge of `branch` left to the approval a person gave of it.
+    pub fn approved(self, branch: &str) -> PageHere {
+        PageHere {
+            approved: Some(branch.to_string()),
+            ..self
+        }
+    }
+
+    fn merge_found(&self, branch: &str) -> Option<String> {
+        if self.approved.as_deref() == Some(branch) {
+            return None;
+        }
+        merge_found(deploy_page::PATH, &branches_guarded(&self.guards), branch)
     }
 
     fn merge_unread(&self) -> Option<String> {
@@ -201,14 +228,18 @@ fn page_elsewhere(seen: &ChangeRequestSeen) -> String {
     format!("{} of {}", deploy_page::PATH, seen.repository_short())
 }
 
-/// The branches whose merge the page guards, as a base branch has it.
-fn branches_committed(os: &dyn Os, found: &Committed) -> Result<Vec<String>> {
-    let page = match found {
+fn page_committed(found: &Committed) -> Result<&str> {
+    Ok(match found {
         Committed::Missing => "",
         Committed::Plain(text) => text,
         Committed::Other => bail!("it is not a plain file"),
         Committed::BehindLink => bail!("a directory of its path is a link"),
-    };
+    })
+}
+
+/// The branches whose merge the page guards, as a base branch has it.
+fn branches_committed(os: &dyn Os, found: &Committed) -> Result<Vec<String>> {
+    let page = page_committed(found)?;
     if let Some(fault) = deploy_page::block_fault(page) {
         bail!("{fault}");
     }
@@ -262,14 +293,50 @@ fn branches_elsewhere(
     dir: &Path,
     seen: &ChangeRequestSeen,
 ) -> Result<Vec<String>> {
+    page_of_base(forge, dir, seen)
+        .and_then(|found| branches_committed(os, &found))
+        .with_context(|| format!("cannot read {}", page_elsewhere(seen)))
+}
+
+fn page_of_base(forge: &dyn Forge, dir: &Path, seen: &ChangeRequestSeen) -> Result<Committed> {
+    let mut found = forge.base_files_read(dir, seen, &[deploy_page::PATH])?;
+    match (found.pop(), found.is_empty()) {
+        (Some(page), true) => Ok(page),
+        (Some(_), false) | (None, _) => bail!("the forge did not give it"),
+    }
+}
+
+/// Why no message in the chat approves the merge of `seen` as a release. The page of the base branch
+/// says it, for a session can edit the one of its checkout.
+pub fn release_refusal(
+    os: &dyn Os,
+    forge: &dyn Forge,
+    dir: &Path,
+    seen: &ChangeRequestSeen,
+) -> Option<String> {
+    let (page, base) = (deploy_page::PATH, &seen.base);
     let read = || {
-        let found = forge.base_files_read(dir, seen, &[deploy_page::PATH])?;
-        match found.as_slice() {
-            [found] => branches_committed(os, found),
-            [] | [_, _, ..] => bail!("the forge did not give it"),
+        let found = page_of_base(forge, dir, seen)?;
+        let text = page_committed(&found)?;
+        if let Some(fault) = deploy_page::approvable_fault(text) {
+            bail!("{fault}");
         }
+        let lines = deploy_page::approvable_lines(text).unwrap_or_default();
+        anyhow::Ok(lines.iter().any(|line| {
+            merge_branch_read(os, line).is_some_and(|branch| like(&branch, &seen.head.branch))
+        }))
     };
-    read().with_context(|| format!("cannot read {}", page_elsewhere(seen)))
+    match read() {
+        Ok(true) => None,
+        Ok(false) => Some(format!(
+            "{page} on `{base}` does not let a person approve the merge of `{}` in the chat, for which it needs a block that starts with ```approvable and has `{MERGE} <branch>`",
+            seen.head.branch
+        )),
+        Err(e) => Some(format!(
+            "{page} on `{base}` cannot be read: {}",
+            reason_show(&format!("{e:#}"))
+        )),
+    }
 }
 
 /// Why a person is asked before any merge of `seen`, which is in another repository than the
@@ -365,6 +432,18 @@ pub enum ToolGuarded {
 }
 
 impl ToolGuarded {
+    pub fn said_add(self, more: &str) -> ToolGuarded {
+        let add = |decision| match decision {
+            Decision::Ask(why) => Decision::Ask(format!("{why} {more}")),
+            Decision::Refuse(why) => Decision::Refuse(format!("{why} {more}")),
+            Decision::Allow(why) => Decision::Allow(why),
+        };
+        match self {
+            ToolGuarded::Asks(decision) => ToolGuarded::Asks(add(decision)),
+            ToolGuarded::NamedTooLittle(decision) => ToolGuarded::NamedTooLittle(add(decision)),
+        }
+    }
+
     pub fn decision(self) -> Decision {
         match self {
             ToolGuarded::Asks(decision) | ToolGuarded::NamedTooLittle(decision) => decision,
@@ -377,11 +456,10 @@ pub fn tool_decide(
     forge: &dyn Forge,
     asked: &MergeAsked,
     dir: &Path,
-    root: &Path,
+    page: &PageHere,
     place: Place,
     prompts: Prompts,
 ) -> Option<ToolGuarded> {
-    let page = PageHere::read(os, root);
     let branches = branches_guarded(&page.guards);
     let ask = |found: &str| person_ask(place, prompts, found, YES);
     let sure = |seen: &ChangeRequestSeen| {
@@ -414,7 +492,7 @@ pub fn tool_decide(
     let Some((branch, same)) = seen else {
         return Some(ToolGuarded::Asks(unknown()));
     };
-    if let Some(found) = merge_found(deploy_page::PATH, &branches, &branch) {
+    if let Some(found) = page.merge_found(&branch) {
         return Some(ToolGuarded::Asks(ask(&found)));
     }
     match asked.read {
@@ -442,9 +520,7 @@ fn merge_found(page: &str, branches: &[&str], branch: &str) -> Option<String> {
 /// Why a person is asked before any merge of the change request of `branch`.
 pub fn branch_guarded(os: &dyn Os, root: &Path, branch: &str) -> Option<String> {
     let page = PageHere::read(os, root);
-    let branches = branches_guarded(&page.guards);
-    page.merge_unread()
-        .or_else(|| merge_found(deploy_page::PATH, &branches, branch))
+    page.merge_unread().or_else(|| page.merge_found(branch))
 }
 
 fn merge_unknown(page: &str, branches: &[&str], form: &str) -> String {
@@ -569,7 +645,7 @@ fn guard_find(
         }
     };
     if let Some(branch) = &branch {
-        if let Some(found) = merge_found(page, &branches, branch) {
+        if let Some(found) = here.merge_found(branch) {
             return Some(found);
         }
         // One that is not read whole may merge another than the one that was looked up.

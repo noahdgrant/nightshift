@@ -351,6 +351,19 @@ mod tests {
     }
 
     #[test]
+    fn the_release_skill_takes_the_message_of_a_release_for_the_commit_it_showed() {
+        let skill = load(RELEASE).unwrap();
+        for needed in [
+            "the whole message `approve release <number>`",
+            "once a hook answers that it recorded it, for the commit the answer names",
+            "When that is another commit than the one you showed, go back to step 2",
+            "--match-head-commit",
+        ] {
+            assert!(skill.contains(needed), "{needed}");
+        }
+    }
+
+    #[test]
     fn the_ship_skill_merges_only_what_every_check_and_a_review_passed_and_a_person_allowed() {
         let skill = load(SHIP).unwrap();
         for needed in [

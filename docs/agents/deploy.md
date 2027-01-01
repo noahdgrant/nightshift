@@ -8,14 +8,14 @@ How a version of `ns` is released, how to tell that it worked, and what can be u
 
 | Channel | Who may authorize a release to it |
 | --- | --- |
-| The GitHub releases of `noahdgrant/nightshift`, and no package registry | The owner, Noah Grant, for each release. A session may merge only after the owner said yes to that release and to the question of the hook below. |
+| The GitHub releases of `noahdgrant/nightshift`, and no package registry | The owner, Noah Grant, for each release. A session may merge only after the owner said yes to that release, and either answered the question of the hook below or sent `approve release <number>`. |
 
 ## Deploy
 
 Merge the change request that release-please keeps open, from `release-please--branches--main`:
 
 ```sh
-gh pr merge <number> --squash
+gh pr merge <number> --squash --match-head-commit <commit>
 ```
 (not proven)
 
@@ -42,7 +42,7 @@ ns pin set <version>
 
 ## Guarded commands
 
-A hook of `ns` has a person asked before a session runs one of these. It refuses where nobody can be asked: in a session that skips permission questions, or one `ns` started. Then the owner merges on the forge. It knows a command by its text alone, so a script or another spelling passes it and still needs the owner's word.
+A hook of `ns` has a person asked before a session runs one of these. It refuses where nobody can be asked: in a session that skips permission questions, or one `ns` started. Then the owner merges on the forge, or in a session that `ns` did not start sends the whole message `approve release <number>`, which covers that merge at the commit the change request has then. It knows a command by its text alone, so a script or another spelling passes it and still needs the owner's word.
 
 ```guarded
 merge: release-please--*
@@ -61,4 +61,10 @@ git push --tags
 git push origin --tags
 git push origin * --tags
 git push --follow-tags
+```
+
+The merges that message may cover:
+
+```approvable
+merge: release-please--*
 ```

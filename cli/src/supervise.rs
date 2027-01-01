@@ -556,7 +556,7 @@ impl Merging<'_> {
     }
 }
 
-fn merge_unnamed_say(seen: &ChangeRequestSeen, lacks: &str) -> String {
+pub fn merge_unnamed_say(seen: &ChangeRequestSeen, lacks: &str) -> String {
     let ChangeRequestSeen {
         number,
         url,
@@ -1317,6 +1317,17 @@ mod tests {
             _: &crate::approvals::Repository,
             _: u64,
         ) -> Result<()> {
+            unreachable!()
+        }
+        fn approval_release_add(
+            &self,
+            _: u64,
+            _: &ChangeRequestSeen,
+            _: Option<&str>,
+        ) -> Result<()> {
+            unreachable!()
+        }
+        fn approval_release_find(&self, _: &ChangeRequestSeen) -> Result<Option<Approval>> {
             unreachable!()
         }
         fn approval_change_request_find(
