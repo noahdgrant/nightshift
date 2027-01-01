@@ -38,7 +38,9 @@ enum Saves {
     Nothing,
 }
 
-const SECONDS_FOR_A_SLOW_BUILD: &str = "5";
+/// Reached by a session that is claimed and never ended. One that ends does so while the run is
+/// paused, so the limit never meets it.
+const SHORT_LIMIT: [&str; 2] = ["--harness-timeout-seconds", "1"];
 
 const SAVED_MODEL: &str = "claude-sub-5-5";
 const SAVED_TOKENS: [u64; 4] = [11, 22, 33, 44];
@@ -658,11 +660,58 @@ impl Watched {
         line["offer"].as_str().unwrap().to_string()
     }
 
+    /// Runs `work` while `ns` stands still, so the time of a session starts to count after it.
+    fn paused<T>(&self, repo: &Repo, work: impl FnOnce() -> T) -> T {
+        let pid = self.run.id();
+        let signal = |name: &str| {
+            let sent = Command::new("kill")
+                .args([name, &pid.to_string()])
+                .status()
+                .unwrap();
+            assert!(sent.success());
+        };
+        let stands_still = || {
+            std::fs::read_dir(format!("/proc/{pid}/task"))
+                .unwrap()
+                .all(|task| {
+                    std::fs::read_to_string(task.unwrap().path().join("stat"))
+                        .map_or(true, |stat| {
+                            stat.rsplit(") ").next().unwrap().starts_with(['T', 'Z'])
+                        })
+                })
+        };
+        loop {
+            signal("-STOP");
+            while !stands_still() {
+                std::thread::yield_now();
+            }
+            // Stopped with the lock of the offers held, it would keep `work` waiting for ever.
+            let free = std::fs::File::open(offers_dir(repo).join("offers.lock"))
+                .map_or(true, |lock| lock.try_lock_shared().is_ok());
+            if free {
+                break;
+            }
+            signal("-CONT");
+            std::thread::yield_now();
+        }
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+        signal("-CONT");
+        done.unwrap_or_else(|why| std::panic::resume_unwind(why))
+    }
+
+    fn offer_run(&self, repo: &Repo, path: &str, id: &str) {
+        self.paused(repo, || offer_run(repo, path, id, Some("sub-model")));
+    }
+
     fn rest(mut self, repo: &Repo, path: &str) -> (Vec<Value>, bool) {
-        for line in self.out.lines() {
-            let line: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        loop {
+            let mut line = String::new();
+            if self.out.read_line(&mut line).unwrap() == 0 {
+                break;
+            }
+            let line: Value = serde_json::from_str(&line).unwrap();
             if let Some(id) = line["offer"].as_str() {
-                offer_run(repo, path, id, Some("sub-model"));
+                self.offer_run(repo, path, id);
             }
             self.seen.push(line);
         }
@@ -690,7 +739,7 @@ fn at_review_with(fakes: &Fakes, extra: &[&str], manifest: &str) -> (Repo, Strin
     args.extend(extra);
     let mut run = Watched::new(supervised_spawn(&repo, &path, &args));
     assert_eq!(run.offer(), "5-build-1");
-    offer_run(&repo, &path, "5-build-1", Some("sub-model"));
+    run.offer_run(&repo, &path, "5-build-1");
     assert_eq!(run.offer(), "5-review-1");
     (repo, path, run)
 }
@@ -798,10 +847,7 @@ fn a_build_that_left_two_commits_gets_a_squash_offer_and_passes() {
 
 #[test]
 fn a_claimed_offer_that_does_not_end_in_time_is_a_timed_out_session_and_a_late_end_is_refused() {
-    let (repo, path, mut run) = at_review(
-        &Fakes::passing(),
-        &["--harness-timeout-seconds", SECONDS_FOR_A_SLOW_BUILD],
-    );
+    let (repo, path, mut run) = at_review(&Fakes::passing(), &SHORT_LIMIT);
     assert!(ns_out(&repo, &path, &["session", "start", "5-review-1"])
         .status
         .success());
@@ -912,12 +958,14 @@ fn stop_needs_one_way_to_stop_and_a_reset_it_can_read() {
 fn changed_then_stopped_check(extra: &[&str], stop: &dyn Fn(&Repo, &str, &mut Watched)) {
     let (repo, path, mut run) = at_review(&Fakes::passing(), extra);
     let id = "5-review-1";
-    assert!(ns_out(&repo, &path, &["session", "start", id])
-        .status
-        .success());
     let ws = repo.workspace("5");
-    std::fs::write(ws.join("thing.txt"), "changed\n").unwrap();
-    std::fs::write(ws.join("stray.txt"), "stray\n").unwrap();
+    run.paused(&repo, || {
+        assert!(ns_out(&repo, &path, &["session", "start", id])
+            .status
+            .success());
+        std::fs::write(ws.join("thing.txt"), "changed\n").unwrap();
+        std::fs::write(ws.join("stray.txt"), "stray\n").unwrap();
+    });
     stop(&repo, &path, &mut run);
     assert_eq!(
         std::fs::read_to_string(ws.join("thing.txt")).unwrap(),
@@ -945,13 +993,10 @@ fn a_check_given_up_after_changing_files_is_put_back_and_the_next_attempt_can_pa
 
 #[test]
 fn a_check_timed_out_after_changing_files_is_put_back_and_the_next_attempt_can_pass() {
-    changed_then_stopped_check(
-        &["--harness-timeout-seconds", SECONDS_FOR_A_SLOW_BUILD],
-        &|repo, path, run| {
-            review_went_wrong_check(run);
-            offer_run(repo, path, "5-review-2", Some("sub-model"));
-        },
-    );
+    changed_then_stopped_check(&SHORT_LIMIT, &|repo, path, run| {
+        review_went_wrong_check(run);
+        run.offer_run(repo, path, "5-review-2");
+    });
 }
 
 #[test]
@@ -1028,22 +1073,18 @@ fn an_end_whose_transcript_ns_cannot_read_is_refused_and_changes_nothing() {
 
 #[test]
 fn a_whole_unit_reaches_done_through_a_reply_turned_down_a_lease_run_out_and_a_usage_limit() {
-    let (repo, path, mut run) = at_review(
-        &Fakes::passing(),
-        &["--harness-timeout-seconds", SECONDS_FOR_A_SLOW_BUILD],
-    );
+    let (repo, path, mut run) = at_review(&Fakes::passing(), &SHORT_LIMIT);
     let id = "5-review-1";
-    assert!(ns_out(&repo, &path, &["session", "start", id])
-        .status
-        .success());
-    let turned = ns_with_input(&repo, &path, &["session", "end", id], b"checked it\n");
+    let turned = run.paused(&repo, || {
+        assert!(ns_out(&repo, &path, &["session", "start", id])
+            .status
+            .success());
+        ns_with_input(&repo, &path, &["session", "end", id], b"checked it\n")
+    });
     assert_eq!(turned.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&turned.stderr).contains(TURNED_DOWN));
     review_went_wrong_check(&mut run);
     let id = "5-review-2";
-    assert!(ns_out(&repo, &path, &["session", "start", id])
-        .status
-        .success());
     let args = [
         "session",
         "stop",
@@ -1052,10 +1093,15 @@ fn a_whole_unit_reaches_done_through_a_reply_turned_down_a_lease_run_out_and_a_u
         "--resets",
         "2000-01-01T00:00:00Z",
     ];
-    let limited = ns_out(&repo, &path, &args);
+    let limited = run.paused(&repo, || {
+        assert!(ns_out(&repo, &path, &["session", "start", id])
+            .status
+            .success());
+        ns_out(&repo, &path, &args)
+    });
     assert!(limited.status.success(), "{limited:?}");
     assert_eq!(run.offer(), id);
-    offer_run(&repo, &path, id, Some("sub-model"));
+    run.offer_run(&repo, &path, id);
     let (seen, ok) = run.rest(&repo, &path);
     assert!(ok, "{seen:?}");
     assert_eq!(
@@ -1109,7 +1155,7 @@ fn listed(repo: &Repo, path: &str) -> Vec<String> {
 
 fn at_batch(fakes: &Fakes, extra: &[&str]) -> (Repo, String, Watched) {
     let (repo, path, run) = at_review(fakes, extra);
-    offer_run(&repo, &path, "5-review-1", Some("sub-model"));
+    run.offer_run(&repo, &path, "5-review-1");
     (repo, path, run)
 }
 
@@ -1249,19 +1295,18 @@ fn a_verifier_whose_time_runs_out_goes_wrong_as_it_would_alone_and_the_other_end
         verifiers: "nnc",
         ..Fakes::passing()
     };
-    let (repo, path, mut run) = at_batch(
-        &fakes,
-        &["--harness-timeout-seconds", SECONDS_FOR_A_SLOW_BUILD],
-    );
+    let (repo, path, mut run) = at_batch(&fakes, &SHORT_LIMIT);
     let ids = batch_of(&repo, &path, &mut run, 2..=3);
     for id in &ids {
-        offer_run(&repo, &path, id, Some("sub-model"));
+        run.offer_run(&repo, &path, id);
     }
     let ids = batch_of(&repo, &path, &mut run, 4..=5);
-    assert!(ns_out(&repo, &path, &["session", "start", &ids[0]])
-        .status
-        .success());
-    offer_run(&repo, &path, &ids[1], Some("sub-model"));
+    run.paused(&repo, || {
+        assert!(ns_out(&repo, &path, &["session", "start", &ids[0]])
+            .status
+            .success());
+        offer_run(&repo, &path, &ids[1], Some("sub-model"));
+    });
     let moved = run.until(|l| l["from"] == "review");
     assert_eq!(moved["reason"], "went_wrong", "{moved}");
     run.kill();

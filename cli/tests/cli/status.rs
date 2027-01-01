@@ -1,4 +1,4 @@
-use crate::common::{cleared_arms, git, script, Repo};
+use crate::common::{cleared_arms, git, lock_let_go, script, Repo, HANG_GUARD};
 use crate::run::run_args;
 
 use assert_cmd::Command;
@@ -84,6 +84,7 @@ esac"#,
             format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
         )
         .current_dir(&repo.path)
+        .timeout(HANG_GUARD)
         .assert()
 }
 
@@ -1374,6 +1375,6 @@ fn a_unit_waits_for_another_only_while_its_run_does() {
         shown(&waits.replace("1700000001", "1600000000")),
         Value::Null
     );
-    drop(running);
+    lock_let_go(&running);
     assert_eq!(shown(waits), Value::Null);
 }

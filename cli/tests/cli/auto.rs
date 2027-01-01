@@ -1,12 +1,10 @@
-use crate::common::{cleared_arms, script, wait_until, Repo};
+use crate::common::{cleared_arms, lock_let_go, script, wait_until, Repo, HANG_GUARD};
 use crate::night::in_half_a_day;
 use crate::run::{
     base_advanced, check_runs, codeowners_set, counted_check, gate_on_heartbeat, gh_log,
     main_published, models_used, origin, run_with, runs_on, set_manifest, tools, transcript_keep,
     BuildCommits, Fakes, FAIL,
 };
-
-use std::time::Duration;
 
 use assert_cmd::Command;
 
@@ -224,16 +222,7 @@ fn a_type_that_is_not_a_conventional_commit_type_is_a_usage_error() {
 const UNTRIAGED: &str = "[]";
 
 pub fn auto(repo: &Repo, fakes: &Fakes, extra: &[&str]) -> assert_cmd::assert::Assert {
-    auto_by(repo, fakes, extra, None)
-}
-
-pub fn auto_by(
-    repo: &Repo,
-    fakes: &Fakes,
-    extra: &[&str],
-    hang_guard: Option<Duration>,
-) -> assert_cmd::assert::Assert {
-    auto_run(repo, fakes, extra, hang_guard, false, &[])
+    auto_run(repo, fakes, extra, false, &[])
 }
 
 pub fn auto_env(
@@ -242,23 +231,20 @@ pub fn auto_env(
     extra: &[&str],
     env: &[(&str, &str)],
 ) -> assert_cmd::assert::Assert {
-    auto_run(repo, fakes, extra, None, false, env)
+    auto_run(repo, fakes, extra, false, env)
 }
 
 fn auto_run(
     repo: &Repo,
     fakes: &Fakes,
     extra: &[&str],
-    hang_guard: Option<Duration>,
     attempts_unset: bool,
     env: &[(&str, &str)],
 ) -> assert_cmd::assert::Assert {
     let path = tools(repo, fakes);
     repo.main_publish_first();
     let mut cmd = Command::cargo_bin("ns").unwrap();
-    if let Some(guard) = hang_guard {
-        cmd.timeout(guard);
-    }
+    cmd.timeout(HANG_GUARD);
     cmd.args(["runner", "start", "--ci-poll-seconds", "0"]);
     if !extra.contains(&"--max-attempts") && !attempts_unset {
         cmd.args(["--max-attempts", "2"]);
@@ -397,13 +383,7 @@ fn a_unit_is_run_once_even_when_it_is_still_ready_afterwards() {
         labels_follow_edits: false,
         ..Fakes::passing()
     };
-    let out = auto_by(
-        &repo,
-        &stuck_ready,
-        &["--merge"],
-        Some(Duration::from_mins(2)),
-    )
-    .success();
+    let out = auto(&repo, &stuck_ready, &["--merge"]).success();
     let ran = events(&out)
         .into_iter()
         .filter(|e| e.get("ok").is_some())
@@ -430,7 +410,7 @@ fn a_second_auto_does_not_start_while_one_runs() {
     let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
     assert!(err.contains("another ns runner start is running"), "{err}");
     assert!(label_edits_none(&repo));
-    drop(held);
+    lock_let_go(&held);
     auto(&repo, &Fakes::passing(), &["--merge"]).success();
 }
 
@@ -724,13 +704,7 @@ fn a_usage_limit_that_resets_after_until_stops_ns_auto_at_once() {
         build_commits: BuildCommits::LimitedFarAhead,
         ..Fakes::passing()
     };
-    let out = auto_by(
-        &repo,
-        &fakes,
-        &["--until", &in_half_a_day()],
-        Some(Duration::from_mins(2)),
-    )
-    .success();
+    let out = auto(&repo, &fakes, &["--until", &in_half_a_day()]).success();
     let stop = events(&out)
         .into_iter()
         .find(|e| e.get("stopped").is_some())
@@ -886,8 +860,7 @@ fn failing_proofs_of_two_units() -> Fakes {
 fn auto_gives_every_unit_the_setting_of_the_repository() {
     let repo = Repo::new();
     set_manifest(&repo, "[run]\nmax_attempts = 4\n");
-    let guard = Some(Duration::from_mins(2));
-    auto_run(&repo, &failing_proofs_of_two_units(), &[], guard, true, &[]).failure();
+    auto_run(&repo, &failing_proofs_of_two_units(), &[], true, &[]).failure();
     assert_eq!(review_runs(&repo, "1"), 4);
     assert_eq!(review_runs(&repo, "2"), 4);
 }
@@ -895,8 +868,7 @@ fn auto_gives_every_unit_the_setting_of_the_repository() {
 #[test]
 fn auto_with_no_setting_gives_every_unit_three_attempts() {
     let repo = Repo::new();
-    let guard = Some(Duration::from_mins(2));
-    auto_run(&repo, &failing_proofs_of_two_units(), &[], guard, true, &[]).failure();
+    auto_run(&repo, &failing_proofs_of_two_units(), &[], true, &[]).failure();
     assert_eq!(review_runs(&repo, "1"), 3);
     assert_eq!(review_runs(&repo, "2"), 3);
 }
@@ -919,7 +891,7 @@ fn auto_gives_every_unit_the_option_over_the_setting() {
 fn auto_with_a_bad_setting_is_an_error_and_runs_nothing() {
     let repo = Repo::new();
     set_manifest(&repo, "[run]\nmax_attempts = 0\n");
-    let out = auto_run(&repo, &Fakes::passing(), &[], None, true, &[]).failure();
+    let out = auto_run(&repo, &Fakes::passing(), &[], true, &[]).failure();
     let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
     assert!(err.contains("run.max_attempts"), "{err}");
     assert!(out.get_output().stdout.is_empty());
@@ -930,7 +902,7 @@ fn auto_with_a_bad_review_sessions_setting_is_an_error_and_runs_nothing() {
     for value in ["2", "\"3\""] {
         let repo = Repo::new();
         set_manifest(&repo, &format!("[review]\nsessions = {value}\n"));
-        let out = auto_run(&repo, &Fakes::passing(), &[], None, true, &[]).failure();
+        let out = auto_run(&repo, &Fakes::passing(), &[], true, &[]).failure();
         let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
         assert!(err.contains("review.sessions"), "{value}: {err}");
         assert!(out.get_output().stdout.is_empty(), "{value}");
@@ -942,7 +914,7 @@ fn auto_with_a_bad_review_verifiers_setting_is_an_error_and_runs_nothing() {
     for value in ["-1", "\"3\"", "1.5"] {
         let repo = Repo::new();
         set_manifest(&repo, &format!("[review]\nverifiers = {value}\n"));
-        let out = auto_run(&repo, &Fakes::passing(), &[], None, true, &[]).failure();
+        let out = auto_run(&repo, &Fakes::passing(), &[], true, &[]).failure();
         let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
         assert!(err.contains("review.verifiers"), "{value}: {err}");
         assert!(out.get_output().stdout.is_empty(), "{value}");
@@ -954,7 +926,7 @@ fn auto_with_a_bad_review_max_rounds_setting_is_an_error_and_runs_nothing() {
     for value in ["0", "-1", "\"5\"", "2.5"] {
         let repo = Repo::new();
         set_manifest(&repo, &format!("[review]\nmax_rounds = {value}\n"));
-        let out = auto_run(&repo, &Fakes::passing(), &[], None, true, &[]).failure();
+        let out = auto_run(&repo, &Fakes::passing(), &[], true, &[]).failure();
         let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
         assert!(err.contains("review.max_rounds"), "{value}: {err}");
         assert!(out.get_output().stdout.is_empty(), "{value}");
@@ -976,7 +948,7 @@ fn auto_with_a_bad_transcript_days_setting_is_an_error_and_runs_nothing() {
     let repo = Repo::new();
     set_manifest(&repo, "[run]\ntranscript_days = -1\n");
     let old = transcript_keep(&repo, "build-1.jsonl", 40);
-    let out = auto_run(&repo, &Fakes::passing(), &[], None, true, &[]).failure();
+    let out = auto_run(&repo, &Fakes::passing(), &[], true, &[]).failure();
     let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
     assert!(err.contains("run.transcript_days"), "{err}");
     assert!(out.get_output().stdout.is_empty());
@@ -987,7 +959,7 @@ fn auto_with_a_bad_transcript_days_setting_is_an_error_and_runs_nothing() {
 fn auto_with_a_bad_ci_timeout_setting_is_an_error_and_runs_nothing() {
     let repo = Repo::new();
     set_manifest(&repo, "[ship]\nci_timeout_seconds = 0\n");
-    let out = auto_run(&repo, &Fakes::passing(), &[], None, true, &[]).failure();
+    let out = auto_run(&repo, &Fakes::passing(), &[], true, &[]).failure();
     let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
     assert!(err.contains("ship.ci_timeout_seconds"), "{err}");
     assert!(out.get_output().stdout.is_empty());
@@ -1258,7 +1230,7 @@ fn auto_with_an_effort_the_model_does_not_take_is_an_error_and_runs_nothing() {
         &repo,
         "[model]\ntroubleshoot = \"claude-haiku-4-5\"\n[effort]\ntroubleshoot = \"low\"\n",
     );
-    let out = auto_run(&repo, &Fakes::passing(), &[], None, true, &[]).failure();
+    let out = auto_run(&repo, &Fakes::passing(), &[], true, &[]).failure();
     assert!(stderr(&out).contains("effort.troubleshoot"));
     assert!(out.get_output().stdout.is_empty());
 }
@@ -1267,7 +1239,7 @@ fn auto_with_an_effort_the_model_does_not_take_is_an_error_and_runs_nothing() {
 fn auto_with_a_bad_model_table_is_an_error_and_runs_nothing() {
     let repo = Repo::new();
     set_manifest(&repo, "[model]\nbuild = 7\n");
-    let out = auto_run(&repo, &Fakes::passing(), &[], None, true, &[]).failure();
+    let out = auto_run(&repo, &Fakes::passing(), &[], true, &[]).failure();
     assert!(stderr(&out).contains("model.build"));
     assert!(out.get_output().stdout.is_empty());
 }
@@ -1285,7 +1257,7 @@ fn auto_leaves_an_open_change_request_alone_however_far_behind_its_base_is() {
     base_advanced(&repo, "other.txt", "other");
     let pushed = crate::common::git(&origin(&repo), &["rev-parse", "ns/5"]);
     let looks = gh_log(&repo).matches("pr checks").count();
-    let out = auto_by(&repo, &stays_ready, &[], Some(Duration::from_mins(2))).success();
+    let out = auto(&repo, &stays_ready, &[]).success();
     assert!(
         events(&out).iter().all(|e| e.get("refresh").is_none()),
         "{:?}",

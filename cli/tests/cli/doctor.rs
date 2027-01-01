@@ -1,4 +1,4 @@
-use crate::common::{file_clear, labels_json, script, Repo};
+use crate::common::{file_clear, labels_json, limit_reached, script, Repo};
 
 use assert_cmd::Command;
 use serde_json::Value;
@@ -1508,13 +1508,25 @@ fn a_tool_whose_version_never_finishes_fails_and_is_named() {
     script(&setup.bin(), "cargo", "echo 'cargo 1.80.0'");
     script(&setup.bin(), "stuck", "sleep 600");
     tools_set(&setup, "[\"stuck\", \"cargo\"]");
-    setup.manifest_edit("tools_timeout_seconds = 30", "tools_timeout_seconds = 1");
-    let (ok, report) = setup.doctor();
-    assert!(!ok, "{report}");
+    let mut set = 30;
+    let (seconds, detail) = limit_reached(|seconds| {
+        let limit = |n: u64| format!("tools_timeout_seconds = {n}");
+        setup.manifest_edit(&limit(set), &limit(seconds));
+        set = seconds;
+        let (ok, report) = setup.doctor();
+        assert!(!ok, "{report}");
+        let detail = check(&report, "tools")["detail"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        (!detail.contains("`cargo --version` did not finish")).then_some((seconds, detail))
+    });
     assert_eq!(
-        check(&report, "tools")["detail"],
-        "`stuck --version` did not finish within 1 seconds; \
-         harness sessions get the PATH ns runs with, so put each tool on it or fix it"
+        detail,
+        format!(
+            "`stuck --version` did not finish within {seconds} seconds; \
+             harness sessions get the PATH ns runs with, so put each tool on it or fix it"
+        )
     );
 }
 

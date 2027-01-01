@@ -109,7 +109,26 @@ pub fn labels_json(labels: &[&str]) -> String {
     format!("[{}]", items.join(","))
 }
 
-const HANG_GUARD: Duration = Duration::from_mins(10);
+pub const HANG_GUARD: Duration = Duration::from_mins(10);
+
+/// For a limit that a process must reach, but only once it has got as far as the test needs, which
+/// takes a slow machine longer. `reached` is given a limit in seconds, and answers `None` when the
+/// limit came first.
+pub fn limit_reached<T>(mut reached: impl FnMut(u64) -> Option<T>) -> T {
+    let mut seconds = 1;
+    loop {
+        if let Some(told) = reached(seconds) {
+            return told;
+        }
+        seconds = seconds.checked_mul(2).unwrap();
+        assert!(seconds < HANG_GUARD.as_secs(), "never got far enough");
+    }
+}
+
+/// Not left to the close: a process another test starts can hold a copy of the file until it execs.
+pub fn lock_let_go(file: &std::fs::File) {
+    file.unlock().unwrap();
+}
 
 pub fn wait_until(running: &mut [&mut Child], what: &str, mut there: impl FnMut() -> bool) {
     let started = Instant::now();

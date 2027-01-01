@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use crate::common::{git, script, Repo};
+use crate::common::{git, limit_reached, script, Repo};
 
 use assert_cmd::Command;
 
@@ -255,16 +255,19 @@ fn the_workspace_and_its_branch_are_removed_after_a_failed_replay_and_a_timeout(
     let (repo, _) = fixture();
     fake(&repo);
     let branches = git(&repo.path, &["branch", "--format=%(refname)"]);
-    for (model, extra) in [
-        ("lazy", vec![]),
-        ("hang", vec!["--harness-timeout-seconds", "1"]),
-    ] {
-        let mut args = vec![model, "--runs", "1", "--yes"];
-        args.extend(extra);
-        replay(&repo, &args).success();
+    let dir_of = |model: &str, extra: &[&str]| {
+        replay(&repo, &[&[model, "--runs", "1", "--yes"], extra].concat()).success();
         let log = std::fs::read_to_string(bin(&repo).join("claude.log")).unwrap();
-        let dir = log.lines().rfind(|l| l.starts_with(model)).unwrap();
-        let dir = dir.split_once(' ').unwrap().1;
+        let line = log.lines().rfind(|l| l.starts_with(model))?;
+        Some(line.split_once(' ').unwrap().1.to_string())
+    };
+    let hung = || {
+        limit_reached(|seconds| {
+            dir_of("hang", &["--harness-timeout-seconds", &seconds.to_string()])
+        })
+    };
+    for (model, dir) in [("lazy", dir_of("lazy", &[]).unwrap()), ("hang", hung())] {
+        let dir = dir.as_str();
         assert!(dir.contains("workspace"), "{dir}");
         assert!(!std::path::Path::new(dir).exists(), "{model}: {dir}");
         assert_eq!(

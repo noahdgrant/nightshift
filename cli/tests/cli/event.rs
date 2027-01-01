@@ -1,13 +1,13 @@
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command as Process, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use assert_cmd::cargo::CommandCargoExt;
 use assert_cmd::Command;
 use serde_json::{json, Value};
 
-use crate::common::{git, Repo};
+use crate::common::{git, wait_until, Repo, HANG_GUARD};
 use crate::run::{lines, open_behind, run, run_args, tools, BuildCommits, Fakes, OPEN_BLOCKER};
 
 fn now() -> u64 {
@@ -341,12 +341,27 @@ fn follow_exits_0_when_its_reader_goes_away() {
         &[json!({"unit": "5", "state": "build", "at": now()}).to_string()],
     );
     let (mut child, mut stdout) = follow(&repo, &[]);
-    line_next(&mut stdout);
-    drop(stdout);
-    append(
-        &repo,
-        &format!("{}\n", json!({"unit": "5", "state": "review", "at": now()})),
-    );
-    let status = child.wait().unwrap();
+    let read = std::thread::spawn(move || {
+        line_next(&mut stdout);
+    });
+    wait_until(&mut [&mut child], "its first line", || read.is_finished());
+    read.join().unwrap();
+    // A process another test starts can hold a copy of the reader until it execs, and a line written
+    // meanwhile finds a reader. So lines are added until `ns` ends.
+    let started = Instant::now();
+    let status = loop {
+        append(
+            &repo,
+            &format!("{}\n", json!({"unit": "5", "state": "review", "at": now()})),
+        );
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if started.elapsed() > HANG_GUARD {
+            child.kill().unwrap();
+            panic!("ns runs on without a reader");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
     assert_eq!(status.code(), Some(0));
 }

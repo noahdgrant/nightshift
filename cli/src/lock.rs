@@ -231,6 +231,43 @@ fn holder_write(file: &File) -> Result<Holder> {
     Ok(holder)
 }
 
+const TRIES_PAST_A_HOLDER: u32 = 5;
+/// Ten seconds: a busy machine can keep a probe from letting go for far longer than an instant, and
+/// a suspended one never does.
+const TRIES_PAST_A_PROBE: u32 = 1000;
+
+/// A plain loop, not `retry::retry`, for the reason given in `holder_probe`.
+fn file_lock(file: &File, path: &Path, busy: &str, pause: &mut dyn FnMut()) -> Result<()> {
+    let (mut held, mut probed) = (0_u32, 0_u32);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Error(e)) => {
+                return Err(e).with_context(|| format!("cannot lock {}", path.display()))
+            }
+        }
+        // A holder's lock is exclusive and a `lock_holder` probe's is shared, so a shared lock is
+        // refused by a holder alone.
+        if file.try_lock_shared().is_ok() {
+            let_go(file);
+            if probed == TRIES_PAST_A_PROBE {
+                bail!(
+                    "cannot lock {}: no one holds it, but a process that looks at it does not let go",
+                    path.display()
+                );
+            }
+            probed = probed.saturating_add(1);
+        } else {
+            if held == TRIES_PAST_A_HOLDER {
+                bail!("{busy}");
+            }
+            held = held.saturating_add(1);
+        }
+        pause();
+    }
+}
+
 fn lock_open(dir: &Path, name: &str, busy: Option<&str>) -> Result<Lock> {
     std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let path = dir.join(name);
@@ -242,25 +279,9 @@ fn lock_open(dir: &Path, name: &str, busy: Option<&str>) -> Result<Lock> {
             .open(&path)
             .with_context(|| format!("cannot open {}", path.display()))?;
         match busy {
-            Some(busy) => {
-                // A `lock_holder` probe holds the lock for an instant; a few tries step past it. A
-                // plain loop, not `retry::retry`, for the reason given in `holder_probe`.
-                let mut tries = 0_u32;
-                loop {
-                    match file.try_lock() {
-                        Ok(()) => break,
-                        Err(TryLockError::WouldBlock) if tries < 5 => {
-                            tries = tries.saturating_add(1);
-                            std::thread::sleep(std::time::Duration::from_millis(10));
-                        }
-                        Err(TryLockError::WouldBlock) => bail!("{busy}"),
-                        Err(TryLockError::Error(e)) => {
-                            return Err(e)
-                                .with_context(|| format!("cannot lock {}", path.display()))
-                        }
-                    }
-                }
-            }
+            Some(busy) => file_lock(&file, &path, busy, &mut || {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            })?,
             None => file
                 .lock()
                 .with_context(|| format!("cannot lock {}", path.display()))?,
@@ -390,21 +411,41 @@ mod tests {
         assert_eq!(lock_holder(tmp.path(), "x.lock"), None);
     }
 
-    #[test]
-    fn a_take_steps_past_a_probe_that_holds_the_lock_for_an_instant() {
+    fn probed_file() -> (tempfile::TempDir, PathBuf, File) {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("x.lock");
         let probe = File::create(&path).unwrap();
         probe.lock_shared().unwrap();
-        let dir = tmp.path().to_path_buf();
-        let (started, wait) = std::sync::mpsc::channel();
-        let taker = std::thread::spawn(move || {
-            started.send(()).unwrap();
-            lock_take(&dir, "x.lock", "busy").map(|_| ())
-        });
-        wait.recv().unwrap();
-        probe.unlock().unwrap();
-        taker.join().unwrap().unwrap();
+        (tmp, path, probe)
+    }
+
+    #[test]
+    fn a_take_steps_past_a_probe_that_is_slow_to_let_go() {
+        let (_tmp, path, probe) = probed_file();
+        let file = File::open(&path).unwrap();
+        let mut pauses = 0;
+        file_lock(&file, &path, "busy", &mut || {
+            pauses += 1;
+            if pauses == 100 {
+                probe.unlock().unwrap();
+            }
+        })
+        .unwrap();
+        assert_eq!(pauses, 100);
+    }
+
+    #[test]
+    fn a_probe_that_never_lets_go_fails_the_take_and_is_not_called_a_holder() {
+        let (_tmp, path, _probe) = probed_file();
+        let file = File::open(&path).unwrap();
+        let err = file_lock(&file, &path, "busy", &mut || {}).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "cannot lock {}: no one holds it, but a process that looks at it does not let go",
+                path.display()
+            )
+        );
     }
 
     #[test]

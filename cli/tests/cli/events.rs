@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::approval::waiting_shown;
 use crate::areas::refused_and_passed_over;
 use crate::auto::{
-    auto, auto_by, auto_env, dry_run, events as auto_events, three_units_on_a_broken_harness, unit,
+    auto, auto_env, dry_run, events as auto_events, three_units_on_a_broken_harness, unit,
     units_then_idle,
 };
 use crate::code_scan;
@@ -386,13 +386,7 @@ fn auto_scenarios() -> Vec<Vec<Seen>> {
         ..Fakes::passing()
     };
     all.push(auto_seen(
-        &auto_by(
-            &repo,
-            &limited,
-            &["--until", &in_half_a_day()],
-            Some(std::time::Duration::from_mins(2)),
-        )
-        .success(),
+        &auto(&repo, &limited, &["--until", &in_half_a_day()]).success(),
     ));
     all.push(until_stop());
     let repo = Repo::new();
