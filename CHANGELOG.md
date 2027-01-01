@@ -1,5 +1,49 @@
 # Changelog
 
+## [0.24.0](https://github.com/noahdgrant/nightshift/compare/v0.23.1...v0.24.0) (2027-01-01)
+
+
+### Features
+
+* **cli:** a factory verifier checks a finding as the framework's does ([#1542](https://github.com/noahdgrant/nightshift/issues/1542)) ([a170595](https://github.com/noahdgrant/nightshift/commit/a170595e0eda9181fae4e6511f3adda17b589ee4)), refs [#1532](https://github.com/noahdgrant/nightshift/issues/1532)
+* **cli:** a hook has every post of a session say that an agent wrote it ([#1567](https://github.com/noahdgrant/nightshift/issues/1567)) ([5911920](https://github.com/noahdgrant/nightshift/commit/5911920a0c261f9ff42a782fe62610f5b7c99948)), refs [#1554](https://github.com/noahdgrant/nightshift/issues/1554)
+* **cli:** a person approves a merge in another repository from the chat ([#1528](https://github.com/noahdgrant/nightshift/issues/1528)) ([a049a78](https://github.com/noahdgrant/nightshift/commit/a049a7813457e6a8f0bf8ef3b2a3fe0d16b351ab)), refs [#1527](https://github.com/noahdgrant/nightshift/issues/1527)
+* **cli:** a person authorizes a release's merge from the chat ([#1604](https://github.com/noahdgrant/nightshift/issues/1604)) ([ef6a20a](https://github.com/noahdgrant/nightshift/commit/ef6a20a8853da2795fbf1f31ffc8b5684c048201)), refs [#1603](https://github.com/noahdgrant/nightshift/issues/1603)
+* **cli:** every review follows [review], by default one reviewer and one verifier ([#1553](https://github.com/noahdgrant/nightshift/issues/1553)) ([47e82ab](https://github.com/noahdgrant/nightshift/commit/47e82abd0c262d31dc8dd1f1a10e59261a0a47e9)), refs [#1533](https://github.com/noahdgrant/nightshift/issues/1533)
+* **cli:** ns init sets up the Rust language pack ([#1572](https://github.com/noahdgrant/nightshift/issues/1572)) ([911546b](https://github.com/noahdgrant/nightshift/commit/911546b1e83dff0f9d11aff3d074f9a2c652d282)), refs [#1556](https://github.com/noahdgrant/nightshift/issues/1556)
+* **cli:** ns pin set lists the lints a language pack has gained ([#1573](https://github.com/noahdgrant/nightshift/issues/1573)) ([882c1a0](https://github.com/noahdgrant/nightshift/commit/882c1a0fa27f9483402054e4261adc932c3a3141)), refs [#1557](https://github.com/noahdgrant/nightshift/issues/1557)
+* **cli:** the review's before and after runs are shown in the change request ([#1540](https://github.com/noahdgrant/nightshift/issues/1540)) ([2371da8](https://github.com/noahdgrant/nightshift/commit/2371da82297d3f1257d91ba82fa1c4fdcc3c4fc4)), refs [#1537](https://github.com/noahdgrant/nightshift/issues/1537)
+* **cli:** the Rust language pack finds an error dropped with .ok() ([#1598](https://github.com/noahdgrant/nightshift/issues/1598)) ([fc9c61d](https://github.com/noahdgrant/nightshift/commit/fc9c61d6416f24d443aff245e3a8745c54cccd60)), refs [#1597](https://github.com/noahdgrant/nightshift/issues/1597)
+* **skills:** a change request shows evidence that the change works ([#1539](https://github.com/noahdgrant/nightshift/issues/1539)) ([6ebdae8](https://github.com/noahdgrant/nightshift/commit/6ebdae8bf560f1659b3dc3014da74a97e25ec89a)), refs [#1536](https://github.com/noahdgrant/nightshift/issues/1536)
+* **skills:** ns-design-permission starts from the model an app needs ([#1562](https://github.com/noahdgrant/nightshift/issues/1562)) ([457064b](https://github.com/noahdgrant/nightshift/commit/457064b1273fa044a9a2602ade758994b00ba882)), refs [#1248](https://github.com/noahdgrant/nightshift/issues/1248)
+* **skills:** ns-design-release chooses and builds how a project is released ([#1587](https://github.com/noahdgrant/nightshift/issues/1587)) ([11b0c4f](https://github.com/noahdgrant/nightshift/commit/11b0c4f5124bb00c6a75c93914502a4ef3fb951b)), refs [#1582](https://github.com/noahdgrant/nightshift/issues/1582)
+* **skills:** slow checks have a quick set for a machine and jobs for CI ([#1534](https://github.com/noahdgrant/nightshift/issues/1534)) ([ac93e4d](https://github.com/noahdgrant/nightshift/commit/ac93e4d259ae9741fe08c8df35d1931ae7bbf5c4)), refs [#1530](https://github.com/noahdgrant/nightshift/issues/1530)
+* **skills:** the reviewer checks its own findings before it reports them ([#1541](https://github.com/noahdgrant/nightshift/issues/1541)) ([956930d](https://github.com/noahdgrant/nightshift/commit/956930de9700300de64c2cdf4377590675e07ac4)), refs [#1531](https://github.com/noahdgrant/nightshift/issues/1531)
+
+
+### Bug Fixes
+
+* **cli:** a command waits while another unit's workspace is being created ([#1538](https://github.com/noahdgrant/nightshift/issues/1538)) ([8c677ed](https://github.com/noahdgrant/nightshift/commit/8c677ed9b956a55237b6ac6cc1f90b4ab69679a1)), refs [#1535](https://github.com/noahdgrant/nightshift/issues/1535)
+* **cli:** a new unit starts from the remote's base branch ([#1602](https://github.com/noahdgrant/nightshift/issues/1602)) ([e0bc313](https://github.com/noahdgrant/nightshift/commit/e0bc313d0369ad21b59d9ba1d723134cb34e1653)), refs [#1588](https://github.com/noahdgrant/nightshift/issues/1588)
+* **cli:** a stopped retrospective is not logged as skipped ([#1601](https://github.com/noahdgrant/nightshift/issues/1601)) ([f0f404b](https://github.com/noahdgrant/nightshift/commit/f0f404beb3f62f35dc9bfc71babe81f2e9ccb4f4)), refs [#1600](https://github.com/noahdgrant/nightshift/issues/1600)
+* **cli:** a wrong position in a list or text cannot crash ns ([#1571](https://github.com/noahdgrant/nightshift/issues/1571)) ([bf2c763](https://github.com/noahdgrant/nightshift/commit/bf2c763c6755e7c1d430938ccd6b69bb4914c0eb)), refs [#1558](https://github.com/noahdgrant/nightshift/issues/1558)
+* **cli:** integer math that does not fit is handled ([#1580](https://github.com/noahdgrant/nightshift/issues/1580)) ([b01b55b](https://github.com/noahdgrant/nightshift/commit/b01b55baac6d76dd9ccf8bf6ed8dab57363345fb)), refs [#1563](https://github.com/noahdgrant/nightshift/issues/1563)
+* **cli:** no error is dropped without a reason ([#1579](https://github.com/noahdgrant/nightshift/issues/1579)) ([93e3b53](https://github.com/noahdgrant/nightshift/commit/93e3b53c431b08357cc68600d106b1976fa4a5ed)), refs [#1564](https://github.com/noahdgrant/nightshift/issues/1564)
+* **cli:** ns merges no unit whose merge the deploy page guards ([#1594](https://github.com/noahdgrant/nightshift/issues/1594)) ([1e67342](https://github.com/noahdgrant/nightshift/commit/1e67342aa11d8bf03d18c40b2465335d06800a2c)), refs [#1588](https://github.com/noahdgrant/nightshift/issues/1588)
+* **cli:** six tests pass on a busy machine ([#1599](https://github.com/noahdgrant/nightshift/issues/1599)) ([491361e](https://github.com/noahdgrant/nightshift/commit/491361e3ed7dba241d3c9554ae2d62844f0ade59)), refs [#1590](https://github.com/noahdgrant/nightshift/issues/1590)
+* **cli:** the Rust language pack leaves off two lints whose fix it forbids ([#1596](https://github.com/noahdgrant/nightshift/issues/1596)) ([8e51d0c](https://github.com/noahdgrant/nightshift/commit/8e51d0c39a88e015873d56a348a4a9ecbcb300a6)), refs [#1595](https://github.com/noahdgrant/nightshift/issues/1595)
+
+
+### Refactoring
+
+* **cli:** every match names its cases ([#1576](https://github.com/noahdgrant/nightshift/issues/1576)) ([661ff46](https://github.com/noahdgrant/nightshift/commit/661ff46c0b5c725c77d22a251bb29b2e6bfaf2fe)), refs [#1565](https://github.com/noahdgrant/nightshift/issues/1565)
+* **cli:** float_cmp is on, and only tests compare decimal numbers exactly ([#1592](https://github.com/noahdgrant/nightshift/issues/1592)) ([016f4b1](https://github.com/noahdgrant/nightshift/commit/016f4b1c595c9c277237a45bb8c4f0c8887f5852)), refs [#1589](https://github.com/noahdgrant/nightshift/issues/1589)
+* **cli:** ns builds the JSON it prints and logs from types ([#1577](https://github.com/noahdgrant/nightshift/issues/1577)) ([45302b6](https://github.com/noahdgrant/nightshift/commit/45302b6253ff4b1702f0db3dd6bb33bd2d3071da)), refs [#1570](https://github.com/noahdgrant/nightshift/issues/1570)
+* **cli:** ns reads its own records and events into types ([#1575](https://github.com/noahdgrant/nightshift/issues/1575)) ([df9b9ad](https://github.com/noahdgrant/nightshift/commit/df9b9ad81f53610b64107b7e3b12ff552fcb4707)), refs [#1561](https://github.com/noahdgrant/nightshift/issues/1561)
+* **cli:** the code passes the rest of clippy's pedantic lints ([#1581](https://github.com/noahdgrant/nightshift/issues/1581)) ([e2d0e16](https://github.com/noahdgrant/nightshift/commit/e2d0e1662379a66cc201a7a035ab8064b594c7ad)), refs [#1566](https://github.com/noahdgrant/nightshift/issues/1566)
+* **cli:** what Claude Code writes is read into types ([#1569](https://github.com/noahdgrant/nightshift/issues/1569)) ([b3cba06](https://github.com/noahdgrant/nightshift/commit/b3cba06f4397e41bc49b457e6100b533908b4ee1)), refs [#1560](https://github.com/noahdgrant/nightshift/issues/1560)
+* **cli:** what GitHub answers is read into types ([#1574](https://github.com/noahdgrant/nightshift/issues/1574)) ([3f7e9d5](https://github.com/noahdgrant/nightshift/commit/3f7e9d587f27ffa82f0b0a3585a9b56c90a1d17f)), refs [#1559](https://github.com/noahdgrant/nightshift/issues/1559)
+
 ## [0.23.1](https://github.com/noahdgrant/nightshift/compare/v0.23.0...v0.23.1) (2026-12-29)
 
 
