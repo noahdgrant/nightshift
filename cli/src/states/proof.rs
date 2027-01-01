@@ -9,6 +9,7 @@ use anyhow::Result;
 use super::musts::{self, Must};
 use super::resolution::{self, Lap};
 use super::rounds::Rounds;
+use super::scenario::{self, Aim, Earlier, Scenario};
 use super::scope::{self, Record, Scope};
 use super::verdict::{self, Carried, EvidenceSplit, RequirementVerdict, Verdict};
 use super::{check, Context};
@@ -34,6 +35,8 @@ pub(super) struct Change<'a> {
 pub(super) struct Wanted {
     asked: Asked,
     touched: Option<Touched>,
+    aim: Aim,
+    earlier_scenario: Earlier,
     pub section: String,
 }
 
@@ -72,9 +75,18 @@ pub(super) fn want(ctx: &Context, change: &Change) -> Result<Wanted> {
         .as_ref()
         .map(|t| ui_section(&t.ui, &t.files, id))
         .unwrap_or_default();
+    let aim = Aim::of(&ctx.vcs.commit_show(dir, &at.head)?.subject);
+    let earlier_scenario = if asked.from.is_empty() {
+        Earlier::Missing
+    } else {
+        Earlier::find(dir, id)
+    };
     Ok(Wanted {
+        aim,
+        earlier_scenario,
         section: musts_section(change.body)
             + &checks_section(dir, id, &at.head)?
+            + &scenario::section(at, earlier_scenario)
             + &earlier
             + &asked.section
             + &shown,
@@ -101,7 +113,7 @@ pub(super) fn keep(
             verdict::EVIDENCE_PREFIX
         )));
     };
-    let mut text = Contradiction::find(&split, change.body)
+    let mut text = Contradiction::find(&split, change.body, wanted.earlier_scenario)
         .settle(&split)
         .map_err(|problem| wrong(&problem))?;
     if let Some(problem) = wanted.asked.carried_wrongly(&text) {
@@ -132,7 +144,19 @@ pub(super) fn keep(
             Some(Verdict::Pass | Verdict::Fail | Verdict::Error) | None => {}
         }
     }
+    let seen = scenario::judged(&split.evidence, wanted.aim, wanted.earlier_scenario);
+    text = match (verdict::parse(&text), &seen) {
+        (Some(Verdict::Pass | Verdict::Inconclusive), Ok(Scenario::Same(why))) => {
+            scenario::failed(&text, why)
+        }
+        (Some(Verdict::Pass), Err(problem)) => return Err(wrong(problem)),
+        // A unit that goes back to `build`, or waits for a person, needs no scenario.
+        (_, Ok(_) | Err(_)) => text,
+    };
     let ended = verdict::parse(&text).unwrap_or(Verdict::Fail);
+    // The run of a proof that failed shows a change that does not work.
+    let to_show = seen.ok().filter(|_| ended != Verdict::Fail);
+    scenario::keep(dir, id, at, to_show.as_ref())?;
     let proofs = Rounds::new(dir, id, KIND);
     let before = proofs.last();
     proofs.keep(&judged_named(&at.head, &text))?;
@@ -166,7 +190,7 @@ struct Contradiction {
 }
 
 impl Contradiction {
-    fn find(split: &EvidenceSplit, body: &str) -> Contradiction {
+    fn find(split: &EvidenceSplit, body: &str, earlier_scenario: Earlier) -> Contradiction {
         let mut found = Contradiction::default();
         let judged = verdict::requirements(&split.evidence);
         let name = |r: &verdict::Requirement| match r.named().as_slice() {
@@ -226,6 +250,9 @@ impl Contradiction {
                 ) => {}
             }
         }
+        found
+            .unread
+            .extend(scenario::problem(&split.evidence, earlier_scenario));
         if judged.is_empty() {
             found.unread.push(
                 "there is no section for a requirement: a heading such as `### R1` with a verdict \
@@ -308,9 +335,9 @@ pub fn musts_section(body: &str) -> String {
 }
 
 /// `None` when there is nothing the session can put right.
-pub(super) fn ask(change: &Change, told: &str, said: &str) -> Option<String> {
+pub(super) fn ask(change: &Change, wanted: &Wanted, told: &str, said: &str) -> Option<String> {
     let split = verdict::evidence_split(said)?;
-    let found = Contradiction::find(&split, change.body);
+    let found = Contradiction::find(&split, change.body, wanted.earlier_scenario);
     if !found.failed.is_empty() || (found.unread.is_empty() && found.unproven.is_empty()) {
         return None;
     }
@@ -765,7 +792,9 @@ fn ui_section(ui: &Ui, files: &[String], unit: &str) -> String {
          A page that does not load, answers with an error or throws in the console is a FAIL, \
          and its section names the page's address. `ns` shows the screenshots to the other sessions \
          and in the change request; a review that passes the requirements with no screenshot and \
-         no `{no_page}` line goes wrong and runs again.\n",
+         no `{no_page}` line goes wrong and runs again.\n\n\
+         Take the scenario's pages on the code before the change too, when it can be started \
+         there, and start the names of those screenshots with `before-`.\n",
         console = ui::CONSOLE,
         no_page = verdict::NO_PAGE_FORMAT
     )
@@ -792,12 +821,15 @@ mod tests {
     fn verdict_of(said: &str, body: &str) -> Result<Verdict, String> {
         let split = verdict::evidence_split(said)
             .ok_or("its session gave no evidence, or more than one `EVIDENCE:` line")?;
-        let text = Contradiction::find(&split, body).settle(&split)?;
+        let text = Contradiction::find(&split, body, Earlier::Missing).settle(&split)?;
         verdict::parse(&text).ok_or_else(|| "its evidence ends in no verdict".to_string())
     }
 
     fn passed(evidence: &str, body: &str) -> Result<Verdict, String> {
-        verdict_of(&format!("{evidence}\n\nEVIDENCE: PASS\n"), body)
+        verdict_of(
+            &format!("{evidence}\n\n## Scenario\nSCENARIO: NOTHING: a test\n\nEVIDENCE: PASS\n"),
+            body,
+        )
     }
 
     #[test]
@@ -1007,7 +1039,7 @@ mod tests {
         ] {
             let split =
                 verdict::evidence_split(&format!("{evidence}\n\nEVIDENCE: PASS\n")).unwrap();
-            let found = Contradiction::find(&split, body);
+            let found = Contradiction::find(&split, body, Earlier::Missing);
             assert!(found.failed.is_empty(), "{evidence}: {found:?}");
             let said = ask_why(&found);
             assert!(said.contains(why), "{evidence}: {said}");
@@ -1020,7 +1052,7 @@ mod tests {
         let split =
             verdict::evidence_split("### R1\nFAIL: no\n\nEVIDENCE: INCONCLUSIVE\n").unwrap();
         assert_eq!(
-            Contradiction::find(&split, "Do it.").settle(&split).unwrap(),
+            Contradiction::find(&split, "Do it.", Earlier::Missing).settle(&split).unwrap(),
             "### R1\nFAIL: no\n\nThe evidence ended in INCONCLUSIVE, but R1 is FAIL.\nVERDICT: FAIL\n"
         );
     }

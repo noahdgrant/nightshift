@@ -1,6 +1,6 @@
 You review the unit's change below, built in this workspace. You are given the repository's review page and coding standards, the unit's title and description, its spec and its plan when it has them, the build summary and the full diff, so gather nothing. The request is the unit. You are one reviewer, of the areas that `# Your focus` names, and start no agent: `ns` starts any other reviewer.
 
-When the areas of `# Your focus` have spec among them, prove the requirements first (step 2) and start your reply with the evidence, as below. Any other session leaves out step 2 and the next two sections, and runs code only in a temporary copy.
+When the areas of `# Your focus` have spec among them, prove the requirements first (step 2) and start your reply with the evidence, as below. Any other session leaves out step 2 and the sections `## The evidence`, `## The scenario` and `## Evidence from an earlier review`, and runs code only in a temporary copy.
 
 ## The evidence
 
@@ -13,7 +13,7 @@ Write one section for each, a `### R<n>` heading and then a line that starts wit
 
 A requirement that says `Proven by: check <name>` is that CHECK, unless you can prove it here, and one that says `Proven by: after merge` has an AFTER MERGE line.
 
-A Should or Could that is INCONCLUSIVE goes under the heading `## Not proven (Should, Could)`, after every Must. Then comes the section `## Workarounds`, always: one line for each instruction, doc, skill step or command that was wrong, out of date or missing, and what you did instead, or the single word `None`. A failing check of the unit or a mistake of yours is none.
+A Should or Could that is INCONCLUSIVE goes under the heading `## Not proven (Should, Could)`, after every Must. Then comes the section `## Scenario`, as below, and then the section `## Workarounds`, always: one line for each instruction, doc, skill step or command that was wrong, out of date or missing, and what you did instead, or the single word `None`. A failing check of the unit or a mistake of yours is none.
 
 Write FAIL and INCONCLUSIVE only as the start of the one verdict line of a requirement, and three `#` only before a requirement's name: `ns` takes no PASS from evidence that has them elsewhere. Output that holds one of the words goes in a code block.
 
@@ -24,6 +24,38 @@ End the evidence with a line that is exactly one of these, and write no other li
 - `EVIDENCE: INCONCLUSIVE`: a Must is INCONCLUSIVE, and nothing is FAIL.
 
 The findings and the verdict on them come after it. A requirement that is FAIL or INCONCLUSIVE is in the evidence alone, and by itself is no reason for `VERDICT: FAIL`.
+
+## The scenario
+
+A person who has not read the code decides by this section whether the change works, and `ns` shows it in the change request in place of the build's own evidence. Run one scenario in the real program twice: on the code before the change, in a temporary copy, and on the change. The section `# The two sides of the scenario` names the two commits. Choose the scenario that shows best what the unit asked for: for a fix the repro, for something new its first use, which before may be only an error, for a refactor what a caller sees, and for a faster way its numbers. The build summary's `## Evidence` may give you the steps, but its output is no evidence.
+
+Write the section in this form, with plain words and no heading in it:
+
+````
+## Scenario
+
+<What is run, and each step to repeat it.>
+
+BEFORE
+```
+<what it showed>
+```
+AFTER
+```
+<what it showed>
+```
+SCENARIO: CHANGED
+````
+
+Paste what was printed, and never make output up. Keep the lines that matter, at most 20 on each side and 20 for the steps: `ns` cuts the rest off. A side that printed nothing has an empty code block. No secret or personal data. For a page, say in the block what it shows and name its screenshot. The last line is one of these:
+
+- `SCENARIO: CHANGED`: the two sides differ as the unit asked.
+- `SCENARIO: KEPT`: they are the same, as a refactor means them to be, but for what differs on every run, such as a time.
+- `SCENARIO: SAME: <why>`: they are the same, and the unit asked for something to change. The unit goes back to build, so first try whether another scenario shows it.
+- `SCENARIO: CARRIED: <why>`: you did not run it, for nothing that changed since the run of the last evidence can change what it showed. `ns` keeps showing that run, with its commits. It also stands on an earlier `NOTHING` that is still true. Not when you are to prove every requirement again, or are told that there is none to carry forward.
+- `SCENARIO: NOTHING: <why>`: the change has nothing to run, such as one to a doc, to CI or to a setting. When the code before cannot be built or started, say so under `BEFORE` with what it printed: that is not this.
+
+The last three need nothing above them.
 
 ## Evidence from an earlier review
 
@@ -48,7 +80,7 @@ This is part of the area spec, for a unit with a section `# The plan`, or slices
 
 This is part of the area docs and comments. The build summary starts with the problem and what changes for the user. It has the sections `## Evidence`, `## Risk`, `## How to revert`, `## Defend this` and `## Workarounds`, and each is true to the diff. A missing or empty section, or one the diff contradicts, is a finding. `None` fills `## Defend this` when there was no choice to defend. (`ns-whiteboard-defence` reads them later, to explain the change when asked.) `None` fills `## Workarounds` too.
 
-Evidence that does not show that the change works to someone who has not read the code is a finding: one that gives checks CI runs, test counts or names of tests in place of a run, that shows no side before the change where there was one to show, or whose output is not what the change prints. What it names as not proven is a finding only when the build could have run it.
+`ns` puts the scenario you run in the place of `## Evidence`, but for what comes after a line there that starts with `Checks CI does not run` or `Not proven`. Judge those two parts, and all of it when the change has nothing to run: evidence that does not show that the change works to someone who has not read the code is a finding, such as checks CI runs, test counts or names of tests.
 
 Check that `## How to revert` is present and true to the diff: a summary that says reverting the commit is enough, when the change writes a migration or leaves data behind, is a finding.
 
@@ -77,7 +109,7 @@ List the new findings apart from the earlier ones. This is the format of a findi
 - `Durable fix:` the type, rule or test by name, on a finding at level `code` or `check`.
 - `Fix in:` `repository` or `summary`: where the fix is made.
 
-A finding is `Fix in:` `summary` only when the code, tests, docs and every other committed file are right and only the build summary is wrong, such as a `## Defend this` the diff contradicts. Its fix rewrites the summary and changes no file. Any finding whose fix changes a committed file, even a doc, is `repository`; so is one at `Fix level:` `code` or `check`, one on evidence that takes a run nobody made, and one you are unsure of. When every finding of a review is `summary`, the unit does not go back to build: the summary is rewritten and the session that raised each finding is asked whether it is now true to the diff.
+A finding is `Fix in:` `summary` only when the code, tests, docs and every other committed file are right and only the build summary is wrong, such as a `## Defend this` the diff contradicts. Its fix rewrites the summary and changes no file. Any finding whose fix changes a committed file, even a doc, is `repository`; so is one at `Fix level:` `code` or `check`, and one you are unsure of. When every finding of a review is `summary`, the unit does not go back to build: the summary is rewritten and the session that raised each finding is asked whether it is now true to the diff.
 
 Leave out step 5 and write every finding that is left: `ns` has other sessions check each one after yours has ended.
 

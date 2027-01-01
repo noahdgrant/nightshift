@@ -228,6 +228,10 @@ A command a harness runs on an event of a session, such as a session start or a 
 What keeps an unattended session that writes from doing harm: the harness's own review of its actions, and the commands and files it is refused. It is no sandbox.
 _Avoid_: Permissions, jail
 
+**Scenario**:
+What a review session runs on the code before a change and on the change, to show in the change request what the change does.
+_Avoid_: Demo
+
 **Whiteboard defence**:
 Explaining a change as a whole, and standing behind its decisions, when asked. The `## Defend this` section of the build summary is its written start.
 _Avoid_: Walkthrough

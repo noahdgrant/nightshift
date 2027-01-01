@@ -148,9 +148,10 @@ A run that is killed leaves its unit `status:in-progress`, and no night takes it
 
 ## How a change is judged
 
-`review` works from what the unit asks: its description, its spec, its plan and the team's comments. Comments from outside the team reach no session. The notes are in the workspace, in `.ns/<unit>/`: `build.md`, `proof-<n>.md`, `review-<n>.md`.
+`review` works from what the unit asks: its description, its spec, its plan and the team's comments. Comments from outside the team reach no session. The notes are in the workspace, in `.ns/<unit>/`: `build.md`, `proof-<n>.md`, `scenario.md`, `review-<n>.md`.
 
 - **The proof** has a verdict for each requirement, from running the change. A Must that cannot be proven here is `INCONCLUSIVE`. A Should or a Could then does not hold the change up. A later proof may carry forward what the last fix cannot affect, but no change merges on two such proofs in a row.
+- **The scenario**: the session that writes the proof also runs one scenario on the code before the change and on the change. `ns` shows both sides in the change request, in place of the build's own evidence, with the commits they are from and at most 20 lines each. A change that is a feature, a fix or a faster way by the type of its title and shows the same on both sides fails the proof, and the unit goes back to `build`. A change with nothing to run, and one a person accepts whose proof is `INCONCLUSIVE` and has no scenario, shows the build's own evidence. What `ns` takes for a secret is removed, but it knows only the usual shapes of one.
 - **`CHECK <name>`** leaves a requirement to a check on the change request: `ship` waits until that check has passed.
 - **`AFTER MERGE`** leaves one to what only the merge can show. The change merges without it. Then a session looks, and says on the unit what it saw. One that fails becomes a new unit. One it cannot tell is looked at again on a few later nights and is then yours: `after_merge` in `ns unit show <unit>`.
 - **A finding** sends the unit back only when most of the sessions that check it with evidence confirm it. Opinions count only when those are level. Later rounds read what changed since, so an old Important problem that the first round missed is not raised.

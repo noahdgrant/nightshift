@@ -10,6 +10,7 @@ use super::merge_queue;
 use super::passed::{self, Carried, Made, Next, Passed, Unreviewed};
 use super::risk;
 use super::rounds::Rounds;
+use super::scenario;
 use super::summary_section;
 use super::{Context, Done, Facts};
 use crate::approvals::{approval_in_force, Approval, Approvals, FileApprovals};
@@ -897,7 +898,8 @@ fn summary_find(ctx: &Context, dir: &Path, id: &str) -> Result<Option<String>> {
     if log.judged(id)?.taken_over {
         return Ok(None);
     }
-    Ok(artifact::read(dir, id, "build.md").ok())
+    let build = artifact::read(dir, id, "build.md").ok();
+    Ok(build.map(|build| scenario::summary_with(dir, id, &build)))
 }
 
 /// On a branch of their own: the forge takes no image uploaded with a description, and a CI artifact
@@ -930,8 +932,8 @@ fn screenshots_publish(ctx: &Context, dir: &Path, id: &str) -> Result<Option<Str
 
 fn screenshots_section(branch: &str, shown: &[String]) -> String {
     format!(
-        "{SCREENSHOTS_START}\n## Screenshots\n\nThe review took these of the pages this change touches. They \
-         are kept on the branch `{branch}`, because the forge takes no image uploaded with a \
+        "{SCREENSHOTS_START}\n## Screenshots\n\nThe review took these of the pages this change touches, those \
+         whose names start with `before-` on the code before it. They are kept on the branch `{branch}`, because the forge takes no image uploaded with a \
          description.\n\n{}\n{SCREENSHOTS_END}",
         shown.join("\n\n")
     )
@@ -1215,7 +1217,7 @@ fn publish(
     } else {
         // Read only here: a taken-over unit has a change request already and may have no `build.md`.
         let unit = ctx.forge.unit_get(dir, ctx.unit)?;
-        let build = artifact::read(dir, id, "build.md")?;
+        let build = scenario::summary_with(dir, id, &artifact::read(dir, id, "build.md")?);
         let shown = screenshots_publish(ctx, dir, id)?;
         let body = body_write(&build, shown.as_deref());
         // `status:` labels say where the unit is, so only the unit carries them.

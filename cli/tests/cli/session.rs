@@ -784,7 +784,7 @@ fn a_reply_with_no_verdict_or_no_evidence_is_turned_down_and_one_with_both_goes_
         &repo,
         &path,
         &["session", "end", id],
-        b"### R1\nPASS\n\nEVIDENCE: PASS\n\nVERDICT: PASS\n",
+        b"### R1\nPASS\n\n## Scenario\nSCENARIO: NOTHING: a test\n\nEVIDENCE: PASS\n\nVERDICT: PASS\n",
     );
     assert!(third.status.success(), "{third:?}");
     let (seen, ok) = run.rest(&repo, &path);
@@ -856,7 +856,7 @@ fn a_claimed_offer_that_does_not_end_in_time_is_a_timed_out_session_and_a_late_e
         &repo,
         &path,
         &["session", "end", "5-review-1"],
-        b"### R1\nPASS\n\nEVIDENCE: PASS\n\nVERDICT: PASS\n",
+        b"### R1\nPASS\n\n## Scenario\nSCENARIO: NOTHING: a test\n\nEVIDENCE: PASS\n\nVERDICT: PASS\n",
     );
     assert_eq!(late.status.code(), Some(1));
     let err = String::from_utf8_lossy(&late.stderr);
@@ -878,7 +878,7 @@ fn a_read_only_session_that_changed_files_fails_and_the_workspace_is_put_back() 
         &repo,
         &path,
         &["session", "end", id],
-        b"### R1\nPASS\n\nEVIDENCE: PASS\n\nVERDICT: PASS\n",
+        b"### R1\nPASS\n\n## Scenario\nSCENARIO: NOTHING: a test\n\nEVIDENCE: PASS\n\nVERDICT: PASS\n",
     );
     assert_eq!(out.status.code(), Some(1));
     let err = String::from_utf8_lossy(&out.stderr);
@@ -1045,7 +1045,7 @@ fn an_end_whose_transcript_ns_cannot_read_is_refused_and_changes_nothing() {
         &repo,
         &path,
         &["session", "end", id],
-        b"### R1\nPASS\n\nEVIDENCE: PASS\n\nVERDICT: PASS\n",
+        b"### R1\nPASS\n\n## Scenario\nSCENARIO: NOTHING: a test\n\nEVIDENCE: PASS\n\nVERDICT: PASS\n",
     );
     assert_eq!(out.status.code(), Some(1));
     let err = String::from_utf8_lossy(&out.stderr);
@@ -1063,7 +1063,7 @@ fn an_end_whose_transcript_ns_cannot_read_is_refused_and_changes_nothing() {
         &repo,
         &path,
         &["session", "end", id],
-        b"### R1\nPASS\n\nEVIDENCE: PASS\n\nVERDICT: PASS\n",
+        b"### R1\nPASS\n\n## Scenario\nSCENARIO: NOTHING: a test\n\nEVIDENCE: PASS\n\nVERDICT: PASS\n",
     );
     assert!(ended.status.success(), "{ended:?}");
     let (seen, ok) = run.rest(&repo, &path);
