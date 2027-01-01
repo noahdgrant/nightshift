@@ -92,6 +92,10 @@ fn grade_or_skip(ctx: &mut Context, root: &Path, id: &str) -> Result<()> {
         if halt_of(&e).is_some() || unclaimed_of(&e).is_some() {
             return Err(e);
         }
+        // Nothing is skipped: a unit stopped here is graded when it runs again.
+        if os::stop_requested().is_some() {
+            return Ok(());
+        }
         skips.push(format!("{e:#}"));
     }
     for reason in skips {
@@ -140,8 +144,8 @@ pub fn merged_grade(ctx: &mut Context) -> Result<Late> {
     ctx.workspace = Some(wanted);
     run(ctx)?;
     if let Some(stop) = os::stop_requested() {
-        // The retrospective made a skip of its killed session. Failing here, and not in each
-        // caller, means none of them cleans up the workspace the grading still needs.
+        // The retrospective passes when it is stopped. Failing here, and not in each caller, means
+        // none of them cleans up the workspace the grading still needs.
         let event = json!({ "unit": id, "stopped": stop.name(), "state": State::Retrospective.to_string() });
         println!("{}", runlog::event_printed(&event));
         log.append(&event)?;
