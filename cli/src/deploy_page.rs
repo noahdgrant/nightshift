@@ -50,6 +50,8 @@ A session runs none of these before a person has said yes to it. A hook of `ns` 
 
 One to a line: how the command starts, with `*` for any text, or `merge: <branch>` for merging the change request of a branch. An empty block guards nothing.
 
+Where a person may approve such a merge in the chat, with the whole message `approve release <number>`, add a second block that starts with `approvable` in place of `guarded` and has its `merge: <branch>`. A session with full access to the machine could write that approval itself.
+
 ```guarded
 Replace this with each command, tag push and merge of this page that needs a person's word, such as `cargo publish`, `./scripts/deploy.sh production` or `merge: release-please--*`.
 ```
@@ -57,9 +59,21 @@ Replace this with each command, tag push and merge of this page that needs a per
 
 const GUARDED: &str = "```guarded";
 
+/// The guarded merges that a person may also approve in the chat. It is a block of its own, so that
+/// an `ns` that does not know it goes on asking.
+const APPROVABLE: &str = "```approvable";
+
 pub fn guarded_lines(page: &str) -> Option<Vec<&str>> {
+    block_lines(page, GUARDED)
+}
+
+pub fn approvable_lines(page: &str) -> Option<Vec<&str>> {
+    block_lines(page, APPROVABLE)
+}
+
+fn block_lines<'a>(page: &'a str, start: &str) -> Option<Vec<&'a str>> {
     let mut lines = page.lines().map(str::trim);
-    lines.find(|line| *line == GUARDED)?;
+    lines.find(|line| *line == start)?;
     Some(
         lines
             .take_while(|line| !line.starts_with("```"))
@@ -80,16 +94,35 @@ pub fn guard_fault(root: &Path) -> Result<Option<String>> {
             "{PATH} does not list the commands a person must authorize, so nothing asks before a session runs one; add a block that starts with a line {GUARDED} and ends with a line ```, with one command to a line, such as `cargo publish`, or `merge: <branch>` for the merge of a change request, and leave it empty when a session may run them all"
         )));
     }
-    Ok(block_fault(&page))
+    Ok(block_fault(&page).or_else(|| approvable_fault(&page)))
+}
+
+fn block_repeated(page: &str, start: &str) -> Option<String> {
+    (page.lines().filter(|line| line.trim() == start).count() > 1).then(|| format!(
+        "{PATH} has more than one block that starts with {start}, and only the first is read; put every line in that one"
+    ))
+}
+
+/// Why not every merge that `page` lets a person approve in the chat can be read. It holds no merge,
+/// for what cannot be read approves nothing.
+pub fn approvable_fault(page: &str) -> Option<String> {
+    let lines = approvable_lines(page)?;
+    block_repeated(page, APPROVABLE).or_else(|| {
+        let os = os::get();
+        let line = lines
+            .iter()
+            .find(|line| deploy_guard::merge_branch_read(os.as_ref(), line).is_none())?;
+        Some(format!(
+            "`{line}` in the block {APPROVABLE} of {PATH} is not `merge: <branch>`; write `*` for a part that changes"
+        ))
+    })
 }
 
 /// Why the guarded commands of `page` cannot all be read. `None` also for a page with no block.
 pub fn block_fault(page: &str) -> Option<String> {
     let lines = guarded_lines(page)?;
-    if page.lines().filter(|line| line.trim() == GUARDED).count() > 1 {
-        return Some(format!(
-            "{PATH} has more than one block that starts with {GUARDED}, and only the first is read; put every line in that one"
-        ));
+    if let Some(fault) = block_repeated(page, GUARDED) {
+        return Some(fault);
     }
     let os = os::get();
     lines.iter().find_map(|line| {
@@ -197,6 +230,28 @@ mod tests {
         );
         assert_eq!(guarded_lines("```guarded\n```\n"), Some(vec![]));
         assert_eq!(guarded_lines("# Deploy\n```\ncargo publish\n```\n"), None);
+    }
+
+    #[test]
+    fn the_merges_a_person_may_approve_in_the_chat_are_in_a_block_of_their_own() {
+        let page =
+            |lines: &str| format!("```guarded\nmerge: r--*\n```\n\n```approvable\n{lines}\n```\n");
+        let both = page("# a comment\n merge: r--*");
+        assert_eq!(approvable_lines(&both), Some(vec!["merge: r--*"]));
+        assert_eq!(guarded_lines(&both), Some(vec!["merge: r--*"]));
+        for good in [&both, &page(""), "# Deploy\n"] {
+            assert_eq!(approvable_fault(good), None, "{good}");
+        }
+        for (line, why) in [
+            ("cargo publish", "`cargo publish`"),
+            ("merge: v[1", "`merge: v[1`"),
+            ("merge: a\n```\n```approvable", "more than one block"),
+        ] {
+            let page = page(line);
+            let fault = approvable_fault(&page).unwrap();
+            assert!(fault.contains(why), "{fault}");
+            assert_eq!(block_fault(&page), None, "it holds no merge: {line}");
+        }
     }
 
     #[test]

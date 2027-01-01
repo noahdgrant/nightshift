@@ -450,7 +450,7 @@ One line for each approval it changes:
 
 - a spec or a plan: `{"unit":..,"approved":"spec"|"plan","fingerprint":..,"by":<account>,"next":<what to run>}`
 - a merge: `{"unit":..,"approved":"unit","note":..}` or `{"approved":"all","until":<RFC 3339>,"note":..}`, with `"other_changes":<repository>` and `beware`, a sentence on what that includes, when it covers those too. `guarded` is there when the deploy page keeps the merge for a person all the same, for `all` that of every unit, or cannot be read: a sentence, also on stderr, by the page of the main checkout. For a unit whose recorded base was refused, stderr also says what else merges with it
-- a merge of a change request `ns` did not make: `{"change_request":..,"approved":"change_request","commit":..,"note":..}`, with `"repository":<owner/name>` when `--repository` or the message names one
+- a merge of a change request `ns` did not make: `{"change_request":..,"approved":"change_request","commit":..,"note":..}`, with `"repository":<owner/name>` when `--repository` or the message names one, and `"approved":"release"` with `--release`, where it also covers a merge that the deploy page guards
 - with `--revoke`: `{"unit":..,"revoked":true}`, `{"change_request":..,"revoked":true}`, with `"repository":<as given>` when `--repository` is, or `{"revoked":"all"}`
 
 ## `ns unit grade`
@@ -593,7 +593,7 @@ Each entry of the run log, the oldest first, with `at`, when it was written: the
 
 | Key | What the entry says |
 |---|---|
-| `attention` | What `ns unit wait` prints as `move`, with the same fields. Also `merge_approved`, a merge that your approval let through: `change_request`, `approval` (`unit`, `all` or `change_request`) and `note`. For one `ns` did not make, `change_request` is its address, `commit` is there and `unit` is not. |
+| `attention` | What `ns unit wait` prints as `move`, with the same fields. Also `merge_approved`, a merge that your approval let through: `change_request`, `approval` (`unit`, `all`, `change_request` or `release`) and `note`. For one `ns` did not make, `change_request` is its address, `commit` is there and `unit` is not. |
 | `holds` | Every reason a person must merge the change request, a list, when `ship` left one open. |
 | `risk` | The risk classifier's answer: `hold`, `pass` or `failed` (none), with `reason`, the `commit` it was asked about and the `base` of its diff. |
 | `merged_as` | The commit on the base branch, with `change_request` and `merged_at`. Left out when the forge does not say it. |

@@ -834,7 +834,7 @@ mod tests {
             ("REVIEW.md", vec![7, 11, 15, 19]),
         ];
         let labels = [("docs/agents/labels.md", vec![5])];
-        let deploys = [("docs/agents/deploy.md", vec![13, 17, 22, 27, 37])];
+        let deploys = [("docs/agents/deploy.md", vec![13, 17, 22, 27, 39])];
         assert_eq!(
             unfilled(Layer::Framework),
             [&framework[..], &deploys].concat()

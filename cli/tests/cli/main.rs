@@ -33,6 +33,7 @@ mod notify;
 mod places;
 mod plan;
 mod rebase;
+mod release_approval;
 mod reservation;
 mod reviewed;
 mod risk;

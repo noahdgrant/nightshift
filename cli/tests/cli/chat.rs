@@ -14,7 +14,7 @@ const ELSEWHERE: &str = "approve iof 34";
 const IN_A_TERMINAL: &str = "`ns unit approve --change-request 34` in a terminal instead";
 
 /// Texts that hold the phrase and are not it.
-const NONE: [&str; 29] = [
+const NONE: [&str; 33] = [
     "please approve 34",
     "approve 34 now",
     "approve 34 35",
@@ -43,6 +43,10 @@ const NONE: [&str; 29] = [
     "approve -iof 34",
     "approve 34 iof",
     "APPROVE iof 34",
+    "approve release",
+    "approve release 34 now",
+    "approve release #34",
+    "approve release iof 34",
     "",
 ];
 
@@ -68,23 +72,23 @@ fn said(cmd: &mut Command) -> Option<String> {
     Some(person.to_string())
 }
 
-fn prompt(repo: &Repo, text: &str) -> Option<String> {
+pub fn prompt(repo: &Repo, text: &str) -> Option<String> {
     said(&mut prompt_command(repo, text, None))
 }
 
-fn approvals(repo: &Repo) -> Option<Value> {
+pub fn approvals(repo: &Repo) -> Option<Value> {
     let text = std::fs::read_to_string(repo.path.join(".git/ns/approvals.json")).ok()?;
     Some(serde_json::from_str(&text).unwrap())
 }
 
-fn hooked() -> Repo {
+pub fn hooked() -> Repo {
     let repo = other_change();
     repo.hooks_commit();
     repo
 }
 
 /// The framework installs no hook that starts a session.
-fn framework_hooked(repo: &Repo) {
+pub fn framework_hooked(repo: &Repo) {
     layer_set(repo, Layer::Framework);
     repo.hooks_commit();
     let file = repo.path.join(".claude/settings.json");
@@ -97,7 +101,7 @@ fn framework_hooked(repo: &Repo) {
     std::fs::write(file, settings.to_string()).unwrap();
 }
 
-fn tool(repo: &Repo, name: &str, input: &Value, mode: &str) -> Option<(String, String)> {
+pub fn tool(repo: &Repo, name: &str, input: &Value, mode: &str) -> Option<(String, String)> {
     let input = tool_input(repo, name, input, mode);
     decided(&mut hook(repo, "pre-tool", &input.to_string()))
 }
@@ -186,6 +190,8 @@ fn a_session_cannot_send_what_a_message_approves_with() {
         "approve all until 06:30",
         ELSEWHERE,
         "Approve o/iof 34",
+        "approve release 34",
+        "Approve release 34\n",
     ] {
         for (name, input) in [
             ("mcp__any__thread_send", json!({ "message": text })),

@@ -20,6 +20,8 @@ pub enum Covers {
     All,
     /// One change request that `ns` did not make, at one commit.
     ChangeRequest,
+    /// As [`Covers::ChangeRequest`], also where the deploy page guards the merge.
+    Release,
 }
 
 impl Covers {
@@ -28,6 +30,7 @@ impl Covers {
             Covers::Unit => "unit",
             Covers::All => "all",
             Covers::ChangeRequest => "change_request",
+            Covers::Release => "release",
         }
     }
 }
@@ -71,7 +74,7 @@ pub fn approval_in_force(
         .is_some_and(|given| given > refused);
     Ok(match approval.covers {
         Covers::Unit if later => Some(approval),
-        Covers::Unit | Covers::All | Covers::ChangeRequest => None,
+        Covers::Unit | Covers::All | Covers::ChangeRequest | Covers::Release => None,
     })
 }
 
@@ -119,8 +122,18 @@ pub trait Approvals {
         note: Option<&str>,
     ) -> Result<()>;
 
+    /// As [`Approvals::approval_change_request_add`], in this repository and also for a merge that the
+    /// deploy page guards.
+    fn approval_release_add(
+        &self,
+        number: u64,
+        seen: &ChangeRequestSeen,
+        note: Option<&str>,
+    ) -> Result<()>;
+
     fn approval_unit_revoke(&self, unit: u64) -> Result<()>;
 
+    /// That of a release too.
     fn approval_change_request_revoke(&self, repository: &Repository, number: u64) -> Result<()>;
 
     fn approval_revoke_all(&self) -> Result<()>;
@@ -133,10 +146,12 @@ pub trait Approvals {
         now: DateTime<Local>,
     ) -> Result<Option<Approval>>;
 
+    fn approval_release_find(&self, seen: &ChangeRequestSeen) -> Result<Option<Approval>>;
+
     fn approval_use(&self, unit: u64, approval: &Approval) -> Result<()> {
         match approval.covers {
             Covers::Unit => self.approval_unit_revoke(unit),
-            Covers::All | Covers::ChangeRequest => Ok(()),
+            Covers::All | Covers::ChangeRequest | Covers::Release => Ok(()),
         }
     }
 }
@@ -158,6 +173,12 @@ impl Approvals for NoApprovals {
         _: Option<&str>,
     ) -> Result<()> {
         anyhow::bail!("there is no repository to keep an approval in")
+    }
+    fn approval_release_add(&self, _: u64, _: &ChangeRequestSeen, _: Option<&str>) -> Result<()> {
+        anyhow::bail!("there is no repository to keep an approval in")
+    }
+    fn approval_release_find(&self, _: &ChangeRequestSeen) -> Result<Option<Approval>> {
+        Ok(None)
     }
     fn approval_change_request_revoke(&self, _: &Repository, _: u64) -> Result<()> {
         Ok(())
@@ -230,6 +251,10 @@ struct Kept {
     /// By [`Repository::key`].
     #[serde(deserialize_with = "map", skip_serializing_if = "Map::is_empty")]
     change_requests: Map<String, Value>,
+    /// By the number of the change request, each as in `change_requests`. Apart from those, so that
+    /// none of them counts for a release.
+    #[serde(deserialize_with = "map", skip_serializing_if = "Map::is_empty")]
+    releases: Map<String, Value>,
     #[serde(flatten)]
     others: Map<String, Value>,
 }
@@ -278,6 +303,23 @@ struct ChangeRequestKept {
 }
 
 impl ChangeRequestKept {
+    fn of(seen: &ChangeRequestSeen, note: Option<&str>) -> ChangeRequestKept {
+        ChangeRequestKept {
+            url: Some(seen.url.clone()),
+            commit: Some(seen.commit.clone()),
+            base: Some(seen.base.clone()),
+            note: note.map(String::from),
+        }
+    }
+
+    /// The one of `among` that covers `seen`.
+    fn find(among: &Map<String, Value>, seen: &ChangeRequestSeen) -> Option<ChangeRequestKept> {
+        among
+            .values()
+            .filter_map(|own| loose::object_read::<ChangeRequestKept>(own.clone()))
+            .find(|own| own.covers(seen))
+    }
+
     fn covers(&self, seen: &ChangeRequestSeen) -> bool {
         self.url.as_ref() == Some(&seen.url)
             && self.commit.as_ref() == Some(&seen.commit)
@@ -336,19 +378,32 @@ impl Approvals for FileApprovals {
         note: Option<&str>,
     ) -> Result<()> {
         let mut kept = self.read()?;
-        let own = ChangeRequestKept {
-            url: Some(seen.url.clone()),
-            commit: Some(seen.commit.clone()),
-            base: Some(seen.base.clone()),
-            note: note.map(String::from),
-        };
+        let own = ChangeRequestKept::of(seen, note);
         kept.change_requests
             .insert(repository.key(number), serde_json::to_value(own)?);
         self.write(&kept)
     }
 
+    fn approval_release_add(
+        &self,
+        number: u64,
+        seen: &ChangeRequestSeen,
+        note: Option<&str>,
+    ) -> Result<()> {
+        let mut kept = self.read()?;
+        let own = serde_json::to_value(ChangeRequestKept::of(seen, note))?;
+        kept.releases.insert(number.to_string(), own);
+        self.write(&kept)
+    }
+
     fn approval_change_request_revoke(&self, repository: &Repository, number: u64) -> Result<()> {
         let mut kept = self.read()?;
+        match repository {
+            Repository::Own => {
+                kept.releases.remove(&number.to_string());
+            }
+            Repository::Other(_) => {}
+        }
         kept.change_requests.remove(&repository.key(number));
         self.write(&kept)
     }
@@ -382,18 +437,27 @@ impl Approvals for FileApprovals {
         }))
     }
 
+    fn approval_release_find(&self, seen: &ChangeRequestSeen) -> Result<Option<Approval>> {
+        let found = ChangeRequestKept::find(&self.read()?.releases, seen);
+        Ok(found.map(|own| Approval {
+            covers: Covers::Release,
+            until: None,
+            given: None,
+            note: own.note,
+        }))
+    }
+
+    /// The approval of a release also answers for what else holds its merge.
     fn approval_change_request_find(
         &self,
         seen: &ChangeRequestSeen,
         now: DateTime<Local>,
     ) -> Result<Option<Approval>> {
+        if let Some(release) = self.approval_release_find(seen)? {
+            return Ok(Some(release));
+        }
         let kept = self.read()?;
-        let own = kept
-            .change_requests
-            .values()
-            .filter_map(|own| loose::object_read::<ChangeRequestKept>(own.clone()))
-            .find(|own| own.covers(seen));
-        if let Some(own) = own {
+        if let Some(own) = ChangeRequestKept::find(&kept.change_requests, seen) {
             return Ok(Some(Approval {
                 covers: Covers::ChangeRequest,
                 until: None,
@@ -605,6 +669,33 @@ pub mod tests {
             let found = s.approval_change_request_find(&seen(), at(1, 9)).unwrap();
             assert_eq!(found.is_some(), change_request, "{kept}");
         }
+    }
+
+    #[test]
+    fn an_approval_of_a_release_is_apart_from_that_of_a_change_request_and_answers_for_both() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = store(tmp.path());
+        let covers = |found: Result<Option<Approval>>| found.unwrap().map(|own| own.covers);
+        let both = || {
+            (
+                covers(s.approval_release_find(&seen())),
+                covers(s.approval_change_request_find(&seen(), at(1, 9))),
+            )
+        };
+        s.approval_change_request_add(&Repository::Own, 9, &seen(), None)
+            .unwrap();
+        assert_eq!(both(), (None, Some(Covers::ChangeRequest)));
+        s.approval_release_add(9, &seen(), None).unwrap();
+        assert_eq!(both(), (Some(Covers::Release), Some(Covers::Release)));
+        s.approval_change_request_revoke(&Repository::Other("h/o/r".into()), 9)
+            .unwrap();
+        assert_eq!(both(), (Some(Covers::Release), Some(Covers::Release)));
+        s.approval_change_request_revoke(&Repository::Own, 9)
+            .unwrap();
+        assert_eq!(both(), (None, None));
+        s.approval_release_add(9, &seen(), None).unwrap();
+        s.approval_revoke_all().unwrap();
+        assert_eq!(both(), (None, None));
     }
 
     #[test]

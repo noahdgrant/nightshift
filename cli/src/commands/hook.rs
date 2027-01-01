@@ -7,12 +7,12 @@ use clap::{Args as ClapArgs, ValueEnum};
 use super::approve;
 use crate::approvals::{Approvals, FileApprovals, NoApprovals};
 use crate::containment::{place_find, Place};
-use crate::deploy_guard::ToolGuarded;
+use crate::deploy_guard::{PageHere, ToolGuarded};
 use crate::forge::MergeAsked;
 use crate::harness::{Decision, Prompts, ShellCommand, ToolMerge};
 use crate::layer::{self, Recorded};
 use crate::manifest::SuperviseHooks;
-use crate::merge_holds::Held;
+use crate::merge_holds::{CommitNamed, Held, ToolCall};
 use crate::runlog::RunLog;
 use crate::supervise::{MergeBy, OtherApprovals};
 use crate::{
@@ -152,7 +152,7 @@ fn pre_tool(input: String, place: Place) -> Result<Option<Decision>> {
         rules,
     };
     if let (false, Call::Shell(call)) = (merges, &call) {
-        return Ok(session.shell_decide(call));
+        return Ok(session.shell_decide(call, session.page().as_ref()));
     }
     let (tell, told) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -189,32 +189,40 @@ struct Session {
 impl Session {
     fn other_decide(&self, call: &Call) -> Option<Decision> {
         match call {
-            Call::Shell(call) => self.shell_decide(call),
-            Call::Merge(call) => self.tool_guarded(&call.asked).map(ToolGuarded::decision),
+            Call::Shell(call) => self.shell_decide(call, self.page().as_ref()),
+            Call::Merge(call) => self
+                .tool_guarded(&call.asked, self.page().as_ref())
+                .map(ToolGuarded::decision),
         }
     }
 
-    fn tool_guarded(&self, asked: &MergeAsked) -> Option<ToolGuarded> {
+    /// `None` outside a checkout.
+    fn page(&self) -> Option<PageHere> {
+        let root = self.checkout.as_ref()?;
+        Some(PageHere::read(os::get().as_ref(), root))
+    }
+
+    fn tool_guarded(&self, asked: &MergeAsked, page: Option<&PageHere>) -> Option<ToolGuarded> {
         deploy_guard::tool_decide(
             os::get().as_ref(),
             forge::get().as_ref(),
             asked,
             &self.dir,
-            self.checkout.as_ref()?,
+            page?,
             self.place,
             self.prompts,
         )
     }
 
-    fn shell_decide(&self, call: &ShellCommand) -> Option<Decision> {
+    fn shell_decide(&self, call: &ShellCommand, page: Option<&PageHere>) -> Option<Decision> {
         let (os, forge) = (os::get(), forge::get());
-        let guarded = self.checkout.as_ref().and_then(|root| {
+        let guarded = page.and_then(|page| {
             deploy_guard::decide(
                 os.as_ref(),
                 forge.as_ref(),
                 call,
                 &self.dir,
-                root,
+                page,
                 self.place,
             )
         });
@@ -248,6 +256,78 @@ impl Session {
         stronger(decided, undisclosed)
     }
 
+    /// It covers one merge alone, for what stands beside it is not what the person approved.
+    fn release_find(
+        &self,
+        call: &Call,
+        merges: &[merge_guard::Merge],
+        look: &merge_holds::Look,
+        approvals: &dyn Approvals,
+    ) -> Release {
+        let ([merge], true, Place::Outside) = (merges, self.checks, self.place) else {
+            return Release::None;
+        };
+        let (os, forge) = (os::get(), forge::get());
+        let held = look.merge_see(merge);
+        let Held::For {
+            unit: None,
+            seen,
+            tool,
+            named,
+            ..
+        } = &held
+        else {
+            return Release::None;
+        };
+        let here = forge
+            .repository_name_get(&self.dir)
+            .is_ok_and(|here| here.eq_ignore_ascii_case(&seen.repository));
+        if !here
+            || !held.other_coverable()
+            || deploy_guard::release_refusal(os.as_ref(), forge.as_ref(), &self.dir, seen).is_some()
+        {
+            return Release::None;
+        }
+        match approvals.approval_release_find(seen) {
+            Err(_) => return Release::None,
+            Ok(None) => return Release::Possible(seen.number),
+            Ok(Some(_)) => {}
+        }
+        let alone = match call {
+            Call::Merge(_) => *tool != ToolCall::Unsure,
+            Call::Shell(call) => match os.script_commands(&call.script).as_slice() {
+                [words] => {
+                    deploy_guard::stands_alone(&call.script, words)
+                        && forge.change_request_action_sure(&self.dir, words)
+                }
+                [] | [_, _, ..] => false,
+            },
+        };
+        let otherwise = || {
+            Release::Otherwise(format!(
+                "A person approved it as a release at one commit, and only written as `gh pr merge {} --squash --match-head-commit {}`, with nothing before or after it.",
+                seen.number, seen.commit
+            ))
+        };
+        let lacks = match (named, tool, call) {
+            (CommitNamed::Another, _, _) => return otherwise(),
+            (CommitNamed::Missing, _, _) => Some("its commit"),
+            (CommitNamed::Seen, ToolCall::RepositoryMissing, Call::Merge(_)) => {
+                Some("its repository")
+            }
+            (CommitNamed::Seen, _, _) => None,
+        };
+        match (alone, lacks) {
+            (false, _) => otherwise(),
+            (true, Some(lacks)) => {
+                Release::Unnamed(Decision::Refuse(supervise::merge_unnamed_say(seen, lacks)))
+            }
+            (true, None) => Release::Approved {
+                branch: seen.head.branch.clone(),
+            },
+        }
+    }
+
     fn merge_decide(&self, call: &Call) -> Option<Decision> {
         let (os, vcs, forge, harness) = (os::get(), vcs::get(), forge::get(), harness::get());
         let session = harness.hook_session_read(&self.harness_input);
@@ -269,16 +349,6 @@ impl Session {
         };
         if matches!(checked, Some(Decision::Refuse(_))) {
             return checked;
-        }
-        let guarded = match call {
-            Call::Shell(call) => self.shell_decide(call).map(ToolGuarded::Asks),
-            Call::Merge(call) => self.tool_guarded(&call.asked),
-        };
-        let named_too_little =
-            checked.is_none() && matches!(guarded, Some(ToolGuarded::NamedTooLittle(_)));
-        let asked = stronger(checked, guarded.map(ToolGuarded::decision));
-        if matches!(asked, Some(Decision::Refuse(_))) && !named_too_little {
-            return asked;
         }
         let merges = match call {
             Call::Shell(call) => guard.merges_find(&call.script),
@@ -305,6 +375,41 @@ impl Session {
             log,
             dir: &self.dir,
         };
+        let guarded_by = |page: Option<PageHere>| match call {
+            Call::Shell(call) => self
+                .shell_decide(call, page.as_ref())
+                .map(ToolGuarded::Asks),
+            Call::Merge(call) => self.tool_guarded(&call.asked, page.as_ref()),
+        };
+        let mut guarded = guarded_by(self.page());
+        let release = match (&guarded, &checked, &state) {
+            (Some(_), None, Ok((approvals, ..))) => {
+                self.release_find(call, &merges, &look, approvals)
+            }
+            (None, _, _) | (_, Some(_), _) | (_, _, Err(_)) => Release::None,
+        };
+        let released = match release {
+            Release::None => false,
+            Release::Possible(number) => {
+                guarded = guarded.map(|guarded| guarded.said_add(&release_message_say(number)));
+                false
+            }
+            Release::Otherwise(form) => {
+                guarded = guarded.map(|guarded| guarded.said_add(&form));
+                false
+            }
+            Release::Unnamed(refused) => return Some(refused),
+            Release::Approved { branch } => {
+                guarded = guarded_by(self.page().map(|page| page.approved(&branch)));
+                true
+            }
+        };
+        let named_too_little =
+            checked.is_none() && matches!(guarded, Some(ToolGuarded::NamedTooLittle(_)));
+        let asked = stronger(checked, guarded.map(ToolGuarded::decision));
+        if matches!(asked, Some(Decision::Refuse(_))) && !named_too_little {
+            return asked;
+        }
         let seen: Vec<_> = merges.iter().map(|m| Some(look.merge_see(m))).collect();
         let merging = |asked: Option<&Decision>| {
             let others = match (layer, asked, self.place) {
@@ -346,11 +451,35 @@ impl Session {
         }
         let held: Vec<_> = seen
             .into_iter()
-            .map(|seen| seen.filter(Held::for_a_person))
+            .map(|seen| {
+                let mut seen = seen?;
+                if released {
+                    seen.release_add();
+                }
+                Some(seen).filter(Held::for_a_person)
+            })
             .collect();
         let decided = merging(asked.as_ref()).merge_decide(by, &held);
         stronger(asked, decided)
     }
+}
+
+/// What a person's approval of a release does for the merge that the deploy page guards.
+enum Release {
+    None,
+    /// The page lets a person approve this change request, and nobody has.
+    Possible(u64),
+    /// It is approved, and written in a form that may merge another or do more.
+    Otherwise(String),
+    /// It is approved, and the merge does not name all it must.
+    Unnamed(Decision),
+    Approved {
+        branch: String,
+    },
+}
+
+fn release_message_say(number: u64) -> String {
+    format!("The deploy page also lets a person authorize it here: once they send the whole message `approve release {number}` and a hook answers that it recorded it, this session may merge the commit it names.")
 }
 
 fn stronger(first: Option<Decision>, second: Option<Decision>) -> Option<Decision> {
