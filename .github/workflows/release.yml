@@ -55,11 +55,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: cli
-      # NS_DEV=1 as in ci.yml: the repository is still pinned to the version before.
-      - name: Test
-        env:
-          NS_DEV: "1"
-        run: cargo test --locked --manifest-path cli/Cargo.toml
+      # No test runs here, where the release is already out. ci.yml runs them on the release PR.
       - name: Build
         run: cargo build --release --locked --manifest-path cli/Cargo.toml
       - name: Package and attach
