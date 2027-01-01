@@ -7501,7 +7501,8 @@ GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue >/dev/nul
         after.contains(
             "Yours replaces it, so it must still describe the unit's whole change: keep what \
              still holds, among it the **Assumptions**, `## Risk`, `## How to revert` and \
-             `## Defend this`, change what your work made untrue, and add what you changed."
+             `## Defend this`, run the scenario of `## Evidence` again when your work can have \
+             changed what it shows, change what your work made untrue, and add what you changed."
         ),
         "{prompt}"
     );

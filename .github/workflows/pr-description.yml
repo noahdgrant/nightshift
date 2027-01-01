@@ -1,0 +1,34 @@
+name: PR description
+
+# A change request has every section of the template, filled in (AGENTS.md).
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  # A merge queue waits for the required checks too. The script passes there.
+  merge_group:
+
+# No run is ever stopped for a newer one: GitHub counts a stopped run of a required check as a
+# failure, so this file has no setting for it. The check keeps no state and takes seconds.
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  description:
+    # The branch rule can require this name.
+    name: Description sections
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Description sections
+        env:
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: bash .github/scripts/check-conventions.sh description

@@ -1063,8 +1063,9 @@ pub(super) const SUMMARY_RULES: &str = "# Rewrite the build summary\n\n\
     A review of this change found the build summary below wrong, and nothing else: the code, the \
     tests and the docs passed. Rewrite the summary so that each finding below is fixed and every \
     claim it makes is true to the change. Keep its sections, `## Defend this` and `## Workarounds` \
-    among them, and change only what the findings need. Read the code in the workspace if you need \
-    to, and change no file: a session that changes one makes the review go wrong.\n\n\
+    among them, and change only what the findings need. Never make up output: for \
+    evidence nobody has, say under `## Evidence` what was not proven. Read the code in the \
+    workspace if you need to, and change no file: a session that changes one makes the review go wrong.\n\n\
     Your whole reply is the new build summary, in full, and nothing else, after a first line that \
     is exactly `<!-- ns:summary -->`.";
 

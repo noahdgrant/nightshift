@@ -9,7 +9,8 @@
 - **Titles**: the title of a commit is a Conventional Commit, `type(scope): subject`, and its change request has the same title.
 - **Issues**: each change closes an issue, with the line `Closes #<number>` in its commit's body and at the end of its change request's. With no issue for the work, open one first. Only a release closes none.
 - **One commit**: a change request holds exactly one commit. Amend it for a later change, and rebase onto the base branch instead of merging it in.
-- **Checks of these three**: `.github/scripts/check-conventions.sh`, which a workflow runs for each.
+- **Descriptions**: a change request has every section of `.github/pull_request_template.md`, filled in. Only a release has none.
+- **Checks of these four**: `.github/scripts/check-conventions.sh`, which a workflow runs for each.
 - **Releases**: release-please reads the titles to cut `vX.Y.Z` releases, and its change request and the pin update after it close no issue. `docs/agents/deploy.md` says who authorizes a release, how it is checked and what can be undone, and the skill `ns-sdlc-release` makes one by it.
 - **Framework and factory**: the factory runs the framework. Any difference needs a reason that only the factory has.
 - **Project pages**: `docs/agents/` says what the repository is built with and how to run it.

@@ -835,7 +835,16 @@ fn init_writes_a_change_request_template_where_the_forge_of_the_repository_reads
         assert_eq!(init(), true, "{address}");
         let text = std::fs::read_to_string(repo.path.join(path)).unwrap();
         let sections: Vec<_> = text.lines().filter(|l| l.starts_with('#')).collect();
-        assert_eq!(sections, ["## Testing", "## Risk", "## How to revert"]);
+        assert_eq!(
+            sections,
+            [
+                "## Evidence",
+                "## Risk",
+                "## How to revert",
+                "## Defend this",
+                "## Workarounds"
+            ]
+        );
 
         std::fs::write(repo.path.join(path), "mine\n").unwrap();
         assert_eq!(init(), false, "{address}");

@@ -20,7 +20,7 @@ description: Get a finished change merged. Opens its change request (pull reques
 
 ## 1. Open the change request
 
-Push the branch and open the change request, or take over the open one. Its body follows the repository's template and has `## Testing`, `## Risk` and `## How to revert`. Keep it true after each fix.
+Push the branch and open the change request, or take over the open one. Its body follows the repository's template, starts with the problem and what changes for the user, and has `## Evidence`, `## Risk`, `## How to revert`, `## Defend this` and `## Workarounds`, each as step 5 of `ns-sdlc-build` says. Without evidence from a real run, make it now. Keep the body true after each fix, and run the scenario of the evidence again when the fix can have changed what it shows.
 
 Force a push only with `--force-with-lease=<branch>:<commit you saw there>`. When the branch holds a commit you do not know, stop and ask whose it is.
 
@@ -57,6 +57,7 @@ Read this again from the forge, in a command that does not merge. Merge in anoth
 - the user allowed the merge;
 - the change request is at the commit you expect, and every check on it has finished and passed;
 - a review passed for this very commit, every comment has its answer, and no request for changes by the team stands: only who made it takes it back;
+- `## Evidence` shows that the change works at this commit, as the review or another subagent that did not write the change has said after repeating what can be repeated;
 - the base branch's `REVIEW.md` leaves no change like this to a person;
 - its `CODEOWNERS` gives no changed file an owner, unless `ns` recorded an approval by that owner that covers this merge, as below;
 - the merge deploys and publishes nothing, by `docs/agents/deploy.md` and by what the change itself adds, or it is one of those that follow.

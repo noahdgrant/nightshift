@@ -680,12 +680,17 @@ fn body(names: &[String], entries: &[Entry]) -> String {
         })
         .collect();
     format!(
-        "{DISCLOSURE}\n\n{}\n\n{list}\nA session judged that a careful reader can find each defect in \
-         the change, and gave its place. No eval was run on them.\n\nBefore you merge, read each case: \
-         that `holds` describes the defect and `counts` names the right lines, and that nothing \
-         in it is private. A run gets the repository as it was at the commit of the case. \
-         To refuse one, delete its directory. To refuse all, close this change request and its unit: \
-         `ns` does not propose the same changes again.",
+        "{DISCLOSURE}\n\n{}\n\n{list}\nTo refuse one, delete its directory. To refuse all, close \
+         this change request and its unit: `ns` does not propose the same changes again.\n\n\
+         ## Evidence\n\nA session judged that a careful reader can find each defect in the change, \
+         and gave its place. Not proven: no eval was run on them.\n\n\
+         ## Risk\n\nA wrong case has the evals count a good review as a bad one. Before you merge, \
+         read each case: that `holds` describes the defect and `counts` names the right lines, and \
+         that nothing in it is private. A run gets the repository as it was at the commit of the \
+         case.\n\n\
+         ## How to revert\n\nReverting the commit is enough.\n\n\
+         ## Defend this\n\nNone\n\n\
+         ## Workarounds\n\nNone\n",
         WHY.replace('\n', " ")
     )
 }
@@ -699,6 +704,19 @@ mod tests {
 
     fn said(more: &str) -> String {
         format!("Read it.\nFAIR: yes\n{more}\nWRONG: it drops a line.")
+    }
+
+    #[test]
+    fn the_description_has_every_section_of_the_template_with_something_in_it() {
+        let text = body(&["a-case".to_string()], &[]);
+        let template = include_str!("../../../.github/pull_request_template.md");
+        let headings = || template.lines().filter(|line| line.starts_with("## "));
+        assert_eq!(headings().count(), 5);
+        for heading in headings() {
+            let (_, below) = text.split_once(&format!("\n{heading}\n")).unwrap();
+            let said = below.split("\n## ").next().unwrap();
+            assert!(!said.trim().is_empty(), "{heading}: {text}");
+        }
     }
 
     #[test]
