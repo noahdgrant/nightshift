@@ -941,14 +941,18 @@ fn a_merge_of_a_unit_asks_for_what_ship_found_and_when_it_found_nothing_of_this_
 
 #[test]
 fn a_merge_of_a_unit_asks_unless_a_classifier_that_holds_passed_this_commit() {
+    // Only the base branch has the setting.
     let repo = Repo::new();
-    std::fs::write(
-        repo.path.join(".nightshift/nightshift.toml"),
-        "layer = \"factory\"\n[merge]\nrisk = \"hold\"\n",
-    )
-    .unwrap();
+    let set = |risk: &str| {
+        let setting = format!("[merge]\nrisk = \"{risk}\"\n");
+        let base = base_files(&[
+            (".github/CODEOWNERS", PLAIN, "/docs/ @me\n"),
+            (".nightshift/nightshift.toml", PLAIN, &setting),
+        ]);
+        forge_says(&repo, "base.json", &base);
+    };
+    set("hold");
     change_request(&repo, "ns/12", &[]);
-    owners(&repo, "/docs/ @me\n");
     let answered = |commit: &str, risk: &str| {
         shipped(&repo, "12", "0123abc", &[]);
         let log = repo.path.join(".git/ns/runs.jsonl");
@@ -967,6 +971,14 @@ fn a_merge_of_a_unit_asks_unless_a_classifier_that_holds_passed_this_commit() {
             "{held}"
         );
     }
+    set("held");
+    let held = answered("0123abc", "pass").unwrap();
+    assert!(held.contains("`merge.risk` in"), "{held}");
+    let mut linked: Value = serde_json::from_str(&base_files(&[])).unwrap();
+    linked["data"]["repository"]["d3"] = json!({});
+    forge_says(&repo, "base.json", &linked.to_string());
+    let held = answered("0123abc", "pass").unwrap();
+    assert!(held.contains("is a link, so a person merges it"), "{held}");
 }
 
 #[test]
@@ -2428,6 +2440,161 @@ fn an_input_that_lacks_what_the_hook_needs_is_an_error_that_names_it_and_decides
         .success()
         .stdout("")
         .stderr("");
+}
+
+const PAGE: &str = "docs/agents/deploy.md";
+
+#[test]
+fn a_page_with_a_fault_asks_before_every_merge_and_names_the_fault() {
+    let merge = "gh pr merge 34 --squash";
+    let named = json!({ "number": 34, "repository": "o/r", "expectedHeadSha": "0123abc" });
+    let plain = "in the guarded commands of docs/agents/deploy.md is not the plain words";
+    for (line, fault) in [
+        ("Merge: *", format!("`Merge: *` {plain}")),
+        ("- merge: *", format!("`- merge: *` {plain}")),
+        ("`merge: *`", format!("``merge: *`` {plain}")),
+        ("merge: ns/$n", format!("`merge: ns/$n` {plain}")),
+        ("merge : *", format!("`merge : *` {plain}")),
+        ("merge: v[1]", format!("`merge: v[1]` {plain}")),
+        // The line `ns init` writes to be filled in.
+        (
+            "Replace this with each command, such as `cargo publish` or `merge: release-please--*`.",
+            format!("or `merge: release-please--*`.` {plain}"),
+        ),
+        (
+            "make x\n```\n```guarded\nmerge: *",
+            "more than one block".into(),
+        ),
+    ] {
+        let repo = Repo::new();
+        guard(&repo, &format!("cargo publish\n{line}"));
+        change_request(&repo, "fix-typo", &[]);
+        for (decision, reason) in [
+            decide(&repo, merge).unwrap(),
+            decide(&repo, "gh api -X PUT repos/o/r/pulls/34/merge").unwrap(),
+            tool_merge(&repo, &named).unwrap(),
+        ] {
+            assert_eq!(decision, "ask", "{line}");
+            assert!(reason.contains(&fault), "{line}: {reason}");
+        }
+        for command in ["ls", "git push", "gh pr view 34", "gh pr close 34"] {
+            assert_eq!(decide(&repo, command), None, "{line}: {command}");
+        }
+        let (_, reason) = decide(&repo, "cargo publish").unwrap();
+        assert!(reason.contains("guards `cargo publish`"), "{reason}");
+        let input = tool_input(&repo, "Bash", &json!({ "command": merge }), "default");
+        let mut started = hook(&repo, "pre-tool", &input.to_string());
+        let (decision, reason) = decided(started.env("NS_SESSION", "1")).unwrap();
+        assert_eq!(decision, "deny", "{line}");
+        assert!(reason.contains(&fault), "{line}: {reason}");
+        let err = approve(&repo, &["--change-request", "34"]).failure();
+        let err = String::from_utf8(err.get_output().stderr.clone()).unwrap();
+        assert!(err.contains(&fault), "{line}: {err}");
+    }
+}
+
+#[test]
+fn a_page_that_is_no_file_asks_before_a_merge_and_one_that_is_missing_does_not() {
+    let repo = Repo::new();
+    checks_aside(&repo);
+    change_request(&repo, "fix-typo", &[]);
+    let merge = "gh pr merge 34 --squash";
+    assert_eq!(verdict(&repo, merge), None);
+    std::fs::create_dir_all(repo.path.join(PAGE)).unwrap();
+    let (decision, reason) = decide(&repo, merge).unwrap();
+    assert_eq!(decision, "ask");
+    assert!(
+        reason.contains("docs/agents/deploy.md cannot be read"),
+        "{reason}"
+    );
+    assert_eq!(verdict(&repo, "ls"), None);
+}
+
+#[test]
+fn an_approval_says_when_the_deploy_page_keeps_the_merge_for_a_person_all_the_same() {
+    let page = |lines: &str| Some(format!("# Deploy\n\n```guarded\n{lines}\n```\n"));
+    let local = "The page is read here as the main checkout has it, while `ns` goes by the one on \
+                 the base branch of the remote.";
+    let one = |guard: &str| {
+        format!("docs/agents/deploy.md guards `merge: {guard}`, so a person merges the change request of unit 5 all the same, and this approval answers only what else holds it. {local}")
+    };
+    let all = |guard: &str| {
+        format!("docs/agents/deploy.md guards `merge: {guard}`, so a person merges every unit's change request all the same, and this approval answers only what else holds them. {local}")
+    };
+    let unread = |line: &str| {
+        format!("docs/agents/deploy.md cannot be read, so it is not known whether a person merges it all the same: `{line}` in the guarded commands of docs/agents/deploy.md is not the plain words of one command, or `merge: <branch>`; write `*` for a part that changes. {local}")
+    };
+    for (page, of_unit, of_all) in [
+        (None, None, None),
+        (page("cargo publish\nmerge: release"), None, None),
+        (page("merge: *"), Some(one("*")), Some(all("*"))),
+        (page("merge: ns/*"), Some(one("ns/*")), Some(all("ns/*"))),
+        (page("merge: ns/5"), Some(one("ns/5")), None),
+        (
+            page("Merge: *"),
+            Some(unread("Merge: *")),
+            Some(unread("Merge: *")),
+        ),
+    ] {
+        let repo = Repo::new();
+        if let Some(page) = &page {
+            std::fs::create_dir_all(repo.path.join("docs/agents")).unwrap();
+            std::fs::write(repo.path.join(PAGE), page).unwrap();
+        }
+        let every = ["--all", "--until", "06:30"];
+        for (args, approved, said) in [(&["5"][..], "unit", &of_unit), (&every, "all", &of_all)] {
+            let out = approve(&repo, args).success();
+            let printed: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+            assert_eq!(printed["approved"], approved);
+            assert_eq!(
+                printed.get("guarded").and_then(Value::as_str),
+                said.as_deref()
+            );
+            let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
+            let shown = said.as_ref().map(|said| format!("ns: {said}\n"));
+            assert_eq!(err, shown.unwrap_or_default(), "{page:?}");
+        }
+        let kept = std::fs::read_to_string(repo.path.join(".git/ns/approvals.json")).unwrap();
+        assert!(kept.contains("\"5\""), "recorded all the same: {kept}");
+        let out = approve(&repo, &["--revoke", "5"]).success().stderr("");
+        let printed: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        assert_eq!(printed, json!({ "unit": 5, "revoked": true }));
+    }
+}
+
+#[test]
+fn a_unit_left_for_the_deploy_page_is_asked_about_and_told_of_no_way_past_it() {
+    let guarded = "docs/agents/deploy.md guards `merge: *`, so a person merges it, and no approval given beforehand covers that";
+    let two = "a.rs matches `/a/` in `[merge] two_approvals`, so two people approve it on the forge before a person lets it merge";
+    let approval = "An approval with `ns unit approve` covers only";
+    let run = "`ns unit run <unit> --merge` does, and merges it once they have.";
+    let owner = "a.rs has an owner";
+    for (holds, says, lacks) in [
+        (&[guarded][..], &[guarded][..], &[approval, run][..]),
+        (
+            &[guarded, two],
+            &[guarded, "Two people must approve"],
+            &[approval, run],
+        ),
+        (&[two], &[two, run], &[approval]),
+        (&[owner], &[owner, approval], &[run]),
+    ] {
+        let repo = Repo::new();
+        change_request(&repo, "ns/12", &[]);
+        owners(&repo, "/src/ @me\n");
+        shipped(&repo, "12", "0123abc", holds);
+        if holds.contains(&guarded) {
+            approve(&repo, &["12"]).success();
+        }
+        let (decision, reason) = decide(&repo, "gh pr merge 34").unwrap();
+        assert_eq!(decision, "ask");
+        for said in says {
+            assert!(reason.contains(said), "{said}: {reason}");
+        }
+        for said in lacks {
+            assert!(!reason.contains(said), "{said}: {reason}");
+        }
+    }
 }
 
 #[test]

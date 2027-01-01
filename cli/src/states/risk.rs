@@ -8,15 +8,18 @@ use anyhow::{bail, Context as _, Result};
 use chrono::DateTime;
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use toml_edit::DocumentMut;
 
 use super::{review_page, session_run, Context};
+use crate::forge::codeowners;
 use crate::harness::{unclaimed_of, unfit_of, usage_limit_of, Needs, Sessions, Task, Writes};
-use crate::manifest::{self, Place};
+use crate::manifest::Place;
 use crate::marker::{APPROVALS_END, APPROVALS_START};
 use crate::os;
 use crate::runlog::{Entry, RunLog};
 use crate::state::State;
-use crate::vcs::{Before, Compared, Vcs};
+use crate::two_approvals::FILE;
+use crate::vcs::{Before, Committed, Compared, Vcs};
 
 const INSTRUCTIONS: &str = include_str!("../../prompts/risk.md");
 
@@ -63,11 +66,57 @@ pub enum Mode {
 impl Mode {
     pub const ALL: [Mode; 3] = [Mode::Off, Mode::Record, Mode::Hold];
 
+    /// The mode `document` sets, or `None` for a value that is none.
+    pub fn read(document: &DocumentMut) -> Option<Mode> {
+        let Some(item) = document.get("merge").and_then(|m| m.get("risk")) else {
+            return Some(Mode::default());
+        };
+        Mode::ALL
+            .into_iter()
+            .find(|mode| item.as_str() == Some(mode.word()))
+    }
+
     pub fn word(self) -> &'static str {
         match self {
             Mode::Off => "off",
             Mode::Record => "record",
             Mode::Hold => "hold",
+        }
+    }
+}
+
+/// `[merge] risk` as a commit has it. What decides a merge is read from the base branch's newest
+/// commit, so neither a change nor an old main checkout can loosen it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Setting {
+    Read(Mode),
+    Unreadable { why: String },
+}
+
+impl Setting {
+    pub fn read(vcs: &dyn Vcs, dir: &Path, commit: &str) -> Result<Setting> {
+        Ok(Setting::of(&codeowners::committed_get(
+            vcs, dir, commit, FILE,
+        )?))
+    }
+
+    pub fn of(found: &Committed) -> Setting {
+        let unreadable = |why: &str| Setting::Unreadable {
+            why: format!("{why}, so a person merges it"),
+        };
+        match found {
+            Committed::Missing => Setting::Read(Mode::default()),
+            Committed::BehindLink => {
+                unreadable(&format!("a directory of the path of {FILE} is a link"))
+            }
+            Committed::Other => unreadable(&format!("{FILE} is not a plain file")),
+            Committed::Plain(text) => match text.parse::<DocumentMut>().as_ref().map(Mode::read) {
+                Ok(Some(mode)) => Setting::Read(mode),
+                Ok(None) => unreadable(&format!(
+                    "`merge.risk` in {FILE} is not \"off\", \"record\" or \"hold\""
+                )),
+                Err(_) => unreadable(&format!("{FILE} is not valid TOML")),
+            },
         }
     }
 }
@@ -91,11 +140,12 @@ pub fn hold_find(
     base: &str,
     tip: &str,
     commit: &str,
+    mode: Mode,
 ) -> Result<Option<String>> {
-    if ctx.ship.risk == Mode::Off {
+    if mode == Mode::Off {
         return Ok(None);
     }
-    match (judge(ctx, root, dir, base, tip, commit), ctx.ship.risk) {
+    match (judge(ctx, root, dir, base, tip, commit, mode), mode) {
         (Ok(Some(Risk::Hold(reason))), Mode::Hold) => Ok(Some(reason)),
         (Ok(_), _) => Ok(None),
         (Err(e), Mode::Hold) => Err(e),
@@ -119,6 +169,7 @@ fn judge(
     base: &str,
     tip: &str,
     commit: &str,
+    mode: Mode,
 ) -> Result<Option<Risk>> {
     let id = ctx.unit.to_string();
     let diff = ctx.vcs.change_diff(dir, base, commit)?;
@@ -127,19 +178,19 @@ fn judge(
     let said = recorded(&log.entries()?, &id, |asked| {
         same(vcs, dir, asked, base, commit)
     })?;
-    match (said, ctx.ship.risk) {
+    match (said, mode) {
         (Some(Recorded::Said(risk)), _) => return Ok(Some(risk)),
         // One session for each change, also one that failed.
         (Some(Recorded::Failed), Mode::Off | Mode::Record) => return Ok(None),
         (Some(Recorded::Failed) | None, _) => {}
     }
     // An offer waits for as long as no one claims it, which a record is not worth.
-    if ctx.ship.risk != Mode::Hold && ctx.harness.sessions_offered() {
+    if mode != Mode::Hold && ctx.harness.sessions_offered() {
         return Ok(None);
     }
     let page = ctx.vcs.workspace_file_read(dir, tip, review_page::PATH)?;
-    let asked = session_ask(ctx, prompt(page.as_deref(), &diff));
-    let answer = match (asked, ctx.ship.risk) {
+    let asked = session_ask(ctx, prompt(page.as_deref(), &diff), mode);
+    let answer = match (asked, mode) {
         (Ok(risk), _) => Ok(risk),
         // Neither is an answer on the change, so nothing is recorded and it is asked about again.
         (Err(e), _) if os::stop_requested().is_some() || unfit_of(&e).is_some() => return Err(e),
@@ -202,22 +253,40 @@ fn same(vcs: &dyn Vcs, dir: &Path, asked: &Before, base: &str, commit: &str) -> 
     })
 }
 
-/// Asks no session, so `ns unit show` may call it.
-pub fn hold_recorded(
+/// The answer given on this change, which asks no session.
+pub fn answer_find(
     vcs: &dyn Vcs,
     root: &Path,
     dir: &Path,
     unit: &str,
     base: &str,
     commit: &str,
+) -> Result<Option<Risk>> {
+    let entries = RunLog::open(vcs, root)?.entries()?;
+    let said = recorded(&entries, unit, |asked| same(vcs, dir, asked, base, commit))?;
+    Ok(match said {
+        Some(Recorded::Said(risk)) => Some(risk),
+        Some(Recorded::Failed) | None => None,
+    })
+}
+
+/// Asks no session, so `ns unit show` may call it. The setting is read at `rules`.
+pub fn hold_recorded(
+    vcs: &dyn Vcs,
+    root: &Path,
+    dir: &Path,
+    unit: &str,
+    now: &Before,
+    rules: &str,
 ) -> Result<Option<String>> {
-    match manifest::risk_mode_read(root)? {
-        Mode::Off | Mode::Record => return Ok(None),
-        Mode::Hold => {}
+    match Setting::read(vcs, dir, rules)? {
+        Setting::Unreadable { why } => return Ok(Some(why)),
+        Setting::Read(Mode::Off | Mode::Record) => return Ok(None),
+        Setting::Read(Mode::Hold) => {}
     }
     let log = RunLog::open(vcs, root)?;
     let said = recorded(&log.entries()?, unit, |asked| {
-        same(vcs, dir, asked, base, commit)
+        same(vcs, dir, asked, &now.base, &now.head)
     })?;
     Ok(match said {
         Some(Recorded::Said(Risk::Hold(reason))) => Some(held_say(&reason)),
@@ -230,21 +299,27 @@ pub fn hold_recorded(
 }
 
 /// Reads no commit, so an answer given before a rebase counts for nothing here.
-pub fn hold_of_commit(entries: &[Entry], unit: &str, commit: &str, mode: Mode) -> Option<String> {
-    match mode {
-        Mode::Off | Mode::Record => return None,
-        Mode::Hold => {}
+pub fn hold_of_commit(
+    entries: &[Entry],
+    unit: &str,
+    commit: &str,
+    setting: &Setting,
+) -> Option<String> {
+    match setting {
+        Setting::Unreadable { why } => return Some(why.clone()),
+        Setting::Read(Mode::Off | Mode::Record) => return None,
+        Setting::Read(Mode::Hold) => {}
     }
     let said = recorded(entries, unit, |asked| Ok(asked.head == commit));
     match said {
         Ok(Some(Recorded::Said(Risk::Pass(_)))) => None,
         Ok(Some(Recorded::Said(Risk::Hold(reason)))) => Some(held_say(&reason)),
-        Ok(Some(Recorded::Failed) | None) | Err(_) => Some(
-            "the risk classifier has given no answer on this commit, and `[merge] risk` is `hold`"
-                .to_string(),
-        ),
+        Ok(Some(Recorded::Failed) | None) | Err(_) => Some(NO_ANSWER.to_string()),
     }
 }
+
+pub const NO_ANSWER: &str =
+    "the risk classifier has given no answer on this commit, and `[merge] risk` is `hold`";
 
 const HELD: &str = "the risk classifier wants a person to look, so a person merges it: ";
 
@@ -289,7 +364,7 @@ pub fn section(unit: u64, head: &str, reason: &str) -> String {
     )
 }
 
-fn session_ask(ctx: &mut Context, prompt: String) -> Result<Risk> {
+fn session_ask(ctx: &mut Context, prompt: String, mode: Mode) -> Result<Risk> {
     let room = room_make(ctx.vcs.as_ref())?;
     let model = ctx.model_find(Place::Risk)?;
     let effort = ctx.effort_find(Place::Risk)?;
@@ -300,14 +375,14 @@ fn session_ask(ctx: &mut Context, prompt: String) -> Result<Risk> {
     };
     let task = task(room.path(), prompt, &limits);
     let until = ctx.until;
-    if ctx.ship.risk != Mode::Hold {
+    if mode != Mode::Hold {
         // Every reset of a usage limit is after this, so none is waited for.
         ctx.until = Some(DateTime::UNIX_EPOCH.into());
     }
     let reply = session_run(ctx, State::Ship, &task);
     ctx.until = until;
     let reply = match reply {
-        Err(e) if ctx.ship.risk != Mode::Hold && usage_limit_of(&e).is_some() => {
+        Err(e) if mode != Mode::Hold && usage_limit_of(&e).is_some() => {
             bail!("the harness usage limit is reached")
         }
         reply => reply?,

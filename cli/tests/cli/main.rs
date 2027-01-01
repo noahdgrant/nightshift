@@ -10,6 +10,7 @@ mod common;
 mod config;
 mod conventions;
 mod define;
+mod deploy_hold;
 mod doctor;
 mod escaped_case;
 mod eval;

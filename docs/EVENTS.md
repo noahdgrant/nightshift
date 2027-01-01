@@ -256,6 +256,7 @@ The forge runs failed checks of the change request again, once. A second line ha
 | `state` | `string` | `ship` |
 | `not_merged` | `string` | Why, in a sentence. |
 | `approvals` | `string` | What is missing of the approvals `[merge] two_approvals` asks for, when any is. |
+| `guarded` | `string` | Why no approval given beforehand lets `ns` merge, when none does, also beside another reason in `not_merged`: the deploy page guards the merge or cannot be read, or the change request merges into another branch than the base branch. |
 
 ### `ns unit run: merged`
 
@@ -448,7 +449,7 @@ The fields of `ns unit list` but for `blocker_note`, and more.
 One line for each approval it changes:
 
 - a spec or a plan: `{"unit":..,"approved":"spec"|"plan","fingerprint":..,"by":<account>,"next":<what to run>}`
-- a merge: `{"unit":..,"approved":"unit","note":..}` or `{"approved":"all","until":<RFC 3339>,"note":..}`, with `"other_changes":<repository>` and `beware`, a sentence on what that includes, when it covers those too
+- a merge: `{"unit":..,"approved":"unit","note":..}` or `{"approved":"all","until":<RFC 3339>,"note":..}`, with `"other_changes":<repository>` and `beware`, a sentence on what that includes, when it covers those too. `guarded` is there when the deploy page keeps the merge for a person all the same, for `all` that of every unit, or cannot be read: a sentence, also on stderr, by the page of the main checkout. For a unit whose recorded base was refused, stderr also says what else merges with it
 - a merge of a change request `ns` did not make: `{"change_request":..,"approved":"change_request","commit":..,"note":..}`, with `"repository":<owner/name>` when `--repository` or the message names one
 - with `--revoke`: `{"unit":..,"revoked":true}`, `{"change_request":..,"revoked":true}`, with `"repository":<as given>` when `--repository` is, or `{"revoked":"all"}`
 
@@ -486,7 +487,7 @@ It prints the first move that matches and exits. One of several offers made toge
 | `unit` | `number` | |
 | `title` | `string` | Empty when the forge could not say. |
 | `state` | `string` | `stuck`, `done`, or the state the unit is in or waits before. |
-| `reason` | `string` | For `stuck`, as on the move. For `waiting_for_human`, `gate`, `merge` or `approval`. For `stopped`, as on `ns unit run: stopped`. For `not_merged` and `waits_for_unit`, a sentence. It can be empty. |
+| `reason` | `string` | For `stuck`, as on the move. For `waiting_for_human`, `gate`, `merge` or `approval`. For `stopped`, as on `ns unit run: stopped`. For `not_merged` and `waits_for_unit`, a sentence, and for `not_merged` also what its `guarded` says. It can be empty. |
 | `url` | `string` | Of the change request, or of the unit before it has one. Empty when the forge could not say. |
 | `at` | `number` | |
 

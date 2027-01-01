@@ -14,11 +14,9 @@ use crate::layer::{self, Recorded};
 use crate::manifest::SuperviseHooks;
 use crate::merge_holds::Held;
 use crate::runlog::RunLog;
-use crate::states::risk;
 use crate::supervise::{MergeBy, OtherApprovals};
 use crate::{
-    deploy_guard, disclosure, finish, forge, harness, manifest, merge_guard, merge_holds, os,
-    supervise, vcs,
+    deploy_guard, disclosure, finish, forge, harness, merge_guard, merge_holds, os, supervise, vcs,
 };
 
 #[derive(ClapArgs)]
@@ -294,20 +292,17 @@ impl Session {
             Ok((
                 FileApprovals::open(vcs.as_ref(), &root)?,
                 RunLog::open(vcs.as_ref(), &root)?,
-                // A setting that cannot be read turns nothing off.
-                manifest::risk_mode_read(&root).unwrap_or(risk::Mode::Hold),
                 // Where the layer cannot be read, no approval of another change counts.
                 layer::read(&root).unwrap_or(Recorded::NotSetUp),
             ))
         });
-        let (log, risk, layer) = match &state {
-            Ok((_, log, risk, layer)) => (Some(log), *risk, *layer),
-            Err(_) => (None, risk::Mode::Hold, Recorded::NotSetUp),
+        let (log, layer) = match &state {
+            Ok((_, log, layer)) => (Some(log), *layer),
+            Err(_) => (None, Recorded::NotSetUp),
         };
         let look = merge_holds::Look {
             forge: forge.as_ref(),
             log,
-            risk,
             dir: &self.dir,
         };
         let seen: Vec<_> = merges.iter().map(|m| Some(look.merge_see(m))).collect();

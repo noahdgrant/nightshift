@@ -535,7 +535,7 @@ fn what_cannot_be_approved_beforehand_is_not_approved_elsewhere_either() {
         (
             |repo| elsewhere_guards(repo, PLAIN, "merge: a b"),
             json!({}),
-            "`merge: a b` names no one branch",
+            "`merge: a b` in the guarded commands of docs/agents/deploy.md is not the plain words",
         ),
         (
             |repo| forge_says(repo, "elsewhere/page.json", "{}"),
@@ -596,14 +596,16 @@ fn a_merge_that_the_deploy_page_there_guards_by_then_asks_with_an_approval_in_fo
 
 #[test]
 fn the_deploy_page_here_guards_no_merge_elsewhere() {
-    let repo = elsewhere_hooked();
-    let manifest = repo.path.join(".nightshift/nightshift.toml");
-    let settings = std::fs::read_to_string(&manifest).unwrap();
-    guard(&repo, "merge: *");
-    std::fs::write(manifest, settings).unwrap();
-    prompt(&repo, ELSEWHERE).unwrap();
-    assert_elsewhere(&repo, "allow");
-    assert_eq!(verdict(&repo, MERGE_HERE).as_deref(), Some("ask"));
+    for lines in ["merge: *", "Merge: *"] {
+        let repo = elsewhere_hooked();
+        let manifest = repo.path.join(".nightshift/nightshift.toml");
+        let settings = std::fs::read_to_string(&manifest).unwrap();
+        guard(&repo, lines);
+        std::fs::write(manifest, settings).unwrap();
+        prompt(&repo, ELSEWHERE).unwrap();
+        assert_elsewhere(&repo, "allow");
+        assert_eq!(verdict(&repo, MERGE_HERE).as_deref(), Some("ask"));
+    }
 }
 
 #[test]

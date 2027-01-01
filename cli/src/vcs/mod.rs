@@ -10,7 +10,8 @@ pub type EpochNanos = i64;
 pub enum FileKind {
     Missing,
     Plain,
-    /// A directory, a link or another repository.
+    Directory,
+    /// A link or another repository.
     Other,
 }
 
@@ -19,7 +20,7 @@ pub enum Committed {
     Missing,
     Plain(String),
     Other,
-    /// A directory of its path is a link, which only a checkout follows.
+    /// A directory of its path is a link or another repository, which only a checkout follows.
     BehindLink,
 }
 
@@ -232,7 +233,11 @@ pub trait Vcs {
 
     fn workspace_head_find(&self, path: &Path) -> Result<String>;
 
-    /// The base branch is the one the main checkout at `root` is on.
+    /// The base branch is the remote's default branch, as the remote says it now: a session can
+    /// move any local ref. `None` when the remote names none.
+    fn base_branch_find(&self, root: &Path) -> Result<Option<String>>;
+
+    /// The base branch's newest commit.
     fn base_fetch(&self, root: &Path) -> Result<Option<String>>;
 
     /// `head` is a commit the remote has, and is fetched when it is not here.
@@ -279,9 +284,9 @@ pub trait Vcs {
     /// It may be a commit the branch has yet to be rebased onto.
     fn workspace_base_set(&self, path: &Path, base: &str) -> Result<()>;
 
-    /// Goes by local refs only. The recorded base stays when the branch has not been rebased past
-    /// it.
-    fn workspace_base_anchor(&self, root: &Path, path: &Path) -> Result<()>;
+    /// Asks nothing of the remote, for one that fails would throw a finished build away. The recorded
+    /// base stays when the branch has not been rebased past it.
+    fn workspace_base_anchor(&self, path: &Path, base_branch: &str) -> Result<()>;
 
     fn branch_delete(&self, root: &Path, branch: &str) -> Result<()>;
 

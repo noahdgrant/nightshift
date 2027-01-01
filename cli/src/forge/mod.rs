@@ -221,7 +221,7 @@ pub trait Forge {
     fn change_request_create(
         &self,
         repo: &Path,
-        branch: &str,
+        branches: &Branches,
         unit: u64,
         title: &str,
         body: &str,
@@ -469,11 +469,19 @@ pub struct ChangeRequest {
     pub state: ChangeState,
     /// The commit its head branch is at.
     pub head: String,
+    /// The branch it merges into, or `None` when the forge does not name it.
+    pub base: Option<String>,
     /// `None` also when it merged and the forge gives no time.
     pub merged_at: Option<EpochSeconds>,
     /// The commit of the base branch, the last of them when there are several. `None` also when it
     /// merged and the forge names none.
     pub merged_as: Option<String>,
+}
+
+pub struct Branches<'a> {
+    pub head: &'a str,
+    /// `None` leaves it to the forge.
+    pub base: Option<&'a str>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -970,7 +978,7 @@ mod tests {
         fn change_request_create(
             &self,
             _: &Path,
-            _: &str,
+            _: &Branches,
             _: u64,
             _: &str,
             _: &str,
@@ -1199,7 +1207,7 @@ mod tests {
         fn change_request_create(
             &self,
             _: &Path,
-            _: &str,
+            _: &Branches,
             _: u64,
             _: &str,
             _: &str,

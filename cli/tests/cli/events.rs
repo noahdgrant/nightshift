@@ -14,6 +14,7 @@ use crate::auto::{
 };
 use crate::code_scan;
 use crate::common::Repo;
+use crate::deploy_hold;
 use crate::log::{kept, log};
 use crate::night::{in_half_a_day, two_units, unclaimed_night};
 use crate::places::{
@@ -538,6 +539,7 @@ fn everything_printed() -> Vec<Seen> {
         all.extend(areas_scenario());
         all.extend(described_scenario());
         all.extend(tagged("run", &two_approvals::waited()));
+        all.extend(tagged("run", &deploy_hold::left()));
         all
     })
 }

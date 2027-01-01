@@ -285,7 +285,7 @@ labels() {{
 [ -x "{bin}/on-$1-$2" ] && "{bin}/on-$1-$2"
 [ "{down}" = yes ] && grep '"to":' "{runs}" | tail -1 | grep -q '"to":"retrospective"' && {{ echo "the forge is down" >&2; exit 1; }}
 [ -e "{bin}/fails-$1-$2" ] && {{ echo "the forge is down" >&2; exit 1; }}
-case "$1 $2" in "pr create"|"pr edit") prev=; for a in "$@"; do [ "$prev" = --title ] && printf %s "$a" > "{bin}/pr-title"; prev=$a; done;; esac
+case "$1 $2" in "pr create"|"pr edit") prev=; for a in "$@"; do [ "$prev" = --title ] && printf %s "$a" > "{bin}/pr-title"; [ "$prev" = --base ] && printf %s "$a" > "{bin}/pr-base"; prev=$a; done;; esac
 case "$*" in *issues/6/dependencies/blocked_by*) [ "{chain}" = yes ] && {{ if [ -e "{bin}/merged" ]; then echo '[[]]'; else echo '[[{{"number":5,"state":"open"}}]]'; fi; exit 0; }};; esac
 case "$*" in */commits/0000000000000000*) echo "gh: No commit found for SHA (HTTP 422)" >&2; exit 1;; esac
 [ -e "{bin}/silent-commit" ] && case "$*" in */commits/"$(cat "{bin}/silent-commit")"/*) echo "the forge is down" >&2; exit 1;; esac
@@ -313,8 +313,9 @@ case "$1 $2" in
   fork=; grep -qs "^$branch " "{bin}/fork" && fork='{{"number":30,"url":"https://forge.example/30","title":"theirs","body":"","state":"'$(cut -d' ' -f2 "{bin}/fork")'","headRefOid":"1111111111111111111111111111111111111111","mergeCommit":{{"oid":"2222222222222222222222222222222222222222"}},"mergedAt":"2026-11-06T12:00:00Z","isCrossRepository":true}}'
   older=; [ -e "{bin}/older-closed" ] && older=',{{"isCrossRepository":false,"number":3,"url":"https://forge.example/3","state":"CLOSED","headRefOid":"'$head'","mergedAt":null}}'
   title=$(cat "{bin}/pr-title" 2>/dev/null || echo 'Add a thing')
+  base=$(cat "{bin}/pr-base" 2>/dev/null || echo main)
   body=$(cat "{bin}/pr-body" 2>/dev/null || echo '""')
-  if [ -e "{bin}/opened" ]; then echo '['"$fork${{fork:+,}}"'{{"isCrossRepository":false,"number":9,"url":"https://forge.example/9","title":"'"$title"'","body":'"$body"',"state":"'$state'","headRefOid":"'$head'","mergeCommit":'$merged_as',"mergedAt":'$merged_at'}}'$older']'; else echo "[$fork]"; fi;;
+  if [ -e "{bin}/opened" ]; then echo '['"$fork${{fork:+,}}"'{{"isCrossRepository":false,"number":9,"url":"https://forge.example/9","title":"'"$title"'","body":'"$body"',"state":"'$state'","baseRefName":"'$base'","headRefOid":"'$head'","mergeCommit":'$merged_as',"mergedAt":'$merged_at'}}'$older']'; else echo "[$fork]"; fi;;
 "pr create") touch "{bin}/opened"; rm -f "{bin}/closed"; echo https://forge.example/9;;
 "pr checks") [ -x "{bin}/checks-answer" ] && "{bin}/checks-answer" && exit 0; {checks};;
 "issue create") echo https://github.com/o/r/issues/12;;
@@ -463,6 +464,7 @@ case "$p" in
 *"Write the findings that miss the form"*) printf %s "$p" > "{bin}/raising.prompt"; if [ -e "{bin}/raising-says" ]; then cat "{bin}/raising-says"; else echo None; fi;;
 *"The risk of one change"*)
   n=$(ls "{bin}"/risk.prompt.* 2>/dev/null | wc -l); printf %s "$p" > "{bin}/risk.prompt.$((n+1))"; pwd > "{bin}/risk.dir"; ls -A > "{bin}/risk.files"
+  [ -x "{bin}/on-risk" ] && "{bin}/on-risk"
   case '{risk}' in exit) exit 1;; too-long) echo 'Prompt is too long'; exit 1;; limit) echo 'Claude AI usage limit reached|4102444800'; exit 1;; hang) exec sleep 600;; *) printf '%b\n' '{risk}';; esac;;
 *"ended with no build summary"*) printf %s "$p" > "{bin}/ask.prompt"; if [ '{answers}' = yes ]; then echo '<!-- ns:summary -->'; echo 'the summary, when asked'; else echo 'Still nothing to add.'; fi;;
 *"You check what only a merge could show"*) printf %s "$p" > "{bin}/after.prompt"; [ -x "{bin}/on-after-merge" ] && "{bin}/on-after-merge"; case '{after_merge}' in fail) exit 1;; limit) echo 'Claude AI usage limit reached'; exit 1;; *) printf '%b\n' '{after_merge}';; esac;;
@@ -3239,6 +3241,23 @@ pub fn manifest_set(repo: &Repo, text: &str) {
     .unwrap();
 }
 
+/// As [`codeowners_set`]: it reaches the remote with the base branch.
+pub fn manifest_committed(repo: &Repo, text: &str) {
+    manifest_set(repo, text);
+    let name = ".nightshift/nightshift.toml";
+    git(&repo.path, &["add", name]);
+    if git(&repo.path, &["status", "--porcelain", "--", name]).is_empty() {
+        return;
+    }
+    git(
+        &repo.path,
+        &["commit", "-q", "-m", "set the rules", "--", name],
+    );
+    if !git(&repo.path, &["ls-remote", "origin", "refs/heads/main"]).is_empty() {
+        main_published(repo);
+    }
+}
+
 #[test]
 fn a_change_touching_a_path_with_an_owner_is_not_merged_and_is_labeled() {
     let repo = Repo::new();
@@ -3278,12 +3297,12 @@ fn a_change_touching_a_path_with_an_owner_is_not_merged_and_is_labeled() {
     assert!(logged[0]["at"].is_u64());
 }
 
-fn assert_merged(out: &str, log: &str) {
+pub fn assert_merged(out: &str, log: &str) {
     assert_eq!(log.matches("pr merge 9 --squash").count(), 1, "{log}");
     assert!(!log.contains("needs-human-merge"), "{log}\n{out}");
 }
 
-fn assert_held(out: &str, log: &str, said: &str) {
+pub fn assert_held(out: &str, log: &str, said: &str) {
     assert!(!log.contains("pr merge"), "{log}");
     assert_eq!(
         log.matches("pr edit 9 --add-label needs-human-merge")

@@ -5,6 +5,7 @@ use std::path::Path;
 
 use anyhow::Result;
 
+use crate::deploy_guard;
 use crate::forge::codeowners::{self, Owners};
 use crate::forge::{
     ChangeRequestName, ChangeRequestSeen, Forge, MergeRead, MergeTarget, MergeWhen,
@@ -98,6 +99,14 @@ impl Held {
         }
     }
 
+    /// Whether `ship` left it because the deploy page guards its merge.
+    pub fn deploy_guarded(&self) -> bool {
+        match self {
+            Held::Untold(_) => false,
+            Held::For { reasons, .. } => reasons.iter().any(|r| deploy_guard::is_hold(r)),
+        }
+    }
+
     /// An approval covers no branch of a fork, whose author may be anyone.
     pub fn other_coverable(&self) -> bool {
         match self {
@@ -130,7 +139,6 @@ impl Held {
 pub struct Look<'a> {
     pub forge: &'a dyn Forge,
     pub log: Option<&'a RunLog>,
-    pub risk: risk::Mode,
     pub dir: &'a Path,
 }
 
@@ -147,8 +155,8 @@ impl Look<'_> {
         let looked = self
             .forge
             .change_request_see(at, place)
-            .and_then(|seen| Ok((path_holds(self.forge, at, &seen)?, seen)));
-        let (paths, seen) = match looked {
+            .and_then(|seen| Ok((rules_see(self.forge, at, &seen)?, seen)));
+        let (rules, seen) = match looked {
             Ok(looked) => looked,
             Err(e) => {
                 return Held::Untold(format!(
@@ -166,7 +174,7 @@ impl Look<'_> {
         {
             reasons.push(format!("it is labeled `{}`", labels::NEEDS_HUMAN_MERGE));
         }
-        reasons.extend(paths);
+        reasons.extend(rules.paths);
         let named = match &merge.asked.commit {
             Some(commit) if *commit == seen.commit => CommitNamed::Seen,
             Some(_) => CommitNamed::Another,
@@ -186,7 +194,8 @@ impl Look<'_> {
             (MergeWhen::Now | MergeWhen::RequirementsMet, _, _) => ToolCall::Unsure,
         };
         let unit = unit_of(&seen).map(|number| {
-            let (left_here, holds) = self.unit_holds(&number.to_string(), &seen.commit);
+            let (left_here, holds) =
+                self.unit_holds(&number.to_string(), &seen.commit, &rules.risk);
             for hold in holds {
                 if !reasons.contains(&hold) {
                     reasons.push(hold);
@@ -210,7 +219,7 @@ impl Look<'_> {
 
     /// Whether `commit` is the one `ship` left, and why a person must merge it for what only the
     /// run log says.
-    fn unit_holds(&self, unit: &str, commit: &str) -> (bool, Vec<String>) {
+    fn unit_holds(&self, unit: &str, commit: &str, setting: &risk::Setting) -> (bool, Vec<String>) {
         let unjudged = || {
             format!("the run log here does not say that `ship` left unit {unit} at {commit}, so what it found is not known")
         };
@@ -222,7 +231,7 @@ impl Look<'_> {
             anyhow::Ok((
                 published == [commit],
                 log.holds_last(unit)?,
-                risk::hold_of_commit(&log.entries()?, unit, commit, self.risk),
+                risk::hold_of_commit(&log.entries()?, unit, commit, setting),
             ))
         };
         let (left_here, noted, risk) = match read() {
@@ -246,10 +255,20 @@ pub fn two_people_find(reasons: &[String]) -> Option<&String> {
     reasons.iter().find(|r| two_approvals::is_hold(r))
 }
 
+/// What the branch a change request merges into says of its merge.
+struct RulesSeen {
+    paths: Vec<String>,
+    risk: risk::Setting,
+}
+
+pub fn path_holds(forge: &dyn Forge, at: &Path, seen: &ChangeRequestSeen) -> Result<Vec<String>> {
+    Ok(rules_see(forge, at, seen)?.paths)
+}
+
 /// With no `CODEOWNERS` file `ship` leaves every unit for a person. Of any other change request
 /// that says only that nobody claimed a path: a session would otherwise be asked about each
 /// merge.
-pub fn path_holds(forge: &dyn Forge, at: &Path, seen: &ChangeRequestSeen) -> Result<Vec<String>> {
+fn rules_see(forge: &dyn Forge, at: &Path, seen: &ChangeRequestSeen) -> Result<RulesSeen> {
     let [first, second, third] = codeowners::PLACES;
     let files = [first, second, third, two_approvals::FILE];
     let found = forge.base_files_read(at, seen, &files)?;
@@ -258,6 +277,7 @@ pub fn path_holds(forge: &dyn Forge, at: &Path, seen: &ChangeRequestSeen) -> Res
         anyhow::anyhow!("the forge did not give every file asked for: {given} of {asked}")
     })?;
     let [first, second, third, settings] = found;
+    let risk = risk::Setting::of(&settings);
     let rules = PathRules {
         two: two_approvals::of(settings),
         owners: codeowners::of([first, second, third]),
@@ -267,12 +287,13 @@ pub fn path_holds(forge: &dyn Forge, at: &Path, seen: &ChangeRequestSeen) -> Res
     } else {
         Vec::new()
     };
-    Ok(match (&rules.owners, unit_of(seen)) {
+    let paths = match (&rules.owners, unit_of(seen)) {
         (Owners::Missing, None) => rules.two.holds(&files),
         (Owners::Missing | Owners::Unreadable { .. } | Owners::Read { .. }, _) => {
             rules.holds(&files)
         }
-    })
+    };
+    Ok(RulesSeen { paths, risk })
 }
 
 pub fn unit_of(seen: &ChangeRequestSeen) -> Option<u64> {

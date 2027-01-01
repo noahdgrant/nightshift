@@ -1706,7 +1706,7 @@ mod tests {
         fn change_request_create(
             &self,
             _: &Path,
-            _: &str,
+            _: &crate::forge::Branches,
             _: u64,
             _: &str,
             _: &str,

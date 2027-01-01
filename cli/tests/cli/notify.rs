@@ -1,6 +1,9 @@
 use crate::auto::auto_env;
 use crate::common::Repo;
-use crate::run::{codeowners_set, lines, manifest_set, tools, Fakes};
+use crate::deploy_hold::{guard_on_checks, guarding, repository, HELD};
+use crate::run::{
+    approve, codeowners_set, lines, main_published, manifest_set, tools, Fakes, SOURCE_FREE,
+};
 
 use assert_cmd::Command;
 
@@ -283,4 +286,29 @@ fn auto_tells_nothing_on_a_dry_run_or_when_night_ended_is_not_listed() {
     )
     .success();
     assert!(calls(&calls_file).is_empty());
+}
+
+#[test]
+fn a_merge_left_for_a_person_tells_that_the_deploy_page_guards_it_beside_another_reason() {
+    let owner =
+        "thing.txt has an owner in .github/CODEOWNERS (line 1: *.txt), so a person merges it";
+    let told = |repo: &Repo| {
+        let (config, calls_file) = machine(repo, Some("[\"not_merged\"]"));
+        let args = ["--gates", "auto", "--merge"];
+        run_with_config(repo, &Fakes::passing(), &config, &args).success();
+        let made = calls(&calls_file);
+        assert_eq!(made.len(), 1, "{made:?}");
+        let mut lines = made[0].lines();
+        let reason = lines.find_map(|l| l.strip_prefix("NS_NOTIFY_REASON="));
+        reason.unwrap().to_string()
+    };
+    let repo = repository("*.txt @owner\n", "# Deploy\n");
+    main_published(&repo);
+    tools(&repo, &Fakes::passing());
+    approve(&repo, &["5"]);
+    guard_on_checks(&repo);
+    assert_eq!(told(&repo), format!("{owner}; {HELD}"));
+
+    let repo = repository(SOURCE_FREE, &guarding("merge: *"));
+    assert_eq!(told(&repo), HELD);
 }

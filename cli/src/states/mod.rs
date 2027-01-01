@@ -1,5 +1,5 @@
 pub mod after_merge;
-mod base;
+pub mod base;
 pub mod build;
 pub(crate) mod build_summary;
 mod check;

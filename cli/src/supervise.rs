@@ -268,7 +268,9 @@ const MERGE_APPROVAL: &str = "An approval with `ns unit approve` covers only a s
 
 const CLOSE: &str = "It cannot be told for certain which change request this closes, and closing the one of an ns/<unit> branch by hand leaves the unit stuck. Write it as `gh pr close <number>`, with nothing before or after it and no option but `--comment <text>`, whose text holds no `$`, `>`, `<` or backtick, and `--delete-branch`.";
 
-const MERGE_TWO: &str = "Two people must approve this change on the forge before it merges ([merge] two_approvals), and this command does not look whether they have. `ns unit run <unit> --merge` does, and merges it once they have.";
+const MERGE_TWO: &str = "Two people must approve this change on the forge before it merges ([merge] two_approvals), and this command does not look whether they have.";
+
+const MERGE_TWO_RUN: &str = "`ns unit run <unit> --merge` does, and merges it once they have.";
 
 /// What the version control or the forge cannot say is let through, but for a close that is not
 /// read whole.
@@ -392,7 +394,10 @@ impl Merging<'_> {
         }
         if units.iter().any(|h| h.needs_two()) {
             found.push(MERGE_TWO.to_string());
-        } else if !units.is_empty() {
+            if units.iter().any(|h| h.needs_two() && !h.deploy_guarded()) {
+                found.push(MERGE_TWO_RUN.to_string());
+            }
+        } else if units.iter().any(|h| !h.deploy_guarded()) {
             found.push(MERGE_APPROVAL.to_string());
         }
         Some(person_ask(self.place, self.prompts, &found.join(" "), YES))
@@ -504,7 +509,7 @@ impl Merging<'_> {
         let Held::For { unit, seen, .. } = held else {
             return None;
         };
-        if held.needs_two() {
+        if held.needs_two() || held.deploy_guarded() {
             return None;
         }
         let now = self.os.time_now();
@@ -669,7 +674,6 @@ mod tests {
     use crate::labels;
     use crate::merge_guard::Merge;
     use crate::merge_holds::Look;
-    use crate::states::risk::Mode;
     use crate::two_approvals;
     use crate::vcs::{CommitChange, Committed, Compared, FileKind, OnConflict, Rebase, Unfinished};
     use chrono::TimeZone;
@@ -927,6 +931,9 @@ mod tests {
         fn workspace_head_find(&self, _: &Path) -> Result<String> {
             unreachable!()
         }
+        fn base_branch_find(&self, _: &Path) -> Result<Option<String>> {
+            unreachable!()
+        }
         fn base_fetch(&self, _: &Path) -> Result<Option<String>> {
             unreachable!()
         }
@@ -978,7 +985,7 @@ mod tests {
         fn workspace_base_set(&self, _: &Path, _: &str) -> Result<()> {
             unreachable!()
         }
-        fn workspace_base_anchor(&self, _: &Path, _: &Path) -> Result<()> {
+        fn workspace_base_anchor(&self, _: &Path, _: &str) -> Result<()> {
             unreachable!()
         }
         fn branch_delete(&self, _: &Path, _: &str) -> Result<()> {
@@ -1217,7 +1224,7 @@ mod tests {
         fn change_request_create(
             &self,
             _: &Path,
-            _: &str,
+            _: &crate::forge::Branches,
             _: u64,
             _: &str,
             _: &str,
@@ -1355,7 +1362,6 @@ mod tests {
         let look = Look {
             forge: &Named,
             log,
-            risk: Mode::Record,
             dir,
         };
         let merges = os.script_commands(script).into_iter();

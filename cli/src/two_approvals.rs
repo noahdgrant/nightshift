@@ -38,10 +38,13 @@ pub fn read(vcs: &dyn Vcs, dir: &Path, commit: &str) -> Result<Paths> {
 
 pub fn of(found: Committed) -> Paths {
     match found {
-        Committed::Missing | Committed::BehindLink => Paths::Unset,
+        Committed::Missing => Paths::Unset,
         Committed::Plain(text) => parse(&text),
         Committed::Other => Paths::Unreadable {
             why: format!("{FILE} is not a plain file"),
+        },
+        Committed::BehindLink => Paths::Unreadable {
+            why: format!("a directory of the path of {FILE} is a link"),
         },
     }
 }
@@ -166,12 +169,18 @@ impl Short {
         said
     }
 
-    pub fn section(&self, unit: u64) -> String {
+    /// `guarded` is why no approval lets `ns` merge it even then, when the deploy page says so.
+    pub fn section(&self, unit: u64, guarded: Option<&str>) -> String {
+        let then = match guarded {
+            Some(_) => {
+                "a person merges it, and no approval given beforehand covers that".to_string()
+            }
+            None => format!("`ns unit approve {unit}` lets `ns` merge it"),
+        };
         format!(
             "{APPROVALS_START}\n## Two people must approve this\n\n```text\n{}\n```\n\nWhen `ns` last \
              looked, {}.\n\nAn approval of the change's author, of `ns` or of a bot does not count, \
-             and after a push both are asked for again. Once they are there, `ns unit approve \
-             {unit}` lets `ns` merge it.\n{APPROVALS_END}",
+             and after a push both are asked for again. Once they are there, {then}.\n{APPROVALS_END}",
             self.hold.replace('`', "'").replace("<!--", "&lt;!--"),
             self.waits_say()
         )
@@ -262,7 +271,7 @@ mod tests {
             by: vec![],
             able: 2,
         };
-        let shown = Short::find(hold, "abc", given).unwrap().section(5);
+        let shown = Short::find(hold, "abc", given).unwrap().section(5, None);
         assert_eq!(shown.matches(APPROVALS_END).count(), 1);
         assert_eq!(shown.matches("```").count(), 2);
     }

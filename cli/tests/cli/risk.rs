@@ -6,7 +6,7 @@ use crate::auto::{auto, events};
 use crate::common::{git, output_wait, script, Repo};
 use crate::run::{
     approve, approved_merges, base_advanced, codeowners_set, gh_log, lines, main_published,
-    models_used, run_args, run_log_all, run_with, set_manifest, tools, Ci, Fakes,
+    manifest_committed, models_used, run_args, run_log_all, run_with, tools, Ci, Fakes,
 };
 use crate::session::{supervise, supervised_spawn};
 use crate::stop::spawn_env;
@@ -25,7 +25,7 @@ fn bin(repo: &Repo) -> PathBuf {
 
 fn free(manifest: &str) -> Repo {
     let repo = Repo::new();
-    set_manifest(&repo, manifest);
+    manifest_committed(&repo, manifest);
     codeowners_set(&repo, "/.github/ @owner\n");
     repo
 }
@@ -477,7 +477,7 @@ fn a_pass_frees_no_path_with_an_owner_and_a_unit_that_waits_anyway_costs_no_sess
         ("", "/.github/ @owner\n", &[]),
     ] {
         let repo = Repo::new();
-        set_manifest(&repo, manifest);
+        manifest_committed(&repo, manifest);
         codeowners_set(&repo, owners);
         run_with(&repo, &tools(&repo, &Fakes::passing()), extra).success();
         assert!(!gh_log(&repo).contains("pr merge"));

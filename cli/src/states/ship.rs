@@ -15,17 +15,19 @@ use super::{Context, Done, Facts};
 use crate::approvals::{approval_in_force, Approval, Approvals, FileApprovals};
 use crate::artifact;
 use crate::checks;
+use crate::deploy_guard;
 use crate::forge::{
-    ChangeRequest, ChangeRequestName, ChangeState, Checks, Merge, Rerun, DISCLOSURE,
+    Branches, ChangeRequest, ChangeRequestName, ChangeState, Checks, Merge, Rerun, DISCLOSURE,
 };
 use crate::labels;
 use crate::marker::{APPROVALS_END, APPROVALS_START, SCREENSHOTS_END, SCREENSHOTS_START};
 use crate::merge_holds::PathRules;
+use crate::os;
 use crate::runlog::{self, Decision, Published, RiskLabel, RunLog};
 use crate::state::{Outcome, State};
 use crate::two_approvals::{self, Short};
 use crate::ui;
-use crate::vcs::{Conflict, OnConflict, OnlyCommit, Rebase, Vcs};
+use crate::vcs::{Before, Conflict, OnConflict, OnlyCommit, Rebase, Vcs};
 use crate::workspace;
 
 /// The default waits for nothing and merges nothing: for a command that never ships.
@@ -44,7 +46,6 @@ pub struct Options {
     pub max_base_moves: u32,
     /// Without it the change request's checks are the only ones a rebased branch gets.
     pub recheck_locally: bool,
-    pub risk: risk::Mode,
 }
 
 #[derive(Serialize)]
@@ -54,6 +55,8 @@ struct NotMergedEvent<'a> {
     not_merged: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     approvals: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    guarded: Option<&'a str>,
 }
 
 /// The merge lock does not keep out a merge from outside `ns`, so the base branch is fetched again
@@ -84,9 +87,12 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     // Asked before the lock is taken, so only the units that wait for a reservation of this one wait
     // for the session too, which is why it is a short one. Not asked for a unit that waits for a
     // person anyway.
-    let risk = match &judged {
-        Judged::Free { base, tip } => risk::hold_find(ctx, &root, &dir, base, tip, &commit)?,
-        Judged::Held(_) | Judged::NotMerging => None,
+    let (mut risk, asked_as) = match &judged {
+        Judged::Free { base, tip, risk } => (
+            risk::hold_find(ctx, &root, &dir, base, tip, &commit, *risk)?,
+            *risk,
+        ),
+        Judged::Held(_) | Judged::NotMerging => (None, risk::Mode::Off),
     };
     let mut human = match &risk {
         Some(reason) => Some(risk::held_say(reason)),
@@ -158,34 +164,54 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
             }
         }
         if !ctx.ship.merge {
-            let tip = ctx.vcs.base_fetch(&root)?;
-            approvals_look(ctx, &root, &dir, &cr, &commit, tip.as_deref())?;
-            holds_note(ctx, &root, &dir, &commit, None, tip)?;
+            let base = base_see(ctx, &root, &dir, &cr)?;
+            approvals_look(ctx, &root, &dir, &cr, &commit, &base)?;
+            holds_note(ctx, &root, &dir, &commit, None, &base)?;
             return Ok(unmerged(url));
         }
         if human.is_none() {
-            human = hold_find(ctx, &root, &dir, &id, &commit)?.held();
+            let judged = hold_find(ctx, &root, &dir, &id, &commit)?;
+            // The base branch may have begun to hold since the classifier was asked. No session is
+            // asked here, under the lock.
+            if let Judged::Free {
+                base, risk: now, ..
+            } = &judged
+            {
+                if *now == risk::Mode::Hold && asked_as != risk::Mode::Hold {
+                    let vcs = ctx.vcs.as_ref();
+                    match risk::answer_find(vcs, &root, &dir, &id, base, &commit)? {
+                        Some(risk::Risk::Pass(_)) => {}
+                        Some(risk::Risk::Hold(reason)) => {
+                            human = Some(risk::held_say(&reason));
+                            risk = Some(reason);
+                        }
+                        None => human = Some(risk::NO_ANSWER.to_string()),
+                    }
+                }
+            }
+            human = human.or(judged.held());
+        }
+        if human.is_none() {
+            human = elsewhere_find(ctx, &root, &cr)?;
         }
         // Nothing else has a change need two people, so without a hold nobody is counted.
-        let mut tip = None;
-        let mut short = None;
+        let mut beyond = None;
         if human.is_some() {
-            tip = ctx.vcs.base_fetch(&root)?;
-            short = approvals_look(ctx, &root, &dir, &cr, &commit, tip.as_deref())?;
+            beyond = Some(beyond_find(ctx, &root, &dir, &cr, &commit)?);
         } else {
-            approvals_show(ctx, &dir, &cr, None)?;
+            approvals_show(ctx, &dir, &cr, None, None)?;
         }
-        let mut approval = approval_for(ctx, &root, human.as_deref()).filter(|_| short.is_none());
+        let free = |beyond: &Option<Beyond>| beyond.as_ref().is_none_or(Beyond::is_nothing);
+        let mut approval = approval_for(ctx, &root, human.as_deref()).filter(|_| free(&beyond));
         // An approval given while the checks ran: the merge goes in line, and the base branch is
         // looked at below under the lock.
         if ctx.ship.queue && lock.is_none() && approval.is_some() {
             lock = Some(merge_queue::lock_take(ctx, &root)?);
             // Another unit's whole `ship` may have passed, and an approval been withdrawn in it.
-            tip = ctx.vcs.base_fetch(&root)?;
-            short = approvals_look(ctx, &root, &dir, &cr, &commit, tip.as_deref())?;
-            approval = approval_for(ctx, &root, human.as_deref()).filter(|_| short.is_none());
+            beyond = Some(beyond_find(ctx, &root, &dir, &cr, &commit)?);
+            approval = approval_for(ctx, &root, human.as_deref()).filter(|_| free(&beyond));
         }
-        if let (Some(why), None) = (&human, &approval) {
+        if let (Some(why), Some(beyond), None) = (&human, &beyond, &approval) {
             let mut label_is_new = false;
             if let Some(reason) = &risk {
                 risk_describe(ctx, &dir, &branch, &commit, reason)?;
@@ -201,14 +227,21 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
                 unit: &id,
                 state: "ship",
                 not_merged: why,
-                approvals: short.as_ref().map(Short::waits_say),
+                approvals: beyond.short.as_ref().map(Short::waits_say),
+                guarded: beyond.base.guarded.as_deref(),
             });
             println!("{}", runlog::event_printed(&event));
             log.append(&event)?;
-            holds_note(ctx, &root, &dir, &commit, Some(why), tip)?;
+            holds_note(ctx, &root, &dir, &commit, Some(why), &beyond.base)?;
             return Ok(unmerged(url));
         }
-        if !(ctx.ship.queue && base_moved(ctx, &root, &dir, &commit)?) {
+        // A person may have pointed the change request at another branch since it was pushed. The
+        // next turn then leaves it.
+        let now = ctx.forge.change_request_get(&dir, &branch)?;
+        let now = now.context("the forge no longer has the change request")?;
+        let stale = elsewhere_find(ctx, &root, &now)?.is_some()
+            || (ctx.ship.queue && base_moved(ctx, &root, &dir, &commit)?);
+        if !stale {
             match ctx.forge.change_request_merge(&dir, number, &commit)? {
                 Merge::Merged => {
                     // Before the retrospective, which no other unit has to wait for.
@@ -232,8 +265,69 @@ pub fn run(ctx: &mut Context) -> Result<Done> {
     }
 }
 
+/// The base branch as the remote just said.
+pub struct BaseSeen {
+    /// Its newest commit, or `None` when there is no such branch.
+    tip: Option<String>,
+    /// Why no approval lets `ns` merge, when none does.
+    guarded: Option<String>,
+}
+
+pub fn base_see(ctx: &Context, root: &Path, dir: &Path, cr: &ChangeRequest) -> Result<BaseSeen> {
+    let vcs = ctx.vcs.as_ref();
+    let tip = vcs.base_fetch(root)?;
+    let elsewhere = elsewhere_find(ctx, root, cr)?;
+    let guarded = match (&tip, elsewhere) {
+        (_, Some(why)) => Some(why),
+        (Some(tip), None) => deploy_hold_find(vcs, dir, tip, &ctx.unit.to_string())?,
+        (None, None) => Some(deploy_guard::unread_hold("the remote names none")),
+    };
+    Ok(BaseSeen { tip, guarded })
+}
+
+fn elsewhere_find(ctx: &Context, root: &Path, cr: &ChangeRequest) -> Result<Option<String>> {
+    let Some(base) = ctx.vcs.base_branch_find(root)? else {
+        return Ok(None);
+    };
+    let into = cr.base.as_ref();
+    let into = into.context("the forge does not name the branch the change request merges into")?;
+    Ok((*into != base).then(|| deploy_guard::elsewhere_hold(into, &base)))
+}
+
+/// What holds a change request whatever approval of its merge was given.
+struct Beyond {
+    base: BaseSeen,
+    short: Option<Short>,
+}
+
+impl Beyond {
+    fn is_nothing(&self) -> bool {
+        self.short.is_none() && self.base.guarded.is_none()
+    }
+}
+
+fn beyond_find(
+    ctx: &Context,
+    root: &Path,
+    dir: &Path,
+    cr: &ChangeRequest,
+    commit: &str,
+) -> Result<Beyond> {
+    let base = base_see(ctx, root, dir, cr)?;
+    let short = approvals_look(ctx, root, dir, cr, commit, &base)?;
+    Ok(Beyond { base, short })
+}
+
+fn branch_of(id: &str) -> String {
+    format!("{}{id}", workspace::BRANCH_PREFIX)
+}
+
+fn deploy_hold_find(vcs: &dyn Vcs, dir: &Path, commit: &str, id: &str) -> Result<Option<String>> {
+    deploy_guard::merge_hold(os::get().as_ref(), vcs, dir, commit, &branch_of(id))
+}
+
 fn approval_for(ctx: &Context, root: &Path, human: Option<&str>) -> Option<Approval> {
-    human?;
+    human.filter(|why| !deploy_guard::is_hold(why))?;
     approval_find(ctx, root).unwrap_or_else(|e| {
         eprintln!("ns: cannot read the approvals, so the change request waits for a person: {e:#}");
         None
@@ -355,6 +449,7 @@ enum Judged {
     Free {
         base: String,
         tip: String,
+        risk: risk::Mode,
     },
 }
 
@@ -376,20 +471,25 @@ fn hold_find(ctx: &Context, root: &Path, dir: &Path, id: &str, commit: &str) -> 
         Base::OfBranch { fork, tip } => (fork, tip),
         Base::Unchecked(_) => return Ok(Judged::Held(base::UNCHECKED_HOLD.to_string())),
     };
-    let refused = base::refusals_list(vcs, root, dir, id, &base)?;
+    let refused = base::refusals_list(vcs, root, dir, id, &base, commit)?;
     if let Some(why) = refused.into_iter().next() {
+        return Ok(Judged::Held(why));
+    }
+    if let Some(why) = deploy_hold_find(vcs, dir, &tip, id)? {
         return Ok(Judged::Held(why));
     }
     let files = vcs.files_changed(dir, &base, commit)?;
     let holds = PathRules::read(vcs, dir, &tip)?.holds(&files);
-    Ok(match holds.into_iter().next() {
-        Some(why) => Judged::Held(why),
-        None => Judged::Free { base, tip },
+    if let Some(why) = holds.into_iter().next() {
+        return Ok(Judged::Held(why));
+    }
+    Ok(match risk::Setting::read(vcs, dir, &tip)? {
+        risk::Setting::Unreadable { why } => Judged::Held(why),
+        risk::Setting::Read(risk) => Judged::Free { base, tip, risk },
     })
 }
 
-/// `tip` is the base branch's newest commit, as the remote just said, or `None` when there is no
-/// such branch. Whoever counts the approvals, or pushes another commit, does it here, so that the
+/// Whoever counts the approvals, or pushes another commit, does it here, so that the
 /// description stays true.
 pub fn approvals_look(
     ctx: &Context,
@@ -397,10 +497,10 @@ pub fn approvals_look(
     dir: &Path,
     cr: &ChangeRequest,
     commit: &str,
-    tip: Option<&str>,
+    base: &BaseSeen,
 ) -> Result<Option<Short>> {
-    let short = approvals_short(ctx, root, dir, cr.number, commit, tip)?;
-    approvals_show(ctx, dir, cr, short.as_ref())?;
+    let short = approvals_short(ctx, root, dir, cr.number, commit, base.tip.as_deref())?;
+    approvals_show(ctx, dir, cr, short.as_ref(), base.guarded.as_deref())?;
     Ok(short)
 }
 
@@ -409,13 +509,14 @@ fn approvals_show(
     dir: &Path,
     cr: &ChangeRequest,
     short: Option<&Short>,
+    guarded: Option<&str>,
 ) -> Result<()> {
     if short.is_none() && !cr.body.contains(APPROVALS_START) {
         return Ok(());
     }
-    let shown = short.map(|s| s.section(ctx.unit));
+    let shown = short.map(|s| s.section(ctx.unit, guarded));
     let lines = (APPROVALS_START, APPROVALS_END);
-    let branch = format!("{}{}", workspace::BRANCH_PREFIX, ctx.unit);
+    let branch = branch_of(&ctx.unit.to_string());
     match section_set(ctx, dir, &branch, lines, shown.as_deref()) {
         Err(e) if short.is_none() => {
             eprintln!(
@@ -461,33 +562,44 @@ fn approvals_short(
 }
 
 /// Logs every reason a person must merge `commit`, for [`holds_list`] then shows them whatever a
-/// session does to the recorded base. `tip` is the base branch as the remote just said.
+/// session does to the recorded base.
 pub fn holds_note(
     ctx: &Context,
     root: &Path,
     dir: &Path,
     commit: &str,
     given: Option<&str>,
-    tip: Option<String>,
+    base: &BaseSeen,
 ) -> Result<()> {
     let vcs = ctx.vcs.as_ref();
     let id = &ctx.unit.to_string();
-    let (mut holds, given) = match tip {
+    let guarded = base.guarded.clone();
+    let (mut holds, given) = match &base.tip {
         Some(tip) => {
-            let fork = vcs.fork_find(dir, commit, &tip)?;
+            let fork = vcs.fork_find(dir, commit, tip)?;
             let files = vcs.files_changed(dir, &fork, commit)?;
-            let mut holds = base::refusals_list(vcs, root, dir, id, &fork)?;
-            holds.extend(PathRules::read(vcs, dir, &tip)?.holds(&files));
-            holds.extend(risk::hold_recorded(vcs, root, dir, id, &fork, commit)?);
+            let mut holds = base::refusals_list(vcs, root, dir, id, &fork, commit)?;
+            holds.extend(guarded);
+            holds.extend(PathRules::read(vcs, dir, tip)?.holds(&files));
+            let now = Before {
+                base: fork,
+                head: commit.to_string(),
+            };
+            holds.extend(risk::hold_recorded(vcs, root, dir, id, &now, tip)?);
             (holds, given)
         }
         None => (
-            holds_recorded(vcs, root, dir, id, commit)?,
+            holds_recorded(vcs, root, dir, id, commit, guarded)?,
             given.or(Some(base::UNCHECKED_HOLD)),
         ),
     };
-    if let Some(given) = given.filter(|given| !holds.iter().any(|h| h == given)) {
-        holds.insert(0, given.to_string());
+    if let Some(given) = given {
+        let same = |hold: &&mut String| *hold == given || base::refusal_same(hold, given);
+        match holds.iter_mut().find(same) {
+            // A rebase since may have taken the count of the commits that merge along.
+            Some(hold) => *hold = given.to_string(),
+            None => holds.insert(0, given.to_string()),
+        }
     }
     let log = RunLog::open(vcs, root)?;
     if log.holds_last(id)?.as_ref() == Some(&holds) {
@@ -500,7 +612,8 @@ pub fn holds_note(
 pub fn holds_list(vcs: &dyn Vcs, root: &Path, dir: &Path, id: &str) -> Result<Vec<String>> {
     match RunLog::open(vcs, root)?.holds_last(id)? {
         Some(holds) => Ok(holds),
-        None => holds_recorded(vcs, root, dir, id, &vcs.workspace_head_find(dir)?),
+        // Whether the deploy page guards the merge is known once a run has looked.
+        None => holds_recorded(vcs, root, dir, id, &vcs.workspace_head_find(dir)?, None),
     }
 }
 
@@ -510,12 +623,18 @@ fn holds_recorded(
     dir: &Path,
     id: &str,
     commit: &str,
+    guarded: Option<String>,
 ) -> Result<Vec<String>> {
     let base = vcs.workspace_base_find(dir)?;
     let files = vcs.files_changed(dir, &base, commit)?;
     let mut holds = base::refusals_logged(vcs, root, dir, id, &base)?;
+    holds.extend(guarded);
     holds.extend(PathRules::read(vcs, dir, &base)?.holds(&files));
-    holds.extend(risk::hold_recorded(vcs, root, dir, id, &base, commit)?);
+    let now = Before {
+        base,
+        head: commit.to_string(),
+    };
+    holds.extend(risk::hold_recorded(vcs, root, dir, id, &now, &now.base)?);
     Ok(holds)
 }
 
@@ -1071,8 +1190,8 @@ fn publish(
             // The section names the commit that was pushed before, and its count.
             if existing.body.contains(APPROVALS_START) {
                 let root = ctx.vcs.root_find(&ctx.from)?;
-                let tip = ctx.vcs.base_fetch(&root)?;
-                approvals_look(ctx, &root, dir, &existing, commit, tip.as_deref())?;
+                let base = base_see(ctx, &root, dir, &existing)?;
+                approvals_look(ctx, &root, dir, &existing, commit, &base)?;
             }
         }
         existing
@@ -1093,8 +1212,13 @@ fn publish(
             })
             .cloned()
             .collect();
+        let into = ctx.vcs.base_branch_find(&ctx.vcs.root_find(&ctx.from)?)?;
+        let branches = Branches {
+            head: branch,
+            base: into.as_deref(),
+        };
         ctx.forge
-            .change_request_create(dir, branch, ctx.unit, &subject, &body, &labels)?
+            .change_request_create(dir, &branches, ctx.unit, &subject, &body, &labels)?
     };
     // The assignee is for people to read; a unit does not depend on it.
     if let Err(e) = ctx
@@ -1362,7 +1486,6 @@ mod tests {
             reserve_after_conflict: false,
             max_base_moves: 0,
             recheck_locally: true,
-            risk: risk::Mode::Record,
         }
     }
 

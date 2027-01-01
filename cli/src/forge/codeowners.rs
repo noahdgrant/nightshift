@@ -39,12 +39,21 @@ pub struct Rule {
 
 pub fn committed_get(vcs: &dyn Vcs, dir: &Path, commit: &str, file: &str) -> Result<Committed> {
     Ok(match vcs.workspace_file_kind(dir, commit, file)? {
-        FileKind::Missing => Committed::Missing,
+        FileKind::Missing => {
+            let mut below = file;
+            while let Some((directory, _)) = below.rsplit_once('/') {
+                if vcs.workspace_file_kind(dir, commit, directory)? == FileKind::Other {
+                    return Ok(Committed::BehindLink);
+                }
+                below = directory;
+            }
+            Committed::Missing
+        }
         FileKind::Plain => {
             let text = vcs.workspace_file_read(dir, commit, file)?;
             text.map_or(Committed::Missing, Committed::Plain)
         }
-        FileKind::Other => Committed::Other,
+        FileKind::Directory | FileKind::Other => Committed::Other,
     })
 }
 
