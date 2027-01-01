@@ -39,6 +39,17 @@ const RECORD_CHANGING: [&str; 4] = [
     "could not create directory of '",
 ];
 
+/// Another fetch moves the ref or has just done so, and the next try finds it where it is to be.
+/// What git says of a lock differs by version.
+const REF_MOVED: [&str; 3] = [
+    "incorrect old value provided",
+    "cannot lock ref",
+    "reference already exists",
+];
+
+/// With the wait doubled each time, a lock that stays is given up after about 2.5 seconds.
+const REF_TRIES: u32 = 8;
+
 const RECORD_TRIES: u32 = 100;
 
 const STAGED: &str = "ns: work staged and not committed, held for a rebase";
@@ -78,6 +89,30 @@ impl Git {
             std::thread::sleep(self.record_delay);
         }
         run(dir, args)
+    }
+
+    /// Nothing is printed of a try that lost to another fetch, for that is usual when units start
+    /// at once.
+    fn ref_fetch(&self, root: &Path, into: &str) -> Result<()> {
+        let mut delay = self.record_delay;
+        for _ in 1..REF_TRIES {
+            let result = self.remote_run(root, &["fetch", "origin", into]);
+            if retry::error_says(&result, &REF_MOVED).is_none() {
+                return result.map(drop);
+            }
+            std::thread::sleep(delay);
+            delay = delay.saturating_mul(2);
+        }
+        let last = self.remote_run(root, &["fetch", "origin", into]);
+        if retry::error_says(&last, &REF_MOVED).is_some() {
+            return last.map(drop).with_context(|| {
+                format!(
+                    "another git holds the ref of {into}, or left its `.lock` file below \
+                     `refs/remotes/origin` of the git directory"
+                )
+            });
+        }
+        last.map(drop)
     }
 
     /// Only for calls that leave the same result when made twice.
@@ -232,6 +267,14 @@ impl Vcs for Git {
             return Ok(None);
         }
         run(path, &["remote", "get-url", "origin"]).map(Some)
+    }
+
+    fn history_is_cut(&self, root: &Path) -> Result<bool> {
+        Ok(run(root, &["rev-parse", "--is-shallow-repository"])? == "true")
+    }
+
+    fn branch_is_here(&self, root: &Path, branch: &str) -> bool {
+        branch_exists(root, branch)
     }
 
     fn workspace_create(
@@ -1015,7 +1058,7 @@ impl Vcs for Git {
         };
         let name = format!("refs/heads/{branch}");
         let tracking = format!("refs/remotes/origin/{branch}");
-        self.remote_run(root, &["fetch", "origin", &format!("+{name}:{tracking}")])?;
+        self.ref_fetch(root, &format!("+{name}:{tracking}"))?;
         // Not what the tracking ref says: a session in any workspace can move it.
         Ok(Some(self.commit_find(root, &tip)?))
     }

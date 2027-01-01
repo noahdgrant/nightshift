@@ -286,6 +286,18 @@ impl Repo {
         }
     }
 
+    /// Gives the unit its workspace now, from what the main checkout is on, and not from the base
+    /// branch once it runs.
+    pub fn unit_start_here(&self, unit: &str) {
+        self.main_publish_first();
+        assert_cmd::Command::cargo_bin("ns")
+            .unwrap()
+            .args(["workspace", "new", unit, "--base", "HEAD"])
+            .current_dir(&self.path)
+            .assert()
+            .success();
+    }
+
     pub fn workspace(&self, unit: &str) -> PathBuf {
         self.path
             .parent()

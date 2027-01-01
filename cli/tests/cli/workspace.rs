@@ -1,7 +1,7 @@
 use crate::common;
 
 use assert_cmd::Command;
-use common::Repo;
+use common::{git, Repo};
 
 fn ns(repo: &Repo, args: &[&str]) -> assert_cmd::assert::Assert {
     Command::cargo_bin("ns")
@@ -43,6 +43,177 @@ fn new_and_remove_print_the_unit_as_a_number() {
     let line: serde_json::Value =
         serde_json::from_slice(&out.get_output().stdout).expect("one JSON line");
     assert_eq!(line, serde_json::json!({ "unit": 3, "removed": true }));
+}
+
+fn commit(repo: &Repo, name: &str) -> String {
+    std::fs::write(repo.path.join(name), name).unwrap();
+    git(&repo.path, &["add", name]);
+    git(&repo.path, &["commit", "-q", "-m", name]);
+    git(&repo.path, &["rev-parse", "HEAD"])
+}
+
+fn started_at(repo: &Repo, unit: &str) -> [String; 2] {
+    let record = format!("refs/ns/base/ns/{unit}");
+    [
+        git(&repo.workspace(unit), &["rev-parse", "HEAD"]),
+        git(&repo.path, &["rev-parse", &record]),
+    ]
+}
+
+fn said(ran: &assert_cmd::assert::Assert) -> String {
+    String::from_utf8(ran.get_output().stderr.clone()).unwrap()
+}
+
+#[test]
+fn a_new_unit_starts_from_the_remotes_base_branch_whatever_the_main_checkout_is_on() {
+    let behind: &[&[&str]] = &[&["reset", "-q", "--hard", "HEAD~1"]];
+    let detached: &[&[&str]] = &[&["checkout", "-q", "--detach", "HEAD~1"]];
+    let branch: &[&[&str]] = &[&["checkout", "-q", "-b", "mine"]];
+    for (commands, unpushed, notice) in [
+        (behind, 0, ""),
+        (detached, 0, ""),
+        (
+            branch,
+            1,
+            "without the 1 commit of the main checkout that is not on it",
+        ),
+        (
+            &[],
+            2,
+            "without the 2 commits of the main checkout that are not on it",
+        ),
+    ] {
+        let repo = Repo::new();
+        let tip = commit(&repo, "theirs");
+        git(&repo.path, &["push", "-q", "origin", "main"]);
+        // What the checkout last heard of the remote does not count.
+        git(
+            &repo.path,
+            &["update-ref", "refs/remotes/origin/main", "main~1"],
+        );
+        for command in commands {
+            git(&repo.path, command);
+        }
+        for n in 0..unpushed {
+            commit(&repo, &format!("mine-{n}"));
+        }
+        let here = git(&repo.path, &["rev-parse", "HEAD"]);
+        let ran = ns(&repo, &["workspace", "new", "1"]).success();
+        assert_eq!(started_at(&repo, "1"), [tip.clone(), tip]);
+        let said = said(&ran);
+        assert!(said.contains(notice), "{said}");
+        assert_eq!(said.contains("main checkout"), unpushed > 0, "{said}");
+        assert_eq!(git(&repo.path, &["rev-parse", "HEAD"]), here);
+
+        ns(&repo, &["workspace", "new", "2", "--base", "HEAD"]).success();
+        assert_eq!(started_at(&repo, "2"), [here.clone(), here]);
+    }
+}
+
+#[test]
+fn a_new_unit_starts_from_the_main_checkout_when_the_remote_has_no_base_branch() {
+    for without in [None, Some(["remote", "remove", "origin"])] {
+        let repo = Repo::new();
+        if let Some(command) = without {
+            git(&repo.path, &command);
+        }
+        let here = git(&repo.path, &["rev-parse", "HEAD"]);
+        ns(&repo, &["workspace", "new", "1"]).success();
+        assert_eq!(started_at(&repo, "1"), [here.clone(), here]);
+    }
+}
+
+#[test]
+fn a_new_unit_does_not_start_when_the_remote_does_not_answer_and_one_that_has_a_branch_does() {
+    let repo = Repo::new();
+    git(&repo.path, &["push", "-q", "origin", "main"]);
+    ns(&repo, &["workspace", "new", "1"]).success();
+    ns(&repo, &["workspace", "remove", "1"]).success();
+    git(&repo.path, &["remote", "set-url", "origin", "/nowhere"]);
+    let said = said(&ns(&repo, &["workspace", "new", "2"]).failure());
+    assert!(said.contains("which could not be fetched"), "{said}");
+    assert!(!repo.workspace("2").exists());
+    assert!(!repo.branches().contains(&"ns/2".to_string()));
+    ns(&repo, &["workspace", "new", "1"]).success();
+}
+
+#[test]
+fn units_started_at_once_all_start_from_a_base_branch_that_just_moved() {
+    let repo = Repo::new();
+    for round in 0..4_u32 {
+        let tip = commit(&repo, &format!("theirs-{round}"));
+        git(&repo.path, &["push", "-q", "origin", "main"]);
+        // As when another clone pushed it.
+        let before = ["update-ref", "refs/remotes/origin/main", "main~1"];
+        git(&repo.path, &before);
+        let units: Vec<String> = (1..=8_u32).map(|n| format!("{round}{n}")).collect();
+        let units: Vec<&str> = units.iter().map(|u| u.trim_start_matches('0')).collect();
+        std::thread::scope(|scope| {
+            for &unit in &units {
+                scope.spawn(|| ns(&repo, &["workspace", "new", unit]).success());
+            }
+        });
+        for &unit in &units {
+            assert_eq!(started_at(&repo, unit), [tip.clone(), tip.clone()]);
+        }
+    }
+}
+
+#[test]
+fn a_lock_on_the_base_branchs_ref_is_waited_out_and_named_when_it_stays() {
+    let repo = Repo::new();
+    git(&repo.path, &["push", "-q", "origin", "main"]);
+    let locked = |unit: &str| {
+        let tip = commit(&repo, unit);
+        git(&repo.path, &["push", "-q", "origin", "main"]);
+        let before = ["update-ref", "refs/remotes/origin/main", "main~1"];
+        git(&repo.path, &before);
+        let lock = repo.path.join(".git/refs/remotes/origin/main.lock");
+        std::fs::write(&lock, "").unwrap();
+        (tip, lock)
+    };
+    let (tip, lock) = locked("1");
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            std::fs::remove_file(&lock).unwrap();
+        });
+        ns(&repo, &["workspace", "new", "1"]).success();
+    });
+    assert_eq!(started_at(&repo, "1"), [tip.clone(), tip]);
+
+    let (_, _stays) = locked("2");
+    let said = said(&ns(&repo, &["workspace", "new", "2"]).failure());
+    assert!(said.contains("left its `.lock` file"), "{said}");
+    assert!(!repo.workspace("2").exists());
+}
+
+#[test]
+fn a_shallow_clone_does_not_count_the_commits_a_unit_is_without() {
+    let repo = Repo::new();
+    git(&repo.path, &["push", "-q", "origin", "main"]);
+    git(&repo.path, &["checkout", "-q", "-b", "mine"]);
+    for n in 0..3_u32 {
+        commit(&repo, &format!("mine-{n}"));
+    }
+    git(&repo.path, &["push", "-q", "origin", "mine"]);
+    let dir = repo.path.parent().unwrap();
+    let url = format!("file://{}", dir.join("origin.git").display());
+    git(
+        dir,
+        &["clone", "-q", "--depth", "1", "-b", "mine", &url, "cut"],
+    );
+    let ran = Command::cargo_bin("ns")
+        .unwrap()
+        .args(["workspace", "new", "1"])
+        .current_dir(dir.join("cut"))
+        .assert()
+        .success();
+    let said = said(&ran);
+    assert!(
+        said.contains("without any commits of the main checkout that are"),
+        "{said}"
+    );
 }
 
 #[test]

@@ -68,6 +68,11 @@ pub trait Vcs {
 
     fn origin_address_get(&self, path: &Path) -> Result<Option<String>>;
 
+    /// Whether the repository lacks the older commits, as a shallow clone does.
+    fn history_is_cut(&self, root: &Path) -> Result<bool>;
+
+    fn branch_is_here(&self, root: &Path, branch: &str) -> bool;
+
     /// A `branch` that exists is checked out as it is; `base` is for a new one, and `None` is the
     /// current commit.
     fn workspace_create(

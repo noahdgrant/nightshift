@@ -400,6 +400,7 @@ fn a_commit_of_the_main_checkout_alone_does_not_merge_with_an_approved_unit() {
         }
         std::fs::write(repo.path.join("mine.md"), "unfinished").unwrap();
         committed(&repo);
+        repo.unit_start_here("5");
         let path = tools(&repo, &Fakes::passing());
         approve(&repo, &["5"]);
         for _ in 0..2 {
@@ -422,6 +423,7 @@ fn whoever_approves_a_unit_from_another_branch_is_told_what_else_merges() {
         std::fs::write(repo.path.join(name), "unfinished").unwrap();
         committed(&repo);
     }
+    repo.unit_start_here("5");
     let path = tools(&repo, &Fakes::passing());
     let said = |unit: &str| {
         let out = run_args(&repo, &path, &["unit", "approve", unit]).success();

@@ -356,8 +356,10 @@ fn a_unit_whose_base_is_ahead_of_the_remotes_is_not_moved_back_on_resume() {
     main_published(&repo);
     counted_check(&repo, false);
     let path = tools(&repo, &Fakes::passing());
+    repo.unit_start_here("5");
     gates_to(&repo, &path, "review");
     let base = recorded_base(&repo);
+    assert_eq!(base, git(&repo.path, &["rev-parse", "main"]).trim());
     let out = run_args(&repo, &path, &["unit", "run", "5"]).success();
     assert!(rebases(&out_of(out)).is_empty());
     assert_eq!(recorded_base(&repo), base);
@@ -646,6 +648,7 @@ fn stuck_resolving(repo: &Repo, work: &str) -> (String, String) {
     let path = tools(repo, &Fakes::passing());
     // So the conflict is met in `ship`, after a review passed, and not before it.
     set_manifest(repo, "[run]\nrebase_on_resume = false\n");
+    repo.unit_start_here("5");
     let theirs = base_advanced(repo, "thing.txt", "theirs");
     script(&bin(repo), "on-rebuild", &format!("{work}\nkill $PPID"));
     run_with(repo, &path, &["--max-attempts", "1"]).failure();
@@ -1293,6 +1296,7 @@ fn main_not_pushed(owners: &str, manifest: &str) -> (Repo, String) {
     git(&repo.path, &["commit", "-q", "-m", "not pushed"]);
     let path = tools(&repo, &Fakes::passing());
     manifest_set(&repo, manifest);
+    repo.unit_start_here("5");
     (repo, path)
 }
 
@@ -1301,7 +1305,15 @@ fn attention(repo: &Repo, path: &str) -> String {
     String::from_utf8(out.get_output().stdout.clone()).unwrap()
 }
 
+/// A new start is from the base branch, so the build goes back to the commit that is no longer on it,
+/// and has the record say so.
 fn main_taken_back(repo: &Repo) {
+    let gone = git(&repo.path, &["rev-parse", "main"]);
+    let moves = format!(
+        "git reset -q --hard {gone}; git update-ref refs/ns/base/ns/5 {gone}",
+        gone = gone.trim()
+    );
+    script(&bin(repo), "on-build", &moves);
     git(
         &origin(repo),
         &["update-ref", "refs/heads/main", "refs/heads/main~1"],
