@@ -9632,8 +9632,9 @@ fn a_retrospective_that_times_out_is_skipped_and_costs_no_attempt() {
         ]
     );
     let skips = skipped(&repo);
+    assert_eq!(skips.len(), 1, "{skips:?}");
     assert!(
-        skips.last().unwrap()["reason"]
+        skips[0]["reason"]
             .as_str()
             .unwrap()
             .contains("did not finish"),

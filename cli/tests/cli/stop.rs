@@ -435,7 +435,12 @@ fn a_stop_ends_the_grading_of_a_unit_and_its_session_with_it() {
         ),
         "{stderr}"
     );
-    let mut last = run_log(&repo).last().unwrap().clone();
+    let logged = run_log(&repo);
+    assert!(
+        !logged.iter().any(|l| l["retrospective"] == "skipped"),
+        "{logged:?}"
+    );
+    let mut last = logged.last().unwrap().clone();
     last.as_object_mut().unwrap().remove("at");
     assert_eq!(
         last,
