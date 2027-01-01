@@ -5533,6 +5533,7 @@ fn a_change_request_closed_before_the_unit_started_over_does_not_stop_it() {
         &repo.path,
         &["commit", "-q", "--allow-empty", "-m", "later"],
     );
+    main_published(&repo);
     run_with(&repo, &tools(&repo, &broken), &["--fresh"]).failure();
     tools(&repo, &Fakes::passing());
     let out = run(&repo, &path).success().get_output().stdout.clone();
@@ -6949,7 +6950,7 @@ pub fn base_advanced(repo: &Repo, name: &str, text: &str) -> String {
         .to_string()
 }
 
-/// Turns `[run] rebase_on_resume` off, so that no state before `ship` looks at the base branch.
+/// Starts unit 5 before, and turns `[run] rebase_on_resume` off, so that no state before `ship` looks at the base branch.
 pub fn base_advanced_for_ship(repo: &Repo, name: &str, text: &str) -> String {
     let file = repo.path.join(".nightshift/nightshift.toml");
     let manifest = std::fs::read_to_string(file).unwrap_or_default();
@@ -6959,6 +6960,9 @@ pub fn base_advanced_for_ship(repo: &Repo, name: &str, text: &str) -> String {
             Some((before, after)) => set_manifest(repo, &format!("{before}{off}{after}")),
             None => manifest_append(repo, &format!("\n{off}")),
         }
+    }
+    if !repo.workspace("5").exists() {
+        repo.unit_start_here("5");
     }
     base_advanced(repo, name, text)
 }
@@ -7100,10 +7104,7 @@ fn log_shows_the_model_each_session_used() {
 #[test]
 fn a_recorded_base_left_behind_by_a_stopped_rebase_is_moved_without_another_check() {
     let repo = Repo::new();
-    main_published(&repo);
     let start = git(&repo.path, &["rev-parse", "main"]).trim().to_string();
-    let tip = base_advanced_for_ship(&repo, "other.txt", "other");
-    git(&repo.path, &["pull", "-q", "origin", "main"]);
     // The branch already holds the base tip, but the build's check leaves the recorded base on
     // the old commit, as a run stopped between the rebase and the move would.
     let bin = repo.path.parent().unwrap().join("bin");
@@ -7112,6 +7113,9 @@ fn a_recorded_base_left_behind_by_a_stopped_rebase_is_moved_without_another_chec
         "echo x >> '{}/check.log'; git update-ref refs/ns/base/ns/5 {start}",
         bin.display()
     ));
+    set_manifest(&repo, "[run]\nrebase_on_resume = false\n");
+    main_published(&repo);
+    let tip = base_advanced(&repo, "other.txt", "other");
     run(&repo, &tools(&repo, &Fakes::passing())).success();
     assert_eq!(check_runs(&repo), 1, "only the build's check ran");
     assert_eq!(

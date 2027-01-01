@@ -17,7 +17,8 @@ const HARNESS_TIMEOUT: Duration = Duration::from_hours(1);
 #[derive(ClapArgs)]
 pub struct NewArgs {
     unit: u64,
-    /// The ref to branch from. Default: HEAD.
+    /// The ref to branch from. Default: the base branch's newest commit on the remote, or HEAD when
+    /// the remote has no base branch.
     #[arg(long)]
     base: Option<String>,
 }

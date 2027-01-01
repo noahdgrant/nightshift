@@ -980,15 +980,32 @@ pub fn remote_start_check(
     branch: &Branch,
     state: State,
 ) -> Result<()> {
+    if state == State::Setup {
+        // Most units have no branch on the remote yet, and need no look at the base branch here.
+        if vcs
+            .branch_published_find(branch.dir, branch.name)?
+            .is_none()
+        {
+            return Ok(());
+        }
+        let start = match vcs.base_fetch(branch.dir)? {
+            Some(tip) => tip,
+            None => vcs.workspace_head_find(branch.dir)?,
+        };
+        remote_look(vcs, log, branch, &start, &start, Checkout::Main)?;
+        return Ok(());
+    }
     let head = vcs.workspace_head_find(branch.dir)?;
     let (checkout, keeps) = match state {
-        State::Setup => (Checkout::Main, head.clone()),
         // A build squashes the branch, so what it comes from now is not in what `ship` pushes.
         State::Build => (Checkout::Workspace, vcs.workspace_base_find(branch.dir)?),
         State::Review => (Checkout::Workspace, head.clone()),
-        State::Ship | State::Retrospective | State::CleanUp | State::Done | State::Stuck => {
-            return Ok(())
-        }
+        State::Setup
+        | State::Ship
+        | State::Retrospective
+        | State::CleanUp
+        | State::Done
+        | State::Stuck => return Ok(()),
     };
     remote_look(vcs, log, branch, &head, &keeps, checkout)?;
     Ok(())

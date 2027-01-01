@@ -760,6 +760,45 @@ fn unproven(verdict: &'static str) -> (Repo, String) {
 }
 
 #[test]
+fn a_new_unit_is_checked_against_the_commit_it_starts_from_and_not_the_main_checkout() {
+    let pushed_to = |repo: &Repo, rev: &str| {
+        git(
+            &repo.path,
+            &["push", "-q", "origin", &format!("{rev}:refs/heads/ns/5")],
+        );
+    };
+    let empty = |repo: &Repo, name: &str| {
+        git(&repo.path, &["commit", "-q", "--allow-empty", "-m", name]);
+    };
+    // Only the main checkout has what is there, and the unit would not.
+    let repo = Repo::new();
+    main_published(&repo);
+    empty(&repo, "mine");
+    pushed_to(&repo, "main");
+    let path = tools(&repo, &Fakes::passing());
+    run_with(&repo, &path, &[]).failure();
+    assert!(!repo.workspace("5").exists());
+
+    // The base branch has what is there, and the main checkout is behind it.
+    let repo = Repo::new();
+    for name in ["one", "two"] {
+        empty(&repo, name);
+    }
+    main_published(&repo);
+    pushed_to(&repo, "main~1");
+    git(&repo.path, &["reset", "-q", "--hard", "main~2"]);
+    let path = tools(&repo, &Fakes::passing());
+    run_with(&repo, &path, &[]).success();
+
+    // The main checkout has no commit yet.
+    let repo = Repo::new();
+    main_published(&repo);
+    git(&repo.path, &["checkout", "-q", "--orphan", "empty"]);
+    let path = tools(&repo, &Fakes::passing());
+    run_with(&repo, &path, &[]).success();
+}
+
+#[test]
 fn a_run_stops_before_any_session_or_rewrite_when_the_remote_holds_a_persons_commit() {
     for fresh in [false, true] {
         let (repo, path) = unproven(FAIL);

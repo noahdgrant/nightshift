@@ -28,11 +28,55 @@ pub fn ensure(vcs: &dyn Vcs, from: &Path, unit: &str, base: Option<&str>) -> Res
     let root = vcs.root_find(from)?;
     let wt = locate(&root, unit)?;
     if !wt.path.exists() {
-        vcs.workspace_create(&root, &wt.path, &wt.branch, base)?;
+        let start = match base {
+            Some(base) => Some(base.to_string()),
+            // It is checked out as it is, and needs no remote.
+            None if vcs.branch_is_here(&root, &wt.branch) => None,
+            None => start_find(vcs, &root, unit)?,
+        };
+        vcs.workspace_create(&root, &wt.path, &wt.branch, start.as_deref())?;
     }
     // The skills are not committed, so the workspace has none until they are written.
     sync::run(&wt.path, &manifest::pin_read(&wt.path)?.harness)?;
     Ok(wt)
+}
+
+/// Where a new unit starts: the base branch's newest commit, whatever the main checkout is on, for
+/// what starts elsewhere merges commits that are not the unit's. `None` when the remote has no base
+/// branch.
+fn start_find(vcs: &dyn Vcs, root: &Path, unit: &str) -> Result<Option<String>> {
+    if vcs.origin_address_get(root)?.is_none() {
+        return Ok(None);
+    }
+    let tip = vcs.base_fetch(root).with_context(|| {
+        format!(
+            "unit {unit} starts from the base branch's newest commit, which could not be fetched"
+        )
+    })?;
+    let Some(tip) = tip else {
+        return Ok(None);
+    };
+    if let Some(left) = left_out_say(vcs, root, &tip) {
+        eprintln!(
+            "ns: unit {unit} starts from the base branch as the remote has it, without {left} not \
+             on it"
+        );
+    }
+    Ok(Some(tip))
+}
+
+/// Only for a notice, so a main checkout that git cannot compare, as one with no commit, has none.
+fn left_out_say(vcs: &dyn Vcs, root: &Path, tip: &str) -> Option<String> {
+    let left = vcs.commits_only_list(root, "HEAD", &[tip]).ok()?.len();
+    // In a shallow clone a count could be too low, and a commit that the base branch has can seem
+    // not to be on it.
+    let counted = !vcs.history_is_cut(root).ok()?;
+    match left {
+        0 => None,
+        1 if counted => Some("the 1 commit of the main checkout that is".to_string()),
+        n if counted => Some(format!("the {n} commits of the main checkout that are")),
+        _ => Some("any commits of the main checkout that are".to_string()),
+    }
 }
 
 /// Keeps the branch, and refuses a workspace with uncommitted changes. Returns whether there was a

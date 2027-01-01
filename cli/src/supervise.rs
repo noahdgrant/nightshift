@@ -793,6 +793,12 @@ mod tests {
         fn origin_address_get(&self, _: &Path) -> Result<Option<String>> {
             unreachable!()
         }
+        fn history_is_cut(&self, _: &Path) -> Result<bool> {
+            unreachable!()
+        }
+        fn branch_is_here(&self, _: &Path, _: &str) -> bool {
+            unreachable!()
+        }
         fn workspace_create(&self, _: &Path, _: &Path, _: &str, _: Option<&str>) -> Result<()> {
             unreachable!()
         }
