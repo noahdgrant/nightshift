@@ -64,7 +64,11 @@ fn upgrade_adds_the_settings_the_file_lacks_and_keeps_the_files_values() {
     std::fs::create_dir_all(repo.path.join(".nightshift")).unwrap();
     std::fs::write(
         repo.path.join(".nightshift/nightshift.toml"),
-        "version = \"0.0.1\"\n[review]\nsessions = 1\nstale = true\n",
+        concat!(
+            "version = \"",
+            env!("CARGO_PKG_VERSION"),
+            "\"\n[review]\nsessions = 1\nstale = true\n"
+        ),
     )
     .unwrap();
     let report = upgrade(&repo, &[]);
